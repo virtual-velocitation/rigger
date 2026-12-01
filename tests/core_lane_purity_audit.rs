@@ -61,8 +61,6 @@ const CRATE_PATTERNS: &[&str] = &[
     "use tokio",
     "rustix::",
     "use rustix",
-    "fs2::",
-    "use fs2",
     "ignore::",
     "use ignore",
     "uuid::",

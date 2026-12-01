@@ -14,7 +14,7 @@
 # Persisted turbovec grounding index (embeddings + the id->Ref map): per-machine
 # derived data rebuilt from the tree, large + binary, never committed.
 .rigger/grounding/
-# The `rigger step` serialization lock (fs2 flock target): runtime-only, per-machine.
+# The `rigger step` serialization lock (flock target): runtime-only, per-machine.
 .rigger/step.lock
 # The output of the driver a check last relaunched, overwritten at each relaunch: runtime-only,
 # per-machine.
