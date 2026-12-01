@@ -137,8 +137,8 @@ use crate::spawn::{
 pub const TYPE_BLAST_RADIUS_COMPUTED: &str = "BlastRadiusComputed";
 
 /// The metadata key carrying the REQUESTED model ALIAS on a spawn's recorded unit events
-/// (spec 05 line 52). It is the workflow-configured alias the agent was spawned with
-/// (`AgentDef::model`, the same value that rides the [`SpawnRequest`](crate::spawn::SpawnRequest)),
+/// (spec 05 line 52). It is the alias the agent was spawned with, its persona's or one chosen
+/// for it (the same value that rides the [`SpawnRequest`](crate::spawn::SpawnRequest)),
 /// copied here onto the ledger unit-lifecycle events the conductor emits FOR that spawn -
 /// UnitStarted and the green/verified/reviewed statuses - so every spawn's events name the
 /// model that was asked for, not only the request event. Stamped as metadata (never a new
@@ -1344,14 +1344,14 @@ pub fn project_canary(events: &[Event]) -> CanaryMetrics {
 }
 
 /// One tier's resolved-model change between two runs (spec 13b, unit 1). The `alias` is the
-/// tier's REQUESTED model alias (the stable [`META_MODEL_ALIAS`] config token the agent was
+/// tier's REQUESTED model alias (the [`META_MODEL_ALIAS`] token the agent was
 /// spawned with); `previous` and `current` are the concrete resolved model ids
 /// ([`META_MODEL_RESOLVED`]) that alias resolved to in the prior and current runs. A
 /// change is a SILENT ALIAS RE-POINT - the same requested alias resolving to a different
 /// concrete model - the exact drift the canary exists to re-measure the review panel against.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModelChange {
-    /// The tier's requested model alias (the stable config token, e.g. `opus`).
+    /// The tier's requested model alias (e.g. `opus`).
     pub alias: String,
     /// The concrete model id the alias resolved to in the previous run.
     pub previous: String,

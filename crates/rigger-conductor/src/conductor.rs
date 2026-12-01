@@ -4835,17 +4835,15 @@ impl RunCtx<'_> {
         Ok(())
     }
 
-    /// The requested model ALIAS an agent is spawned with for `attempt` - the cascade rung
+    /// The requested model ALIAS stage `st` spawns an agent with for `attempt` - what
     /// [`AgentDef::model_for_attempt`](crate::config::AgentDef::model_for_attempt) resolves
-    /// (spec 10 unit 4), which is `AgentDef::model` for a ladder-less agent - or empty when
-    /// the stage names no agent (a producer/review-only stage) or the agent is unknown. This
-    /// is the SAME resolution the driver runs to pick the actual spawn model, so the alias
-    /// stamped onto the spawn's unit events via [`META_MODEL_ALIAS`] (spec 05 line 52) names
-    /// exactly the rung that ran for that attempt.
-    fn agent_model(&self, agent_id: &str, attempt: u32) -> String {
-        self.cfg
-            .agents
-            .get(agent_id)
+    /// for the agent [`stage_agent`](Self::stage_agent) gives - or empty when the stage names
+    /// no agent (a producer/review-only stage) or the agent is unknown. A spawn's driver runs
+    /// the SAME resolution on the same agent, so the alias stamped onto the spawn's unit events
+    /// via [`META_MODEL_ALIAS`] (spec 05 line 52) names the model a spawn of that attempt
+    /// launches on.
+    fn agent_model(&self, st: &Stage, agent_id: &str, attempt: u32) -> String {
+        self.stage_agent(st, "agent", agent_id, attempt)
             .map(|a| a.model_for_attempt(attempt))
             .unwrap_or_default()
     }
@@ -5843,10 +5841,10 @@ impl RunCtx<'_> {
             ledger::TYPE_UNIT_STARTED,
             unit_started_payload(name, st, &unit_branch(name), adopted_from.as_ref()),
             // UnitStarted is a once-per-unit checkpoint, so it names the model the unit's
-            // FIRST attempt asks for - rung 0 of any cascade. The per-attempt rungs a
-            // remediating unit escalates through ride on the per-attempt green/verified
-            // status events below (spec 10 unit 4).
-            &[(META_MODEL_ALIAS, &self.agent_model(&st.agent, 0))],
+            // FIRST attempt asks for: a chosen model, or rung 0 of its persona's cascade. The
+            // model each attempt asks for rides on the per-attempt green/verified status
+            // events below (spec 10 unit 4).
+            &[(META_MODEL_ALIAS, &self.agent_model(st, &st.agent, 0))],
         )?;
         self.run_stage(st)
     }
@@ -6080,14 +6078,27 @@ impl RunCtx<'_> {
         Ok(())
     }
 
-    /// The definition of the agent `agent_id` that stage `st` spawns as `role`, or the stage
-    /// error naming the stage, the role and the id when no agent defines it.
-    fn stage_agent(&self, st: &Stage, role: &str, agent_id: &str) -> Result<&AgentDef, Error> {
-        self.cfg.agents.get(agent_id).ok_or_else(|| {
+    /// The agent `agent_id` as stage `st` spawns it as `role` on `attempt`: its persona with the
+    /// choice `st` holds for that id laid over it ([`AgentDef::running_at`]), or the persona
+    /// unchanged where `st` holds none. Every spawn of a unit reads its agent here, so one agent
+    /// id in two roles of a unit runs at one choice. The stage error names the stage, the role
+    /// and the id when no agent defines it.
+    fn stage_agent(
+        &self,
+        st: &Stage,
+        role: &str,
+        agent_id: &str,
+        attempt: u32,
+    ) -> Result<AgentDef, Error> {
+        let persona = self.cfg.agents.get(agent_id).ok_or_else(|| {
             Error(format!(
                 "stage {:?} references unknown {role} {agent_id:?}",
                 st.name
             ))
+        })?;
+        Ok(match st.run_at.0.get(agent_id) {
+            Some(choice) => persona.running_at(choice, attempt),
+            None => persona.clone(),
         })
     }
 
@@ -6129,10 +6140,10 @@ impl RunCtx<'_> {
         } else {
             crate::worktree::UNIT_REVIEW_CACHE_PREFIX
         };
-        let agent_def = self.stage_agent(st, role, agent_id)?;
+        let agent_def = self.stage_agent(st, role, agent_id, attempt)?;
         let site = self.spawn_env(&self.build_env()?, dir, cache);
         Ok(SpawnOpts {
-            system_prompt: self.build_system_prompt(agent_def),
+            system_prompt: self.build_system_prompt(&agent_def),
             dir: dir.to_string(),
             // A reviewer runs in the unit's existing worktree; it does not own a
             // fresh isolated worktree of its own (it must not get its writes merged).
@@ -6148,11 +6159,9 @@ impl RunCtx<'_> {
             // The live work-line: the unit's criterion, so a reviewer spawn narrates the
             // WORK it is judging, not just `{unit}:{stage}` (spec 19a, c4).
             title: st.coverage.trim().to_string(),
-            // A reviewer keeps a FIXED tier - judgment is not laddered (spec 10 unit 4
-            // exclusion) - so a scaffold reviewer declares no `model_ladder` and resolves
-            // its single `model` regardless. The attempt is threaded through anyway so the
-            // model the driver spawns and the alias the conductor stamps agree by
-            // construction if a reviewer ever were given a ladder.
+            // The attempt the driver resolves this spawn's model for. The conductor stamps the
+            // adjudicator's alias for the same attempt, so the two agree whether the model is
+            // its persona's, a `model_ladder` rung or a chosen one.
             attempt,
             run_id: self.run_id.clone(),
             // The ONE build-environment authority resolved at the `cache` sibling of this `dir`
@@ -6738,7 +6747,10 @@ impl RunCtx<'_> {
                     "evidence": review_evidence(&reason),
                 }),
                 &[
-                    (META_MODEL_ALIAS, &self.agent_model(adjudicator, attempt)),
+                    (
+                        META_MODEL_ALIAS,
+                        &self.agent_model(st, adjudicator, attempt),
+                    ),
                     (META_MODEL_RESOLVED, &adj_resolved),
                     // The approved worktree sha (spec 11, unit 1): pairs with a prior
                     // reject on the SAME sha to surface reviewer flip-flop. THE sha the
@@ -7026,7 +7038,7 @@ impl RunCtx<'_> {
         };
         // A load refuses a declared id no agent defines (`Config::validate`); a config that never
         // went through one fails here, before any spawn, as an unknown review agent does.
-        let sdet_def = self.stage_agent(st, ROLE_SDET_AUTHOR, author)?;
+        let sdet_def = self.stage_agent(st, ROLE_SDET_AUTHOR, author, attempt)?;
         // The SDET-author spawn is part of the IMPLEMENT lifecycle stage (the build seam), reached
         // only for a non-producer unit (after the producer early-return in `run_single_stage`), so it
         // gets the trimmed implement slice like the implementer it authors periphery tests alongside.
@@ -7127,7 +7139,7 @@ impl RunCtx<'_> {
             match self
                 .deps
                 .driver
-                .spawn(sdet_def, &refused.task(&sdet_prompt), &opts, &sdet_emit)
+                .spawn(&sdet_def, &refused.task(&sdet_prompt), &opts, &sdet_emit)
             {
                 // A handed-over result: its authored files are already in the worktree, so the
                 // caller falls through to the commit that sweeps them in. The session it ran as
@@ -7548,10 +7560,10 @@ impl RunCtx<'_> {
         loop {
             // The implementer's requested model ALIAS for THIS attempt (spec 05 line 52),
             // stamped on every unit event this stage records for the implementer spawn.
-            // Recomputed each iteration from the live `attempts` so a `model_ladder` agent
-            // (spec 10 unit 4) escalates one rung per remediation attempt - the same rung
-            // the driver spawns on for `attempts`. Empty for an agentless stage.
-            let impl_alias = self.agent_model(&st.agent, attempts);
+            // Recomputed each iteration from the live `attempts`, so it names the model the
+            // driver spawns on for `attempts`: a chosen model, or the rung a persona's
+            // `model_ladder` (spec 10 unit 4) has escalated to. Empty for an agentless stage.
+            let impl_alias = self.agent_model(st, &st.agent, attempts);
             // The PRECISE seed for THIS attempt: it seeds the implementer spawn's `blast_radius`
             // AND selects which gates the blast-radius-narrowed inner loop runs (spec 12, unit 3),
             // so the gates a remediation iteration re-verifies are exactly the files the implementer
@@ -7622,12 +7634,7 @@ impl RunCtx<'_> {
                 // Subsequent iterations (after a review reject) re-implement normally.
                 skip_implement = false;
             } else if !st.agent.is_empty() {
-                let agent_def = self.cfg.agents.get(&st.agent).ok_or_else(|| {
-                    Error(format!(
-                        "stage {:?} references unknown agent {:?}",
-                        st.name, st.agent
-                    ))
-                })?;
+                let agent_def = self.stage_agent(st, "agent", &st.agent, attempts)?;
                 // An infra rerun (F3) spawns under its retry ordinal's id, so a crashed or
                 // halted run's recorded result is never replayed as this run's.
                 let implementer_id = spawn_retry_id(
@@ -7721,7 +7728,7 @@ impl RunCtx<'_> {
                 // instead of embedding a `target/` dir inside the worktree itself.
                 let site = self.spawn_env(&build_env, dir, crate::worktree::UNIT_CACHE_PREFIX);
                 let fresh = SpawnOpts {
-                    system_prompt: self.build_system_prompt(agent_def),
+                    system_prompt: self.build_system_prompt(&agent_def),
                     dir: dir.to_string(),
                     isolation: wt.is_some(),
                     parallel: false,
@@ -7775,7 +7782,7 @@ impl RunCtx<'_> {
                     )?,
                 };
                 let spawned = isolation_check
-                    .and_then(|()| self.deps.driver.spawn(agent_def, &prompt, &opts, &emit));
+                    .and_then(|()| self.deps.driver.spawn(&agent_def, &prompt, &opts, &emit));
                 let miss = match &spawned {
                     Ok(result) if !is_producer(st) => self.handover_miss(
                         &format!("agent {:?}: the implementer", st.agent),
@@ -8587,17 +8594,6 @@ impl RunCtx<'_> {
             radius,
             ..
         } = stamped;
-        let agent_def = self
-            .cfg
-            .agents
-            .get(&st.agent)
-            .ok_or_else(|| {
-                Error(format!(
-                    "stage {:?} references unknown agent {:?}",
-                    st.name, st.agent
-                ))
-            })?
-            .clone();
 
         // The ONE build-environment authority (spec 65): read once for the whole fan-out,
         // not once per lane - every speculation candidate shares the one declaration, and
@@ -8634,6 +8630,7 @@ impl RunCtx<'_> {
         let mut lost = LostLanes::default();
         for lane in 0..width {
             let attempt = base + lane;
+            let agent_def = self.stage_agent(st, "agent", &st.agent, attempt)?;
             let impl_id = spawn_id(&st.name, ROLE_IMPLEMENTER, attempt);
             let wt = self.speculation_lane_worktree(st, lane)?;
             let dir = wt.dir.clone();
@@ -9132,7 +9129,7 @@ impl RunCtx<'_> {
         candidate: &SpecCandidate,
         review: &ReviewOutcome,
     ) -> Result<(), Error> {
-        let winner_alias = self.agent_model(&st.agent, attempt);
+        let winner_alias = self.agent_model(st, &st.agent, attempt);
         let winner_resolved = candidate.resolved_model.clone();
         let mut green = BTreeMap::new();
         green.insert(
@@ -9203,7 +9200,10 @@ impl RunCtx<'_> {
                     "evidence": review_evidence(&review.reason),
                 }),
                 &[
-                    (META_MODEL_ALIAS, &self.agent_model(adjudicator, attempt)),
+                    (
+                        META_MODEL_ALIAS,
+                        &self.agent_model(st, adjudicator, attempt),
+                    ),
                     (META_MODEL_RESOLVED, &review.adj_resolved),
                     (META_WORKTREE_SHA, &review.round_start_sha),
                     (META_SPEC_GROUP, group),
@@ -9517,7 +9517,7 @@ impl RunCtx<'_> {
                     &[
                         (
                             META_MODEL_ALIAS,
-                            &self.agent_model(&st.adjudicator, attempts),
+                            &self.agent_model(st, &st.adjudicator, attempts),
                         ),
                         (META_MODEL_RESOLVED, &adj_resolved),
                         // The reviewed base-HEAD sha of the throwaway review worktree
@@ -9866,12 +9866,7 @@ impl RunCtx<'_> {
         wt: Option<&Worktree>,
         reviews: &[String],
     ) -> Result<AgentResult, Error> {
-        let agent_def = self.cfg.agents.get(agent_id).ok_or_else(|| {
-            Error(format!(
-                "stage {:?} references unknown {tier} {agent_id:?}",
-                st.name
-            ))
-        })?;
+        let agent_def = self.stage_agent(st, tier, agent_id, attempt)?;
         // The round's first retry id is the reviewer's ORIGINAL spawn (its plain `spawn_id` on
         // a stage's first run); each later id is a `~retry{n}` respawn. At most
         // `1 + REVIEWER_RESPAWN_BOUND` spawns per round.
@@ -9943,7 +9938,7 @@ impl RunCtx<'_> {
                 self.emit_agent(t, v, &[(contextgraph::META_ACTOR, role), (META_SPAWN, &id)])
             };
             let result = match self.deps.driver.spawn(
-                agent_def,
+                &agent_def,
                 &refused.task(&format!("{prompt}{block}")),
                 &opts,
                 &emit,
@@ -10558,6 +10553,7 @@ impl RunCtx<'_> {
             &[(
                 META_MODEL_ALIAS,
                 &self.agent_model(
+                    gate_st,
                     &gate_st.adjudicator,
                     self.prior_attempts.get(&gate_name).copied().unwrap_or(0),
                 ),
@@ -10707,7 +10703,7 @@ impl RunCtx<'_> {
                     &[
                         (
                             META_MODEL_ALIAS,
-                            &self.agent_model(&gate_st.adjudicator, attempts),
+                            &self.agent_model(gate_st, &gate_st.adjudicator, attempts),
                         ),
                         (META_MODEL_RESOLVED, &adj_resolved),
                     ],
@@ -13113,12 +13109,7 @@ impl RunCtx<'_> {
         refused: &RefusedRecord,
     ) -> Result<(), Error> {
         let id = spawn_retry_id(&st.name, ROLE_IMPLEMENTER, attempt, retry);
-        let agent_def = self.cfg.agents.get(&st.agent).ok_or_else(|| {
-            Error(format!(
-                "stage {:?} references unknown agent {:?}",
-                st.name, st.agent
-            ))
-        })?;
+        let agent_def = self.stage_agent(st, "agent", &st.agent, attempt)?;
         if self.agent_isolated(&st.agent) {
             self.assert_isolated_cwd("implementer", &st.agent, &wt.dir)
                 .map_err(|refused| infra_fault(refused.0))?;
@@ -13141,10 +13132,10 @@ impl RunCtx<'_> {
             )
         };
         let spawned = self.deps.driver.spawn(
-            agent_def,
+            &agent_def,
             &prompt,
             &SpawnOpts {
-                system_prompt: self.build_system_prompt(agent_def),
+                system_prompt: self.build_system_prompt(&agent_def),
                 dir: wt.dir.clone(),
                 isolation: true,
                 parallel: false,

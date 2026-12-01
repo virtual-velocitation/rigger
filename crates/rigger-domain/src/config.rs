@@ -182,15 +182,12 @@ pub struct AgentDef {
     /// authority [`model_for_attempt`](Self::model_for_attempt).
     #[serde(default)]
     pub model_ladder: Vec<String>,
-    /// The single configured fallback model (spec 104 criterion 1; architecture addendum
-    /// §4.1 launch table, the `--model`/`--fallback-model` row: "the attempt's rung, the
-    /// configured fallback"), passed as `--fallback-model` on every launch whenever this
-    /// is non-empty. Distinct from [`model_ladder`](Self::model_ladder): the ladder picks
-    /// a DIFFERENT model per remediation ATTEMPT (rigger's own multi-attempt cascade,
-    /// resolved before the child starts); this field names the one model Claude Code
-    /// itself may fall back to mid-SESSION, unaffected by which attempt is running.
-    /// `#[serde(default)]`, same convention as `model`: empty (the default) omits the
-    /// flag entirely - no session-level fallback configured.
+    /// The models the host may fall back to mid-session, in order and joined by commas, passed
+    /// as `--fallback-model` on every launch (architecture addendum §4.1 launch table); empty
+    /// (the default) omits the flag. A persona's own is passed as written, whichever attempt is
+    /// running; [`running_at`](Self::running_at) builds the list an agent with a chosen model
+    /// carries. Distinct from [`model_ladder`](Self::model_ladder), which picks the one model
+    /// each remediation ATTEMPT launches on, resolved before the child starts.
     #[serde(default)]
     pub fallback_model: String,
     #[serde(default)]
@@ -221,9 +218,9 @@ pub struct AgentDef {
     /// scalar reads as empty (`effort_text`).
     #[serde(default, deserialize_with = "effort_text")]
     pub effort: String,
-    /// Who chose the models and effort this agent carries, and why, when they are not the
-    /// persona's own; empty when they are. Never read from a persona's file. Read through the
-    /// single authority [`chosen_by`](Self::chosen_by).
+    /// Who chose what this agent carries, and why, when [`running_at`](Self::running_at) laid a
+    /// choice over its persona; empty on the persona itself. Never read from a persona's file.
+    /// Read through the single authority [`chosen_by`](Self::chosen_by).
     #[serde(skip)]
     pub chooser: String,
     #[serde(skip)]
@@ -1046,6 +1043,12 @@ impl RunAt {
     }
 }
 
+/// How many fallback models an agent running at a choice is launched with: the number the host
+/// keeps. Given five unavailable names after an unavailable first model, it tried three and
+/// ended on the third (measured on 2.1.333); its documentation says the cap applies after it
+/// removes duplicates.
+const FALLBACK_PLACES: usize = 3;
+
 /// The choices in force for a unit, keyed by agent id.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RunAtMap(pub BTreeMap<String, RunAt>);
@@ -1201,6 +1204,48 @@ impl AgentDef {
         }
         let last = self.model_ladder.len() - 1;
         self.model_ladder[(attempt as usize).min(last)].clone()
+    }
+
+    /// This persona with `choice` laid over it, as a spawn launches it on `attempt` (the 0-based
+    /// remediation attempt); every field the choice does not move stays the persona's.
+    ///
+    /// Chosen models replace the persona's: the first is the [`model`](Self::model), no ladder
+    /// is left to take its place, and [`fallback_model`](Self::fallback_model) joins at most
+    /// [`FALLBACK_PLACES`] entries. They are the later chosen models, up to the places left once
+    /// one is kept for the model the persona runs this attempt on
+    /// ([`model_for_attempt`](Self::model_for_attempt)); then that model; then the persona's own
+    /// fallback where a place is left. So where the persona has a model, a spent list means that
+    /// model failed too. A chosen model past the places is not passed. An empty entry takes no
+    /// place, and no string is compared: a repeated model stays, which the host accepts.
+    ///
+    /// A chosen effort replaces the persona's. [`chooser`](Self::chooser) names who chose and
+    /// why.
+    #[cfg_attr(all(feature = "core", not(feature = "store")), allow(dead_code))] // only called from the store-gated half under core-only
+    pub fn running_at(&self, choice: &RunAt, attempt: u32) -> AgentDef {
+        let mut chosen = AgentDef {
+            chooser: format!("{}: {}", choice.by, choice.why),
+            ..self.clone()
+        };
+        if let Some((first, later)) = choice.models.split_first() {
+            let stated = |model: &&String| !model.is_empty();
+            let own = self.model_for_attempt(attempt);
+            let places = FALLBACK_PLACES - usize::from(!own.is_empty());
+            let fallbacks: Vec<&str> = later
+                .iter()
+                .filter(stated)
+                .take(places)
+                .chain([&own, &self.fallback_model].into_iter().filter(stated))
+                .take(FALLBACK_PLACES)
+                .map(String::as_str)
+                .collect();
+            chosen.fallback_model = fallbacks.join(",");
+            chosen.model = first.clone();
+            chosen.model_ladder = Vec::new();
+        }
+        if !choice.effort.is_empty() {
+            chosen.effort = choice.effort.clone();
+        }
+        chosen
     }
 
     /// Who chose the models and effort this agent runs at, as a spawn's parked request and its
