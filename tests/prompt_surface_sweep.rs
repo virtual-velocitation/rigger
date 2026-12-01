@@ -312,6 +312,7 @@ const ALLOW_LIST: &[Allowed] = &[
             "no work in {output} is left outside a commit",
             "stop allowed: the check could not read: {e}",
             "stop allowed with the refusal standing after {bound} holds: ",
+            "stop check: {} {asked}{continuing}; an outcome line follows,",
         ],
     ),
     (

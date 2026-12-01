@@ -4316,7 +4316,7 @@ fn a_session_held_by_its_stop_hook_fixes_its_tree_and_the_unit_lands() {
         assert!(line.starts_with(start), "{line:?} begins {start:?}");
     }
     assert!(
-        lines[2].ends_with(", continuing after a hold"),
+        lines[2].contains(", continuing after a hold; "),
         "{lines:#?}"
     );
 
@@ -4742,7 +4742,7 @@ fn a_producer_held_by_its_stop_hook_settles_its_tree_and_the_plan_lands() {
             assert!(line.starts_with(start), "{name}: {line:?} begins {start:?}");
         }
         assert!(
-            lines[0].ends_with(" for its own commits"),
+            lines[0].contains(" for its own commits; "),
             "{name}: {lines:#?}"
         );
 
