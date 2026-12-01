@@ -36,7 +36,9 @@
 //! `defaults.grep_guard`. It carries spec 121's criterion 3 (THE OPERATOR'S HELPER COPY IS THE
 //! DEFINITION) too: every spawn of the panel defines the helpers from the operator's copies the
 //! checkout holds as the canary starts, else from the embedded text, and pre-approves the rigger
-//! tools they declare.
+//! tools they declare. It carries spec 136's EACH LAUNCH PASSES ITS MODELS AND EFFORT for the cli
+//! host it launches through: a panel agent's launch carries the model and effort its persona
+//! states, each only when it states one, and never a fallback model.
 
 use crate::common;
 
@@ -58,8 +60,9 @@ use common::fixtures::{
 };
 #[cfg(unix)]
 use common::fixtures::{
-    helper_copies_in, helper_files, read_text, stand_in_launches, write_helper_copies, HelperFile,
-    CONTROL_ITEM, OPERATOR_HELPER_COPIES, OPERATOR_HELPER_TOOLS, PROMPT_CAPTURE_DIR,
+    helper_copies_in, helper_files, launch_flags, read_text, stand_in_launches,
+    write_helper_copies, HelperFile, CONTROL_ITEM, OPERATOR_HELPER_COPIES, OPERATOR_HELPER_TOOLS,
+    PROMPT_CAPTURE_DIR,
 };
 use common::git::temp_git_project_with_commit;
 use common::repo::repo_root;
@@ -407,6 +410,39 @@ fn rigger_canary_hands_every_panel_spawn_the_operators_helper_copies() {
         assert_eq!(
             spawns, expected,
             "{name}: each panel spawn's helpers and pre-approval"
+        );
+    }
+}
+
+/// Spec 136's EACH LAUNCH PASSES ITS MODELS AND EFFORT, through the cli host: given a panel whose
+/// one agent's persona states a model, a fallback and an effort, or a fallback alone, when the
+/// operator runs `rigger canary`, then the agent's launch carries the `--model` and the `--effort`
+/// its persona states, neither when it states none, and never a `--fallback-model`.
+#[cfg(unix)]
+#[test]
+fn rigger_canary_passes_a_panel_agents_model_and_effort_and_never_its_fallback() {
+    let rows = [
+        (
+            "model: sonnet\nfallback_model: haiku\neffort: high\n",
+            vec![("--model", "sonnet"), ("--effort", "high")],
+        ),
+        ("fallback_model: haiku\n", vec![]),
+    ];
+    for (states, flags) in rows {
+        let dir = temp_project();
+        let root = dir.path();
+        write_canary_project(root, "{ steps: [{ adjudicator: z }] }", CONTROL_ITEM);
+        std::fs::write(
+            rigger_file(root, "agents/z.md"),
+            format!("---\nid: z\n{states}---\nA panel agent.\n"),
+        )
+        .unwrap();
+        let (_out, err, ok, capture) = canary_capturing(root, &[]);
+        assert!(ok, "{states:?}: the canary scores; stderr:\n{err}");
+        assert_eq!(
+            launch_flags(&stand_in_launches(&capture.path().join("launches"))),
+            [("canary:control:adjudicator:a", flags)],
+            "{states:?}: the panel's one launch, with its flags"
         );
     }
 }

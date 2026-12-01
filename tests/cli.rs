@@ -9144,6 +9144,142 @@ fn a_re_attempt_resumes_the_recorded_session_framed_and_the_progress_log_holds_e
     );
 }
 
+/// Spec 136's EACH LAUNCH PASSES ITS MODELS AND EFFORT, through the headless host: given a worker
+/// whose persona states its models and effort, or only some of them, when `rigger run` drives its
+/// unit through a first launch and a resumed re-attempt, then each launch carries the model,
+/// fallback and effort flags the persona gives that attempt, each with its value, and no flag for
+/// an empty one. Its parked request and its opening launch record hold the same values and who
+/// chose them, and leave off an empty one. A close holds none of them, and every record reads back
+/// as it was written. A number is an effort, as its text; a sequence is none, and its persona still
+/// loads.
+#[cfg(unix)]
+#[test]
+fn a_run_passes_and_records_the_models_and_effort_its_persona_states() {
+    use common::fixtures::{launch_flags, take_chosen};
+    use rigger::progress::{SpawnLaunched, ENDED_COMPLETED, TYPE_SPAWN_LAUNCHED};
+    use rigger::spawn::{SpawnRequest, TYPE_SPAWN_REQUESTED};
+    use serde_json::{json, Value};
+
+    /// The flags one attempt's launch carries, then the chosen values its request and its opening
+    /// record hold.
+    type Attempt = (Vec<(&'static str, &'static str)>, Value);
+    fn both(attempt: Attempt) -> [Attempt; 2] {
+        [attempt.clone(), attempt]
+    }
+    /// The chosen values `body` holds, once it reads back as the `T` it was written from.
+    fn chosen<T: serde::Serialize + serde::de::DeserializeOwned>(mut body: Value) -> Value {
+        let read: T = serde_json::from_value(body.clone()).unwrap();
+        assert_eq!(serde_json::to_value(read).unwrap(), body, "reads back");
+        Value::Object(take_chosen(body.as_object_mut().unwrap()))
+    }
+
+    // Each row: what the persona states, then what each attempt carries.
+    let rows: [(&str, [Attempt; 2]); 5] = [
+        (
+            "model: sonnet\nfallback_model: haiku\neffort: high\n",
+            both((
+                vec![
+                    ("--model", "sonnet"),
+                    ("--fallback-model", "haiku"),
+                    ("--effort", "high"),
+                ],
+                json!({
+                    "model": "sonnet",
+                    "fallback_model": "haiku",
+                    "effort": "high",
+                    "chosen_by": "persona",
+                }),
+            )),
+        ),
+        (
+            "fallback_model: haiku\n",
+            both((
+                vec![("--fallback-model", "haiku")],
+                json!({"fallback_model": "haiku", "chosen_by": "host default"}),
+            )),
+        ),
+        (
+            "effort: 3\n",
+            both((
+                vec![("--effort", "3")],
+                json!({"effort": "3", "chosen_by": "persona"}),
+            )),
+        ),
+        (
+            "effort: [low, high]\n",
+            both((vec![], json!({"chosen_by": "host default"}))),
+        ),
+        (
+            "model: sonnet\nmodel_ladder: [haiku, opus]\n",
+            [
+                (
+                    vec![("--model", "haiku")],
+                    json!({"model": "haiku", "chosen_by": "persona"}),
+                ),
+                (
+                    vec![("--model", "opus")],
+                    json!({"model": "opus", "chosen_by": "persona"}),
+                ),
+            ],
+        ),
+    ];
+    let arms = format!(
+        r#"  *"Do the unit."*)
+{RECORD_EACH_LAUNCH}    echo "pub fn work() {{}}" > work.rs
+    ;;
+"#
+    );
+    let [first, second] = ["solo/implementer#0", "solo/implementer#1"];
+    for (states, [(first_flags, first_chosen), (second_flags, second_chosen)]) in rows {
+        let dir = temp_git_project_with_commit();
+        let root = dir.path();
+        let worker = ISOLATED_WORKER.replace("model: sonnet\n", states);
+        write_scaffold(
+            root,
+            &[("worker", &worker)],
+            TWO_ATTEMPT_RED_UNIT_WORKFLOW.body,
+        );
+        let scratch = tempfile::tempdir().unwrap();
+        let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
+        assert!(
+            ok,
+            "{states:?}: the run exits 0; stderr: {err}\nstdout: {out}"
+        );
+
+        let launches = stand_in_launches(&fake.path().join("bin/launches"));
+        let requests: Vec<_> = common::cli::run_payloads(root, TYPE_SPAWN_REQUESTED)
+            .into_iter()
+            .map(|body| (body["id"].clone(), chosen::<SpawnRequest>(body)))
+            .collect();
+        let records: Vec<_> = common::cli::current_run_progress_events(root, TYPE_SPAWN_LAUNCHED)
+            .iter()
+            .map(|event| serde_json::from_slice::<Value>(&event.data).unwrap())
+            .map(|body| {
+                let (spawn, ended) = (body["spawn"].clone(), body["ended"].clone());
+                (spawn, ended, chosen::<SpawnLaunched>(body))
+            })
+            .collect();
+        assert_eq!(
+            (launch_flags(&launches), requests, records),
+            (
+                vec![(first, first_flags), (second, second_flags)],
+                vec![
+                    (json!(first), first_chosen.clone()),
+                    (json!(second), second_chosen.clone()),
+                ],
+                vec![
+                    (json!(first), Value::Null, first_chosen),
+                    (json!(first), json!(ENDED_COMPLETED), json!({})),
+                    (json!(second), Value::Null, second_chosen),
+                    (json!(second), json!(ENDED_COMPLETED), json!({})),
+                ],
+            ),
+            "{states:?}: each launch's flags, each request's values, then each launch record's, \
+             its opening before its close"
+        );
+    }
+}
+
 /// Spec 105's resume fallback, end to end: given a unit whose re-attempt asks to resume a session
 /// the agent host no longer holds, ending `ending` with no `system/init`, when `rigger run` drives
 /// it, then that launch closes `interrupted` with no liveness fault, one fresh launch lands at the

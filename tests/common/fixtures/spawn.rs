@@ -360,6 +360,14 @@ pub fn stand_in_launches(dir: &std::path::Path) -> Vec<StandInLaunch> {
     launches
 }
 
+/// The spawn each of `launches` ran as, with the [`chosen_flags`] it was started with.
+pub fn launch_flags(launches: &[StandInLaunch]) -> Vec<(&str, Vec<(&str, &str)>)> {
+    launches
+        .iter()
+        .map(|launch| (launch.spawn.as_str(), chosen_flags(&launch.argv)))
+        .collect()
+}
+
 /// The task the one launch of `spawn` recorded under `dir` was served, its first user message's
 /// content ([`first_message_task`]): panics naming the spawns on record unless exactly one launch
 /// ran as `spawn` and its arm recorded the message.
