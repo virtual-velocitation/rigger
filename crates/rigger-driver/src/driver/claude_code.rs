@@ -3159,6 +3159,25 @@ mod tests {
         out.lines().map(str::to_string).collect()
     }
 
+    /// Launch `agent` as `o` on a host whose binary does not exist: the error the launch fails
+    /// with, and what it recorded on `o`'s run before it failed.
+    fn launch_on_a_missing_host(
+        agent: &AgentDef,
+        o: &SpawnOpts,
+    ) -> (Error, Vec<crate::eventstore::Event>) {
+        let driver = Driver {
+            host: "/definitely/does/not/exist/claude-xyz".into(),
+            rigger_bin: "rigger".to_string(),
+            ..Driver::default()
+        };
+        let store = Store::open(":memory:").unwrap();
+        let err = match driver.launch(agent, "do the thing", o, &store) {
+            Ok(_) => panic!("spawning a nonexistent binary must fail"),
+            Err(e) => e,
+        };
+        (err, crate::progress::read_run(&store, &o.run_id).unwrap())
+    }
+
     #[test]
     fn launch_records_before_the_child_starts_even_when_spawn_fails() {
         // spec 104 criterion 1: the ordering IS the criterion. Point `bin` at a path
@@ -3167,23 +3186,13 @@ mod tests {
         // attempt, not after a successful one. The record names the directory the launch was
         // to run in (spec 105): the next supervisor start reaps that directory as it closes the
         // record this failed spawn left open.
-        let driver = Driver {
-            host: "/definitely/does/not/exist/claude-xyz".into(),
-            rigger_bin: "rigger".to_string(),
-            ..Driver::default()
-        };
-        let store = Store::open(":memory:").unwrap();
         let mut o = opts("u104-launch/implementer#0");
         o.run_id = "run-1".to_string();
         o.dir = "/definitely/does/not/exist/scratch/u104-launch".to_string();
 
-        let err = match driver.launch(&AgentDef::default(), "do the thing", &o, &store) {
-            Ok(_) => panic!("spawning a nonexistent binary must fail"),
-            Err(e) => e,
-        };
+        let (err, recorded) = launch_on_a_missing_host(&AgentDef::default(), &o);
         assert!(err.0.contains("u104-launch/implementer#0"), "{}", err.0);
 
-        let recorded = crate::progress::read_run(&store, "run-1").unwrap();
         assert_eq!(
             recorded.len(),
             1,
@@ -3198,6 +3207,64 @@ mod tests {
             ("/definitely/does/not/exist/scratch/u104-launch", None),
             "the open record names the directory the launch was to run in"
         );
+    }
+
+    /// A launch's opening record carries the model of its attempt, the fallback model, the effort
+    /// and who chose them, as the launched agent gives them and an empty one left off; a record
+    /// written without any of the four reads each as empty.
+    #[test]
+    fn a_launch_records_the_chosen_values_it_runs_on() {
+        let rows = [
+            (
+                "every value set, on the second attempt",
+                AgentDef {
+                    model_ladder: vec!["model-0".into(), "model-1".into()],
+                    fallback_model: "fallback".into(),
+                    effort: "effort".into(),
+                    chooser: "chooser".into(),
+                    ..AgentDef::default()
+                },
+                1,
+                serde_json::json!({
+                    "model": "model-1",
+                    "fallback_model": "fallback",
+                    "effort": "effort",
+                    "chosen_by": "chooser",
+                }),
+            ),
+            (
+                "nothing set",
+                AgentDef::default(),
+                0,
+                serde_json::json!({ "chosen_by": "host default" }),
+            ),
+        ];
+        for (name, agent, attempt, chosen) in rows {
+            let mut o = opts("u/implementer#0");
+            o.attempt = attempt;
+            let (_, recorded) = launch_on_a_missing_host(&agent, &o);
+            let [opening] = recorded.as_slice() else {
+                panic!("{name}: one opening record: {recorded:?}");
+            };
+            let mut body: serde_json::Map<String, serde_json::Value> =
+                serde_json::from_slice(&opening.data).unwrap();
+            let written: serde_json::Map<_, _> = ["model", "fallback_model", "effort", "chosen_by"]
+                .into_iter()
+                .filter_map(|field| body.remove_entry(field))
+                .collect();
+            assert_eq!(serde_json::Value::Object(written), chosen, "{name}");
+            let older: SpawnLaunched = serde_json::from_value(body.into()).unwrap();
+            assert_eq!(
+                [
+                    &older.model,
+                    &older.fallback_model,
+                    &older.effort,
+                    &older.chosen_by
+                ],
+                ["", "", "", ""],
+                "{name}: a record written without them"
+            );
+        }
     }
 
     #[test]

@@ -3105,7 +3105,8 @@ impl Fixture {
     }
 
     /// The open record of [`RESUMED_SPAWN`]'s launch `launch` as `session`, naming the
-    /// [`launch_dir`](Self::launch_dir) it ran in.
+    /// [`launch_dir`](Self::launch_dir) it ran in and, for an agent that states no model and no
+    /// effort, the host's default as what chose them.
     fn opened(&self, launch: u32, session: &str, resumed_from: Option<&str>) -> SpawnLaunched {
         SpawnLaunched {
             spawn: RESUMED_SPAWN.to_string(),
@@ -3113,6 +3114,7 @@ impl Fixture {
             session_id: session.to_string(),
             resumed_from: resumed_from.map(str::to_string),
             dir: self.launch_dir(),
+            chosen_by: "host default".to_string(),
             ..Default::default()
         }
     }

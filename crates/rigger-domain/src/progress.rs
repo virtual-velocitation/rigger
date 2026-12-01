@@ -729,6 +729,10 @@ mod tests {
             class: None,
             revision: None,
             dir: "/scratch/u104-launch".into(),
+            model: "sonnet".into(),
+            fallback_model: "haiku".into(),
+            effort: "high".into(),
+            chosen_by: "persona".into(),
         };
         assert_stamped_with_its_run(launched, TYPE_SPAWN_LAUNCHED);
     }
@@ -762,6 +766,10 @@ mod tests {
             class: None,
             revision: None,
             dir: String::new(),
+            model: String::new(),
+            fallback_model: String::new(),
+            effort: String::new(),
+            chosen_by: String::new(),
         };
         let ev = launched.to_stamped_event("").unwrap();
         let v: serde_json::Value = serde_json::from_slice(&ev.data).unwrap();
@@ -799,6 +807,10 @@ mod tests {
             class: None,
             revision: None,
             dir: String::new(),
+            model: String::new(),
+            fallback_model: String::new(),
+            effort: String::new(),
+            chosen_by: String::new(),
         };
         let ev = launched.to_stamped_event("run-1").unwrap();
         let back: SpawnLaunched = serde_json::from_slice(&ev.data).unwrap();

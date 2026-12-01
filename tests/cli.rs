@@ -12636,6 +12636,10 @@ fn a_live_runs_launch_is_left_alone_beside_it_and_reconciled_by_the_next_start_o
                 class: None,
                 revision: None,
                 dir: open.dir.clone(),
+                model: "sonnet".to_string(),
+                fallback_model: String::new(),
+                effort: String::new(),
+                chosen_by: "persona".to_string(),
             },
             Some(PathBuf::from(cwd.trim_end())),
         ),
@@ -12707,6 +12711,10 @@ fn a_live_runs_launch_is_left_alone_beside_it_and_reconciled_by_the_next_start_o
                 class: None,
                 revision: None,
                 dir: open.dir.clone(),
+                model: "sonnet".to_string(),
+                fallback_model: String::new(),
+                effort: String::new(),
+                chosen_by: "persona".to_string(),
             }
         )),
         "the restart relaunches the interrupted launch's session at the next ordinal in its dir; \

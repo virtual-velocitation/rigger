@@ -1470,6 +1470,9 @@ mod tests {
         let req = SpawnRequest {
             system_prompt: "persona".into(),
             model: "sonnet".into(),
+            fallback_model: "haiku".into(),
+            effort: "high".into(),
+            chosen_by: "persona".into(),
             tools: vec!["Read".into()],
             dir: "/wt".into(),
             blast_radius: vec!["a.rs".into()],
@@ -1479,6 +1482,26 @@ mod tests {
         let ev = req.to_event().unwrap();
         assert_eq!(ev.type_, TYPE_SPAWN_REQUESTED);
         assert_eq!(SpawnRequest::from_event(&ev).unwrap(), req);
+    }
+
+    /// A request parked without its fallback model, effort and chooser reads each as empty, and
+    /// empty they stay off the wire: it is written back as it was read.
+    #[test]
+    fn a_request_parked_without_the_chosen_values_reads_them_as_empty() {
+        let body = serde_json::json!({
+            "id": "u/implementer#0",
+            "unit": "u",
+            "stage": "implement",
+            "prompt": "prompt",
+            "model": "sonnet",
+        });
+        let parked = Event::new(TYPE_SPAWN_REQUESTED, body.to_string().into_bytes());
+        let req = SpawnRequest::from_event(&parked).unwrap();
+        assert_eq!(
+            [&req.model, &req.fallback_model, &req.effort, &req.chosen_by],
+            ["sonnet", "", "", ""]
+        );
+        assert_eq!(serde_json::to_value(&req).unwrap(), body);
     }
 
     #[test]

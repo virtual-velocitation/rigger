@@ -431,10 +431,12 @@ pub(crate) fn spawn_config_args(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::HelperCopy;
+    use crate::agent::{spawn_request, HelperCopy};
     use crate::prompt_surface::prompt_groups;
     use crate::prompt_surface_fixtures::{assert_renders, GroupPicks};
-    use crate::test_support::{operator_helpers_agents_json, progress_frame, test_spawn_host};
+    use crate::test_support::{
+        implementer_opts, operator_helpers_agents_json, progress_frame, test_spawn_host,
+    };
     use rigger_domain::prompt_surface::fill;
 
     /// The progress frame's groups, `PROGRESS_FRAME` then `PROGRESS_LINE`, with `report` filled
@@ -533,6 +535,138 @@ mod tests {
                 "{}",
                 case.name
             );
+        }
+    }
+
+    /// The agent a driver is given decides what its launch passes and what its parked request
+    /// records: the attempt's model, the fallback model, the effort and who chose them. An empty
+    /// value is left off the argv and off the request, and the cli host passes no
+    /// `--fallback-model` whatever the agent carries.
+    #[test]
+    fn each_launch_passes_and_each_request_records_what_its_agent_carries() {
+        /// The model, fallback and effort flags `args` carries, each with its value, in order.
+        fn chosen(args: &[String]) -> Vec<(&str, &str)> {
+            args.windows(2)
+                .map(|pair| (pair[0].as_str(), pair[1].as_str()))
+                .filter(|(flag, _)| ["--model", "--fallback-model", "--effort"].contains(flag))
+                .collect()
+        }
+        struct Case {
+            name: &'static str,
+            agent: AgentDef,
+            attempt: u32,
+            headless: Vec<(&'static str, &'static str)>,
+            cli: Vec<(&'static str, &'static str)>,
+            request: serde_json::Value,
+        }
+        let cases = [
+            Case {
+                name: "nothing set",
+                agent: AgentDef::default(),
+                attempt: 0,
+                headless: vec![],
+                cli: vec![],
+                request: serde_json::json!({ "chosen_by": "host default" }),
+            },
+            Case {
+                name: "a model alone",
+                agent: AgentDef {
+                    model: "model".into(),
+                    ..AgentDef::default()
+                },
+                attempt: 1,
+                headless: vec![("--model", "model")],
+                cli: vec![("--model", "model")],
+                request: serde_json::json!({ "model": "model", "chosen_by": "persona" }),
+            },
+            Case {
+                name: "a ladder alone, on its second attempt",
+                agent: AgentDef {
+                    model_ladder: vec!["rung-0".into(), "rung-1".into()],
+                    ..AgentDef::default()
+                },
+                attempt: 1,
+                headless: vec![("--model", "rung-1")],
+                cli: vec![("--model", "rung-1")],
+                request: serde_json::json!({ "model": "rung-1", "chosen_by": "persona" }),
+            },
+            Case {
+                name: "a fallback model alone",
+                agent: AgentDef {
+                    fallback_model: "fallback".into(),
+                    ..AgentDef::default()
+                },
+                attempt: 0,
+                headless: vec![("--fallback-model", "fallback")],
+                cli: vec![],
+                request: serde_json::json!({
+                    "fallback_model": "fallback",
+                    "chosen_by": "host default",
+                }),
+            },
+            Case {
+                name: "an effort alone",
+                agent: AgentDef {
+                    effort: "effort".into(),
+                    ..AgentDef::default()
+                },
+                attempt: 0,
+                headless: vec![("--effort", "effort")],
+                cli: vec![("--effort", "effort")],
+                request: serde_json::json!({ "effort": "effort", "chosen_by": "persona" }),
+            },
+            Case {
+                name: "a chooser alone",
+                agent: AgentDef {
+                    chooser: "chooser".into(),
+                    ..AgentDef::default()
+                },
+                attempt: 0,
+                headless: vec![],
+                cli: vec![],
+                request: serde_json::json!({ "chosen_by": "chooser" }),
+            },
+            Case {
+                name: "every value set",
+                agent: AgentDef {
+                    model: "model".into(),
+                    fallback_model: "fallback".into(),
+                    effort: "effort".into(),
+                    chooser: "chooser".into(),
+                    ..AgentDef::default()
+                },
+                attempt: 0,
+                headless: vec![
+                    ("--model", "model"),
+                    ("--fallback-model", "fallback"),
+                    ("--effort", "effort"),
+                ],
+                cli: vec![("--model", "model"), ("--effort", "effort")],
+                request: serde_json::json!({
+                    "model": "model",
+                    "fallback_model": "fallback",
+                    "effort": "effort",
+                    "chosen_by": "chooser",
+                }),
+            },
+        ];
+        for case in cases {
+            let (agent, persona) = (&case.agent, SystemPromptFile::default());
+            let opts = SpawnOpts {
+                attempt: case.attempt,
+                ..implementer_opts("u/implementer#0")
+            };
+            let session = LaunchSession::fresh();
+            let headless =
+                claude_code::build_args(agent, &persona, &opts, &session, "rigger", &[]).unwrap();
+            assert_eq!(chosen(&headless), case.headless, "{}: headless", case.name);
+            let cli = cli::build_args(agent, &persona, &opts, &session, "rigger").unwrap();
+            assert_eq!(chosen(&cli), case.cli, "{}: cli", case.name);
+            let mut request = serde_json::to_value(spawn_request(agent, "task", &opts)).unwrap();
+            request.as_object_mut().unwrap().retain(|field, _| {
+                ["model", "fallback_model", "effort", "chosen_by"].contains(&field.as_str())
+            });
+            assert_eq!(request, case.request, "{}: the request", case.name);
         }
     }
 

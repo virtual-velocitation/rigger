@@ -1041,14 +1041,16 @@ mod tests {
 
     /// The request a spawn parks is derived from its options and its agent alone: every field the
     /// options carry, the build cache as its `cargo_target_dir`, the agent's model rung for the
-    /// attempt, its fan-out-stripped tools and its wall-clock bound - and nothing else of the
-    /// options (isolation, env, settings), so a `CARGO_TARGET_DIR` the environment carries is
-    /// never read as the build location.
+    /// attempt, its fallback model, its effort and who chose them, its fan-out-stripped tools and
+    /// its wall-clock bound - and nothing else of the options (isolation, env, settings), so a
+    /// `CARGO_TARGET_DIR` the environment carries is never read as the build location.
     #[test]
     fn a_parked_request_is_derived_from_its_spawn_options_and_its_agent() {
         let agent = AgentDef {
             id: "critic".into(),
             model_ladder: vec!["sonnet".into(), "opus".into()],
+            fallback_model: "haiku".into(),
+            effort: "high".into(),
             tools: vec!["Read".into(), "Agent".into(), "Glob".into()],
             max_wall_clock: Some(900),
             prompt: "the persona".into(),
@@ -1083,6 +1085,9 @@ mod tests {
                 prompt: "the task".into(),
                 system_prompt: "the system prompt".into(),
                 model: "opus".into(),
+                fallback_model: "haiku".into(),
+                effort: "high".into(),
+                chosen_by: "persona".into(),
                 tools: vec!["Read".into(), "Glob".into()],
                 dir: "/work/u".into(),
                 blast_radius: vec!["src/a.rs".into()],

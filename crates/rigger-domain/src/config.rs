@@ -1929,6 +1929,48 @@ mod tests {
         }
     }
 
+    /// A persona's `effort:` is a text: a scalar's own, a tagged value's as the value it tags, and
+    /// empty for an absent key, a null, a sequence or a mapping, none of which fails the load. A
+    /// doubled key fails it, `effort` itself as any other field and one inside its mapping alike.
+    #[test]
+    fn a_persona_reads_its_effort_as_text_and_empty_when_it_is_no_scalar() {
+        for (front, effort) in [
+            ("", Ok("")),
+            ("effort: high", Ok("high")),
+            ("effort: '3'", Ok("3")),
+            ("effort: 3", Ok("3")),
+            ("effort: 2.50", Ok("2.5")),
+            ("effort: true", Ok("true")),
+            ("effort: !level high", Ok("high")),
+            ("effort: !level 3", Ok("3")),
+            ("effort: !level [high]", Ok("")),
+            ("effort:", Ok("")),
+            ("effort: ~", Ok("")),
+            ("effort: ''", Ok("")),
+            ("effort: [high, low]", Ok("")),
+            ("effort: { level: high }", Ok("")),
+            (
+                "effort: high\neffort: low",
+                Err("config: frontmatter: duplicate field `effort`"),
+            ),
+            (
+                "effort: { level: high, level: low }",
+                Err(
+                    "config: frontmatter: effort: duplicate entry with key \"level\" \
+                     at line 2 column 9",
+                ),
+            ),
+        ] {
+            let persona = format!("---\nid: a\n{front}\n---\nThe role.\n");
+            let read = parse_agent(persona.as_bytes());
+            assert_eq!(
+                read.map(|agent| agent.effort).map_err(|e| e.to_string()),
+                effort.map(str::to_string).map_err(str::to_string),
+                "{front:?}"
+            );
+        }
+    }
+
     /// THE EXTRACTORS KEY parses into the workflow's declared map: absent is the empty map, a
     /// declaration is its name, extensions and run as written, and a field an extractor does not
     /// take is refused at its dotted path.
