@@ -23574,10 +23574,10 @@ mod tests {
     fn a_late_re_emit_never_mutates_an_integrated_or_terminal_unit() {
         // spec 31 crit 3. crit 1 lets a PROPOSED unit FOLD a same-id re-emit. This test PINS
         // the guard on that fold, `!integrated && !terminal`: a same-id re-emit of a unit in
-        // either set is IGNORED - the stage's `needs` stay UNCHANGED. `harvest_proposed` runs
-        // only AFTER a wave completes, and the wave `terminal.insert`s every stage it ran, so
-        // a unit this process started is in `terminal` by the next harvest. A unit an earlier
-        // process started and did not end is in neither set, so its re-emit folds
+        // either set is IGNORED - the stage's `needs` stay UNCHANGED. No harvest runs inside a
+        // wave, and a wave `terminal.insert`s every stage it ran, so a unit this process
+        // started is in `terminal` by the next harvest. A unit an earlier process started and
+        // did not end is in neither set, so its re-emit folds
         // (`harvest_sets_a_units_choices_and_lays_each_refines_over_them_per_agent_id`).
         //
         // The u-a re-emit here (an added `needs` edge on u-b) would fold onto a NOT-settled
