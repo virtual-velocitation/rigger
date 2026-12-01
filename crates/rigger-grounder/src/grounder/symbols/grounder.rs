@@ -18,8 +18,9 @@ use rigger_domain::code_view::{
     CodeView, Compared, DefRef, FactsView, FileRef, Head, MentionRef, OpenCodeView, Tests,
 };
 use rigger_domain::composed::Label;
-use rigger_domain::contextgraph::query::path_leaf;
-use rigger_domain::resolve::is_impl;
+use rigger_domain::contextgraph::query::{path_leaf, placeholder_id};
+use rigger_domain::resolve::{is_impl, Hop, Pool, Resolver};
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
@@ -122,11 +123,7 @@ impl Symbols {
             }
             served.into_iter().for_each(&mut add);
         }
-        let mut named: Vec<Vec<&str>> = terms
-            .names
-            .iter()
-            .map(|n| definers(sight, &n.name))
-            .collect();
+        let mut named: Vec<Vec<&str>> = terms.names.iter().map(|n| definers(sight, n)).collect();
         named.sort_by_key(Vec::len);
         named.into_iter().flatten().for_each(&mut add);
         let words = query_terms(query);
@@ -172,6 +169,8 @@ struct Sight<'v> {
     compared: Compared,
     /// Whether this sight serves the withheld code files instead: what a read counts as withheld.
     inverted: bool,
+    /// The view's resolver, built on the first read that needs it ([`Self::resolver`]).
+    resolver: OnceCell<Resolver<'v>>,
 }
 
 impl<'v> Sight<'v> {
@@ -180,6 +179,7 @@ impl<'v> Sight<'v> {
             view,
             compared,
             inverted: false,
+            resolver: OnceCell::new(),
         }
     }
 
@@ -190,7 +190,13 @@ impl<'v> Sight<'v> {
             view: self.view,
             compared: self.compared,
             inverted: true,
+            resolver: OnceCell::new(),
         }
+    }
+
+    /// The resolver of the view: the one home of the qualifier rule this read applies.
+    fn resolver(&self) -> &Resolver<'v> {
+        self.resolver.get_or_init(|| Resolver::new(self.view))
     }
 
     /// Whether every code file is withheld from this read: the worktree cannot be compared, so a
@@ -435,10 +441,23 @@ fn held_in_tree(root: &Path, term: &str) -> bool {
         && root.join(term).is_file()
 }
 
-/// The files that define `name`, product code before test code, each group in path order.
-fn definers<'v>(sight: &Sight<'v>, name: &str) -> Vec<&'v str> {
+/// The files that define `named`, product code before test code, each group in path order: for a
+/// qualified name, those its qualifier keeps ([`Resolver::down_hop`]), else, when it keeps none,
+/// every definer of its leaf.
+fn definers<'v>(sight: &Sight<'v>, named: &Named) -> Vec<&'v str> {
+    let kept: BTreeSet<&'v str> = if named.text == named.name {
+        BTreeSet::new()
+    } else {
+        let qualified = placeholder_id("", &named.text);
+        (sight.resolver().down_hop(&qualified, Pool::All))
+            .map_or_else(Vec::new, Hop::into_vec)
+            .into_iter()
+            .map(|c| c.file)
+            .collect()
+    };
     let mut files: BTreeMap<&'v str, bool> = BTreeMap::new();
-    for d in sight.defs_named(name) {
+    let defs = sight.defs_named(&named.name);
+    for d in defs.filter(|d| kept.is_empty() || kept.contains(d.file.path)) {
         let test = files
             .entry(d.file.path)
             .or_insert(d.file.scope == Scope::Test);
@@ -1772,6 +1791,25 @@ mod tests {
             "`run` before `apply_damage`",
             &["combat.rs", "r1.rs", "r2.rs", "r3.rs"],
             "the one-definer name seeds before the three-definer name, all four seed",
+        );
+        /// A qualified name seeds the definer its qualifier keeps, never every definer of its
+        /// leaf.
+        seed_resolves_a_qualified_name_to_its_own_definer: assert_seed(
+            &[
+                ("conn.rs", "pub struct Conn;\nimpl Conn {\n    pub fn open() {}\n}\n"),
+                ("file.rs", "pub fn open() {}\n"),
+                ("store.rs", "pub struct Store;\nimpl Store {\n    pub fn open() {}\n}\n"),
+            ],
+            "`Store::open` reads the log",
+            &["store.rs"],
+            "the qualifier keeps its own definer",
+        );
+        /// A qualified name whose qualifier keeps no definer seeds every definer of its leaf.
+        seed_keeps_every_leaf_definer_when_the_qualifier_keeps_none: assert_seed(
+            &[("a.rs", "pub fn open() {}\n"), ("b.rs", "pub fn open() {}\n")],
+            "`Cursor::open` reads the log",
+            &["a.rs", "b.rs"],
+            "a qualifier naming nothing narrows nothing",
         );
     }
 
