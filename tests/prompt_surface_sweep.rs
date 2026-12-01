@@ -352,6 +352,7 @@ const ALLOW_LIST: &[Allowed] = &[
             "{cmd}: {n} spec-referenced path(s) are absent from the base",
             "# Rigger: no runs recorded yet (run `rigger run` to start a",
             "{:.1}% of grounded units stay co-schedulable (wave-paralleli",
+            "partition not declared: no stage asks for by-blast-radius, s",
             "; {} of {} grounded units name no code (an empty radius runs",
             "  first-pass yield   {:.1}% ({}/{} units clean on the first",
             "  escalation rate    {:.1}% ({}/{} units escalated to a huma",

@@ -13420,6 +13420,7 @@ impl RunCtx<'_> {
                 "precise": seed,
                 "safe": radius.safe,
                 "index_stamp": stamp,
+                "partitioned": self.partitions_by_blast(st),
             }),
         )
     }
@@ -48697,6 +48698,62 @@ stage "implement" adjudicator "adj" failed
             v["index_stamp"], stamped.stamp,
             "the audit records the stamp of the read that grounded the radius"
         );
+    }
+
+    /// The radius audit records whether the unit's stage partitions by blast radius (its own
+    /// `partition`, else `defaults.partition`), so a run's report can tell a declared partition
+    /// from none. Under a real `Symbols` grounder, so it needs the `symbols` feature.
+    #[cfg(feature = "symbols")]
+    #[test]
+    fn the_audit_records_whether_the_stage_partitions_by_blast_radius() {
+        use crate::grounder::symbols::grounder::Symbols;
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("def.rs"), "fn target() {}\n").unwrap();
+        let symbols = Symbols::in_directory(dir.path().to_str().unwrap());
+        // (the stage's own partition, `defaults.partition`, the recorded `partitioned`)
+        let rows = [
+            ("", "", false),
+            ("", "by-blast-radius", true),
+            ("by-blast-radius", "", true),
+        ];
+        for (own, default, partitioned) in rows {
+            let st = Stage {
+                name: "u".into(),
+                coverage: "`target`".into(),
+                partition: own.into(),
+                ..Default::default()
+            };
+            let mut cfg = Config::default();
+            cfg.workflow.defaults.partition = default.into();
+            let store = Store::open(":memory:").unwrap();
+            let driver = Stub::new();
+            let deps = Deps {
+                store: &store,
+                driver: &driver,
+                gates: &ExecRunner,
+                run_branch: None,
+                repo: String::new(),
+                grounder: Some(&symbols),
+                graph: None,
+                criteria: Vec::new(),
+                log: &|_| {},
+                check_emit: &crate::contextgraph::check_emit,
+                spawn_host: test_spawn_host(),
+                code_store: None,
+                context: None,
+            };
+            let ctx = RunCtx::for_test(&cfg, &deps);
+            let stamped = ctx.grounded_blast_radius_stamped(&st, None);
+            ctx.record_blast_radius(&st, 0, &stamped).unwrap();
+            let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
+            let audit = events
+                .iter()
+                .find(|e| e.type_ == TYPE_BLAST_RADIUS_COMPUTED)
+                .expect("a BlastRadiusComputed audit is emitted under the symbols grounder");
+            let v: Value = serde_json::from_slice(&audit.data).unwrap();
+            assert_eq!(v["partitioned"], partitioned, "{own:?} over {default:?}");
+        }
     }
 
     /// A grounder whose prompt seed differs from its whole-text `ground` match, so a test shows

@@ -2587,12 +2587,22 @@ const NO_RUNS_MESSAGE: &str =
 /// `None` because no `BlastRadiusComputed` audit was recorded, which is the shipped non-symbols
 /// default. Both operator surfaces then omit the line, so default output is byte-for-byte unchanged.
 ///
+/// When the recorded radii say no stage asked for a `by-blast-radius` partition, it says the
+/// partition was not declared instead of a share, since no radius held a unit apart.
+///
 /// When measured it reports the share of grounded units that stay co-schedulable (the
 /// wave-parallelism the fleet retained), with no threshold. Units whose radius is empty (their criterion names no code) are
 /// counted on the line, since under the partition each runs alone and so lowers the share by
 /// construction.
 fn parallelism_retention_line(m: &Metrics) -> Option<String> {
     let retention = m.parallelism_retention?;
+    if m.partitioned == Some(false) {
+        return Some(format!(
+            "partition not declared: no stage asks for by-blast-radius, so the radii of {} \
+             grounded units held none apart",
+            m.grounded_units
+        ));
+    }
     let mut line = format!(
         "{:.1}% of grounded units stay co-schedulable (wave-parallelism retained)",
         retention * 100.0,
@@ -12179,6 +12189,34 @@ mod tests {
             !none_empty.contains("name no code"),
             "no empty radius, no count: {none_empty}"
         );
+    }
+
+    /// A run whose recorded radii were taken under no declared partition says so instead of a
+    /// share, since no radius held a unit apart; a declared partition, or a log whose radii do
+    /// not record the fact, keeps the share.
+    #[test]
+    fn parallelism_retention_line_says_when_no_partition_was_declared() {
+        let line = |partitioned| {
+            parallelism_retention_line(&Metrics {
+                parallelism_retention: Some(0.5),
+                grounded_units: 4,
+                partitioned,
+                ..Default::default()
+            })
+            .expect("a measured retention yields a line")
+        };
+        assert_eq!(
+            line(Some(false)),
+            "partition not declared: no stage asks for by-blast-radius, so the radii of 4 \
+             grounded units held none apart"
+        );
+        for partitioned in [Some(true), None] {
+            assert!(
+                line(partitioned).starts_with("50.0% of grounded units stay co-schedulable"),
+                "{partitioned:?}: {}",
+                line(partitioned)
+            );
+        }
     }
 
     /// A run whose `lens:sdet` finding survival reads `raised`/`upheld` across `adjudications`
