@@ -969,6 +969,62 @@ impl Defaults {
     }
 }
 
+/// What one agent of a unit was chosen to run at: the `models`, the one to run on first and the
+/// rest in the order they replace it, and the `effort`, each empty when the choice leaves it
+/// unstated. `why` is the chooser's one-sentence reason and `by` names the chooser.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunAt {
+    pub models: Vec<String>,
+    pub effort: String,
+    pub why: String,
+    pub by: String,
+}
+
+impl RunAt {
+    /// The choices `value` states, a JSON object of agent id to `{models, effort, why}`. Each
+    /// field is read on its own: `models` when it is an array of strings, its empty ones
+    /// skipped, and `effort` and `why` when each is a string. An entry that states no model and
+    /// no effort is dropped, and so is any other shape, without refusing the rest. `by` is the
+    /// caller's, never the value's.
+    #[cfg_attr(all(feature = "core", not(feature = "store")), allow(dead_code))] // only called from the store-gated half under core-only
+    pub fn read_map(value: &serde_json::Value, by: &str) -> RunAtMap {
+        use serde_json::Value;
+        let text = |field: &Value| field.as_str().unwrap_or_default().to_string();
+        let entries = value.as_object().into_iter().flatten();
+        let choices = entries.filter_map(|(agent, entry)| {
+            let models: Option<Vec<&str>> = entry["models"]
+                .as_array()
+                .and_then(|models| models.iter().map(Value::as_str).collect());
+            let choice = RunAt {
+                models: models
+                    .into_iter()
+                    .flatten()
+                    .filter(|model| !model.is_empty())
+                    .map(str::to_string)
+                    .collect(),
+                effort: text(&entry["effort"]),
+                why: text(&entry["why"]),
+                by: by.to_string(),
+            };
+            let stated = !choice.models.is_empty() || !choice.effort.is_empty();
+            stated.then(|| (agent.clone(), choice))
+        });
+        RunAtMap(choices.collect())
+    }
+}
+
+/// The choices in force for a unit, keyed by agent id.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RunAtMap(pub BTreeMap<String, RunAt>);
+
+impl RunAtMap {
+    /// Replace the entry of each id `later` holds, whole, and keep every other id's.
+    #[cfg_attr(all(feature = "core", not(feature = "store")), allow(dead_code))] // only called from the store-gated half under core-only
+    pub fn lay_over(&mut self, later: RunAtMap) {
+        self.0.extend(later.0);
+    }
+}
+
 /// Stage is one node of the workflow DAG.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1078,6 +1134,12 @@ pub struct Stage {
     /// workflow-authored stage.
     #[serde(skip)]
     pub unmatched_fanout_proposal: bool,
+    /// What this unit's agents were chosen to run at. Set by `harvest_proposed` (never
+    /// authored, hence `serde(skip)`) from the unit's proposals, each refine's choices laid
+    /// over the ones before it ([`RunAtMap::lay_over`]). Empty for every workflow-authored
+    /// stage, and for a unit none of whose proposals taken stated one.
+    #[serde(skip)]
+    pub run_at: RunAtMap,
 }
 
 impl AgentDef {
@@ -1347,6 +1409,20 @@ impl Workflow {
         } else {
             &st.review
         }
+    }
+
+    /// The agents a unit built from the template stage `st` runs, each once at its first
+    /// position: the stage's own, then its review panel's ([`Self::effective_review_panel`],
+    /// its light tier included), then the declared test author.
+    #[cfg_attr(all(feature = "core", not(feature = "store")), allow(dead_code))] // only called from the store-gated half under core-only
+    pub fn unit_agent_ids(&self, st: &Stage) -> Vec<String> {
+        let author = self.defaults.declared_test_author();
+        first_seen(
+            st.own_agents()
+                .map(|(_, id)| id.to_string())
+                .chain(self.effective_review_panel(st).agent_ids())
+                .chain(author.map(str::to_string)),
+        )
     }
 
     /// Whether the always-on dash auto-ensure is enabled for this workflow (spec 50, criterion

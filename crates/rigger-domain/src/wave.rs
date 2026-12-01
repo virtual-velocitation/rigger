@@ -301,11 +301,11 @@ pub fn unit_slug(n: usize, criterion: &str) -> String {
 /// so a unit is run, gated, integrated, scheduled, reviewed, paused, raced and retried as its
 /// template declares whichever way it reached the DAG; a setting the template leaves unset
 /// stays unset on the unit, which then reads the run's `defaults`. Every other field starts at
-/// its default: the unit's own name, needs and coverage are set per unit, `strategy` and
-/// `produces` would make it a template or a producer, `agents`, `adversary` and `adjudicator`
-/// belong to a standalone review stage (a unit's panel is `review`), and the rest is the run's
-/// per-unit bookkeeping. The destructure names every field, so a field added to [`Stage`] does
-/// not compile here until it is classified.
+/// its default: the unit's own name, needs, coverage and `run_at` are set per unit, `strategy`
+/// and `produces` would make it a template or a producer, `agents`, `adversary` and
+/// `adjudicator` belong to a standalone review stage (a unit's panel is `review`), and the rest
+/// is the run's per-unit bookkeeping. The destructure names every field, so a field added to
+/// [`Stage`] does not compile here until it is classified.
 pub fn inherited_shape(template: &Stage) -> Stage {
     let Stage {
         agent,
@@ -328,6 +328,7 @@ pub fn inherited_shape(template: &Stage) -> Stage {
         criterion_id: _,
         episode: _,
         unmatched_fanout_proposal: _,
+        run_at: _,
     } = template.clone();
     Stage {
         agent,

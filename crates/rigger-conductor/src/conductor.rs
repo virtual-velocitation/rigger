@@ -13,7 +13,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::budget::{self, BuildBudget};
-use crate::config::{AgentDef, Config, LaterRounds, RegenerateRule, ReviewStep, Stage};
+use crate::config::{
+    AgentDef, Config, LaterRounds, RegenerateRule, ReviewStep, RunAt, RunAtMap, Stage,
+};
 use crate::config_store;
 use crate::contextgraph::{self, Graph, OpenGraph, RecordFold};
 #[cfg(test)]
@@ -3555,7 +3557,14 @@ struct UnitProposed {
     /// id is the natural choice) - that it is PERSISTED ON THE EVENT is not.
     #[serde(default)]
     episode: String,
+    /// What the planner chose the unit's agents to run at, read by [`RunAt::read_map`]. Kept as
+    /// raw JSON so a malformed choice never costs its proposal.
+    #[serde(default)]
+    run_at: Value,
 }
+
+/// Who a choice is by ([`RunAt::by`]) when the proposal stating it carries no spawn stamp.
+const PROPOSAL_CHOOSER: &str = "proposal";
 
 /// The replayable TRAJECTORY of a completed run (spec 13, unit 2 - trajectory replay/eval):
 /// the events recording what the WORLD did during the run - each agent's recorded
@@ -13213,15 +13222,17 @@ impl RunCtx<'_> {
         self.template_shape().agent
     }
 
-    /// The planner's refine protocol, with the run's acceptance criteria and the implementer agent
-    /// id filled in. Empty for a non-producer stage.
+    /// The planner's refine protocol, with the run's acceptance criteria, the implementer agent id
+    /// and the agent ids of a unit the fan-out template shapes filled in. Empty for a
+    /// non-producer stage.
     fn plan_protocol(&self, st: &Stage) -> String {
         if !is_producer(st) {
             return String::new();
         }
+        let unit_agents = self.cfg.workflow.unit_agent_ids(&self.template_shape());
         format!(
             "\n\n{}\n",
-            render_plan_protocol(&self.implementer_agent(), &self.deps.criteria)
+            render_plan_protocol(&self.implementer_agent(), &unit_agents, &self.deps.criteria)
         )
     }
 
@@ -14403,7 +14414,8 @@ impl RunCtx<'_> {
             // to keep working - so a hand-authored/seam-tested event, or a future
             // producer with its own reason to author an identity, with no META_SPAWN
             // stamp still resolves exactly as before.
-            if let Some(spawn) = e.meta.get(META_SPAWN).filter(|s| !s.is_empty()) {
+            let stamp = e.meta.get(META_SPAWN).filter(|s| !s.is_empty());
+            if let Some(spawn) = stamp {
                 u.episode = spawn.clone();
             }
             // Register this proposal's episode's rank the moment its FIRST event is
@@ -14419,16 +14431,18 @@ impl RunCtx<'_> {
             if u.id.is_empty() {
                 continue;
             }
+            // By the stamp alone: `u.episode` falls back to the payload, which names no chooser.
+            let run_at = RunAt::read_map(&u.run_at, stamp.map_or(PROPOSAL_CHOOSER, String::as_str));
             // Update-in-place on a same-id re-emit (spec 31 crit 1). A `UnitProposed`
             // whose id already names a stage is a REFINEMENT, never a second unit: FOLD
-            // its re-emitted text, `needs` (with the plan-critique gate-hold re-applied)
-            // and gates into that ONE stage instead of skipping. Before this, the re-emit
-            // hit the `proposed.contains` short-circuit and was dropped, so a same-id refine
-            // never "took" and the planner had to mint a NEW id, ADDING a second unit per
-            // criterion - the rule-7 duplicate-ownership the loop could not clear.
+            // its re-emitted text, `needs` (with the plan-critique gate-hold re-applied),
+            // `run_at` and gates into that ONE stage instead of skipping. Before this, the
+            // re-emit hit the `proposed.contains` short-circuit and was dropped, so a same-id
+            // refine never "took" and the planner had to mint a NEW id, ADDING a second unit
+            // per criterion - the rule-7 duplicate-ownership the loop could not clear.
             //
             // We fold ONLY when the id names an actual PROPOSED unit (already in
-            // `proposed`) that has not started/integrated/reached a terminal state. Two
+            // `proposed`) that this harvest holds neither integrated nor terminal. Two
             // guards, both load-bearing:
             //   - `proposed.contains(&u.id)`: a same-id proposal can only REFINE a unit
             //     that came from a prior `UnitProposed` this run. A collision with a
@@ -14438,8 +14452,12 @@ impl RunCtx<'_> {
             //     into the gate would clobber its fan-out hold (`with_gate_hold` adds
             //     nothing when the id IS the gate), and the add path below must never
             //     `stages.insert` over a reserved stage.
-            //   - `!integrated && !terminal`: a started/integrated/terminal stage is NEVER
-            //     mutated, so a late refinement can never disturb work already in flight.
+            //   - `!integrated && !terminal`: a late refinement never changes a unit whose
+            //     work is over, nor one a wave of this process ran. A unit an earlier process
+            //     started and did not end is in neither set, nor is one a compensation just
+            //     cleared, so the next harvest takes its refine and the unit reads it when it
+            //     is next entered. No harvest runs inside a wave, so none changes a unit while
+            //     it runs.
             //
             // THE TEXT FOLD: the refine's text resolves exactly as a first proposal's does
             // ([`RunCtx::resolve_served_criterion`]; unmatched text stays raw, the add
@@ -14455,9 +14473,10 @@ impl RunCtx<'_> {
             // [`unit_of_gate_key`] never reads it as a gate key). A refine with no text keeps
             // the unit's text.
             //
-            // Re-folding on a later harvest is idempotent: it REPLACES `needs` and the text
-            // with the same values (never appends), and the log's later refine is folded
-            // last, so an identical event sequence rebuilds an identical DAG.
+            // Re-folding on a later harvest is idempotent: it REPLACES `needs`, the text and
+            // each agent's `run_at` entry with the same values (never appends), and the log's
+            // later refine is folded last, so an identical event sequence rebuilds an identical
+            // DAG.
             if stages.contains_key(&u.id) {
                 if proposed.contains(&u.id)
                     && !integrated.contains(&u.id)
@@ -14470,6 +14489,7 @@ impl RunCtx<'_> {
                     });
                     if let Some(existing) = stages.get_mut(&u.id) {
                         existing.needs = refined_needs;
+                        existing.run_at.lay_over(run_at);
                         match refined_text {
                             Some((served, text)) if served == existing.criterion_id => {
                                 existing.coverage = text;
@@ -14739,6 +14759,7 @@ impl RunCtx<'_> {
                     // of the same rank this proposal was just ranked by above.
                     episode: u.episode,
                     unmatched_fanout_proposal,
+                    run_at,
                     // The rest of the template's inherited shape (its `on_pass`,
                     // `partition`, `review`, `autonomy`, `speculation_width` and
                     // `max_retries`), on both branches, as a baseline carries it.
@@ -15013,8 +15034,9 @@ fn emit_protocol() -> String {
 /// baseline implement unit per acceptance criterion, which the planner REFINES; each
 /// refinement is a `UnitProposed` carrying the spec criterion it serves. Its groups' `{criteria}`
 /// slot holds the run's acceptance `criteria`, one line each ([`PLAN_NO_CRITERIA`] when there is
-/// none) and `{implementer}` the `implementer` agent id the conductor assigned the baseline.
-fn render_plan_protocol(implementer: &str, criteria: &[String]) -> String {
+/// none), `{implementer}` the `implementer` agent id the conductor assigned the baseline and
+/// `{agents}` the agent ids of a unit, `agents`, whose group is left out when there is none.
+fn render_plan_protocol(implementer: &str, agents: &[String], criteria: &[String]) -> String {
     let criteria = if criteria.is_empty() {
         PLAN_NO_CRITERIA.to_string()
     } else {
@@ -15028,6 +15050,11 @@ fn render_plan_protocol(implementer: &str, criteria: &[String]) -> String {
             .collect::<Vec<_>>()
             .join("\n")
     };
+    let unit_agents = if agents.is_empty() {
+        ""
+    } else {
+        PLAN_UNIT_AGENTS
+    };
     fill(
         &[
             PLAN_ROLE,
@@ -15036,17 +15063,49 @@ fn render_plan_protocol(implementer: &str, criteria: &[String]) -> String {
             PLAN_COPY_TEXT,
             PLAN_REAL_SPLIT,
             PLAN_UNIT_PROPOSED,
+            unit_agents,
             PLAN_UNMATCHED,
             PLAN_CRITERIA_LEAD,
         ]
         .concat(),
-        &[("implementer", implementer), ("criteria", &criteria)],
+        &[
+            ("implementer", implementer),
+            ("agents", &agents.join(", ")),
+            ("criteria", &criteria),
+        ],
     )
+}
+
+/// A unit's `choices` as a prompt states them: each agent's [`DAG_CHOICE`] in agent-id order,
+/// its values escaped, joined by `; `. [`DAG_NO_CHOICE`] stands for an empty `choices` and for
+/// each value a choice leaves unstated.
+fn choices_text(choices: &RunAtMap) -> String {
+    let stated = |text: String| {
+        if text.is_empty() {
+            DAG_NO_CHOICE.to_string()
+        } else {
+            text
+        }
+    };
+    let agents = choices.0.iter().map(|(agent, choice)| {
+        let models: Vec<String> = choice.models.iter().map(|m| debug_escaped(m)).collect();
+        fill(
+            DAG_CHOICE,
+            &[
+                ("agent", &debug_escaped(agent)),
+                ("models", &stated(models.join(", "))),
+                ("effort", &stated(debug_escaped(&choice.effort))),
+                ("why", &stated(debug_escaped(&choice.why))),
+            ],
+        )
+    });
+    stated(agents.collect::<Vec<_>>().join("; "))
 }
 
 /// Build the plan-critique reviewer prompt (Unit 1, spec 10): the task framing and the
 /// output contract, never the method, which stands in each reviewer's persona. It names
-/// those decomposition rules, lists the proposed unit DAG and the deterministic rule-6
+/// those decomposition rules, lists the proposed unit DAG, each unit with what its agents were
+/// chosen to run at ([`choices_text`]), and the deterministic rule-6
 /// blast-radius analysis, `overlap`, whose overlap header says the listed units are serialized
 /// only when `serialized` (the partition rule is in force for each of them) and otherwise that
 /// they run side by side unless one `needs` the other. Every file list is bounded and the overlap
@@ -15108,6 +15167,7 @@ fn build_dag_critique_prompt(
                 ("criterion", &debug_escaped(criterion)),
                 ("needs", &needs),
                 ("radius", &radius),
+                ("choice", &choices_text(&st.run_at)),
             ],
         ));
     }

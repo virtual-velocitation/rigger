@@ -48,11 +48,23 @@ pub const PLAN_REAL_SPLIT: &str =
     "Several units echoing the SAME id (a real split) all run and replace the one baseline.\n";
 
 /// CONTRACT: how the planner proposes a unit, the `rigger_emit` call and the `UnitProposed` JSON
-/// shape the conductor harvests, `{implementer}` holding the implementer agent id.
+/// shape the conductor harvests, `{implementer}` holding the implementer agent id, and what its
+/// `run_at` states and an entry left out of it keeps.
 pub const PLAN_UNIT_PROPOSED: &str = "Propose each refinement by calling the rigger_emit tool \
      with type \"UnitProposed\" and data:\n{\"id\":\"<short-id>\",\"agent\":\"{implementer}\",\
      \"criterion\":\"<the spec criterion it serves>\",\"criterion_id\":\"<the id shown in \
-     [brackets] next to that criterion>\",\"needs\":[\"<unit ids it depends on>\"]}\n";
+     [brackets] next to that criterion>\",\"needs\":[\"<unit ids it depends on>\"],\
+     \"run_at\":{\"<agent id>\":{\"models\":[\"<the model to run on>\",\"<the model to use when \
+     the one before it is unavailable>\"],\"effort\":\"<the effort to run at>\",\"why\":\"<why, in \
+     one sentence>\"}}}\n`run_at` states, by agent id, the models, the effort or both that agent \
+     runs at in this unit, and why. An entry replaces that agent's earlier entry for the unit \
+     whole, an agent id left out keeps its earlier entry, and an agent with no entry runs at its \
+     persona's own model and effort.\n";
+
+/// CONTRACT: the keys of a proposal's `run_at`, `{agents}` holding the agent ids of a unit the
+/// fan-out template shapes; left out when it holds none.
+pub const PLAN_UNIT_AGENTS: &str = "A unit's `run_at` is keyed by these agent ids: {agents}. A \
+     proposal that names another `agent` keys that agent's entry by its own id.\n";
 
 /// FRAMING: what an unmatched id does, and that every proposed unit runs the fan-out template's
 /// gates.
@@ -423,10 +435,19 @@ pub const DAG_CRITIQUE_OPENER: &str = "You are the plan-critique gate. Review th
 /// FRAMING: the header over the proposed units.
 pub const DAG_UNITS_HEADER: &str = "Proposed units:\n";
 
-/// FRAMING: one proposed unit's row: its `{name}`, its escaped `{criterion}`, its `{needs}` and
-/// its blast `{radius}`, a [`DAG_FILE_LIST`].
-pub const DAG_UNIT_ROW: &str =
-    "- `{name}`: criterion=\"{criterion}\"; needs=[{needs}]; blast radius=[{radius}]\n";
+/// FRAMING: one proposed unit's row: its `{name}`, its escaped `{criterion}`, its `{needs}`, its
+/// blast `{radius}`, a [`DAG_FILE_LIST`], and its `{choice}`, each agent's [`DAG_CHOICE`] joined
+/// by `; `.
+pub const DAG_UNIT_ROW: &str = "- `{name}`: criterion=\"{criterion}\"; needs=[{needs}]; blast \
+     radius=[{radius}]; run_at=[{choice}]\n";
+
+/// FRAMING: what one of a unit's agents was chosen to run at: its escaped `{agent}` id,
+/// `{models}`, `{effort}` and `{why}`.
+pub const DAG_CHOICE: &str = "{agent}: {models} at {effort} (\"{why}\")";
+
+/// FRAMING: what fills a unit row's `{choice}` when the unit holds none, and each slot of a
+/// [`DAG_CHOICE`] its choice leaves unstated.
+pub const DAG_NO_CHOICE: &str = "none stated";
 
 /// FRAMING: what fills a unit row's `{criterion}` when the unit owns none.
 pub const DAG_NO_CRITERION: &str = "(no criterion)";
@@ -513,14 +534,19 @@ pub const REPLAN_LEAD: &str = "The plan-critique gate REJECTED your previous \
      decomposition:\n{feedback}\n\nRevise the unit DAG to resolve it, then re-emit your \
      UnitProposed refinements. ";
 
-/// CONTRACT: how a re-plan's ids refine or replace the units an earlier pass proposed.
+/// CONTRACT: how a re-plan's ids refine or replace the units an earlier pass proposed, and what
+/// each does to a unit's `run_at`.
 pub const REPLAN_ID_CONTRACT: &str = "To REFINE an existing unit, re-emit it under its EXACT \
      existing unit-id - the refinement UPDATES that unit in place: its criterion text, when \
-     given, becomes the unit's text and its needs edges are replaced. The unit keeps the \
-     criterion it serves, so a re-emit naming a DIFFERENT criterion keeps the unit's text; use a \
-     NEW unit-id ONLY for a genuinely new or split unit. A NEW id serving a criterion replaces \
-     every unit an earlier pass proposed for it that this pass does not re-emit, so re-emitting \
-     a refinement under a NEW id drops the unit it meant to refine instead of refining it.\n\n";
+     given, becomes the unit's text, its needs edges are replaced and its `run_at` is laid over \
+     the unit's. Needs left out are dropped, so a re-emit that changes only `run_at` restates \
+     them. An entry replaces that agent's earlier entry whole, and an agent id left out of \
+     `run_at` keeps its earlier entry. The unit keeps the criterion it serves, so a re-emit \
+     naming a DIFFERENT criterion keeps the unit's text; use a NEW unit-id ONLY for a genuinely \
+     new or split unit. A NEW id serving a criterion replaces every unit an earlier pass \
+     proposed for it that this pass does not re-emit, so re-emitting a refinement under a NEW id \
+     drops the unit it meant to refine instead of refining it. A unit under a NEW id starts with \
+     only the `run_at` its own proposal states.\n\n";
 
 /// FRAMING: the canary item's framing, `{file}` naming the code under review and `{review}`
 /// holding it.
@@ -554,6 +580,7 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
             PLAN_COPY_TEXT,
             PLAN_REAL_SPLIT,
             PLAN_UNIT_PROPOSED,
+            PLAN_UNIT_AGENTS,
             PLAN_UNMATCHED,
             PLAN_CRITERIA_LEAD,
             PLAN_NO_CRITERIA,
@@ -637,6 +664,8 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
             DAG_NO_RADIUS,
             DAG_FILE_LIST,
             DAG_FILES_MORE,
+            DAG_CHOICE,
+            DAG_NO_CHOICE,
             DAG_OVERLAP_DISJOINT,
             DAG_OVERLAP_ORDERED,
             DAG_OVERLAP_HEADER,
