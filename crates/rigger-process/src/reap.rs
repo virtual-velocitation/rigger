@@ -822,6 +822,27 @@ fn unit_of(path: &str) -> Option<&str> {
     Some(&path[..end])
 }
 
+/// The line a process says once where it cannot tell a unit a service manager holds a process in
+/// from its own, `own` being its cgroup file ([`crate::os_process::cgroup`]): every end it runs
+/// then reads each process as inside ([`held_apart`]), so ends it and names it. `None` where `own`
+/// reads the unified hierarchy alone and names a unit.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn units_untold(own: Option<&str>) -> Option<String> {
+    let why = match own.map(unified_path) {
+        None => "cgroup file is missing or unreadable",
+        Some(None) => "cgroup file is not the unified hierarchy alone (cgroup v1 or hybrid)",
+        Some(Some(path)) if unit_of(path).is_none() => {
+            "cgroup lies in no unit a service manager runs"
+        }
+        Some(Some(_)) => return None,
+    };
+    Some(format!(
+        "rigger: telling a service manager's units apart unavailable: this process's {why}; every \
+         end ends each process it reaches, one a service manager holds in a unit of its own among \
+         them, and names it"
+    ))
+}
+
 /// What an end signalled and what it left: `sent`, the processes besides the main it sent its end
 /// to, each running just before its signal; `residue`, the processes it signalled that are still
 /// running past [`END_BOUND`]; `skipped`, those still running that it found but never signalled,
@@ -4951,11 +4972,63 @@ mod tests {
              in a unit of its own: 50 (catatonit) in podman-pause-1.scope",
         );
         a_reap_that_read_no_drivers_unit_says_why: assert_reap_line(
-            Some("the step lock held no record of an earlier driver"),
+            Some("the step lock held no earlier driver's record"),
             "the reap of /w/unit left 1 process running that a service manager holds apart, each \
              in a unit of its own: 50 (catatonit) in podman-pause-1.scope; it read no unit a \
-             driver recorded (the step lock held no record of an earlier driver), so a process a \
+             driver recorded (the step lock held no earlier driver's record), so a process a \
              driver in another unit left reads as held apart",
+        );
+    }
+
+    /// The line a process whose own cgroup file reads `own` says once, if any.
+    fn assert_units_untold(own: Option<&str>, expected: Option<&str>) {
+        assert_eq!(units_untold(own).as_deref(), expected, "{own:?}");
+    }
+
+    crate::test_cases! {
+        a_process_in_a_unit_says_nothing: assert_units_untold(Some(SESSION), None);
+        a_process_with_no_cgroup_file_says_every_end_ends_what_it_reaches: assert_units_untold(
+            None,
+            Some(
+                "rigger: telling a service manager's units apart unavailable: this process's \
+                 cgroup file is missing or unreadable; every end ends each process it reaches, \
+                 one a service manager holds in a unit of its own among them, and names it",
+            ),
+        );
+        a_process_on_a_v1_host_says_so: assert_units_untold(
+            Some("4:pids:/user.slice/app-term-7.scope\n1:name=systemd:/user.slice/app-term-7.scope\n"),
+            Some(
+                "rigger: telling a service manager's units apart unavailable: this process's \
+                 cgroup file is not the unified hierarchy alone (cgroup v1 or hybrid); every end \
+                 ends each process it reaches, one a service manager holds in a unit of its own \
+                 among them, and names it",
+            ),
+        );
+        a_process_on_a_hybrid_host_says_so: assert_units_untold(
+            Some("1:name=systemd:/user.slice/app-term-7.scope\n0::/user.slice/app-term-7.scope\n"),
+            Some(
+                "rigger: telling a service manager's units apart unavailable: this process's \
+                 cgroup file is not the unified hierarchy alone (cgroup v1 or hybrid); every end \
+                 ends each process it reaches, one a service manager holds in a unit of its own \
+                 among them, and names it",
+            ),
+        );
+        a_process_whose_cgroup_file_reads_empty_says_so: assert_units_untold(
+            Some(""),
+            Some(
+                "rigger: telling a service manager's units apart unavailable: this process's \
+                 cgroup file is not the unified hierarchy alone (cgroup v1 or hybrid); every end \
+                 ends each process it reaches, one a service manager holds in a unit of its own \
+                 among them, and names it",
+            ),
+        );
+        a_process_in_no_unit_says_so: assert_units_untold(
+            Some("0::/\n"),
+            Some(
+                "rigger: telling a service manager's units apart unavailable: this process's \
+                 cgroup lies in no unit a service manager runs; every end ends each process it \
+                 reaches, one a service manager holds in a unit of its own among them, and names it",
+            ),
         );
     }
 }

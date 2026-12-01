@@ -663,11 +663,24 @@ impl Hold for Kept {
 /// The containment a tree is held in here, given the keeper `keeper`: the keeper once it answers
 /// its probe that it can hold a tree, and a watch naming the failed probe otherwise.
 pub(super) fn detect(keeper: &Path) -> Containment {
+    say_once_if_units_untold();
     match probe_keeper(keeper) {
         Ok(Some(Record::Probed)) => Containment::Keeper(keeper.to_path_buf()),
         Ok(first) => Containment::Watch(Why::ProbeFailed(why_unheld(&first))),
         Err(error) => Containment::Watch(Why::ProbeFailed(format!("it did not start: {error}"))),
     }
+}
+
+/// Says once on this process's error output, beside the probe, that it cannot tell a unit a
+/// service manager holds a process in from its own, where its cgroup file says so
+/// ([`crate::reap::units_untold`]).
+fn say_once_if_units_untold() {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| {
+        if let Some(line) = reap::units_untold(os_process::cgroup(std::process::id()).as_deref()) {
+            whole_line::say(format_args!("{line}"));
+        }
+    });
 }
 
 /// Runs `keeper` as [`NAME`] with [`PROBE`] and a status pipe, its standard streams null, and
