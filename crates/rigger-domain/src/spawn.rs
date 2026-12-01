@@ -678,11 +678,18 @@ impl SpawnEventBody for SpawnRequest {
 /// result instead of re-running the agent.
 pub const TYPE_SPAWN_RESULT: &str = "SpawnResult";
 
-/// The meta key by which a driver reports the RESOLVED model id that actually
-/// served its spawn (spec 05 line 52), stored in [`SpawnResult::meta`]. The conductor copies it off the replayed result onto
-/// the spawn's unit events (see `conductor::META_MODEL_RESOLVED`), so the recorded events
-/// name the concrete model that ran, not only the requested alias on the spawn request.
+/// The meta key by which a driver reports the RESOLVED model id its session's `system/init`
+/// names (spec 05 line 52), stored in [`SpawnResult::meta`]. A model the session then fell to is
+/// [`META_MODEL_FELL`]'s. The conductor copies this one off the replayed result onto the spawn's
+/// unit events (see `conductor::META_MODEL_RESOLVED`), so the recorded events name a concrete
+/// model, not only the requested alias on the spawn request.
 pub const META_RESOLVED_MODEL: &str = "resolved_model";
+
+/// The [`SpawnResult::meta`] key the headless host records the last fallback model its session
+/// announced under (spec 136), absent when nothing fell. It covers only the launch that produced
+/// the result: an earlier launch of the spawn leaves no fall on it. No code reads it: it is kept
+/// for an operator reading the run log.
+pub const META_MODEL_FELL: &str = "model_fell";
 
 /// The [`SpawnResult::meta`] key the headless host records the Claude Code session a spawn ran
 /// as under, beside [`META_RESOLVED_MODEL`] on the result it wrote. A spawn answered from that
@@ -790,10 +797,10 @@ impl SpawnResult {
     ///
     /// - [`META_LIVENESS_CLASS`]: the liveness class recorded on a fault (empty when it is not
     ///   a liveness fault).
-    /// - [`META_RESOLVED_MODEL`]: the RESOLVED model id the headless host read off the session.
-    ///   This is the concrete model that actually ran the spawn - distinct from the requested
-    ///   alias on the spawn REQUEST - which the conductor copies onto the spawn's unit events
-    ///   (spec 05 line 52).
+    /// - [`META_RESOLVED_MODEL`]: the RESOLVED model id the headless host read off the session's
+    ///   `system/init`. This is the concrete model the session started on - distinct from the
+    ///   requested alias on the spawn REQUEST - which the conductor copies onto the spawn's unit
+    ///   events (spec 05 line 52).
     /// - [`META_SESSION_ID`]: the session the headless host recorded the spawn ran as.
     pub fn meta_str(&self, key: &str) -> String {
         self.meta

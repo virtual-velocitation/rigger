@@ -190,8 +190,8 @@ impl Default for Driver<'static> {
 pub struct Launch {
     pub child: crate::child_tree::ReapedChild,
     pub session_id: String,
-    /// The model this launch runs on, the `--model` it was given, empty for the default model:
-    /// what a hold of this launch names.
+    /// The model this launch starts on, the `--model` it was given, empty for the default model:
+    /// what a hold of this launch names until a fall ([`Driver::read_stream`]).
     pub model: String,
     /// The ordinal this launch took on the record ([`progress_store::next_launch`]), the one
     /// its transcript and its close carry.
@@ -282,14 +282,16 @@ enum HoldRead {
 }
 
 /// One launch as the record names it: the ordinal it took and the session it ran as, what every
-/// close of it carries ([`Driver::close`]), and the model a hold of it names ([`Driver::sight`]).
+/// close of it carries ([`Driver::close`]), and the model a hold of it names ([`Driver::sight`]):
+/// [`Launch::model`] until a fall, then the last fallback the host announced.
 #[derive(Clone, Copy)]
 struct LaunchId<'a> {
     ordinal: u32,
     session_id: &'a str,
     /// The session the launch continues, empty on a fresh launch: what the fallback names.
     resumed_from: &'a str,
-    model: &'a str,
+    /// A cell, so each fall replaces the text behind every copy of this id.
+    model: &'a std::cell::RefCell<String>,
 }
 
 impl Driver<'_> {
@@ -631,6 +633,14 @@ impl Driver<'_> {
     /// close keeps the turn until it exits, as a no-result child does, and a read error behind that
     /// `result` fails the launch unclassed, as a read error before any result does.
     ///
+    /// FALL (spec 136): a `system/model_fallback` line naming a `fallback_model` is the host's step
+    /// down its model list, and a line naming none is no fall. The first fall of the launch is one
+    /// progress line ([`model_fallback_line`]). Each one sets the model a later sighting names
+    /// ([`Driver::sight`]), and a recorded result carries the last before it
+    /// ([`crate::spawn::META_MODEL_FELL`]). All of it is this launch's alone: a relaunch that
+    /// falls shows and records its own. A spent list ends in an `is_error` `result` behind a
+    /// `model_not_found`, which HOLD above answers.
+    ///
     /// THE RESUME FALLBACK (spec 105 criterion 1): a `--resume` launch awaits its session until
     /// the first `system/init`. Ending while it still awaits one - at the end of the stream,
     /// silent to the stop, on a read error, with or without the refusal's own `result` line -
@@ -659,11 +669,12 @@ impl Driver<'_> {
         // The session the first `system/init` names when it is not the one the launch named: the
         // launch runs as it from that line on (the `system/init` arm below).
         let ran_as = std::cell::OnceCell::<String>::new();
+        let model = std::cell::RefCell::new(launch.model);
         let mut id = LaunchId {
             ordinal: launch.ordinal,
             session_id: &launch.session_id,
             resumed_from: &launch.resumed_from,
-            model: &launch.model,
+            model: &model,
         };
         let mut reaper = launch.child;
 
@@ -701,6 +712,8 @@ impl Driver<'_> {
         );
 
         let mut resolved_model = String::new();
+        // Set by the first fall: from then on `id.model` is a fallback, not the launch's own model.
+        let mut fell = false;
         let mut result: Option<AgentResult> = None;
         // FAILURE CLASS's second-priority source (spec 104 criterion 5, Design: "the last
         // `api_retry.error`"): the category of the MOST RECENT `system/api_retry` line THIS
@@ -930,6 +943,20 @@ impl Driver<'_> {
                         last_api_retry_category = Some(category.to_string());
                     }
                 }
+                (Some("system"), Some("model_fallback")) => {
+                    let to = v
+                        .get("fallback_model")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    // An empty model on a hold is the default model, so it can be no fallback.
+                    if !to.is_empty() {
+                        if !fell {
+                            self.record_progress(opts, &model_fallback_line(&v, to));
+                            fell = true;
+                        }
+                        id.model.replace(to.to_string());
+                    }
+                }
                 (Some("assistant"), _) => {
                     assistant_error = message_error(&v).map(str::to_string);
                 }
@@ -966,7 +993,9 @@ impl Driver<'_> {
                         // The real result supersedes a liveness fault recorded for a launch
                         // this one replaced, and lands nothing beside a real result already
                         // standing.
-                        let res = spawn_result_from(&v, opts, &resolved_model);
+                        let model = id.model.borrow();
+                        let fallback = fell.then_some(model.as_str());
+                        let res = spawn_result_from(&v, opts, &resolved_model, fallback);
                         spawn_store::record_result_unless_ended(self.run_store, &res)?;
                         self.close(opts, id, progress::ENDED_COMPLETED, "");
                         // The session this launch ran as rides back for the conductor to record:
@@ -1264,7 +1293,7 @@ impl Driver<'_> {
         let sighting = run_store::HoldSighting {
             cause,
             detail,
-            model: id.model,
+            model: &id.model.borrow(),
         };
         if let Err(e) = run_store::record_hold_sighting(sink, &sighting) {
             self.record_progress(opts, &format!("hold sighting {cause} not recorded: {e}"));
@@ -1287,8 +1316,9 @@ impl Driver<'_> {
     /// HELD): until `line_rx` is empty or closed, each line is written to `stream_file` and an
     /// `api_retry` among them sighted as the read loop sights one ([`Driver::sight_retry`]), so a
     /// hold the launch's last lines sighted holds the run before that read. It acts on nothing
-    /// else: a drained `result` stays unread, the ending takes no class from a drained line and no
-    /// close changes. A line that does not read is skipped.
+    /// else: a drained `result` stays unread, the ending takes no class from a drained line, no
+    /// close changes, and a drained `model_fallback` is no fall, so a sighting behind it still
+    /// names the model before it. A line that does not read is skipped.
     fn drain_lines(
         &self,
         line_rx: &std::sync::mpsc::Receiver<std::io::Result<String>>,
@@ -2029,6 +2059,18 @@ fn api_retry_line(v: &Value) -> String {
     format!("waiting: {category} (attempt {attempt}, retrying in {delay_ms}ms)")
 }
 
+/// The progress line for a launch's first fall, the `system/model_fallback` message `v` announcing
+/// `to` (spec 136): it names the model the host fell from and the trigger, each `unknown` when `v`
+/// leaves it out.
+fn model_fallback_line(v: &Value, to: &str) -> String {
+    let named = |key: &str| v.get(key).and_then(Value::as_str).unwrap_or("unknown");
+    format!(
+        "fell from {} to {to} ({})",
+        named("original_model"),
+        named("trigger")
+    )
+}
+
 /// The lines the hold probe says on stderr for its canary's end
 /// ([`crate::child_tree::EndReport::lines`]), since the probe writes no store. Empty when the end
 /// was sent to nothing besides the canary's main, left nothing and nothing was refused.
@@ -2074,8 +2116,14 @@ fn read_agent_stream_error(opts: &SpawnOpts, e: &std::io::Error) -> Error {
 /// with the result line in the raw stream transcript. Every numeric field defaults to its
 /// zero value when the real message omits it, so a result line missing a field it usually
 /// carries still yields a well-formed record rather than failing the whole spawn over one
-/// absent number.
-fn spawn_result_from(v: &Value, opts: &SpawnOpts, resolved_model: &str) -> SpawnResult {
+/// absent number. The meta also carries `fallback`, the last one the launch's host announced,
+/// under [`crate::spawn::META_MODEL_FELL`], a key left out when nothing fell (spec 136).
+fn spawn_result_from(
+    v: &Value,
+    opts: &SpawnOpts,
+    resolved_model: &str,
+    fallback: Option<&str>,
+) -> SpawnResult {
     let output = v
         .get("result")
         .and_then(Value::as_str)
@@ -2087,7 +2135,7 @@ fn spawn_result_from(v: &Value, opts: &SpawnOpts, resolved_model: &str) -> Spawn
         .unwrap_or_default();
     let usage = v.get("usage").cloned().unwrap_or(Value::Null);
     let get_u64 = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
-    let meta = serde_json::json!({
+    let mut meta = serde_json::json!({
         crate::spawn::META_RESOLVED_MODEL: resolved_model,
         crate::spawn::META_SESSION_ID: session_id,
         "usage": {
@@ -2103,6 +2151,9 @@ fn spawn_result_from(v: &Value, opts: &SpawnOpts, resolved_model: &str) -> Spawn
             .and_then(Value::as_array)
             .map_or(0, Vec::len),
     });
+    if let Some(fallback) = fallback {
+        meta[crate::spawn::META_MODEL_FELL] = fallback.into();
+    }
     SpawnResult::ok(opts.id.clone(), output).with_meta(meta)
 }
 
@@ -4119,6 +4170,7 @@ mod tests {
                         "session_id": "sess-logged"}),
                     &opts(ID),
                     "claude-logged",
+                    None,
                 )],
                 answer: answer("from the log", "claude-logged", "sess-logged"),
                 launches: vec![],
@@ -4297,7 +4349,7 @@ mod tests {
         )
         .unwrap();
         let o = opts("u1/implementer#0");
-        let res = spawn_result_from(&v, &o, "claude-sonnet-4-5-20250929");
+        let res = spawn_result_from(&v, &o, "claude-sonnet-4-5-20250929", None);
 
         assert_eq!(res.id, "u1/implementer#0");
         assert_eq!(res.output, "done: the answer is 42");
@@ -4321,7 +4373,7 @@ mod tests {
     fn spawn_result_from_degrades_gracefully_on_missing_fields() {
         let v: Value = serde_json::from_str(r#"{"type":"result","result":"ok"}"#).unwrap();
         let o = opts("u/implementer#0");
-        let res = spawn_result_from(&v, &o, "");
+        let res = spawn_result_from(&v, &o, "", None);
         assert_eq!(res.output, "ok");
         assert_eq!(res.meta["permission_denials"], 0);
         assert_eq!(res.meta["usage"]["input"], 0);

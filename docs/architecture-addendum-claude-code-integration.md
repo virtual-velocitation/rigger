@@ -122,6 +122,7 @@ The task and any later operator note travel as user messages on the input stream
 | any line | touches the spawn's liveness marker - the host proves life, the agent is never asked to |
 | `assistant`, `user` | appends transcript turns and running usage |
 | `system/api_retry` | records a waiting line (category, attempt, delay) and an `ApiRetry` progress record (spawn, delay, category); hands the category to the hold controller (5) |
+| `system/model_fallback` | records the launch's first fall as a progress line (the model it fell from, the one it fell to, the trigger); the last `fallback_model` is the `model_fell` of that launch's `SpawnResult` and the model a hold sighted after it names |
 | `system/permission_denied` | records a progress line; the denial count is the `result` message's own `permission_denials` list, which also carries hook-blocked calls that emit no event |
 | `result` | records `SpawnResult`: output or `structured_output`, usage, cost, turns, session id |
 | exit without `result` | ends the launch as `interrupted` or `fault` by the last category seen (5.1), `unknown` when none; on a run held at its end, `interrupted` whatever the class, a FAULT class and `unknown` included |
