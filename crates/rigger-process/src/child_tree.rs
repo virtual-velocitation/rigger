@@ -656,8 +656,8 @@ fn joined(reader: Option<JoinHandle<io::Result<Vec<u8>>>>) -> io::Result<Vec<u8>
 }
 
 impl Drop for ReapedChild {
-    /// Ends a tree nobody ended or released, saying what that end signalled and left as an
-    /// explicit end's host would, so a dropped tree's end is never silent.
+    /// Ends the tree, saying what that end signalled and left as an explicit end's host would, so
+    /// a dropped tree's end is never silent; after an earlier end it ends and says nothing more.
     fn drop(&mut self) {
         let host = format!("rigger: the dropped tree of session {}", self.id());
         for line in self.end().lines(&host) {
