@@ -255,6 +255,14 @@ fn each_planner_spawn_is_served_the_planning_policy_by_its_persona_and_none_by_i
         arrange(root);
         let protocol = framed(&plan_protocol_text(
             WORKER,
+            &[
+                WORKER,
+                "architecture-reviewer",
+                "sdet",
+                "adversary",
+                "adjudicator",
+                "sdet-author",
+            ],
             "(no enumerated acceptance criteria)",
         ));
         let planner = agent_text(root, "planner.md");

@@ -561,6 +561,7 @@ mod tests {
     use crate::config::Workflow;
     use crate::critique_fixtures::pass_at;
     use crate::review::Critique;
+    use crate::test_support::{run_at, run_at_map};
 
     /// A workflow parsed from its YAML, as `workflow.yml` carries it.
     fn workflow(yaml: &str) -> Workflow {
@@ -888,6 +889,7 @@ mod tests {
             criterion_id,
             episode,
             unmatched_fanout_proposal,
+            run_at,
         } = stage;
         vec![
             ("name", format!("{name:?}")),
@@ -913,6 +915,7 @@ mod tests {
                 "unmatched_fanout_proposal",
                 format!("{unmatched_fanout_proposal:?}"),
             ),
+            ("run_at", format!("{run_at:?}")),
         ]
     }
 
@@ -931,9 +934,9 @@ mod tests {
     ];
 
     /// The fields a unit never takes from its template: its identity, dependencies and coverage,
-    /// which the baseline and the planner set per unit; the fields that make a stage a fan-out
-    /// template, a producer or a standalone review stage instead of a unit; and the run's own
-    /// bookkeeping the conductor stamps.
+    /// which the baseline and the planner set per unit; its `run_at`, which the planner sets per
+    /// unit; the fields that make a stage a fan-out template, a producer or a standalone review
+    /// stage instead of a unit; and the run's own bookkeeping the conductor stamps.
     const NOT_INHERITED: &[&str] = &[
         "name",
         "needs",
@@ -947,6 +950,7 @@ mod tests {
         "criterion_id",
         "episode",
         "unmatched_fanout_proposal",
+        "run_at",
     ];
 
     /// A unit's inherited shape carries each [`INHERITED`] field of a template that sets every
@@ -978,6 +982,7 @@ mod tests {
             criterion_id: "c1-0000000000000000".into(),
             episode: "plan#1".into(),
             unmatched_fanout_proposal: true,
+            run_at: run_at_map([("worker", run_at(&["m1"], "high", "w", "plan/implementer#0"))]),
         };
         let shape = inherited_shape(&template);
         let fields = stage_fields(&template)

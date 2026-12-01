@@ -44,6 +44,28 @@ pub fn test_spawn_host() -> rigger_domain::agent::SpawnHost {
     }
 }
 
+/// The choice `by` made, for `why`, that an agent runs at `models` and `effort`.
+pub fn run_at(models: &[&str], effort: &str, why: &str, by: &str) -> rigger_domain::config::RunAt {
+    rigger_domain::config::RunAt {
+        models: models.iter().map(|model| model.to_string()).collect(),
+        effort: effort.to_string(),
+        why: why.to_string(),
+        by: by.to_string(),
+    }
+}
+
+/// The choice map holding each `(agent id, choice)` of `choices`.
+pub fn run_at_map<'a>(
+    choices: impl IntoIterator<Item = (&'a str, rigger_domain::config::RunAt)>,
+) -> rigger_domain::config::RunAtMap {
+    rigger_domain::config::RunAtMap(
+        choices
+            .into_iter()
+            .map(|(agent, choice)| (agent.to_string(), choice))
+            .collect(),
+    )
+}
+
 /// One hook block running `command` under `matcher`, as the settings installers write it.
 pub fn hook_block(matcher: &str, command: &str) -> serde_json::Value {
     serde_json::json!({"matcher": matcher, "hooks": [hook(command)]})

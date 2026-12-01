@@ -17883,6 +17883,8 @@ mod tests {
     use crate::test_support::holds_in;
     use crate::test_support::one_gated_stage_cfg;
     use crate::test_support::repo_review_panel;
+    use crate::test_support::run_at;
+    use crate::test_support::run_at_map;
     use crate::test_support::run_git;
     use crate::test_support::run_isolated;
     use crate::test_support::strand_worktree_at;
@@ -22541,6 +22543,211 @@ mod tests {
         }
     }
 
+    /// `harvest_proposed` sets a proposal's `run_at` on the stage it adds and lays a refine's
+    /// over it per agent id, each entry made by the proposal's spawn stamp and by nothing its
+    /// data says. A started unit's refine is taken; an integrated or an escalated unit's is not.
+    /// Each row's log is harvested after each of its events over one DAG, then by a resume
+    /// refolding the whole log over a fresh one, and both hold the same choices. Each harvest
+    /// takes the integrated and terminal units from the log, as `drive` does when it starts.
+    #[test]
+    fn harvest_sets_a_units_choices_and_lays_each_refines_over_them_per_agent_id() {
+        const FIRST: &str = "plan/implementer#0";
+        const REPLAN: &str = "plan/replan#1";
+        let crit_a = "criterion A: the alpha module is implemented";
+        let crit_b = "criterion B: the beta module is implemented";
+        let (cid_a, cid_b) = (
+            criterion_stable_id(1, crit_a),
+            criterion_stable_id(2, crit_b),
+        );
+        // A proposal of `u-a` against criterion A by `spawn`, with `fields` set over its data.
+        let proposal = |fields: Value, spawn: Option<&str>| {
+            let mut data = proposal_data("u-a", crit_a, &cid_a);
+            data.as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            proposal_event(data, spawn)
+        };
+        let add = || {
+            proposal(
+                json!({"run_at": {
+                    "sdet": {"models": ["m2"], "why": "reads the tests"},
+                    "worker": {"models": ["m1", "m0"], "effort": "high", "why": "hard"},
+                }}),
+                Some(FIRST),
+            )
+        };
+        let worker_low = || json!({"worker": {"effort": "low"}});
+        let refine = || proposal(json!({"run_at": worker_low()}), Some(REPLAN));
+        let sdet = || ("sdet", run_at(&["m2"], "", "reads the tests", FIRST));
+        let worker = || ("worker", run_at(&["m1", "m0"], "high", "hard", FIRST));
+        let worker_low_by = |by| ("worker", run_at(&[], "low", "", by));
+        // (the row, its log, the choices its unit holds)
+        let rows = [
+            ("an add", vec![add()], vec![sdet(), worker()]),
+            (
+                "an add with no run_at",
+                vec![proposal(json!({}), Some(FIRST))],
+                vec![],
+            ),
+            (
+                "a refine restating one id",
+                vec![add(), refine()],
+                vec![sdet(), worker_low_by(REPLAN)],
+            ),
+            (
+                "a refine stating an id the add left out",
+                vec![proposal(json!({}), Some(FIRST)), refine()],
+                vec![worker_low_by(REPLAN)],
+            ),
+            (
+                "a refine with no run_at",
+                vec![add(), proposal(json!({}), Some(REPLAN))],
+                vec![sdet(), worker()],
+            ),
+            (
+                "a refine with no text",
+                vec![
+                    add(),
+                    proposal(
+                        json!({"criterion": "", "run_at": worker_low()}),
+                        Some(REPLAN),
+                    ),
+                ],
+                vec![sdet(), worker_low_by(REPLAN)],
+            ),
+            (
+                "a refine whose text serves another criterion",
+                vec![
+                    add(),
+                    proposal(
+                        json!({
+                            "criterion": crit_b,
+                            "criterion_id": cid_b,
+                            "run_at": worker_low(),
+                        }),
+                        Some(REPLAN),
+                    ),
+                ],
+                vec![sdet(), worker_low_by(REPLAN)],
+            ),
+            (
+                "two refines restating one id",
+                vec![
+                    add(),
+                    refine(),
+                    proposal(
+                        json!({"run_at": {"worker": {"models": ["m3"]}}}),
+                        Some("plan/replan#2"),
+                    ),
+                ],
+                vec![sdet(), ("worker", run_at(&["m3"], "", "", "plan/replan#2"))],
+            ),
+            (
+                "a refine of a started unit",
+                vec![add(), started_on_branch("u-a"), refine()],
+                vec![sdet(), worker_low_by(REPLAN)],
+            ),
+            (
+                "a refine of an integrated unit",
+                vec![add(), started_on_branch("u-a"), integrated("u-a"), refine()],
+                vec![sdet(), worker()],
+            ),
+            (
+                "a refine of an escalated unit",
+                vec![add(), started_on_branch("u-a"), escalated("u-a"), refine()],
+                vec![sdet(), worker()],
+            ),
+            (
+                "a malformed entry beside a well-formed one",
+                vec![
+                    add(),
+                    proposal(
+                        json!({"run_at": {
+                            "adversary": {"effort": "max"},
+                            "sdet": {"models": [], "effort": "", "why": "none"},
+                            "worker": "m9",
+                        }}),
+                        Some(REPLAN),
+                    ),
+                ],
+                vec![
+                    ("adversary", run_at(&[], "max", "", REPLAN)),
+                    sdet(),
+                    worker(),
+                ],
+            ),
+            (
+                "a malformed run_at",
+                vec![add(), proposal(json!({"run_at": "high"}), Some(REPLAN))],
+                vec![sdet(), worker()],
+            ),
+            (
+                "an entry stating its own by",
+                vec![proposal(
+                    json!({"run_at": {"worker": {"effort": "low", "by": "the operator"}}}),
+                    Some(FIRST),
+                )],
+                vec![worker_low_by(FIRST)],
+            ),
+            (
+                "a proposal with no stamp",
+                vec![proposal(json!({"run_at": worker_low()}), None)],
+                vec![worker_low_by("proposal")],
+            ),
+            (
+                "a proposal with an empty stamp",
+                vec![proposal(json!({"run_at": worker_low()}), Some(""))],
+                vec![worker_low_by("proposal")],
+            ),
+            (
+                "a proposal with no stamp whose data names an episode",
+                vec![proposal(
+                    json!({"run_at": worker_low(), "episode": "plan/implementer#7"}),
+                    None,
+                )],
+                vec![worker_low_by("proposal")],
+            ),
+        ];
+        for (row, log, choices) in rows {
+            let choices = run_at_map(choices);
+            let cfg = supersede_cfg();
+            let st = Store::open(":memory:").unwrap();
+            let driver = Stub::new();
+            let deps = stub_deps(&st, &driver, vec![crit_a.to_string(), crit_b.to_string()]);
+            let ctx = RunCtx::for_test(&cfg, &deps);
+            let harvest = |stages: &mut BTreeMap<String, Stage>, proposed: &mut HashSet<String>| {
+                let log = st.read_stream(STREAM, 0, Direction::Forward).unwrap();
+                let prior = ledger::project(&log).unwrap();
+                let units = || prior.units.values();
+                let mut integrated = units()
+                    .filter(|u| u.status == ledger::Status::Integrated)
+                    .map(|u| u.id.clone())
+                    .collect();
+                let mut terminal = units()
+                    .filter(|u| prior.is_terminal(&u.id))
+                    .map(|u| u.id.clone())
+                    .collect();
+                ctx.harvest_proposed(stages, proposed, &mut integrated, &mut terminal)
+                    .unwrap();
+            };
+            let (mut stages, mut proposed) = (seed_refine_dag(&deps.criteria), HashSet::new());
+            for event in log {
+                st.append(STREAM, ExpectedRevision::Any, &[event]).unwrap();
+                harvest(&mut stages, &mut proposed);
+            }
+            assert_eq!(
+                stages["u-a"].run_at, choices,
+                "{row}: harvested after each event"
+            );
+            let mut resumed = seed_refine_dag(&deps.criteria);
+            harvest(&mut resumed, &mut HashSet::new());
+            assert_eq!(
+                resumed["u-a"].run_at, choices,
+                "{row}: refolded by a resume"
+            );
+        }
+    }
+
     /// The spec both runs of a landed-criterion row run under, unless the row moves run 1.
     const LANDED_SPEC: &str = "specs/7-landed-criteria.md";
 
@@ -23905,7 +24112,7 @@ mod tests {
         // in prose that every proposed unit runs the fan-out template's own gates
         // automatically, so the planner never needs to (though a `gates` field is still
         // accepted for compatibility, per the harvest-side union proven above).
-        let plan_protocol = render_plan_protocol("worker", &[]);
+        let plan_protocol = render_plan_protocol("worker", &[], &[]);
         assert!(
             plan_protocol.to_lowercase().contains("gate"),
             "the refine protocol must tell the planner that every proposed unit runs the \
@@ -23916,6 +24123,60 @@ mod tests {
             "the refine protocol's JSON proposal shape must stay silent on gates - the \
              planner never authors them; got:\n{plan_protocol}"
         );
+    }
+
+    /// The plan protocol lists the agent ids of a unit the fan-out template shapes
+    /// (`Workflow::unit_agent_ids`), in their order, through `PLAN_UNIT_AGENTS`, and leaves that
+    /// text out when a unit has none. A stage that is no producer carries no plan protocol.
+    #[test]
+    fn the_plan_protocol_lists_the_agent_ids_of_a_unit_of_the_fan_out_template() {
+        use crate::test_support::panel_of;
+        let fan_out = || fan_out_stage("implement", &["plan"], &["ok"]);
+        let own_panel = Stage {
+            review: panel_of(&["own-lens"], "", "own-judge"),
+            ..fan_out()
+        };
+        let default_panel = || panel_of(&["lens-a", "lens-b"], "adv", "adj");
+        // (the fan-out template, the default panel, the test author, the implementer, the ids)
+        for (template, panel, author, implementer, ids) in [
+            (None, config::ReviewPanel::default(), "", "", vec![]),
+            (
+                Some(fan_out()),
+                config::ReviewPanel::default(),
+                "",
+                "worker",
+                vec!["worker"],
+            ),
+            (
+                Some(fan_out()),
+                default_panel(),
+                "author",
+                "worker",
+                vec!["worker", "lens-a", "lens-b", "adv", "adj", "author"],
+            ),
+            (
+                Some(own_panel),
+                default_panel(),
+                "worker",
+                "worker",
+                vec!["worker", "own-lens", "own-judge"],
+            ),
+        ] {
+            let stages = [plan_stage()].into_iter().chain(template).collect();
+            let mut cfg = workflow_cfg(&["planner", "worker"], &[("ok", "true")], stages);
+            cfg.workflow.defaults.review = panel;
+            cfg.workflow.defaults.test_author = author.into();
+            let st = Store::open(":memory:").unwrap();
+            let driver = Stub::new();
+            let deps = stub_deps(&st, &driver, Vec::new());
+            let ctx = RunCtx::for_test(&cfg, &deps);
+            assert_eq!(
+                ctx.plan_protocol(&plan_stage()),
+                plan_protocol_text(implementer, &ids, "(no enumerated acceptance criteria)"),
+                "{ids:?}"
+            );
+            assert_eq!(ctx.plan_protocol(&fan_out()), "", "{ids:?}");
+        }
     }
 
     /// Whether the run stream carries an `unmatched-proposal` signal for `unit` -
@@ -59135,6 +59396,57 @@ stage "implement" adjudicator "adj" failed
         (stages, radii)
     }
 
+    /// Each unit's row of the plan-critique prompt states the unit's choices through
+    /// `DAG_CHOICE`, one per agent id in id order with its values escaped, a part a choice leaves
+    /// unstated as `DAG_NO_CHOICE`, and a stage with no choice as `DAG_NO_CHOICE` alone.
+    #[test]
+    fn the_dag_critique_prompt_states_each_units_choices_or_that_it_has_none() {
+        const BY: &str = "plan/implementer#0";
+        // (a unit's choices, as its row states them)
+        for (choices, stated) in [
+            (vec![], "none stated"),
+            (
+                vec![("worker", run_at(&["m1", "m2"], "high", "hard", BY))],
+                r#"worker: m1, m2 at high ("hard")"#,
+            ),
+            (
+                vec![
+                    ("worker", run_at(&["m1"], "", "cheap", BY)),
+                    ("lens", run_at(&[], "low", "", BY)),
+                ],
+                r#"lens: none stated at low ("none stated"); worker: m1 at none stated ("cheap")"#,
+            ),
+            (
+                vec![(
+                    "a\"b",
+                    run_at(&["m\n1", "m\\2"], "h\"i", "{models} \"why\"\n- `u-c`:", BY),
+                )],
+                r#"a\"b: m\n1, m\\2 at h\"i ("{models} \"why\"\n- `u-c`:")"#,
+            ),
+        ] {
+            let (mut stages, radii) =
+                proposed_dag(&[("u-a", "A", &["u-b"], &["a.rs"]), ("u-b", "B", &[], &[])]);
+            stages.get_mut("u-a").unwrap().run_at = run_at_map(choices);
+            let overlap = DagOverlap::new(&stages, &radii);
+            let prompt = build_dag_critique_prompt(&stages, &radii, &overlap, true, "", false);
+            assert_eq!(
+                prompt
+                    .lines()
+                    .filter(|line| line.starts_with("- `"))
+                    .collect::<Vec<_>>(),
+                [
+                    format!(
+                        "- `u-a`: criterion=\"A\"; needs=[u-b]; \
+                         blast radius=[1 file(s): a.rs]; run_at=[{stated}]"
+                    ),
+                    "- `u-b`: criterion=\"B\"; needs=[none]; blast radius=[(none grounded)]; \
+                     run_at=[none stated]"
+                        .to_string(),
+                ]
+            );
+        }
+    }
+
     /// Rule 6's overlap block lists each pair of proposed units that share a file and run side
     /// by side, and no pair `needs` orders, directly or through other units. A file in the blast
     /// radius of more than half of the units, and of at least three, stands once in one common
@@ -59333,7 +59645,11 @@ stage "implement" adjudicator "adj" failed
         let driver = one_unit_critique();
         let planner = driver.planner_prompts.lock().unwrap()[0].clone();
         let id = criterion_stable_id(1, WIDGET_CRITERION);
-        let protocol = plan_protocol_text("worker", &format!("- [{id}] {WIDGET_CRITERION}"));
+        let protocol = plan_protocol_text(
+            "worker",
+            &["worker"],
+            &format!("- [{id}] {WIDGET_CRITERION}"),
+        );
         assert_eq!(
             planner
                 .rsplit_once(emit_protocol().as_str())
@@ -61280,6 +61596,19 @@ stage "implement" adjudicator "adj" failed
             re_plan_prompt.contains("use a NEW unit-id ONLY for a genuinely"),
             "the re-emit directive must reserve a NEW id for a genuinely new/split unit; got:\n{re_plan_prompt}"
         );
+        // ...and what each kind of re-emit does to the choices the unit holds.
+        for rule in [
+            "its needs edges are replaced and its `run_at` is laid over the unit's. Needs left \
+             out are dropped, so a re-emit that changes only `run_at` restates them. An entry \
+             replaces that agent's earlier entry whole, and an agent id left out of `run_at` \
+             keeps its earlier entry.",
+            "A unit under a NEW id starts with only the `run_at` its own proposal states.\n\n",
+        ] {
+            assert!(
+                re_plan_prompt.contains(rule),
+                "the re-emit directive must state {rule:?}; got:\n{re_plan_prompt}"
+            );
+        }
     }
 
     /// A driver that answers the PLANNER (emitting a shared-blast-radius split in the
@@ -61606,16 +61935,23 @@ stage "implement" adjudicator "adj" failed
         use crate::prompt_surface_fixtures::{assert_renders, GroupPicks};
         let picks = GroupPicks::new(crate::prompt_surface::prompt_groups());
         let plan = |names: &[&str]| picks.rendered("conductor::render_plan_protocol", names);
-        let plan_body = plan(&[
-            "PLAN_ROLE",
-            "PLAN_SPLIT_ID_ECHO",
-            "PLAN_PAIRING",
-            "PLAN_COPY_TEXT",
-            "PLAN_REAL_SPLIT",
-            "PLAN_UNIT_PROPOSED",
-            "PLAN_UNMATCHED",
-            "PLAN_CRITERIA_LEAD",
-        ]);
+        let plan_body = |agents: &[&str]| {
+            plan(
+                &[
+                    &[
+                        "PLAN_ROLE",
+                        "PLAN_SPLIT_ID_ECHO",
+                        "PLAN_PAIRING",
+                        "PLAN_COPY_TEXT",
+                        "PLAN_REAL_SPLIT",
+                        "PLAN_UNIT_PROPOSED",
+                    ],
+                    agents,
+                    &["PLAN_UNMATCHED", "PLAN_CRITERIA_LEAD"],
+                ]
+                .concat(),
+            )
+        };
         let criterion = format!(
             "- [{}] {{criterion}}",
             criterion_stable_id(1, "{criterion}")
@@ -61666,13 +62002,24 @@ stage "implement" adjudicator "adj" failed
             ),
             (
                 "the plan protocol with no criterion",
-                render_plan_protocol("{implementer}", &[]),
-                fill(&plan_body, &[("criteria", &plan(&["PLAN_NO_CRITERIA"]))]),
+                render_plan_protocol("{implementer}", &[], &[]),
+                fill(
+                    &plan_body(&[]),
+                    &[("criteria", &plan(&["PLAN_NO_CRITERIA"]))],
+                ),
             ),
             (
                 "the plan protocol with a criterion",
-                render_plan_protocol("{implementer}", &["{criterion}".to_string()]),
-                fill(&plan_body, &[("criteria", &criterion)]),
+                render_plan_protocol("{implementer}", &[], &["{criterion}".to_string()]),
+                fill(&plan_body(&[]), &[("criteria", &criterion)]),
+            ),
+            (
+                "the plan protocol with a unit's agent id",
+                render_plan_protocol("{implementer}", &["{agents}".to_string()], &[]),
+                fill(
+                    &plan_body(&["PLAN_UNIT_AGENTS"]),
+                    &[("criteria", &plan(&["PLAN_NO_CRITERIA"]))],
+                ),
             ),
             (
                 "the adjudicator contract of a spawn carrying a build cache",
@@ -62529,8 +62876,9 @@ stage "implement" adjudicator "adj" failed
 
     /// Spec 121, criterion 16: over the placeholder fixture the plan-critique prompt and the
     /// re-plan lead are their registry groups concatenated in registry order, on each branch: a
-    /// first plan under no cap whose one unit owns no criterion, needs and radius and overlaps
-    /// none, one whose criterion holds a quote and a backslash, filled trimmed and escaped, a
+    /// first plan under no cap whose one unit owns no criterion, needs, radius and choice and
+    /// overlaps none, one whose unit states a choice, its slots filled, one whose criterion
+    /// holds a quote and a backslash, filled trimmed and escaped, a
     /// re-plan under a cap whose two units hold each and overlap under the partition rule, its
     /// rows' lists filled into their slots, a first plan whose overlap the rule does not
     /// serialize, one whose overlapping units `needs` orders, one whose common file stands in the
@@ -62552,13 +62900,15 @@ stage "implement" adjudicator "adj" failed
                 &[("spec_ambiguity", spawn::CAUSE_SPEC_AMBIGUITY)],
             )
         };
+        // Each name's row, `slots` filled; a row whose `slots` hold no choice states none.
         let unit_rows = |names: &[&str], slots: &[(&str, &str)]| {
+            let no_choice = dag(&["DAG_NO_CHOICE"]);
             names
                 .iter()
                 .map(|name| {
                     fill(
                         &dag(&["DAG_UNIT_ROW"]),
-                        &[&[("name", *name)], slots].concat(),
+                        &[&[("name", *name)], slots, &[("choice", &no_choice)]].concat(),
                     )
                 })
                 .collect::<String>()
@@ -62609,6 +62959,28 @@ stage "implement" adjudicator "adj" failed
                     "{}{}{}{}",
                     dag(&["DAG_CRITIQUE_OPENER", "DAG_UNITS_HEADER"]),
                     unit_rows(&["{name}"], &bare),
+                    dag(&["DAG_OVERLAP_DISJOINT"]),
+                    contract()
+                ),
+            ),
+            (
+                "a first plan whose unit states a choice",
+                {
+                    let (mut stages, radii) = proposed_dag(&[("{name}", "  ", &[], &[])]);
+                    stages.get_mut("{name}").unwrap().run_at = run_at_map([(
+                        "{agent}",
+                        run_at(&["{models}"], "{effort}", "{why}", "{by}"),
+                    )]);
+                    let overlap = DagOverlap::new(&stages, &radii);
+                    build_dag_critique_prompt(&stages, &radii, &overlap, true, "", false)
+                },
+                format!(
+                    "{}{}{}{}",
+                    dag(&["DAG_CRITIQUE_OPENER", "DAG_UNITS_HEADER"]),
+                    unit_rows(
+                        &["{name}"],
+                        &[bare[0], bare[1], bare[2], ("choice", &dag(&["DAG_CHOICE"]))]
+                    ),
                     dag(&["DAG_OVERLAP_DISJOINT"]),
                     contract()
                 ),

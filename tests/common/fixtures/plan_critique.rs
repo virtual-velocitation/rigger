@@ -34,9 +34,19 @@ pub fn policy_counts(text: &str) -> [usize; 6] {
 }
 
 /// The plan protocol that closes a planner's task, as the planner is served it: the framing and
-/// contract sentences, `implementer` as the agent of the `UnitProposed` shape and `criteria` as the
+/// contract sentences, `implementer` as the agent of the `UnitProposed` shape, `agents` as the ids
+/// its `run_at` is keyed by, with no sentence on them when there are none, and `criteria` as the
 /// criteria block, with none of the [`PLANNING_POLICY`].
-pub fn plan_protocol_text(implementer: &str, criteria: &str) -> String {
+pub fn plan_protocol_text(implementer: &str, agents: &[&str], criteria: &str) -> String {
+    let agent_ids = if agents.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "A unit's `run_at` is keyed by these agent ids: {}. A proposal that names another \
+             `agent` keys that agent's entry by its own id.\n",
+            agents.join(", ")
+        )
+    };
     format!(
         "\n\nYou are the planner. The conductor has ALREADY created one baseline implement \
          unit per acceptance criterion below - the spec is decomposed by construction. Your \
@@ -59,7 +69,15 @@ pub fn plan_protocol_text(implementer: &str, criteria: &str) -> String {
          and data:\n\
          {{\"id\":\"<short-id>\",\"agent\":\"{implementer}\",\"criterion\":\"<the spec criterion \
          it serves>\",\"criterion_id\":\"<the id shown in [brackets] next to that \
-         criterion>\",\"needs\":[\"<unit ids it depends on>\"]}}\n\
+         criterion>\",\"needs\":[\"<unit ids it depends on>\"],\"run_at\":{{\"<agent \
+         id>\":{{\"models\":[\"<the model to run on>\",\"<the model to use when the one \
+         before it is unavailable>\"],\"effort\":\"<the effort to run at>\",\"why\":\"<why, \
+         in one sentence>\"}}}}}}\n\
+         `run_at` states, by agent id, the models, the effort or both that agent runs at in \
+         this unit, and why. An entry replaces that agent's earlier entry for the unit whole, \
+         an agent id left out keeps its earlier entry, and an agent with no entry runs at its \
+         persona's own model and effort.\n\
+         {agent_ids}\
          A unit whose `criterion_id` is none of the ids below still runs, but as a \
          genuinely-new sub-unit that the conductor flags as unmatched. Every unit you propose \
          - a refinement, a split, or a new sub-unit - automatically runs the fan-out \
@@ -95,13 +113,16 @@ pub const DAG_DISJOINT_OVERLAP: &str = "\nBlast-radius overlap (informational): 
 pub const DAG_PRIOR_REJECT_HEADER: &str = "A prior plan-critique REJECTED this decomposition:\n";
 
 /// The whole DAG critique prompt of a round no reject precedes: its opener, one line per `[id,
-/// criterion, needs, blast radius]` of `units`, the `overlap` text and the
-/// [`dag_critique_verdict_paragraph`].
+/// criterion, needs, blast radius]` of `units`, each stating no choice of models and effort, the
+/// `overlap` text and the [`dag_critique_verdict_paragraph`].
 pub fn dag_critique_prompt(units: &[[&str; 4]], overlap: &str) -> String {
     let list: String = units
         .iter()
         .map(|[id, criterion, needs, radius]| {
-            format!("- `{id}`: criterion={criterion:?}; needs=[{needs}]; blast radius=[{radius}]\n")
+            format!(
+                "- `{id}`: criterion={criterion:?}; needs=[{needs}]; blast radius=[{radius}]; \
+                 run_at=[none stated]\n"
+            )
         })
         .collect();
     format!(

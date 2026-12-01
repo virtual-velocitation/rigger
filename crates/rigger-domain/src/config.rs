@@ -1875,6 +1875,8 @@ pub fn find_cycle(stages: &BTreeMap<String, Stage>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{run_at, run_at_map};
+    use serde_json::json;
 
     /// `full` carrying a `tiers` policy whose light panel is `light`.
     fn tiered(full: ReviewPanel, light: ReviewPanel) -> ReviewPanel {
@@ -2082,6 +2084,175 @@ mod tests {
                 steps,
                 "{review}"
             );
+        }
+    }
+
+    /// `unit_agent_ids` lists each agent a unit's stage can run, each id once and at its first
+    /// position: the stage's own agents, its effective panel's full roster and light tier, and
+    /// the declared test author.
+    #[test]
+    fn a_stages_unit_agent_ids_are_its_own_agents_its_panel_and_the_test_author_each_once() {
+        let panel = "{ lenses: [a, b], adversary: x, adjudicator: z }";
+        let tiers = "{ light: { lenses: [c], adjudicator: z }, threshold: 5 }";
+        let tiered = format!("{{ lenses: [a], adjudicator: z, tiers: {tiers} }}");
+        // (defaults, stage, its unit's agent ids)
+        for (defaults, stage, ids) in [
+            ("{}".to_string(), "{}", vec![]),
+            ("{}".to_string(), "{ agent: worker }", vec!["worker"]),
+            (
+                "{ test_author: author }".to_string(),
+                "{ agent: worker }",
+                vec!["worker", "author"],
+            ),
+            (
+                "{ test_author: '' }".to_string(),
+                "{ agent: worker }",
+                vec!["worker"],
+            ),
+            (
+                format!("{{ review: {panel}, test_author: author }}"),
+                "{ agent: worker }",
+                vec!["worker", "a", "b", "x", "z", "author"],
+            ),
+            (
+                format!("{{ review: {panel} }}"),
+                "{ agent: worker, review: { lenses: [own], adjudicator: judge } }",
+                vec!["worker", "own", "judge"],
+            ),
+            (
+                format!("{{ review: {tiered} }}"),
+                "{ agent: worker }",
+                vec!["worker", "a", "z", "c"],
+            ),
+            (
+                format!("{{ review: {panel}, test_author: worker }}"),
+                "{ agent: worker, agents: [b, d], adversary: x, adjudicator: worker }",
+                vec!["worker", "b", "d", "x", "a", "z"],
+            ),
+        ] {
+            let body = format!("defaults: {defaults}\nstages:\n  s: {stage}\n");
+            let workflow: Workflow =
+                parse_yaml_naming_unknown_keys(&body).unwrap_or_else(|e| panic!("{body}: {e}"));
+            assert_eq!(
+                workflow.unit_agent_ids(&workflow.stages["s"]),
+                ids,
+                "{body}"
+            );
+        }
+    }
+
+    /// A stage's `run_at` is never authored: a workflow stage that states one is refused as an
+    /// unknown key, and a stage without it loads with no choice.
+    #[test]
+    fn a_workflow_stage_that_authors_run_at_is_refused_as_an_unknown_key() {
+        for (stage, choices) in [
+            ("{ agent: worker }", Ok(RunAtMap::default())),
+            (
+                "{ agent: worker, run_at: { worker: { effort: high } } }",
+                Err("stages.s.run_at: unknown key".to_string()),
+            ),
+        ] {
+            let parsed =
+                parse_yaml_naming_unknown_keys::<Workflow>(&format!("stages:\n  s: {stage}\n"));
+            assert_eq!(
+                parsed.map(|wf| wf.stages["s"].run_at.clone()),
+                choices,
+                "{stage}"
+            );
+        }
+    }
+
+    /// `RunAt::read_map` keeps each entry that states a model or an effort, reading each field on
+    /// its own, takes `by` from its caller alone, and drops every other shape without refusing
+    /// the entries beside it.
+    #[test]
+    fn a_choice_map_keeps_each_entry_that_states_a_model_or_an_effort() {
+        const BY: &str = "plan/implementer#0";
+        let effort_alone = || vec![("a", run_at(&[], "high", "", BY))];
+        let models_alone = || vec![("a", run_at(&["m1", "m2"], "", "", BY))];
+        // (the value read, the choices kept)
+        for (value, kept) in [
+            (json!(null), vec![]),
+            (json!("high"), vec![]),
+            (json!([{"models": ["m1"], "effort": "high"}]), vec![]),
+            (json!({}), vec![]),
+            (
+                json!({"a": {"models": ["m1", "m2"], "effort": "high", "why": "w"}}),
+                vec![("a", run_at(&["m1", "m2"], "high", "w", BY))],
+            ),
+            (json!({"a": {"models": ["m1", "m2"]}}), models_alone()),
+            (
+                json!({"a": {"models": ["", "m1", "", "m2"], "effort": ""}}),
+                models_alone(),
+            ),
+            (
+                json!({"a": {"models": ["m1", "m2"], "effort": 7, "why": ["w"]}}),
+                models_alone(),
+            ),
+            (json!({"a": {"effort": "high"}}), effort_alone()),
+            (
+                json!({"a": {"models": [], "effort": "high"}}),
+                effort_alone(),
+            ),
+            (
+                json!({"a": {"models": "m1", "effort": "high"}}),
+                effort_alone(),
+            ),
+            (
+                json!({"a": {"models": ["m1", 1], "effort": "high"}}),
+                effort_alone(),
+            ),
+            (
+                json!({"a": {"effort": "high", "by": "the operator", "note": "n"}}),
+                effort_alone(),
+            ),
+            (
+                json!({"a": {"models": [], "effort": "", "why": "w"}}),
+                vec![],
+            ),
+            (
+                json!({"a": {"models": [""], "why": "w", "by": "the operator"}}),
+                vec![],
+            ),
+            (
+                json!({
+                    "dropped-array": ["m1"],
+                    "dropped-null": null,
+                    "dropped-string": "m1",
+                    "kept-b": {"models": ["m1"]},
+                    "kept-a": {"effort": "low"},
+                }),
+                vec![
+                    ("kept-a", run_at(&[], "low", "", BY)),
+                    ("kept-b", run_at(&["m1"], "", "", BY)),
+                ],
+            ),
+        ] {
+            assert_eq!(RunAt::read_map(&value, BY), run_at_map(kept), "{value}");
+        }
+    }
+
+    /// `RunAtMap::lay_over` replaces each id the later map holds with its whole entry, adds an id
+    /// only the later map holds, and keeps every other id; an empty later map changes nothing.
+    #[test]
+    fn a_later_choice_map_replaces_its_own_ids_and_keeps_every_other() {
+        let earlier_a = || ("a", run_at(&["m1"], "high", "a first", "plan#0"));
+        let earlier_b = || ("b", run_at(&["m2"], "low", "b first", "plan#0"));
+        let later_a = || ("a", run_at(&[], "low", "", "plan#1"));
+        let later_c = || ("c", run_at(&["m3"], "", "c first", "plan#1"));
+        for (later, laid) in [
+            (vec![], vec![earlier_a(), earlier_b()]),
+            (vec![later_a()], vec![later_a(), earlier_b()]),
+            (vec![later_c()], vec![earlier_a(), earlier_b(), later_c()]),
+            (
+                vec![later_a(), later_c()],
+                vec![later_a(), earlier_b(), later_c()],
+            ),
+        ] {
+            let mut choices = run_at_map([earlier_a(), earlier_b()]);
+            let later = run_at_map(later);
+            choices.lay_over(later.clone());
+            assert_eq!(choices, run_at_map(laid), "{later:?}");
         }
     }
 
