@@ -785,13 +785,22 @@ pub struct HeldApart {
 /// The unit a service manager holds a process in apart from the process ending it: the name of
 /// the process's unit when `reference`, the ending process's cgroup file
 /// ([`crate::os_process::cgroup`]), and `process`, the process's, each read the unified hierarchy
-/// alone and each name a unit ([`unit_of`]), and the two units differ. Every other reading, a file
-/// that is missing or unreadable, a host with a v1 or hybrid hierarchy, or a group under no unit,
-/// answers `None`: the process is ended, as every process was before an end read cgroups.
-fn held_apart(reference: Option<&str>, process: Option<&str>) -> Option<String> {
+/// alone and each name a unit ([`unit_of`]), and the two units differ, and so does the unit of
+/// `driver`, the cgroup file the driver recorded when it started ([`record_driver_cgroup`]), where
+/// it names one. Every other reading of `reference` or `process`, a file that is missing or
+/// unreadable, a host with a v1 or hybrid hierarchy, or a group under no unit, answers `None`: the
+/// process is ended, as every process was before an end read cgroups. A `driver` that names no
+/// unit adds nothing.
+fn held_apart(
+    reference: Option<&str>,
+    driver: Option<&str>,
+    process: Option<&str>,
+) -> Option<String> {
     let reference = unit_of(unified_path(reference?)?)?;
     let unit = unit_of(unified_path(process?)?)?;
-    (unit != reference).then(|| unit.rsplit('/').next().unwrap_or(unit).to_string())
+    let driver = driver.and_then(unified_path).and_then(unit_of);
+    (unit != reference && Some(unit) != driver)
+        .then(|| unit.rsplit('/').next().unwrap_or(unit).to_string())
 }
 
 /// The path of the one group a cgroup file names on a host with the unified hierarchy alone: the
@@ -811,6 +820,27 @@ fn unit_of(path: &str) -> Option<&str> {
         .chain([path.len()])
         .rfind(|&at| path[..at].ends_with(".scope") || path[..at].ends_with(".service"))?;
     Some(&path[..end])
+}
+
+/// The line a process says once where it cannot tell a unit a service manager holds a process in
+/// from its own, `own` being its cgroup file ([`crate::os_process::cgroup`]): every end it runs
+/// then reads each process as inside ([`held_apart`]), so ends it and names it. `None` where `own`
+/// reads the unified hierarchy alone and names a unit.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn units_untold(own: Option<&str>) -> Option<String> {
+    let why = match own.map(unified_path) {
+        None => "cgroup file is missing or unreadable",
+        Some(None) => "cgroup file is not the unified hierarchy alone (cgroup v1 or hybrid)",
+        Some(Some(path)) if unit_of(path).is_none() => {
+            "cgroup lies in no unit a service manager runs"
+        }
+        Some(Some(_)) => return None,
+    };
+    Some(format!(
+        "rigger: telling a service manager's units apart unavailable: this process's {why}; every \
+         end ends each process it reaches, one a service manager holds in a unit of its own among \
+         them, and names it"
+    ))
 }
 
 /// What an end signalled and what it left: `sent`, the processes besides the main it sent its end
@@ -1022,18 +1052,26 @@ trait EndOs {
 
 /// The live OS, why it addresses a process by its pid rather than through a process descriptor
 /// ([`no_process_descriptors`]), and the cgroup file of this process, the one ending
-/// ([`crate::os_process::cgroup`]), each read once when it is made.
+/// ([`crate::os_process::cgroup`]), each read once when it is made, with the cgroup file the
+/// driver recorded where the end reads that too ([`held_apart`]).
 struct LiveOs {
     by_pid_because: Option<String>,
     cgroup: Option<String>,
+    driver: Option<String>,
 }
 
 impl LiveOs {
     /// The live OS as this host addresses a process now, seen from this process's cgroup.
     fn new() -> LiveOs {
+        LiveOs::beside(None)
+    }
+
+    /// [`LiveOs::new`], with `driver`, the cgroup file the driver recorded, read as inside too.
+    fn beside(driver: Option<String>) -> LiveOs {
         LiveOs {
             by_pid_because: no_process_descriptors(),
             cgroup: os_process::cgroup(std::process::id()),
+            driver,
         }
     }
 
@@ -1076,7 +1114,11 @@ impl EndOs for LiveOs {
     }
 
     fn held_apart(&mut self, pid: u32) -> Option<String> {
-        held_apart(self.cgroup.as_deref(), os_process::cgroup(pid).as_deref())
+        held_apart(
+            self.cgroup.as_deref(),
+            self.driver.as_deref(),
+            os_process::cgroup(pid).as_deref(),
+        )
     }
 }
 
@@ -1984,24 +2026,61 @@ pub fn reap_then_remove_dir(dir: &Path, authorized_root: &Path) {
 /// Best-effort and platform-tolerant throughout - on an OS the process interface cannot read
 /// the scan finds nothing and this is a graceful no-op.
 ///
-/// A process a service manager holds in a unit other than this process's is left running, never
-/// signalled, and named with its unit in one line ([`left_to_their_units`]).
+/// A process a service manager holds in a unit other than this process's, and other than the
+/// driver's as it recorded it ([`record_driver_cgroup`]), is left running, never signalled, and
+/// named with its unit in one line ([`left_by_the_reap`]).
 pub fn reap_authorized(base: PathBuf) {
     let term_targets = scan_with_starttime(&base);
     if term_targets.is_empty() {
         return;
     }
-    let os = &mut LiveOs::new();
+    let driver = recorded_driver_cgroup();
+    let os = &mut LiveOs::beside(driver.as_ref().ok().cloned());
     if let Some(reason) = &os.by_pid_because {
         say_signalled_by_pid(reason);
     }
     let held = reap_authorized_with(os, &base, term_targets);
     if !held.is_empty() {
-        let reap = format!("the reap of {}", base.display());
         crate::whole_line::say(format_args!(
             "rigger: {}",
-            left_to_their_units(&reap, &held)
+            left_by_the_reap(&base, &held, driver.as_ref().err())
         ));
+    }
+}
+
+/// The cgroup file the driver recorded when it started, as this process read it, or why it read
+/// none ([`record_driver_cgroup`]).
+static DRIVER_CGROUP: std::sync::OnceLock<Result<String, String>> = std::sync::OnceLock::new();
+
+/// Keep `recorded`, the cgroup file the driver recorded when it started
+/// ([`crate::os_process::cgroup`]), or why this process read none, for every cwd reap this
+/// process runs from here on ([`reap_authorized`]): a process in that unit is one the driver
+/// left, and is ended, though this process runs in another unit. The first a process keeps is
+/// the one it reads.
+pub fn record_driver_cgroup(recorded: Result<String, String>) {
+    let _ = DRIVER_CGROUP.set(recorded);
+}
+
+/// The cgroup file this process kept for the driver ([`record_driver_cgroup`]), or why it has
+/// none.
+fn recorded_driver_cgroup() -> Result<String, String> {
+    DRIVER_CGROUP
+        .get()
+        .cloned()
+        .unwrap_or_else(|| Err("this process read no driver's record".to_string()))
+}
+
+/// What the reap of `base` left to the units that hold each of `held` ([`left_to_their_units`]),
+/// and, where it read no unit a driver recorded, `unread`, why, since a process a driver running
+/// in another unit left then reads as held apart too.
+fn left_by_the_reap(base: &Path, held: &[HeldApart], unread: Option<&String>) -> String {
+    let left = left_to_their_units(&format!("the reap of {}", base.display()), held);
+    match unread {
+        None => left,
+        Some(why) => format!(
+            "{left}; it read no unit a driver recorded ({why}), so a process a driver in another \
+             unit left reads as held apart"
+        ),
     }
 }
 
@@ -2693,6 +2772,7 @@ mod tests {
         let os = LiveOs {
             by_pid_because: Some("this kernel has no process descriptors".to_string()),
             cgroup: None,
+            driver: None,
         };
 
         let report = os.reporting(EndReport::default());
@@ -3274,9 +3354,10 @@ mod tests {
         /// freeze sent to its pid by the pid alone landed read another process's start. Where
         /// `no_freeze` holds, the OS has no freeze, as on Windows: every freeze and resume is
         /// dropped. `held`, where some, is a process a service manager holds apart in the unit
-        /// named with it. Every signal the end sends is recorded, dropped or not, and so is each
-        /// process sent a freeze while its parent did not read frozen, and each address and parent
-        /// read, in order.
+        /// named with it, and `cgroups`, where some, are the cgroup files the end reads instead,
+        /// each process held apart as they say ([`held_apart`]). Every signal the end sends is
+        /// recorded, dropped or not, and so is each process sent a freeze while its parent did not
+        /// read frozen, and each address and parent read, in order.
         #[derive(Default)]
         struct Rigged {
             tied: Option<u32>,
@@ -3293,6 +3374,7 @@ mod tests {
             misfires: Option<(u32, usize)>,
             no_freeze: bool,
             held: Option<(u32, &'static str)>,
+            cgroups: Option<Cgroups>,
             sent: Vec<(Signal, u32)>,
             frozen_under_a_running_parent: Vec<u32>,
             steps: Vec<Step>,
@@ -3448,9 +3530,26 @@ mod tests {
             }
 
             fn held_apart(&mut self, pid: u32) -> Option<String> {
+                if let Some(cgroups) = &self.cgroups {
+                    let of = cgroups.of.iter().find(|(at, _)| *at == pid);
+                    return held_apart(
+                        Some(cgroups.own),
+                        cgroups.driver,
+                        of.map(|(_, file)| *file),
+                    );
+                }
                 let (held, unit) = self.held?;
                 (held == pid).then(|| unit.to_string())
             }
+        }
+
+        /// The cgroup files an end over [`Rigged`] reads, where a row gives them: the ending
+        /// process's own, the one the driver recorded, and each process's by pid. A pid not
+        /// listed has none.
+        struct Cgroups {
+            own: &'static str,
+            driver: Option<&'static str>,
+            of: Vec<(u32, &'static str)>,
         }
 
         /// A signal's target is addressed before its chain is checked, so the signal goes to the
@@ -4366,6 +4465,49 @@ mod tests {
             );
         }
 
+        /// A reap run from another terminal's scope, of a directory two processes a driver left
+        /// run in, each in the unit the driver recorded when it started: both are ended and none
+        /// is held apart, though neither is in the reaping process's own unit.
+        #[test]
+        fn a_reap_from_another_unit_ends_what_the_driver_left_in_the_unit_it_recorded() {
+            let repo = FakeRepo::new();
+            let base = repo.base("scratch");
+            let mut witness = Witness::new();
+            let mut root = StdCommand::new("sh")
+                .arg("-c")
+                .arg(Witness::script("holder; up; held"))
+                .envs(witness.env())
+                .current_dir(&base)
+                .spawn()
+                .expect("spawn the fixture shell");
+            assert!(witness.wait_up(2), "the fixture's two processes are up");
+            let child = only_child(root.id());
+            let mut os = Rigged {
+                cgroups: Some(Cgroups {
+                    own: SESSION,
+                    driver: Some(DRIVER),
+                    of: vec![(root.id(), DRIVER), (child, DRIVER)],
+                }),
+                ..Rigged::default()
+            };
+
+            let held = reap_authorized_with(&mut os, &base, scan_with_starttime(&base));
+
+            let held: Vec<u32> = held.into_iter().map(|held| held.process.pid).collect();
+            let ended = ended_by(&os, 0);
+            let reading = witness.read();
+            witness.release();
+            root.wait().expect("reap the fixture shell");
+            let mut both = vec![root.id(), child];
+            both.sort_unstable();
+            assert_eq!(
+                (held, ended, reading),
+                (vec![], both, Reading::Ended),
+                "the driver's processes are ended: {:?}",
+                os.sent
+            );
+        }
+
         crate::test_cases! {
             the_watched_end_leaves_a_process_a_service_manager_holds_apart:
                 an_end_leaves_a_process_a_service_manager_holds_apart(Ending::Watched);
@@ -4705,57 +4847,188 @@ mod tests {
     const SESSION: &str =
         "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-term-7.scope\n";
 
+    /// The cgroup file of a driver started in another terminal's scope, as it recorded it.
+    const DRIVER: &str =
+        "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-term-3.scope\n";
+
     /// Which unit, if any, holds a process whose cgroup file reads `process` apart from the end
-    /// whose own reads `reference`.
-    fn assert_held_apart(reference: Option<&str>, process: Option<&str>, expected: Option<&str>) {
+    /// whose own reads `reference`, beside the driver whose recorded one reads `driver`.
+    fn assert_held_apart(
+        reference: Option<&str>,
+        driver: Option<&str>,
+        process: Option<&str>,
+        expected: Option<&str>,
+    ) {
         assert_eq!(
-            held_apart(reference, process),
+            held_apart(reference, driver, process),
             expected.map(String::from),
-            "{reference:?} ending {process:?}"
+            "{reference:?} beside {driver:?} ending {process:?}"
         );
     }
 
     crate::test_cases! {
         a_process_in_the_ends_own_scope_is_ended:
-            assert_held_apart(Some(SESSION), Some(SESSION), None);
+            assert_held_apart(Some(SESSION), None, Some(SESSION), None);
         a_process_in_a_group_under_the_ends_own_scope_is_ended: assert_held_apart(
             Some(SESSION),
+            None,
             Some("0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-term-7.scope/sub\n"),
             None,
         );
         a_process_a_service_manager_holds_in_a_scope_of_its_own_is_held_apart: assert_held_apart(
             Some(SESSION),
+            None,
             Some("0::/user.slice/user-1000.slice/user@1000.service/app.slice/run-r9.scope\n"),
             Some("run-r9.scope"),
         );
         a_process_a_service_holds_is_held_apart_by_that_service: assert_held_apart(
             Some(SESSION),
+            None,
             Some("0::/user.slice/user-1000.slice/user@1000.service/app.slice/dbus.service/x\n"),
             Some("dbus.service"),
         );
-        a_process_with_no_cgroup_file_is_ended: assert_held_apart(Some(SESSION), None, None);
+        a_process_with_no_cgroup_file_is_ended: assert_held_apart(Some(SESSION), None, None, None);
         an_end_that_reads_no_cgroup_file_of_its_own_ends_every_process: assert_held_apart(
+            None,
             None,
             Some("0::/user.slice/user-1000.slice/user@1000.service/app.slice/run-r9.scope\n"),
             None,
         );
-        a_process_in_no_unit_is_ended: assert_held_apart(Some(SESSION), Some("0::/\n"), None);
+        a_process_in_no_unit_is_ended: assert_held_apart(Some(SESSION), None, Some("0::/\n"), None);
         an_end_in_no_unit_ends_every_process: assert_held_apart(
             Some("0::/\n"),
+            None,
             Some("0::/user.slice/user-1000.slice/user@1000.service/app.slice/run-r9.scope\n"),
             None,
         );
         a_process_on_a_v1_host_is_ended: assert_held_apart(
             Some("4:pids:/user.slice/app-term-7.scope\n1:name=systemd:/user.slice/app-term-7.scope\n"),
+            None,
             Some("4:pids:/user.slice/run-r9.scope\n1:name=systemd:/user.slice/run-r9.scope\n"),
             None,
         );
         a_process_on_a_hybrid_host_is_ended: assert_held_apart(
             Some("1:name=systemd:/user.slice/app-term-7.scope\n0::/user.slice/app-term-7.scope\n"),
+            None,
             Some("1:name=systemd:/user.slice/run-r9.scope\n0::/user.slice/run-r9.scope\n"),
             None,
         );
         a_process_whose_cgroup_file_reads_empty_is_ended:
-            assert_held_apart(Some(SESSION), Some(""), None);
+            assert_held_apart(Some(SESSION), None, Some(""), None);
+        a_process_in_the_unit_the_driver_recorded_is_ended:
+            assert_held_apart(Some(SESSION), Some(DRIVER), Some(DRIVER), None);
+        a_process_in_a_group_under_the_unit_the_driver_recorded_is_ended: assert_held_apart(
+            Some(SESSION),
+            Some(DRIVER),
+            Some("0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-term-3.scope/sub\n"),
+            None,
+        );
+        a_process_in_a_unit_of_its_own_is_held_apart_from_the_end_and_the_driver: assert_held_apart(
+            Some(SESSION),
+            Some(DRIVER),
+            Some("0::/user.slice/user-1000.slice/user@1000.service/app.slice/run-r9.scope\n"),
+            Some("run-r9.scope"),
+        );
+        a_driver_record_in_no_unit_leaves_the_end_its_own_unit: assert_held_apart(
+            Some(SESSION),
+            Some("0::/\n"),
+            Some("0::/user.slice/user-1000.slice/user@1000.service/app.slice/run-r9.scope\n"),
+            Some("run-r9.scope"),
+        );
+        an_end_that_reads_no_cgroup_file_of_its_own_ends_every_process_beside_a_driver:
+            assert_held_apart(
+                None,
+                Some(DRIVER),
+                Some("0::/user.slice/user-1000.slice/user@1000.service/app.slice/run-r9.scope\n"),
+                None,
+            );
+    }
+
+    /// The line the reap of a directory says for what it left to the units that hold it: why it
+    /// read no unit a driver recorded, where it read none, follows the processes it names.
+    fn assert_reap_line(unread: Option<&str>, expected: &str) {
+        let held = [HeldApart {
+            process: Leftover {
+                pid: 50,
+                program: "catatonit".to_string(),
+                stopped: false,
+            },
+            unit: "podman-pause-1.scope".to_string(),
+        }];
+        assert_eq!(
+            left_by_the_reap(
+                Path::new("/w/unit"),
+                &held,
+                unread.map(String::from).as_ref()
+            ),
+            expected
+        );
+    }
+
+    crate::test_cases! {
+        a_reap_that_read_the_drivers_unit_names_what_it_left: assert_reap_line(
+            None,
+            "the reap of /w/unit left 1 process running that a service manager holds apart, each \
+             in a unit of its own: 50 (catatonit) in podman-pause-1.scope",
+        );
+        a_reap_that_read_no_drivers_unit_says_why: assert_reap_line(
+            Some("the step lock held no earlier driver's record"),
+            "the reap of /w/unit left 1 process running that a service manager holds apart, each \
+             in a unit of its own: 50 (catatonit) in podman-pause-1.scope; it read no unit a \
+             driver recorded (the step lock held no earlier driver's record), so a process a \
+             driver in another unit left reads as held apart",
+        );
+    }
+
+    /// The line a process whose own cgroup file reads `own` says once, if any.
+    fn assert_units_untold(own: Option<&str>, expected: Option<&str>) {
+        assert_eq!(units_untold(own).as_deref(), expected, "{own:?}");
+    }
+
+    crate::test_cases! {
+        a_process_in_a_unit_says_nothing: assert_units_untold(Some(SESSION), None);
+        a_process_with_no_cgroup_file_says_every_end_ends_what_it_reaches: assert_units_untold(
+            None,
+            Some(
+                "rigger: telling a service manager's units apart unavailable: this process's \
+                 cgroup file is missing or unreadable; every end ends each process it reaches, \
+                 one a service manager holds in a unit of its own among them, and names it",
+            ),
+        );
+        a_process_on_a_v1_host_says_so: assert_units_untold(
+            Some("4:pids:/user.slice/app-term-7.scope\n1:name=systemd:/user.slice/app-term-7.scope\n"),
+            Some(
+                "rigger: telling a service manager's units apart unavailable: this process's \
+                 cgroup file is not the unified hierarchy alone (cgroup v1 or hybrid); every end \
+                 ends each process it reaches, one a service manager holds in a unit of its own \
+                 among them, and names it",
+            ),
+        );
+        a_process_on_a_hybrid_host_says_so: assert_units_untold(
+            Some("1:name=systemd:/user.slice/app-term-7.scope\n0::/user.slice/app-term-7.scope\n"),
+            Some(
+                "rigger: telling a service manager's units apart unavailable: this process's \
+                 cgroup file is not the unified hierarchy alone (cgroup v1 or hybrid); every end \
+                 ends each process it reaches, one a service manager holds in a unit of its own \
+                 among them, and names it",
+            ),
+        );
+        a_process_whose_cgroup_file_reads_empty_says_so: assert_units_untold(
+            Some(""),
+            Some(
+                "rigger: telling a service manager's units apart unavailable: this process's \
+                 cgroup file is not the unified hierarchy alone (cgroup v1 or hybrid); every end \
+                 ends each process it reaches, one a service manager holds in a unit of its own \
+                 among them, and names it",
+            ),
+        );
+        a_process_in_no_unit_says_so: assert_units_untold(
+            Some("0::/\n"),
+            Some(
+                "rigger: telling a service manager's units apart unavailable: this process's \
+                 cgroup lies in no unit a service manager runs; every end ends each process it \
+                 reaches, one a service manager holds in a unit of its own among them, and names it",
+            ),
+        );
     }
 }

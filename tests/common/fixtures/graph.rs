@@ -234,16 +234,6 @@ pub fn matching_honesty() -> rigger::composed::Honesty {
     }
 }
 
-/// What a reader in `head`'s worktree knows of it: the worktree, how the head's view compares
-/// with it and why the view is behind, when it is.
-pub fn head_honesty(head: &rigger::code_view::Head) -> rigger::composed::Honesty {
-    rigger::composed::Honesty {
-        worktree: head.worktree.display().to_string(),
-        compared: head.compared,
-        behind: head.behind.clone(),
-    }
-}
-
 /// The record half `records` composed with `view`, read from a worktree that matches its tree.
 pub fn view_graph<'r>(
     records: &'r dyn rigger::contextgraph::Neighbors,
@@ -289,6 +279,28 @@ pub fn files_view(
         })
         .collect();
     rigger::code_view::FactsView::new(view_stamp("files", extract.fingerprint(), 1), facts)
+}
+
+/// An extractor with no doc rule of its own, so it keeps [`Extract::doc_text`]'s default.
+///
+/// [`Extract::doc_text`]: rigger::code_view::Extract::doc_text
+pub struct NoDocRule;
+
+impl rigger::code_view::Extract for NoDocRule {
+    fn fingerprint(&self) -> u64 {
+        0
+    }
+
+    fn extract(
+        &self,
+        entry: &rigger::code_view::Entry,
+        _bytes: &[u8],
+    ) -> rigger::code_facts::FileFacts {
+        rigger::code_facts::FileFacts {
+            path: entry.path.clone(),
+            ..Default::default()
+        }
+    }
 }
 
 /// The subgraph `depth` hops around `seeds` that `records` composed with the code view of a tree

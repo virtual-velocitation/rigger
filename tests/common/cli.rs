@@ -1810,9 +1810,6 @@ pub fn head_of(root: &Path) -> String {
     super::fixtures::git_out(root, &["rev-parse", "HEAD"])
 }
 
-/// What `rigger graph build` leaves a project, read as the binary's readers read it: the record
-/// half its `.rigger/graph.db` holds, composed with the view of the head the build advanced the
-/// code store to.
 /// The code store of the repository `root` lies in, discovered there.
 #[cfg(feature = "symbols")]
 pub fn repository_code_store(root: &Path) -> rigger::code_store::CodeStore {
@@ -1820,6 +1817,9 @@ pub fn repository_code_store(root: &Path) -> rigger::code_store::CodeStore {
     rigger::code_store::CodeStore::in_repository(checkout.expect("a repository"))
 }
 
+/// What `rigger graph build` leaves a project, read as the binary's readers read it: the record
+/// half its `.rigger/graph.db` holds, composed with the view of the head the build advanced the
+/// code store to.
 #[cfg(feature = "symbols")]
 pub struct BuiltGraph {
     pub records: Projector,
@@ -1843,6 +1843,14 @@ impl BuiltGraph {
             records: open_graph(root),
             view: opened.view,
         }
+    }
+
+    /// The mentions the code store holds for `file`, in its order; none when it holds no facts for
+    /// `file`.
+    pub fn mentions(&self, file: &str) -> Option<Vec<rigger_domain::code_facts::Mention>> {
+        use rigger_domain::code_view::CodeView;
+
+        (self.view.file(file)).map(|facts| facts.into_owned().mentions)
     }
 
     /// Every node and edge the composed graph serves ([`Self::composed`]).
@@ -2151,12 +2159,32 @@ pub fn body_line_count(out: &str) -> usize {
     out.lines().filter(|l| is_body_line(l)).count()
 }
 
+/// The `  <entry> <value>` lines a `rigger graph --show` output prints after its header line,
+/// until the body or the note.
+pub fn printed_entry_lines(out: &str) -> impl Iterator<Item = &str> {
+    (out.lines().skip(2)).take_while(|line| !line.starts_with("  (") && !is_body_line(line))
+}
+
+/// An entry line's entry and value: a `referenced by <label>` entry whole, its label one of
+/// [`REFERRER_LABELS`](rigger::contextgraph::REFERRER_LABELS) (spec 117, READERS), else the
+/// line's first word.
+fn entry_and_value(line: &str) -> (&str, &str) {
+    let line = line.trim_start();
+    let referrers = rigger::contextgraph::REFERRER_LABELS
+        .iter()
+        .find_map(|(_, label)| {
+            let entry = format!("referenced by {label}");
+            let value = line.strip_prefix(entry.as_str())?.strip_prefix(' ')?;
+            Some((&line[..entry.len()], value))
+        });
+    referrers.unwrap_or_else(|| line.split_once(' ').expect("an entry line"))
+}
+
 /// The entry and value pairs a `rigger graph --show` output prints, in order (spec 119, SHOW IS
 /// ONE RENDERER): the header's `file`, `line`, `kind` and `degree` (no `site:` part for a node with
-/// no file), then one `  <entry> <value>` line each until the body or the note.
+/// no file), then each of its [`printed_entry_lines`] ([`entry_and_value`]).
 pub fn printed_site_entries(out: &str) -> Vec<(String, String)> {
-    let mut lines = out.lines().skip(1);
-    let header = lines.next().expect("a header line");
+    let header = out.lines().nth(1).expect("a header line");
     let mut pairs: Vec<(&str, &str)> = Vec::new();
     let rest = match header.strip_prefix("  site: ") {
         Some(site) => {
@@ -2171,11 +2199,7 @@ pub fn printed_site_entries(out: &str) -> Vec<(String, String)> {
         rest.split("   ")
             .map(|part| part.split_once(' ').expect("an entry")),
     );
-    pairs.extend(
-        lines
-            .take_while(|line| !line.starts_with("  (") && !is_body_line(line))
-            .map(|line| line.trim_start().split_once(' ').expect("an entry line")),
-    );
+    pairs.extend(printed_entry_lines(out).map(entry_and_value));
     pairs
         .into_iter()
         .map(|(key, value)| (key.to_string(), value.to_string()))
@@ -2460,7 +2484,7 @@ pub fn assert_stopped_at_the_grounder(output: &(String, String, bool), what: &st
 /// appended verbatim after the stage.
 pub fn write_workflow(root: &Path, block: &str) {
     let workflow = format!(
-        "defaults:\n  grounder: nop\n  budget: 60\n\
+        "defaults:\n  grounder: nop\n\
          stages:\n  a:\n    agent: worker\n    on_pass: none\n\
          {block}"
     );
@@ -2543,7 +2567,6 @@ pub const REVIEWLESS_GIT_UNIT_WORKFLOW: WorkflowFixture = WorkflowFixture {
     worker: "---\nid: worker\nmodel: sonnet\ntools: [Read, Edit]\n---\nDo the unit.\n",
     body: r#"defaults:
   grounder: nop
-  budget: 60
 gates:
   ok: { run: "true", kind: core }
 stages:
@@ -2563,7 +2586,6 @@ pub const REVIEWLESS_GIT_ESCALATING_UNIT_WORKFLOW: WorkflowFixture = WorkflowFix
     worker: ISOLATED_WORKER,
     body: r#"defaults:
   grounder: nop
-  budget: 60
   max_retries: 1
 gates:
   red: { run: "false", kind: core }
@@ -2825,6 +2847,33 @@ pub fn unit_started(fakebin: &Path) -> PathBuf {
 /// Let every [`HOLDING_WORKER_ARM`] implementer of the fake installed at `fakebin` go on.
 pub fn release_the_unit(fakebin: &Path) {
     std::fs::write(fakebin.join("bin").join("release"), "").unwrap();
+}
+
+/// The shell of a session whose first launch marks `started` beside the fake and waits for a
+/// `release` there ([`release_the_unit`]), then dies with no result: the launch a test ends its run
+/// at with [`a_run_interrupted_at_its_waiting_launch`]. Each later launch goes on past it.
+pub const FIRST_LAUNCH_WAITS_FOR_ITS_INTERRUPT: &str = r#"    if [ ! -e "$here/started" ]; then
+        : > "$here/started"
+        while [ ! -e "$here/release" ]; do sleep 0.05; done
+        exit 1
+    fi
+"#;
+
+/// `rigger run` in `cwd` under the scratch root `scratch` over the fake host answering from
+/// `arms`, interrupted as an operator's Ctrl-C interrupts a driver once a launch
+/// [`FIRST_LAUNCH_WAITS_FOR_ITS_INTERRUPT`] holds is live, its stranded session then released:
+/// every spawn before that launch is answered in the run's log, and that one is not.
+#[cfg(unix)]
+pub fn a_run_interrupted_at_its_waiting_launch(cwd: &Path, scratch: &Path, arms: &str) -> EndedRun {
+    let ended = a_run_ended_mid_units(cwd, &["run"], scratch, &[], arms, &["started"], |driver| {
+        assert!(
+            super::interrupt_pid(driver.id()),
+            "the interrupt reaches the driver"
+        );
+        driver.wait().unwrap();
+    });
+    release_the_unit(ended.fake.path());
+    ended
 }
 
 /// What `.rigger/step.lock` under `root` holds: the record a run's driver keeps of itself.

@@ -17,11 +17,10 @@ pub const EMIT_PROTOCOL: &str = "Record each decision you make by calling the ri
 pub const EMIT_LIVE: &str =
     "This writes it to the shared event log live, so other agents see it immediately.";
 
-/// FRAMING: the planner's role and its refine-not-re-decompose rule, `{unit_size_cap}` holding
-/// [`UNIT_SIZE_CAP`] and a space when the workflow declares a cap, else nothing.
+/// FRAMING: the planner's role and its refine-not-re-decompose rule.
 pub const PLAN_ROLE: &str = "You are the planner. The conductor has ALREADY created one baseline \
      implement unit per acceptance criterion below - the spec is decomposed by construction. \
-     Your job is to REFINE that baseline, not to re-decompose it. {unit_size_cap}";
+     Your job is to REFINE that baseline, not to re-decompose it. ";
 
 /// CONTRACT: how a split part and a refinement name the criterion they serve, the id the
 /// conductor pairs a unit with its baseline by.
@@ -71,11 +70,6 @@ pub const PLAN_CRITERIA_LEAD: &str = "The acceptance criteria to refine against 
 /// FRAMING: what fills [`PLAN_CRITERIA_LEAD`]'s `{criteria}` when the spec enumerates no
 /// criterion.
 pub const PLAN_NO_CRITERIA: &str = "(no enumerated acceptance criteria)";
-
-/// FRAMING: the unit size cap of `{cap}` lines, printed by the planner's refine protocol and the
-/// DAG critique prompt only when the workflow declares `defaults.max_unit_added_lines`.
-pub const UNIT_SIZE_CAP: &str =
-    "A unit is too large when it is expected to add more than {cap} lines.";
 
 /// CONTRACT: the `upheld` list an adjudicator's verdict line carries and its shape.
 pub const UPHELD_PROTOCOL: &str = " Your verdict line lists as \"upheld\":[\"<finding id>\"] \
@@ -257,8 +251,8 @@ pub const PRIOR_CONTRADICTION: &str = "A later unit's work proved your integrate
 /// FRAMING: a later review round's lead-in: the round-start `{base}` and the `{delta}` changed
 /// since, [`DELTA_NONE`] when nothing changed.
 pub const ROUND_LEAD_IN: &str = "\n\nLATER REVIEW ROUND: an earlier round judged this unit at \
-     {base} and sent it back. Review what changed since - `git diff {base}..HEAD`, which changed \
-     {delta} - and whether each item that round required is now fixed.\n";
+     {base} and sent it back. Review the change since - it changed {delta}; the REVIEW PACKET \
+     holds its commits and hunks - and whether each item that round required is now fixed.\n";
 
 /// FRAMING: what fills a changed-paths slot when the delta is empty.
 pub const DELTA_NONE: &str = "nothing";
@@ -289,6 +283,10 @@ pub const ROUND_FINDINGS_YOURS: &str =
 /// round recorded one.
 pub const ROUND_FINDINGS_ALL: &str = "\n\nEvery finding recorded this round, by id:\n";
 
+/// FRAMING: the adjudicator's row for each `{role}` of its roster that recorded no finding this
+/// round, after the findings the round recorded.
+pub const ROUND_NO_FINDING: &str = "- {role}: recorded no finding this round\n";
+
 /// FRAMING: the gate evidence block's header for the `{commit}` under review, printed only when a
 /// gate ran on it.
 pub const GATE_EVIDENCE_HEADER: &str = "\n\nGATE EVIDENCE for the commit under review (commit \
@@ -297,6 +295,60 @@ pub const GATE_EVIDENCE_HEADER: &str = "\n\nGATE EVIDENCE for the commit under r
 
 /// FRAMING: one gate's row, its `{gate}`, its `{verdict}` and its input `{digest}`.
 pub const GATE_EVIDENCE_ROW: &str = "- {gate}: {verdict} (input digest {digest})\n";
+
+/// FRAMING: the review packet's header: the range `{base}..{head}` a review round judges, read
+/// from git when the round started.
+pub const REVIEW_PACKET_HEADER: &str = "\n\nREVIEW PACKET: git diff {base}..{head}, read when \
+     this round started; {head} is the commit the gate evidence names and the one an approve \
+     lands.\n";
+
+/// FRAMING: what stands for the packet's change, `{base}..{head}`, when git could not read it.
+pub const PACKET_UNREADABLE: &str = "The change could not be read here - read it with git diff \
+     {base}..{head} before you judge it.\n";
+
+/// FRAMING: the header over the packet's commits, their `{count}`.
+pub const PACKET_COMMITS_HEADER: &str = "COMMITS ({count}):\n";
+
+/// FRAMING: one commit's row: its abbreviated `{sha}` and its `{subject}`.
+pub const PACKET_COMMITS_ROW: &str = "- {sha} {subject}\n";
+
+/// FRAMING: the row counting the `{count}` commits past the packet's row caps and the read that
+/// lists them from `{base}..{head}`.
+pub const PACKET_COMMITS_ELIDED: &str = "- {count} more commits past the packet's cap - list \
+     them with git log --oneline {base}..{head}\n";
+
+/// FRAMING: the header over the files the unit changed over `{range}`: their `{count}` and the
+/// lines their text diffs `{added}` and `{removed}`.
+pub const PACKET_FILES_HEADER: &str = "CHANGED FILES in {range} ({count}; +{added} -{removed}):\n";
+
+/// FRAMING: a text file's row: git's `{status}` letter, its `{path}` (`old -> new` for a
+/// rename) and the lines it `{added}` and `{removed}`.
+pub const PACKET_FILES_ROW: &str = "- {status} {path} (+{added} -{removed})\n";
+
+/// FRAMING: a binary file's row, among the changed files and under the hunks: git's `{status}`
+/// letter and its `{path}`.
+pub const PACKET_BINARY_ROW: &str = "- {status} {path} (no text diff)\n";
+
+/// FRAMING: the row counting the `{count}` changed files past the packet's row caps and the
+/// read that lists them over `{range}`.
+pub const PACKET_FILES_ELIDED: &str = "- {count} more files past the packet's cap - list them \
+     with git diff --stat {range}\n";
+
+/// FRAMING: a REQUIRED item's `{path}` the round's change left untouched since `{base}`, printed
+/// only on a later round.
+pub const PACKET_REQUIRED_UNCHANGED: &str = "- required item path {path}: unchanged since {base}\n";
+
+/// FRAMING: the header over the hunks the packet carries and the binary files of the round's
+/// change, printed only when it carries one of either.
+pub const PACKET_HUNKS_HEADER: &str = "HUNKS:\n";
+
+/// FRAMING: the header over the files the packet's budget left out of its hunks and the read
+/// that fetches each from `{base}..{head}`, printed only when it left one out.
+pub const PACKET_ELIDED_HEADER: &str = "ELIDED over the packet budget - read each with git diff \
+     {base}..{head} -- <path> before you judge it:\n";
+
+/// FRAMING: one elided file's row: its `{path}` and the lines it `{added}` and `{removed}`.
+pub const PACKET_ELIDED_ROW: &str = "- {path} (+{added} -{removed})\n";
 
 /// FRAMING: the conflict-resolution task for unit `{unit}`, the conflicting `{paths}` one line
 /// each, and the resolve-and-commit sentences.
@@ -443,8 +495,7 @@ pub const DAG_OVERLAP_RECOVERY: &str = "\nEach file list above names at most {na
      looking up that criterion's terms or a named file through the knowledge graph's lookup verbs: ";
 
 /// CONTRACT: the verdict line and the cause contract a plan critique's reject follows,
-/// `{spec_ambiguity}` holding the spec-ambiguity cause and `{size_cap_cause}`
-/// [`DAG_SIZE_CAP_CAUSE`] when a unit size cap is declared, else nothing.
+/// `{spec_ambiguity}` holding the spec-ambiguity cause.
 pub const DAG_CRITIQUE_CONTRACT: &str = "\nRender your final verdict as a JSON line: \
      {\"verdict\":\"approve\"} to release the fan-out, or {\"verdict\":\"reject\"} to send the \
      decomposition back to the planner. A reject's cause follows this gate's contract, which \
@@ -453,12 +504,8 @@ pub const DAG_CRITIQUE_CONTRACT: &str = "\nRender your final verdict as a JSON l
      it (two criteria that contradict under every landing order, a criterion no plan can \
      satisfy, a demanded mitigation no criterion owns); \"cause\":\"decomposition-conflict\" for \
      every defect a re-plan can fix (twin units, a missing exclusion between units, \
-     {size_cap_cause}a unit owning no criterion, a split the planner chose). When unsure, \
+     a unit owning no criterion, a split the planner chose). When unsure, \
      \"cause\":\"decomposition-conflict\".\n";
-
-/// CONTRACT: the cause example [`DAG_CRITIQUE_CONTRACT`] names among the defects a re-plan can
-/// fix, only when the workflow declares a unit size cap.
-pub const DAG_SIZE_CAP_CAUSE: &str = "a unit over the size cap, ";
 
 /// FRAMING: the plan critique's rejection `{feedback}` a re-plan opens with, and the revise
 /// sentence.
@@ -502,7 +549,6 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
         "conductor::emit_protocol" => [EMIT_PROTOCOL, EMIT_LIVE],
         "conductor::render_plan_protocol" => [
             PLAN_ROLE,
-            UNIT_SIZE_CAP,
             PLAN_SPLIT_ID_ECHO,
             PLAN_PAIRING,
             PLAN_COPY_TEXT,
@@ -548,8 +594,23 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
             ROUND_PATTERN,
             ROUND_OUTSIDE_DELTA,
         ],
-        "conductor::round_findings_block" => [ROUND_FINDINGS_YOURS, ROUND_FINDINGS_ALL],
+        "conductor::round_findings_block" => [ROUND_FINDINGS_YOURS, ROUND_FINDINGS_ALL, ROUND_NO_FINDING],
         "conductor::gate_evidence_block" => [GATE_EVIDENCE_HEADER, GATE_EVIDENCE_ROW],
+        "conductor::ReviewPacket::block" => [
+            REVIEW_PACKET_HEADER,
+            PACKET_UNREADABLE,
+            PACKET_COMMITS_HEADER,
+            PACKET_COMMITS_ROW,
+            PACKET_COMMITS_ELIDED,
+            PACKET_FILES_HEADER,
+            PACKET_FILES_ROW,
+            PACKET_BINARY_ROW,
+            PACKET_FILES_ELIDED,
+            PACKET_REQUIRED_UNCHANGED,
+            PACKET_HUNKS_HEADER,
+            PACKET_ELIDED_HEADER,
+            PACKET_ELIDED_ROW,
+        ],
         "conductor::conflict_resolution_prompt" => [CONFLICT_RESOLUTION],
         "conductor::later_attempt_block" => [
             LATER_ATTEMPT,
@@ -569,7 +630,6 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
             DAG_REVISED_SINCE_REJECT,
             DAG_UNCHANGED_SINCE_REJECT,
             DAG_CRITIQUE_OPENER,
-            UNIT_SIZE_CAP,
             DAG_UNITS_HEADER,
             DAG_UNIT_ROW,
             DAG_NO_CRITERION,
@@ -588,7 +648,6 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
             DAG_OVERLAP_RECOVERY,
             LOOKUP_VERBS,
             DAG_CRITIQUE_CONTRACT,
-            DAG_SIZE_CAP_CAUSE,
         ],
         "conductor::re_plan_lead" => [REPLAN_LEAD, REPLAN_ID_CONTRACT],
         "conductor::write_code_neighborhood" => [
@@ -664,7 +723,6 @@ mod tests {
         ("DAG_OVERLAP_UNSERIALIZED_HEADER", "FRAMING"),
         ("DAG_PRIOR_REJECT", "FRAMING"),
         ("DAG_REVISED_SINCE_REJECT", "FRAMING"),
-        ("DAG_SIZE_CAP_CAUSE", "CONTRACT"),
         ("DAG_UNITS_HEADER", "FRAMING"),
         ("DAG_UNCHANGED_SINCE_REJECT", "FRAMING"),
         ("DAG_UNIT_ROW", "FRAMING"),
@@ -691,6 +749,18 @@ mod tests {
         ("LOOKUP_LEAD_IN", "FRAMING"),
         ("LOOKUP_VERBS", "CONTRACT"),
         ("MISSED_HANDOVER", "FRAMING"),
+        ("PACKET_BINARY_ROW", "FRAMING"),
+        ("PACKET_COMMITS_ELIDED", "FRAMING"),
+        ("PACKET_COMMITS_HEADER", "FRAMING"),
+        ("PACKET_COMMITS_ROW", "FRAMING"),
+        ("PACKET_ELIDED_HEADER", "FRAMING"),
+        ("PACKET_ELIDED_ROW", "FRAMING"),
+        ("PACKET_FILES_ELIDED", "FRAMING"),
+        ("PACKET_FILES_HEADER", "FRAMING"),
+        ("PACKET_FILES_ROW", "FRAMING"),
+        ("PACKET_HUNKS_HEADER", "FRAMING"),
+        ("PACKET_REQUIRED_UNCHANGED", "FRAMING"),
+        ("PACKET_UNREADABLE", "FRAMING"),
         ("PATTERN_LABEL", "CONTRACT"),
         ("PEERS_POINTER", "FRAMING"),
         ("PLAN_COPY_TEXT", "CONTRACT"),
@@ -720,9 +790,11 @@ mod tests {
         ("REVIEWER_DISCIPLINE", "FRAMING"),
         ("REVIEW_FINDING_LIVE", "FRAMING"),
         ("REVIEW_FINDING_PROTOCOL", "CONTRACT"),
+        ("REVIEW_PACKET_HEADER", "FRAMING"),
         ("ROUND_FINDINGS_ALL", "FRAMING"),
         ("ROUND_FINDINGS_YOURS", "FRAMING"),
         ("ROUND_LEAD_IN", "FRAMING"),
+        ("ROUND_NO_FINDING", "FRAMING"),
         ("ROUND_OUTSIDE_DELTA", "CONTRACT"),
         ("ROUND_PATTERN", "CONTRACT"),
         ("ROUND_REQUIRED_HEADER", "FRAMING"),
@@ -730,7 +802,6 @@ mod tests {
         ("RUN_NOTES_CLOSING", "FRAMING"),
         ("RUN_NOTES_HEADER", "FRAMING"),
         ("TASK_BLOCK", "FRAMING"),
-        ("UNIT_SIZE_CAP", "FRAMING"),
         ("UPHELD_NOTES", "FRAMING"),
         ("UPHELD_PROTOCOL", "CONTRACT"),
     ];

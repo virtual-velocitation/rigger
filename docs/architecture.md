@@ -151,7 +151,7 @@ flowchart TB
     COND["conductor<br/>(execute the DAG . sole state writer)"]
     LEDGER["ledger / projector<br/>(durable run state)"]
     GATES["gate engine<br/>(run . ratchet . autonomy)"]
-    SAFE["safety<br/>(budget . remediate . escalate)"]
+    SAFE["safety<br/>(remediate . escalate)"]
     LOADER --> COND
     COND --- LEDGER & GATES & SAFE
   end
@@ -318,6 +318,14 @@ runs a reduced `light` roster. Risk signals **fail safe**: when risk cannot be m
 The **adjudicator and the full gate suite stay mandatory on every tier**. With no `tiers:`
 block every unit runs the full panel, so existing workflows are unchanged.
 
+**Later rounds (opt-in).** A rejected unit is reviewed again once its fix lands. A panel's
+`later_rounds:` key sets who that later round re-runs: `all` (the default) re-runs every
+member; `finders` re-runs the members whose findings, recorded in any earlier round of the
+unit, the rejecting verdict upheld, plus the adjudicator, each under its own step's role
+token. It **fails safe** to every member: when the verdict upheld no finding a member
+recorded, when the rejecting round ran under another review tier, when the fix reaches a
+file none of the verdict's required items names, or when the log cannot be read.
+
 ### 3.3 Gates are config, not code
 
 A gate is `{ run: <command>, kind: core|elevated|deferred }`. Rigger runs it, captures a
@@ -334,8 +342,7 @@ just entries in a project's `gates:` map. Rigger ships **zero** gates.
 A fixed pipeline bakes one team's process into the tool. Rigger's `conductor::run`
 (`crates/rigger-conductor/src/conductor.rs`) instead executes whatever DAG the workflow YAML declares: it
 topo-sorts the stages, runs the ready set wave by wave (independent stages concurrently),
-defers the coverage gate past a `produces` planner stage, trips the budget breaker before
-each wave, and projects the final `RunState`. The canonical pipeline above is simply the
+defers the coverage gate past a `produces` planner stage, and projects the final `RunState`. The canonical pipeline above is simply the
 *default* workflow shipped as an example.
 
 **Review and integration are per UNIT, inside each unit's lifecycle.** Every implementer
@@ -440,7 +447,7 @@ human.
 
 ### 4.4 Safety rails and recovery
 
-`checkBudget` (token/time circuit-breaker -> pause), `remediate` (bounded retry with
+`remediate` (bounded retry with
 re-grounding -> escalate after N), `flagSpecDefect` (halt + amend the spec, don't
 deviate), `abortTask` (discard un-integrated worktrees, keep integrated). Never silent,
 never infinite.
@@ -1049,7 +1056,6 @@ structurally.
 | An unreadable secret file or config | Surfaces LOUDLY; never a silent fall-through to the sqlite default that would fracture the run's store |
 | Server backend unreachable | Fail fast at startup with a clear (redacted) error; the `sqlite` default never has this failure mode |
 | Gate command itself errors (not just fails) | Gate engine wraps the run; a throwing command -> `{pass:false, evidence:"gate errored: ..."}`; never crashes the loop |
-| Budget exhausted mid-run | `checkBudget` circuit-breaker pauses; resume by replaying the ledger projection |
 
 ---
 
@@ -1140,7 +1146,7 @@ Where each responsibility lives, and the design move that keeps it project-agnos
 | `conductor` | executes the workflow DAG: planning, waves, the per-unit lifecycle, remediation, recovery | the pipeline is declared in YAML, never hardcoded |
 | `ledger` | per-unit run state | a pure fold over the event log - never a second source of truth |
 | `gate` | the verification library + the per-gate autonomy ratchet | a gate is any command that must exit 0; rigor is config |
-| `safety` | spawn-budget circuit breaker, bounded retry, escalation | every bound is config, never a constant |
+| `safety` | bounded retry, escalation | every bound is config, never a constant |
 | `grounder` | seeds each agent with exactly the code it needs | pluggable: `symbols` (structural; the default), `grep`, `nop` (explicit opt-outs) |
 | `eventstore` | the append-only log + the two backends + redaction | one trait; the backend is chosen by store resolution, not a recompile |
 | `contextgraph` + `community` + `concepts` | the knowledge graph: code + design + decisions, its derivations, and the directed-call traversal | a rebuildable bi-temporal projection of the log; derivations are event-sourced |

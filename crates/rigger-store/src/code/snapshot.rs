@@ -1,6 +1,6 @@
 //! The snapshot format: one immutable file holding a stamp, every file's facts, the leaf indexes,
-//! the groupings and what the store settles from the tree alone (the test files and the proof
-//! calls), and [`Snapshot`], the [`CodeView`] that reads one.
+//! the groupings and what the store settles from the tree alone (the test files, the proof calls
+//! and the code half resolved whole), and [`Snapshot`], the [`CodeView`] that reads one.
 //!
 //! The file is a [`crate::format`] container. Its header payload is the stamp: the extractor
 //! fingerprint, the tip's head, commit and tree as strings, and the sequence number. A string is
@@ -28,10 +28,20 @@
 //!              members); communities then concepts
 //! PROOFS       target, caller, file, line: each proof call, in proof order
 //! IDX_PROOF_FILE  u32 PROOFS rows, by file then proof order
+//! ROW_NODES    id, kind, then [start, end) into ROW_ATTRS      (rows sorted by id; one a node)
+//! ROW_ATTRS    key, value                                       (one run a node, in key order)
+//! ROW_EDGES    from, to, rel, tier, valid_from as i64 bits, source u64
+//!                                                    (sorted by from, to, rel; one each)
+//! IDX_ROW_IN   the IDX_LEAF format: ROW_EDGES rows by the id they lead to, in edge order
+//! IDX_ROW_FILE the same: ROW_NODES rows by the file they are members of, in given order
+//! IDX_ROW_LEAF the same: ROW_NODES rows by each leaf that binds them, in id order
 //! ```
 //!
-//! A FILES row's test flag and the PROOFS rows are what [`Resolver`] computes over the view, so a
-//! read takes them rather than computing them ([`Settled`]).
+//! A FILES row's test flag and the PROOFS rows are what
+//! [`Resolver`](rigger_domain::resolve::Resolver) computes over the view, and
+//! the ROW_* sections the code half [`Indexed::resolved`] resolves under the default filter, so a
+//! read takes them rather than computing them ([`Settled`], [`SettledHalf`]). A facts memo entry
+//! ([`encode_without_half`]) holds the ROW_* sections empty, since nothing reads its half.
 //!
 //! Encoding is a pure function of the view and its groupings: rows follow path then source
 //! order, the pool interns in that order and the indexes are built sorted, so the same facts
@@ -43,17 +53,21 @@ use rigger_domain::code_facts::{
     Def, DocConcept, DocLink, FileFacts, Half, Mention, MentionKind, ModuleDecl, Scope, Stamp, Tip,
     WfNode, WfRelation,
 };
+use rigger_domain::code_graph::CodeGraph;
 use rigger_domain::code_view::{
-    Cluster, CodeView, DefRef, FileRef, Groupings, MentionRef, Proofs, Settled,
+    Cluster, CodeView, DefRef, FileRef, Groupings, MentionRef, Proofs, Settled, SettledHalf,
+    SETTLED_FILTER,
 };
-use rigger_domain::resolve::{ProofCall, Resolver};
+use rigger_domain::composed::{HalfRows, Indexed};
+use rigger_domain::contextgraph::{Edge, Graph, Node};
+use rigger_domain::resolve::ProofCall;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::sync::OnceLock;
 
 pub(crate) const MAGIC: &[u8; 4] = b"RGCS";
-pub(crate) const VERSION: u16 = 5;
+pub(crate) const VERSION: u16 = 6;
 /// An absent index (parent, enclosing definition) or an absent string (commit).
 const NONE: u32 = u32::MAX;
 
@@ -72,6 +86,15 @@ const IDX_NAME: u16 = 12;
 const GROUPINGS: u16 = 13;
 const PROOFS: u16 = 14;
 const IDX_PROOF_FILE: u16 = 15;
+const ROW_NODES: u16 = 16;
+const ROW_ATTRS: u16 = 17;
+const ROW_EDGES: u16 = 18;
+const IDX_ROW_IN: u16 = 19;
+const IDX_ROW_FILE: u16 = 20;
+const IDX_ROW_LEAF: u16 = 21;
+/// The last section kind: every kind from [`STRINGS`] to it is written.
+#[cfg(test)]
+pub(crate) const LAST: u16 = IDX_ROW_LEAF;
 
 /// The width of a string reference.
 const STR: usize = 8;
@@ -131,6 +154,16 @@ const KEY_ROW: usize = STR + 8;
 const P_FILE: usize = 2 * STR;
 const P_LINE: usize = P_FILE + STR;
 const PROOF_ROW: usize = P_LINE + 4;
+
+/// ROW_NODES row: id, kind, then [start, end) into ROW_ATTRS.
+const N_ATTRS: usize = 2 * STR;
+const NODE_ROW: usize = N_ATTRS + 8;
+/// ROW_ATTRS row: key, value.
+const ATTR_ROW: usize = 2 * STR;
+/// ROW_EDGES row: from, to, rel, tier, then valid_from as i64 bits and source.
+const E_VALID: usize = 4 * STR;
+const E_SOURCE: usize = E_VALID + 8;
+const EDGE_ROW: usize = E_SOURCE + 8;
 
 const KIND_CALL: u8 = 0;
 const KIND_TAGGED: u8 = 1;
@@ -208,8 +241,8 @@ struct Encoder {
     pool: Pool,
     sections: BTreeMap<u16, Vec<u8>>,
     /// Leaf to global DEFS rows, and to global MENTIONS rows.
-    leaf_defs: BTreeMap<String, Vec<u32>>,
-    leaf_mentions: BTreeMap<String, Vec<u32>>,
+    leaf_defs: BTreeMap<String, Vec<usize>>,
+    leaf_mentions: BTreeMap<String, Vec<usize>>,
 }
 
 impl Encoder {
@@ -240,11 +273,7 @@ impl Encoder {
             .iter()
             .map(|&kind| self.rows(kind, width_of(kind)))
             .collect::<Result<Vec<u32>, String>>()?;
-        let row = |start: u32, i: usize| -> Result<u32, String> {
-            start
-                .checked_add(narrow(i, "row")?)
-                .ok_or_else(|| format!("row {start} + {i} does not fit its 4-byte field"))
-        };
+        let row = |start: u32, i: usize| start as usize + i;
         let mut defs = self.sections.remove(&DEFS).unwrap_or_default();
         for (i, def) in facts.defs.iter().enumerate() {
             for s in [&def.local, &def.leaf, &def.kind] {
@@ -258,7 +287,7 @@ impl Encoder {
             self.leaf_defs
                 .entry(def.leaf.clone())
                 .or_default()
-                .push(row(starts[L_DEFS], i)?);
+                .push(row(starts[L_DEFS], i));
         }
         self.sections.insert(DEFS, defs);
         let mut mentions = self.sections.remove(&MENTIONS).unwrap_or_default();
@@ -277,7 +306,7 @@ impl Encoder {
             self.leaf_mentions
                 .entry(mention.leaf.clone())
                 .or_default()
-                .push(row(starts[L_MENTIONS], i)?);
+                .push(row(starts[L_MENTIONS], i));
         }
         self.sections.insert(MENTIONS, mentions);
         let mut modules = self.sections.remove(&MODULES).unwrap_or_default();
@@ -349,21 +378,54 @@ impl Encoder {
         Ok(())
     }
 
-    fn index(&mut self, kind: u16, leaves: &BTreeMap<String, Vec<u32>>) -> Result<(), String> {
+    /// The index `kind` of `keys`: each key's rows, in key order.
+    fn index<K: AsRef<str>>(
+        &mut self,
+        kind: u16,
+        keys: &BTreeMap<K, Vec<usize>>,
+    ) -> Result<(), String> {
         let mut out = Vec::new();
-        put_u32(&mut out, narrow(leaves.len(), "leaf count")?);
+        put_u32(&mut out, narrow(keys.len(), "key count")?);
         let mut at = 0usize;
-        for (leaf, rows) in leaves {
-            self.pool.put(&mut out, leaf)?;
+        for (key, rows) in keys {
+            self.pool.put(&mut out, key.as_ref())?;
             put_u32(&mut out, narrow(at, "index row")?);
             at += rows.len();
             put_u32(&mut out, narrow(at, "index row")?);
         }
-        for row in leaves.values().flatten() {
-            put_u32(&mut out, *row);
+        for &row in keys.values().flatten() {
+            put_u32(&mut out, narrow(row, "posting")?);
         }
         self.sections.insert(kind, out);
         Ok(())
+    }
+
+    /// The code half `half` settles as: its nodes, their attributes, its edges, and its indexes
+    /// of incoming edges, file members and leaves, each naming its rows by place.
+    fn half(&mut self, half: &HalfRows<'_>) -> Result<(), String> {
+        let (mut nodes, mut attrs, mut edges) = (Vec::new(), Vec::new(), Vec::new());
+        for node in half.nodes {
+            self.pool.put(&mut nodes, &node.id)?;
+            self.pool.put(&mut nodes, &node.kind)?;
+            put_u32(&mut nodes, narrow(attrs.len() / ATTR_ROW, "attribute row")?);
+            for (key, value) in &node.attrs {
+                self.pool.put(&mut attrs, key)?;
+                self.pool.put(&mut attrs, value)?;
+            }
+            put_u32(&mut nodes, narrow(attrs.len() / ATTR_ROW, "attribute row")?);
+        }
+        for edge in half.edges {
+            for s in [&edge.from, &edge.to, edge.rel.as_str(), edge.tier.as_str()] {
+                self.pool.put(&mut edges, s)?;
+            }
+            put_u64(&mut edges, edge.valid_from.cast_unsigned());
+            put_u64(&mut edges, edge.source);
+        }
+        self.sections
+            .extend([(ROW_NODES, nodes), (ROW_ATTRS, attrs), (ROW_EDGES, edges)]);
+        self.index(IDX_ROW_IN, &half.incoming)?;
+        self.index(IDX_ROW_FILE, half.members)?;
+        self.index(IDX_ROW_LEAF, half.leaves)
     }
 
     fn groupings(&mut self, groupings: &Groupings) -> Result<(), String> {
@@ -419,14 +481,38 @@ fn width_of(kind: u16) -> usize {
         CANDIDATES => STR,
         PROOFS => PROOF_ROW,
         IDX_PROOF_FILE => 4,
+        ROW_NODES => NODE_ROW,
+        ROW_ATTRS => ATTR_ROW,
+        ROW_EDGES => EDGE_ROW,
         _ => TRIPLE_ROW,
     }
 }
 
 /// The bytes of `view`'s snapshot with `groupings`: a pure function of the two.
 pub fn encode(view: &dyn CodeView, groupings: &Groupings) -> Result<Vec<u8>, String> {
+    let graph = CodeGraph::new(view, SETTLED_FILTER);
+    let half = Indexed::resolved(&graph, groupings);
+    encode_with(view, &graph, groupings, &half.half_rows())
+}
+
+/// The bytes of `view`'s snapshot with no groupings and an empty code half: an entry of the facts
+/// memo, which nothing reads but its files' facts.
+pub(crate) fn encode_without_half(view: &dyn CodeView) -> Result<Vec<u8>, String> {
+    let graph = CodeGraph::new(view, SETTLED_FILTER);
+    let none = Indexed::new(Graph::default(), Vec::new());
+    encode_with(view, &graph, &Groupings::default(), &none.half_rows())
+}
+
+/// The bytes of `view`'s snapshot, `graph` read over it, with `groupings` and the code half
+/// `half`.
+fn encode_with(
+    view: &dyn CodeView,
+    graph: &CodeGraph<'_>,
+    groupings: &Groupings,
+    half: &HalfRows<'_>,
+) -> Result<Vec<u8>, String> {
     let mut enc = Encoder::default();
-    let resolver = Resolver::new(view);
+    let resolver = graph.resolver();
     let stamp = view.stamp();
     let mut header = Vec::new();
     put_u64(&mut header, stamp.fingerprint);
@@ -443,6 +529,7 @@ pub fn encode(view: &dyn CodeView, groupings: &Groupings) -> Result<Vec<u8>, Str
         }
     }
     enc.proofs(resolver.proof_calls())?;
+    enc.half(half)?;
     let (leaf_defs, leaf_mentions) = (
         std::mem::take(&mut enc.leaf_defs),
         std::mem::take(&mut enc.leaf_mentions),
@@ -476,6 +563,12 @@ fn le32(row: &[u8], at: usize) -> u32 {
         .map_or(0, u32::from_le_bytes)
 }
 
+fn le64(row: &[u8], at: usize) -> u64 {
+    row.get(at..at + 8)
+        .and_then(|b| b.try_into().ok())
+        .map_or(0, u64::from_le_bytes)
+}
+
 fn byte(row: &[u8], at: usize) -> u8 {
     row.get(at).copied().unwrap_or(0)
 }
@@ -494,6 +587,38 @@ fn span(row: &[u8], at: usize) -> Option<(u32, u32)> {
 /// `as_child` list [mid, end).
 fn candidate_bounds(row: &[u8]) -> [usize; 3] {
     [0, 4, 8].map(|at| le32(row, MOD_CANDS + at) as usize)
+}
+
+/// The runs a child table is cut into, taken one per parent row in parent order: each run starts
+/// where the one before it ended and never runs backwards, and the last ends at the table's row
+/// count, so every child row has exactly one owner.
+#[derive(Clone, Copy, Default)]
+struct Runs {
+    next: usize,
+}
+
+impl Runs {
+    /// Whether `run` starts where the runs taken before it ended and does not run backwards. The
+    /// runs after it start from its end either way.
+    fn take(&mut self, run: Range<usize>) -> bool {
+        let placed = run.start == self.next && run.end >= run.start;
+        self.next = run.end;
+        placed
+    }
+
+    /// Whether the runs taken end at `rows`, the child table's row count.
+    fn cover(&self, rows: usize) -> bool {
+        self.next == rows
+    }
+}
+
+/// Whether the keys `key` reads for rows `0..rows` ascend in row order: strictly when `strict`,
+/// so no key repeats, else with equal neighbours allowed.
+fn ascending<K: PartialOrd>(rows: usize, strict: bool, key: impl Fn(usize) -> K) -> bool {
+    (1..rows).all(|i| {
+        let (before, at) = (key(i - 1), key(i));
+        before < at || (!strict && before == at)
+    })
 }
 
 fn half_of(b: u8) -> Option<Half> {
@@ -518,6 +643,11 @@ pub struct Snapshot {
     tables: BTreeMap<u16, Table>,
     leaf: Index,
     name: Index,
+    /// The settled code half's ROW_EDGES rows by the id they lead into, and its ROW_NODES rows
+    /// by member file and by leaf.
+    into_id: Index,
+    of_file: Index,
+    by_leaf: Index,
     /// Each file row's facts, decoded the first time this open reads them.
     decoded: Vec<OnceLock<FileFacts>>,
 }
@@ -531,10 +661,16 @@ impl Snapshot {
         let pool = String::from_utf8(container.section(STRINGS)?.to_vec())
             .map_err(|_| "the string pool is not UTF-8".to_string())?;
         let mut tables = BTreeMap::new();
-        for kind in [FILES, CANDIDATES, PROOFS, IDX_PROOF_FILE]
-            .into_iter()
-            .chain(LISTS)
-        {
+        let rows = [
+            FILES,
+            CANDIDATES,
+            PROOFS,
+            IDX_PROOF_FILE,
+            ROW_NODES,
+            ROW_ATTRS,
+            ROW_EDGES,
+        ];
+        for kind in rows.into_iter().chain(LISTS) {
             let range = container.section_range(kind)?;
             let width = width_of(kind);
             if range.len() % width != 0 {
@@ -572,6 +708,11 @@ impl Snapshot {
             })
         };
         let (leaf, name) = (index(IDX_LEAF)?, index(IDX_NAME)?);
+        let (into_id, of_file, by_leaf) = (
+            index(IDX_ROW_IN)?,
+            index(IDX_ROW_FILE)?,
+            index(IDX_ROW_LEAF)?,
+        );
         let in_pool = |off, len| pool_text(&pool, off, len);
         let pooled = |cur: &mut Cursor<'_>| required(cur, &in_pool);
         let stamp = read_stamp(container.payload, &in_pool)?;
@@ -614,6 +755,9 @@ impl Snapshot {
             tables,
             leaf,
             name,
+            into_id,
+            of_file,
+            by_leaf,
             decoded: (0..files).map(|_| OnceLock::new()).collect(),
         };
         snapshot.validate()?;
@@ -640,7 +784,7 @@ impl Snapshot {
 
     /// Checks every string, range and index the rows hold, so the accessors never meet a bad one.
     fn validate(&self) -> Result<(), String> {
-        let strings: [(u16, &[usize]); 10] = [
+        let strings: [(u16, &[usize]); 13] = [
             (FILES, &[0, STR, 2 * STR]),
             (DEFS, &[0, STR, 2 * STR]),
             (MENTIONS, &[M_NAME, M_LEAF, M_TAG]),
@@ -651,6 +795,9 @@ impl Snapshot {
             (WF_NODES, &[0, STR, 2 * STR]),
             (WF_RELATIONS, &[0, STR, 2 * STR]),
             (PROOFS, &[0, STR, P_FILE]),
+            (ROW_NODES, &[0, STR]),
+            (ROW_ATTRS, &[0, STR]),
+            (ROW_EDGES, &[0, STR, 2 * STR, 3 * STR]),
         ];
         // The strings a row may leave absent: a proof's caller, when test code inside a product
         // entity makes the call.
@@ -669,7 +816,7 @@ impl Snapshot {
             }
         }
         let files = self.table(FILES);
-        let mut next = [0usize; LISTS.len()];
+        let mut runs = [Runs::default(); LISTS.len()];
         let mut previous: Option<&str> = None;
         for i in 0..files.rows {
             let row = self.row(files, i);
@@ -682,11 +829,9 @@ impl Snapshot {
                 return Err(format!("file {path}: an unknown half or scope"));
             }
             for (l, &kind) in LISTS.iter().enumerate() {
-                let range = self.list(row, l);
-                if range.start != next[l] || range.end < range.start {
+                if !runs[l].take(self.list(row, l)) {
                     return Err(format!("file {path}: section {kind} is not one run a file"));
                 }
-                next[l] = range.end;
             }
             let defs = self.list(row, L_DEFS).len() as u32;
             for d in self.list(row, L_DEFS) {
@@ -712,27 +857,24 @@ impl Snapshot {
             }
         }
         for (l, &kind) in LISTS.iter().enumerate() {
-            if next[l] != self.table(kind).rows {
+            if !runs[l].cover(self.table(kind).rows) {
                 return Err(format!("section {kind} has rows no file owns"));
             }
         }
         let modules = self.table(MODULES);
-        let mut next_candidate = 0;
+        let mut candidates = Runs::default();
         for i in 0..modules.rows {
+            // A module owns two runs: its `as_root` list, then its `as_child` list.
             let [start, mid, end] = candidate_bounds(self.row(modules, i));
-            if start != next_candidate || mid < start || end < mid {
+            if !candidates.take(start..mid) || !candidates.take(mid..end) {
                 return Err("module candidates are not one run a module".into());
             }
-            next_candidate = end;
         }
-        if next_candidate != self.table(CANDIDATES).rows {
+        if !candidates.cover(self.table(CANDIDATES).rows) {
             return Err("candidates no module owns".into());
         }
         let (proofs, by_file) = (self.table(PROOFS), self.table(IDX_PROOF_FILE));
-        fn in_order<'s>(key: &dyn Fn(usize) -> &'s str, rows: usize) -> bool {
-            (1..rows).all(|i| key(i - 1) <= key(i))
-        }
-        if !in_order(&|i| self.text(self.row(proofs, i), 0), proofs.rows) {
+        if !ascending(proofs.rows, false, |i| self.text(self.row(proofs, i), 0)) {
             return Err("proofs out of target order".into());
         }
         let mut indexed = vec![false; proofs.rows];
@@ -743,10 +885,34 @@ impl Snapshot {
             }
             indexed[row] = true;
         }
-        if by_file.rows != proofs.rows || !in_order(&|i| self.proof_file(i), by_file.rows) {
+        if by_file.rows != proofs.rows || !ascending(by_file.rows, false, |i| self.proof_file(i)) {
             return Err("the proof file index does not cover its proofs in file order".into());
         }
-        for (index, kind) in [(self.leaf, DEFS), (self.name, MENTIONS)] {
+        let nodes = self.table(ROW_NODES);
+        if !ascending(nodes.rows, true, |i| self.text(self.row(nodes, i), 0)) {
+            return Err("settled nodes out of id order".into());
+        }
+        let mut attrs = Runs::default();
+        for i in 0..nodes.rows {
+            if !attrs.take(self.attrs_of(self.row(nodes, i))) {
+                return Err("node attributes are not one run a node".into());
+            }
+        }
+        if !attrs.cover(self.table(ROW_ATTRS).rows) {
+            return Err("node attributes no node owns".into());
+        }
+        let edges = self.table(ROW_EDGES);
+        let ends = |i| [0, STR, 2 * STR].map(|at| self.text(self.row(edges, i), at));
+        if !ascending(edges.rows, true, ends) {
+            return Err("settled edges out of order".into());
+        }
+        for (index, kind) in [
+            (self.leaf, DEFS),
+            (self.name, MENTIONS),
+            (self.into_id, ROW_EDGES),
+            (self.of_file, ROW_NODES),
+            (self.by_leaf, ROW_NODES),
+        ] {
             let rows = self.table(kind).rows;
             let mut previous: Option<&str> = None;
             for k in 0..index.keys.rows {
@@ -980,6 +1146,38 @@ impl Snapshot {
         }
     }
 
+    /// The [start, end) a ROW_NODES `row` ranges into ROW_ATTRS.
+    fn attrs_of(&self, row: &[u8]) -> Range<usize> {
+        le32(row, N_ATTRS) as usize..le32(row, N_ATTRS + 4) as usize
+    }
+
+    /// The settled node at ROW_NODES row `i`.
+    fn settled_node(&self, i: usize) -> Node {
+        let (row, attrs) = (self.row(self.table(ROW_NODES), i), self.table(ROW_ATTRS));
+        Node {
+            id: self.text(row, 0).to_owned(),
+            kind: self.text(row, STR).to_owned(),
+            attrs: (self.attrs_of(row))
+                .map(|a| self.row(attrs, a))
+                .map(|r| (self.text(r, 0).to_owned(), self.text(r, STR).to_owned()))
+                .collect(),
+        }
+    }
+
+    /// The settled edge at ROW_EDGES row `i`: a live one, as the half holds no other.
+    fn settled_edge(&self, i: usize) -> Edge {
+        let row = self.row(self.table(ROW_EDGES), i);
+        Edge {
+            from: self.text(row, 0).to_owned(),
+            to: self.text(row, STR).to_owned(),
+            rel: self.text(row, 2 * STR).to_owned().into(),
+            valid_from: le64(row, E_VALID).cast_signed(),
+            valid_to: None,
+            source: le64(row, E_SOURCE),
+            tier: self.text(row, 3 * STR).to_owned().into(),
+        }
+    }
+
     /// The first of `rows` rows whose `key` is not less than `want`, the keys ascending.
     fn lower_bound<'s>(rows: usize, want: &str, key: impl Fn(usize) -> &'s str) -> usize {
         let (mut lo, mut hi) = (0, rows);
@@ -1029,6 +1227,45 @@ impl Settled for Snapshot {
                     .collect()
             }
         }
+    }
+
+    fn half(&self) -> Option<&dyn SettledHalf> {
+        Some(self)
+    }
+}
+
+/// The code half read from the rows it was settled as, each read binary-searching its rows or
+/// its index.
+impl SettledHalf for Snapshot {
+    fn node(&self, id: &str) -> Option<Node> {
+        let nodes = self.table(ROW_NODES);
+        let key = |i| self.text(self.row(nodes, i), 0);
+        let at = Self::lower_bound(nodes.rows, id, key);
+        (at < nodes.rows && key(at) == id).then(|| self.settled_node(at))
+    }
+
+    fn out(&self, id: &str) -> Vec<Edge> {
+        let edges = self.table(ROW_EDGES);
+        let from = |i| self.text(self.row(edges, i), 0);
+        (Self::lower_bound(edges.rows, id, from)..edges.rows)
+            .take_while(|&i| from(i) == id)
+            .map(|i| self.settled_edge(i))
+            .collect()
+    }
+
+    fn incoming(&self, id: &str) -> Vec<Edge> {
+        let into = self.postings(self.into_id, id);
+        into.map(|i| self.settled_edge(i)).collect()
+    }
+
+    fn members(&self, file: &str) -> Vec<Node> {
+        let of = self.postings(self.of_file, file);
+        of.map(|i| self.settled_node(i)).collect()
+    }
+
+    fn leaf_nodes(&self, leaf: &str) -> Vec<Node> {
+        let by = self.postings(self.by_leaf, leaf);
+        by.map(|i| self.settled_node(i)).collect()
     }
 }
 
@@ -1185,7 +1422,14 @@ pub(crate) mod tests {
         Def, DocConcept, DocLink, Half, Mention, MentionKind, ModuleDecl, Scope, Tip, WfNode,
         WfRelation,
     };
-    use rigger_domain::code_view::{Cluster, FactsView};
+    use rigger_domain::code_graph::CodeGraph;
+    use rigger_domain::code_view::{Cluster, FactsView, ViewFilter};
+    use rigger_domain::composed::Indexed;
+    use rigger_domain::contextgraph::query::node_name;
+    use rigger_domain::contextgraph::{Neighbors, PLACEHOLDER_SIGIL};
+    use rigger_domain::resolve::Resolver;
+    use std::collections::BTreeSet;
+    use std::fmt::Debug;
 
     /// The snapshot `bytes`, at [`VERSION`], written again at format `version` with `edit` applied
     /// to each section by its kind, every crc recomputed.
@@ -1195,7 +1439,7 @@ pub(crate) mod tests {
         edit: impl Fn(u16, &mut Vec<u8>),
     ) -> Vec<u8> {
         let parsed = Container::parse(bytes, MAGIC, VERSION).expect("parses");
-        let sections: Vec<(u16, Vec<u8>)> = (STRINGS..=IDX_PROOF_FILE)
+        let sections: Vec<(u16, Vec<u8>)> = (STRINGS..=LAST)
             .map(|kind| {
                 let mut section = parsed.section(kind).expect("every section").to_vec();
                 edit(kind, &mut section);
@@ -1341,14 +1585,18 @@ pub(crate) mod tests {
         }
     }
 
-    fn groupings() -> Groupings {
-        let cluster = |id: &str, members: &[&str]| Cluster {
+    /// The cluster `id` of `members`, at resolution 1.5.
+    fn cluster(id: &str, members: &[&str]) -> Cluster {
+        Cluster {
             id: id.into(),
             label: format!("label of {id}"),
             resolution: 1.5,
             hash: "h".into(),
             members: members.iter().map(|m| (*m).into()).collect(),
-        };
+        }
+    }
+
+    fn groupings() -> Groupings {
         Groupings {
             communities: vec![
                 cluster(
@@ -1414,14 +1662,10 @@ pub(crate) mod tests {
         }
     }
 
-    /// WHAT A STORE SETTLES READS BACK AS THE RESOLVER COMPUTES IT: over a view holding a test
-    /// file by its scope, one by the test-module closure alone and calls from both (at file
-    /// level and inside a definition, on lines whose text order is not their number order), the
-    /// snapshot's test files, its proof calls (every one, those of each definition, those in each
-    /// file) and its definition leaves are what a resolver computes over the facts.
-    #[test]
-    fn a_snapshot_settles_the_test_files_and_proofs_the_resolver_computes() {
-        let files = vec![
+    /// A test file by its scope, one by the test-module closure alone and calls from both (at
+    /// file level and inside a definition, on lines whose text order is not their number order).
+    fn proving_files() -> Vec<FileFacts> {
+        vec![
             proving_file(
                 "src/lib.rs",
                 Scope::Product,
@@ -1443,8 +1687,16 @@ pub(crate) mod tests {
                 &[("stop", None, 4), ("missing", None, 5)],
                 &[],
             ),
-        ];
-        let view = FactsView::new(stamp(Some("c"), 1), files);
+        ]
+    }
+
+    /// WHAT A STORE SETTLES READS BACK AS THE RESOLVER COMPUTES IT: over a view holding
+    /// [`proving_files`], the snapshot's test files, its proof calls (every one, those of each
+    /// definition, those in each file) and its definition leaves are what a resolver computes
+    /// over the facts.
+    #[test]
+    fn a_snapshot_settles_the_test_files_and_proofs_the_resolver_computes() {
+        let view = FactsView::new(stamp(Some("c"), 1), proving_files());
         let snap = Snapshot::decode(encode(&view, &Groupings::default()).unwrap()).unwrap();
         let resolver = Resolver::new(&view);
         let want_tests: Vec<&str> = (view.files())
@@ -1479,16 +1731,14 @@ pub(crate) mod tests {
     /// DOC SPANS AND MODULE LISTS SURVIVE A SNAPSHOT: a code file whose facts carry a file doc
     /// span, a definition's doc span beside an absent one, and module declarations whose
     /// `as_root` and `as_child` lists differ, one with `path_attr`, and a design file with no
-    /// doc span, encoded at format version 5, read back with each span, list and flag as written.
+    /// doc span, encoded at format version 6, read back with each span, list and flag as written.
     #[test]
     fn doc_spans_and_module_lists_survive_a_snapshot() {
         let view = FactsView::new(stamp(None, 1), vec![code_file(), design_file()]);
         let bytes = encode(&view, &Groupings::default()).expect("encodes");
-        assert_eq!(
-            bytes[4..6],
-            5u16.to_le_bytes(),
-            "the header's format version"
-        );
+        if let Err(e) = Container::unchecked(&bytes, MAGIC, 6) {
+            panic!("the header's format version: {e}");
+        }
         let snap = Snapshot::decode(bytes).expect("decodes");
         let code = snap.file("src/ünï.rs").expect("the code file");
         let design = snap.file("docs/a.md").expect("the design file");
@@ -1568,8 +1818,9 @@ pub(crate) mod tests {
     }
 
     /// Each row: a stamp, the files and the groupings a view holds. Every section must read back
-    /// as written: the stamp, the file list, each file's facts, both leaf indexes and the
-    /// groupings; and re-encoding the snapshot yields the same bytes.
+    /// as written: the stamp, the file list, each file's facts, both leaf indexes, the groupings,
+    /// and the code half settled whole ([`assert_settles_the_half`]); and re-encoding the
+    /// snapshot yields the same bytes.
     #[test]
     fn snapshot_round_trips_every_section() {
         let rich = || vec![code_file(), design_file(), workflow_file(), empty_file("z")];
@@ -1592,6 +1843,18 @@ pub(crate) mod tests {
                 stamp(Some("c"), 3),
                 vec![empty_file("a"), empty_file("b")],
                 Groupings::default(),
+            ),
+            (
+                "proving files and a community",
+                stamp(Some("c"), 4),
+                proving_files(),
+                Groupings {
+                    communities: vec![cluster(
+                        "community/1.5/0",
+                        &["src/lib.rs::run", "src/lib.rs::stop"],
+                    )],
+                    concepts: Vec::new(),
+                },
             ),
         ];
         for (name, stamp, files, groupings) in cases {
@@ -1667,11 +1930,199 @@ pub(crate) mod tests {
             );
             assert!(snap.modules("absent").is_none(), "{name}: absent modules");
             assert_eq!(snap.defs_named("absent").count(), 0, "{name}: absent leaf");
+            assert_settles_the_half(name, &snap, &view, &groupings);
             assert_eq!(
                 encode(&snap, snap.groupings()),
                 Ok(bytes),
                 "{name}: re-encode"
             );
+        }
+    }
+
+    /// The code half `snap` settles reads as `view` resolved whole under the default filter with
+    /// `groupings` joined on: each node and its edges both ways, asked of every id the whole graph
+    /// holds or an edge of it names, each file's members and the nodes of every leaf a node can
+    /// be bound by, and each of them asked of one the graph does not hold.
+    fn assert_settles_the_half(
+        name: &str,
+        snap: &Snapshot,
+        view: &FactsView,
+        groupings: &Groupings,
+    ) {
+        let half = (snap.settled().and_then(|s| s.half()))
+            .unwrap_or_else(|| panic!("{name}: a snapshot settles its code half"));
+        let want = Indexed::resolved(&CodeGraph::new(view, ViewFilter::default()), groupings);
+        let whole = want.whole().expect("an indexed graph reads whole");
+        let same = |read: &str, asked: &str, got: &dyn Debug, want: &dyn Debug| {
+            assert_eq!(
+                format!("{got:?}"),
+                format!("{want:?}"),
+                "{name}: {read} of {asked}"
+            );
+        };
+        let mut ids: BTreeSet<&str> = whole.nodes.iter().map(|n| n.id.as_str()).collect();
+        ids.extend(
+            whole
+                .edges
+                .iter()
+                .flat_map(|e| [e.from.as_str(), e.to.as_str()]),
+        );
+        for id in ids.into_iter().chain(["absent"]) {
+            same("node", id, &half.node(id), &want.node(id).unwrap());
+            same("out", id, &half.out(id), &want.out(id).unwrap());
+            same(
+                "incoming",
+                id,
+                &half.incoming(id),
+                &want.incoming(id).unwrap(),
+            );
+        }
+        for file in view.files().map(|f| f.path).chain(["absent"]) {
+            same(
+                "members",
+                file,
+                &half.members(file),
+                &want.members(file).unwrap(),
+            );
+        }
+        // A node is bound by its name or by a tail of its id.
+        let texts = (whole.nodes.iter()).flat_map(|n| node_name(n).into_iter().chain([&*n.id]));
+        let leaves: BTreeSet<&str> = texts.flat_map(tails).collect();
+        for leaf in leaves.into_iter().chain(["absent"]) {
+            let got = half.leaf_nodes(leaf);
+            same("leaf nodes", leaf, &got, &want.leaf_nodes(leaf).unwrap());
+        }
+    }
+
+    /// `text`, and each of its tails after a `:`, a `.` or the placeholder sigil.
+    fn tails(text: &str) -> impl Iterator<Item = &str> {
+        let cuts =
+            (text.char_indices()).filter(|&(_, c)| matches!(c, ':' | '.' | PLACEHOLDER_SIGIL));
+        std::iter::once(text).chain(cuts.map(move |(at, c)| &text[at + c.len_utf8()..]))
+    }
+
+    /// Each row: a section of the code half a snapshot settles, the damage written over it with
+    /// every crc recomputed, and what opening the snapshot gives: its refusal, or none for the
+    /// section as encoded.
+    #[test]
+    fn a_snapshot_whose_settled_code_half_is_damaged_is_refused() {
+        let view = FactsView::new(stamp(Some("c"), 1), proving_files());
+        let bytes = encode(&view, &Groupings::default()).expect("encodes");
+        type Damage = Box<dyn Fn(&mut Vec<u8>)>;
+        // The u32 `value` written at `at`.
+        let put = |at: usize, value: u32| -> Damage {
+            Box::new(move |s| s[at..at + 4].copy_from_slice(&value.to_le_bytes()))
+        };
+        // The first `len` bytes of the first row, `width` wide, written over the second row's.
+        let repeat =
+            |width: usize, len: usize| -> Damage { Box::new(move |s| s.copy_within(..len, width)) };
+        // The first `len` bytes of the first two rows, `width` wide, swapped.
+        let swap = |width: usize, len: usize| -> Damage {
+            Box::new(move |s| {
+                let (first, rest) = s.split_at_mut(width);
+                first[..len].swap_with_slice(&mut rest[..len]);
+            })
+        };
+        // The second node's attribute run ending one before it starts, and the third's starting
+        // there, so each run still starts where the one before it ends.
+        let backwards = || -> Damage {
+            Box::new(|s| {
+                let at = NODE_ROW + N_ATTRS;
+                let back = (le32(s, at) - 1).to_le_bytes();
+                s[at + 4..at + 8].copy_from_slice(&back);
+                s[NODE_ROW + at..NODE_ROW + at + 4].copy_from_slice(&back);
+            })
+        };
+        let last_posting = || -> Damage {
+            Box::new(|s| {
+                let at = s.len() - 4;
+                s[at..].copy_from_slice(&NONE.to_le_bytes())
+            })
+        };
+        let refused = |why: &str| Err(why.to_string());
+        let outside = |kind: u16| Err(format!("section {kind} row 0: a string outside the pool"));
+        let cases: Vec<(&str, u16, Damage, Result<(), String>)> = vec![
+            ("as encoded", ROW_NODES, Box::new(|_| ()), Ok(())),
+            (
+                "a node id repeated",
+                ROW_NODES,
+                repeat(NODE_ROW, STR),
+                refused("settled nodes out of id order"),
+            ),
+            (
+                "node ids descending",
+                ROW_NODES,
+                swap(NODE_ROW, STR),
+                refused("settled nodes out of id order"),
+            ),
+            (
+                "an attribute run starting late",
+                ROW_NODES,
+                put(N_ATTRS, 1),
+                refused("node attributes are not one run a node"),
+            ),
+            (
+                "an attribute run ending before it starts",
+                ROW_NODES,
+                backwards(),
+                refused("node attributes are not one run a node"),
+            ),
+            (
+                "an attribute no node owns",
+                ROW_ATTRS,
+                Box::new(|s| s.extend_from_within(..ATTR_ROW)),
+                refused("node attributes no node owns"),
+            ),
+            (
+                "an attribute value outside the pool",
+                ROW_ATTRS,
+                put(STR, NONE),
+                outside(ROW_ATTRS),
+            ),
+            (
+                "an edge repeated",
+                ROW_EDGES,
+                repeat(EDGE_ROW, 3 * STR),
+                refused("settled edges out of order"),
+            ),
+            (
+                "edges descending",
+                ROW_EDGES,
+                swap(EDGE_ROW, 3 * STR),
+                refused("settled edges out of order"),
+            ),
+            (
+                "an edge tier outside the pool",
+                ROW_EDGES,
+                put(3 * STR, NONE),
+                outside(ROW_EDGES),
+            ),
+            (
+                "an incoming posting past the edges",
+                IDX_ROW_IN,
+                last_posting(),
+                refused("a posting outside its section"),
+            ),
+            (
+                "a member posting past the nodes",
+                IDX_ROW_FILE,
+                last_posting(),
+                refused("a posting outside its section"),
+            ),
+            (
+                "a leaf posting past the nodes",
+                IDX_ROW_LEAF,
+                last_posting(),
+                refused("a posting outside its section"),
+            ),
+        ];
+        for (name, kind, damage, want) in cases {
+            let damaged = rewritten(&bytes, VERSION, |k, s| {
+                if k == kind {
+                    damage(s)
+                }
+            });
+            assert_eq!(Snapshot::decode(damaged).map(|_| ()), want, "{name}");
         }
     }
 }

@@ -11,7 +11,7 @@
 //! | up-hop | the edges landing on a definition, or on a placeholder whose candidates hold it |
 //! | tagged reference | candidates of the tag's kinds in the file's language: one same-file is `extracted`, else one in the view is `inferred`, else no edge; a `field` reference no qualifier narrows reads its field and property candidates alone and skips the same-file step: one in the view, in its file or not, is `inferred`, else no edge, so it reaches a constant, a static or a variant only through a qualifier that keeps it |
 //! | held reference | a tagged reference whose node already references the target, or the placeholder of its leaf from that node, keyed by the leaf or by a call's qualified name, writes no edge |
-//! | module | the first path that is a code file in the view of its `as_child` list when the first declaration reaching the declaring file carries no `#[path]` attribute, walking down from the files no declaration names a depth at a time in path order, else of its `as_root` list ([`module_target`]): a `CONTAINS` edge to it from the declaring definition |
+//! | module | the first path that is a code file in the view of its `as_child` list when the first declaration reaching the declaring file carries no `#[path]` attribute, walking down from the files no declaration names a depth at a time in path order, else of its `as_root` list ([`Resolver::module_target`]): a `CONTAINS` edge to it from the declaring definition |
 //! | structure | each id's one `CONTAINS`, from the parent of the definition that settles it, else from its file |
 //! | proof | a test call its qualifier narrows, among every call-target candidate, test ones too: the one it keeps when that one is product, and none when it is test, it keeps several, or its qualifier makes it no link; any other test call: the one same-file call-target candidate when it is product and none when it is test, else one same-file product call-target candidate, else one in the view |
 //! | duplicate id, kind precedence | one entity per id, its kind, line and `CONTAINS` parent by [`definition_precedence`] |
@@ -31,24 +31,26 @@ use std::sync::Arc;
 use crate::code_facts::{Def, FileFacts, Half, Mention, MentionKind, ModuleDecl, Scope};
 use crate::code_view::{CodeView, DefRef, MentionRef, Proofs, Settled};
 use crate::contextgraph::query::{
-    entity_id, file_of, is_path_qualified, leaf_of, placeholder_id, split_id, split_path,
+    entity_id, file_of, is_path_qualified, leaf_of, placeholder_cut, placeholder_id, split_id,
+    split_path,
 };
 use crate::contextgraph::{
-    definition_precedence, is_call_target, reference_candidate_kinds, CODE_KIND_IMPL,
-    CODE_KIND_TRAIT, KIND_AGENT, KIND_ARCH_DECISION, KIND_DESIGN_DOC, KIND_GATE,
-    KIND_HANDBOOK_RULE, KIND_RATIONALE, KIND_STAGE, REF_KIND_CONST, REF_KIND_FIELD, REF_KIND_IMPL,
-    REF_KIND_TYPE, REL_CALLS, REL_CONSTRAINS, REL_CONTAINS, REL_DOC_REFERENCES, REL_EXPLAINS,
-    REL_GOVERNS, REL_NEEDS, REL_REFERENCES, REL_REVIEWS, REL_REVIEWS_LIGHT, REL_RUNS,
+    definition_precedence, is_call_target, reference_candidate_kinds, referrer_label, Referrer,
+    CODE_KIND_IMPL, CODE_KIND_TRAIT, KIND_AGENT, KIND_ARCH_DECISION, KIND_DESIGN_DOC, KIND_FILE,
+    KIND_GATE, KIND_HANDBOOK_RULE, KIND_RATIONALE, KIND_STAGE, REF_KIND_CONST, REF_KIND_FIELD,
+    REF_KIND_IMPL, REF_KIND_TYPE, REL_CALLS, REL_CONSTRAINS, REL_CONTAINS, REL_DOC_REFERENCES,
+    REL_EXPLAINS, REL_GOVERNS, REL_NEEDS, REL_REFERENCES, REL_REVIEWS, REL_REVIEWS_LIGHT, REL_RUNS,
     REL_SPECIFIES, TIER_AMBIGUOUS, TIER_EXTRACTED, TIER_INFERRED,
 };
 
 /// The generation of what a store settles from the tree alone when it advances ([`Settled`]):
-/// the test-module closure and the proof rule. Bump it whenever either can settle other rows for
-/// a view than before; the store's fingerprint folds it in, so a snapshot settled under an older
-/// one is computed anew. A golden test pins it beside a digest of the rows three fixtures
+/// the test-module closure, the proof rule, and the code half resolved whole under the default
+/// filter ([`crate::composed::Indexed::resolved`]). Bump it whenever any can settle other rows
+/// for a view than before; the store's fingerprint folds it in, so a snapshot settled under an
+/// older one is computed anew. A golden test pins it beside a digest of the rows three fixtures
 /// settle, so a change that moves those rows fails there until the generation is bumped and the
 /// pair re-pinned.
-pub const SETTLED_GENERATION: u64 = 5;
+pub const SETTLED_GENERATION: u64 = 6;
 
 /// The node kinds a design concept or a workflow node may name.
 pub(crate) const INTENT_KINDS: [&str; 7] = [
@@ -77,7 +79,7 @@ const INTENT_RELS: [&str; 9] = [
 /// The file a module declaration reaches: the first path that is a code file of its `as_child`
 /// list when its declaring file is a `child` ([`reach`]), else of its `as_root` list. The module
 /// rule and the test-module closure both read it, so they cannot disagree.
-pub fn module_target(
+fn module_target(
     decl: &ModuleDecl,
     child: bool,
     is_code_file: impl Fn(&str) -> bool,
@@ -115,6 +117,13 @@ pub fn hop<T>(mut candidates: Vec<T>) -> Hop<T> {
         1 => Hop::One(candidates.remove(0)),
         _ => Hop::Frontier(candidates),
     }
+}
+
+/// What the tagged rule takes for a reference ([`Resolver::tagged`]): the one candidate it lands
+/// on, with the edge's tier, or the candidates it took none from.
+enum Taken<'c, 'v> {
+    One(&'c Candidate<'v>, &'static str),
+    Among(Vec<&'c Candidate<'v>>),
 }
 
 /// Which candidates a mention resolves against: a product mention the product ones, a test
@@ -280,12 +289,18 @@ pub(crate) fn qualifier<'n>(name: &'n str, leaf: &str) -> Option<&'n str> {
 }
 
 /// The parent definitions a qualifier names ([`Resolver::parents`]), each as (its file, its
-/// index in the file's definitions), in two tiers.
+/// index in the file's definitions) ([`parent_key`]), in two tiers.
 struct Parents<'v> {
     /// The definitions named the qualifier and the implementations of it.
     own: FxHashSet<(&'v str, u32)>,
     /// The traits those implementations implement, read only when no candidate sits under `own`.
     traits: FxHashSet<(&'v str, u32)>,
+}
+
+/// The key [`Parents`] holds the definition `d` by: its file and its index in the file's
+/// definitions.
+fn parent_key<'v>(d: &DefRef<'v>) -> (&'v str, u32) {
+    (d.file.path, d.index)
 }
 
 /// `calls` in proof order: by the definition proved, then the calling file, then the evidence
@@ -341,6 +356,22 @@ pub(crate) fn def_leaves(facts: &FileFacts, local: &str) -> Vec<String> {
         }
     }
     leaves
+}
+
+/// The names an implementation's header holds: the `impl`-tagged mentions of `facts` the
+/// definition at `at`, an index in its definitions, encloses (at file level, those none does).
+fn header_names(facts: &FileFacts, at: Option<u32>) -> impl Iterator<Item = &Mention> {
+    (facts.mentions.iter()).filter(move |n| n.enclosing == at && is_impl(&n.kind))
+}
+
+/// The site a fact of `facts` enclosed by the definition at `enclosing`, an index in its
+/// definitions, sits in: that definition's entity id, with the definition, else at file level the
+/// file's id.
+fn site_of(facts: &FileFacts, enclosing: Option<u32>) -> (String, Option<&Def>) {
+    match enclosing.and_then(|i| facts.defs.get(i as usize)) {
+        Some(d) => (entity_id(&facts.path, &d.local), Some(d)),
+        None => (facts.path.clone(), None),
+    }
 }
 
 /// Where the module declarations of `view`, whose code files are `code_files`, `declaring` those
@@ -658,7 +689,7 @@ impl<'v> Resolver<'v> {
         }
         let mut parents = Parents {
             own: (self.view.defs_named(qualifier))
-                .map(|d| (d.file.path, d.index))
+                .map(|d| parent_key(&d))
                 .collect(),
             traits: FxHashSet::default(),
         };
@@ -681,13 +712,11 @@ impl<'v> Resolver<'v> {
                 continue;
             }
             parents.own.insert((m.file.path, at));
-            let names =
-                (facts.mentions.iter()).filter(|n| n.enclosing == Some(at) && is_impl(&n.kind));
-            for named in names {
+            for named in header_names(facts, Some(at)) {
                 parents.traits.extend(
                     (self.view.defs_named(&named.leaf))
                         .filter(|d| d.kind == CODE_KIND_TRAIT)
-                        .map(|d| (d.file.path, d.index)),
+                        .map(|d| parent_key(&d)),
                 );
             }
         }
@@ -738,47 +767,47 @@ impl<'v> Resolver<'v> {
         Some((placeholder_id(file, leaf), tier))
     }
 
-    /// The tagged-reference rule: the target and tier of a reference written `name` to `leaf`,
-    /// tagged `tag`, from `file`, written in `lang`, over the candidates of the tag's kinds in
-    /// `lang` ([`Pool::references`]): the one its qualifier narrows them to
-    /// ([`Self::narrowed`]), EXTRACTED wherever it is, and none when it narrows them to several
-    /// or its qualifier makes it no link; else, for a `field` reference, the one field or
-    /// property candidate in the view, INFERRED even in `file`, so it never prefers its file and
-    /// reaches a constant, a static or a variant only through a qualifier that keeps it; else
-    /// the one same-file candidate, EXTRACTED, else the one in the view, INFERRED; none when no
-    /// one candidate takes it.
-    fn tagged(
+    /// The tagged-reference rule: what the reference `m` of `facts`, tagged `tag`, takes from
+    /// `pool` over `candidates`, those of its leaf, kept to the tag's kinds in its file's language
+    /// ([`Pool::references`]). It takes the one its qualifier narrows them to ([`Self::narrowed`]),
+    /// EXTRACTED wherever it is, and none, among those it keeps, when it narrows them to several,
+    /// or among none when its qualifier makes it no link; else, for a `field` reference, the one
+    /// field or property candidate in the view, INFERRED even in its file, so it never prefers
+    /// its file and reaches a constant, a static or a variant only through a qualifier that keeps
+    /// it, and none among those when there are several; else the one same-file candidate,
+    /// EXTRACTED, else the one in the view, INFERRED; none among them all when no one takes it.
+    fn tagged<'c>(
         &self,
-        file: &str,
-        lang: &str,
+        facts: &FileFacts,
+        m: &Mention,
         tag: &str,
-        name: &str,
-        leaf: &str,
         pool: Pool,
-    ) -> Option<(String, &'static str)> {
-        let kinds = reference_candidate_kinds(tag);
-        let candidates = self.candidates(leaf);
+        candidates: &'c [Candidate<'v>],
+    ) -> Taken<'c, 'v> {
+        let (lang, kinds) = (facts.lang.as_str(), reference_candidate_kinds(tag));
         let targets: Vec<&Candidate> = candidates
             .iter()
             .filter(|c| pool.references(c, lang, &kinds))
             .collect();
-        match self.narrowed(lang, name, leaf, pool, targets.iter().copied())? {
-            Hop::One(one) => return Some((one.id.clone(), TIER_EXTRACTED)),
-            Hop::Frontier(_) => return None,
-            Hop::Terminal => {}
+        match self.narrowed(lang, &m.name, &m.leaf, pool, targets.iter().copied()) {
+            None => return Taken::Among(Vec::new()),
+            Some(Hop::One(one)) => return Taken::One(one, TIER_EXTRACTED),
+            Some(Hop::Frontier(kept)) => return Taken::Among(kept),
+            Some(Hop::Terminal) => {}
         }
         if tag == REF_KIND_FIELD {
             let consts = reference_candidate_kinds(REF_KIND_CONST);
             let members = targets.into_iter().filter(|c| !consts.contains(&c.kind));
             return match hop(members.collect()) {
-                Hop::One(one) => Some((one.id.clone(), TIER_INFERRED)),
-                Hop::Terminal | Hop::Frontier(_) => None,
+                Hop::One(one) => Taken::One(one, TIER_INFERRED),
+                several => Taken::Among(several.into_vec()),
             };
         }
-        one_here_else_one_anywhere(&targets, file).map(|(c, here)| {
-            let tier = if here { TIER_EXTRACTED } else { TIER_INFERRED };
-            (c.id.clone(), tier)
-        })
+        match one_here_else_one_anywhere(&targets, &facts.path) {
+            Some((c, true)) => Taken::One(c, TIER_EXTRACTED),
+            Some((c, false)) => Taken::One(c, TIER_INFERRED),
+            None => Taken::Among(targets),
+        }
     }
 
     /// The proof rule: the product definition a test call written `name` to `leaf` from `file`,
@@ -835,12 +864,107 @@ impl<'v> Resolver<'v> {
         )
     }
 
+    /// The ids the mention `m` of `facts`, test code when `test`, lists its referrer under (spec
+    /// 117, READERS), and whether it gave them no single edge: those its own rule's candidates
+    /// hold, or the one it settles. A call lists under the definition its edge lands on
+    /// ([`Self::call_edge`]), else under the candidates the placeholder it lands on keeps in its
+    /// pool ([`Self::reached`]), no single edge when it keeps several, and under none when the
+    /// call rule makes it no link. A tagged reference lists under the one candidate its rule
+    /// takes, else, no single edge, under those it took none from ([`Self::tagged`]).
+    fn listed(&self, facts: &FileFacts, m: &Mention, test: bool) -> (Vec<String>, bool) {
+        let pool = Pool::of(test);
+        let MentionKind::Tagged(tag) = &m.kind else {
+            let edge = self.call_edge(&facts.path, &facts.lang, &m.name, &m.leaf, test);
+            let reached = edge.map_or(Hop::Terminal, |(to, _)| self.reached(&to, pool));
+            let several = matches!(reached, Hop::Frontier(_));
+            return (reached.into_vec(), several);
+        };
+        let candidates = self.candidates(&m.leaf);
+        match self.tagged(facts, m, tag, pool, &candidates) {
+            Taken::One(c, _) => (vec![c.id.clone()], false),
+            Taken::Among(cs) => (cs.into_iter().map(|c| c.id.clone()).collect(), true),
+        }
+    }
+
+    /// The referrers `mentions`, mentions of `facts` in the order `facts` lists them, make, each
+    /// with an id it is listed under and ambiguous when its mention gave those ids no single edge
+    /// ([`Self::listed`]): one per mention and id, in mention order.
+    /// A mention of a tag [`crate::contextgraph::REFERRER_LABELS`] holds no row for makes none.
+    pub fn file_referrers<'f>(
+        &self,
+        facts: &'f FileFacts,
+        mentions: impl Iterator<Item = &'f Mention>,
+    ) -> Vec<(String, Referrer)> {
+        // Every local of `facts` has one settling definition, test or product.
+        let kinds: FxHashMap<&str, &str> = (self.winners(facts, true).into_iter())
+            .map(|(local, d, _)| (local, d.kind.as_str()))
+            .collect();
+        let mut referrers = Vec::new();
+        for m in mentions {
+            let Some(label) = referrer_label(&m.kind) else {
+                continue;
+            };
+            let test = self.mention_is_test(facts, m);
+            let (listed, ambiguous) = self.listed(facts, m, test);
+            let (site, def) = site_of(facts, m.enclosing);
+            let kind = def.map_or(KIND_FILE, |d| kinds[d.local.as_str()]);
+            for to in listed {
+                let (site, kind) = (site.clone(), kind.to_string());
+                let line = m.line;
+                referrers.push((
+                    to,
+                    Referrer {
+                        site,
+                        kind,
+                        label,
+                        line,
+                        test,
+                        ambiguous,
+                    },
+                ));
+            }
+        }
+        referrers
+    }
+
+    /// Every referrer of the code entity `id` ([`Self::file_referrers`]), in path then mention
+    /// order (the order a file's extraction lists its mentions, which need not be line order), read
+    /// from the code files holding a mention of a name its definitions carry ([`Self::leaves_of`]);
+    /// none for an id no definition of a code file holds.
+    pub fn referrers(&self, id: &str) -> Vec<Referrer> {
+        let leaves = self.leaves_of(id);
+        let files: BTreeSet<&str> = (leaves.iter())
+            .flat_map(|leaf| self.view.mentions_named(leaf))
+            .filter(|m| m.file.half == Half::Code)
+            .map(|m| m.file.path)
+            .collect();
+        let mut referrers = Vec::new();
+        for facts in files.into_iter().filter_map(|path| self.view.file(path)) {
+            let named = facts.mentions.iter().filter(|m| leaves.contains(&m.leaf));
+            let listed = self.file_referrers(&facts, named).into_iter();
+            referrers.extend(listed.filter_map(|(to, r)| (to == id).then_some(r)));
+        }
+        referrers
+    }
+
+    /// The leaves of the definitions settling the code entity `id` ([`def_leaves`]); none for any
+    /// other id, whose file is not read: only a code file's definitions are code entities.
+    fn leaves_of(&self, id: &str) -> Vec<String> {
+        let (file, Some(local)) = split_id(id) else {
+            return Vec::new();
+        };
+        let facts = (self.is_code_file(file))
+            .then(|| self.view.file(file))
+            .flatten();
+        facts.map_or_else(Vec::new, |facts| def_leaves(&facts, local))
+    }
+
     /// Whether `m`, a mention in `facts`, is test code.
     pub(crate) fn mention_is_test(&self, facts: &FileFacts, m: &Mention) -> bool {
         self.is_test(m.test, &facts.path)
     }
 
-    /// The test calls of `facts`: its call mentions that are test code, in source order.
+    /// The test calls of `facts`: its call mentions that are test code, in mention order.
     fn test_calls<'a>(
         &'a self,
         facts: &'a FileFacts,
@@ -936,15 +1060,14 @@ impl<'v> Resolver<'v> {
         mut sink: impl FnMut(&str, &'static str, &str, &'static str, bool),
     ) {
         let file = facts.path.as_str();
-        let ids: Vec<std::cell::OnceCell<String>> = vec![Default::default(); facts.defs.len()];
-        let entity = |i: u32| {
-            let held = ids.get(i as usize)?;
-            Some(
-                held.get_or_init(|| entity_id(file, &facts.defs[i as usize].local))
-                    .as_str(),
-            )
+        // Each site's id ([`site_of`]), built once: a definition's at its index, the file's
+        // after them.
+        let sites: Vec<std::cell::OnceCell<String>> =
+            vec![Default::default(); facts.defs.len() + 1];
+        let from_of = |i: Option<u32>| {
+            let at = i.map_or(facts.defs.len(), |i| (i as usize).min(facts.defs.len()));
+            sites[at].get_or_init(|| site_of(facts, i).0).as_str()
         };
-        let from_of = |i: Option<u32>| i.and_then(entity).unwrap_or(file);
         // A product reference is held only by a product edge, so showing tests changes no
         // product edge. A call's reference runs from the file, so only one from the file is held;
         // each target maps to whether a product call references it, and a call landing on a
@@ -977,16 +1100,16 @@ impl<'v> Resolver<'v> {
             if test && !tests {
                 continue;
             }
-            let pool = Pool::of(test);
-            let Some((to, tier)) = self.tagged(file, &facts.lang, tag, &m.name, &m.leaf, pool)
+            let candidates = self.candidates(&m.leaf);
+            let Taken::One(to, tier) = self.tagged(facts, m, tag, Pool::of(test), &candidates)
             else {
                 continue;
             };
-            let from = from_of(m.enclosing);
-            if held(from, &to, test) || held(from, &placeholder_id(from, &m.leaf), test) {
+            let (from, to) = (from_of(m.enclosing), to.id.as_str());
+            if held(from, to, test) || held(from, &placeholder_id(from, &m.leaf), test) {
                 continue;
             }
-            sink(from, REL_REFERENCES, &to, tier, test);
+            sink(from, REL_REFERENCES, to, tier, test);
         }
     }
 
@@ -1000,10 +1123,7 @@ impl<'v> Resolver<'v> {
     ) {
         let file = facts.path.as_str();
         let file_test = self.is_test_file(file);
-        let from_of = |i: Option<u32>| match i.and_then(|i| facts.defs.get(i as usize)) {
-            Some(d) => entity_id(file, &d.local),
-            None => file.to_string(),
-        };
+        let from_of = |i: Option<u32>| site_of(facts, i).0;
         for decl in &facts.modules {
             let Some(target) = self.module_target(file, decl) else {
                 continue;
@@ -1143,19 +1263,13 @@ impl<'v> Resolver<'v> {
     }
 
     /// The proof calls landing on the definition `id`, in proof order: the view's settled rows,
-    /// else each test call of one of its definitions' leaves (`def_leaves`) in a code file that
-    /// the proof rule resolves onto `id`, read from the mentions of those leaves alone.
+    /// else each test call of one of its definitions' leaves ([`Self::leaves_of`]) in a code file
+    /// that the proof rule resolves onto `id`, read from the mentions of those leaves alone.
     pub fn proofs_of(&self, id: &str) -> Vec<ProofCall> {
         if let Some(settled) = self.settled {
             return settled.proofs(Proofs::Of(id));
         }
-        let (file, Some(local)) = split_id(id) else {
-            return Vec::new();
-        };
-        let facts = (self.is_code_file(file))
-            .then(|| self.view.file(file))
-            .flatten();
-        let leaves = facts.map_or_else(Vec::new, |facts| def_leaves(&facts, local));
+        let leaves = self.leaves_of(id);
         let mut proving = Vec::new();
         let mut enclosing: BTreeMap<&str, BTreeSet<Option<u32>>> = BTreeMap::new();
         for leaf in leaves.iter().map(String::as_str) {
@@ -1174,6 +1288,15 @@ impl<'v> Resolver<'v> {
             })
             .collect();
         proof_order(calls)
+    }
+
+    /// Whether the mention `m` may land on a definition in a file other than its own: a tagged
+    /// reference, whose rule takes a candidate in any file ([`Self::tagged`]), or a call written
+    /// qualified ([`qualifier`]), which lands on the one candidate its qualifier keeps wherever
+    /// that is defined ([`Self::call`]); an unqualified call lands in its own file or on a
+    /// placeholder.
+    pub(crate) fn lands_elsewhere(m: &MentionRef) -> bool {
+        matches!(m.kind, MentionKind::Tagged(_)) || qualifier(m.name, m.leaf).is_some()
     }
 
     /// The test calls to `leaf` in code files that the proof rule credits to `id`, read from the
@@ -1294,7 +1417,7 @@ impl<'v> Resolver<'v> {
     /// a name a qualifier writes, the ones that qualifier keeps ([`Self::kept`]); none when `id`
     /// is no placeholder.
     pub fn down_hop(&self, id: &str, pool: Pool) -> Option<Hop<Candidate<'v>>> {
-        let (qualifier, leaf) = split_path(leaf_of(id)?);
+        let (qualifier, leaf) = placeholder_cut(id)?;
         let targets = self.call_targets(leaf, pool);
         Some(match qualifier {
             None => hop(targets),
@@ -1304,6 +1427,15 @@ impl<'v> Resolver<'v> {
                 .cloned()
                 .collect()),
         })
+    }
+
+    /// The ids a call edge landing on `to` reaches in `pool`: `to` itself when it is a
+    /// definition, else the candidates its placeholder keeps there ([`Self::down_hop`]).
+    fn reached(&self, to: &str, pool: Pool) -> Hop<String> {
+        match self.down_hop(to, pool) {
+            None => Hop::One(to.to_string()),
+            Some(h) => hop(h.into_vec().into_iter().map(|c| c.id).collect()),
+        }
     }
 
     /// The up-hop of the definition `id` named `leaf`: every call and reference edge that lands
@@ -1316,8 +1448,9 @@ impl<'v> Resolver<'v> {
             .collect();
         let reaches = |l: &Link| {
             l.to == id
-                || (self.down_hop(&l.to, Pool::of(l.test)))
-                    .is_some_and(|h| h.into_vec().iter().any(|c| c.id == id))
+                || (self.reached(&l.to, Pool::of(l.test)).into_vec())
+                    .iter()
+                    .any(|to| to == id)
         };
         files
             .into_iter()
@@ -1398,17 +1531,15 @@ pub fn resettle(
     // header holds beside it keeps, wherever that implementation is.
     for leaf in &leaves {
         for m in view.mentions_named(leaf).filter(|m| is_impl(&m.kind)) {
-            let header = |n: &&Mention| n.enclosing == m.enclosing && is_impl(&n.kind);
             if let Some(facts) = view.file(m.file.path) {
-                qualifiers.extend(facts.mentions.iter().filter(header).map(|n| n.leaf.clone()));
+                qualifiers.extend(header_names(&facts, m.enclosing).map(|n| n.leaf.clone()));
             }
         }
     }
     qualifiers.extend(leaves.iter().cloned());
     let targets = |r: &Resolver, leaf: &str| -> Vec<(String, bool)> {
-        let candidates = r.candidates(leaf);
-        let calls = candidates.iter().filter(|c| Pool::All.calls(c));
-        calls.map(|c| (c.id.clone(), c.test)).collect()
+        let calls = r.call_targets(leaf, Pool::All).into_iter();
+        calls.map(|c| (c.id, c.test)).collect()
     };
     let mut redo: BTreeSet<String> = reached.iter().map(|p| p.to_string()).collect();
     for leaf in leaves
@@ -1516,6 +1647,22 @@ pub(crate) mod tests {
             name: name.into(),
             ..mention(kind, path_leaf(name), enclosing, line, test)
         }
+    }
+
+    /// A call written `name` (`Q::leaf`) from its file's first definition.
+    fn qualified_call(name: &str, line: u32, test: bool) -> Mention {
+        qualified(MentionKind::Call, name, Some(0), line, test)
+    }
+
+    /// A `const` reference written `name` (`Q::leaf`) from its file's first definition.
+    fn qualified_const(name: &str, line: u32, test: bool) -> Mention {
+        qualified(
+            MentionKind::Tagged("const".into()),
+            name,
+            Some(0),
+            line,
+            test,
+        )
     }
 
     /// A test's call written `name` (`Q::leaf`) from the definition at `enclosing`.
@@ -1876,7 +2023,7 @@ pub(crate) mod tests {
 
     /// The rows a store settles from `view` alone, settling it whole: its test files and its
     /// proof calls.
-    fn settled_rows(view: &FactsView) -> (Vec<String>, Vec<ProofCall>) {
+    pub(crate) fn settled_rows(view: &FactsView) -> (Vec<String>, Vec<ProofCall>) {
         let whole = Resolver::new(view);
         let test_files = whole.test_files().into_iter().map(str::to_string).collect();
         (test_files, whole.proof_calls().to_vec())
@@ -1956,7 +2103,8 @@ pub(crate) mod tests {
     /// test module beside one of them); it keeps none but names a type (`Gauge::read`), so the
     /// unqualified rule takes the call; or it keeps none and names nothing (`AtomicU64::new`,
     /// called from a test module beside a `new`, `Reader::new`, `Valve::shut`), so the call
-    /// proves none.
+    /// proves none. Beside them, a product `const` read of the variant `Mode::RO` gives the
+    /// settled golden a read a `const` reaches only through its variant kind.
     fn qualified_proof_fixture() -> FactsView {
         let fn_def = |name: &str| vec![def(name, "function", 1, None, true)];
         FactsView::new(
@@ -2039,6 +2187,23 @@ pub(crate) mod tests {
                         def("Seal::shut", "method", 3, Some(1), false),
                     ],
                     vec![tagged("impl", "Seal", Some(1), 2)],
+                ),
+                code(
+                    "src/mode.rs",
+                    "rust",
+                    Scope::Product,
+                    vec![
+                        def("Mode", "type", 1, None, false),
+                        def("Mode::RO", "variant", 2, Some(0), false),
+                        def("open", "function", 4, None, false),
+                    ],
+                    vec![qualified(
+                        MentionKind::Tagged("const".into()),
+                        "Mode::RO",
+                        Some(2),
+                        5,
+                        false,
+                    )],
                 ),
                 code(
                     "tests/bell.rs",
@@ -2423,14 +2588,16 @@ pub(crate) mod tests {
 
     /// A CHANGE TO WHAT A STORE SETTLES SHIPS WITH A BUMP: the test files and proof calls of
     /// [`fixture`], of [`qualified_proof_fixture`], whose qualified test calls take each outcome
-    /// of the narrowed match in [`Resolver::proof`], and of [`module_root_fixture`], whose
+    /// of the narrowed match in [`Resolver::proof`] and whose `const` read lands on a variant, and
+    /// of [`module_root_fixture`], whose
     /// test-only declaration reaches a file through the list its declaring file's place picks,
-    /// are pinned by digest beside the generation the store's fingerprint folds in, so a change
-    /// that moves the rows these three fixtures settle fails here until `SETTLED_GENERATION` is
-    /// bumped and the pair re-pinned.
+    /// and the code half each settles whole ([`Indexed::resolved`]), are pinned by digest beside
+    /// the generation the store's fingerprint folds in, so a change that moves the rows these
+    /// three fixtures settle fails here until `SETTLED_GENERATION` is bumped and the pair
+    /// re-pinned.
     #[test]
     fn a_change_to_the_settled_rows_ships_with_a_generation_bump() {
-        const PINNED: (u64, &str) = (5, "a9202848617a9138");
+        const PINNED: (u64, &str) = (6, "9c9bc19fab925ebb");
         let (test_files, proofs) = settled_rows(&fixture());
         assert!(
             !proofs.is_empty() && test_files.iter().any(|p| !p.starts_with("tests/")),
@@ -2438,7 +2605,12 @@ pub(crate) mod tests {
         );
         let qualified = settled_rows(&qualified_proof_fixture());
         let rooted = settled_rows(&module_root_fixture());
-        let rows = format!("{test_files:#?}{proofs:#?}{qualified:#?}{rooted:#?}");
+        let halves = [fixture(), qualified_proof_fixture(), module_root_fixture()].map(|view| {
+            let graph = CodeGraph::new(&view, ViewFilter::default());
+            let half = Indexed::resolved(&graph, view.groupings());
+            format!("{:#?}", half.half_rows())
+        });
+        let rows = format!("{test_files:#?}{proofs:#?}{qualified:#?}{rooted:#?}{halves:#?}");
         let digest = crate::community::fnv1a_hex(&rows);
         assert_eq!(
             (SETTLED_GENERATION, digest.as_str()),
@@ -2590,6 +2762,266 @@ pub(crate) mod tests {
         );
     }
 
+    /// READERS (spec 117): `Resolver::referrers` lists each mention under every id its own rule
+    /// lists it under, in path then mention order, one item per mention, a repeated call
+    /// included: a settled call or reference under its target, the one its qualifier keeps or
+    /// its one field included, a call through a placeholder under each candidate the
+    /// placeholder keeps, marked ambiguous when it keeps several and not when it keeps one, a
+    /// reference no one candidate takes under each it took none from, the several its qualifier
+    /// keeps or its several fields included, marked ambiguous, and a mention whose qualifier
+    /// makes no link, or an unqualified field reference naming only constants, under none. The
+    /// item names the enclosing definition's id and the kind that id settles to (a type's, for a
+    /// mention its impl encloses), or its file's when none encloses it, the label of its tag
+    /// (none for a tag no label row holds), the mention's line, and whether the mention is test
+    /// code, by its own mark or its file's scope, a test twin's sharing its product's id. A
+    /// mention in a file outside the code half lists under none, and an id naming no definition
+    /// of a code file has none. `Composed` answers the product items alone under exclude and every
+    /// item under include and only, near or whole, and none when the worktree cannot be compared.
+    #[test]
+    fn a_referrer_is_listed_under_each_id_its_mention_lists() {
+        let lib = code(
+            "src/lib.rs",
+            "rust",
+            Scope::Product,
+            vec![
+                def("LIMIT", "constant", 3, None, false),
+                def("Bin", "type", 5, None, false),
+                def("spill", "function", 9, None, false),
+                def("fits", "function", 16, None, false),
+                def("helper", "function", 20, None, false),
+                def("helper", "function", 30, None, true),
+                def("Bin::CAP", "constant", 6, Some(1), false),
+                def("Bin::len", "field", 7, Some(1), false),
+                def("Bin", "impl", 8, None, false),
+            ],
+            vec![
+                tagged("const", "LIMIT", Some(8), 8),
+                tagged("type", "Bin", Some(2), 9),
+                tagged("field", "MAX", Some(2), 10),
+                tagged("const", "LIMIT", Some(2), 11),
+                tagged("bogus", "LIMIT", Some(2), 12),
+                call("shared", Some(2), 13, false),
+                tagged("field", "len", Some(2), 14),
+                tagged("field", "w", Some(2), 15),
+                tagged("type", "Shape", Some(3), 16),
+                call("helper", Some(3), 17, false),
+                call("helper", Some(3), 18, false),
+                call("helper", Some(3), 19, true),
+                qualified(MentionKind::Call, "Nowhere::helper", Some(3), 20, false),
+                qualified(
+                    MentionKind::Tagged("const".into()),
+                    "Nowhere::LIMIT",
+                    Some(3),
+                    21,
+                    false,
+                ),
+                qualified(
+                    MentionKind::Tagged("const".into()),
+                    "Bin::CAP",
+                    Some(3),
+                    22,
+                    false,
+                ),
+                qualified(
+                    MentionKind::Tagged("const".into()),
+                    "Shape::MAX",
+                    Some(3),
+                    23,
+                    false,
+                ),
+                call("alone", Some(2), 24, false),
+                tagged("const", "LIMIT", None, 25),
+                mention(
+                    MentionKind::Tagged("const".into()),
+                    "LIMIT",
+                    Some(5),
+                    31,
+                    true,
+                ),
+            ],
+        );
+        let other = |path: &str| {
+            code(
+                path,
+                "rust",
+                Scope::Product,
+                vec![
+                    def("shared", "function", 1, None, false),
+                    def("Shape", "type", 3, None, false),
+                    def("Shape::MAX", "constant", 4, Some(1), false),
+                    def("Shape::w", "field", 5, Some(1), false),
+                ],
+                vec![],
+            )
+        };
+        let solo = code(
+            "src/solo.rs",
+            "rust",
+            Scope::Product,
+            vec![def("alone", "function", 1, None, false)],
+            vec![],
+        );
+        let checks = code(
+            "tests/t.rs",
+            "rust",
+            Scope::Test,
+            vec![def("checks", "function", 1, None, true)],
+            vec![call("helper", Some(0), 2, true)],
+        );
+        let notes = FileFacts {
+            half: Half::Design,
+            ..code(
+                "docs/d.md",
+                "markdown",
+                Scope::Product,
+                vec![def("LIMIT", "constant", 1, None, false)],
+                vec![call("helper", None, 2, false)],
+            )
+        };
+        let view = FactsView::new(
+            stamp(),
+            vec![
+                other("src/a.rs"),
+                other("src/b.rs"),
+                lib,
+                solo,
+                checks,
+                notes,
+            ],
+        );
+        let shown = |referrers: Vec<Referrer>| -> Vec<String> {
+            (referrers.iter())
+                .map(|r| {
+                    let mark = if r.test { " test" } else { "" };
+                    let ambiguous = if r.ambiguous { " ?" } else { "" };
+                    let at = format!("{} {} ({}) :{}", r.label, r.site, r.kind, r.line);
+                    format!("{at}{mark}{ambiguous}")
+                })
+                .collect()
+        };
+        // (the id, its referrers, the product ones `Composed` answers under exclude)
+        let rows: [(&str, &[&str], &[&str]); 19] = [
+            (
+                "src/lib.rs::LIMIT",
+                &[
+                    "reads src/lib.rs::Bin (type) :8",
+                    "reads src/lib.rs::spill (function) :11",
+                    "reads src/lib.rs (file) :25",
+                    "reads src/lib.rs::helper (function) :31 test",
+                ],
+                &[
+                    "reads src/lib.rs::Bin (type) :8",
+                    "reads src/lib.rs::spill (function) :11",
+                    "reads src/lib.rs (file) :25",
+                ],
+            ),
+            (
+                "src/lib.rs::Bin",
+                &["type use src/lib.rs::spill (function) :9"],
+                &["type use src/lib.rs::spill (function) :9"],
+            ),
+            (
+                "src/lib.rs::helper",
+                &[
+                    "called by src/lib.rs::fits (function) :17",
+                    "called by src/lib.rs::fits (function) :18",
+                    "called by src/lib.rs::fits (function) :19 test",
+                    "called by tests/t.rs::checks (function) :2 test",
+                ],
+                &[
+                    "called by src/lib.rs::fits (function) :17",
+                    "called by src/lib.rs::fits (function) :18",
+                ],
+            ),
+            (
+                "src/a.rs::shared",
+                &["called by src/lib.rs::spill (function) :13 ?"],
+                &["called by src/lib.rs::spill (function) :13 ?"],
+            ),
+            (
+                "src/b.rs::shared",
+                &["called by src/lib.rs::spill (function) :13 ?"],
+                &["called by src/lib.rs::spill (function) :13 ?"],
+            ),
+            (
+                "src/solo.rs::alone",
+                &["called by src/lib.rs::spill (function) :24"],
+                &["called by src/lib.rs::spill (function) :24"],
+            ),
+            (
+                "src/a.rs::Shape",
+                &["type use src/lib.rs::fits (function) :16 ?"],
+                &["type use src/lib.rs::fits (function) :16 ?"],
+            ),
+            (
+                "src/b.rs::Shape",
+                &["type use src/lib.rs::fits (function) :16 ?"],
+                &["type use src/lib.rs::fits (function) :16 ?"],
+            ),
+            (
+                "src/lib.rs::Bin::CAP",
+                &["reads src/lib.rs::fits (function) :22"],
+                &["reads src/lib.rs::fits (function) :22"],
+            ),
+            (
+                "src/a.rs::Shape::MAX",
+                &["reads src/lib.rs::fits (function) :23 ?"],
+                &["reads src/lib.rs::fits (function) :23 ?"],
+            ),
+            (
+                "src/b.rs::Shape::MAX",
+                &["reads src/lib.rs::fits (function) :23 ?"],
+                &["reads src/lib.rs::fits (function) :23 ?"],
+            ),
+            (
+                "src/lib.rs::Bin::len",
+                &["field use src/lib.rs::spill (function) :14"],
+                &["field use src/lib.rs::spill (function) :14"],
+            ),
+            (
+                "src/a.rs::Shape::w",
+                &["field use src/lib.rs::spill (function) :15 ?"],
+                &["field use src/lib.rs::spill (function) :15 ?"],
+            ),
+            (
+                "src/b.rs::Shape::w",
+                &["field use src/lib.rs::spill (function) :15 ?"],
+                &["field use src/lib.rs::spill (function) :15 ?"],
+            ),
+            ("src/lib.rs::spill", &[], &[]),
+            ("src/lib.rs::Nope", &[], &[]),
+            ("src/lib.rs", &[], &[]),
+            ("src/gone.rs::LIMIT", &[], &[]),
+            ("docs/d.md::LIMIT", &[], &[]),
+        ];
+        let resolver = Resolver::new(&view);
+        let records = Indexed::default();
+        let honesty = |compared| Honesty {
+            worktree: "wt".into(),
+            compared,
+            behind: None,
+        };
+        for (id, every, product) in rows {
+            assert_eq!(shown(resolver.referrers(id)), every, "{id}");
+            for compared in [Compared::Overlaid(0), Compared::Uncomparable] {
+                for tests in [Tests::Exclude, Tests::Include, Tests::Only] {
+                    let want: &[&str] = match (compared, tests) {
+                        (Compared::Uncomparable, _) => &[],
+                        (_, Tests::Exclude) => product,
+                        _ => every,
+                    };
+                    let filter = ViewFilter { tests };
+                    let at = format!("{id} {compared:?} {tests:?}");
+                    let whole = Composed::new(&records, &view, filter, honesty(compared)).unwrap();
+                    assert_eq!(shown(whole.referrers(id, tests)), want, "whole: {at}");
+                    let near =
+                        Composed::near(&records, &view, filter, honesty(compared), None).unwrap();
+                    assert_eq!(shown(near.referrers(id, tests)), want, "near: {at}");
+                }
+            }
+        }
+    }
+
     /// A tree of qualified mentions narrowing their candidates: `FactsView`'s inherent `new` and
     /// the `files` its `CodeView` implementation defines, beside `Snapshot`'s and `Composed`'s
     /// `files`; `src/composed.rs`'s `Composed::open`, calling `FactsView::new` (one candidate, in
@@ -2599,9 +3031,6 @@ pub(crate) mod tests {
     /// (`Base.area` from `main`); and the test function `tests/open.rs::opens`, calling
     /// `FactsView::files` and `CodeView::files`.
     pub(crate) fn narrowing_fixture() -> FactsView {
-        let qualified_call = |name: &str, enclosing, line, test| {
-            qualified(MentionKind::Call, name, enclosing, line, test)
-        };
         let qualified_tag = |tag: &str, name: &str, line| {
             qualified(MentionKind::Tagged(tag.into()), name, Some(3), line, false)
         };
@@ -2659,10 +3088,10 @@ pub(crate) mod tests {
             ],
             vec![
                 tagged("impl", "Composed", Some(1), 3),
-                qualified_call("FactsView::new", Some(3), 7, false),
-                qualified_call("FactsView::stamp", Some(3), 8, false),
-                qualified_call("CodeView::files", Some(3), 9, false),
-                qualified_call("Composed::decode", Some(3), 10, false),
+                qualified(MentionKind::Call, "FactsView::new", Some(3), 7, false),
+                qualified(MentionKind::Call, "FactsView::stamp", Some(3), 8, false),
+                qualified(MentionKind::Call, "CodeView::files", Some(3), 9, false),
+                qualified(MentionKind::Call, "Composed::decode", Some(3), 10, false),
                 qualified_tag("variant", "Located::Many", 11),
                 qualified_tag("variant", "Located::One", 12),
                 qualified_tag("const", "Composed::MAX", 13),
@@ -2683,7 +3112,7 @@ pub(crate) mod tests {
             ],
             vec![
                 tagged("impl", "Base", Some(2), 5),
-                qualified_call("Base.area", Some(4), 11, false),
+                qualified(MentionKind::Call, "Base.area", Some(4), 11, false),
             ],
         );
         let open = code(
@@ -2692,8 +3121,8 @@ pub(crate) mod tests {
             Scope::Test,
             vec![def("opens", "function", 1, None, true)],
             vec![
-                qualified_call("FactsView::files", Some(0), 2, true),
-                qualified_call("CodeView::files", Some(0), 3, true),
+                test_call("FactsView::files", 0, 2),
+                test_call("CodeView::files", 0, 3),
             ],
         );
         FactsView::new(stamp(), vec![code_view, snapshot, composed, shapes, open])
@@ -2818,8 +3247,6 @@ pub(crate) mod tests {
     /// mention keeps the unqualified rule.
     #[test]
     fn a_qualifier_reaches_its_implementations_and_their_traits_alone() {
-        let qualified_call =
-            |name: &str, line| qualified(MentionKind::Call, name, Some(0), line, false);
         let shape = code(
             "src/shape.rs",
             "rust",
@@ -2863,10 +3290,10 @@ pub(crate) mod tests {
             Scope::Product,
             vec![def("run", "function", 1, None, false)],
             vec![
-                qualified_call("Wrapper::area", 2),
-                qualified_call("Source::from", 3),
-                qualified_call("Holder::area", 4),
-                qualified_call("Holder::paint", 5),
+                qualified_call("Wrapper::area", 2, false),
+                qualified_call("Source::from", 3, false),
+                qualified_call("Holder::area", 4, false),
+                qualified_call("Holder::paint", 5, false),
                 qualified(
                     MentionKind::Tagged("variant".into()),
                     "Shape::Empty",
@@ -2912,17 +3339,6 @@ pub(crate) mod tests {
     /// would hand the test mentions the product answer.
     #[test]
     fn a_test_implementation_narrows_test_mentions_alone() {
-        let qualified_call =
-            |name: &str, line, test| qualified(MentionKind::Call, name, Some(0), line, test);
-        let qualified_const = |name: &str, line, test| {
-            qualified(
-                MentionKind::Tagged("const".into()),
-                name,
-                Some(0),
-                line,
-                test,
-            )
-        };
         let shape = code(
             "src/shape.rs",
             "rust",
@@ -3065,15 +3481,9 @@ pub(crate) mod tests {
             Scope::Product,
             vec![def("run", "function", 1, None, false)],
             vec![
-                qualified(MentionKind::Call, "Square::area", Some(0), 2, false),
-                qualified(
-                    MentionKind::Tagged("const".into()),
-                    "Square::SIDES",
-                    Some(0),
-                    3,
-                    false,
-                ),
-                qualified(MentionKind::Call, "Square::name", Some(0), 4, false),
+                qualified_call("Square::area", 2, false),
+                qualified_const("Square::SIDES", 3, false),
+                qualified_call("Square::name", 4, false),
             ],
         );
         let view = FactsView::new(stamp(), vec![shape, square, user]);
@@ -3095,12 +3505,12 @@ pub(crate) mod tests {
     /// A QUALIFIED CALL NARROWS ITS CANDIDATES (spec 117, RESOLVER AT READ) over the candidates
     /// its rule reads alone. Each qualifier below holds, beside the one target, a definition of
     /// the leaf that rule refuses: a test double's `Config::load` for a product call, the field
-    /// `Point::x` for any call, and a C++ `Limits::MAX` and the field `Limits::MAX` for a Rust
-    /// `const` reference. None is kept, so each mention lands on its target, EXTRACTED, where
-    /// keeping one would leave a call on its placeholder and a reference on no edge.
+    /// `Point::x` for any call, a C++ `Limits::MAX` and the field `Limits::MAX` for a Rust
+    /// `const` reference, and a test double's `Bounds::MAX` for a product one. None is kept, so
+    /// each mention lands on its target, EXTRACTED, where keeping one would leave a call on its
+    /// placeholder and a reference on no edge.
     #[test]
     fn a_qualified_mention_narrows_only_the_candidates_its_rule_reads() {
-        let qualified_call = |name: &str| qualified(MentionKind::Call, name, Some(0), 2, false);
         let config = code(
             "src/config.hpp",
             "cpp",
@@ -3126,7 +3536,7 @@ pub(crate) mod tests {
             "cpp",
             Scope::Product,
             vec![def("main", "function", 1, None, false)],
-            vec![qualified_call("Config::load")],
+            vec![qualified_call("Config::load", 2, false)],
         );
         let point = code(
             "src/point.rs",
@@ -3153,7 +3563,7 @@ pub(crate) mod tests {
             "rust",
             Scope::Product,
             vec![def("plot", "function", 1, None, false)],
-            vec![qualified_call("Point::x")],
+            vec![qualified_call("Point::x", 2, false)],
         );
         let limits = code(
             "src/limits.rs",
@@ -3190,13 +3600,34 @@ pub(crate) mod tests {
             "rust",
             Scope::Product,
             vec![def("cap", "function", 1, None, false)],
-            vec![qualified(
-                MentionKind::Tagged("const".into()),
-                "Limits::MAX",
-                Some(0),
-                2,
-                false,
-            )],
+            vec![qualified_const("Limits::MAX", 2, false)],
+        );
+        let bounds = code(
+            "src/bounds.rs",
+            "rust",
+            Scope::Product,
+            vec![
+                def("Bounds", "type", 1, None, false),
+                def("Bounds::MAX", "constant", 2, Some(0), false),
+            ],
+            vec![],
+        );
+        let fake_bounds = code(
+            "tests/fake_bounds.rs",
+            "rust",
+            Scope::Test,
+            vec![
+                def("Bounds", "type", 1, None, false),
+                def("Bounds::MAX", "constant", 2, Some(0), false),
+            ],
+            vec![],
+        );
+        let clamp = code(
+            "src/clamp.rs",
+            "rust",
+            Scope::Product,
+            vec![def("clamp", "function", 1, None, false)],
+            vec![qualified_const("Bounds::MAX", 2, false)],
         );
         let view = FactsView::new(
             stamp(),
@@ -3211,11 +3642,14 @@ pub(crate) mod tests {
                 consts,
                 limits_hpp,
                 cap,
+                bounds,
+                fake_bounds,
+                clamp,
             ],
         );
         let r = Resolver::new(&view);
         // (what the answer shows, the question, the whole answer)
-        let cases: [(&str, Ask, &[&str]); 3] = [
+        let cases: [(&str, Ask, &[&str]); 4] = [
             (
                 "a product call past a test definition of its leaf under its qualifier",
                 Ask::Links("src/app.cpp", false),
@@ -3240,6 +3674,14 @@ pub(crate) mod tests {
                 &[
                     "src/cap.rs::cap -REFERENCES/extracted-> src/consts.rs::Limits::MAX",
                     "src/cap.rs -CONTAINS/extracted-> src/cap.rs::cap",
+                ],
+            ),
+            (
+                "a product reference past a test definition of its leaf under its qualifier",
+                Ask::Links("src/clamp.rs", false),
+                &[
+                    "src/clamp.rs::clamp -REFERENCES/extracted-> src/bounds.rs::Bounds::MAX",
+                    "src/clamp.rs -CONTAINS/extracted-> src/clamp.rs::clamp",
                 ],
             ),
         ];
@@ -3599,15 +4041,6 @@ pub(crate) mod tests {
     /// node's `candidates` attribute carries.
     #[test]
     fn several_narrowed_candidates_never_prefer_their_file() {
-        let qualified_call = |enclosing, line, test| {
-            qualified(
-                MentionKind::Call,
-                "CodeView.file",
-                Some(enclosing),
-                line,
-                test,
-            )
-        };
         let code_view = code(
             "src/code_view.rs",
             "rust",
@@ -3620,7 +4053,7 @@ pub(crate) mod tests {
                 def("FactsView::file", "method", 13, Some(3), false),
             ],
             vec![
-                qualified_call(1, 3, false),
+                qualified(MentionKind::Call, "CodeView.file", Some(1), 3, false),
                 tagged("field", "file", None, 5),
                 tagged("impl", "CodeView", Some(3), 12),
                 tagged("impl", "FactsView", Some(3), 12),
@@ -3664,7 +4097,7 @@ pub(crate) mod tests {
                 def("Fake::file", "method", 7, Some(2), true),
             ],
             vec![
-                qualified_call(0, 2, true),
+                test_call("CodeView.file", 0, 2),
                 tagged("impl", "CodeView", Some(2), 6),
                 tagged("impl", "Fake", Some(2), 6),
             ],
@@ -4191,7 +4624,7 @@ pub(crate) mod tests {
         let sides = "src/handler.cs::Handler.Handle -REFERENCES/extracted-> \
                      src/square.cs::Square.SIDES";
         // (what the answer shows, the view's files, the file asked, its whole answer)
-        let cases: [(&str, Vec<FileFacts>, &str, Vec<&str>); 10] = [
+        let cases: [(&str, Vec<FileFacts>, &str, Vec<&str>); 11] = [
             (
                 "`x.lang` beside a same-file `lang` field and one in another file: no edge",
                 vec![config(unqualified()), locale()],
@@ -4245,6 +4678,18 @@ pub(crate) mod tests {
                 vec![config(type_path()), locale()],
                 "src/config.rs",
                 config_contains.to_vec(),
+            ),
+            (
+                "a type-path qualifier keeping none, beside one `lang` field in its own file \
+                 alone: INFERRED",
+                vec![config(type_path())],
+                "src/config.rs",
+                [
+                    &["src/config.rs::describe -REFERENCES/inferred-> \
+                       src/config.rs::Config::lang"][..],
+                    &config_contains[..],
+                ]
+                .concat(),
             ),
             (
                 "a member qualifier keeping none falls back to the field rule: `Request.lang` \

@@ -17,17 +17,20 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::code_facts::{Recorded, Tip};
 use crate::code_graph::{CodeGraph, DOC_ATTR};
-use crate::code_view::{CodeView, Compared, Extract, Groupings, SourceLines, Tests, ViewFilter};
+use crate::code_view::{
+    CodeView, Compared, Extract, Groupings, Head, SourceLines, Tests, ViewFilter,
+};
 use crate::community::DEFAULT_RESOLUTION;
 use crate::contextgraph::query::{
-    entity_id, kept_of, leaf_of, member_file, node_file, node_leaf, node_name, path_leaf, split_id,
+    attrs_name, entity_id, kept_of, leaf_of, member_file, node_file, node_leaf, node_name,
+    path_leaf, placeholder_cut, split_id,
 };
 use crate::contextgraph::{
     entity_site, holds_attachment, is_call_target, CallEdge, CallGraph, CallNode, Candidate,
-    ContextGraph, Direction, Edge, EntitySite, Error, Graph, Located, Neighbors, Node, Rows,
-    KIND_ARTIFACT, KIND_CODE_ENTITY, KIND_COMMUNITY, KIND_CONCEPT, KIND_FILE, PLACEHOLDER_SIGIL,
-    REL_CALLS, REL_GOVERNS, REL_IN_COMMUNITY, REL_REALIZES, REL_REFERENCES, TIER_AMBIGUOUS,
-    TIER_EXTRACTED, TIER_INFERRED,
+    ContextGraph, Direction, Edge, EntitySite, Error, Graph, Located, Neighbors, Node, Referrer,
+    Rows, KIND_ARTIFACT, KIND_CODE_ENTITY, KIND_COMMUNITY, KIND_CONCEPT, KIND_FILE, REL_CALLS,
+    REL_GOVERNS, REL_IN_COMMUNITY, REL_REALIZES, REL_REFERENCES, TIER_AMBIGUOUS, TIER_EXTRACTED,
+    TIER_INFERRED,
 };
 use crate::groupings::computed_at;
 use crate::resolve::{ProofCall, INTENT_KINDS};
@@ -134,6 +137,19 @@ pub struct Honesty {
     pub behind: Option<String>,
 }
 
+impl Honesty {
+    /// What a reader in `head`'s worktree knows of it, as the composed graph's label states it:
+    /// the worktree as its path displays, how the head's view compares with it and why the view
+    /// is behind, when it is.
+    pub fn of(head: &Head) -> Honesty {
+        Honesty {
+            worktree: head.worktree.display().to_string(),
+            compared: head.compared,
+            behind: head.behind.clone(),
+        }
+    }
+}
+
 /// Whether `node` is bound by `leaf`: its [`node_name`] is `leaf`, or its id is
 /// ([`id_binds_leaf`]).
 pub(crate) fn binds_leaf(node: &Node, leaf: &str) -> bool {
@@ -141,15 +157,13 @@ pub(crate) fn binds_leaf(node: &Node, leaf: &str) -> bool {
 }
 
 /// Whether the text of `id` after its first `::` is `leaf`, or a name behind the
-/// [`PLACEHOLDER_SIGIL`] that is `leaf` or whose leaf, the text after its last `::` or `.`, is:
-/// a placeholder keyed by a qualified name binds its leaf.
+/// [`crate::contextgraph::PLACEHOLDER_SIGIL`] that is `leaf` ([`leaf_of`]) or whose leaf, the
+/// text after its last `::` or `.`, is ([`placeholder_cut`]): a placeholder keyed by a qualified
+/// name binds its leaf.
 pub(crate) fn id_binds_leaf(id: &str, leaf: &str) -> bool {
-    split_id(id).1.is_some_and(|rest| {
-        rest == leaf
-            || rest
-                .strip_prefix(PLACEHOLDER_SIGIL)
-                .is_some_and(|name| name == leaf || path_leaf(name) == leaf)
-    })
+    split_id(id).1 == Some(leaf)
+        || leaf_of(id) == Some(leaf)
+        || placeholder_cut(id).is_some_and(|(_, at)| at == leaf)
 }
 
 /// The edges sorted by ends then relation, one per (from, to, relation), the first kept.
@@ -195,6 +209,23 @@ pub struct Indexed {
     index: OnceLock<Index>,
 }
 
+/// The rows an [`Indexed`] is held and indexed as ([`Indexed::half_rows`]): each index names
+/// nodes or edges by place.
+#[derive(Debug)]
+pub struct HalfRows<'a> {
+    /// The nodes, in id order, one per id.
+    pub nodes: &'a [Node],
+    /// The live edges, in [`ordered`] order.
+    pub edges: &'a [Edge],
+    /// Each id's incoming edges, in edge order.
+    pub incoming: BTreeMap<&'a str, Vec<usize>>,
+    /// Each file's members ([`member_file`]), in the order the nodes were given.
+    pub members: &'a BTreeMap<String, Vec<usize>>,
+    /// Each leaf's nodes, in node order: those whose name, id rest, placeholder or its path leaf
+    /// is the leaf, so each is one the leaf binds ([`binds_leaf`]).
+    pub leaves: &'a BTreeMap<String, Vec<usize>>,
+}
+
 /// The places [`Indexed`] reads its neighbours by.
 #[derive(Default)]
 struct Index {
@@ -231,6 +262,33 @@ impl Indexed {
         }
     }
 
+    /// The code half `graph` resolves to whole, with `groupings` joined on under the tests
+    /// `graph`'s filter shows: what a store settles ([`Self::half_rows`]) and a neighbourhood
+    /// reads.
+    pub fn resolved(graph: &CodeGraph<'_>, groupings: &Groupings) -> Indexed {
+        let resolved = graph.resolved();
+        let attached = attachments(graph.resolver().proof_calls(), groupings);
+        let joined = joined(resolved.graph, groupings, &attached, graph.tests());
+        Indexed::new(joined, Vec::new())
+    }
+
+    /// The rows this graph is held and indexed as, which a store settles and answers
+    /// [`crate::code_view::SettledHalf`] from.
+    pub fn half_rows(&self) -> HalfRows<'_> {
+        let ix = self.index();
+        let mut incoming: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        for &at in &ix.incoming {
+            incoming.entry(&self.edges[at].to).or_default().push(at);
+        }
+        HalfRows {
+            nodes: &self.nodes,
+            edges: &self.edges,
+            incoming,
+            members: &ix.members,
+            leaves: &ix.leaves,
+        }
+    }
+
     /// The indexes, built on first read.
     fn index(&self) -> &Index {
         self.index.get_or_init(|| {
@@ -248,9 +306,8 @@ impl Indexed {
                 ix.kinds.entry(n.kind.clone()).or_default().push(at);
             }
             for (at, n) in self.nodes.iter().enumerate() {
-                let rest = split_id(&n.id).1;
-                let placeholder = rest.and_then(|r| r.strip_prefix(PLACEHOLDER_SIGIL));
-                let leaves = [node_name(n), rest, placeholder, placeholder.map(path_leaf)];
+                let placeholder = placeholder_cut(&n.id).map(|(_, leaf)| leaf);
+                let leaves = [node_name(n), split_id(&n.id).1, leaf_of(&n.id), placeholder];
                 for leaf in leaves.into_iter().flatten() {
                     let held = ix.leaves.entry(leaf.to_string()).or_default();
                     if held.last() != Some(&at) {
@@ -427,6 +484,9 @@ pub trait CodeHalf: Neighbors {
     /// The candidate ids the down-hop of the placeholder `id` keeps, when it is keyed by a
     /// qualified name ([`CodeGraph::down_hop`]); none for any other id.
     fn down_hop(&self, id: &str) -> Option<Vec<String>>;
+    /// Every referrer of the code entity `id`, test ones too, in path then mention order
+    /// ([`crate::resolve::Resolver::referrers`]).
+    fn referrers(&self, id: &str) -> Vec<Referrer>;
     /// The files the attributes of the grouping `id` summarise, by [`fact_file`]: its members'
     /// (its label and hash) and its attached tests' (its test count); none when `id` names no
     /// grouping.
@@ -457,7 +517,7 @@ pub trait CodeHalf: Neighbors {
 /// The file `site` names and the definition its node records there, when the node carries a
 /// name: where [`ContextGraph::definition_end`] and [`ContextGraph::doc`] read a code file's facts.
 fn recorded_at(site: &EntitySite) -> Option<(&str, Recorded<'_>)> {
-    let name = site.attrs.get("name").filter(|name| !name.is_empty())?;
+    let name = attrs_name(&site.attrs)?;
     let (file, path) = split_id(&site.id);
     let kind = &site.kind;
     let recorded = Recorded {
@@ -530,6 +590,9 @@ pub struct Whole {
     /// The candidates each placeholder keyed by a qualified name keeps ([`CodeGraph::down_hop`]),
     /// read when the half is walked.
     down_hops: BTreeMap<String, Vec<String>>,
+    /// Every code entity's referrers, test ones too, by id ([`CodeGraph::referrers`]), read when
+    /// the half is walked.
+    referrers: BTreeMap<String, Vec<Referrer>>,
 }
 
 impl Whole {
@@ -547,9 +610,12 @@ impl Whole {
     }
 
     /// [`Self::at`], reading the test calls landing on a placeholder that a callers walk reaches
-    /// ([`CodeGraph::placeholder_calls`]) and the down-hops of its placeholders keyed by a
-    /// qualified name ([`CodeGraph::down_hop`]) only when `walked`: a read that is never walked
-    /// leaves them unresolved.
+    /// ([`CodeGraph::placeholder_calls`]), the down-hops of its placeholders keyed by a qualified
+    /// name ([`CodeGraph::down_hop`]) and its entities' referrers ([`CodeGraph::referrers`]) into
+    /// the half only when `walked`: a read that is never walked holds none of them, though each
+    /// placeholder node keyed by a qualified name carries its down-hop as its
+    /// [`crate::contextgraph::query::CANDIDATES_ATTR`] either way, as [`CodeGraph`] writes it on
+    /// every read.
     fn read(view: &dyn CodeView, filter: ViewFilter, resolution: f64, walked: bool) -> Self {
         let computed = computed_at(view, resolution);
         let grains: Vec<&Groupings> = std::iter::once(view.groupings())
@@ -566,13 +632,14 @@ impl Whole {
         }
         let code = Indexed::new(graph, Vec::new());
         let mut placeholder_callers: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        let (placeholder_calls, down_hops) = if walked {
+        let (placeholder_calls, down_hops, referrers) = if walked {
             let down_hops = (code.nodes.iter())
                 .filter_map(|n| Some((n.id.clone(), code_graph.down_hop(&n.id)?)))
                 .collect();
-            (code_graph.placeholder_calls(), down_hops)
+            let referrers = code_graph.referrers();
+            (code_graph.placeholder_calls(), down_hops, referrers)
         } else {
-            (Vec::new(), BTreeMap::new())
+            (Vec::new(), BTreeMap::new(), BTreeMap::new())
         };
         for (key, caller) in placeholder_calls {
             placeholder_callers.entry(key).or_default().push(caller);
@@ -613,6 +680,7 @@ impl Whole {
             proofs,
             placeholder_callers,
             down_hops,
+            referrers,
         }
     }
 }
@@ -709,6 +777,9 @@ impl CodeHalf for Whole {
     fn down_hop(&self, id: &str) -> Option<Vec<String>> {
         self.down_hops.get(id).cloned()
     }
+    fn referrers(&self, id: &str) -> Vec<Referrer> {
+        self.referrers.get(id).cloned().unwrap_or_default()
+    }
     fn summarised_files(&self, id: &str) -> Vec<String> {
         let arms = [&self.groupings.communities, &self.groupings.concepts];
         let members = arms
@@ -790,6 +861,9 @@ impl CodeHalf for Arc<Whole> {
     }
     fn down_hop(&self, id: &str) -> Option<Vec<String>> {
         (**self).down_hop(id)
+    }
+    fn referrers(&self, id: &str) -> Vec<Referrer> {
+        (**self).referrers(id)
     }
     fn summarised_files(&self, id: &str) -> Vec<String> {
         (**self).summarised_files(id)
@@ -950,6 +1024,9 @@ pub struct Composed<'r, C = Whole> {
     code: C,
     /// What the read takes a node's doc from; none for a read that gives no doc.
     docs: Option<DocReader<'r>>,
+    /// The tests mode of the filter the graph was opened under, which
+    /// [`ContextGraph::locate`] reads a site's referrers under.
+    tests: Tests,
     /// Each recorded alias's canonical id.
     canonical: BTreeMap<String, String>,
     /// Each canonical id's recorded aliases.
@@ -989,6 +1066,7 @@ impl<'r> Composed<'r> {
             Whole::at(view, filter, resolution),
             &view.stamp().tip,
             honesty,
+            filter.tests,
         )
     }
 
@@ -1004,8 +1082,21 @@ impl<'r> Composed<'r> {
         docs: Option<DocReader<'r>>,
     ) -> Result<impl ContextGraph + 'r, Error> {
         let code = crate::near::Near::new(view, filter);
-        let composed = Composed::over(records, code, &view.stamp().tip, honesty)?;
+        let composed = Composed::over(records, code, &view.stamp().tip, honesty, filter.tests)?;
         Ok(Composed { docs, ..composed })
+    }
+
+    /// [`Self::near`] over `head`'s view, labelled by what its reader knows of it
+    /// ([`Honesty::of`]), a node's doc read from `lines`, its worktree's lines, as the extractor
+    /// the store was opened with gives their text; no doc when `head` carries no extractor.
+    pub fn near_head(
+        records: &'r dyn Neighbors,
+        head: &'r Head,
+        filter: ViewFilter,
+        lines: &'r dyn SourceLines,
+    ) -> Result<impl ContextGraph + 'r, Error> {
+        let docs = (head.extract.as_deref()).map(|extract| DocReader { lines, extract });
+        Self::near(records, &*head.view, filter, Honesty::of(head), docs)
     }
 }
 
@@ -1031,7 +1122,7 @@ impl<'r> Composed<'r> {
         resolution: f64,
     ) -> Result<WholeOpen<'r>, Error> {
         let code = Arc::new(Whole::read(view, filter, resolution, false));
-        Composed::over(records, code, &view.stamp().tip, honesty).map(WholeOpen)
+        Composed::over(records, code, &view.stamp().tip, honesty, filter.tests).map(WholeOpen)
     }
 
     /// [`Self::whole_at`] with the code half taken from `memo` when it holds it for this read,
@@ -1046,17 +1137,19 @@ impl<'r> Composed<'r> {
         memo: &WholeMemo,
     ) -> Result<WholeOpen<'r>, Error> {
         let code = memo.whole(view, filter, resolution);
-        Composed::over(records, code, &view.stamp().tip, honesty).map(WholeOpen)
+        Composed::over(records, code, &view.stamp().tip, honesty, filter.tests).map(WholeOpen)
     }
 }
 
 impl<'r, C: CodeHalf> Composed<'r, C> {
-    /// `records` composed with `code`, a view of the tree `tip`, labelled by `honesty`.
+    /// `records` composed with `code`, a view of the tree `tip` under the tests mode `tests`,
+    /// labelled by `honesty`.
     fn over(
         records: &'r dyn Neighbors,
         code: C,
         tip: &Tip,
         honesty: Honesty,
+        tests: Tests,
     ) -> Result<Self, Error> {
         let mut canonical = BTreeMap::new();
         let mut aliased: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -1071,6 +1164,7 @@ impl<'r, C: CodeHalf> Composed<'r, C> {
             records,
             code,
             docs: None,
+            tests,
             canonical,
             aliased,
             stale,
@@ -1467,7 +1561,14 @@ impl<C: CodeHalf> ContextGraph for Composed<'_, C> {
         }
     }
     fn locate(&self, entity: &str) -> Result<Located, Error> {
-        locate(self, entity)
+        Ok(match locate(self, entity)? {
+            Located::One(mut site) => {
+                site.doc_comment = self.node(&site.id)?.and_then(|node| self.doc(&node));
+                site.referrers = self.referrers(&site.id, self.tests);
+                Located::One(site)
+            }
+            other => other,
+        })
     }
     fn definition_end(&self, site: &EntitySite) -> Result<Option<u32>, Error> {
         let at = recorded_at(site).filter(|_| !self.label.compared.withholds_code());
@@ -1484,6 +1585,14 @@ impl<C: CodeHalf> ContextGraph for Composed<'_, C> {
         };
         let (lang, span) = self.code.doc_span(file, recorded)?;
         Some(docs.extract.doc_text(&lang, &docs.lines.lines(file, span)?))
+    }
+    fn referrers(&self, id: &str, tests: Tests) -> Vec<Referrer> {
+        if self.stale {
+            return Vec::new();
+        }
+        let mut referrers = self.code.referrers(id);
+        referrers.retain(|r| !r.test || tests.admits(true));
+        referrers
     }
     fn nodes_of_kind(&self, kind: &str) -> Result<Vec<Node>, Error> {
         self.of_kind(kind)
@@ -2035,6 +2144,7 @@ pub(crate) fn hidden_named(graph: &dyn ContextGraph, query: &str) -> Result<Vec<
 
 /// [`ContextGraph::locate`] over `graph`: an exact id (a bare flat node's only once no definition
 /// answers), else the definitions [`shown_candidates`] names, one a site and more the candidates.
+/// The site carries no doc and no referrer, which the composed graph's `locate` adds to it.
 pub fn locate(graph: &dyn Neighbors, entity: &str) -> Result<Located, Error> {
     let (exact, deferred) = match graph.node(entity)? {
         Some(node) if is_bare_flat_node(&node) => (None, Some(node)),
@@ -3087,6 +3197,8 @@ mod tests {
                 degree: 0,
                 attrs: BTreeMap::from([("name".to_string(), "run".to_string())]),
                 unresolved: Vec::new(),
+                doc_comment: None,
+                referrers: Vec::new(),
             };
             let got = near.unwrap().definition_end(&site).unwrap();
             assert_eq!(got, want, "{case}");
@@ -3104,19 +3216,17 @@ mod tests {
         }
     }
 
-    /// An extractor whose doc text names the language it read the span's lines as.
+    /// An extractor whose doc text names the language it read the span's lines as; it extracts as
+    /// [`crate::test_support::NoDocRule`] does.
     struct LangMarked;
 
     impl Extract for LangMarked {
         fn fingerprint(&self) -> u64 {
-            0
+            crate::test_support::NoDocRule.fingerprint()
         }
 
-        fn extract(&self, entry: &Entry, _bytes: &[u8]) -> FileFacts {
-            FileFacts {
-                path: entry.path.clone(),
-                ..FileFacts::default()
-            }
+        fn extract(&self, entry: &Entry, bytes: &[u8]) -> FileFacts {
+            crate::test_support::NoDocRule.extract(entry, bytes)
         }
 
         fn doc_text(&self, lang: &str, raw: &str) -> String {
@@ -3126,13 +3236,15 @@ mod tests {
 
     /// A node's doc is its facts' doc span read from the worktree: GIVEN the facts of `src/a.rs`
     /// documenting the file on lines 1-2, `run` at line 4 on line 3, two `helper`s and a test twin
-    /// at line 8 and `gone` at line 14 on a span the worktree does not hold, and `src/b.rs` with no
-    /// doc, WHEN the near read is asked each node's doc, THEN a read describing the worktree gives
-    /// the extractor's text of the span's lines - the file's, or the widest production definition's
-    /// at the node's name, kind and line - and none for a site no definition sits at, a nameless
-    /// node, a definition or file with no doc, a span the worktree does not hold, a record node or
-    /// a file the view holds no facts of though the worktree holds its lines at (1, 2),
-    /// while a read withholding its code facts, or opened with no doc reader, gives none.
+    /// at line 8, two `tie`s at line 30 sharing an end line with the first alone documented, and
+    /// `gone` at line 14 on a span the worktree does not hold, and `src/b.rs` with no doc, WHEN the
+    /// near read is asked each node's doc, THEN a read describing the worktree gives the
+    /// extractor's text of the span's lines - the file's, or the widest production definition's at
+    /// the node's name, kind and line, the first of an end-line tie - and none for a site no
+    /// definition sits at, a nameless node, a definition or file with no doc, a span the worktree
+    /// does not hold, a record node or a file the view holds no facts of though the worktree holds
+    /// its lines at (1, 2), while a read withholding its code facts, or opened with no doc reader,
+    /// gives none.
     #[test]
     fn a_node_s_doc_is_its_facts_span_read_from_the_worktree() {
         let documented = |local: &str, line, end_line, doc, test| Def {
@@ -3152,6 +3264,12 @@ mod tests {
                     documented("helper", 8, 12, (6, 7), false),
                     documented("helper", 8, 20, (5, 5), true),
                     documented("gone", 14, 15, (13, 13), false),
+                    documented("tie", 30, 31, (29, 29), false),
+                    Def {
+                        line: 30,
+                        end_line: 31,
+                        ..def("tie")
+                    },
                 ],
                 Vec::new(),
             )
@@ -3165,6 +3283,7 @@ mod tests {
             ("src/a.rs", (5, 5), "/// Tests."),
             ("src/a.rs", (6, 7), "/// Helps\n/// widely."),
             ("src/a.rs", (7, 7), "/// Helps."),
+            ("src/a.rs", (29, 29), "/// Ties first."),
             ("src/c.rs", (1, 2), "//! C."),
         ]);
         let reader = DocReader {
@@ -3225,6 +3344,13 @@ mod tests {
                 true,
                 entity("src/a.rs::helper", "helper", "function", "8"),
                 Some("rust: /// Helps\n/// widely."),
+            ),
+            (
+                "the first of an end-line tie",
+                Compared::Overlaid(0),
+                true,
+                entity("src/a.rs::tie", "tie", "function", "30"),
+                Some("rust: /// Ties first."),
             ),
             (
                 "another line",

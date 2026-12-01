@@ -27,32 +27,10 @@ defaults:
   # first and a literal search is a deliberate, reported fallback.
   grep_guard: true
 
-  # The unit size cap: the planner's protocol and every DAG critique round state that a unit
-  # expected to add more than this many lines is too large, so each unit stays one reviewable
-  # change.
-  max_unit_added_lines: 3000
-
   # The agent that writes each unit's periphery tests at the build seam, after its implementer
   # is green and before the gates (.rigger/agents/sdet-author.md). Absent, no test author runs
   # and a unit's tests are only those its implementer wrote.
   test_author: sdet-author
-
-  # The spawn-budget circuit-breaker (§4.4, §8): the hard cap on agent spawns a
-  # single unattended run may make. When spawns reach it the breaker records
-  # BudgetExhausted and aborts the run, so a runaway loop (e.g. a unit a reviewer
-  # keeps rejecting) can never spawn unboundedly. NON-ZERO on purpose - 0 means
-  # unlimited, which is what let a 5-hour churn run never trip. Raise it for a big
-  # spec; never set it back to 0 for an unattended run.
-  # 2026-07-02: raised 60 -> 200 for the spec-05 campaign run. The count folds
-  # cumulatively from recorded SpawnRequested events (never resets per process), and
-  # 60 was consumed by one 12-implementer fan-out wave plus reviews, remediation,
-  # two zombie units (Gap 11), and several crashed-process retries. 200 bounds ten
-  # units' full review lifecycles; still a hard cap, never 0.
-  # 2026-07-03: raised 200 -> 400 for the spec-06 run. The unscoped stream (Gap 11)
-  # already holds exactly 200 spawns, so a new run under 200 halts before its first
-  # spawn. Spec 06 unit 1 scopes the fold per run, making this cumulative-count
-  # artifact obsolete; revisit the number after it lands.
-  budget: 400
 
   # The remediation depth (§4.4): how many attempts a failed unit gets before it
   # escalates to a human. This is the REFINEMENT-depth knob, NOT a review-rigor
@@ -61,7 +39,7 @@ defaults:
   # but DIMINISHING across iterations (the lenses go clean, only the adversary's
   # deep findings remain) and the default 3 is too few to converge; it loosens the
   # depth limit, never the review bar. Absent falls back to 3 (the historical
-  # default). Bounded by `budget` above, so it can never spin unboundedly.
+  # default). Past it the unit escalates, so a unit's attempts never run unbounded.
   max_retries: 6
 
   # The per-spawn wall-clock bound in SECONDS (spec 10, unit 3): the liveness ceiling
@@ -75,12 +53,11 @@ defaults:
   # can pin a tighter bound in its own frontmatter.
   max_wall_clock: 3600
 
-  # How many implement units build at once (spec 89, per-unit pipelining). Four is the most one
-  # driver process runs side by side (the conductor's fan-out pool). Each live unit owns a debug
+  # How many implement units build at once (spec 89, per-unit pipelining). Each live unit owns a debug
   # build cache of about 50 GB on this crate, so four hold about 200 GB, and a driver death makes
   # every live unit rebuild at once: `.cargo/config.toml` caps each cargo at four compiler jobs,
-  # which bounds that rebuild's memory. Gate commands still take turns on the machine-wide build
-  # slot (`build.max_concurrent` below). At a width of two, ready units waited behind the bound
+  # which bounds that rebuild's memory. Each unit's gates take one of the machine-wide build
+  # slots (`build.max_concurrent` below, one per unit). At a width of two, ready units waited behind the bound
   # for 23 of a run's 41 live hours (docs/evaluation/20261106-0135-050ed244.md).
   max_parallel_units: 4
 
@@ -92,11 +69,14 @@ defaults:
   # neutral final judge - it weighs the lenses against the adversary, blocks only on
   # wrong code, an unmet Done-when criterion or a missing test for one (every other
   # finding a note), and its approve/reject verdict GATES the unit's integration. Declared once; inherited by the implement stage and
-  # every planner-proposed unit.
+  # every planner-proposed unit. A unit the adjudicator sent back is reviewed again after its
+  # fix by the members whose upheld findings sent it back and the adjudicator; every member when
+  # the verdict upheld none of theirs or the fix reaches a file no required item names.
   review:
     lenses: [architecture-reviewer, sdet]   # tier 1: the expert lenses
     adversary: adversary                    # tier 2: refutes the lenses
     adjudicator: adjudicator                # tier 3: neutral judge; verdict gates
+    later_rounds: finders                   # a later round re-runs only the upheld findings' members
 
   # The declarative failure taxonomy (spec 10, unit 2). An ORDERED, first-match-wins
   # list of rules that classify a failure signal (a process's `exit_status`, terminating
@@ -129,7 +109,10 @@ build:
   # spec 91 retires the per-round `mutation` switch entirely (an explicit value of any
   # kind is now a validation error naming this spec): no per-round sweep; the sweep is the
   # `mutation` gate below, declared but unwired until #32 lands.
-  max_concurrent: 1         # serialize builds machine-wide: two concurrent cargo-mutants sweeps (~100G each) exhausted /home this session. Blunt cap (operator-binary boundary blocks a surgical mutation-only slot); revisit as a spec.
+  # One build slot per unit of `max_parallel_units`: each unit builds in its own target directory
+  # and `.cargo/config.toml` caps each cargo at four compiler jobs, so four gates are at most
+  # sixteen compiler processes. A gate that waits for a slot says how long in its note.
+  max_concurrent: 4
   # The variables rigger exports to every gate and agent spawn. CARGO_TARGET_DIR gives each site
   # its own build cache (a unit's cargo-target-<slug>, its reviewers' review-target-<slug>, the
   # guarded shared cache for a review worktree): cargo names a workspace member's artifacts by
@@ -180,7 +163,8 @@ gates:                      # the project's verification library, referenced by 
     kind: core
   # The content gates: checks over the lines a diff adds - `style` (Gap 4a: no em dash, U+2014,
   # in any added text) and `no-os-kill` (spec 78: no OS-level kill, process-group target or
-  # direct signal call in code outside the two sanctioned lifecycle helpers). The checks, and the
+  # direct signal call in code outside the two sanctioned lifecycle helpers) and
+  # `no-new-event-type` (no new event type const in production code). The checks, and the
   # why of each, live in `.rigger/gates/content.sh`. A unit's gates check the unit's own diff,
   # three-dot from the run branch, so a unit is never failed by a change it did not make; the
   # check-in stage's `-spec` gates check the whole spec diff, from `$RIGGER_RUN_BASE` (the run
@@ -188,14 +172,17 @@ gates:                      # the project's verification library, referenced by 
   # commits that landed on the run branch directly are checked too, never only the check-in
   # branch's own commits. `tests/cli.rs` drives both forms on a fixture repository.
   #
-  # The unit forms (`style`, `no-os-kill`) read only the unit's own diff, which is empty once the
-  # unit has landed, so each declares `post_merge: false`: the post-merge re-gate would check
-  # nothing. The `-spec` forms stay in the post-merge re-gate: they read the whole spec diff from
-  # the run base, so after landing they are the one check of content a merge resolution introduced.
-  style:           { run: "sh .rigger/gates/content.sh style",                         kind: core, post_merge: false }
-  no-os-kill:      { run: "sh .rigger/gates/content.sh no-os-kill",                    kind: core, post_merge: false }
-  style-spec:      { run: 'sh .rigger/gates/content.sh style "$RIGGER_RUN_BASE"',      kind: core }
-  no-os-kill-spec: { run: 'sh .rigger/gates/content.sh no-os-kill "$RIGGER_RUN_BASE"', kind: core }
+  # The unit forms (`style`, `no-os-kill`, `no-new-event-type`) read only the unit's own diff,
+  # which is empty once the unit has landed, so each declares `post_merge: false`: the post-merge
+  # re-gate would check nothing. The `-spec` forms stay in the post-merge re-gate: they read the
+  # whole spec diff from the run base, so after landing they are the one check of content a merge
+  # resolution introduced.
+  style:                  { run: "sh .rigger/gates/content.sh style",                                kind: core, post_merge: false }
+  no-os-kill:             { run: "sh .rigger/gates/content.sh no-os-kill",                           kind: core, post_merge: false }
+  style-spec:             { run: 'sh .rigger/gates/content.sh style "$RIGGER_RUN_BASE"',             kind: core }
+  no-os-kill-spec:        { run: 'sh .rigger/gates/content.sh no-os-kill "$RIGGER_RUN_BASE"',        kind: core }
+  no-new-event-type:      { run: "sh .rigger/gates/content.sh no-new-event-type",                    kind: core, post_merge: false }
+  no-new-event-type-spec: { run: 'sh .rigger/gates/content.sh no-new-event-type "$RIGGER_RUN_BASE"', kind: core }
   # The boundary gate (workspace split, step 0): Clean Architecture made mechanical.
   # `tests/boundary_audit.rs` fails when a workspace crate depends outward (the ring table in
   # the test), when production code constructs an adapter (a store, a graph, an agent driver)
@@ -282,8 +269,8 @@ stages:
     needs: [plan-critique]
     agent: rust-engineer
     strategy: fan-out
-    gates: [fmt, clippy, clippy-no-default, build, test, lane-core, style, no-os-kill, boundary,
-             red-before-green]
+    gates: [fmt, clippy, clippy-no-default, build, test, lane-core, style, no-os-kill,
+             no-new-event-type, boundary, red-before-green]
     on_pass: merge
     coverage: "each unit is implemented, three-tier-reviews itself, and integrates on a green workspace"
 
@@ -300,6 +287,7 @@ stages:
     agent: rust-engineer
     max_retries: 2          # an ATTEMPT bound like defaults.max_retries: the gates, one remediation round, the gates again
     # The `mutation` gate is declared above but unwired from this stage until #32 lands.
-    gates: [fmt, clippy, build, test, lane-no-default, lane-core, style-spec, no-os-kill-spec, boundary]
+    gates: [fmt, clippy, build, test, lane-no-default, lane-core, style-spec, no-os-kill-spec,
+            no-new-event-type-spec, boundary]
     on_pass: merge
     coverage: "the whole spec diff passes every gate on the merged tree"

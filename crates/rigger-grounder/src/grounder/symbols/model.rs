@@ -70,8 +70,7 @@ pub struct Def {
     /// or TS named value takes its container's parent, being one definition with it, and a Go
     /// method the path of its receiver base type when a definition of the file sits there; `None`
     /// where that names no definition, the file containing it. Serde-defaulted and omitted when
-    /// `None`; an index persisted before it existed is of an older [`GRAMMAR_TAGS_VERSION`], so it
-    /// loads as absent.
+    /// `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
     /// Spec 86 criterion 1: whether this definition is TEST code - directly annotated
@@ -161,11 +160,11 @@ pub struct Def {
 /// A reference site: the referenced name's bare leaf, its 1-based line, and the ENCLOSING
 /// definition the reference occurs inside (the caller), named by its path ([`Def::path`], spec 119
 /// criterion 8: `T::new`, `outer::inner`). `None` for a top-level reference outside every
-/// definition - an import or a module-level call; a file-level impl header's trait and type
-/// attribute to the impl block, a definition of its own, and its trait's tagged `type` row to the
-/// self type's definition when the file defines that once (spec 117). Set during extraction by
-/// attributing the reference to the innermost function-like definition whose range contains it,
-/// else the innermost definition of any kind but a declaration (spec 116). Serde-defaulted and
+/// definition - an import or a module-level call; an impl header's `impl` mentions of its trait
+/// and self type attribute to the impl block, a definition of its own, even inside a function
+/// (spec 117, RUST TAGS IMPL HEADERS). Set during extraction by attributing the reference to the
+/// innermost function-like definition whose range contains it, else the innermost definition of
+/// any kind but a declaration (spec 116). Serde-defaulted and
 /// omitted when `None` so a pre-37 persisted index folds as caller-less and a caller-less ref
 /// serializes byte-identically to before. `Default` is the bare reference a tagged one is pushed
 /// from before attribution and the test-region pass fill its caller and test mark.
@@ -196,9 +195,10 @@ pub struct SymRef {
     /// Spec 117 (CAPTURES, RUST REFERENCES): the qualifier the reference was written with: a tags
     /// query's `@qualifier.path` or `@qualifier.member` capture, else the text before the leaf of
     /// a chained `@name` (`Ns` of `Ns.IShape`), and for a Rust call the one the Rust rule reads
-    /// off the tree around its name (`Store` of `Store::open()`, the enclosing impl's type or the
-    /// trait of `self.file()`). `name` above stays the bare leaf. `None` for a reference written
-    /// bare and for a Rust call the rule qualifies by nothing (`self.inner.open()`).
+    /// off the tree around its name (`Store` of `Store::open()`, `B` of `C::f()` under `use a::B
+    /// as C`, the enclosing impl's type or the trait of `self.file()`). `name` above stays the
+    /// bare leaf. `None` for a reference written bare and for a Rust call the rule qualifies by
+    /// nothing (`self.inner.open()`).
     /// Serde-defaulted and omitted when `None`, so an unqualified reference serializes
     /// byte-identically to before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -259,31 +259,31 @@ impl FileSymbols {
 
 macro_rules! rust_tags_generation {
     () => {
-        "rust-tags-v4"
+        "rust-tags-v12"
     };
 }
 
 macro_rules! csharp_tags_generation {
     () => {
-        "csharp-tags-v4"
+        "csharp-tags-v6"
     };
 }
 
 macro_rules! ts_tags_generation {
     () => {
-        "typescript-tags-v6"
+        "typescript-tags-v7"
     };
 }
 
 macro_rules! tsx_tags_generation {
     () => {
-        "tsx-tags-v6"
+        "tsx-tags-v7"
     };
 }
 
 macro_rules! js_tags_generation {
     () => {
-        "javascript-tags-v6"
+        "javascript-tags-v7"
     };
 }
 

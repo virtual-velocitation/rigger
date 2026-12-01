@@ -8,6 +8,10 @@ mod common;
 mod audit_record;
 #[path = "common/layer_cli.rs"]
 mod layer_cli;
+#[path = "common/real_driver_spy.rs"]
+mod real_driver_spy;
+#[path = "common/real_gate_run.rs"]
+mod real_gate_run;
 #[path = "common/retired_feature.rs"]
 mod retired_feature;
 #[path = "common/served_asset.rs"]
@@ -88,6 +92,8 @@ mod criteria_delivery_periphery;
 mod criteria_extraction_periphery;
 mod critique_method_persona_periphery;
 mod csharp_definitions_are_nodes_periphery;
+#[cfg(feature = "symbols")]
+mod csharp_staged_mentions_land_periphery;
 mod dash_calls_render_viz;
 mod dash_calls_route_periphery;
 mod dash_cluster_detail_drill;
@@ -245,6 +251,8 @@ mod rust_definitions_are_nodes_periphery;
 mod scaffold_grounder_resolves;
 mod scratch_workdir_config;
 mod scratch_workdir_isolation_leak_guard_periphery;
+#[cfg(feature = "symbols")]
+mod settled_code_half_periphery;
 mod several_narrowed_candidates_never_prefer_their_file_periphery;
 mod shared_node_takes_one_kind_periphery;
 mod spawn_recorded_lenient_periphery;
@@ -252,6 +260,7 @@ mod spawn_scratch_reap_authorized_root_periphery;
 mod spawn_timing_periphery;
 mod spec_critique_periphery;
 mod spec_lint;
+mod speculation_record_keys_periphery;
 mod statusline_command_periphery;
 mod stderr_whole_line_audit;
 mod step_sheds_the_freshen;

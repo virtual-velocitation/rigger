@@ -231,6 +231,14 @@ pub fn leaf_of(id: &str) -> Option<&str> {
     split_id(id).1?.strip_prefix(PLACEHOLDER_SIGIL)
 }
 
+/// The name a placeholder `id` is keyed by ([`leaf_of`]) cut into its qualifier and its leaf
+/// ([`split_path`]): `<file>::%T.x` gives `T` and `x`, `<file>::%x` gives none and `x`; `None`
+/// for an id that is no placeholder. The one home of a placeholder's leaf and of whether a
+/// qualified name keys it (spec 117, RESOLVER AT READ).
+pub(crate) fn placeholder_cut(id: &str) -> Option<(Option<&str>, &str)> {
+    leaf_of(id).map(split_path)
+}
+
 /// The leaf a path query names (spec 119, A BARE SHOW FINDS A LEAF OR PATH): [`split_path`]'s
 /// leaf, the text after its last `::` or `.`, the whole text when it holds neither (`T::new` and
 /// `a.rs::T::new` give `new`, `S.field` gives `field`). The show lookup's path form, the
@@ -239,12 +247,31 @@ pub fn path_leaf(path: &str) -> &str {
     split_path(path).1
 }
 
-/// The separator of a path qualifier, `T::new`. Its home, with [`MEMBER_SEPARATOR`]'s: the
-/// extractor's leaf split reads both (spec 117, CAPTURES).
+/// The separator of a path qualifier, `T::new`. Its home, with [`MEMBER_SEPARATOR`]'s (spec 117,
+/// CAPTURES); which qualifier kind each writes is paired once, in [`separator_of`].
 pub const PATH_SEPARATOR: &str = "::";
 
 /// The separator of a member qualifier, `S.field`.
 pub const MEMBER_SEPARATOR: &str = ".";
+
+/// The separator a qualifier writes before its leaf: [`PATH_SEPARATOR`] for a path qualifier
+/// (`path`), [`MEMBER_SEPARATOR`] for a member qualifier. The one pairing of a separator with its
+/// qualifier kind: [`qualified_name`] writes by it and [`separator_is_path`] reads it back.
+fn separator_of(path: bool) -> &'static str {
+    if path {
+        PATH_SEPARATOR
+    } else {
+        MEMBER_SEPARATOR
+    }
+}
+
+/// Whether `separator` writes a path qualifier, the inverse of [`separator_of`]: `::` gives
+/// true, `.` false, any other text none.
+pub fn separator_is_path(separator: &str) -> Option<bool> {
+    [true, false]
+        .into_iter()
+        .find(|&path| separator_of(path) == separator)
+}
 
 /// A path cut at its last `::` or `.` into its qualifier and its leaf: the text before that
 /// separator, none when the path holds neither, and the text after it, the whole path when it
@@ -266,19 +293,14 @@ pub(crate) fn split_path(path: &str) -> (Option<&str>, &str) {
 }
 
 /// The ONE join of a qualified name: `qualifier`, then `::` for a path qualifier or `.` for a
-/// member qualifier, then `leaf` (`T`, a path, and `new` give `T::new`; `S`, a member, and `field`
-/// give `S.field`). The facts layer writes a qualified mention's name with it (spec 117,
-/// CAPTURES). It is the inverse of [`split_path`] for a `leaf` holding neither `::` nor `.` and,
-/// after a path qualifier, not starting with `:`; the cut reads any other leaf back under another
-/// qualifier (`Q`, a path, and `:b` give `Q:::b`, cut into `Q:` and `b`), so the extractor
+/// member qualifier ([`separator_of`]), then `leaf` (`T`, a path, and `new` give `T::new`; `S`, a
+/// member, and `field` give `S.field`). The facts layer writes a qualified mention's name with it
+/// (spec 117, CAPTURES). It is the inverse of [`split_path`] for a `leaf` holding neither `::` nor
+/// `.` and, after a path qualifier, not starting with `:`; the cut reads any other leaf back under
+/// another qualifier (`Q`, a path, and `:b` give `Q:::b`, cut into `Q:` and `b`), so the extractor
 /// protocol refuses a declared extractor's qualified ref whose name the cut does not give back.
 pub fn qualified_name(qualifier: &str, path: bool, leaf: &str) -> String {
-    let separator = if path {
-        PATH_SEPARATOR
-    } else {
-        MEMBER_SEPARATOR
-    };
-    format!("{qualifier}{separator}{leaf}")
+    format!("{qualifier}{}{leaf}", separator_of(path))
 }
 
 /// Whether [`split_path`] cuts `path` at a `::`, a path qualifier (`T::new`, `a.b::c`), rather
@@ -315,24 +337,29 @@ pub fn placeholder_id(file: &str, name: &str) -> String {
     joined_id(file, &[PLACEHOLDER_SIGIL.encode_utf8(&mut sigil), name])
 }
 
-/// The `name` attr a node carries when it is non-empty: an empty `name` reads as absent, the one
-/// in-memory spelling of the name-presence test every reader keying a definition by its leaf
-/// applies (spec 119).
-pub fn node_name(node: &Node) -> Option<&str> {
-    node.attrs
+/// The `name` attr a node's `attrs` carry when it is non-empty: an empty `name` reads as absent,
+/// the one in-memory spelling of the name-presence test every reader keying a definition by its
+/// leaf applies (spec 119), over a node's attrs ([`node_name`]) or an entity site's.
+pub fn attrs_name(attrs: &BTreeMap<String, String>) -> Option<&str> {
+    attrs
         .get("name")
         .map(String::as_str)
         .filter(|name| !name.is_empty())
 }
 
+/// The `name` attr a node carries when it is non-empty ([`attrs_name`]).
+pub fn node_name(node: &Node) -> Option<&str> {
+    attrs_name(&node.attrs)
+}
+
 /// A node's leaf (spec 119): its non-empty `name` attr whatever it holds ([`node_name`]: `new` for
 /// `a.rs::T::new`, `A.B`, `a::b`, a C# `operator %`'s `%`, so a named node is never read as a
-/// placeholder), else the [`path_leaf`] of [`leaf_of`] its id, the text after the last `::` or
+/// placeholder), else the leaf of [`placeholder_cut`] its id, the text after the last `::` or
 /// `.` of the name a placeholder is keyed by (spec 117: `<file>::%T.x` and `<file>::%x` both give
 /// `x`). The store's pinned twin is the adapter's `node_leaf_sql()`, NULL exactly where this
 /// reads the id.
 pub fn node_leaf(node: &Node) -> Option<&str> {
-    node_name(node).or_else(|| leaf_of(&node.id).map(path_leaf))
+    node_name(node).or_else(|| Some(placeholder_cut(&node.id)?.1))
 }
 
 /// The attribute a placeholder keyed by a qualified name carries (spec 117, RESOLVER AT READ):
@@ -2956,6 +2983,26 @@ mod leaf_tests {
             );
             if let Some(qualifier) = qualifier {
                 assert_eq!(qualified_name(qualifier, path_qualified, leaf), path);
+            }
+        }
+    }
+
+    #[test]
+    fn a_separator_is_read_back_as_the_qualifier_kind_it_writes() {
+        // (the separator, whether it writes a path qualifier, none for no qualifier kind); a
+        // kind is also written back by qualified_name, the pairing's other direction.
+        let cases = [
+            ("::", Some(true)),
+            (".", Some(false)),
+            (":", None),
+            ("", None),
+            ("::.", None),
+            ("->", None),
+        ];
+        for (separator, path) in cases {
+            assert_eq!(separator_is_path(separator), path, "{separator:?}");
+            if let Some(path) = path {
+                assert_eq!(qualified_name("Q", path, "x"), format!("Q{separator}x"));
             }
         }
     }

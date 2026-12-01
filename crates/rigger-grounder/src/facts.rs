@@ -4,8 +4,9 @@
 //! project's workflow declares answers over THE EXTRACTOR PROTOCOL (spec 125), whose client is
 //! [`extractor_protocol`]; this module is no extractor of its own, and its one language knowledge
 //! is the doc rules [`FactsExtractor`]'s [`Extract::doc_text`] reads a doc span's text by: Rust's,
-//! which strips its lines to their comment text, and Python's, which reads its docstring's body,
-//! its parts joined, dedented. Every name is kept as written and
+//! which strips its lines to their comment text, C#'s, which reads its `///` lines with their XML
+//! tags removed, and Python's, which reads its docstring's body, its parts joined, dedented.
+//! Every name is kept as written and
 //! nothing is resolved across files, so a file's facts are a function of its path and bytes alone
 //! under the extractor's fingerprint, a declared extractor being trusted, as a grammar is, to
 //! answer the same request the same way. The store's openers compose [`ProjectExtractor`], the
@@ -314,10 +315,13 @@ impl Extract for FactsExtractor {
         file_facts(entry, bytes, bundled_code)
     }
 
-    /// The doc rule of the language `lang` names: Rust's ([`rust_doc_text`]), Python's
-    /// ([`python_doc_text`]), and the lines trimmed ([`trimmed_lines`]) for a language with no rule.
+    /// The doc rule of the language `lang` names: C#'s ([`csharp_doc_text`]), Rust's
+    /// ([`rust_doc_text`]), Python's ([`python_doc_text`]), and the lines trimmed
+    /// ([`trimmed_lines`]) for a language with no rule.
     fn doc_text(&self, lang: &str, raw: &str) -> String {
-        if lang == lang_str(Lang::Rust) {
+        if lang == lang_str(Lang::CSharp) {
+            csharp_doc_text(raw)
+        } else if lang == lang_str(Lang::Rust) {
             rust_doc_text(raw)
         } else if lang == lang_str(Lang::Python) {
             python_doc_text(raw)
@@ -333,21 +337,18 @@ impl Extract for FactsExtractor {
 /// `*/` that closes it ([`until_block_closer`]). `/**` (not `/***` nor `/**/`) and `/*!` open a doc
 /// block ([`opens_doc_block`]) that gives its lines ([`doc_block_lines`]); any other block comment
 /// is dropped whole, a `///` inside it included. A name-value `#[doc = ..]` or `#![doc = ..]` gives
-/// each line of its string literal's body, trimmed ([`doc_attribute_text`]). Every other token is
-/// dropped ([`after_token`]): another attribute, `#[doc(..)]` included, code and every other
-/// literal, read whole so that no comment marker or quote inside a literal is read. Whatever
-/// follows a comment or a literal is read on, and the kept lines join by `\n`.
+/// each line of its string literal's body, trimmed ([`doc_attribute_text`]), when only whitespace
+/// separates its tokens; one with a comment between them, documentation to Rust, gives no text.
+/// Every other token is dropped ([`after_token`]): another attribute, `#[doc(..)]` included, code
+/// and every other literal, read whole so that no comment marker or quote inside a literal is
+/// read. Whatever follows a comment or a literal is read on, and the kept lines join by `\n`.
 fn rust_doc_text(raw: &str) -> String {
     let mut text = Vec::new();
     let mut rest = raw.strip_suffix('\n').unwrap_or(raw);
     while !rest.is_empty() {
         rest = if let Some(comment) = rest.strip_prefix("//") {
             let (comment, after) = comment.split_once('\n').unwrap_or((comment, ""));
-            if let Some(doc) = comment
-                .strip_prefix('/')
-                .filter(|doc| !doc.starts_with('/'))
-                .or_else(|| comment.strip_prefix('!'))
-            {
+            if let Some(doc) = after_doc_slash(comment).or_else(|| comment.strip_prefix('!')) {
                 text.push(doc.trim());
             }
             after
@@ -366,6 +367,53 @@ fn rust_doc_text(raw: &str) -> String {
         };
     }
     text.join("\n")
+}
+
+/// The text after the third `/` of a `///` line comment, not `////`, `comment` being the text
+/// after its first two: the doc marker a Rust and a C# line comment share.
+fn after_doc_slash(comment: &str) -> Option<&str> {
+    comment
+        .strip_prefix('/')
+        .filter(|doc| !doc.starts_with('/'))
+}
+
+/// The text of a C# doc span's `raw` lines, split on `\n` with a trailing `\r` dropped: a `///`
+/// line (not `////`), leading whitespace aside, gives the text after its marker
+/// ([`after_doc_slash`]) with its XML tags removed ([`without_xml_tags`]), trimmed. A line with no
+/// such marker, and one left empty, is dropped, and the kept lines join by `\n`.
+fn csharp_doc_text(raw: &str) -> String {
+    raw.lines()
+        .filter_map(|line| after_doc_slash(line.trim_start().strip_prefix("//")?))
+        .map(|doc| without_xml_tags(doc).trim().to_string())
+        .filter(|doc| !doc.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `line` with every XML tag removed: a `<` that an ASCII letter or a `/` follows, up to the first
+/// `>` after it. A `<` that opens no tag, or that no `>` on the line closes, stays as written.
+fn without_xml_tags(line: &str) -> String {
+    let mut kept = String::new();
+    let mut rest = line;
+    while let Some(open) = rest.find('<') {
+        let tag = &rest[open + 1..];
+        let close = tag
+            .starts_with(|c: char| c.is_ascii_alphabetic() || c == '/')
+            .then(|| tag.find('>'))
+            .flatten();
+        match close {
+            Some(close) => {
+                kept.push_str(&rest[..open]);
+                rest = &tag[close + 1..];
+            }
+            None => {
+                kept.push_str(&rest[..=open]);
+                rest = tag;
+            }
+        }
+    }
+    kept.push_str(rest);
+    kept
 }
 
 /// Whether the Rust block comment whose opening `/*` ends just before `comment` is a doc block:
@@ -595,6 +643,18 @@ struct CodeSymbols {
     doc: Option<(u32, u32)>,
 }
 
+/// The symbols the bundled grammars' extraction gives a file, field for field.
+impl From<model::FileSymbols> for CodeSymbols {
+    fn from(symbols: model::FileSymbols) -> Self {
+        CodeSymbols {
+            defs: symbols.defs,
+            refs: symbols.refs,
+            partial: symbols.partial,
+            doc: symbols.doc,
+        }
+    }
+}
+
 /// A code file as an extraction reads it: the language it is read as and its symbols, none when
 /// there is no text or a declared extractor's answer failed, and why when the bundled grammar
 /// cannot tag the text.
@@ -659,14 +719,7 @@ fn bundled_code(path: &str, text: Option<&str>) -> Option<CodeFile> {
         lang: lang_str(grammar.lang).to_string(),
         symbols: extracted(path, || text, None)
             .flatten()
-            .map(|(_, symbols)| {
-                symbols.map(|symbols| CodeSymbols {
-                    defs: symbols.defs,
-                    refs: symbols.refs,
-                    partial: symbols.partial,
-                    doc: symbols.doc,
-                })
-            }),
+            .map(|(_, symbols)| symbols.map(CodeSymbols::from)),
     })
 }
 
@@ -709,10 +762,7 @@ fn code_facts(path: &str, symbols: &CodeSymbols, facts: &mut FileFacts) {
         // The extractor names a reference by its bare leaf, as a definition's leaf is its name
         // whole, so the leaf is what the resolver finds the mention by, qualified or not.
         leaf: r.name.clone(),
-        kind: match &r.ref_kind {
-            None => MentionKind::Call,
-            Some(kind) => MentionKind::Tagged(kind.clone()),
-        },
+        kind: MentionKind::from_tag(r.ref_kind.as_deref()),
         line: r.line,
         test: r.is_test,
     }));
@@ -871,7 +921,7 @@ pub(crate) mod tests {
     use crate::python_definition_sources::PYTHON_DEFINITIONS_SOURCE;
     use crate::rust_definition_sources::RUST_DEFINITIONS_SOURCE;
     use crate::symbol_index::{mention_in, THREE_READS_AND_THREE_CALLS_SOURCE};
-    use rigger_domain::code_view::CodeView;
+    use rigger_domain::code_view::{CodeView, SourceLines};
     use rigger_domain::config::ExtractorDecl;
     use rigger_domain::contextgraph::{
         KIND_AGENT, KIND_DESIGN_DOC, KIND_GATE, KIND_RATIONALE, KIND_STAGE, REL_EXPLAINS, REL_RUNS,
@@ -905,12 +955,7 @@ pub(crate) mod tests {
         file_facts(&entry_of(path), source.as_bytes(), |_, _| {
             Some(CodeFile {
                 lang: lang_str(lang).to_string(),
-                symbols: Some(Ok(CodeSymbols {
-                    defs: symbols.defs,
-                    refs: symbols.refs,
-                    partial: symbols.partial,
-                    doc: symbols.doc,
-                })),
+                symbols: Some(Ok(CodeSymbols::from(symbols))),
             })
         })
     }
@@ -1130,9 +1175,10 @@ pub(crate) mod tests {
     /// with named children is split: its named leaves outside the type arguments, joined by `.`
     /// or `::`, give the last as the leaf and the text before its separator as the qualifier, so
     /// a C# base type `Ns.IShape` yields the leaf `IShape`, `global::IShape` the leaf `IShape`
-    /// under a path, `List<IShape>` the leaf `List`, and a JavaScript `new Ns.Kit.Box()` a call
-    /// of `Box`, its inner `Ns.Kit` a field use of `Kit`; a `@name` that is no such chain
-    /// (`new arr[0]()`, `new a[0].b()`, `new (Box)()`) stages no mention.
+    /// under a path, `List<IShape>` the leaf `List`, its type argument `IShape` a mention of its
+    /// own, and a JavaScript `new Ns.Kit.Box()` a call of `Box`, its inner `Ns.Kit` a field use
+    /// of `Kit`; a `@name` that is no such chain (`new arr[0]()`, `new a[0].b()`, `new (Box)()`)
+    /// stages no mention.
     #[test]
     fn a_qualifier_capture_names_the_mention() {
         let mention = |name: &str, leaf: &str, kind: MentionKind, enclosing: Option<u32>| Mention {
@@ -1178,19 +1224,22 @@ pub(crate) mod tests {
                 "App/Shape.cs",
                 "class A : Ns.IShape { }\n",
                 None,
-                vec![mention("Ns.IShape", "IShape", tagged("type"), Some(0))],
+                vec![mention("Ns.IShape", "IShape", tagged("impl"), Some(0))],
             ),
             (
                 "App/Shape.cs",
                 "class A : global::IShape { }\n",
                 None,
-                vec![mention("global::IShape", "IShape", tagged("type"), Some(0))],
+                vec![mention("global::IShape", "IShape", tagged("impl"), Some(0))],
             ),
             (
                 "App/Shape.cs",
                 "class A : List<IShape> { }\n",
                 None,
-                vec![mention("List", "List", tagged("type"), Some(0))],
+                vec![
+                    mention("IShape", "IShape", tagged("type"), Some(0)),
+                    mention("List", "List", tagged("impl"), Some(0)),
+                ],
             ),
             (
                 "web/make.js",
@@ -1227,7 +1276,7 @@ pub(crate) mod tests {
     /// times holds one `const` mention, at the first read's line, while its three calls to one
     /// function stay three call mentions, one per call's line.
     #[test]
-    fn one_tagged_mention_per_site_kind() {
+    fn a_constant_read_three_times_is_one_mention_and_three_calls_are_three() {
         let facts = facts_of("src/lib.rs", THREE_READS_AND_THREE_CALLS_SOURCE.as_bytes());
         assert_eq!(
             facts
@@ -1679,6 +1728,9 @@ pub(crate) mod tests {
                 "fn whole() { helper(); }\nfn broken( {\n",
                 true,
             ),
+            // A token tree neither re-parse reads whole leaves its file whole: the file tree alone
+            // decides.
+            ("src/lib.rs", "fn f() { json!({\"k\": f(x)}); }\n", false),
             ("web/app.ts", "function broken( {\n", true),
             ("docs/a-design.md", "# Design\n", false),
         ];
@@ -2113,15 +2165,15 @@ pub(crate) mod tests {
         // languages' rows merge clean.
         const PINNED: [(&str, &str, &str); 7] = [
             // Rust
-            ("rs", "rust-tags-v4", "1e3cbb9eff024071"),
+            ("rs", "rust-tags-v12", "cab0b85c6b9758df"),
             // C#
-            ("cs", "csharp-tags-v4", "a6e816e8572b143e"),
+            ("cs", "csharp-tags-v6", "8471781a8d02b1ce"),
             // TypeScript
-            ("ts", "typescript-tags-v6", "59a7286ef00e8791"),
+            ("ts", "typescript-tags-v7", "59a7286ef00e8791"),
             // TSX
-            ("tsx", "tsx-tags-v6", "f99cfdbc67a9dbe4"),
+            ("tsx", "tsx-tags-v7", "f99cfdbc67a9dbe4"),
             // JavaScript
-            ("js", "javascript-tags-v6", "b0392ae368f5f278"),
+            ("js", "javascript-tags-v7", "b0392ae368f5f278"),
             // Go
             ("go", "go-tags-v4", "dc89c1ebc294684f"),
             // Python
@@ -2134,7 +2186,7 @@ pub(crate) mod tests {
         // A code fixture's path counts its index among its own extension's fixtures, so a fixture
         // added for one language moves no other language's paths.
         let mut code: Vec<(&str, FileFacts)> = Vec::new();
-        for (ext, source) in GOLDEN_SOURCES {
+        for &(ext, source) in GOLDEN_SOURCES {
             let i = code.iter().filter(|(keyed, _)| *keyed == ext).count();
             code.push((
                 ext,
@@ -2908,8 +2960,9 @@ pub(crate) mod tests {
 
     /// The doc text of a span, each row (the language, the span's raw lines, the doc text): Rust
     /// spans, `\r\n` endings, `#[doc(hidden)]` lines, nested block comments and literals holding
-    /// a comment marker or a quote among them, Python docstrings, one joined from parts and one in
-    /// parentheses among them, and the lines of a language with no doc rule.
+    /// a comment marker or a quote among them, C# `///` spans holding XML tags and a `<` that
+    /// opens none, Python docstrings, one joined from parts and one in parentheses among them, and
+    /// the lines of a language with no doc rule.
     const DOC_TEXT_ROWS: &[(&str, &str, &str)] = &[
         (
             "rust",
@@ -3041,6 +3094,8 @@ Unclosed"#,
             "```\n/* set up */\nlet x = 1;\n```",
         ),
         ("rust", "/** a /* b */ c */", "a /* b */ c"),
+        ("rust", "/** a /*/ b */ c */", "a /*/ b */ c"),
+        ("rust", "#! [doc = \"Inner.\"]", "Inner."),
         (
             "rust",
             "/// a\n/* commented out\n/// not doc\n*/\n/// b",
@@ -3068,6 +3123,28 @@ Unclosed"#,
         ("rust", "#[doc = \"a\n  b\"]\n/// c", "a\nb\nc"),
         ("rust", "/** Unclosed\n", "Unclosed"),
         ("rust", "/** Open\n *", "Open\n"),
+        (
+            "csharp",
+            "/// <summary>\r\n/// Reads the <c>file</c>.\r\n/// </summary>\r\n",
+            "Reads the file.",
+        ),
+        (
+            "csharp",
+            "    /// Uses <see cref=\"Shape\"/> here.\n\t/// <param name=\"s\">The shape.</param>",
+            "Uses  here.\nThe shape.",
+        ),
+        (
+            "csharp",
+            "/// a < b, 1 <2> 3, a<b\n/// <!-- kept -->",
+            "a < b, 1 <2> 3, a<b\n<!-- kept -->",
+        ),
+        (
+            "csharp",
+            "//// four\n// plain\n/* block */\n///tight\n///\n/// After.",
+            "tight\nAfter.",
+        ),
+        ("csharp", "/// See <see cref=\"X\"/>", "See"),
+        ("csharp", "", ""),
     ];
 
     /// `extractor`'s doc text of each [`DOC_TEXT_ROWS`] span is the row's, `name` naming the
@@ -3085,9 +3162,11 @@ Unclosed"#,
     /// THE DOC TEXT IS STRIPPED: `doc_text` turns a Rust span's raw lines, `\r\n` endings and a
     /// `#[doc(hidden)]` line included, into the comment text alone - the text of each doc comment
     /// and each doc attribute's literal, every comment and literal bounded as Rust lexes it,
-    /// everything else dropped, a doc block's opener, closer and one leading `*` stripped - gives a
-    /// Python span its docstring's body, its parts joined, dedented, and gives a language with no
-    /// rule its lines trimmed. The project's extractor with no declaration answers as the bundled one.
+    /// everything else dropped, a doc block's opener, closer and one leading `*` stripped; turns
+    /// a C# span's raw lines into the text of each `///` line with its XML tags removed, a line
+    /// left empty and every other line dropped; gives a Python span its docstring's body, its
+    /// parts joined, dedented; and gives a language with no rule its lines trimmed. The project's
+    /// extractor with no declaration answers as the bundled one.
     #[test]
     fn the_doc_text_is_the_comment_text_alone() {
         let project = project_declaring(None);
@@ -3097,6 +3176,80 @@ Unclosed"#,
         ];
         for (name, extractor) in extractors {
             assert_doc_texts(name, extractor);
+        }
+    }
+
+    /// RUST DOC SPANS ARE EXTRACTED and THE DOC TEXT IS STRIPPED agree: the span the bundled
+    /// extraction gives a Rust file and each of its definitions, read back from the file through
+    /// the worktree's line reader ([`rigger_store::code::WorktreeLines`]), gives the row's doc
+    /// text, so the tree's doc-line rule and the text's lexer count the same lines:
+    /// `#[doc(hidden)]`, `////`, `/**/`, `/***/`, an `include_str!` or `concat!` value and
+    /// `cfg_attr` none, a raw value, a doc block and a doc attribute one, and a doc line above
+    /// another node none.
+    #[test]
+    fn each_rust_doc_span_reads_back_as_its_doc_text() {
+        // (source, the file's doc text, each definition's (leaf, doc text))
+        type Texts = &'static [(&'static str, Option<&'static str>)];
+        let rows: [(&str, Option<&str>, Texts); 7] = [
+            (
+                "/// First.\n#[doc(hidden)]\n/// Last.\npub fn f() {}\n",
+                None,
+                &[("f", Some("First.\nLast."))],
+            ),
+            (
+                "//! The crate.\n//! More.\n\n////\nfn i() {}\n/**/\nfn j() {}\n/***/\nfn k() {}\n",
+                Some("The crate.\nMore."),
+                &[("i", None), ("j", None), ("k", None)],
+            ),
+            (
+                "#![doc = r\"Crate.\"]\n#[doc = r#\"Raw.\"#]\nfn r() {}\n",
+                Some("Crate."),
+                &[("r", Some("Raw."))],
+            ),
+            (
+                "#[doc = include_str!(\"x.md\")]\nfn d() {}\n/// A.\n#[doc = concat!(\"B\", \".\")]\n/// C.\nfn e() {}\n",
+                None,
+                &[("d", None), ("e", Some("A.\nC."))],
+            ),
+            (
+                "#[cfg_attr(test, doc = \"conditional\")]\nfn c() {}\n/**\n * Block.\n */\nfn b() {}\n",
+                None,
+                &[("c", None), ("b", Some("Block."))],
+            ),
+            (
+                "// plain\n/// A.\n// plain\n#[doc = \"B.\"]\n// trail\n#[derive(Debug)]\nstruct S;\n",
+                None,
+                &[("S", Some("A.\nB."))],
+            ),
+            ("/// Use.\nuse x;\nfn u() {}\n", None, &[("u", None)]),
+        ];
+        let worktree = tempfile::tempdir().unwrap();
+        let lines = rigger_store::code::WorktreeLines::new(worktree.path());
+        for (source, doc, defs) in rows {
+            std::fs::write(worktree.path().join("lib.rs"), source).unwrap();
+            let text = |span: Option<(u32, u32)>| {
+                span.map(|span| {
+                    let raw = lines
+                        .lines("lib.rs", span)
+                        .expect("the span is in the file");
+                    FactsExtractor.doc_text("rust", &raw)
+                })
+            };
+            let facts = facts_of("lib.rs", source.as_bytes());
+            let held: Vec<_> = facts
+                .defs
+                .iter()
+                .map(|d| (d.leaf.as_str(), text(d.doc)))
+                .collect();
+            let want: Vec<_> = defs
+                .iter()
+                .map(|&(leaf, doc)| (leaf, doc.map(String::from)))
+                .collect();
+            assert_eq!(
+                (text(facts.doc), held),
+                (doc.map(String::from), want),
+                "{source:?}"
+            );
         }
     }
 

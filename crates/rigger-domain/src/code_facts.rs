@@ -54,6 +54,22 @@ pub enum MentionKind {
     Tagged(String),
 }
 
+impl MentionKind {
+    /// The kind of a reference the extractor tags `tag`: a call when it tags none. The one map
+    /// from a reference's tag to its kind, [`Self::tag`] its inverse.
+    pub fn from_tag(tag: Option<&str>) -> Self {
+        tag.map_or(Self::Call, |tag| Self::Tagged(tag.to_string()))
+    }
+
+    /// The tag a reference of this kind carries, none for a call ([`Self::from_tag`]'s inverse).
+    pub fn tag(&self) -> Option<&str> {
+        match self {
+            Self::Call => None,
+            Self::Tagged(tag) => Some(tag),
+        }
+    }
+}
+
 /// One definition in a file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Def {
@@ -125,8 +141,8 @@ impl Recorded<'_> {
         self.widest(defs).map(|d| d.end_line)
     }
 
-    /// The definition among `defs` whose end [`Self::widest_end`] gives, the last of a tie: the
-    /// one whose doc span is the recorded definition's.
+    /// The definition among `defs` whose end [`Self::widest_end`] gives, the first of an end-line
+    /// tie as the definition an id records is: the one a node's doc span is read off.
     pub fn widest<'d, D: Copy + Into<Bound<'d>>>(
         &self,
         defs: impl IntoIterator<Item = D>,
@@ -141,7 +157,7 @@ impl Recorded<'_> {
                     && d.kind == self.kind
                     && d.line == self.line
             })
-            .max_by_key(|&d| bound(d).end_line)
+            .min_by_key(|&d| std::cmp::Reverse(bound(d).end_line))
     }
 }
 
@@ -167,7 +183,7 @@ pub struct Mention {
 
 /// One module declared in a file (Rust's `mod foo;`). Its two lists depend on the declaring file
 /// alone; which list the view tries, and the first path in it that is a file in the tree, are
-/// picked at read ([`crate::resolve::module_target`]).
+/// picked at read ([`crate::resolve::Resolver::module_target`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModuleDecl {
     pub name: String,
