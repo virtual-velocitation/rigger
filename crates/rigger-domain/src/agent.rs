@@ -288,7 +288,8 @@ impl SpawnOpts {
 /// (already fan-out-stripped by [`AgentDef::allowed_tools`]); and its task prompt from `prompt`.
 /// Its model is the cascade rung this attempt resolves ([`AgentDef::model_for_attempt`], spec 10
 /// unit 4), so a `model_ladder` agent parks a request naming the rung it escalated to for
-/// `opts.attempt` - the same rung the conductor stamps as the requested alias. Its
+/// `opts.attempt` - the same rung the conductor stamps as the requested alias. Its fallback
+/// model, effort and who chose them ([`AgentDef::chosen_by`]) are the agent's too. Its
 /// `max_wall_clock` (resolved from `defaults.max_wall_clock` at config load) rides along too, so
 /// the parked spawn also carries its per-role liveness bound (spec 10, unit 3).
 pub fn spawn_request(agent: &AgentDef, prompt: &str, opts: &SpawnOpts) -> SpawnRequest {
@@ -299,6 +300,9 @@ pub fn spawn_request(agent: &AgentDef, prompt: &str, opts: &SpawnOpts) -> SpawnR
         prompt: prompt.to_string(),
         system_prompt: opts.system_prompt.clone(),
         model: agent.model_for_attempt(opts.attempt),
+        fallback_model: agent.fallback_model.clone(),
+        effort: agent.effort.clone(),
+        chosen_by: agent.chosen_by(),
         tools: agent.allowed_tools(),
         dir: opts.dir.clone(),
         blast_radius: opts.blast_radius.clone(),

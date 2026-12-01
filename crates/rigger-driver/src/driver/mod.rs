@@ -428,6 +428,25 @@ pub(crate) fn spawn_config_args(
     ])
 }
 
+/// `<flag> <value>`, or nothing for an empty `value`, which leaves the session on its default.
+pub(crate) fn flag_args(flag: &str, value: &str) -> Vec<String> {
+    if value.is_empty() {
+        Vec::new()
+    } else {
+        vec![flag.to_string(), value.to_string()]
+    }
+}
+
+/// `--model <model>`, or nothing for an empty `model` ([`flag_args`]).
+pub(crate) fn model_args(model: &str) -> Vec<String> {
+    flag_args("--model", model)
+}
+
+/// `--effort <effort>`, or nothing for an empty `effort` ([`flag_args`]).
+pub(crate) fn effort_args(effort: &str) -> Vec<String> {
+    flag_args("--effort", effort)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

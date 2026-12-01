@@ -207,6 +207,22 @@ pub struct SpawnLaunched {
     /// lies strictly under the project's scratch root.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub dir: String,
+    /// The model the host launched the session on, its `--model`. Empty on a close, on an open
+    /// record written before this field and for a launch on the host's default model.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    /// The fallback model the host launched the session with, its `--fallback-model`. Empty on a
+    /// close, on an open record written before this field and for a launch without one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fallback_model: String,
+    /// The effort the host launched the session at, its `--effort`. Empty on a close, on an open
+    /// record written before this field and for a launch at the host's default effort.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub effort: String,
+    /// Who chose the models and effort this launch was given (`AgentDef::chosen_by`). Empty on a
+    /// close and on an open record written before this field.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub chosen_by: String,
 }
 
 impl RunStamped for SpawnLaunched {
@@ -222,7 +238,8 @@ impl SpawnLaunched {
     /// closing; `started`/`resumed_from` are left at their defaults because only the LATEST
     /// record's [`is_open`](Self::is_open) decides open-vs-closed - the
     /// original open record (already durable) is what carries those, the
-    /// [`dir`](Self::dir) included. An empty `class`
+    /// [`dir`](Self::dir), the models and effort the launch was given and their
+    /// [`chosen_by`](Self::chosen_by) included. An empty `class`
     /// stores as `None` (see [`class`](Self::class) for the closes that carry none). The
     /// [`revision`](Self::revision) stays `None`: the host stamps its own closes, and a
     /// supervisor's reconciliation close orders against nothing.
@@ -247,6 +264,10 @@ impl SpawnLaunched {
             },
             revision: None,
             dir: String::new(),
+            model: String::new(),
+            fallback_model: String::new(),
+            effort: String::new(),
+            chosen_by: String::new(),
         }
     }
 

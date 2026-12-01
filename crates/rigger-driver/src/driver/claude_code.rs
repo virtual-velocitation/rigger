@@ -28,8 +28,9 @@ use crate::driver::replay::{
     answered, read_or_park, reclaim_spawn_registered_scratch, spawn_scratch_path, Logged,
 };
 use crate::driver::{
-    allowed_tools_args, bin_or_path_default, harness_env, json_arg, progress_framed,
-    spawn_config_args, system_prompt_file, LaunchSession, SystemPromptFile,
+    allowed_tools_args, bin_or_path_default, effort_args, flag_args, harness_env, json_arg,
+    model_args, progress_framed, spawn_config_args, system_prompt_file, LaunchSession,
+    SystemPromptFile,
 };
 use crate::eventstore::EventStore;
 use crate::hold_probe::{HoldProbe, OwedProbe, ProbeOutcome};
@@ -379,6 +380,7 @@ impl Driver<'_> {
             Some(ordinal) => ordinal,
             None => progress_store::next_launch(store, &opts.run_id, &opts.id)?,
         };
+        let model = agent.model_for_attempt(opts.attempt);
         progress_store::record_launch(
             store,
             &opts.run_id,
@@ -392,6 +394,10 @@ impl Driver<'_> {
                 class: None,
                 revision: None,
                 dir: opts.dir.clone(),
+                model: model.clone(),
+                fallback_model: agent.fallback_model.clone(),
+                effort: agent.effort.clone(),
+                chosen_by: agent.chosen_by(),
             },
         )?;
 
@@ -432,7 +438,7 @@ impl Driver<'_> {
         Ok(Launch {
             child,
             session_id,
-            model: agent.model_for_attempt(opts.attempt).to_string(),
+            model,
             ordinal,
             resumed_from: session.resumed_from(),
             resumed: session.resumed(),
@@ -2179,15 +2185,6 @@ fn stream_json_args() -> Vec<String> {
     .to_vec()
 }
 
-/// `--model <model>`, or nothing for an empty `model`, which leaves the session on its default.
-fn model_args(model: &str) -> Vec<String> {
-    if model.is_empty() {
-        Vec::new()
-    } else {
-        vec!["--model".to_string(), model.to_string()]
-    }
-}
-
 /// Build the typed `claude` headless invocation (architecture addendum §4.1 table): the
 /// ONE argv authority for this driver, exactly as `cli::build_args` is for the cli driver
 /// - every field below is a fact, never inferred at read time.
@@ -2221,10 +2218,8 @@ pub fn build_args(
     args.extend(session.args());
     args.extend(persona.args());
     args.extend(model_args(&agent.model_for_attempt(opts.attempt)));
-    if !agent.fallback_model.is_empty() {
-        args.push("--fallback-model".to_string());
-        args.push(agent.fallback_model.clone());
-    }
+    args.extend(flag_args("--fallback-model", &agent.fallback_model));
+    args.extend(effort_args(&agent.effort));
     args.extend(allowed_tools_args(agent, &opts.host, &SPAWN_BOUND_TOOLS)?);
     let settings = json_arg(
         hooks::install_spawn_hooks(

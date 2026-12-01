@@ -18,8 +18,8 @@ use crate::config::AgentDef;
 use crate::contextgraph::{TYPE_DECISION_MADE, TYPE_REVIEW_FINDING};
 use crate::driver::replay::{blocking_spawn_scratch_dir, reclaim_finished_spawn_scratch};
 use crate::driver::{
-    allowed_tools_args, bin_or_path_default, harness_env, progress_framed, spawn_config_args,
-    system_prompt_file, LaunchSession, SystemPromptFile, MISSING_SESSION,
+    allowed_tools_args, bin_or_path_default, effort_args, harness_env, model_args, progress_framed,
+    spawn_config_args, system_prompt_file, LaunchSession, SystemPromptFile, MISSING_SESSION,
 };
 use crate::prompt_surface::CLI_PROGRESS_VERB;
 use rigger_domain::prompt_surface::fill;
@@ -272,7 +272,7 @@ fn bridge_emits(
 /// reads the grounded task from its stdin, the `session` it runs as (`--session-id` for a
 /// fresh one, `--resume` to continue a recorded one; see [`LaunchSession`]), and the agent's
 /// PERSONA (its role) as the SYSTEM
-/// prompt through the file `persona` holds (`--system-prompt-file`), with the model and
+/// prompt through the file `persona` holds (`--system-prompt-file`), with the model, effort and
 /// allowed tools the agent declares. Neither prompt is ever an argv string: Linux caps one
 /// argument at `MAX_ARG_STRLEN` (131072 bytes), which a plan-critique task or a full persona
 /// crosses. The host writes the persona file from `opts.system_prompt` - the conductor's
@@ -284,9 +284,10 @@ fn bridge_emits(
 ///
 /// The spawn configuration follows (see [`spawn_config_args`]: permissions, then the
 /// operator's read-only `<rigger_bin> mcp` server, the session settings and the helpers
-/// `opts.host` carries), so this argv and the headless host's agree on everything but the
-/// protocol flags. This host keeps the operator's server rather than a spawn-bound one because
-/// its emits travel on stdout ([`bridge_emits`]), not through the server. Fails when
+/// `opts.host` carries). This host keeps the operator's server rather than a spawn-bound one
+/// because its emits travel on stdout ([`bridge_emits`]), not through the server. Unlike the
+/// headless host it passes no `--fallback-model`: it serves only the canary and does not read
+/// the stream, so a fall here would score a tier at a model nobody recorded. Fails when
 /// `opts.settings_json` is not a JSON object the session settings can merge into, or a helper
 /// `opts.host` carries does not parse.
 pub fn build_args(
@@ -299,11 +300,8 @@ pub fn build_args(
     let mut args = vec!["-p".to_string()];
     args.extend(session.args());
     args.extend(persona.args());
-    let model = agent.model_for_attempt(opts.attempt);
-    if !model.is_empty() {
-        args.push("--model".to_string());
-        args.push(model);
-    }
+    args.extend(model_args(&agent.model_for_attempt(opts.attempt)));
+    args.extend(effort_args(&agent.effort));
     args.extend(allowed_tools_args(agent, &opts.host, &[])?);
     args.extend(spawn_config_args(
         agent,

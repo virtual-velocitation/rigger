@@ -215,8 +215,41 @@ pub struct AgentDef {
     /// authority [`without_advisor`](Self::without_advisor).
     #[serde(default)]
     pub advisor: Option<bool>,
+    /// The effort this agent's session runs at, as text the host gives its meaning: each driver
+    /// passes it as `--effort` on a spawn's launch, and rigger checks nothing about it. Empty
+    /// (the default) omits the flag and leaves the session on its default. A value that is no
+    /// scalar reads as empty (`effort_text`).
+    #[serde(default, deserialize_with = "effort_text")]
+    pub effort: String,
+    /// Who chose the models and effort this agent carries, and why, when they are not the
+    /// persona's own; empty when they are. Never read from a persona's file. Read through the
+    /// single authority [`chosen_by`](Self::chosen_by).
+    #[serde(skip)]
+    pub chooser: String,
     #[serde(skip)]
     pub prompt: String,
+}
+
+/// A persona's `effort:` as text: a string as written, a number or a boolean as its printed text
+/// and a tagged value as the value it tags. A null, a sequence and a mapping read as empty, and
+/// none is reported, as an unknown key is not. What the parser itself refuses for any key still
+/// fails the load: a doubled `effort:`, or a value such as a mapping that repeats a key.
+fn effort_text<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    fn text(value: serde_yaml::Value) -> String {
+        match value {
+            serde_yaml::Value::String(written) => written,
+            serde_yaml::Value::Number(number) => number.to_string(),
+            serde_yaml::Value::Bool(flag) => flag.to_string(),
+            serde_yaml::Value::Tagged(tagged) => text(tagged.value),
+            serde_yaml::Value::Null
+            | serde_yaml::Value::Sequence(_)
+            | serde_yaml::Value::Mapping(_) => String::new(),
+        }
+    }
+    serde_yaml::Value::deserialize(deserializer).map(text)
 }
 
 /// Gate is a verification command plus how much it is trusted.
@@ -1106,6 +1139,23 @@ impl AgentDef {
         }
         let last = self.model_ladder.len() - 1;
         self.model_ladder[(attempt as usize).min(last)].clone()
+    }
+
+    /// Who chose the models and effort this agent runs at, as a spawn's parked request and its
+    /// launch record name it: the [`chooser`](Self::chooser) when one is set, else `persona` when
+    /// the agent carries a model, a ladder or an effort, else `host default`. Never empty. A
+    /// fallback model alone reads `host default`: the first model is then the host's own.
+    pub fn chosen_by(&self) -> String {
+        if !self.chooser.is_empty() {
+            return self.chooser.clone();
+        }
+        let host_default =
+            self.model.is_empty() && self.model_ladder.is_empty() && self.effort.is_empty();
+        if host_default {
+            "host default".to_string()
+        } else {
+            "persona".to_string()
+        }
     }
 
     /// Whether this agent's session runs without the host's advisor: it declared

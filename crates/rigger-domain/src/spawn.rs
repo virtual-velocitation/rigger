@@ -579,6 +579,20 @@ pub struct SpawnRequest {
     /// driver's default model.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model: String,
+    /// The fallback model the agent carried when the spawn was parked. Omitted from the wire when
+    /// empty (no fallback model, or a request an older binary recorded).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fallback_model: String,
+    /// The effort the agent carried when the spawn was parked. Omitted from the wire when empty
+    /// (no effort, or a request an older binary recorded).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub effort: String,
+    /// Who chose the models and effort above, as `AgentDef::chosen_by` names it. A spawn is
+    /// parked once, so a later launch of it can be given other values: each launch's
+    /// `SpawnLaunched` record says which. Omitted from the wire when empty (a request an older
+    /// binary recorded).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub chosen_by: String,
     /// The tools the agent is granted - already fan-out-stripped by
     /// `AgentDef::allowed_tools` when the agent is not `recurse`, so a spawned agent
     /// cannot spawn sub-agents (§3.1, §6).
