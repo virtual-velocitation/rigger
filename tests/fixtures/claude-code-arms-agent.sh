@@ -20,13 +20,15 @@
 # launch whose first argument is `auth` (the `claude auth status --json` read) prints the arm's
 # answer as it stands, with no stream framing. A launch naming no `--system-prompt-file` (the
 # hold probe's canary) reaches the arm for the empty prompt, `""`; the stand-in finds that file
-# through `launch-args.sh`, sourced from beside this fixture's own path. A checked-in
+# through `launch-args.sh`, sourced from beside this fixture's own path, which answers the version
+# and models reads itself, so neither reaches an arm. A checked-in
 # executable fixture (never written at test time), for the same reason as every sibling fixture
 # here: no concurrent test's fork+exec can inherit a write fd to it.
 here=$(dirname "$0")
 self=$(readlink "$0") || self=$0
 . "$(dirname "$self")/launch-args.sh"
 answer_version "$@"
+answer_models "$@"
 sid=$(launched_session arms "$@")
 sp_file=$(system_prompt_file "$@")
 sp=""

@@ -17962,8 +17962,8 @@ mod tests {
         critique_reject, dag_critique_prompt, dag_critique_verdict_paragraph, keyed_index,
         keyed_payload, payloads_of_type, plan_protocol_text, policy_counts, run_log,
         spec_defect_halt_text, stop_records, the_stop_records, wave_lessons, DAG_DISJOINT_OVERLAP,
-        DAG_PRIOR_REJECT_HEADER, REPLAN_CHOICE_RULES, STOP_ESCALATED_KEY, STOP_LESSON_KEY,
-        STOP_SPEC_DEFECT_KEY, WIDGET_CRITERION,
+        DAG_PRIOR_REJECT_HEADER, HOST_MODELS_STATED, HOST_MODELS_UNREAD, REPLAN_CHOICE_RULES,
+        STOP_ESCALATED_KEY, STOP_LESSON_KEY, STOP_SPEC_DEFECT_KEY, WIDGET_CRITERION,
     };
     use crate::test_support::{
         critique_stage, fan_out_stage, plan_stage, review_stage_cfg, workflow_cfg,
@@ -17972,6 +17972,7 @@ mod tests {
         failed_keys_beside, the_compensation, the_grant, LANE_0_BREAK_KEY,
         TWO_LOST_GROUPS_SPLIT_BY_A_GRANT, TWO_WINNING_GROUPS_SPLIT_BY_A_COMPENSATION,
     };
+    use crate::test_support::{host_model, host_models};
     use crate::test_support::{MergeBreakDriver, MERGE_BREAK_BASE, REJECT_FEATURE};
     use std::path::Path;
     use std::sync::atomic::AtomicU32;
@@ -24169,7 +24170,7 @@ mod tests {
         // in prose that every proposed unit runs the fan-out template's own gates
         // automatically, so the planner never needs to (though a `gates` field is still
         // accepted for compatibility, per the harvest-side union proven above).
-        let plan_protocol = render_plan_protocol("worker", &[], &[]);
+        let plan_protocol = render_plan_protocol("worker", &[], None, &[]);
         assert!(
             plan_protocol.to_lowercase().contains("gate"),
             "the refine protocol must tell the planner that every proposed unit runs the \
@@ -24233,6 +24234,48 @@ mod tests {
                 "{ids:?}"
             );
             assert_eq!(ctx.plan_protocol(&fan_out()), "", "{ids:?}");
+        }
+    }
+
+    /// The plan protocol states the models the run's spawn host offers, after the agent ids: the
+    /// lead and one line per model in the host's order, or that the list is unknown when the host
+    /// has none. A model's text stays its own line and fills no slot of the protocol.
+    #[test]
+    fn the_plan_protocol_states_the_models_the_spawn_host_offers() {
+        let lead = "The models the session host offers, as it states them, each with its effort \
+                    levels:\n";
+        let slots = host_model(
+            "{criteria}",
+            "{agents}\n- \"model-b\"",
+            &["{implementer}", "low\nhigh"],
+        );
+        // (the models offered, what the protocol states of them)
+        for (offered, stated) in [
+            (None, HOST_MODELS_UNREAD.to_string()),
+            (Some(host_models()), HOST_MODELS_STATED.to_string()),
+            (Some(vec![]), lead.to_string()),
+            (
+                Some(vec![slots]),
+                format!(
+                    "{lead}- {{criteria}}: \"{{agents}}\\n- \\\"model-b\\\"\" (efforts: \
+                     {{implementer}}, low\\nhigh)\n"
+                ),
+            ),
+        ] {
+            let stages = vec![plan_stage(), fan_out_stage("implement", &["plan"], &["ok"])];
+            let cfg = workflow_cfg(&["planner", "worker"], &[("ok", "true")], stages);
+            let st = Store::open(":memory:").unwrap();
+            let driver = Stub::new();
+            let mut deps = stub_deps(&st, &driver, Vec::new());
+            deps.spawn_host.offered = offered.clone();
+            let ctx = RunCtx::for_test(&cfg, &deps);
+            let unread =
+                plan_protocol_text("worker", &["worker"], "(no enumerated acceptance criteria)");
+            assert_eq!(
+                ctx.plan_protocol(&plan_stage()),
+                unread.replace(HOST_MODELS_UNREAD, &stated),
+                "{offered:?}"
+            );
         }
     }
 
@@ -61986,7 +62029,7 @@ stage "implement" adjudicator "adj" failed
         use crate::prompt_surface_fixtures::{assert_renders, GroupPicks};
         let picks = GroupPicks::new(crate::prompt_surface::prompt_groups());
         let plan = |names: &[&str]| picks.rendered("conductor::render_plan_protocol", names);
-        let plan_body = |agents: &[&str]| {
+        let plan_body = |told: &[&str]| {
             plan(
                 &[
                     &[
@@ -61997,12 +62040,13 @@ stage "implement" adjudicator "adj" failed
                         "PLAN_REAL_SPLIT",
                         "PLAN_UNIT_PROPOSED",
                     ],
-                    agents,
+                    told,
                     &["PLAN_UNMATCHED", "PLAN_CRITERIA_LEAD"],
                 ]
                 .concat(),
             )
         };
+        let offered = |efforts: &[&str]| [host_model("{value}", "{description}", efforts)];
         let criterion = format!(
             "- [{}] {{criterion}}",
             criterion_stable_id(1, "{criterion}")
@@ -62053,23 +62097,45 @@ stage "implement" adjudicator "adj" failed
             ),
             (
                 "the plan protocol with no criterion",
-                render_plan_protocol("{implementer}", &[], &[]),
+                render_plan_protocol("{implementer}", &[], None, &[]),
                 fill(
-                    &plan_body(&[]),
+                    &plan_body(&["HOST_MODELS_UNKNOWN"]),
                     &[("criteria", &plan(&["PLAN_NO_CRITERIA"]))],
                 ),
             ),
             (
                 "the plan protocol with a criterion",
-                render_plan_protocol("{implementer}", &[], &["{criterion}".to_string()]),
-                fill(&plan_body(&[]), &[("criteria", &criterion)]),
+                render_plan_protocol("{implementer}", &[], None, &["{criterion}".to_string()]),
+                fill(
+                    &plan_body(&["HOST_MODELS_UNKNOWN"]),
+                    &[("criteria", &criterion)],
+                ),
             ),
             (
                 "the plan protocol with a unit's agent id",
-                render_plan_protocol("{implementer}", &["{agents}".to_string()], &[]),
+                render_plan_protocol("{implementer}", &["{agents}".to_string()], None, &[]),
                 fill(
-                    &plan_body(&["PLAN_UNIT_AGENTS"]),
+                    &plan_body(&["PLAN_UNIT_AGENTS", "HOST_MODELS_UNKNOWN"]),
                     &[("criteria", &plan(&["PLAN_NO_CRITERIA"]))],
+                ),
+            ),
+            (
+                "the plan protocol with an offered model",
+                render_plan_protocol("{implementer}", &[], Some(&offered(&["{efforts}"])), &[]),
+                fill(
+                    &plan_body(&["HOST_MODELS_LEAD", "HOST_MODEL_ROW"]),
+                    &[("criteria", &plan(&["PLAN_NO_CRITERIA"]))],
+                ),
+            ),
+            (
+                "the plan protocol with an offered model that states no effort",
+                render_plan_protocol("{implementer}", &[], Some(&offered(&[])), &[]),
+                fill(
+                    &plan_body(&["HOST_MODELS_LEAD", "HOST_MODEL_ROW"]),
+                    &[
+                        ("efforts", &plan(&["HOST_MODEL_NO_EFFORTS"])),
+                        ("criteria", &plan(&["PLAN_NO_CRITERIA"])),
+                    ],
                 ),
             ),
             (

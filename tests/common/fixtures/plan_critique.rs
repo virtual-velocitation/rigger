@@ -1,9 +1,10 @@
 //! Plan-critique fixtures: the widget unit a scripted planner proposes, the planning policy the
 //! planner persona states in place of the plan protocol, the plan protocol a planner's task closes
-//! with, what a re-plan's directive says of a unit's choices, the whole DAG critique prompt, the
-//! disjoint overlap text, the line a re-plan round opens with, what a unit with no choice states and
-//! the verdict paragraph it is spelled from, the adjudicator's reject line and the records a
-//! spec-defect stop appends (spec 112, criterion 5).
+//! with, what it states of the models the session host offers, what a re-plan's directive says of a
+//! unit's choices, the whole DAG critique prompt, the disjoint overlap text, the line a re-plan
+//! round opens with, what a unit with no choice states and the verdict paragraph it is spelled
+//! from, the adjudicator's reject line and the records a spec-defect stop appends (spec 112,
+//! criterion 5).
 
 use rigger::conductor::{META_REPLAY_KEY, TYPE_SPEC_DEFECT};
 use rigger::contextgraph::TYPE_LESSON_LEARNED;
@@ -34,9 +35,20 @@ pub fn policy_counts(text: &str) -> [usize; 6] {
     PLANNING_POLICY.map(|sentence| text.matches(sentence).count())
 }
 
-/// The plan protocol that closes a planner's task, as the planner is served it: the framing and
-/// contract sentences, `implementer` as the agent of the `UnitProposed` shape, `agents` as the ids
-/// its `run_at` is keyed by, with no sentence on them when there are none, and `criteria` as the
+/// What a prompt states of the models the session host offers when that list was not read.
+pub const HOST_MODELS_UNREAD: &str = "The session host's list of offered models is unknown.\n";
+
+/// What a prompt states of the models the session host offers when they are the `host_models()`
+/// of the spawn fixtures.
+pub const HOST_MODELS_STATED: &str = "The models the session host offers, as it states them, each \
+    with its effort levels:\n\
+    - model-a: \"For the hardest work\" (efforts: low, high)\n\
+    - model-b: \"For quick work\" (efforts: none stated)\n";
+
+/// The plan protocol that closes a planner's task, as the planner is served it when the models
+/// the session host offers were not read ([`HOST_MODELS_UNREAD`]): the framing and contract
+/// sentences, `implementer` as the agent of the `UnitProposed` shape, `agents` as the ids its
+/// `run_at` is keyed by, with no sentence on them when there are none, and `criteria` as the
 /// criteria block, with none of the [`PLANNING_POLICY`].
 pub fn plan_protocol_text(implementer: &str, agents: &[&str], criteria: &str) -> String {
     let agent_ids = if agents.is_empty() {
@@ -79,6 +91,7 @@ pub fn plan_protocol_text(implementer: &str, agents: &[&str], criteria: &str) ->
          an agent id left out keeps its earlier entry, and an agent with no entry runs at its \
          persona's own model and effort.\n\
          {agent_ids}\
+         {HOST_MODELS_UNREAD}\
          A unit whose `criterion_id` is none of the ids below still runs, but as a \
          genuinely-new sub-unit that the conductor flags as unmatched. Every unit you propose \
          - a refinement, a split, or a new sub-unit - automatically runs the fan-out \

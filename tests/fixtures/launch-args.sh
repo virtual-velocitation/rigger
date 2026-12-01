@@ -5,17 +5,52 @@
 # elsewhere reaches through the link:
 # `self=$(readlink "$0") || self=$0; . "$(dirname "$self")/launch-args.sh"`.
 
-# The session host's answer to its one read that carries no task, `--version`: when `$1` is
-# `--version`, the line the installed binary prints, `2.1.139 (Claude Code)`, or the line
-# `RIGGER_TEST_HOST_VERSION` holds when it is set (set empty, an empty line), then the fixture
-# exits before it reads its input or puts anything on record. Every fixture a `rigger run` or
-# `rigger validate` finds as `claude` on PATH calls it right after sourcing this file:
-# `answer_version "$@"`.
+# The session host's answer to the version read: when `$1` is `--version`, the line the installed
+# binary prints, `2.1.139 (Claude Code)`, or the line `RIGGER_TEST_HOST_VERSION` holds when it is
+# set (set empty, an empty line), then the fixture exits before it reads its input or puts
+# anything on record. Every fixture a `rigger run` or `rigger validate` finds as `claude` on PATH
+# calls it right after sourcing this file: `answer_version "$@"`.
 answer_version() {
     if [ "${1-}" = --version ]; then
         printf '%s\n' "${RIGGER_TEST_HOST_VERSION-2.1.139 (Claude Code)}"
         exit 0
     fi
+}
+
+# The session host's answer to the models read: an `initialize` control request, its one line of
+# input, under the arguments the hold probe's canary shares. When the directory the fixture is
+# started from holds a `host-models` file, the arguments go on record beside it (`models-argv`,
+# one NUL-terminated field each) with the line (`models-first`), and the file is the answer; with
+# no such file the read gets no answer and nothing goes on record. The fixture then exits once its
+# input closes, as the host does, so a read that leaves it open is seen to wait. Any other launch
+# goes on as it would have: no session of a unit carries `--no-session-persistence`, so its input
+# is not touched, and the canary's one line, read to tell the two apart, is its input again, which
+# then ends, where the host's stays open until the canary's `result`. Every fixture a `rigger run`
+# finds as `claude` on PATH calls it right after `answer_version`, before it counts, records or
+# replays anything: `answer_models "$@"`.
+answer_models() {
+    case " $* " in
+        *" --no-session-persistence "*) ;;
+        *) return 0 ;;
+    esac
+    IFS= read -r am_line
+    case "$am_line" in
+        *'"subtype":"initialize"'*) ;;
+        *)
+            exec <<LINE
+$am_line
+LINE
+            return 0
+            ;;
+    esac
+    am_dir=$(dirname "$0")
+    if [ -e "$am_dir/host-models" ]; then
+        printf '%s\0' "$@" > "$am_dir/models-argv"
+        printf '%s\n' "$am_line" > "$am_dir/models-first"
+        cat "$am_dir/host-models"
+    fi
+    cat > /dev/null
+    exit 0
 }
 
 # The value after the last `$1` among the rest of the arguments; nothing when none names it.

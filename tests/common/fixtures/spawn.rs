@@ -26,8 +26,9 @@ pub fn test_request(
 /// resolver `hooks::resolve_spawn_host` returns, with the grep-guard off, over a checkout holding
 /// exactly the [`OPERATOR_HELPER_COPIES`] and declaring no specs location, so its producer output
 /// is `specs/`; a spawn that reads its helpers anywhere but the host carries the embedded text
-/// instead of these copies, and a test pinning the copies goes red. A test that needs the flag
-/// or another output set spreads this one.
+/// instead of these copies, and a test pinning the copies goes red. The models the host offers
+/// are unread, as that resolver leaves them. A test that needs another value of a field spreads
+/// this one.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub fn test_spawn_host() -> rigger_domain::agent::SpawnHost {
     rigger_domain::agent::SpawnHost {
@@ -41,6 +42,7 @@ pub fn test_spawn_host() -> rigger_domain::agent::SpawnHost {
             })
             .collect(),
         producer_output: "specs/".to_string(),
+        offered: None,
     }
 }
 
@@ -560,7 +562,8 @@ pub fn failing_canary(categories: &[&str]) -> String {
 }
 
 /// The argv the hold probe's canary is launched with on `model`: the host's stream-json base, no
-/// tools, no MCP server, no hooks, no session file, and `--model` only for a model it names.
+/// tools, no MCP server, no hooks, no session file, and `--model` only for a model it names. With
+/// none it is the models read's argv too.
 pub fn canary_argv(model: &str) -> Vec<String> {
     let mut argv = vec![
         "-p",
@@ -580,6 +583,73 @@ pub fn canary_argv(model: &str) -> Vec<String> {
         argv.extend(["--model", model]);
     }
     argv.into_iter().map(str::to_string).collect()
+}
+
+/// The account text every [`initialize_answer`] carries, which the models read never returns.
+pub const ACCOUNT_TEXT: &str = "operator@example.com";
+
+/// The line a session host answers an `initialize` request with, `stated` the answer's object,
+/// beside which it states its account ([`ACCOUNT_TEXT`]).
+pub fn initialize_answer(mut stated: serde_json::Value) -> String {
+    stated["account"] = serde_json::json!({ "email": ACCOUNT_TEXT });
+    serde_json::json!({
+        "type": "control_response",
+        "response": { "subtype": "success", "request_id": "r1", "response": stated },
+    })
+    .to_string()
+}
+
+/// The [`initialize_answer`] listing the [`host_models`], each under every key the host lists a
+/// model with, the model with no effort levels by a null list of them.
+pub fn host_models_answer() -> String {
+    initialize_answer(serde_json::json!({ "models": [
+        {
+            "value": "model-a",
+            "resolvedModel": "model-a-1",
+            "displayName": "Model A",
+            "description": "For the hardest work",
+            "supportsEffort": true,
+            "supportedEffortLevels": ["low", "high"],
+        },
+        {
+            "value": "model-b",
+            "resolvedModel": "model-b-1",
+            "displayName": "Model B",
+            "description": "For quick work",
+            "supportsEffort": false,
+            "supportedEffortLevels": null,
+        },
+    ] }))
+}
+
+/// The models the [`host_models_answer`] lists, in its order.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub fn host_models() -> Vec<rigger_domain::agent::HostModel> {
+    vec![
+        host_model("model-a", "For the hardest work", &["low", "high"]),
+        host_model("model-b", "For quick work", &[]),
+    ]
+}
+
+/// The model a session host offers as `value`, with its `description` and `efforts`.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub fn host_model(
+    value: &str,
+    description: &str,
+    efforts: &[&str],
+) -> rigger_domain::agent::HostModel {
+    rigger_domain::agent::HostModel {
+        value: value.to_string(),
+        description: description.to_string(),
+        efforts: efforts.iter().map(|effort| effort.to_string()).collect(),
+    }
+}
+
+/// Have the stand-in `claude` in `dir` answer the models read with the [`host_models_answer`]
+/// (`launch-args.sh`'s `answer_models`), which it otherwise gives no answer.
+pub fn offer_host_models(dir: &std::path::Path) {
+    let answer = format!("{}\n", host_models_answer());
+    std::fs::write(dir.join("host-models"), answer).unwrap();
 }
 
 /// A stand-in `claude` in `dir`: the checked-in `claude-code-arms-agent.sh` linked as

@@ -1290,6 +1290,7 @@ mod tests {
                     grep_guard: row.grep_guard,
                     helpers: row.helpers,
                     producer_output: "requirements/".to_string(),
+                    offered: None,
                 }),
                 "{}",
                 row.name

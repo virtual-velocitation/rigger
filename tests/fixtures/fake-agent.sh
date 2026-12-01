@@ -2,6 +2,7 @@
 self=$(readlink "$0") || self=$0
 . "$(dirname "$self")/launch-args.sh"
 answer_version "$@"
+answer_models "$@"
 # A record id belongs to the unit and role that recorded it, so each spawn names its decision
 # after the spawn it runs as (`RIGGER_SPAWN`); a spawn with no id records plain `sd1`.
 echo 'starting work, not json'

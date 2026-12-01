@@ -3837,6 +3837,46 @@ fn run_refuses_a_session_host_below_the_hooks_minimum_before_any_start_effect() 
     }
 }
 
+/// Given a project that starts with a planner, when the operator runs `rigger run` on a session
+/// host that lists its models, then the planner's task closes with the plan protocol stating them;
+/// on a host that lists none the task says their list is unknown, and the run refuses nothing.
+#[cfg(unix)]
+#[test]
+fn run_tells_its_planner_the_models_its_host_lists_or_that_their_list_is_unknown() {
+    use common::fixtures::{
+        offer_host_models, plan_protocol_text, served_task, HOST_MODELS_STATED, HOST_MODELS_UNREAD,
+    };
+    let arms =
+        format!("  *\"Do the unit.\"*)\n{RECORD_EACH_LAUNCH}    echo 'nothing to plan'\n    ;;\n");
+    let unread = plan_protocol_text("", &[], "(no enumerated acceptance criteria)");
+    // (name, whether the host lists its models, what the planner is told of them)
+    for (name, lists, told) in [
+        ("a host that lists its models", true, HOST_MODELS_STATED),
+        ("a host that lists none", false, HOST_MODELS_UNREAD),
+    ] {
+        let dir = temp_git_project_with_commit();
+        let root = dir.path();
+        write_workflow_fixture(root, &PRODUCER_WORKFLOW);
+        let scratch = tempfile::tempdir().unwrap();
+        let (fake, path_env) = install_fake_claude(&arms);
+        let bin = fake.path().join("bin");
+        if lists {
+            offer_host_models(&bin);
+        }
+        let envs = fake_claude_env(&path_env, scratch.path());
+        let (out, err, ok) = run_rigger_envs(root, &["run"], &envs);
+        assert!(ok, "{name}: the run succeeds; stderr: {err}\nstdout: {out}");
+        let task = served_task(&bin.join("launches"), "plan/implementer#0");
+        let protocol =
+            rigger::driver::claude_code::framed(&unread.replace(HOST_MODELS_UNREAD, told));
+        assert_eq!(
+            task.get(task.len().saturating_sub(protocol.len())..),
+            Some(protocol.as_str()),
+            "{name}: the planner's task closes with the plan protocol:\n{task}"
+        );
+    }
+}
+
 /// Spec 105's hook injection, end to end: given a project, when the operator runs `rigger run`,
 /// then the launch's `--settings` carries the write guard rooted at the session's working
 /// directory and the spawn's scratch container, an empty `dir` resolving to the session's cwd and

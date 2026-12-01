@@ -348,6 +348,32 @@ mod tests {
         );
     }
 
+    /// A read whose input the host stops reading fails with the write's own error at once,
+    /// well before its deadline, and the host it started is ended: the stand-in reads one line,
+    /// closes its input and sleeps, so the rest, more than a pipe holds, cannot be written.
+    #[cfg(unix)]
+    #[test]
+    fn a_read_whose_input_cannot_be_written_fails_and_ends_its_host() {
+        let fake = tempfile::tempdir().unwrap();
+        // The pid is on record before the input closes, so it is there once the write fails.
+        let deaf = "    echo $$ >> \"$here/sleepers\"\n    exec sleep 30 <&-\n";
+        let bin = crate::test_support::arms_claude(fake.path(), &probe_arms(deaf, ""));
+        let input = format!("first\n{}", "x".repeat(1 << 20));
+        let started = Instant::now();
+        let read = printed(
+            &SessionHost::at(bin),
+            &["auth"],
+            Some(&input),
+            started + Duration::from_secs(5),
+        );
+        assert!(started.elapsed() < Duration::from_secs(3), "at once");
+        assert_eq!(
+            read.map_err(|e| e.kind()),
+            Err(std::io::ErrorKind::BrokenPipe)
+        );
+        assert_no_sleeper_left(fake.path(), 1, "the unwritten input");
+    }
+
     /// THE SESSION HOST IS ONE HOME: a host given no binary is `claude` on `PATH`, a host given
     /// one names it, and its version read, its login read, a session's start and the too-old line
     /// each run or name that one binary, so a run that checks its host's version checks the
