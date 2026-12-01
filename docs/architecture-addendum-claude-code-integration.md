@@ -100,7 +100,7 @@ inferred.
 | `--session-id` | a UUID rigger mints and records as `SpawnLaunched` | searching harness files |
 | `--output-format stream-json --input-format stream-json --verbose` | the typed message stream, both directions | blocking on exit, parsing stdout afterwards |
 | `--system-prompt-file` | the persona, written to a file in the spawn's scratch: Linux caps one argument at 131072 bytes, which a full persona can cross | unchanged |
-| `--model`, `--fallback-model` | the attempt's rung, the configured fallback | a self-reported model |
+| `--model`, `--fallback-model`, `--effort` | the attempt's rung, the configured fallback and the agent's effort, each omitted when empty; the launch's `SpawnLaunched` records all three and who chose them | a self-reported model |
 | `--tools`, `--allowed-tools` | the spawn's tool list | unchanged |
 | `--permission-mode` with `--permission-prompts none` | whatever would prompt is denied and reported in the stream | a silent wait on a prompt nobody sees |
 | `--mcp-config` with `--strict-mcp-config` | one server, `rigger mcp --spawn <id>` | shell-outs that must carry `--spawn` |
@@ -251,8 +251,8 @@ itself.
 ```
 
 `RunHeld` and `RunReleased` are run-stream events; held is the fold "a `RunHeld` with no
-later `RunReleased`". `SpawnLaunched {spawn, launch, session_id, resumed_from, ended}`,
-`SupervisorBeat` and `ApiRetry {spawn, delay_ms, category}` are progress-store records.
+later `RunReleased`". `SpawnLaunched` (4.1), `SupervisorBeat` and
+`ApiRetry {spawn, delay_ms, category}` are progress-store records.
 
 ### 5.3 Liveness counts supervised, unheld seconds
 
