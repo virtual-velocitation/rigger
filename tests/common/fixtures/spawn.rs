@@ -295,6 +295,25 @@ pub fn recorded_argv(path: &std::path::Path) -> Vec<String> {
         .collect()
 }
 
+/// The model, fallback and effort flags a launch's `argv` carries, each with its value, in order.
+pub fn chosen_flags(argv: &[String]) -> Vec<(&str, &str)> {
+    argv.windows(2)
+        .map(|pair| (pair[0].as_str(), pair[1].as_str()))
+        .filter(|(flag, _)| ["--model", "--fallback-model", "--effort"].contains(flag))
+        .collect()
+}
+
+/// The fields of `body`, a parked request's or a launch record's, that name its models, its
+/// effort and who chose them, taken out of it: a field `body` leaves off stays off.
+pub fn take_chosen(
+    body: &mut serde_json::Map<String, serde_json::Value>,
+) -> serde_json::Map<String, serde_json::Value> {
+    ["model", "fallback_model", "effort", "chosen_by"]
+        .into_iter()
+        .filter_map(|field| body.remove_entry(field))
+        .collect()
+}
+
 /// One launch a stand-in `claude` put on record through `tests/fixtures/launch-args.sh`'s
 /// `record_launch`.
 pub struct StandInLaunch {

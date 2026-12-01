@@ -454,7 +454,8 @@ mod tests {
     use crate::prompt_surface::prompt_groups;
     use crate::prompt_surface_fixtures::{assert_renders, GroupPicks};
     use crate::test_support::{
-        implementer_opts, operator_helpers_agents_json, progress_frame, test_spawn_host,
+        chosen_flags, implementer_opts, operator_helpers_agents_json, progress_frame, take_chosen,
+        test_spawn_host,
     };
     use rigger_domain::prompt_surface::fill;
 
@@ -563,13 +564,6 @@ mod tests {
     /// `--fallback-model` whatever the agent carries.
     #[test]
     fn each_launch_passes_and_each_request_records_what_its_agent_carries() {
-        /// The model, fallback and effort flags `args` carries, each with its value, in order.
-        fn chosen(args: &[String]) -> Vec<(&str, &str)> {
-            args.windows(2)
-                .map(|pair| (pair[0].as_str(), pair[1].as_str()))
-                .filter(|(flag, _)| ["--model", "--fallback-model", "--effort"].contains(flag))
-                .collect()
-        }
         struct Case {
             name: &'static str,
             agent: AgentDef,
@@ -678,13 +672,16 @@ mod tests {
             let session = LaunchSession::fresh();
             let headless =
                 claude_code::build_args(agent, &persona, &opts, &session, "rigger", &[]).unwrap();
-            assert_eq!(chosen(&headless), case.headless, "{}: headless", case.name);
+            assert_eq!(
+                chosen_flags(&headless),
+                case.headless,
+                "{}: headless",
+                case.name
+            );
             let cli = cli::build_args(agent, &persona, &opts, &session, "rigger").unwrap();
-            assert_eq!(chosen(&cli), case.cli, "{}: cli", case.name);
+            assert_eq!(chosen_flags(&cli), case.cli, "{}: cli", case.name);
             let mut request = serde_json::to_value(spawn_request(agent, "task", &opts)).unwrap();
-            request.as_object_mut().unwrap().retain(|field, _| {
-                ["model", "fallback_model", "effort", "chosen_by"].contains(&field.as_str())
-            });
+            let request = serde_json::Value::Object(take_chosen(request.as_object_mut().unwrap()));
             assert_eq!(request, case.request, "{}: the request", case.name);
         }
     }

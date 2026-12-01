@@ -2251,7 +2251,7 @@ mod tests {
     use crate::test_support::implementer_opts as opts;
     use crate::test_support::{
         captured, exec_hook, fixture_script, no_emit, operator_helpers_agents_json,
-        spawn_result_rows, PROMPT_CAPTURE_DIR,
+        spawn_result_rows, take_chosen, PROMPT_CAPTURE_DIR,
     };
     use std::io::Read;
     use std::time::Duration;
@@ -3243,10 +3243,7 @@ mod tests {
             };
             let mut body: serde_json::Map<String, serde_json::Value> =
                 serde_json::from_slice(&opening.data).unwrap();
-            let written: serde_json::Map<_, _> = ["model", "fallback_model", "effort", "chosen_by"]
-                .into_iter()
-                .filter_map(|field| body.remove_entry(field))
-                .collect();
+            let written = take_chosen(&mut body);
             assert_eq!(serde_json::Value::Object(written), chosen, "{name}");
             let older: SpawnLaunched = serde_json::from_value(body.into()).unwrap();
             assert_eq!(
