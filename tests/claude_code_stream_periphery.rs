@@ -62,8 +62,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use common::fixtures::{
-    drop_the_log, fixture_script, host_hold, no_emit, payloads_of_type, test_spawn_host, types_of,
-    wait_until_for, CwdGuard, FailAppendContaining, LandsBehind, RETRIES_BY_ITSELF,
+    drop_the_log, fallback_line, fixture_script, host_hold, no_emit, payloads_of_type,
+    test_spawn_host, types_of, wait_until_for, CwdGuard, FailAppendContaining, LandsBehind,
+    RETRIES_BY_ITSELF,
 };
 use common::is_running;
 use common::repo::SILENT_PAST_THE_POLL;
@@ -2918,19 +2919,6 @@ fn concurrent_closes_past_the_third_hold_the_run_once() {
 /// The progress line [`init_line`] leaves.
 const SCRIPTED_INIT_LINE: &str =
     r#"mcp servers: [Object {"name": String("rigger"), "status": String("connected")}]"#;
-
-/// A `system/model_fallback` line announcing a step from `from` to `to`, a model the host could
-/// not find.
-fn fallback_line(from: &str, to: &str) -> String {
-    json!({
-        "type": "system",
-        "subtype": "model_fallback",
-        "trigger": "model_not_found",
-        "original_model": from,
-        "fallback_model": to,
-    })
-    .to_string()
-}
 
 /// One launch of a [`fall_cases`] row, on the model `model-a`: its wire, then what it leaves.
 struct FallCase {
