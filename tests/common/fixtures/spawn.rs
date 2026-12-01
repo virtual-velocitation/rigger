@@ -478,10 +478,11 @@ pub fn printing(text: &str) -> String {
     format!("    cat >&3 <<'TEXT'\n{text}\nTEXT\n")
 }
 
-/// The shell of a [`probe_arms`] body that sleeps `seconds` in the stand-in's own place,
-/// answering nothing more and holding the host's stream open: it records its pid as a line of
-/// `sleepers` beside the stand-in, then becomes the sleep, so the sleep is the very process the
-/// host's deadline ends ([`assert_no_sleeper_left`]).
+/// The shell of a [`probe_arms`] body, or of the `models-hang` file of `launch-args.sh`'s
+/// `answer_models`, that sleeps `seconds` in the stand-in's own place, answering nothing more and
+/// holding the host's stream open: it records its pid as a line of `sleepers` beside the stand-in,
+/// then becomes the sleep, so the sleep is the very process the host's deadline ends
+/// ([`assert_no_sleeper_left`]).
 pub fn sleeping(seconds: u32) -> String {
     format!("    exec sh -c 'echo $$ >> \"$1\"; exec sleep {seconds}' sh \"$here/sleepers\"\n")
 }

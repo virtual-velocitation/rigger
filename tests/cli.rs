@@ -3837,43 +3837,104 @@ fn run_refuses_a_session_host_below_the_hooks_minimum_before_any_start_effect() 
     }
 }
 
+/// `rigger run` over a project that starts with a planner, on a stand-in session host that answers
+/// the models read when `lists` and, once its input closes, runs the shell `hang` when given one
+/// (`launch-args.sh`'s `answer_models`): the run succeeds and the planner's task closes with the
+/// plan protocol, which says `told` of the host's models. The directory holding the stand-in, and
+/// how long the run took.
+#[cfg(unix)]
+fn assert_run_tells_its_planner(
+    name: &str,
+    lists: bool,
+    hang: Option<&str>,
+    told: &str,
+) -> (tempfile::TempDir, Duration) {
+    use common::fixtures::{
+        offer_host_models, plan_protocol_text, served_task, HOST_MODELS_UNREAD,
+    };
+    let arms =
+        format!("  *\"Do the unit.\"*)\n{RECORD_EACH_LAUNCH}    echo 'nothing to plan'\n    ;;\n");
+    let unread = plan_protocol_text("", &[], "(no enumerated acceptance criteria)");
+    let dir = temp_git_project_with_commit();
+    let root = dir.path();
+    write_workflow_fixture(root, &PRODUCER_WORKFLOW);
+    let scratch = tempfile::tempdir().unwrap();
+    let (fake, path_env) = install_fake_claude(&arms);
+    let bin = fake.path().join("bin");
+    if lists {
+        offer_host_models(&bin);
+    }
+    if let Some(hang) = hang {
+        std::fs::write(bin.join("models-hang"), hang).unwrap();
+    }
+    let envs = fake_claude_env(&path_env, scratch.path());
+    let started = Instant::now();
+    let (out, err, ok) = run_rigger_envs(root, &["run"], &envs);
+    let elapsed = started.elapsed();
+    assert!(ok, "{name}: the run succeeds; stderr: {err}\nstdout: {out}");
+    let task = served_task(&bin.join("launches"), "plan/implementer#0");
+    let protocol = rigger::driver::claude_code::framed(&unread.replace(HOST_MODELS_UNREAD, told));
+    assert_eq!(
+        task.get(task.len().saturating_sub(protocol.len())..),
+        Some(protocol.as_str()),
+        "{name}: the planner's task closes with the plan protocol:\n{task}"
+    );
+    (fake, elapsed)
+}
+
 /// Given a project that starts with a planner, when the operator runs `rigger run` on a session
 /// host that lists its models, then the planner's task closes with the plan protocol stating them;
 /// on a host that lists none the task says their list is unknown, and the run refuses nothing.
 #[cfg(unix)]
 #[test]
 fn run_tells_its_planner_the_models_its_host_lists_or_that_their_list_is_unknown() {
-    use common::fixtures::{
-        offer_host_models, plan_protocol_text, served_task, HOST_MODELS_STATED, HOST_MODELS_UNREAD,
-    };
-    let arms =
-        format!("  *\"Do the unit.\"*)\n{RECORD_EACH_LAUNCH}    echo 'nothing to plan'\n    ;;\n");
-    let unread = plan_protocol_text("", &[], "(no enumerated acceptance criteria)");
+    use common::fixtures::{HOST_MODELS_STATED, HOST_MODELS_UNREAD};
     // (name, whether the host lists its models, what the planner is told of them)
     for (name, lists, told) in [
         ("a host that lists its models", true, HOST_MODELS_STATED),
         ("a host that lists none", false, HOST_MODELS_UNREAD),
     ] {
-        let dir = temp_git_project_with_commit();
-        let root = dir.path();
-        write_workflow_fixture(root, &PRODUCER_WORKFLOW);
-        let scratch = tempfile::tempdir().unwrap();
-        let (fake, path_env) = install_fake_claude(&arms);
-        let bin = fake.path().join("bin");
-        if lists {
-            offer_host_models(&bin);
-        }
-        let envs = fake_claude_env(&path_env, scratch.path());
-        let (out, err, ok) = run_rigger_envs(root, &["run"], &envs);
-        assert!(ok, "{name}: the run succeeds; stderr: {err}\nstdout: {out}");
-        let task = served_task(&bin.join("launches"), "plan/implementer#0");
-        let protocol =
-            rigger::driver::claude_code::framed(&unread.replace(HOST_MODELS_UNREAD, told));
-        assert_eq!(
-            task.get(task.len().saturating_sub(protocol.len())..),
-            Some(protocol.as_str()),
-            "{name}: the planner's task closes with the plan protocol:\n{task}"
+        assert_run_tells_its_planner(name, lists, None, told);
+    }
+}
+
+/// Given a project that starts with a planner, when the operator runs `rigger run` on a session
+/// host still running when the 5 s bound of its models read comes, then the run ends that host and
+/// goes on: the planner is told the models it had listed by then, or, when it had said nothing,
+/// that their list is unknown.
+#[cfg(unix)]
+#[test]
+fn run_ends_a_models_read_still_running_at_its_bound_and_tells_its_planner_what_it_read() {
+    use common::fixtures::{
+        assert_no_sleeper_left, sleeping, HOST_MODELS_STATED, HOST_MODELS_UNREAD,
+    };
+    // Each window times the whole `rigger run` process. Its end leaves the rest of the run room
+    // above the 5 s bound and stays below the stand-in's 30 s sleep, which it proves the run does
+    // not wait out. Only a host that has said nothing is owed its whole bound.
+    let below = Duration::from_secs(20);
+    // (name, whether the host lists its models first, what the planner is told of them, elapsed
+    // from)
+    let rows = [
+        (
+            "a host that says nothing",
+            false,
+            HOST_MODELS_UNREAD,
+            Duration::from_secs(5),
+        ),
+        (
+            "a host that lists its models first",
+            true,
+            HOST_MODELS_STATED,
+            Duration::ZERO,
+        ),
+    ];
+    for (name, lists, told, from) in rows {
+        let (fake, elapsed) = assert_run_tells_its_planner(name, lists, Some(&sleeping(30)), told);
+        assert!(
+            from <= elapsed && elapsed < below,
+            "{name}: the run took {elapsed:?}, outside {from:?}..{below:?}"
         );
+        assert_no_sleeper_left(&fake.path().join("bin"), 1, name);
     }
 }
 
