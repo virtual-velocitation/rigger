@@ -19870,6 +19870,10 @@ mod tests {
     /// carried, then the `cargo_target_dir` its recorded request names.
     type SpawnBuild = (Vec<(String, String)>, String);
 
+    /// What one spawn launches as, as [`Stub`] records it: its model, its fallback models, its
+    /// effort and its chooser.
+    type Launched = [String; 4];
+
     struct Stub {
         write_file: Option<String>,
         /// Per-AGENT file write, in addition to (and independent of) the shared
@@ -19953,6 +19957,9 @@ mod tests {
         reviews_by_agent: Mutex<HashMap<String, Vec<String>>>,
         /// The routed review roster of each spawn, by id, so two steps of one agent read apart.
         reviews_by_spawn_id: Mutex<HashMap<String, Vec<String>>>,
+        /// What the agent each spawn was handed launches as, by spawn id: the model its attempt
+        /// runs on, its fallback models, its effort and its chooser.
+        launched: Mutex<BTreeMap<String, Launched>>,
         /// Every prompt each agent was spawned with, in order, keyed by agent id.
         /// Used to assert the cross-tier findings block (item 1) and the prior-failure
         /// block on a retry (items 3 + 5) reached the right agent's prompt.
@@ -20077,6 +20084,7 @@ mod tests {
                 titles_by_agent: Mutex::new(HashMap::new()),
                 reviews_by_agent: Mutex::new(HashMap::new()),
                 reviews_by_spawn_id: Mutex::new(HashMap::new()),
+                launched: Mutex::new(BTreeMap::new()),
                 prompts_by_agent: Mutex::new(HashMap::new()),
                 call_order: Mutex::new(Vec::new()),
                 targets_by_agent: Mutex::new(HashMap::new()),
@@ -20213,6 +20221,15 @@ mod tests {
                 .lock()
                 .unwrap()
                 .insert(opts.id.clone(), opts.reviews.clone());
+            self.launched.lock().unwrap().insert(
+                opts.id.clone(),
+                [
+                    a.model_for_attempt(opts.attempt),
+                    a.fallback_model.clone(),
+                    a.effort.clone(),
+                    a.chooser.clone(),
+                ],
+            );
             self.prompts_by_agent
                 .lock()
                 .unwrap()
@@ -37928,6 +37945,321 @@ stage "implement" adjudicator "adj" failed
             alias_for_attempt(1),
             "sonnet",
             "the remediation attempt's stamp advanced exactly one rung"
+        );
+    }
+
+    /// A stage's agent is its persona with the stage's choice for that agent id laid over it, and
+    /// the persona unchanged where the stage holds none, another agent's choice included. A
+    /// chosen model replaces the persona's model and its ladder, and the launch falls back to at
+    /// most three models: the later chosen ones, with a place kept for the model the persona runs
+    /// the attempt on, then that model, then the persona's own fallback where a place is left. A
+    /// chosen effort replaces the persona's. Each row compares the whole definition, so a field
+    /// no choice names stands. An id no agent defines is refused, naming the stage, the role and
+    /// the id.
+    #[test]
+    fn stage_agent_lays_the_stages_choice_over_the_persona() {
+        type Models = &'static [&'static str];
+        // The fields a choice can move: model, model ladder, fallback models, effort, chooser.
+        type Runs = (
+            &'static str,
+            Models,
+            &'static str,
+            &'static str,
+            &'static str,
+        );
+        const BY: &str = "plan/implementer#0: hard";
+        const OWN: Runs = ("own", &[], "spare", "low", "");
+        const ALONE: Runs = ("own", &[], "", "low", "");
+        const COMMA: Runs = ("own", &[], "x,y", "low", "");
+        const RUNGS: Runs = ("own", &["r0", "r1", "r2"], "spare", "low", "");
+        const BARE: Runs = ("", &[], "", "low", "");
+        const SPARE: Runs = ("", &[], "spare", "low", "");
+        let defined = |(model, ladder, fallback, effort, chooser): Runs| AgentDef {
+            model: model.into(),
+            model_ladder: ladder.iter().map(|rung| rung.to_string()).collect(),
+            fallback_model: fallback.into(),
+            effort: effort.into(),
+            chooser: chooser.into(),
+            tools: vec!["Read".into()],
+            max_wall_clock: Some(60),
+            ..agent_with_prompt("worker", "Build it.")
+        };
+        // What an agent chosen to run on `a` first, at no stated effort, runs at.
+        let on_a = |fallback| -> Runs { ("a", &[], fallback, "low", BY) };
+        // (persona, attempt, chosen models, chosen effort, what the chosen agent runs at)
+        let rows: [(Runs, u32, Models, &str, Runs); 18] = [
+            // Models only, effort only, with and without a ladder, then both.
+            (OWN, 0, &["a"], "", on_a("own,spare")),
+            (OWN, 0, &[], "high", ("own", &[], "spare", "high", BY)),
+            (
+                RUNGS,
+                1,
+                &[],
+                "high",
+                (RUNGS.0, RUNGS.1, RUNGS.2, "high", BY),
+            ),
+            (OWN, 0, &["a"], "high", ("a", &[], "own,spare", "high", BY)),
+            // A persona's place holds its ladder's rung for the attempt, then its last rung.
+            (RUNGS, 0, &["a"], "", on_a("r0,spare")),
+            (RUNGS, 1, &["a"], "", on_a("r1,spare")),
+            (RUNGS, 3, &["a"], "", on_a("r2,spare")),
+            // A persona with no fallback, with no model, and with only a fallback.
+            (ALONE, 0, &["a"], "", on_a("own")),
+            (BARE, 0, &["a"], "", on_a("")),
+            (SPARE, 0, &["a"], "", on_a("spare")),
+            // The persona's fallback takes a place left; its model's place is always kept.
+            (OWN, 0, &["a", "b"], "", on_a("b,own,spare")),
+            (OWN, 0, &["a", "b", "c"], "", on_a("b,c,own")),
+            (OWN, 0, &["a", "b", "c", "d"], "", on_a("b,c,own")),
+            // With no persona model, three chosen models fit.
+            (SPARE, 0, &["a", "b", "c"], "", on_a("b,c,spare")),
+            (SPARE, 0, &["a", "b", "c", "d", "e"], "", on_a("b,c,d")),
+            // An empty model takes no place, a repeated one does, and a comma splits none.
+            (OWN, 0, &["a", "", "b", "c"], "", on_a("b,c,own")),
+            (OWN, 0, &["a", "own", "a"], "", on_a("own,a,own")),
+            (COMMA, 0, &["a", "b"], "", on_a("b,own,x,y")),
+        ];
+        let (store, driver) = (Store::open(":memory:").unwrap(), Stub::new());
+        let deps = stub_deps(&store, &driver, Vec::new());
+        let stage = |run_at| Stage {
+            name: "s".into(),
+            run_at,
+            ..Default::default()
+        };
+        for (persona, attempt, models, effort, chosen) in rows {
+            let mut cfg = Config::default();
+            cfg.agents.insert("worker".into(), defined(persona));
+            let ctx = RunCtx::for_test(&cfg, &deps);
+            let choice = run_at(models, effort, "hard", "plan/implementer#0");
+            for (held, expected) in [
+                (run_at_map([("worker", choice.clone())]), chosen),
+                (run_at_map([("lens", choice)]), persona),
+                (run_at_map([]), persona),
+            ] {
+                let case = format!("{persona:?} at attempt {attempt}, holding {held:?}");
+                let found = ctx.stage_agent(&stage(held), "agent", "worker", attempt);
+                let expected = defined(expected);
+                assert_eq!(
+                    format!("{:#?}", found.unwrap()),
+                    format!("{expected:#?}"),
+                    "{case}"
+                );
+            }
+        }
+        let ghost = run_at(&["a"], "high", "hard", "plan/implementer#0");
+        let cfg = Config::default();
+        let found = RunCtx::for_test(&cfg, &deps).stage_agent(
+            &stage(run_at_map([("ghost", ghost)])),
+            "lens",
+            "ghost",
+            0,
+        );
+        assert_eq!(
+            found.map(|a| a.id).map_err(|e| e.0),
+            Err(r#"stage "s" references unknown lens "ghost""#.to_string())
+        );
+    }
+
+    /// Every unit spawn launches at the choice its own stage holds for its agent, at each place
+    /// that looks the agent up: the implementer, its test author, each reviewer, an attempt's
+    /// conflict resolver and every speculation lane, with each lane's test author and the
+    /// winner's reviewers. A spawn of a stage that holds no choice launches its persona, though
+    /// the unit's choices name the same agent: the planner, and the reviewers of the
+    /// plan-critique gate and of an authored review stage. Each persona declares a ladder, so the
+    /// rung among a launch's fallback models is the attempt its agent was looked up for. Every
+    /// recorded model alias is the model its spawn launched on.
+    #[test]
+    fn a_unit_spawn_launches_at_its_stages_choice_and_any_other_at_its_persona() {
+        const PLANNER: &str = "plan/implementer#0";
+        const IDS: [&str; 6] = ["planner", "worker", "author", "lens", "adversary", "judge"];
+        let persona = |id: &str, attempt: u32| -> Launched {
+            [
+                format!("{id}-{attempt}"),
+                format!("{id}-spare"),
+                "low".into(),
+                String::new(),
+            ]
+        };
+        let chosen = |id: &str, attempt: u32| -> Launched {
+            [
+                format!("{id}-pick"),
+                format!("{id}-{attempt},{id}-spare"),
+                "high".into(),
+                format!("{PLANNER}: {id} fits"),
+            ]
+        };
+        let choices = run_at_map(IDS.map(|id| {
+            let pick = format!("{id}-pick");
+            (id, run_at(&[&pick], "high", &format!("{id} fits"), PLANNER))
+        }));
+        let with_personas = |mut cfg: Config| {
+            declare_test_author(&mut cfg, "author");
+            for id in IDS {
+                let persona = AgentDef {
+                    model_ladder: (0..4).map(|rung| format!("{id}-{rung}")).collect(),
+                    fallback_model: format!("{id}-spare"),
+                    effort: "low".into(),
+                    ..agent(id)
+                };
+                cfg.agents.insert(id.into(), persona);
+            }
+            cfg.workflow.defaults.review =
+                crate::test_support::panel_of(&["lens"], "adversary", "judge");
+            cfg
+        };
+        // Each spawn of the run with what its agent launches as, then each recorded model alias
+        // with the key of the event it is stamped on.
+        let launches_of = |cfg: &Config, store: &Store, repo: &str, criteria, driver: &Stub| {
+            let deps = Deps {
+                run_branch: branch_of(repo),
+                repo: repo.into(),
+                ..stub_deps(store, driver, criteria)
+            };
+            run_isolated(cfg, &deps).unwrap();
+            let log = run_log(store);
+            let stamped = log.iter().filter_map(|e| {
+                let alias = e.meta.get(META_MODEL_ALIAS)?;
+                Some((e.meta[META_REPLAY_KEY].clone(), alias.clone()))
+            });
+            (snapshot(&driver.launched), stamped.collect::<Vec<_>>())
+        };
+        // `launches`, then for each `(event key, spawn)` of `stamps` the model that spawn
+        // launches on.
+        let expected = |launches: Vec<(&str, Launched)>, stamps: &[(&str, &str)]| {
+            let launches = launches.into_iter().map(|(id, l)| (id.to_string(), l));
+            let launches = launches.collect::<BTreeMap<_, _>>();
+            let stamps = stamps.iter();
+            let stamps = stamps.map(|(key, id)| (key.to_string(), launches[*id][0].clone()));
+            let stamps = stamps.collect::<Vec<_>>();
+            (launches, stamps)
+        };
+
+        // The planner's unit `u`, rejected once. During its second review the run branch takes
+        // `rival`, which adds `u`'s own file, so `u`'s merge conflicts at attempt 1.
+        let repo = temp_git_project_with_commit();
+        let repo_path = repo.path().to_str().unwrap().to_string();
+        run_git(&repo_path, &["checkout", "-q", "-b", "rival"]);
+        std::fs::write(repo.path().join("feature.rs"), "rival\n").unwrap();
+        run_git(&repo_path, &["add", "feature.rs"]);
+        run_git(&repo_path, &["commit", "-q", "-m", "rival"]);
+        run_git(&repo_path, &["checkout", "-q", "-"]);
+        let mut cfg = with_personas(critique_cfg());
+        cfg.workflow.stages.insert(
+            "review".into(),
+            Stage {
+                name: "review".into(),
+                needs: vec!["implement".into()],
+                agents: vec!["lens".into()],
+                adjudicator: "judge".into(),
+                ..Default::default()
+            },
+        );
+        let proposal = json!({
+            "id": "u",
+            "agent": "worker",
+            "criterion": WIDGET_CRITERION,
+            "needs": ["plan-critique"],
+            "gates": ["ok"],
+            "run_at": choices.0,
+        });
+        let take_rival = ["-C", &repo_path, "merge", "-q", "--ff-only", "rival"];
+        let resolve = ["commit", "-q", "-a", "-m", "resolve"];
+        let driver = Stub {
+            emits_by_agent: HashMap::from([(
+                "planner".into(),
+                vec![(TYPE_UNIT_PROPOSED.into(), proposal)],
+            )]),
+            write_files_by_spawn_id: HashMap::from([
+                ("u/implementer#0".into(), vec!["feature.rs".into()]),
+                ("u/implementer#1".into(), vec!["second.rs".into()]),
+                ("u/implementer#1~retry1".into(), vec!["feature.rs".into()]),
+            ]),
+            git_by_spawn_id: HashMap::from([
+                (
+                    "u/adjudicator#1".into(),
+                    vec![take_rival.map(String::from).to_vec()],
+                ),
+                (
+                    "u/implementer#1~retry1".into(),
+                    vec![resolve.map(String::from).to_vec()],
+                ),
+            ]),
+            output_by_spawn_id: HashMap::from([(
+                "u/adjudicator#0".into(),
+                r#"{"verdict":"reject","reason":"again"}"#.into(),
+            )]),
+            output: r#"{"verdict":"approve"}"#.into(),
+            ..Stub::new()
+        };
+        let store = Store::open(":memory:").unwrap();
+        let criteria = vec![WIDGET_CRITERION.to_string()];
+        assert_eq!(
+            launches_of(&cfg, &store, &repo_path, criteria, &driver),
+            expected(
+                vec![
+                    (PLANNER, persona("planner", 0)),
+                    ("plan-critique/adversary#0", persona("adversary", 0)),
+                    ("plan-critique/adjudicator#0", persona("judge", 0)),
+                    ("u/implementer#0", chosen("worker", 0)),
+                    ("u/sdet-author#0", chosen("author", 0)),
+                    ("u/lens:lens#0", chosen("lens", 0)),
+                    ("u/adversary#0", chosen("adversary", 0)),
+                    ("u/adjudicator#0", chosen("judge", 0)),
+                    ("u/implementer#1", chosen("worker", 1)),
+                    ("u/sdet-author#1", chosen("author", 1)),
+                    ("u/lens:lens#1", chosen("lens", 1)),
+                    ("u/adversary#1", chosen("adversary", 1)),
+                    ("u/adjudicator#1", chosen("judge", 1)),
+                    ("u/implementer#1~retry1", chosen("worker", 1)),
+                    ("review/lens:lens#0", persona("lens", 0)),
+                    ("review/adjudicator#0", persona("judge", 0)),
+                ],
+                &[
+                    ("plan/started", PLANNER),
+                    ("plan/green#0", PLANNER),
+                    ("plan-critique/started", "plan-critique/adjudicator#0"),
+                    ("plan-critique/reviewed#0", "plan-critique/adjudicator#0"),
+                    ("u/started", "u/implementer#0"),
+                    ("u/green#0", "u/implementer#0"),
+                    ("u/verified#0", "u/implementer#0"),
+                    ("u/green#1", "u/implementer#1"),
+                    ("u/verified#1", "u/implementer#1"),
+                    ("u/reviewed#1", "u/adjudicator#1"),
+                    ("review/reviewed#0", "review/adjudicator#0"),
+                ],
+            ),
+            "a planned run",
+        );
+
+        // A speculating unit whose first entry requested lanes 0 and 1 and escalated: re-entered,
+        // its two lanes run at attempts 2 and 3, and the first of them wins.
+        let repo = temp_git_project_with_commit();
+        let repo_path = repo.path().to_str().unwrap().to_string();
+        let store = Store::open(":memory:").unwrap();
+        an_escalated_and_resumed_group(&store, &repo_path);
+        let mut cfg = with_personas(spec_cfg(2));
+        cfg.workflow.stages.get_mut("s").unwrap().run_at = choices;
+        let driver = approving_speculation_stub();
+        assert_eq!(
+            launches_of(&cfg, &store, &repo_path, Vec::new(), &driver),
+            expected(
+                vec![
+                    ("s/implementer#2", chosen("worker", 2)),
+                    ("s/sdet-author#2", chosen("author", 2)),
+                    ("s/implementer#3", chosen("worker", 3)),
+                    ("s/sdet-author#3", chosen("author", 3)),
+                    ("s/lens:lens#2", chosen("lens", 2)),
+                    ("s/adversary#2", chosen("adversary", 2)),
+                    ("s/adjudicator#2", chosen("judge", 2)),
+                ],
+                &[
+                    ("s/started", "s/implementer#2"),
+                    ("s/green#2", "s/implementer#2"),
+                    ("s/verified#2", "s/implementer#2"),
+                    ("s/reviewed#2", "s/adjudicator#2"),
+                ],
+            ),
+            "a re-entered speculation group",
         );
     }
 
