@@ -211,8 +211,8 @@ pub struct SpawnLaunched {
     /// record written before this field and for a launch on the host's default model.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model: String,
-    /// The fallback model the host launched the session with, its `--fallback-model`. Empty on a
-    /// close, on an open record written before this field and for a launch without one.
+    /// The fallback models the host launched the session with, its `--fallback-model`. Empty on
+    /// a close, on an open record written before this field and for a launch without one.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub fallback_model: String,
     /// The effort the host launched the session at, its `--effort`. Empty on a close, on an open

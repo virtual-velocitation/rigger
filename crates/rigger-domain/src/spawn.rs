@@ -579,7 +579,7 @@ pub struct SpawnRequest {
     /// driver's default model.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model: String,
-    /// The fallback model the agent carried when the spawn was parked. Omitted from the wire when
+    /// The fallback models the agent carried when the spawn was parked. Omitted from the wire when
     /// empty (no fallback model, or a request an older binary recorded).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub fallback_model: String,

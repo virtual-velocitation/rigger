@@ -9325,6 +9325,78 @@ fn a_re_attempt_resumes_the_recorded_session_framed_and_the_progress_log_holds_e
     );
 }
 
+/// The model, fallback and effort flags one launch carries, then the chosen values its parked
+/// request and its opening launch record hold.
+#[cfg(unix)]
+type LaunchedAt = (Vec<(&'static str, &'static str)>, serde_json::Value);
+
+/// `launched` at each of two attempts.
+#[cfg(unix)]
+fn both(launched: LaunchedAt) -> [LaunchedAt; 2] {
+    [launched.clone(), launched]
+}
+
+/// The chosen values `body` holds, once it reads back as the `T` it was written from.
+#[cfg(unix)]
+fn chosen<T>(mut body: serde_json::Value) -> serde_json::Value
+where
+    T: serde::Serialize + serde::de::DeserializeOwned,
+{
+    let read: T = serde_json::from_value(body.clone()).unwrap();
+    assert_eq!(serde_json::to_value(read).unwrap(), body, "reads back");
+    common::fixtures::take_chosen(body.as_object_mut().unwrap()).into()
+}
+
+/// Assert `launched` is every launch, in launch order, that the stand-in host installed at `fake`
+/// and `root`'s run have on record: each launch's flags, by spawn, then each parked request's
+/// chosen values, then each launch record's, where an opening is followed by its completed close,
+/// which holds none. Every request and record reads back as it was written. `what` names the case.
+#[cfg(unix)]
+fn assert_launched_at(root: &Path, fake: &Path, launched: &[(&str, LaunchedAt)], what: &str) {
+    use rigger::progress::{SpawnLaunched, ENDED_COMPLETED, TYPE_SPAWN_LAUNCHED};
+    use rigger::spawn::{SpawnRequest, TYPE_SPAWN_REQUESTED};
+    use serde_json::{json, Value};
+
+    let launches = stand_in_launches(&fake.join("bin/launches"));
+    let requests: Vec<_> = common::cli::run_payloads(root, TYPE_SPAWN_REQUESTED)
+        .into_iter()
+        .map(|body| (body["id"].clone(), chosen::<SpawnRequest>(body)))
+        .collect();
+    let records: Vec<_> = common::cli::current_run_progress_events(root, TYPE_SPAWN_LAUNCHED)
+        .iter()
+        .map(|event| serde_json::from_slice::<Value>(&event.data).unwrap())
+        .map(|body| {
+            let (spawn, ended) = (body["spawn"].clone(), body["ended"].clone());
+            (spawn, ended, chosen::<SpawnLaunched>(body))
+        })
+        .collect();
+
+    let mut flags: Vec<_> = launched
+        .iter()
+        .map(|(spawn, (flags, _))| (*spawn, flags.clone()))
+        .collect();
+    flags.sort_by_key(|(spawn, _)| *spawn);
+    assert_eq!(
+        (common::fixtures::launch_flags(&launches), requests, records),
+        (
+            flags,
+            launched
+                .iter()
+                .map(|(spawn, (_, values))| (json!(spawn), values.clone()))
+                .collect(),
+            launched
+                .iter()
+                .flat_map(|(spawn, (_, values))| [
+                    (json!(spawn), Value::Null, values.clone()),
+                    (json!(spawn), json!(ENDED_COMPLETED), json!({})),
+                ])
+                .collect(),
+        ),
+        "{what:?}: each launch's flags, each request's values, then each launch record's, \
+         its opening before its close"
+    );
+}
+
 /// Spec 136's EACH LAUNCH PASSES ITS MODELS AND EFFORT, through the headless host: given a worker
 /// whose persona states its models and effort, or only some of them, when `rigger run` drives its
 /// unit through a first launch and a resumed re-attempt, then each launch carries the model,
@@ -9336,26 +9408,10 @@ fn a_re_attempt_resumes_the_recorded_session_framed_and_the_progress_log_holds_e
 #[cfg(unix)]
 #[test]
 fn a_run_passes_and_records_the_models_and_effort_its_persona_states() {
-    use common::fixtures::{launch_flags, take_chosen};
-    use rigger::progress::{SpawnLaunched, ENDED_COMPLETED, TYPE_SPAWN_LAUNCHED};
-    use rigger::spawn::{SpawnRequest, TYPE_SPAWN_REQUESTED};
-    use serde_json::{json, Value};
-
-    /// The flags one attempt's launch carries, then the chosen values its request and its opening
-    /// record hold.
-    type Attempt = (Vec<(&'static str, &'static str)>, Value);
-    fn both(attempt: Attempt) -> [Attempt; 2] {
-        [attempt.clone(), attempt]
-    }
-    /// The chosen values `body` holds, once it reads back as the `T` it was written from.
-    fn chosen<T: serde::Serialize + serde::de::DeserializeOwned>(mut body: Value) -> Value {
-        let read: T = serde_json::from_value(body.clone()).unwrap();
-        assert_eq!(serde_json::to_value(read).unwrap(), body, "reads back");
-        Value::Object(take_chosen(body.as_object_mut().unwrap()))
-    }
+    use serde_json::json;
 
     // Each row: what the persona states, then what each attempt carries.
-    let rows: [(&str, [Attempt; 2]); 5] = [
+    let rows: [(&str, [LaunchedAt; 2]); 5] = [
         (
             "model: sonnet\nfallback_model: haiku\neffort: high\n",
             both((
@@ -9410,8 +9466,7 @@ fn a_run_passes_and_records_the_models_and_effort_its_persona_states() {
     ;;
 "#
     );
-    let [first, second] = ["solo/implementer#0", "solo/implementer#1"];
-    for (states, [(first_flags, first_chosen), (second_flags, second_chosen)]) in rows {
+    for (states, [first, second]) in rows {
         let dir = temp_git_project_with_commit();
         let root = dir.path();
         let worker = ISOLATED_WORKER.replace("model: sonnet\n", states);
@@ -9427,38 +9482,259 @@ fn a_run_passes_and_records_the_models_and_effort_its_persona_states() {
             "{states:?}: the run exits 0; stderr: {err}\nstdout: {out}"
         );
 
-        let launches = stand_in_launches(&fake.path().join("bin/launches"));
-        let requests: Vec<_> = common::cli::run_payloads(root, TYPE_SPAWN_REQUESTED)
-            .into_iter()
-            .map(|body| (body["id"].clone(), chosen::<SpawnRequest>(body)))
-            .collect();
-        let records: Vec<_> = common::cli::current_run_progress_events(root, TYPE_SPAWN_LAUNCHED)
-            .iter()
-            .map(|event| serde_json::from_slice::<Value>(&event.data).unwrap())
-            .map(|body| {
-                let (spawn, ended) = (body["spawn"].clone(), body["ended"].clone());
-                (spawn, ended, chosen::<SpawnLaunched>(body))
-            })
-            .collect();
-        assert_eq!(
-            (launch_flags(&launches), requests, records),
-            (
-                vec![(first, first_flags), (second, second_flags)],
-                vec![
-                    (json!(first), first_chosen.clone()),
-                    (json!(second), second_chosen.clone()),
-                ],
-                vec![
-                    (json!(first), Value::Null, first_chosen),
-                    (json!(first), json!(ENDED_COMPLETED), json!({})),
-                    (json!(second), Value::Null, second_chosen),
-                    (json!(second), json!(ENDED_COMPLETED), json!({})),
-                ],
-            ),
-            "{states:?}: each launch's flags, each request's values, then each launch record's, \
-             its opening before its close"
+        assert_launched_at(
+            root,
+            fake.path(),
+            &[
+                ("solo/implementer#0", first),
+                ("solo/implementer#1", second),
+            ],
+            states,
         );
     }
+}
+
+/// Spec 136's A UNIT'S SPAWN RUNS AT THE CHOICE IN FORCE, from the planner's record to the launch:
+/// given a planner whose proposed unit chooses models, an effort or both for some of its agents,
+/// when `rigger run` drives the unit through a rejected round and an approved one, then in both
+/// rounds each agent with a choice launches at its persona with that choice laid over it, and its
+/// parked request and opening launch record hold the same values and name the planner's spawn and
+/// its reason as who chose them. The later chosen models fill the fallback places, one of them kept
+/// for the model the persona runs that round on, where it has one, and the persona's own fallback
+/// takes any place left; a chosen model past the places is not passed. The test author, which has no
+/// choice, launches at its persona. Each of the unit's events that name a model names the chosen
+/// one: the implementer's until the approve, which names the adjudicator's. The planner launches at
+/// its persona, before any choice is recorded.
+#[cfg(unix)]
+#[test]
+fn a_planned_units_agents_launch_at_their_planners_choices_and_the_rest_at_their_personas() {
+    use common::cli::{emit_unit_proposed, widget_unit, write_spec_project};
+    use common::fixtures::{WIDGET_CRITERION, WIDGET_UNIT};
+    use rigger::conductor::META_MODEL_ALIAS;
+    use serde_json::{json, Value};
+
+    /// A persona that states everything a choice can replace.
+    const LADDER: &str =
+        "model: own\nmodel_ladder: [rung-0, rung-1]\nfallback_model: spare\neffort: low\n";
+
+    // Each row, in launch order: the agent, its role in its spawn ids, what its persona states, the
+    // choice its planner makes for it (null for none), then what each round's launch carries.
+    let rows: [(&str, &str, &str, Value, [LaunchedAt; 2]); 5] = [
+        (
+            "worker",
+            "implementer",
+            LADDER,
+            json!({"models": ["impl-0", "impl-1"], "effort": "high", "why": "it spans two modules"}),
+            ["impl-1,rung-0,spare", "impl-1,rung-1,spare"].map(|fallback| {
+                (
+                    vec![
+                        ("--model", "impl-0"),
+                        ("--fallback-model", fallback),
+                        ("--effort", "high"),
+                    ],
+                    json!({
+                        "model": "impl-0",
+                        "fallback_model": fallback,
+                        "effort": "high",
+                        "chosen_by": "plan/implementer#0: it spans two modules",
+                    }),
+                )
+            }),
+        ),
+        (
+            "sdet-author",
+            "sdet-author",
+            LADDER,
+            Value::Null,
+            ["rung-0", "rung-1"].map(|rung| {
+                (
+                    vec![
+                        ("--model", rung),
+                        ("--fallback-model", "spare"),
+                        ("--effort", "low"),
+                    ],
+                    json!({
+                        "model": rung,
+                        "fallback_model": "spare",
+                        "effort": "low",
+                        "chosen_by": "persona",
+                    }),
+                )
+            }),
+        ),
+        (
+            "lens",
+            "lens:lens",
+            LADDER,
+            json!({"effort": "max", "why": "the seam is subtle"}),
+            ["rung-0", "rung-1"].map(|rung| {
+                (
+                    vec![
+                        ("--model", rung),
+                        ("--fallback-model", "spare"),
+                        ("--effort", "max"),
+                    ],
+                    json!({
+                        "model": rung,
+                        "fallback_model": "spare",
+                        "effort": "max",
+                        "chosen_by": "plan/implementer#0: the seam is subtle",
+                    }),
+                )
+            }),
+        ),
+        (
+            "adv",
+            "adversary",
+            "model: own\nfallback_model: spare\neffort: low\n",
+            json!({
+                "models": ["adv-0", "adv-1", "adv-2", "adv-3", "adv-4"],
+                "why": "a miss is costly",
+            }),
+            both((
+                vec![
+                    ("--model", "adv-0"),
+                    ("--fallback-model", "adv-1,adv-2,own"),
+                    ("--effort", "low"),
+                ],
+                json!({
+                    "model": "adv-0",
+                    "fallback_model": "adv-1,adv-2,own",
+                    "effort": "low",
+                    "chosen_by": "plan/implementer#0: a miss is costly",
+                }),
+            )),
+        ),
+        (
+            "judge",
+            "adjudicator",
+            "",
+            json!({
+                "models": ["judge-0", "judge-1", "judge-2", "judge-3", "judge-4"],
+                "why": "it gates the merge",
+            }),
+            both((
+                vec![
+                    ("--model", "judge-0"),
+                    ("--fallback-model", "judge-1,judge-2,judge-3"),
+                ],
+                json!({
+                    "model": "judge-0",
+                    "fallback_model": "judge-1,judge-2,judge-3",
+                    "chosen_by": "plan/implementer#0: it gates the merge",
+                }),
+            )),
+        ),
+    ];
+
+    let mut unit = widget_unit("worker");
+    unit["run_at"] = rows
+        .iter()
+        .filter(|(_, _, _, choice, _)| !choice.is_null())
+        .map(|(agent, _, _, choice, _)| (agent.to_string(), choice.clone()))
+        .collect::<serde_json::Map<_, _>>()
+        .into();
+    let personas: Vec<(&str, String)> = std::iter::once(("planner", "model: own\n"))
+        .chain(
+            rows.iter()
+                .map(|(agent, _, states, _, _)| (*agent, *states)),
+        )
+        .map(|(agent, states)| {
+            let persona = ISOLATED_WORKER
+                .replace("id: worker\n", &format!("id: {agent}\n"))
+                .replace("model: sonnet\n", states);
+            (agent, persona)
+        })
+        .collect();
+    let agents: Vec<(&str, &str)> = personas
+        .iter()
+        .map(|(agent, persona)| (*agent, persona.as_str()))
+        .collect();
+
+    let dir = temp_git_project_with_commit();
+    let root = dir.path();
+    write_spec_project(
+        root,
+        &agents,
+        &FULLY_REVIEWED_UNIT_WORKFLOW.body.replace(
+            "  solo:\n    agent: worker\n",
+            "  plan:\n    agent: planner\n    produces: dag\n  \
+             implement:\n    agent: worker\n    strategy: fan-out\n",
+        ),
+        "spec.md",
+        &format!("# Spec\n\n## Done when\n\n- [ ] {WIDGET_CRITERION}\n"),
+    );
+    declare_sdet_author(root);
+    let arms = format!(
+        r#"  *"Do the unit."*)
+{RECORD_EACH_LAUNCH}    case "$RIGGER_SPAWN" in
+    plan/*)
+{}    ;;
+    */implementer#*) echo "pub fn work() {{}}" >> work.rs ;;
+    */adjudicator#0) echo '{REQUIRED_REJECT}' ;;
+    */adjudicator#1) echo '{{"verdict":"approve"}}' ;;
+    *) echo done ;;
+    esac
+    ;;
+"#,
+        emit_unit_proposed(&unit)
+    );
+    let scratch = tempfile::tempdir().unwrap();
+    let (out, err, ok, fake) =
+        run_on_arms_beside(root, &["run", "spec.md"], scratch.path(), &arms, |_| ());
+    assert_eq!(
+        (ok, how_the_run_ended(&out)),
+        (true, vec!["done: every unit integrated"]),
+        "stderr: {err}\nstdout: {out}"
+    );
+
+    let spawns: Vec<String> = [0, 1]
+        .into_iter()
+        .flat_map(|round| {
+            rows.iter()
+                .map(move |(_, role, ..)| format!("{WIDGET_UNIT}/{role}#{round}"))
+        })
+        .collect();
+    let launched_at = [0, 1]
+        .into_iter()
+        .flat_map(|round| rows.iter().map(move |(.., rounds)| rounds[round].clone()));
+    let planner = (
+        vec![("--model", "own")],
+        json!({"model": "own", "chosen_by": "persona"}),
+    );
+    let launched: Vec<(&str, LaunchedAt)> = std::iter::once(("plan/implementer#0", planner))
+        .chain(spawns.iter().map(String::as_str).zip(launched_at))
+        .collect();
+    assert_launched_at(root, fake.path(), &launched, "a planned unit");
+
+    let named: Vec<(String, Value, String)> = read_run_events(root)
+        .into_iter()
+        .filter_map(|event| {
+            let model = event.meta.get(META_MODEL_ALIAS)?.clone();
+            let body: Value = serde_json::from_slice(&event.data).unwrap();
+            (body["id"] == WIDGET_UNIT).then(|| (event.type_, body["status"].clone(), model))
+        })
+        .collect();
+    let status = |status: &str, model: &str| {
+        let type_ = rigger::ledger::TYPE_UNIT_STATUS.to_string();
+        (type_, json!(status), model.to_string())
+    };
+    assert_eq!(
+        named,
+        [
+            (
+                rigger::ledger::TYPE_UNIT_STARTED.to_string(),
+                Value::Null,
+                "impl-0".to_string()
+            ),
+            status("green", "impl-0"),
+            status("verified", "impl-0"),
+            status("green", "impl-0"),
+            status("verified", "impl-0"),
+            status("reviewed", "judge-0"),
+        ],
+        "each of the unit's events that name a model, in order"
+    );
 }
 
 /// Spec 105's resume fallback, end to end: given a unit whose re-attempt asks to resume a session
@@ -22547,6 +22823,19 @@ const USING_RIGGER_PROJECT_COPY: &str =
 const USING_RIGGER_EDITED_PROJECT_COPY: &str =
     "---\nname: using-rigger\ndescription: a project's own using-rigger\n---\nOur new discipline.\n";
 
+/// What a `rigger setup` in `root` prints when `changes` are the only change lines it reports:
+/// its version line, `changes`, and the orientation block that ended `first`, the report of the
+/// setup that provisioned `root`.
+fn setup_report(root: &Path, first: &str, changes: &str) -> String {
+    let orientation = &first[first
+        .find("to drive a run")
+        .expect("a setup that reports a change ends with its orientation block")..];
+    format!(
+        "{}{changes}{orientation}",
+        run_rigger_ok(root, &["version"])
+    )
+}
+
 /// Spec 121, criterion 14 (the shadow's setup report lines, end to end). Given a project `rigger
 /// setup` already provisioned, when its own `using-rigger` copy lands under `.rigger/skills/` and
 /// the operator reruns `rigger setup`, then the copy replaces the installed shipped render and
@@ -22567,9 +22856,12 @@ fn assert_setup_reruns_beside_a_shadow(edit: (&str, Option<&str>), installed: Op
         )
     };
     let (first, shipped) = setup();
-    let orientation = &first[first
-        .find("to drive a run")
-        .expect("a setup that reports a change ends with its orientation block")..];
+    let refreshed = setup_report(
+        root,
+        &first,
+        "refreshed the drifted using-rigger skill (.claude/skills/using-rigger/SKILL.md) to \
+         match this rigger build\n",
+    );
     common::fixtures::write_files(
         root,
         &[(USING_RIGGER_PROJECT_COPY_REL, USING_RIGGER_PROJECT_COPY)],
@@ -22587,11 +22879,7 @@ fn assert_setup_reruns_beside_a_shadow(edit: (&str, Option<&str>), installed: Op
     }
     let report = match installed {
         Some(_) => String::new(),
-        None => format!(
-            "{}refreshed the drifted using-rigger skill (.claude/skills/using-rigger/SKILL.md) to \
-             match this rigger build\n{orientation}",
-            run_rigger_ok(root, &["version"])
-        ),
+        None => refreshed,
     };
     assert_eq!(
         setup(),
@@ -32405,9 +32693,10 @@ fn prime_and_instructions_beside_a_store_or_a_layer_in_a_subdirectory_report_the
 
 /// Spec 120's THE LAYER ROOT, a project below the repository root: given a git repository whose
 /// root holds one operator layer and whose subdirectory is a project `rigger init` set up, holding
-/// the named-entry fixture, when the operator runs `rigger instructions`, `rigger validate` and
-/// `rigger prime` in that project and the two reporters in a directory below it, then each reports
-/// that project's layer, the one `rigger validate` reports there, never the repository root's.
+/// the named-entry fixture in place of the file init scaffolded, when the operator runs `rigger
+/// instructions`, `rigger validate` and `rigger prime` in that project and the two reporters in a
+/// directory below it, then each reports that project's layer, the one `rigger validate` reports
+/// there, never the repository root's.
 #[test]
 fn prime_and_instructions_in_a_project_below_the_repository_root_report_that_project_s_layer() {
     use common::cli::{
@@ -32421,6 +32710,7 @@ fn prime_and_instructions_in_a_project_below_the_repository_root_report_that_pro
     write_operator_layer(repo.path(), &house_and_team_operator_layer());
     let project = subdirectory_of(repo.path());
     run_rigger_ok(&project, &["init"]);
+    std::fs::remove_file(project.join(common::fixtures::MODEL_GUIDANCE_REL)).unwrap();
     write_operator_layer(&project, &shadowing_operator_layer());
     assert_reporters_name_the_shadowing_layer_states(&project);
     assert_reporters_in(&subdirectory_of(&project), &[]);
@@ -32525,10 +32815,71 @@ fn init_scaffolds_the_instructions_readme_and_names_it() {
     // The README documents the layer; it is not itself an operator instruction.
     let (out, err, ok) = run_rigger(root, &["instructions"]);
     assert!(ok, "`rigger instructions` must succeed; stderr:\n{err}");
-    assert!(
-        out.contains("(none)"),
-        "the scaffolded README is not injected as an instruction; got:\n{out}"
+    assert_eq!(
+        out,
+        common::fixtures::rendered_scaffolded_layer(),
+        "the scaffolded README is not injected as an instruction"
     );
+}
+
+/// Spec 136's THE GUIDANCE: given a project with no `.rigger/`, when the operator runs `rigger
+/// init` or `rigger setup`, then the verb names the `choosing-a-model.md` it wrote, and `rigger
+/// instructions` lists that file, holding this repository's copy, alone in the operator layer.
+#[test]
+fn a_scaffolded_project_s_operator_layer_lists_the_model_guidance() {
+    for verb in ["init", "setup"] {
+        let proj = temp_project();
+        let out = run_rigger_ok(proj.path(), &[verb]);
+        assert_eq!(
+            (
+                common::cli::lines_where(&out, |line| line.contains("choosing-a-model")),
+                run_rigger_ok(proj.path(), &["instructions"]),
+            ),
+            (
+                vec![common::fixtures::MODEL_GUIDANCE_LINE],
+                common::fixtures::rendered_scaffolded_layer(),
+            ),
+            "rigger {verb}'s report of the file, then the layer `rigger instructions` prints"
+        );
+    }
+}
+
+/// Spec 136's THE GUIDANCE in a project that is already set up: given a project `rigger init` or
+/// `rigger setup` provisioned, when the operator deletes `choosing-a-model.md` and runs the verb
+/// again, then this repository's copy is written back and is the one change the verb reports; and
+/// when the operator rewrites or empties the file instead, then the rerun leaves it as it is and
+/// reports no change.
+#[test]
+fn a_rerun_writes_back_only_a_deleted_model_guidance_and_reports_it() {
+    use common::cli::ALREADY_INITIALIZED;
+    use common::fixtures::{MODEL_GUIDANCE_LINE, MODEL_GUIDANCE_REL};
+    let shipped = repo_text(MODEL_GUIDANCE_REL);
+    let written = format!("{MODEL_GUIDANCE_LINE}\n");
+    for (verb, unchanged) in [("init", ALREADY_INITIALIZED), ("setup", "")] {
+        for left in [None, Some("Our own.\n"), Some("")] {
+            let proj = temp_project();
+            let root = proj.path();
+            let first = run_rigger_ok(root, &[verb]);
+            let guidance = root.join(MODEL_GUIDANCE_REL);
+            match left {
+                None => std::fs::remove_file(&guidance).unwrap(),
+                Some(text) => std::fs::write(&guidance, text).unwrap(),
+            }
+            let printed = match left {
+                Some(_) => unchanged.to_string(),
+                None if verb == "init" => written.clone(),
+                None => setup_report(root, &first, &written),
+            };
+            assert_eq!(
+                (
+                    run_rigger_ok(root, &[verb]),
+                    std::fs::read_to_string(&guidance).ok()
+                ),
+                (printed, Some(left.map_or(shipped.clone(), str::to_string))),
+                "rigger {verb}'s report and the guidance it leaves, rerun over {left:?}"
+            );
+        }
+    }
 }
 
 /// Given a store holding derived duplicates the derived reset would shed, a `graph.db` that owes

@@ -14,9 +14,11 @@
 //! built-in, the non-empty bodies that still switch a built-in off, two operator files that shadow
 //! nothing, the layers `rigger instructions` prints, the persona an agent definition parses to,
 //! the system prompt a spawn with no operator layer is composed to, and the composed prompt
-//! spelled section by section; an operator instruction file by name and body; and the named-entry
-//! operator layer the instruction reporters are read over, with what `rigger instructions`,
-//! `rigger validate` and `rigger prime` report on it.
+//! spelled section by section; an operator instruction file by name and body; where a project
+//! keeps the model guidance, the line that reports its write and the operator layer of a project
+//! `rigger init` or `rigger setup` scaffolded; and the named-entry operator layer the
+//! instruction reporters are read over, with what `rigger instructions`, `rigger validate` and
+//! `rigger prime` report on it.
 
 /// The working-discipline body's opening section heading.
 pub const ONE_PASS_HEADING: &str = "## One pass, by excellence";
@@ -490,6 +492,34 @@ fn rendered_beside_the_shadowing_entries(communication: &str, tail: &str) -> Str
          {RENDERED_OPERATOR_HEADING}\n## 30-style\n{UNSHADOWING_STYLE_BODY}\n{tail}",
         rigger_domain::prompt_surface::INSTRUCTIONS_HEADING,
         builtin_body("engineering-principles").trim_end()
+    )
+}
+
+/// Where a project keeps the model guidance, relative to its root.
+pub const MODEL_GUIDANCE_REL: &str = ".rigger/instructions/choosing-a-model.md";
+
+/// The line that reports the guidance was written.
+pub const MODEL_GUIDANCE_LINE: &str = "scaffolded .rigger/instructions/choosing-a-model.md";
+
+/// The operator layer of a project `rigger init` or `rigger setup` scaffolded:
+/// `choosing-a-model` alone, holding this repository's own copy of it.
+pub fn scaffolded_operator_layer() -> Vec<rigger::instructions::Instruction> {
+    vec![op(
+        "choosing-a-model",
+        include_str!("../../../.rigger/instructions/choosing-a-model.md"),
+    )]
+}
+
+/// What `rigger instructions` prints over [`scaffolded_operator_layer`], spelled without calling
+/// `render`: every built-in in force, then the layer's one file under the operator heading.
+pub fn rendered_scaffolded_layer() -> String {
+    let files: String = scaffolded_operator_layer()
+        .iter()
+        .map(|file| format!("\n## {}\n{}\n", file.name, file.body.trim_end()))
+        .collect();
+    format!(
+        "{}{files}",
+        rendered_built_ins_only_layer().trim_end_matches("(none)\n")
     )
 }
 

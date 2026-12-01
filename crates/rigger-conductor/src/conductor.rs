@@ -4835,17 +4835,15 @@ impl RunCtx<'_> {
         Ok(())
     }
 
-    /// The requested model ALIAS an agent is spawned with for `attempt` - the cascade rung
+    /// The requested model ALIAS stage `st` spawns an agent with for `attempt` - what
     /// [`AgentDef::model_for_attempt`](crate::config::AgentDef::model_for_attempt) resolves
-    /// (spec 10 unit 4), which is `AgentDef::model` for a ladder-less agent - or empty when
-    /// the stage names no agent (a producer/review-only stage) or the agent is unknown. This
-    /// is the SAME resolution the driver runs to pick the actual spawn model, so the alias
-    /// stamped onto the spawn's unit events via [`META_MODEL_ALIAS`] (spec 05 line 52) names
-    /// exactly the rung that ran for that attempt.
-    fn agent_model(&self, agent_id: &str, attempt: u32) -> String {
-        self.cfg
-            .agents
-            .get(agent_id)
+    /// for the agent [`stage_agent`](Self::stage_agent) gives - or empty when the stage names
+    /// no agent (a producer/review-only stage) or the agent is unknown. A spawn's driver runs
+    /// the SAME resolution on the same agent, so the alias stamped onto the spawn's unit events
+    /// via [`META_MODEL_ALIAS`] (spec 05 line 52) names the model a spawn of that attempt
+    /// launches on.
+    fn agent_model(&self, st: &Stage, agent_id: &str, attempt: u32) -> String {
+        self.stage_agent(st, "agent", agent_id, attempt)
             .map(|a| a.model_for_attempt(attempt))
             .unwrap_or_default()
     }
@@ -5843,10 +5841,10 @@ impl RunCtx<'_> {
             ledger::TYPE_UNIT_STARTED,
             unit_started_payload(name, st, &unit_branch(name), adopted_from.as_ref()),
             // UnitStarted is a once-per-unit checkpoint, so it names the model the unit's
-            // FIRST attempt asks for - rung 0 of any cascade. The per-attempt rungs a
-            // remediating unit escalates through ride on the per-attempt green/verified
-            // status events below (spec 10 unit 4).
-            &[(META_MODEL_ALIAS, &self.agent_model(&st.agent, 0))],
+            // FIRST attempt asks for: a chosen model, or rung 0 of its persona's cascade. The
+            // model each attempt asks for rides on the per-attempt green/verified status
+            // events below (spec 10 unit 4).
+            &[(META_MODEL_ALIAS, &self.agent_model(st, &st.agent, 0))],
         )?;
         self.run_stage(st)
     }
@@ -6080,14 +6078,27 @@ impl RunCtx<'_> {
         Ok(())
     }
 
-    /// The definition of the agent `agent_id` that stage `st` spawns as `role`, or the stage
-    /// error naming the stage, the role and the id when no agent defines it.
-    fn stage_agent(&self, st: &Stage, role: &str, agent_id: &str) -> Result<&AgentDef, Error> {
-        self.cfg.agents.get(agent_id).ok_or_else(|| {
+    /// The agent `agent_id` as stage `st` spawns it as `role` on `attempt`: its persona with the
+    /// choice `st` holds for that id laid over it ([`AgentDef::running_at`]), or the persona
+    /// unchanged where `st` holds none. Every spawn of a unit reads its agent here, so one agent
+    /// id in two roles of a unit runs at one choice. The stage error names the stage, the role
+    /// and the id when no agent defines it.
+    fn stage_agent(
+        &self,
+        st: &Stage,
+        role: &str,
+        agent_id: &str,
+        attempt: u32,
+    ) -> Result<AgentDef, Error> {
+        let persona = self.cfg.agents.get(agent_id).ok_or_else(|| {
             Error(format!(
                 "stage {:?} references unknown {role} {agent_id:?}",
                 st.name
             ))
+        })?;
+        Ok(match st.run_at.0.get(agent_id) {
+            Some(choice) => persona.running_at(choice, attempt),
+            None => persona.clone(),
         })
     }
 
@@ -6129,10 +6140,10 @@ impl RunCtx<'_> {
         } else {
             crate::worktree::UNIT_REVIEW_CACHE_PREFIX
         };
-        let agent_def = self.stage_agent(st, role, agent_id)?;
+        let agent_def = self.stage_agent(st, role, agent_id, attempt)?;
         let site = self.spawn_env(&self.build_env()?, dir, cache);
         Ok(SpawnOpts {
-            system_prompt: self.build_system_prompt(agent_def),
+            system_prompt: self.build_system_prompt(&agent_def),
             dir: dir.to_string(),
             // A reviewer runs in the unit's existing worktree; it does not own a
             // fresh isolated worktree of its own (it must not get its writes merged).
@@ -6148,11 +6159,9 @@ impl RunCtx<'_> {
             // The live work-line: the unit's criterion, so a reviewer spawn narrates the
             // WORK it is judging, not just `{unit}:{stage}` (spec 19a, c4).
             title: st.coverage.trim().to_string(),
-            // A reviewer keeps a FIXED tier - judgment is not laddered (spec 10 unit 4
-            // exclusion) - so a scaffold reviewer declares no `model_ladder` and resolves
-            // its single `model` regardless. The attempt is threaded through anyway so the
-            // model the driver spawns and the alias the conductor stamps agree by
-            // construction if a reviewer ever were given a ladder.
+            // The attempt the driver resolves this spawn's model for. The conductor stamps the
+            // adjudicator's alias for the same attempt, so the two agree whether the model is
+            // its persona's, a `model_ladder` rung or a chosen one.
             attempt,
             run_id: self.run_id.clone(),
             // The ONE build-environment authority resolved at the `cache` sibling of this `dir`
@@ -6738,7 +6747,10 @@ impl RunCtx<'_> {
                     "evidence": review_evidence(&reason),
                 }),
                 &[
-                    (META_MODEL_ALIAS, &self.agent_model(adjudicator, attempt)),
+                    (
+                        META_MODEL_ALIAS,
+                        &self.agent_model(st, adjudicator, attempt),
+                    ),
                     (META_MODEL_RESOLVED, &adj_resolved),
                     // The approved worktree sha (spec 11, unit 1): pairs with a prior
                     // reject on the SAME sha to surface reviewer flip-flop. THE sha the
@@ -7026,7 +7038,7 @@ impl RunCtx<'_> {
         };
         // A load refuses a declared id no agent defines (`Config::validate`); a config that never
         // went through one fails here, before any spawn, as an unknown review agent does.
-        let sdet_def = self.stage_agent(st, ROLE_SDET_AUTHOR, author)?;
+        let sdet_def = self.stage_agent(st, ROLE_SDET_AUTHOR, author, attempt)?;
         // The SDET-author spawn is part of the IMPLEMENT lifecycle stage (the build seam), reached
         // only for a non-producer unit (after the producer early-return in `run_single_stage`), so it
         // gets the trimmed implement slice like the implementer it authors periphery tests alongside.
@@ -7127,7 +7139,7 @@ impl RunCtx<'_> {
             match self
                 .deps
                 .driver
-                .spawn(sdet_def, &refused.task(&sdet_prompt), &opts, &sdet_emit)
+                .spawn(&sdet_def, &refused.task(&sdet_prompt), &opts, &sdet_emit)
             {
                 // A handed-over result: its authored files are already in the worktree, so the
                 // caller falls through to the commit that sweeps them in. The session it ran as
@@ -7548,10 +7560,10 @@ impl RunCtx<'_> {
         loop {
             // The implementer's requested model ALIAS for THIS attempt (spec 05 line 52),
             // stamped on every unit event this stage records for the implementer spawn.
-            // Recomputed each iteration from the live `attempts` so a `model_ladder` agent
-            // (spec 10 unit 4) escalates one rung per remediation attempt - the same rung
-            // the driver spawns on for `attempts`. Empty for an agentless stage.
-            let impl_alias = self.agent_model(&st.agent, attempts);
+            // Recomputed each iteration from the live `attempts`, so it names the model the
+            // driver spawns on for `attempts`: a chosen model, or the rung a persona's
+            // `model_ladder` (spec 10 unit 4) has escalated to. Empty for an agentless stage.
+            let impl_alias = self.agent_model(st, &st.agent, attempts);
             // The PRECISE seed for THIS attempt: it seeds the implementer spawn's `blast_radius`
             // AND selects which gates the blast-radius-narrowed inner loop runs (spec 12, unit 3),
             // so the gates a remediation iteration re-verifies are exactly the files the implementer
@@ -7622,12 +7634,7 @@ impl RunCtx<'_> {
                 // Subsequent iterations (after a review reject) re-implement normally.
                 skip_implement = false;
             } else if !st.agent.is_empty() {
-                let agent_def = self.cfg.agents.get(&st.agent).ok_or_else(|| {
-                    Error(format!(
-                        "stage {:?} references unknown agent {:?}",
-                        st.name, st.agent
-                    ))
-                })?;
+                let agent_def = self.stage_agent(st, "agent", &st.agent, attempts)?;
                 // An infra rerun (F3) spawns under its retry ordinal's id, so a crashed or
                 // halted run's recorded result is never replayed as this run's.
                 let implementer_id = spawn_retry_id(
@@ -7721,7 +7728,7 @@ impl RunCtx<'_> {
                 // instead of embedding a `target/` dir inside the worktree itself.
                 let site = self.spawn_env(&build_env, dir, crate::worktree::UNIT_CACHE_PREFIX);
                 let fresh = SpawnOpts {
-                    system_prompt: self.build_system_prompt(agent_def),
+                    system_prompt: self.build_system_prompt(&agent_def),
                     dir: dir.to_string(),
                     isolation: wt.is_some(),
                     parallel: false,
@@ -7775,7 +7782,7 @@ impl RunCtx<'_> {
                     )?,
                 };
                 let spawned = isolation_check
-                    .and_then(|()| self.deps.driver.spawn(agent_def, &prompt, &opts, &emit));
+                    .and_then(|()| self.deps.driver.spawn(&agent_def, &prompt, &opts, &emit));
                 let miss = match &spawned {
                     Ok(result) if !is_producer(st) => self.handover_miss(
                         &format!("agent {:?}: the implementer", st.agent),
@@ -8587,17 +8594,6 @@ impl RunCtx<'_> {
             radius,
             ..
         } = stamped;
-        let agent_def = self
-            .cfg
-            .agents
-            .get(&st.agent)
-            .ok_or_else(|| {
-                Error(format!(
-                    "stage {:?} references unknown agent {:?}",
-                    st.name, st.agent
-                ))
-            })?
-            .clone();
 
         // The ONE build-environment authority (spec 65): read once for the whole fan-out,
         // not once per lane - every speculation candidate shares the one declaration, and
@@ -8634,6 +8630,7 @@ impl RunCtx<'_> {
         let mut lost = LostLanes::default();
         for lane in 0..width {
             let attempt = base + lane;
+            let agent_def = self.stage_agent(st, "agent", &st.agent, attempt)?;
             let impl_id = spawn_id(&st.name, ROLE_IMPLEMENTER, attempt);
             let wt = self.speculation_lane_worktree(st, lane)?;
             let dir = wt.dir.clone();
@@ -9132,7 +9129,7 @@ impl RunCtx<'_> {
         candidate: &SpecCandidate,
         review: &ReviewOutcome,
     ) -> Result<(), Error> {
-        let winner_alias = self.agent_model(&st.agent, attempt);
+        let winner_alias = self.agent_model(st, &st.agent, attempt);
         let winner_resolved = candidate.resolved_model.clone();
         let mut green = BTreeMap::new();
         green.insert(
@@ -9203,7 +9200,10 @@ impl RunCtx<'_> {
                     "evidence": review_evidence(&review.reason),
                 }),
                 &[
-                    (META_MODEL_ALIAS, &self.agent_model(adjudicator, attempt)),
+                    (
+                        META_MODEL_ALIAS,
+                        &self.agent_model(st, adjudicator, attempt),
+                    ),
                     (META_MODEL_RESOLVED, &review.adj_resolved),
                     (META_WORKTREE_SHA, &review.round_start_sha),
                     (META_SPEC_GROUP, group),
@@ -9517,7 +9517,7 @@ impl RunCtx<'_> {
                     &[
                         (
                             META_MODEL_ALIAS,
-                            &self.agent_model(&st.adjudicator, attempts),
+                            &self.agent_model(st, &st.adjudicator, attempts),
                         ),
                         (META_MODEL_RESOLVED, &adj_resolved),
                         // The reviewed base-HEAD sha of the throwaway review worktree
@@ -9866,12 +9866,7 @@ impl RunCtx<'_> {
         wt: Option<&Worktree>,
         reviews: &[String],
     ) -> Result<AgentResult, Error> {
-        let agent_def = self.cfg.agents.get(agent_id).ok_or_else(|| {
-            Error(format!(
-                "stage {:?} references unknown {tier} {agent_id:?}",
-                st.name
-            ))
-        })?;
+        let agent_def = self.stage_agent(st, tier, agent_id, attempt)?;
         // The round's first retry id is the reviewer's ORIGINAL spawn (its plain `spawn_id` on
         // a stage's first run); each later id is a `~retry{n}` respawn. At most
         // `1 + REVIEWER_RESPAWN_BOUND` spawns per round.
@@ -9943,7 +9938,7 @@ impl RunCtx<'_> {
                 self.emit_agent(t, v, &[(contextgraph::META_ACTOR, role), (META_SPAWN, &id)])
             };
             let result = match self.deps.driver.spawn(
-                agent_def,
+                &agent_def,
                 &refused.task(&format!("{prompt}{block}")),
                 &opts,
                 &emit,
@@ -10558,6 +10553,7 @@ impl RunCtx<'_> {
             &[(
                 META_MODEL_ALIAS,
                 &self.agent_model(
+                    gate_st,
                     &gate_st.adjudicator,
                     self.prior_attempts.get(&gate_name).copied().unwrap_or(0),
                 ),
@@ -10707,7 +10703,7 @@ impl RunCtx<'_> {
                     &[
                         (
                             META_MODEL_ALIAS,
-                            &self.agent_model(&gate_st.adjudicator, attempts),
+                            &self.agent_model(gate_st, &gate_st.adjudicator, attempts),
                         ),
                         (META_MODEL_RESOLVED, &adj_resolved),
                     ],
@@ -13113,12 +13109,7 @@ impl RunCtx<'_> {
         refused: &RefusedRecord,
     ) -> Result<(), Error> {
         let id = spawn_retry_id(&st.name, ROLE_IMPLEMENTER, attempt, retry);
-        let agent_def = self.cfg.agents.get(&st.agent).ok_or_else(|| {
-            Error(format!(
-                "stage {:?} references unknown agent {:?}",
-                st.name, st.agent
-            ))
-        })?;
+        let agent_def = self.stage_agent(st, "agent", &st.agent, attempt)?;
         if self.agent_isolated(&st.agent) {
             self.assert_isolated_cwd("implementer", &st.agent, &wt.dir)
                 .map_err(|refused| infra_fault(refused.0))?;
@@ -13141,10 +13132,10 @@ impl RunCtx<'_> {
             )
         };
         let spawned = self.deps.driver.spawn(
-            agent_def,
+            &agent_def,
             &prompt,
             &SpawnOpts {
-                system_prompt: self.build_system_prompt(agent_def),
+                system_prompt: self.build_system_prompt(&agent_def),
                 dir: wt.dir.clone(),
                 isolation: true,
                 parallel: false,
@@ -19912,6 +19903,10 @@ mod tests {
     /// carried, then the `cargo_target_dir` its recorded request names.
     type SpawnBuild = (Vec<(String, String)>, String);
 
+    /// What one spawn launches as, as [`Stub`] records it: its model, its fallback models, its
+    /// effort and its chooser.
+    type Launched = [String; 4];
+
     struct Stub {
         write_file: Option<String>,
         /// Per-AGENT file write, in addition to (and independent of) the shared
@@ -19995,6 +19990,9 @@ mod tests {
         reviews_by_agent: Mutex<HashMap<String, Vec<String>>>,
         /// The routed review roster of each spawn, by id, so two steps of one agent read apart.
         reviews_by_spawn_id: Mutex<HashMap<String, Vec<String>>>,
+        /// What the agent each spawn was handed launches as, by spawn id: the model its attempt
+        /// runs on, its fallback models, its effort and its chooser.
+        launched: Mutex<BTreeMap<String, Launched>>,
         /// Every prompt each agent was spawned with, in order, keyed by agent id.
         /// Used to assert the cross-tier findings block (item 1) and the prior-failure
         /// block on a retry (items 3 + 5) reached the right agent's prompt.
@@ -20119,6 +20117,7 @@ mod tests {
                 titles_by_agent: Mutex::new(HashMap::new()),
                 reviews_by_agent: Mutex::new(HashMap::new()),
                 reviews_by_spawn_id: Mutex::new(HashMap::new()),
+                launched: Mutex::new(BTreeMap::new()),
                 prompts_by_agent: Mutex::new(HashMap::new()),
                 call_order: Mutex::new(Vec::new()),
                 targets_by_agent: Mutex::new(HashMap::new()),
@@ -20255,6 +20254,15 @@ mod tests {
                 .lock()
                 .unwrap()
                 .insert(opts.id.clone(), opts.reviews.clone());
+            self.launched.lock().unwrap().insert(
+                opts.id.clone(),
+                [
+                    a.model_for_attempt(opts.attempt),
+                    a.fallback_model.clone(),
+                    a.effort.clone(),
+                    a.chooser.clone(),
+                ],
+            );
             self.prompts_by_agent
                 .lock()
                 .unwrap()
@@ -38012,6 +38020,321 @@ stage "implement" adjudicator "adj" failed
             alias_for_attempt(1),
             "sonnet",
             "the remediation attempt's stamp advanced exactly one rung"
+        );
+    }
+
+    /// A stage's agent is its persona with the stage's choice for that agent id laid over it, and
+    /// the persona unchanged where the stage holds none, another agent's choice included. A
+    /// chosen model replaces the persona's model and its ladder, and the launch falls back to at
+    /// most three models: the later chosen ones, with a place kept for the model the persona runs
+    /// the attempt on, then that model, then the persona's own fallback where a place is left. A
+    /// chosen effort replaces the persona's. Each row compares the whole definition, so a field
+    /// no choice names stands. An id no agent defines is refused, naming the stage, the role and
+    /// the id.
+    #[test]
+    fn stage_agent_lays_the_stages_choice_over_the_persona() {
+        type Models = &'static [&'static str];
+        // The fields a choice can move: model, model ladder, fallback models, effort, chooser.
+        type Runs = (
+            &'static str,
+            Models,
+            &'static str,
+            &'static str,
+            &'static str,
+        );
+        const BY: &str = "plan/implementer#0: hard";
+        const OWN: Runs = ("own", &[], "spare", "low", "");
+        const ALONE: Runs = ("own", &[], "", "low", "");
+        const COMMA: Runs = ("own", &[], "x,y", "low", "");
+        const RUNGS: Runs = ("own", &["r0", "r1", "r2"], "spare", "low", "");
+        const BARE: Runs = ("", &[], "", "low", "");
+        const SPARE: Runs = ("", &[], "spare", "low", "");
+        let defined = |(model, ladder, fallback, effort, chooser): Runs| AgentDef {
+            model: model.into(),
+            model_ladder: ladder.iter().map(|rung| rung.to_string()).collect(),
+            fallback_model: fallback.into(),
+            effort: effort.into(),
+            chooser: chooser.into(),
+            tools: vec!["Read".into()],
+            max_wall_clock: Some(60),
+            ..agent_with_prompt("worker", "Build it.")
+        };
+        // What an agent chosen to run on `a` first, at no stated effort, runs at.
+        let on_a = |fallback| -> Runs { ("a", &[], fallback, "low", BY) };
+        // (persona, attempt, chosen models, chosen effort, what the chosen agent runs at)
+        let rows: [(Runs, u32, Models, &str, Runs); 18] = [
+            // Models only, effort only, with and without a ladder, then both.
+            (OWN, 0, &["a"], "", on_a("own,spare")),
+            (OWN, 0, &[], "high", ("own", &[], "spare", "high", BY)),
+            (
+                RUNGS,
+                1,
+                &[],
+                "high",
+                (RUNGS.0, RUNGS.1, RUNGS.2, "high", BY),
+            ),
+            (OWN, 0, &["a"], "high", ("a", &[], "own,spare", "high", BY)),
+            // A persona's place holds its ladder's rung for the attempt, then its last rung.
+            (RUNGS, 0, &["a"], "", on_a("r0,spare")),
+            (RUNGS, 1, &["a"], "", on_a("r1,spare")),
+            (RUNGS, 3, &["a"], "", on_a("r2,spare")),
+            // A persona with no fallback, with no model, and with only a fallback.
+            (ALONE, 0, &["a"], "", on_a("own")),
+            (BARE, 0, &["a"], "", on_a("")),
+            (SPARE, 0, &["a"], "", on_a("spare")),
+            // The persona's fallback takes a place left; its model's place is always kept.
+            (OWN, 0, &["a", "b"], "", on_a("b,own,spare")),
+            (OWN, 0, &["a", "b", "c"], "", on_a("b,c,own")),
+            (OWN, 0, &["a", "b", "c", "d"], "", on_a("b,c,own")),
+            // With no persona model, three chosen models fit.
+            (SPARE, 0, &["a", "b", "c"], "", on_a("b,c,spare")),
+            (SPARE, 0, &["a", "b", "c", "d", "e"], "", on_a("b,c,d")),
+            // An empty model takes no place, a repeated one does, and a comma splits none.
+            (OWN, 0, &["a", "", "b", "c"], "", on_a("b,c,own")),
+            (OWN, 0, &["a", "own", "a"], "", on_a("own,a,own")),
+            (COMMA, 0, &["a", "b"], "", on_a("b,own,x,y")),
+        ];
+        let (store, driver) = (Store::open(":memory:").unwrap(), Stub::new());
+        let deps = stub_deps(&store, &driver, Vec::new());
+        let stage = |run_at| Stage {
+            name: "s".into(),
+            run_at,
+            ..Default::default()
+        };
+        for (persona, attempt, models, effort, chosen) in rows {
+            let mut cfg = Config::default();
+            cfg.agents.insert("worker".into(), defined(persona));
+            let ctx = RunCtx::for_test(&cfg, &deps);
+            let choice = run_at(models, effort, "hard", "plan/implementer#0");
+            for (held, expected) in [
+                (run_at_map([("worker", choice.clone())]), chosen),
+                (run_at_map([("lens", choice)]), persona),
+                (run_at_map([]), persona),
+            ] {
+                let case = format!("{persona:?} at attempt {attempt}, holding {held:?}");
+                let found = ctx.stage_agent(&stage(held), "agent", "worker", attempt);
+                let expected = defined(expected);
+                assert_eq!(
+                    format!("{:#?}", found.unwrap()),
+                    format!("{expected:#?}"),
+                    "{case}"
+                );
+            }
+        }
+        let ghost = run_at(&["a"], "high", "hard", "plan/implementer#0");
+        let cfg = Config::default();
+        let found = RunCtx::for_test(&cfg, &deps).stage_agent(
+            &stage(run_at_map([("ghost", ghost)])),
+            "lens",
+            "ghost",
+            0,
+        );
+        assert_eq!(
+            found.map(|a| a.id).map_err(|e| e.0),
+            Err(r#"stage "s" references unknown lens "ghost""#.to_string())
+        );
+    }
+
+    /// Every unit spawn launches at the choice its own stage holds for its agent, at each place
+    /// that looks the agent up: the implementer, its test author, each reviewer, an attempt's
+    /// conflict resolver and every speculation lane, with each lane's test author and the
+    /// winner's reviewers. A spawn of a stage that holds no choice launches its persona, though
+    /// the unit's choices name the same agent: the planner, and the reviewers of the
+    /// plan-critique gate and of an authored review stage. Each persona declares a ladder, so the
+    /// rung among a launch's fallback models is the attempt its agent was looked up for. Every
+    /// recorded model alias is the model its spawn launched on.
+    #[test]
+    fn a_unit_spawn_launches_at_its_stages_choice_and_any_other_at_its_persona() {
+        const PLANNER: &str = "plan/implementer#0";
+        const IDS: [&str; 6] = ["planner", "worker", "author", "lens", "adversary", "judge"];
+        let persona = |id: &str, attempt: u32| -> Launched {
+            [
+                format!("{id}-{attempt}"),
+                format!("{id}-spare"),
+                "low".into(),
+                String::new(),
+            ]
+        };
+        let chosen = |id: &str, attempt: u32| -> Launched {
+            [
+                format!("{id}-pick"),
+                format!("{id}-{attempt},{id}-spare"),
+                "high".into(),
+                format!("{PLANNER}: {id} fits"),
+            ]
+        };
+        let choices = run_at_map(IDS.map(|id| {
+            let pick = format!("{id}-pick");
+            (id, run_at(&[&pick], "high", &format!("{id} fits"), PLANNER))
+        }));
+        let with_personas = |mut cfg: Config| {
+            declare_test_author(&mut cfg, "author");
+            for id in IDS {
+                let persona = AgentDef {
+                    model_ladder: (0..4).map(|rung| format!("{id}-{rung}")).collect(),
+                    fallback_model: format!("{id}-spare"),
+                    effort: "low".into(),
+                    ..agent(id)
+                };
+                cfg.agents.insert(id.into(), persona);
+            }
+            cfg.workflow.defaults.review =
+                crate::test_support::panel_of(&["lens"], "adversary", "judge");
+            cfg
+        };
+        // Each spawn of the run with what its agent launches as, then each recorded model alias
+        // with the key of the event it is stamped on.
+        let launches_of = |cfg: &Config, store: &Store, repo: &str, criteria, driver: &Stub| {
+            let deps = Deps {
+                run_branch: branch_of(repo),
+                repo: repo.into(),
+                ..stub_deps(store, driver, criteria)
+            };
+            run_isolated(cfg, &deps).unwrap();
+            let log = run_log(store);
+            let stamped = log.iter().filter_map(|e| {
+                let alias = e.meta.get(META_MODEL_ALIAS)?;
+                Some((e.meta[META_REPLAY_KEY].clone(), alias.clone()))
+            });
+            (snapshot(&driver.launched), stamped.collect::<Vec<_>>())
+        };
+        // `launches`, then for each `(event key, spawn)` of `stamps` the model that spawn
+        // launches on.
+        let expected = |launches: Vec<(&str, Launched)>, stamps: &[(&str, &str)]| {
+            let launches = launches.into_iter().map(|(id, l)| (id.to_string(), l));
+            let launches = launches.collect::<BTreeMap<_, _>>();
+            let stamps = stamps.iter();
+            let stamps = stamps.map(|(key, id)| (key.to_string(), launches[*id][0].clone()));
+            let stamps = stamps.collect::<Vec<_>>();
+            (launches, stamps)
+        };
+
+        // The planner's unit `u`, rejected once. During its second review the run branch takes
+        // `rival`, which adds `u`'s own file, so `u`'s merge conflicts at attempt 1.
+        let repo = temp_git_project_with_commit();
+        let repo_path = repo.path().to_str().unwrap().to_string();
+        run_git(&repo_path, &["checkout", "-q", "-b", "rival"]);
+        std::fs::write(repo.path().join("feature.rs"), "rival\n").unwrap();
+        run_git(&repo_path, &["add", "feature.rs"]);
+        run_git(&repo_path, &["commit", "-q", "-m", "rival"]);
+        run_git(&repo_path, &["checkout", "-q", "-"]);
+        let mut cfg = with_personas(critique_cfg());
+        cfg.workflow.stages.insert(
+            "review".into(),
+            Stage {
+                name: "review".into(),
+                needs: vec!["implement".into()],
+                agents: vec!["lens".into()],
+                adjudicator: "judge".into(),
+                ..Default::default()
+            },
+        );
+        let proposal = json!({
+            "id": "u",
+            "agent": "worker",
+            "criterion": WIDGET_CRITERION,
+            "needs": ["plan-critique"],
+            "gates": ["ok"],
+            "run_at": choices.0,
+        });
+        let take_rival = ["-C", &repo_path, "merge", "-q", "--ff-only", "rival"];
+        let resolve = ["commit", "-q", "-a", "-m", "resolve"];
+        let driver = Stub {
+            emits_by_agent: HashMap::from([(
+                "planner".into(),
+                vec![(TYPE_UNIT_PROPOSED.into(), proposal)],
+            )]),
+            write_files_by_spawn_id: HashMap::from([
+                ("u/implementer#0".into(), vec!["feature.rs".into()]),
+                ("u/implementer#1".into(), vec!["second.rs".into()]),
+                ("u/implementer#1~retry1".into(), vec!["feature.rs".into()]),
+            ]),
+            git_by_spawn_id: HashMap::from([
+                (
+                    "u/adjudicator#1".into(),
+                    vec![take_rival.map(String::from).to_vec()],
+                ),
+                (
+                    "u/implementer#1~retry1".into(),
+                    vec![resolve.map(String::from).to_vec()],
+                ),
+            ]),
+            output_by_spawn_id: HashMap::from([(
+                "u/adjudicator#0".into(),
+                r#"{"verdict":"reject","reason":"again"}"#.into(),
+            )]),
+            output: r#"{"verdict":"approve"}"#.into(),
+            ..Stub::new()
+        };
+        let store = Store::open(":memory:").unwrap();
+        let criteria = vec![WIDGET_CRITERION.to_string()];
+        assert_eq!(
+            launches_of(&cfg, &store, &repo_path, criteria, &driver),
+            expected(
+                vec![
+                    (PLANNER, persona("planner", 0)),
+                    ("plan-critique/adversary#0", persona("adversary", 0)),
+                    ("plan-critique/adjudicator#0", persona("judge", 0)),
+                    ("u/implementer#0", chosen("worker", 0)),
+                    ("u/sdet-author#0", chosen("author", 0)),
+                    ("u/lens:lens#0", chosen("lens", 0)),
+                    ("u/adversary#0", chosen("adversary", 0)),
+                    ("u/adjudicator#0", chosen("judge", 0)),
+                    ("u/implementer#1", chosen("worker", 1)),
+                    ("u/sdet-author#1", chosen("author", 1)),
+                    ("u/lens:lens#1", chosen("lens", 1)),
+                    ("u/adversary#1", chosen("adversary", 1)),
+                    ("u/adjudicator#1", chosen("judge", 1)),
+                    ("u/implementer#1~retry1", chosen("worker", 1)),
+                    ("review/lens:lens#0", persona("lens", 0)),
+                    ("review/adjudicator#0", persona("judge", 0)),
+                ],
+                &[
+                    ("plan/started", PLANNER),
+                    ("plan/green#0", PLANNER),
+                    ("plan-critique/started", "plan-critique/adjudicator#0"),
+                    ("plan-critique/reviewed#0", "plan-critique/adjudicator#0"),
+                    ("u/started", "u/implementer#0"),
+                    ("u/green#0", "u/implementer#0"),
+                    ("u/verified#0", "u/implementer#0"),
+                    ("u/green#1", "u/implementer#1"),
+                    ("u/verified#1", "u/implementer#1"),
+                    ("u/reviewed#1", "u/adjudicator#1"),
+                    ("review/reviewed#0", "review/adjudicator#0"),
+                ],
+            ),
+            "a planned run",
+        );
+
+        // A speculating unit whose first entry requested lanes 0 and 1 and escalated: re-entered,
+        // its two lanes run at attempts 2 and 3, and the first of them wins.
+        let repo = temp_git_project_with_commit();
+        let repo_path = repo.path().to_str().unwrap().to_string();
+        let store = Store::open(":memory:").unwrap();
+        an_escalated_and_resumed_group(&store, &repo_path);
+        let mut cfg = with_personas(spec_cfg(2));
+        cfg.workflow.stages.get_mut("s").unwrap().run_at = choices;
+        let driver = approving_speculation_stub();
+        assert_eq!(
+            launches_of(&cfg, &store, &repo_path, Vec::new(), &driver),
+            expected(
+                vec![
+                    ("s/implementer#2", chosen("worker", 2)),
+                    ("s/sdet-author#2", chosen("author", 2)),
+                    ("s/implementer#3", chosen("worker", 3)),
+                    ("s/sdet-author#3", chosen("author", 3)),
+                    ("s/lens:lens#2", chosen("lens", 2)),
+                    ("s/adversary#2", chosen("adversary", 2)),
+                    ("s/adjudicator#2", chosen("judge", 2)),
+                ],
+                &[
+                    ("s/started", "s/implementer#2"),
+                    ("s/green#2", "s/implementer#2"),
+                    ("s/verified#2", "s/implementer#2"),
+                    ("s/reviewed#2", "s/adjudicator#2"),
+                ],
+            ),
+            "a re-entered speculation group",
         );
     }
 
