@@ -215,8 +215,41 @@ pub struct AgentDef {
     /// authority [`without_advisor`](Self::without_advisor).
     #[serde(default)]
     pub advisor: Option<bool>,
+    /// The effort this agent's session runs at, as text the host gives its meaning: each driver
+    /// passes it as `--effort` on a spawn's launch, and rigger checks nothing about it. Empty
+    /// (the default) omits the flag and leaves the session on its default. A value that is no
+    /// scalar reads as empty (`effort_text`).
+    #[serde(default, deserialize_with = "effort_text")]
+    pub effort: String,
+    /// Who chose the models and effort this agent carries, and why, when they are not the
+    /// persona's own; empty when they are. Never read from a persona's file. Read through the
+    /// single authority [`chosen_by`](Self::chosen_by).
+    #[serde(skip)]
+    pub chooser: String,
     #[serde(skip)]
     pub prompt: String,
+}
+
+/// A persona's `effort:` as text: a string as written, a number or a boolean as its printed text
+/// and a tagged value as the value it tags. A null, a sequence and a mapping read as empty, and
+/// none is reported, as an unknown key is not. What the parser itself refuses for any key still
+/// fails the load: a doubled `effort:`, or a value such as a mapping that repeats a key.
+fn effort_text<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    fn text(value: serde_yaml::Value) -> String {
+        match value {
+            serde_yaml::Value::String(written) => written,
+            serde_yaml::Value::Number(number) => number.to_string(),
+            serde_yaml::Value::Bool(flag) => flag.to_string(),
+            serde_yaml::Value::Tagged(tagged) => text(tagged.value),
+            serde_yaml::Value::Null
+            | serde_yaml::Value::Sequence(_)
+            | serde_yaml::Value::Mapping(_) => String::new(),
+        }
+    }
+    serde_yaml::Value::deserialize(deserializer).map(text)
 }
 
 /// Gate is a verification command plus how much it is trusted.
@@ -1150,11 +1183,11 @@ impl AgentDef {
         !self.isolation.eq_ignore_ascii_case("none")
     }
 
-    /// The model alias this agent runs on for `attempt` (the 0-based remediation attempt),
+    /// The model alias this agent launches on for `attempt` (the 0-based remediation attempt),
     /// resolving the cheap-first cascade (spec 10 unit 4). This is the SINGLE model-selection
     /// authority: every driver (which sets the actual spawn model) and the conductor (which
     /// stamps the requested alias onto the spawn's unit events) resolve through it, so the
-    /// model that runs and the model recorded agree by construction for every attempt.
+    /// model launched on and the model recorded agree by construction for every attempt.
     ///
     /// With a [`model_ladder`](Self::model_ladder) declared, attempt `n` resolves rung `n`,
     /// CLAMPED at the last rung once the ladder is exhausted (a unit that keeps failing stays
@@ -1168,6 +1201,23 @@ impl AgentDef {
         }
         let last = self.model_ladder.len() - 1;
         self.model_ladder[(attempt as usize).min(last)].clone()
+    }
+
+    /// Who chose the models and effort this agent runs at, as a spawn's parked request and its
+    /// launch record name it: the [`chooser`](Self::chooser) when one is set, else `persona` when
+    /// the agent carries a model, a ladder or an effort, else `host default`. Never empty. A
+    /// fallback model alone reads `host default`: the first model is then the host's own.
+    pub fn chosen_by(&self) -> String {
+        if !self.chooser.is_empty() {
+            return self.chooser.clone();
+        }
+        let host_default =
+            self.model.is_empty() && self.model_ladder.is_empty() && self.effort.is_empty();
+        if host_default {
+            "host default".to_string()
+        } else {
+            "persona".to_string()
+        }
     }
 
     /// Whether this agent's session runs without the host's advisor: it declared
@@ -2004,6 +2054,48 @@ mod tests {
             let defaults: Defaults = parse_yaml_naming_unknown_keys(yaml)
                 .unwrap_or_else(|e| panic!("parse {yaml}: {e}"));
             assert_eq!(defaults.declared_test_author(), declared, "{yaml}");
+        }
+    }
+
+    /// A persona's `effort:` is a text: a scalar's own, a tagged value's as the value it tags, and
+    /// empty for an absent key, a null, a sequence or a mapping, none of which fails the load. A
+    /// doubled key fails it, `effort` itself as any other field and one inside its mapping alike.
+    #[test]
+    fn a_persona_reads_its_effort_as_text_and_empty_when_it_is_no_scalar() {
+        for (front, effort) in [
+            ("", Ok("")),
+            ("effort: high", Ok("high")),
+            ("effort: '3'", Ok("3")),
+            ("effort: 3", Ok("3")),
+            ("effort: 2.50", Ok("2.5")),
+            ("effort: true", Ok("true")),
+            ("effort: !level high", Ok("high")),
+            ("effort: !level 3", Ok("3")),
+            ("effort: !level [high]", Ok("")),
+            ("effort:", Ok("")),
+            ("effort: ~", Ok("")),
+            ("effort: ''", Ok("")),
+            ("effort: [high, low]", Ok("")),
+            ("effort: { level: high }", Ok("")),
+            (
+                "effort: high\neffort: low",
+                Err("config: frontmatter: duplicate field `effort`"),
+            ),
+            (
+                "effort: { level: high, level: low }",
+                Err(
+                    "config: frontmatter: effort: duplicate entry with key \"level\" \
+                     at line 2 column 9",
+                ),
+            ),
+        ] {
+            let persona = format!("---\nid: a\n{front}\n---\nThe role.\n");
+            let read = parse_agent(persona.as_bytes());
+            assert_eq!(
+                read.map(|agent| agent.effort).map_err(|e| e.to_string()),
+                effort.map(str::to_string).map_err(str::to_string),
+                "{front:?}"
+            );
         }
     }
 

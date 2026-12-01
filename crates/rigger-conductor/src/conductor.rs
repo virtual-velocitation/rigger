@@ -7814,8 +7814,8 @@ impl RunCtx<'_> {
                         // Replay-keyed on unit + attempt: a step replaying the recorded
                         // implementer result re-reaches this line every step, but the
                         // green status is appended once per attempt (spec 04, criterion 4).
-                        // Stamped with the requested alias AND the resolved id the spawn ran
-                        // as (spec 05 line 52).
+                        // Stamped with the requested alias AND the resolved id the spawn
+                        // started on (spec 05 line 52).
                         self.emit_keyed_meta(
                             &format!("{}/green#{attempts}", st.name),
                             ledger::TYPE_UNIT_STATUS,
@@ -10294,7 +10294,7 @@ impl RunCtx<'_> {
             wt,
             roster,
         )?;
-        // The resolved model the adjudicator ran as (spec 05 line 52) rides back with the
+        // The resolved model the adjudicator started on (spec 05 line 52) rides back with the
         // verdict so the `reviewed` status - this spawn's unit event - can carry it.
         Ok((
             verdict_approves(&result.output),
@@ -28423,7 +28423,7 @@ mod tests {
             },
         );
 
-        // Each spawn reports the concrete model it ran as (what the host records on the
+        // Each spawn reports the concrete model it started on (what the host records on the
         // spawn's result); the adjudicator approves.
         let driver = Stub {
             output_by_agent: HashMap::from([
@@ -28456,7 +28456,7 @@ mod tests {
         };
 
         // The implementer spawn's green and verified events carry the worker's requested
-        // alias and the resolved id it ran as.
+        // alias and the resolved id it started on.
         for st in ["green", "verified"] {
             assert_eq!(
                 status_meta(st, META_MODEL_ALIAS).as_deref(),

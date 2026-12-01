@@ -5325,6 +5325,86 @@ fn a_sighting_holds_the_run_and_a_done_run_releases_the_hold() {
     }
 }
 
+/// Spec 136's THE RECORD through `rigger run`: given a worker whose model is `sonnet`, when its
+/// session announces its falls, sights a hold and then answers, then the progress log's one line
+/// about a fall names the first, and the hold and the worker's recorded result both name the last
+/// fall's model; a session that announces no fall leaves no such line, holds on `sonnet` and
+/// records no `model_fell`. The rows are compared together, so one run reports every row that
+/// differs.
+#[cfg(unix)]
+#[test]
+fn a_run_logs_its_workers_first_fall_and_records_and_holds_on_the_last() {
+    use common::fixtures::{fallback_line, printing};
+    struct Case {
+        name: &'static str,
+        /// Each fall the session announces: the model it left, then the one it moved to.
+        falls: Vec<(&'static str, &'static str)>,
+        /// The worker's progress lines about a fall.
+        logged: Vec<&'static str>,
+        /// The model the hold names.
+        held_on: &'static str,
+        /// What the worker's result holds under `model_fell`, `None` for no such key.
+        fell: Option<&'static str>,
+    }
+    let cases = [
+        Case {
+            name: "no fall",
+            falls: vec![],
+            logged: vec![],
+            held_on: "sonnet",
+            fell: None,
+        },
+        Case {
+            name: "two falls",
+            falls: vec![("sonnet", "model-b"), ("model-b", "model-c")],
+            logged: vec!["fell from sonnet to model-b (model_not_found)"],
+            held_on: "model-c",
+            fell: Some("model-c"),
+        },
+    ];
+    let login = "authentication_failed";
+    let worker = "solo/implementer#0";
+    let (mut left, mut want) = (Vec::new(), Vec::new());
+    for case in cases {
+        let name = case.name;
+        let dir = temp_git_project_with_commit();
+        let root = dir.path();
+        write_workflow_fixture(root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
+        let scratch = tempfile::tempdir().unwrap();
+        let falling: String = case
+            .falls
+            .iter()
+            .map(|(from, to)| printing(&fallback_line(from, to)))
+            .collect();
+        let arm = sighting_worker_arm(&falling, &[login]);
+
+        let (out, err, ok, _fake) = run_on_arms(root, &["run"], scratch.path(), &arm);
+
+        assert!(ok, "{name}: the run exits 0; stderr: {err}\nstdout: {out}");
+        let logged: Vec<String> =
+            common::cli::recorded_progress::<rigger::progress::AgentProgress>(root)
+                .into_iter()
+                .filter(|line| line.id == worker && line.activity.starts_with("fell "))
+                .map(|line| line.activity)
+                .collect();
+        let results: Vec<_> = common::cli::run_payloads(root, rigger::spawn::TYPE_SPAWN_RESULT)
+            .iter()
+            .map(|body| (body["id"].clone(), body["meta"].get("model_fell").cloned()))
+            .collect();
+        left.push((name, logged, run_holds(root), results));
+        want.push((
+            name,
+            case.logged.into_iter().map(str::to_string).collect(),
+            vec![rigger::run::RunHeld {
+                model: case.held_on.to_string(),
+                ..worker_hold(login, login, "run claude auth login", true)
+            }],
+            vec![(worker.into(), case.fell.map(serde_json::Value::from))],
+        ));
+    }
+    assert_eq!(left, want);
+}
+
 /// Spec 105's class at a session's ending, through `rigger run`: given a fake `claude` that exits
 /// only on its input's close, when its session ends on an `is_error` result, then the launch takes
 /// its class after the child exits and the run holds as the class's row says. On an unheld run a
@@ -9144,6 +9224,142 @@ fn a_re_attempt_resumes_the_recorded_session_framed_and_the_progress_log_holds_e
     );
 }
 
+/// Spec 136's EACH LAUNCH PASSES ITS MODELS AND EFFORT, through the headless host: given a worker
+/// whose persona states its models and effort, or only some of them, when `rigger run` drives its
+/// unit through a first launch and a resumed re-attempt, then each launch carries the model,
+/// fallback and effort flags the persona gives that attempt, each with its value, and no flag for
+/// an empty one. Its parked request and its opening launch record hold the same values and who
+/// chose them, and leave off an empty one. A close holds none of them, and every record reads back
+/// as it was written. A number is an effort, as its text; a sequence is none, and its persona still
+/// loads.
+#[cfg(unix)]
+#[test]
+fn a_run_passes_and_records_the_models_and_effort_its_persona_states() {
+    use common::fixtures::{launch_flags, take_chosen};
+    use rigger::progress::{SpawnLaunched, ENDED_COMPLETED, TYPE_SPAWN_LAUNCHED};
+    use rigger::spawn::{SpawnRequest, TYPE_SPAWN_REQUESTED};
+    use serde_json::{json, Value};
+
+    /// The flags one attempt's launch carries, then the chosen values its request and its opening
+    /// record hold.
+    type Attempt = (Vec<(&'static str, &'static str)>, Value);
+    fn both(attempt: Attempt) -> [Attempt; 2] {
+        [attempt.clone(), attempt]
+    }
+    /// The chosen values `body` holds, once it reads back as the `T` it was written from.
+    fn chosen<T: serde::Serialize + serde::de::DeserializeOwned>(mut body: Value) -> Value {
+        let read: T = serde_json::from_value(body.clone()).unwrap();
+        assert_eq!(serde_json::to_value(read).unwrap(), body, "reads back");
+        Value::Object(take_chosen(body.as_object_mut().unwrap()))
+    }
+
+    // Each row: what the persona states, then what each attempt carries.
+    let rows: [(&str, [Attempt; 2]); 5] = [
+        (
+            "model: sonnet\nfallback_model: haiku\neffort: high\n",
+            both((
+                vec![
+                    ("--model", "sonnet"),
+                    ("--fallback-model", "haiku"),
+                    ("--effort", "high"),
+                ],
+                json!({
+                    "model": "sonnet",
+                    "fallback_model": "haiku",
+                    "effort": "high",
+                    "chosen_by": "persona",
+                }),
+            )),
+        ),
+        (
+            "fallback_model: haiku\n",
+            both((
+                vec![("--fallback-model", "haiku")],
+                json!({"fallback_model": "haiku", "chosen_by": "host default"}),
+            )),
+        ),
+        (
+            "effort: 3\n",
+            both((
+                vec![("--effort", "3")],
+                json!({"effort": "3", "chosen_by": "persona"}),
+            )),
+        ),
+        (
+            "effort: [low, high]\n",
+            both((vec![], json!({"chosen_by": "host default"}))),
+        ),
+        (
+            "model: sonnet\nmodel_ladder: [haiku, opus]\n",
+            [
+                (
+                    vec![("--model", "haiku")],
+                    json!({"model": "haiku", "chosen_by": "persona"}),
+                ),
+                (
+                    vec![("--model", "opus")],
+                    json!({"model": "opus", "chosen_by": "persona"}),
+                ),
+            ],
+        ),
+    ];
+    let arms = format!(
+        r#"  *"Do the unit."*)
+{RECORD_EACH_LAUNCH}    echo "pub fn work() {{}}" > work.rs
+    ;;
+"#
+    );
+    let [first, second] = ["solo/implementer#0", "solo/implementer#1"];
+    for (states, [(first_flags, first_chosen), (second_flags, second_chosen)]) in rows {
+        let dir = temp_git_project_with_commit();
+        let root = dir.path();
+        let worker = ISOLATED_WORKER.replace("model: sonnet\n", states);
+        write_scaffold(
+            root,
+            &[("worker", &worker)],
+            TWO_ATTEMPT_RED_UNIT_WORKFLOW.body,
+        );
+        let scratch = tempfile::tempdir().unwrap();
+        let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
+        assert!(
+            ok,
+            "{states:?}: the run exits 0; stderr: {err}\nstdout: {out}"
+        );
+
+        let launches = stand_in_launches(&fake.path().join("bin/launches"));
+        let requests: Vec<_> = common::cli::run_payloads(root, TYPE_SPAWN_REQUESTED)
+            .into_iter()
+            .map(|body| (body["id"].clone(), chosen::<SpawnRequest>(body)))
+            .collect();
+        let records: Vec<_> = common::cli::current_run_progress_events(root, TYPE_SPAWN_LAUNCHED)
+            .iter()
+            .map(|event| serde_json::from_slice::<Value>(&event.data).unwrap())
+            .map(|body| {
+                let (spawn, ended) = (body["spawn"].clone(), body["ended"].clone());
+                (spawn, ended, chosen::<SpawnLaunched>(body))
+            })
+            .collect();
+        assert_eq!(
+            (launch_flags(&launches), requests, records),
+            (
+                vec![(first, first_flags), (second, second_flags)],
+                vec![
+                    (json!(first), first_chosen.clone()),
+                    (json!(second), second_chosen.clone()),
+                ],
+                vec![
+                    (json!(first), Value::Null, first_chosen),
+                    (json!(first), json!(ENDED_COMPLETED), json!({})),
+                    (json!(second), Value::Null, second_chosen),
+                    (json!(second), json!(ENDED_COMPLETED), json!({})),
+                ],
+            ),
+            "{states:?}: each launch's flags, each request's values, then each launch record's, \
+             its opening before its close"
+        );
+    }
+}
+
 /// Spec 105's resume fallback, end to end: given a unit whose re-attempt asks to resume a session
 /// the agent host no longer holds, ending `ending` with no `system/init`, when `rigger run` drives
 /// it, then that launch closes `interrupted` with no liveness fault, one fresh launch lands at the
@@ -12185,7 +12401,7 @@ fn a_run_stamps_the_run_id_on_the_run_started_and_every_event_it_emits() {
 
 /// End-to-end through `rigger run` (spec 05 line 52 and spec 61 c10, AUTHORITATIVE MODEL
 /// IDENTITY): each unit's `green` event carries the requested model alias, and the resolved
-/// model key comes only from the host's own report of the model that ran. The fake host
+/// model key comes only from the host's own report of the model it started on. The fake host
 /// reports no model, so a spawn with no reported id records none - the key is ABSENT, never
 /// present-but-empty (a fake measurement of nothing) - and an agent's prose claim of a model
 /// id in its own output (`a`'s result) never enters the record (a forged measurement). `b`
@@ -12636,6 +12852,10 @@ fn a_live_runs_launch_is_left_alone_beside_it_and_reconciled_by_the_next_start_o
                 class: None,
                 revision: None,
                 dir: open.dir.clone(),
+                model: "sonnet".to_string(),
+                fallback_model: String::new(),
+                effort: String::new(),
+                chosen_by: "persona".to_string(),
             },
             Some(PathBuf::from(cwd.trim_end())),
         ),
@@ -12707,6 +12927,10 @@ fn a_live_runs_launch_is_left_alone_beside_it_and_reconciled_by_the_next_start_o
                 class: None,
                 revision: None,
                 dir: open.dir.clone(),
+                model: "sonnet".to_string(),
+                fallback_model: String::new(),
+                effort: String::new(),
+                chosen_by: "persona".to_string(),
             }
         )),
         "the restart relaunches the interrupted launch's session at the next ordinal in its dir; \

@@ -850,7 +850,7 @@ mod tests {
     #[test]
     fn a_replayed_spawn_stamps_the_model_alias_and_resolved_id_on_its_unit_events() {
         // spec 05 line 52: every spawn's recorded events carry the requested model ALIAS
-        // and the RESOLVED model id that ran - the latter recorded on the spawn's result and
+        // and the RESOLVED model id it started on - the latter recorded on the spawn's result and
         // COPIED by the conductor onto the spawn's unit events. Here the implementer's
         // success is recorded together with its resolved id; replaying the recorded spawn
         // must stamp

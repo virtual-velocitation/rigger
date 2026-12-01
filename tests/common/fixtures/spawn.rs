@@ -317,6 +317,25 @@ pub fn recorded_argv(path: &std::path::Path) -> Vec<String> {
         .collect()
 }
 
+/// The model, fallback and effort flags a launch's `argv` carries, each with its value, in order.
+pub fn chosen_flags(argv: &[String]) -> Vec<(&str, &str)> {
+    argv.windows(2)
+        .map(|pair| (pair[0].as_str(), pair[1].as_str()))
+        .filter(|(flag, _)| ["--model", "--fallback-model", "--effort"].contains(flag))
+        .collect()
+}
+
+/// The fields of `body`, a parked request's or a launch record's, that name its models, its
+/// effort and who chose them, taken out of it: a field `body` leaves off stays off.
+pub fn take_chosen(
+    body: &mut serde_json::Map<String, serde_json::Value>,
+) -> serde_json::Map<String, serde_json::Value> {
+    ["model", "fallback_model", "effort", "chosen_by"]
+        .into_iter()
+        .filter_map(|field| body.remove_entry(field))
+        .collect()
+}
+
 /// One launch a stand-in `claude` put on record through `tests/fixtures/launch-args.sh`'s
 /// `record_launch`.
 pub struct StandInLaunch {
@@ -361,6 +380,14 @@ pub fn stand_in_launches(dir: &std::path::Path) -> Vec<StandInLaunch> {
         .collect();
     launches.sort_by(|a, b| a.spawn.cmp(&b.spawn));
     launches
+}
+
+/// The spawn each of `launches` ran as, with the [`chosen_flags`] it was started with.
+pub fn launch_flags(launches: &[StandInLaunch]) -> Vec<(&str, Vec<(&str, &str)>)> {
+    launches
+        .iter()
+        .map(|launch| (launch.spawn.as_str(), chosen_flags(&launch.argv)))
+        .collect()
 }
 
 /// The task the one launch of `spawn` recorded under `dir` was served, its first user message's
@@ -443,8 +470,8 @@ pub const LOGGED_OUT_STATUS: &str = r#"{
   "apiProvider": "firstParty"
 }"#;
 
-/// The shell of a [`probe_arms`] body printing `text`, as it stands, straight to the host's
-/// stream, so a body that then sleeps ([`sleeping`]) has answered already.
+/// The shell of an arm printing `text`, as it stands, straight to the host's stream, so a
+/// [`probe_arms`] body that then sleeps ([`sleeping`]) has answered already.
 pub fn printing(text: &str) -> String {
     format!("    cat >&3 <<'TEXT'\n{text}\nTEXT\n")
 }
@@ -503,6 +530,19 @@ pub fn api_retry_lines(categories: &[&str], delay_ms: u32) -> String {
             )
         })
         .collect()
+}
+
+/// A `system/model_fallback` line announcing a step to `to` from `from`, a model the host could
+/// not find.
+pub fn fallback_line(from: &str, to: &str) -> String {
+    serde_json::json!({
+        "type": "system",
+        "subtype": "model_fallback",
+        "trigger": "model_not_found",
+        "original_model": from,
+        "fallback_model": to,
+    })
+    .to_string()
 }
 
 /// The shell printing, to the host's stream, the `is_error` result a session ending on an API

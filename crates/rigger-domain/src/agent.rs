@@ -50,7 +50,8 @@ error_from_display!(crate::eventstore::Error, serde_json::Error);
 #[derive(Clone, Debug, Default)]
 pub struct AgentResult {
     pub output: String,
-    /// The RESOLVED model id that actually ran this spawn (spec 05 line 52), or empty when
+    /// The RESOLVED model id this spawn's session started on (spec 05 line 52), never one it
+    /// then fell to ([`META_MODEL_FELL`](crate::spawn::META_MODEL_FELL)), or empty when
     /// unknown. The replay driver surfaces it from the recorded result's metadata
     /// ([`SpawnResult::meta_str`](crate::spawn::SpawnResult::meta_str));
     /// the conductor copies it onto the spawn's unit events via [`META_MODEL_RESOLVED`].
@@ -123,7 +124,7 @@ pub struct SpawnOpts {
     /// deterministic `id` encodes after `#`). Every driver resolves the actual spawn
     /// model through [`AgentDef::model_for_attempt`](crate::config::AgentDef::model_for_attempt)
     /// with it, so a `model_ladder` agent (spec 10 unit 4) escalates one rung per attempt
-    /// and the model that runs matches the [`META_MODEL_ALIAS`] the conductor stamps for
+    /// and the model it launches on matches the [`META_MODEL_ALIAS`] the conductor stamps for
     /// the same attempt. 0 for a caller that does not remediate.
     pub attempt: u32,
     /// The agent's PERSONA - its role instructions, the markdown body of its
@@ -288,7 +289,8 @@ impl SpawnOpts {
 /// (already fan-out-stripped by [`AgentDef::allowed_tools`]); and its task prompt from `prompt`.
 /// Its model is the cascade rung this attempt resolves ([`AgentDef::model_for_attempt`], spec 10
 /// unit 4), so a `model_ladder` agent parks a request naming the rung it escalated to for
-/// `opts.attempt` - the same rung the conductor stamps as the requested alias. Its
+/// `opts.attempt` - the same rung the conductor stamps as the requested alias. Its fallback
+/// model, effort and who chose them ([`AgentDef::chosen_by`]) are the agent's too. Its
 /// `max_wall_clock` (resolved from `defaults.max_wall_clock` at config load) rides along too, so
 /// the parked spawn also carries its per-role liveness bound (spec 10, unit 3).
 pub fn spawn_request(agent: &AgentDef, prompt: &str, opts: &SpawnOpts) -> SpawnRequest {
@@ -299,6 +301,9 @@ pub fn spawn_request(agent: &AgentDef, prompt: &str, opts: &SpawnOpts) -> SpawnR
         prompt: prompt.to_string(),
         system_prompt: opts.system_prompt.clone(),
         model: agent.model_for_attempt(opts.attempt),
+        fallback_model: agent.fallback_model.clone(),
+        effort: agent.effort.clone(),
+        chosen_by: agent.chosen_by(),
         tools: agent.allowed_tools(),
         dir: opts.dir.clone(),
         blast_radius: opts.blast_radius.clone(),
@@ -1041,14 +1046,16 @@ mod tests {
 
     /// The request a spawn parks is derived from its options and its agent alone: every field the
     /// options carry, the build cache as its `cargo_target_dir`, the agent's model rung for the
-    /// attempt, its fan-out-stripped tools and its wall-clock bound - and nothing else of the
-    /// options (isolation, env, settings), so a `CARGO_TARGET_DIR` the environment carries is
-    /// never read as the build location.
+    /// attempt, its fallback model, its effort and who chose them, its fan-out-stripped tools and
+    /// its wall-clock bound - and nothing else of the options (isolation, env, settings), so a
+    /// `CARGO_TARGET_DIR` the environment carries is never read as the build location.
     #[test]
     fn a_parked_request_is_derived_from_its_spawn_options_and_its_agent() {
         let agent = AgentDef {
             id: "critic".into(),
             model_ladder: vec!["sonnet".into(), "opus".into()],
+            fallback_model: "haiku".into(),
+            effort: "high".into(),
             tools: vec!["Read".into(), "Agent".into(), "Glob".into()],
             max_wall_clock: Some(900),
             prompt: "the persona".into(),
@@ -1083,6 +1090,9 @@ mod tests {
                 prompt: "the task".into(),
                 system_prompt: "the system prompt".into(),
                 model: "opus".into(),
+                fallback_model: "haiku".into(),
+                effort: "high".into(),
+                chosen_by: "persona".into(),
                 tools: vec!["Read".into(), "Glob".into()],
                 dir: "/work/u".into(),
                 blast_radius: vec!["src/a.rs".into()],

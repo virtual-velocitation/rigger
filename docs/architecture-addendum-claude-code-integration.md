@@ -100,7 +100,7 @@ inferred.
 | `--session-id` | a UUID rigger mints and records as `SpawnLaunched` | searching harness files |
 | `--output-format stream-json --input-format stream-json --verbose` | the typed message stream, both directions | blocking on exit, parsing stdout afterwards |
 | `--system-prompt-file` | the persona, written to a file in the spawn's scratch: Linux caps one argument at 131072 bytes, which a full persona can cross | unchanged |
-| `--model`, `--fallback-model` | the attempt's rung, the configured fallback | a self-reported model |
+| `--model`, `--fallback-model`, `--effort` | the attempt's rung, the configured fallback and the agent's effort, each omitted when empty; the launch's `SpawnLaunched` records all three and who chose them | a self-reported model |
 | `--tools`, `--allowed-tools` | the spawn's tool list | unchanged |
 | `--permission-mode` with `--permission-prompts none` | whatever would prompt is denied and reported in the stream | a silent wait on a prompt nobody sees |
 | `--mcp-config` with `--strict-mcp-config` | one server, `rigger mcp --spawn <id>` | shell-outs that must carry `--spawn` |
@@ -122,6 +122,7 @@ The task and any later operator note travel as user messages on the input stream
 | any line | touches the spawn's liveness marker - the host proves life, the agent is never asked to |
 | `assistant`, `user` | appends transcript turns and running usage |
 | `system/api_retry` | records a waiting line (category, attempt, delay) and an `ApiRetry` progress record (spawn, delay, category); hands the category to the hold controller (5) |
+| `system/model_fallback` | records the launch's first fall as a progress line (the model it fell from, the one it fell to, the trigger); the last `fallback_model` is the `model_fell` of that launch's `SpawnResult` and the model a hold sighted after it names |
 | `system/permission_denied` | records a progress line; the denial count is the `result` message's own `permission_denials` list, which also carries hook-blocked calls that emit no event |
 | `result` | records `SpawnResult`: output or `structured_output`, usage, cost, turns, session id |
 | exit without `result` | ends the launch as `interrupted` or `fault` by the last category seen (5.1), `unknown` when none; on a run held at its end, `interrupted` whatever the class, a FAULT class and `unknown` included |
@@ -251,8 +252,8 @@ itself.
 ```
 
 `RunHeld` and `RunReleased` are run-stream events; held is the fold "a `RunHeld` with no
-later `RunReleased`". `SpawnLaunched {spawn, launch, session_id, resumed_from, ended}`,
-`SupervisorBeat` and `ApiRetry {spawn, delay_ms, category}` are progress-store records.
+later `RunReleased`". `SpawnLaunched` (4.1), `SupervisorBeat` and
+`ApiRetry {spawn, delay_ms, category}` are progress-store records.
 
 ### 5.3 Liveness counts supervised, unheld seconds
 

@@ -579,6 +579,20 @@ pub struct SpawnRequest {
     /// driver's default model.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model: String,
+    /// The fallback model the agent carried when the spawn was parked. Omitted from the wire when
+    /// empty (no fallback model, or a request an older binary recorded).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fallback_model: String,
+    /// The effort the agent carried when the spawn was parked. Omitted from the wire when empty
+    /// (no effort, or a request an older binary recorded).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub effort: String,
+    /// Who chose the models and effort above, as `AgentDef::chosen_by` names it. A spawn is
+    /// parked once, so a later launch of it can be given other values: each launch's
+    /// `SpawnLaunched` record says which. Omitted from the wire when empty (a request an older
+    /// binary recorded).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub chosen_by: String,
     /// The tools the agent is granted - already fan-out-stripped by
     /// `AgentDef::allowed_tools` when the agent is not `recurse`, so a spawned agent
     /// cannot spawn sub-agents (§3.1, §6).
@@ -678,11 +692,18 @@ impl SpawnEventBody for SpawnRequest {
 /// result instead of re-running the agent.
 pub const TYPE_SPAWN_RESULT: &str = "SpawnResult";
 
-/// The meta key by which a driver reports the RESOLVED model id that actually
-/// served its spawn (spec 05 line 52), stored in [`SpawnResult::meta`]. The conductor copies it off the replayed result onto
-/// the spawn's unit events (see `conductor::META_MODEL_RESOLVED`), so the recorded events
-/// name the concrete model that ran, not only the requested alias on the spawn request.
+/// The meta key by which a driver reports the RESOLVED model id its session's `system/init`
+/// names (spec 05 line 52), stored in [`SpawnResult::meta`]. A model the session then fell to is
+/// [`META_MODEL_FELL`]'s. The conductor copies this one off the replayed result onto the spawn's
+/// unit events (see `conductor::META_MODEL_RESOLVED`), so the recorded events name a concrete
+/// model, not only the requested alias on the spawn request.
 pub const META_RESOLVED_MODEL: &str = "resolved_model";
+
+/// The [`SpawnResult::meta`] key the headless host records the last fallback model its session
+/// announced under (spec 136), absent when nothing fell. It covers only the launch that produced
+/// the result: an earlier launch of the spawn leaves no fall on it. No code reads it: it is kept
+/// for an operator reading the run log.
+pub const META_MODEL_FELL: &str = "model_fell";
 
 /// The [`SpawnResult::meta`] key the headless host records the Claude Code session a spawn ran
 /// as under, beside [`META_RESOLVED_MODEL`] on the result it wrote. A spawn answered from that
@@ -790,10 +811,10 @@ impl SpawnResult {
     ///
     /// - [`META_LIVENESS_CLASS`]: the liveness class recorded on a fault (empty when it is not
     ///   a liveness fault).
-    /// - [`META_RESOLVED_MODEL`]: the RESOLVED model id the headless host read off the session.
-    ///   This is the concrete model that actually ran the spawn - distinct from the requested
-    ///   alias on the spawn REQUEST - which the conductor copies onto the spawn's unit events
-    ///   (spec 05 line 52).
+    /// - [`META_RESOLVED_MODEL`]: the RESOLVED model id the headless host read off the session's
+    ///   `system/init`. This is the concrete model the session started on - distinct from the
+    ///   requested alias on the spawn REQUEST - which the conductor copies onto the spawn's unit
+    ///   events (spec 05 line 52).
     /// - [`META_SESSION_ID`]: the session the headless host recorded the spawn ran as.
     pub fn meta_str(&self, key: &str) -> String {
         self.meta
@@ -1470,6 +1491,9 @@ mod tests {
         let req = SpawnRequest {
             system_prompt: "persona".into(),
             model: "sonnet".into(),
+            fallback_model: "haiku".into(),
+            effort: "high".into(),
+            chosen_by: "persona".into(),
             tools: vec!["Read".into()],
             dir: "/wt".into(),
             blast_radius: vec!["a.rs".into()],
@@ -1479,6 +1503,26 @@ mod tests {
         let ev = req.to_event().unwrap();
         assert_eq!(ev.type_, TYPE_SPAWN_REQUESTED);
         assert_eq!(SpawnRequest::from_event(&ev).unwrap(), req);
+    }
+
+    /// A request parked without its fallback model, effort and chooser reads each as empty, and
+    /// empty they stay off the wire: it is written back as it was read.
+    #[test]
+    fn a_request_parked_without_the_chosen_values_reads_them_as_empty() {
+        let body = serde_json::json!({
+            "id": "u/implementer#0",
+            "unit": "u",
+            "stage": "implement",
+            "prompt": "prompt",
+            "model": "sonnet",
+        });
+        let parked = Event::new(TYPE_SPAWN_REQUESTED, body.to_string().into_bytes());
+        let req = SpawnRequest::from_event(&parked).unwrap();
+        assert_eq!(
+            [&req.model, &req.fallback_model, &req.effort, &req.chosen_by],
+            ["sonnet", "", "", ""]
+        );
+        assert_eq!(serde_json::to_value(&req).unwrap(), body);
     }
 
     #[test]

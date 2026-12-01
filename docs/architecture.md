@@ -203,6 +203,7 @@ Markdown-with-YAML-frontmatter, so an agent definition drops in verbatim.
 ---
 id: implementer
 model: sonnet
+effort: high                 # passed to the host as --effort; absent leaves its default
 tools: [Read, Edit, Write, Grep, Glob, Bash]
 isolation: worktree          # run in an isolated git worktree
 recurse: false               # no Agent tool => cannot fan out (runaway-proof)
