@@ -1157,13 +1157,21 @@ pub struct GateVerbRun {
 const WORKTREE_CHANGED: &str = "the worktree changed while the gate ran";
 
 /// Why a run of gate `gate_id` that changed the tree it gated addresses no commit:
-/// [`WORKTREE_CHANGED`], the `changed` paths ([`named_paths`]) or why they are unreadable, and how
-/// to gate it again. The one refusal the driver's gates ([`GateStart::refusal`]) and
-/// `rigger gate <id>` ([`worktree_changed`]) give.
+/// [`WORKTREE_CHANGED`], the `changed` paths ([`named_paths`]), and how to gate it again; when
+/// the paths cannot be read, that they could not be and why, with no advice to commit. The one
+/// refusal the driver's gates ([`GateStart::refusal`]) and `rigger gate <id>`
+/// ([`worktree_changed`]) give.
 fn changed_refusal(gate_id: &str, changed: Result<Vec<String>, String>) -> String {
-    let changed = changed
-        .map(|paths| named_paths(&paths))
-        .unwrap_or_else(|e| format!("the changed paths are unreadable ({e})"));
+    let changed = match changed {
+        Ok(paths) => named_paths(&paths),
+        Err(e) => {
+            return format!(
+                "the gate's changed paths could not be read ({e}), so its result addresses no \
+                 commit. To gate it: run `rigger gate {gate_id}` again once git can read the \
+                 worktree"
+            )
+        }
+    };
     format!(
         "{WORKTREE_CHANGED}, so its result addresses no commit; changed: {changed}. To \
          gate it: commit changes you made; add files the gate writes to .gitignore; then \
@@ -46612,6 +46620,19 @@ stage "implement" adjudicator "adj" failed
                 "{change:?}: only an unchanged tree is addressed"
             );
         }
+    }
+
+    /// A gate run whose changed paths cannot be read says it could not read them and why, and
+    /// gives no advice to commit, since nothing says the caller changed anything.
+    #[test]
+    fn a_gate_refusal_whose_changed_paths_are_unreadable_names_the_read_failure() {
+        let refusal = changed_refusal("g", Err("git status failed".into()));
+        assert!(
+            refusal.contains("could not be read (git status failed)"),
+            "{refusal}"
+        );
+        assert!(!refusal.contains("commit changes you made"), "{refusal}");
+        assert!(refusal.contains("`rigger gate g` again"), "{refusal}");
     }
 
     /// A gate the driver runs on a verb's request records its run's note before its evidence,

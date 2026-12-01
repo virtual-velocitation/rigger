@@ -123,6 +123,7 @@ const ALLOW_LIST: &[Allowed] = &[
             "gate: no gate {gate_id:?} is declared in the workflow; the d",
             "gate: {dir} has uncommitted changes; commit them, then run `",
             "{WORKTREE_CHANGED}, so its result addresses no commit; chang",
+            "the gate's changed paths could not be read ({e}), so its res",
             "on tracked changes that are unreadable ({e})",
             "the gate began {why}, so its result addresses no commit and ",
             "re-run: unverified recorded pass at log position {}",
