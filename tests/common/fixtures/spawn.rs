@@ -448,8 +448,8 @@ pub const LOGGED_OUT_STATUS: &str = r#"{
   "apiProvider": "firstParty"
 }"#;
 
-/// The shell of a [`probe_arms`] body printing `text`, as it stands, straight to the host's
-/// stream, so a body that then sleeps ([`sleeping`]) has answered already.
+/// The shell of an arm printing `text`, as it stands, straight to the host's stream, so a
+/// [`probe_arms`] body that then sleeps ([`sleeping`]) has answered already.
 pub fn printing(text: &str) -> String {
     format!("    cat >&3 <<'TEXT'\n{text}\nTEXT\n")
 }
@@ -508,6 +508,19 @@ pub fn api_retry_lines(categories: &[&str], delay_ms: u32) -> String {
             )
         })
         .collect()
+}
+
+/// A `system/model_fallback` line announcing a step to `to` from `from`, a model the host could
+/// not find.
+pub fn fallback_line(from: &str, to: &str) -> String {
+    serde_json::json!({
+        "type": "system",
+        "subtype": "model_fallback",
+        "trigger": "model_not_found",
+        "original_model": from,
+        "fallback_model": to,
+    })
+    .to_string()
 }
 
 /// The shell printing, to the host's stream, the `is_error` result a session ending on an API

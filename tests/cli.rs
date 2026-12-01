@@ -5325,6 +5325,86 @@ fn a_sighting_holds_the_run_and_a_done_run_releases_the_hold() {
     }
 }
 
+/// Spec 136's THE RECORD through `rigger run`: given a worker whose model is `sonnet`, when its
+/// session announces its falls, sights a hold and then answers, then the progress log's one line
+/// about a fall names the first, and the hold and the worker's recorded result both name the last
+/// fall's model; a session that announces no fall leaves no such line, holds on `sonnet` and
+/// records no `model_fell`. The rows are compared together, so one run reports every row that
+/// differs.
+#[cfg(unix)]
+#[test]
+fn a_run_logs_its_workers_first_fall_and_records_and_holds_on_the_last() {
+    use common::fixtures::{fallback_line, printing};
+    struct Case {
+        name: &'static str,
+        /// Each fall the session announces: the model it left, then the one it moved to.
+        falls: Vec<(&'static str, &'static str)>,
+        /// The worker's progress lines about a fall.
+        logged: Vec<&'static str>,
+        /// The model the hold names.
+        held_on: &'static str,
+        /// What the worker's result holds under `model_fell`, `None` for no such key.
+        fell: Option<&'static str>,
+    }
+    let cases = [
+        Case {
+            name: "no fall",
+            falls: vec![],
+            logged: vec![],
+            held_on: "sonnet",
+            fell: None,
+        },
+        Case {
+            name: "two falls",
+            falls: vec![("sonnet", "model-b"), ("model-b", "model-c")],
+            logged: vec!["fell from sonnet to model-b (model_not_found)"],
+            held_on: "model-c",
+            fell: Some("model-c"),
+        },
+    ];
+    let login = "authentication_failed";
+    let worker = "solo/implementer#0";
+    let (mut left, mut want) = (Vec::new(), Vec::new());
+    for case in cases {
+        let name = case.name;
+        let dir = temp_git_project_with_commit();
+        let root = dir.path();
+        write_workflow_fixture(root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
+        let scratch = tempfile::tempdir().unwrap();
+        let falling: String = case
+            .falls
+            .iter()
+            .map(|(from, to)| printing(&fallback_line(from, to)))
+            .collect();
+        let arm = sighting_worker_arm(&falling, &[login]);
+
+        let (out, err, ok, _fake) = run_on_arms(root, &["run"], scratch.path(), &arm);
+
+        assert!(ok, "{name}: the run exits 0; stderr: {err}\nstdout: {out}");
+        let logged: Vec<String> =
+            common::cli::recorded_progress::<rigger::progress::AgentProgress>(root)
+                .into_iter()
+                .filter(|line| line.id == worker && line.activity.starts_with("fell "))
+                .map(|line| line.activity)
+                .collect();
+        let results: Vec<_> = common::cli::run_payloads(root, rigger::spawn::TYPE_SPAWN_RESULT)
+            .iter()
+            .map(|body| (body["id"].clone(), body["meta"].get("model_fell").cloned()))
+            .collect();
+        left.push((name, logged, run_holds(root), results));
+        want.push((
+            name,
+            case.logged.into_iter().map(str::to_string).collect(),
+            vec![rigger::run::RunHeld {
+                model: case.held_on.to_string(),
+                ..worker_hold(login, login, "run claude auth login", true)
+            }],
+            vec![(worker.into(), case.fell.map(serde_json::Value::from))],
+        ));
+    }
+    assert_eq!(left, want);
+}
+
 /// Spec 105's class at a session's ending, through `rigger run`: given a fake `claude` that exits
 /// only on its input's close, when its session ends on an `is_error` result, then the launch takes
 /// its class after the child exits and the run holds as the class's row says. On an unheld run a
@@ -12321,7 +12401,7 @@ fn a_run_stamps_the_run_id_on_the_run_started_and_every_event_it_emits() {
 
 /// End-to-end through `rigger run` (spec 05 line 52 and spec 61 c10, AUTHORITATIVE MODEL
 /// IDENTITY): each unit's `green` event carries the requested model alias, and the resolved
-/// model key comes only from the host's own report of the model that ran. The fake host
+/// model key comes only from the host's own report of the model it started on. The fake host
 /// reports no model, so a spawn with no reported id records none - the key is ABSENT, never
 /// present-but-empty (a fake measurement of nothing) - and an agent's prose claim of a model
 /// id in its own output (`a`'s result) never enters the record (a forged measurement). `b`
