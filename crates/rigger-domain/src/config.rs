@@ -1237,9 +1237,9 @@ pub struct BuildConfig {
     /// The machine-wide build concurrency budget (spec 65): how many actual compiler
     /// invocations may run at once, across every rigger process on the machine, before
     /// the next one blocks for a free slot ([`crate::budget::BuildBudget`] is the
-    /// resolver that reads this). Omitted resolves to 4 (a deliberately non-zero
-    /// default distinct from this field's plain `u32::default()`); an EXPLICIT `0`
-    /// means unlimited -
+    /// resolver that reads this). Omitted resolves to [`DEFAULT_MAX_CONCURRENT_BUILDS`] (a
+    /// deliberately non-zero default distinct from this field's plain `u32::default()`); an
+    /// EXPLICIT `0` means unlimited -
     /// every build is admitted immediately and no slot directory is ever touched.
     #[serde(default = "default_max_concurrent")]
     pub max_concurrent: u32,
@@ -1249,8 +1249,8 @@ pub struct BuildConfig {
 /// `build:` key is absent from a committed workflow.yml. Deliberately distinct from the
 /// derived [`BuildConfig::default`] (which a Rust-constructed `Config::default()` still
 /// gets, `max_concurrent: 0`/unlimited, in tests that build a config in memory) - a
-/// missing `build:` section in a REAL workflow.yml must resolve `max_concurrent` to the
-/// documented default of 4 exactly like a `build:` section present but missing the key
+/// missing `build:` section in a REAL workflow.yml must resolve `max_concurrent` to
+/// [`DEFAULT_MAX_CONCURRENT_BUILDS`] exactly like a `build:` section present but missing the key
 /// specifically ([`default_max_concurrent`]), so both absent-shapes agree.
 fn default_build_config() -> BuildConfig {
     BuildConfig {
@@ -1260,12 +1260,19 @@ fn default_build_config() -> BuildConfig {
 }
 
 /// The default `build.max_concurrent` (spec 65) when the key is absent from a committed
-/// workflow.yml: 4 concurrent builds machine-wide. A named `fn` (not a bare literal) so
-/// serde can call it only when the key is truly ABSENT - an explicit `max_concurrent: 0`
-/// still parses as 0 (unlimited), never silently promoted back to this default.
+/// workflow.yml: [`DEFAULT_MAX_CONCURRENT_BUILDS`] concurrent builds machine-wide. A named `fn`
+/// (not a bare literal) so serde can call it only when the key is truly ABSENT - an explicit
+/// `max_concurrent: 0` still parses as 0 (unlimited), never silently promoted back to this
+/// default.
 fn default_max_concurrent() -> u32 {
-    4
+    DEFAULT_MAX_CONCURRENT_BUILDS
 }
+
+/// The build slots a workflow that declares no `build.max_concurrent` gets: spec 65's stated
+/// default. Its goal is to keep the loop's compiler fleets below the ten or more concurrent
+/// builds that exhausted a consuming project's machine memory (spec 65's incident); no
+/// measurement of a machine's memory or cores sets the number itself.
+pub const DEFAULT_MAX_CONCURRENT_BUILDS: u32 = 4;
 
 /// Workflow is the declarative loop: a DAG of stages, a gate library, and defaults.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -1297,9 +1304,9 @@ pub struct Workflow {
     /// The build config ([`BuildConfig`]): the declared build environment every gate and spawn
     /// carries, the jobs count and the build budget. Absent (the common case) declares no
     /// variable, so a gate or spawn inherits rigger's environment unchanged, but
-    /// `max_concurrent` still resolves to its documented default of 4 (`default_build_config`,
-    /// not the plain derived `BuildConfig::default()`, which a whole-section-absent `build:`
-    /// would otherwise silently fall back to).
+    /// `max_concurrent` still resolves to [`DEFAULT_MAX_CONCURRENT_BUILDS`]
+    /// (`default_build_config`, not the plain derived `BuildConfig::default()`, which a
+    /// whole-section-absent `build:` would otherwise silently fall back to).
     #[serde(default = "default_build_config")]
     pub build: BuildConfig,
     #[serde(default)]
