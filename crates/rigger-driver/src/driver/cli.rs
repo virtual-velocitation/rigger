@@ -32,6 +32,10 @@ pub struct Driver {
     /// resolves to `"rigger"` on `$PATH`, the same rule the headless host's own
     /// `rigger_bin` follows.
     pub rigger_bin: String,
+    /// How each agent's process tree is held ([`crate::child_tree::Containment`]): the agent is
+    /// spawned through [`crate::child_tree::TreeCommand`] contained so. Its composition root hands
+    /// the containment the running binary gives; the default chooses none and watches.
+    pub containment: crate::child_tree::Containment,
 }
 
 impl Default for Driver {
@@ -39,13 +43,16 @@ impl Default for Driver {
         Driver {
             host: SessionHost::default(),
             rigger_bin: "rigger".to_string(),
+            containment: crate::child_tree::Containment::Watch(crate::child_tree::Why::NotChosen),
         }
     }
 }
 
 impl Driver {
     /// Launch `agent` on the task `framed` and wait for it to exit, returning its captured
-    /// output whatever its exit status.
+    /// output whatever its exit status. Its exit finishes its process tree for the spawn
+    /// ([`crate::child_tree::ReapedChild::wait_with_output`]): what it left running is ended once a
+    /// hook still writing the spawn's record has finished, and the end's lines are said on stderr.
     ///
     /// Neither prompt travels as an argv string, because Linux caps one argument at
     /// `MAX_ARG_STRLEN` (131072 bytes) and a plan-critique task or a full persona crosses it:
@@ -68,7 +75,12 @@ impl Driver {
         session: &LaunchSession,
     ) -> Result<Output, Error> {
         let persona = system_prompt_file(&opts.system_prompt, blocking_spawn_scratch_dir(opts))?;
-        let mut cmd = self.host.command_in(&opts.dir);
+        let spawn_error = |e| Error(format!("cli driver: spawn agent {:?}: {e}", agent.id));
+        let mut tree = self
+            .host
+            .tree_in(&opts.dir, &self.containment)
+            .map_err(spawn_error)?;
+        let cmd = tree.command_mut();
         cmd.args(build_args(
             agent,
             &persona,
@@ -91,19 +103,26 @@ impl Driver {
         cmd.stdin(Stdio::piped());
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| Error(format!("cli driver: spawn agent {:?}: {e}", agent.id)))?;
-        let writer = child.stdin.take().map(|mut stdin| {
+        let mut child = tree.spawn().map_err(spawn_error)?;
+        let writer = child.take_stdin().map(|mut stdin| {
             std::thread::spawn(move || {
                 let _ = stdin.write_all(framed.as_bytes());
             })
         });
+        // This host installs no hook and binds no tool server to its spawn, so the end waits for
+        // no writer.
         let waited = child.wait_with_output();
         if let Some(writer) = writer {
             let _ = writer.join();
         }
-        waited.map_err(|e| Error(format!("cli driver: wait for agent {:?}: {e}", agent.id)))
+        let (out, report) =
+            waited.map_err(|e| Error(format!("cli driver: wait for agent {:?}: {e}", agent.id)))?;
+        // This host keeps no progress record, so what the end of the session was sent to or left
+        // is said on this process's error output, the log of the run that spawned it.
+        for line in report.lines("cli driver") {
+            rigger_process::whole_line::say(format_args!("{line}"));
+        }
+        Ok(out)
     }
 
     /// Launch `agent` as the session `opts` asks for and return the exited process with the

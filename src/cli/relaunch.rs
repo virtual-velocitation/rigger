@@ -161,6 +161,12 @@ struct DriverRecord {
     /// When the relaunch that started this driver was made, in seconds since the Unix epoch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     revived_at: Option<u64>,
+    /// The driver's control group as it read when the driver started
+    /// ([`rigger_process::os_process::cgroup`]), so a later driver's cwd reaps end what this one
+    /// left in its unit ([`rigger_process::reap::record_driver_cgroup`]). `None` on an OS without
+    /// control groups, where it could not be read, and in a record an older driver wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cgroup: Option<String>,
 }
 
 impl DriverRecord {
@@ -184,6 +190,16 @@ fn a_relaunch_is_starting(rigger_dir: &Path) -> bool {
         .ok()
         .and_then(|text| serde_json::from_str::<DriverRecord>(&text).ok())
         .is_some_and(|record| record.starting(now_secs()))
+}
+
+/// The control group the driver before this one recorded as it started, read from its record
+/// `prior` before this driver overwrites it, or why there is none.
+fn recorded_cgroup(prior: Option<&DriverRecord>) -> Result<String, String> {
+    let prior = prior.ok_or("the step lock held no earlier driver's record")?;
+    prior
+        .cgroup
+        .clone()
+        .ok_or_else(|| "the earlier driver's record names no cgroup".to_string())
 }
 
 /// Seconds since the Unix epoch, now.
@@ -221,6 +237,7 @@ impl KeptRecord {
             .contents()
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok());
+        rigger_process::reap::record_driver_cgroup(recorded_cgroup(prior.as_ref()));
         KeptRecord {
             _interrupt: empty_on_interrupt(lock.file()),
             lock,
@@ -323,6 +340,7 @@ impl KeptRecord {
             credentials: credentials_had(Some(parsed)),
             relaunched_at: None,
             revived_at,
+            cgroup: rigger_process::os_process::cgroup(std::process::id()),
         };
         let written = serde_json::to_string(&record)
             .map_err(std::io::Error::other)
@@ -832,6 +850,7 @@ mod tests {
                 credentials: BTreeSet::new(),
                 relaunched_at: None,
                 revived_at: None,
+                cgroup: None,
             };
             std::fs::write(
                 dir.path().join("step.lock"),
@@ -874,6 +893,67 @@ mod tests {
             .map(|var| ((*var).to_string(), std::env::var_os(var)))
             .collect();
         assert_eq!(record.env, expected);
+    }
+
+    /// A kept record holds the control group the driver runs in, as this process reads its own.
+    #[test]
+    fn a_kept_record_holds_the_cgroup_the_driver_runs_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let kept = KeptRecord::hold(acquire_step_lock(dir.path()).unwrap());
+        kept.keep(&RunArgs::default(), dir.path(), dir.path(), "a-run");
+        let record: DriverRecord = serde_json::from_str(&kept.lock.contents().unwrap()).unwrap();
+        assert_eq!(
+            record.cgroup,
+            rigger_process::os_process::cgroup(std::process::id())
+        );
+    }
+
+    /// A driver reads the control group the driver before it recorded from the record that
+    /// driver left in the step lock, and says why there is none: an emptied lock, a record that
+    /// does not parse, or one that names no control group.
+    #[test]
+    fn a_driver_reads_the_cgroup_the_driver_before_it_recorded() {
+        let left = |cgroup: Option<&str>| {
+            serde_json::to_string(&DriverRecord {
+                dir: PathBuf::from("/home/dev/project/.rigger"),
+                cwd: PathBuf::from("/home/dev/project"),
+                args: vec!["run".into(), "--adopt".into(), "a-run".into()],
+                bin: None,
+                run: "a-run".into(),
+                env: BTreeMap::new(),
+                credentials: BTreeSet::new(),
+                relaunched_at: None,
+                revived_at: None,
+                cgroup: cgroup.map(str::to_string),
+            })
+            .unwrap()
+        };
+        let scope = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-term-3.scope\n";
+        let none = || Err("the step lock held no earlier driver's record".to_string());
+        let rows: [(&str, String, Result<String, String>); 4] = [
+            ("an emptied lock", String::new(), none()),
+            (
+                "a record that does not parse",
+                "not a record".into(),
+                none(),
+            ),
+            (
+                "a record that names no cgroup",
+                left(None),
+                Err("the earlier driver's record names no cgroup".to_string()),
+            ),
+            (
+                "a record that names one",
+                left(Some(scope)),
+                Ok(scope.to_string()),
+            ),
+        ];
+        for (name, text, expected) in rows {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("step.lock"), text).unwrap();
+            let kept = KeptRecord::hold(acquire_step_lock(dir.path()).unwrap());
+            assert_eq!(recorded_cgroup(kept.prior.as_ref()), expected, "{name}");
+        }
     }
 
     /// A relaunch starts the driver on the PATH the driver that died found its tools on, not the
@@ -1121,6 +1201,7 @@ mod tests {
                 credentials: BTreeSet::new(),
                 relaunched_at: None,
                 revived_at: None,
+                cgroup: None,
             })
             .unwrap()
         };
