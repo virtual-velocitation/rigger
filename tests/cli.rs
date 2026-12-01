@@ -22722,6 +22722,19 @@ const USING_RIGGER_PROJECT_COPY: &str =
 const USING_RIGGER_EDITED_PROJECT_COPY: &str =
     "---\nname: using-rigger\ndescription: a project's own using-rigger\n---\nOur new discipline.\n";
 
+/// What a `rigger setup` in `root` prints when `changes` are the only change lines it reports:
+/// its version line, `changes`, and the orientation block that ended `first`, the report of the
+/// setup that provisioned `root`.
+fn setup_report(root: &Path, first: &str, changes: &str) -> String {
+    let orientation = &first[first
+        .find("to drive a run")
+        .expect("a setup that reports a change ends with its orientation block")..];
+    format!(
+        "{}{changes}{orientation}",
+        run_rigger_ok(root, &["version"])
+    )
+}
+
 /// Spec 121, criterion 14 (the shadow's setup report lines, end to end). Given a project `rigger
 /// setup` already provisioned, when its own `using-rigger` copy lands under `.rigger/skills/` and
 /// the operator reruns `rigger setup`, then the copy replaces the installed shipped render and
@@ -22742,9 +22755,12 @@ fn assert_setup_reruns_beside_a_shadow(edit: (&str, Option<&str>), installed: Op
         )
     };
     let (first, shipped) = setup();
-    let orientation = &first[first
-        .find("to drive a run")
-        .expect("a setup that reports a change ends with its orientation block")..];
+    let refreshed = setup_report(
+        root,
+        &first,
+        "refreshed the drifted using-rigger skill (.claude/skills/using-rigger/SKILL.md) to \
+         match this rigger build\n",
+    );
     common::fixtures::write_files(
         root,
         &[(USING_RIGGER_PROJECT_COPY_REL, USING_RIGGER_PROJECT_COPY)],
@@ -22762,11 +22778,7 @@ fn assert_setup_reruns_beside_a_shadow(edit: (&str, Option<&str>), installed: Op
     }
     let report = match installed {
         Some(_) => String::new(),
-        None => format!(
-            "{}refreshed the drifted using-rigger skill (.claude/skills/using-rigger/SKILL.md) to \
-             match this rigger build\n{orientation}",
-            run_rigger_ok(root, &["version"])
-        ),
+        None => refreshed,
     };
     assert_eq!(
         setup(),
@@ -32580,9 +32592,10 @@ fn prime_and_instructions_beside_a_store_or_a_layer_in_a_subdirectory_report_the
 
 /// Spec 120's THE LAYER ROOT, a project below the repository root: given a git repository whose
 /// root holds one operator layer and whose subdirectory is a project `rigger init` set up, holding
-/// the named-entry fixture, when the operator runs `rigger instructions`, `rigger validate` and
-/// `rigger prime` in that project and the two reporters in a directory below it, then each reports
-/// that project's layer, the one `rigger validate` reports there, never the repository root's.
+/// the named-entry fixture in place of the file init scaffolded, when the operator runs `rigger
+/// instructions`, `rigger validate` and `rigger prime` in that project and the two reporters in a
+/// directory below it, then each reports that project's layer, the one `rigger validate` reports
+/// there, never the repository root's.
 #[test]
 fn prime_and_instructions_in_a_project_below_the_repository_root_report_that_project_s_layer() {
     use common::cli::{
@@ -32596,6 +32609,7 @@ fn prime_and_instructions_in_a_project_below_the_repository_root_report_that_pro
     write_operator_layer(repo.path(), &house_and_team_operator_layer());
     let project = subdirectory_of(repo.path());
     run_rigger_ok(&project, &["init"]);
+    std::fs::remove_file(project.join(common::fixtures::MODEL_GUIDANCE_REL)).unwrap();
     write_operator_layer(&project, &shadowing_operator_layer());
     assert_reporters_name_the_shadowing_layer_states(&project);
     assert_reporters_in(&subdirectory_of(&project), &[]);
@@ -32700,10 +32714,71 @@ fn init_scaffolds_the_instructions_readme_and_names_it() {
     // The README documents the layer; it is not itself an operator instruction.
     let (out, err, ok) = run_rigger(root, &["instructions"]);
     assert!(ok, "`rigger instructions` must succeed; stderr:\n{err}");
-    assert!(
-        out.contains("(none)"),
-        "the scaffolded README is not injected as an instruction; got:\n{out}"
+    assert_eq!(
+        out,
+        common::fixtures::rendered_scaffolded_layer(),
+        "the scaffolded README is not injected as an instruction"
     );
+}
+
+/// Spec 136's THE GUIDANCE: given a project with no `.rigger/`, when the operator runs `rigger
+/// init` or `rigger setup`, then the verb names the `choosing-a-model.md` it wrote, and `rigger
+/// instructions` lists that file, holding this repository's copy, alone in the operator layer.
+#[test]
+fn a_scaffolded_project_s_operator_layer_lists_the_model_guidance() {
+    for verb in ["init", "setup"] {
+        let proj = temp_project();
+        let out = run_rigger_ok(proj.path(), &[verb]);
+        assert_eq!(
+            (
+                common::cli::lines_where(&out, |line| line.contains("choosing-a-model")),
+                run_rigger_ok(proj.path(), &["instructions"]),
+            ),
+            (
+                vec![common::fixtures::MODEL_GUIDANCE_LINE],
+                common::fixtures::rendered_scaffolded_layer(),
+            ),
+            "rigger {verb}'s report of the file, then the layer `rigger instructions` prints"
+        );
+    }
+}
+
+/// Spec 136's THE GUIDANCE in a project that is already set up: given a project `rigger init` or
+/// `rigger setup` provisioned, when the operator deletes `choosing-a-model.md` and runs the verb
+/// again, then this repository's copy is written back and is the one change the verb reports; and
+/// when the operator rewrites or empties the file instead, then the rerun leaves it as it is and
+/// reports no change.
+#[test]
+fn a_rerun_writes_back_only_a_deleted_model_guidance_and_reports_it() {
+    use common::cli::ALREADY_INITIALIZED;
+    use common::fixtures::{MODEL_GUIDANCE_LINE, MODEL_GUIDANCE_REL};
+    let shipped = repo_text(MODEL_GUIDANCE_REL);
+    let written = format!("{MODEL_GUIDANCE_LINE}\n");
+    for (verb, unchanged) in [("init", ALREADY_INITIALIZED), ("setup", "")] {
+        for left in [None, Some("Our own.\n"), Some("")] {
+            let proj = temp_project();
+            let root = proj.path();
+            let first = run_rigger_ok(root, &[verb]);
+            let guidance = root.join(MODEL_GUIDANCE_REL);
+            match left {
+                None => std::fs::remove_file(&guidance).unwrap(),
+                Some(text) => std::fs::write(&guidance, text).unwrap(),
+            }
+            let printed = match left {
+                Some(_) => unchanged.to_string(),
+                None if verb == "init" => written.clone(),
+                None => setup_report(root, &first, &written),
+            };
+            assert_eq!(
+                (
+                    run_rigger_ok(root, &[verb]),
+                    std::fs::read_to_string(&guidance).ok()
+                ),
+                (printed, Some(left.map_or(shipped.clone(), str::to_string))),
+                "rigger {verb}'s report and the guidance it leaves, rerun over {left:?}"
+            );
+        }
+    }
 }
 
 /// Given a store holding derived duplicates the derived reset would shed, a `graph.db` that owes
