@@ -23,11 +23,13 @@
 //! the protocol's framing and contract alone and stating none of the policy.
 //!
 //! Spec 136, THE PLANNER STATES EACH AGENT'S CHOICE, over the same gate: the conductor's tests fold
-//! proposals they append and render the critique prompt over stages they build. What this file adds
-//! is that a proposal's `run_at` reaches the log through the real record courier as the planner
-//! wrote it, that each round's adversary and adjudicator are served the choices the run took from
-//! it, across the refine a reject drives, and that a second `rigger run` over the same store, the
-//! hold the failed re-plan left released, serves the third round the choices the log holds.
+//! proposals they append, render the critique prompt over stages they build and look for rules in
+//! the task a stub driver's re-plan receives. What this file adds is that a proposal's `run_at`
+//! reaches the log through the real record courier as the planner wrote it, that the re-plan's task
+//! opens with the reject and the whole re-emit contract, `run_at` included, that each round's
+//! adversary and adjudicator are served the choices the run took from the proposal and then from
+//! the refine the reject drives, and that a second `rigger run` over the same store, the hold the
+//! failed re-plan left released, serves the third round the choices the log holds.
 //!
 //! The critique rows are each round's adversary and adjudicator: the first round's for the prompt
 //! no reject precedes, the re-plan round's for the prompt that opens with the reject. Of the third
@@ -48,7 +50,7 @@ use common::fixtures::{
     critique_reject, dag_critique_prompt_stating, markdown_section, payloads_of_type,
     plan_protocol_text, policy_counts, read_text, served_task, stand_in_launches,
     DAG_DISJOINT_OVERLAP, DAG_PRIOR_REJECT_HEADER, NO_CHOICE_STATED, RECORD_EACH_LAUNCH,
-    WHEN_YOU_CRITIQUE_HEADING, WIDGET_CRITERION, WIDGET_UNIT,
+    REPLAN_CHOICE_RULES, WHEN_YOU_CRITIQUE_HEADING, WIDGET_CRITERION, WIDGET_UNIT,
 };
 use common::repo::repo_text;
 use rigger::conductor::TYPE_UNIT_PROPOSED;
@@ -255,6 +257,24 @@ fn expected_tasks(root: &Path, reject: &str, choices: [&str; 2]) -> [(&'static s
     ]
 }
 
+/// What a re-plan's task opens with after the reject line `reject`, ahead of the planner's own
+/// task: the reject, the revise sentence and what a re-emit does to the unit under its own id or a
+/// new one, its choices with it ([`REPLAN_CHOICE_RULES`]).
+fn expected_re_plan_opening(reject: &str) -> String {
+    let [own_id, new_id] = REPLAN_CHOICE_RULES;
+    format!(
+        "The plan-critique gate REJECTED your previous decomposition:\n{reject}\n\nRevise the unit \
+         DAG to resolve it, then re-emit your UnitProposed refinements. To REFINE an existing unit, \
+         re-emit it under its EXACT existing unit-id - the refinement UPDATES that unit in place: \
+         its criterion text, when given, becomes the unit's text, {own_id} The unit keeps the \
+         criterion it serves, so a re-emit naming a DIFFERENT criterion keeps the unit's text; use \
+         a NEW unit-id ONLY for a genuinely new or split unit. A NEW id serving a criterion \
+         replaces every unit an earlier pass proposed for it that this pass does not re-emit, so \
+         re-emitting a refinement under a NEW id drops the unit it meant to refine instead of \
+         refining it. {new_id}"
+    )
+}
+
 /// What a given does to a freshly scaffolded project before the verbs re-run.
 type Arrange = fn(&Path);
 
@@ -413,7 +433,8 @@ fn each_gate_spawn_is_served_its_own_persona_then_only_the_framing_and_the_outpu
 
 /// Given a project `rigger init` scaffolded whose planner proposes the widget unit with a `run_at`
 /// and whose re-plan refines it with its own or none, when the gate rejects and re-plans, the log
-/// holds both proposals as they were recorded and `rigger run` serves each round's adversary and
+/// holds both proposals as they were recorded, the re-plan's task opens with the reject and what a
+/// re-emit does to the unit's choices, and `rigger run` serves each round's adversary and
 /// adjudicator the unit's choices: the planner's, then the refine's laid over them per agent id, a
 /// malformed entry dropped. When the hold the failed second re-plan left is released and a later
 /// `rigger run` enters the gate with no planner to answer it, the round it launches is served the
@@ -471,7 +492,14 @@ fn each_round_is_served_the_choices_the_planner_stated_and_a_later_run_refolds_t
             }
             unit
         });
-        let (_, served) = served_over_a_proposal_and_its_refine(root, &reject, &proposed, &refined);
+        let ([_, (_, re_plan)], served) =
+            served_over_a_proposal_and_its_refine(root, &reject, &proposed, &refined);
+        let opening = expected_re_plan_opening(&reject);
+        assert_eq!(
+            re_plan.get(..opening.len()),
+            Some(opening.as_str()),
+            "{given}: the re-plan is told what its re-emit does to the unit's choices:\n{re_plan}"
+        );
         assert_eq!(
             served.map(|(_, task)| task),
             expected_tasks(root, &reject, choices).map(|(_, task)| framed(&task)),

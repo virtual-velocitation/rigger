@@ -17962,8 +17962,8 @@ mod tests {
         critique_reject, dag_critique_prompt, dag_critique_verdict_paragraph, keyed_index,
         keyed_payload, payloads_of_type, plan_protocol_text, policy_counts, run_log,
         spec_defect_halt_text, stop_records, the_stop_records, wave_lessons, DAG_DISJOINT_OVERLAP,
-        DAG_PRIOR_REJECT_HEADER, STOP_ESCALATED_KEY, STOP_LESSON_KEY, STOP_SPEC_DEFECT_KEY,
-        WIDGET_CRITERION,
+        DAG_PRIOR_REJECT_HEADER, REPLAN_CHOICE_RULES, STOP_ESCALATED_KEY, STOP_LESSON_KEY,
+        STOP_SPEC_DEFECT_KEY, WIDGET_CRITERION,
     };
     use crate::test_support::{
         critique_stage, fan_out_stage, plan_stage, review_stage_cfg, workflow_cfg,
@@ -61654,13 +61654,7 @@ stage "implement" adjudicator "adj" failed
             "the re-emit directive must reserve a NEW id for a genuinely new/split unit; got:\n{re_plan_prompt}"
         );
         // ...and what each kind of re-emit does to the choices the unit holds.
-        for rule in [
-            "its needs edges are replaced and its `run_at` is laid over the unit's. Needs left \
-             out are dropped, so a re-emit that changes only `run_at` restates them. An entry \
-             replaces that agent's earlier entry whole, and an agent id left out of `run_at` \
-             keeps its earlier entry.",
-            "A unit under a NEW id starts with only the `run_at` its own proposal states.\n\n",
-        ] {
+        for rule in REPLAN_CHOICE_RULES {
             assert!(
                 re_plan_prompt.contains(rule),
                 "the re-emit directive must state {rule:?}; got:\n{re_plan_prompt}"

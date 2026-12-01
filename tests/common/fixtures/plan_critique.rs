@@ -1,8 +1,9 @@
 //! Plan-critique fixtures: the widget unit a scripted planner proposes, the planning policy the
 //! planner persona states in place of the plan protocol, the plan protocol a planner's task closes
-//! with, the whole DAG critique prompt, the disjoint overlap text, the line a re-plan round opens with and the verdict
-//! paragraph it is spelled from, the adjudicator's reject line and the records a spec-defect stop
-//! appends (spec 112, criterion 5).
+//! with, what a re-plan's directive says of a unit's choices, the whole DAG critique prompt, the
+//! disjoint overlap text, the line a re-plan round opens with, what a unit with no choice states and
+//! the verdict paragraph it is spelled from, the adjudicator's reject line and the records a
+//! spec-defect stop appends (spec 112, criterion 5).
 
 use rigger::conductor::{META_REPLAY_KEY, TYPE_SPEC_DEFECT};
 use rigger::contextgraph::TYPE_LESSON_LEARNED;
@@ -87,6 +88,16 @@ pub fn plan_protocol_text(implementer: &str, agents: &[&str], criteria: &str) ->
          {criteria}\n"
     )
 }
+
+/// What a re-plan's directive says each kind of re-emit does to the needs and choices its unit
+/// holds, in the directive's order: one under the unit's own id, then one under a new id.
+pub const REPLAN_CHOICE_RULES: [&str; 2] = [
+    "its needs edges are replaced and its `run_at` is laid over the unit's. Needs left \
+     out are dropped, so a re-emit that changes only `run_at` restates them. An entry \
+     replaces that agent's earlier entry whole, and an agent id left out of `run_at` \
+     keeps its earlier entry.",
+    "A unit under a NEW id starts with only the `run_at` its own proposal states.\n\n",
+];
 
 /// The verdict paragraph every round of the DAG critique prompt closes with: its cause contract
 /// asks for `spec-ambiguity` - the cause the spec-defect stop reads, spelled here as the
