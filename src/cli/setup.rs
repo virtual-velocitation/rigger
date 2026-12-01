@@ -5866,9 +5866,9 @@ mod tests {
     }
 
     /// Spec 125's THE TEMPLATE ROOT IS THE CONSUMER'S: what the binary scaffolds with no template
-    /// root - the gateless workflow, every `SCAFFOLD_AGENTS` seed and every `HELPER_AGENTS`
-    /// helper, the seeds and helpers read through the shipped-text helper by label - spells no
-    /// marker of the MARKERS rule.
+    /// root - the gateless workflow, every `SCAFFOLD_AGENTS` seed, every `HELPER_AGENTS` helper
+    /// and the model guidance, all but the workflow read through the shipped-text helper by label -
+    /// spells no marker of the MARKERS rule.
     #[test]
     fn the_scaffold_a_project_gets_with_no_template_root_names_no_language() {
         let mut texts: Vec<(String, String)> = vec![(
@@ -5876,12 +5876,14 @@ mod tests {
             scaffold_workflow(None),
         )];
         texts.extend(every_shipped_agent_text().into_iter().filter(|(at, _)| {
-            at.starts_with("SCAFFOLD_AGENTS ") || at.starts_with("HELPER_AGENTS ")
+            at.starts_with("SCAFFOLD_AGENTS ")
+                || at.starts_with("HELPER_AGENTS ")
+                || at.starts_with("SCAFFOLD_MODEL_GUIDANCE ")
         }));
         assert_eq!(
             texts.len(),
-            1 + SCAFFOLD_AGENTS.len() + hooks::HELPER_AGENTS.len(),
-            "the gateless workflow, every seed and every helper are read"
+            1 + SCAFFOLD_AGENTS.len() + hooks::HELPER_AGENTS.len() + 1,
+            "the gateless workflow, every seed, every helper and the model guidance are read"
         );
         assert_eq!(
             texts_hit_by(&texts, language_marker_hits),
@@ -7132,6 +7134,64 @@ mod tests {
         }
         let rerun = init_project(dir.path(), &repo_sets()).expect("a rerun must succeed");
         assert!(!rerun.changed(), "a rerun rewrites no helper");
+    }
+
+    /// Spec 136's THE GUIDANCE: scaffolding writes `.rigger/instructions/choosing-a-model.md`
+    /// where it is absent, byte for byte this repository's copy, and its summary names the write;
+    /// it keeps an existing file, an emptied one included, and reports nothing.
+    #[test]
+    fn scaffolding_writes_the_model_guidance_where_it_is_absent_and_reports_the_write() {
+        const GUIDANCE: &str = ".rigger/instructions/choosing-a-model.md";
+        const REPORTED: &str = "scaffolded .rigger/instructions/choosing-a-model.md";
+        let committed = read_text(&repo().join(GUIDANCE));
+        // (given, what becomes of the scaffolded project's instruction directory, the guidance
+        // the rerun leaves, the lines its summary holds)
+        type Row<'a> = (&'a str, fn(&Path), &'a str, &'a [&'a str]);
+        let rows: [Row; 4] = [
+            (
+                "no instruction directory",
+                |dir| std::fs::remove_dir_all(dir).unwrap(),
+                &committed,
+                &["scaffolded .rigger/instructions/README.md", REPORTED],
+            ),
+            (
+                "the guidance alone absent",
+                |dir| std::fs::remove_file(dir.join("choosing-a-model.md")).unwrap(),
+                &committed,
+                &[REPORTED],
+            ),
+            (
+                "the project's own text",
+                |dir| std::fs::write(dir.join("choosing-a-model.md"), "Our own.\n").unwrap(),
+                "Our own.\n",
+                &[],
+            ),
+            (
+                "an emptied file",
+                |dir| std::fs::write(dir.join("choosing-a-model.md"), "").unwrap(),
+                "",
+                &[],
+            ),
+        ];
+        for (given, arrange, kept, reported) in rows {
+            let dir = tempfile::tempdir().unwrap();
+            init_project(dir.path(), &[]).expect("init must scaffold");
+            arrange(&dir.path().join(".rigger/instructions"));
+            let rerun = init_project(dir.path(), &[]).expect("a rerun must succeed");
+            assert_eq!(
+                (
+                    std::fs::read_to_string(dir.path().join(GUIDANCE)).ok(),
+                    scaffold_summary_lines(&rerun),
+                    rerun.changed(),
+                ),
+                (
+                    Some(kept.to_string()),
+                    reported.iter().map(|line| line.to_string()).collect(),
+                    !reported.is_empty(),
+                ),
+                "{given}: the guidance, the summary and whether the rerun changed the project"
+            );
+        }
     }
 
     /// Spec 120's THE SCAFFOLDED README DOCUMENTS THE OVERRIDE: the README `init` scaffolds

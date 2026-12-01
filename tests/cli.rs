@@ -32304,9 +32304,10 @@ fn prime_and_instructions_beside_a_store_or_a_layer_in_a_subdirectory_report_the
 
 /// Spec 120's THE LAYER ROOT, a project below the repository root: given a git repository whose
 /// root holds one operator layer and whose subdirectory is a project `rigger init` set up, holding
-/// the named-entry fixture, when the operator runs `rigger instructions`, `rigger validate` and
-/// `rigger prime` in that project and the two reporters in a directory below it, then each reports
-/// that project's layer, the one `rigger validate` reports there, never the repository root's.
+/// the named-entry fixture in place of the file init scaffolded, when the operator runs `rigger
+/// instructions`, `rigger validate` and `rigger prime` in that project and the two reporters in a
+/// directory below it, then each reports that project's layer, the one `rigger validate` reports
+/// there, never the repository root's.
 #[test]
 fn prime_and_instructions_in_a_project_below_the_repository_root_report_that_project_s_layer() {
     use common::cli::{
@@ -32320,6 +32321,7 @@ fn prime_and_instructions_in_a_project_below_the_repository_root_report_that_pro
     write_operator_layer(repo.path(), &house_and_team_operator_layer());
     let project = subdirectory_of(repo.path());
     run_rigger_ok(&project, &["init"]);
+    std::fs::remove_file(project.join(".rigger/instructions/choosing-a-model.md")).unwrap();
     write_operator_layer(&project, &shadowing_operator_layer());
     assert_reporters_name_the_shadowing_layer_states(&project);
     assert_reporters_in(&subdirectory_of(&project), &[]);
@@ -32424,10 +32426,33 @@ fn init_scaffolds_the_instructions_readme_and_names_it() {
     // The README documents the layer; it is not itself an operator instruction.
     let (out, err, ok) = run_rigger(root, &["instructions"]);
     assert!(ok, "`rigger instructions` must succeed; stderr:\n{err}");
-    assert!(
-        out.contains("(none)"),
-        "the scaffolded README is not injected as an instruction; got:\n{out}"
+    assert_eq!(
+        out,
+        common::fixtures::rendered_scaffolded_layer(),
+        "the scaffolded README is not injected as an instruction"
     );
+}
+
+/// Spec 136's THE GUIDANCE: given a project with no `.rigger/`, when the operator runs `rigger
+/// init` or `rigger setup`, then the verb names the `choosing-a-model.md` it wrote, and `rigger
+/// instructions` lists that file, holding this repository's copy, alone in the operator layer.
+#[test]
+fn a_scaffolded_project_s_operator_layer_lists_the_model_guidance() {
+    for verb in ["init", "setup"] {
+        let proj = temp_project();
+        let out = run_rigger_ok(proj.path(), &[verb]);
+        assert_eq!(
+            (
+                common::cli::lines_where(&out, |line| line.contains("choosing-a-model")),
+                run_rigger_ok(proj.path(), &["instructions"]),
+            ),
+            (
+                vec!["scaffolded .rigger/instructions/choosing-a-model.md"],
+                common::fixtures::rendered_scaffolded_layer(),
+            ),
+            "rigger {verb}'s report of the file, then the layer `rigger instructions` prints"
+        );
+    }
 }
 
 /// Given a store holding derived duplicates the derived reset would shed, a `graph.db` that owes

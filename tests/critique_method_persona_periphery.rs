@@ -46,9 +46,9 @@ use common::cli::{
     run_rigger_envs_ok, run_rigger_ok, temp_repoless_project, widget_unit, with_run_store,
 };
 use common::fixtures::{
-    assert_holds_its_critique_method, composed_system_prompt, critique_method_by_persona,
-    critique_reject, dag_critique_prompt_stating, markdown_section, payloads_of_type,
-    plan_protocol_text, policy_counts, read_text, served_task, stand_in_launches,
+    assert_holds_its_critique_method, critique_method_by_persona, critique_reject,
+    dag_critique_prompt_stating, markdown_section, payloads_of_type, persona, plan_protocol_text,
+    policy_counts, read_text, scaffolded_operator_layer, served_task, stand_in_launches,
     DAG_DISJOINT_OVERLAP, DAG_PRIOR_REJECT_HEADER, NO_CHOICE_STATED, RECORD_EACH_LAUNCH,
     REPLAN_CHOICE_RULES, WHEN_YOU_CRITIQUE_HEADING, WIDGET_CRITERION, WIDGET_UNIT,
 };
@@ -95,6 +95,13 @@ fn scaffolded_project() -> tempfile::TempDir {
 /// The text of `root`'s agent definition `file`.
 fn agent_text(root: &Path, file: &str) -> String {
     read_text(&rigger_file(root, &format!("agents/{file}")))
+}
+
+/// The system prompt a spawn of the agent defined by `agent_file` receives in a project `rigger
+/// init` scaffolded: the persona it parses to, composed with the built-in layer and the operator
+/// layer the verb wrote.
+fn scaffolded_system_prompt(agent_file: &str) -> String {
+    rigger::instructions::compose(&persona(agent_file), &scaffolded_operator_layer())
 }
 
 /// Rewrite the first `from` in `root`'s workflow as `to`; the workflow `rigger init` wrote holds
@@ -350,7 +357,7 @@ fn each_planner_spawn_is_served_the_planning_policy_by_its_persona_and_none_by_i
             [1; 6],
             "{given}: the planner states each planning-policy sentence once:\n{planner}"
         );
-        let system = composed_system_prompt(&planner);
+        let system = scaffolded_system_prompt(&planner);
         let reject = critique_reject("decomposition-conflict", &["adv-1"]);
         let (served, _) = served_over_a_reject_and_its_re_plan(root, &reject);
         for (spawn, (served_system, task)) in ["plan/implementer#0", "plan/replan#1"]
@@ -421,7 +428,7 @@ fn each_gate_spawn_is_served_its_own_persona_then_only_the_framing_and_the_outpu
         let (_, served) = served_over_a_reject_and_its_re_plan(root, &reject);
         let tasks = expected_tasks(root, &reject, [NO_CHOICE_STATED; 2]);
         for (((file, task), served), spawn) in tasks.into_iter().zip(served).zip(GATE_SPAWNS) {
-            let system = composed_system_prompt(&agent_text(root, file));
+            let system = scaffolded_system_prompt(&agent_text(root, file));
             assert_eq!(
                 (served.0.trim_end(), served.1),
                 (system.trim_end(), framed(&task)),

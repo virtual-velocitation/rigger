@@ -261,6 +261,7 @@ fn init_from_this_repositorys_root_writes_the_rust_set_and_nothing_of_its_crates
         [
             script,
             ".rigger/instructions/README.md",
+            ".rigger/instructions/choosing-a-model.md",
             ".rigger/project.id",
             ".rigger/workflow.yml",
             "Cargo.toml",
