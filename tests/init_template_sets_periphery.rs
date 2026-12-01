@@ -20,7 +20,7 @@ use crate::common;
 use common::cli::{build_report_lines, UNDECLARED_BUILD_REPORT};
 use common::cli::{
     cargo_project, failure_line, loaded_config, refusal_line, run_rigger, run_rigger_ok,
-    temp_project, wall_clock_advisory_lines,
+    temp_project, wall_clock_advisory_lines, ALREADY_INITIALIZED,
 };
 use common::cli::{config_valid_lines, fresh_scaffold_valid_line};
 use common::fixtures::REFUSED_DECLARATIONS;
@@ -52,9 +52,6 @@ const NO_ROOT_LINE: &str = "no template root was given (--template <dir>), so \
 
 /// The line one written set file gets, for each path the Rust set lists, in listed order.
 const RUST_SET_FILE_LINES: [&str; 1] = ["scaffolded .rigger/gates/red-before-green.sh"];
-
-/// What a rerun with nothing left to scaffold prints, in full.
-const ALREADY_INITIALIZED: &str = "rigger init: already initialized; nothing to scaffold\n";
 
 /// The lines of `out` that report the workflow, the gate template set, or a scaffolded path
 /// under `.rigger/gates/`, in printed order - the slice of the init report this criterion owns.

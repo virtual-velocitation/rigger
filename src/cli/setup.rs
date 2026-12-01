@@ -7162,8 +7162,9 @@ mod tests {
     /// it keeps an existing file, an emptied one included, and reports nothing.
     #[test]
     fn scaffolding_writes_the_model_guidance_where_it_is_absent_and_reports_the_write() {
-        const GUIDANCE: &str = ".rigger/instructions/choosing-a-model.md";
-        const REPORTED: &str = "scaffolded .rigger/instructions/choosing-a-model.md";
+        use crate::test_support::{
+            MODEL_GUIDANCE_LINE as REPORTED, MODEL_GUIDANCE_REL as GUIDANCE,
+        };
         let committed = read_text(&repo().join(GUIDANCE));
         // (given, what becomes of the scaffolded project's instruction directory, the guidance
         // the rerun leaves, the lines its summary holds)

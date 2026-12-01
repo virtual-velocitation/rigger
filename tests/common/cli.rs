@@ -2707,6 +2707,9 @@ pub fn fresh_scaffold_valid_line(gates: usize) -> String {
     format!("config valid: 7 agents, 4 stages, {gates} gates")
 }
 
+/// What a `rigger init` with nothing left to scaffold prints, in full.
+pub const ALREADY_INITIALIZED: &str = "rigger init: already initialized; nothing to scaffold\n";
+
 /// The lines of `text` that `keep` admits, in order: the one picker of the lines a command
 /// printed that a test compares.
 pub fn lines_where(text: &str, keep: impl Fn(&str) -> bool) -> Vec<&str> {

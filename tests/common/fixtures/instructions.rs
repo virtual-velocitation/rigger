@@ -14,8 +14,9 @@
 //! built-in, the non-empty bodies that still switch a built-in off, two operator files that shadow
 //! nothing, the layers `rigger instructions` prints, the persona an agent definition parses to,
 //! the system prompt a spawn with no operator layer is composed to, and the composed prompt
-//! spelled section by section; an operator instruction file by name and body; the operator layer
-//! of a project `rigger init` or `rigger setup` scaffolded; and the named-entry operator layer the
+//! spelled section by section; an operator instruction file by name and body; where a project
+//! keeps the model guidance, the line that reports its write and the operator layer of a project
+//! `rigger init` or `rigger setup` scaffolded; and the named-entry operator layer the
 //! instruction reporters are read over, with what `rigger instructions`, `rigger validate` and
 //! `rigger prime` report on it.
 
@@ -493,6 +494,12 @@ fn rendered_beside_the_shadowing_entries(communication: &str, tail: &str) -> Str
         builtin_body("engineering-principles").trim_end()
     )
 }
+
+/// Where a project keeps the model guidance, relative to its root.
+pub const MODEL_GUIDANCE_REL: &str = ".rigger/instructions/choosing-a-model.md";
+
+/// The line that reports the guidance was written.
+pub const MODEL_GUIDANCE_LINE: &str = "scaffolded .rigger/instructions/choosing-a-model.md";
 
 /// The operator layer of a project `rigger init` or `rigger setup` scaffolded:
 /// `choosing-a-model` alone, holding this repository's own copy of it.

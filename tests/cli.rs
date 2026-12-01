@@ -22446,6 +22446,19 @@ const USING_RIGGER_PROJECT_COPY: &str =
 const USING_RIGGER_EDITED_PROJECT_COPY: &str =
     "---\nname: using-rigger\ndescription: a project's own using-rigger\n---\nOur new discipline.\n";
 
+/// What a `rigger setup` in `root` prints when `changes` are the only change lines it reports:
+/// its version line, `changes`, and the orientation block that ended `first`, the report of the
+/// setup that provisioned `root`.
+fn setup_report(root: &Path, first: &str, changes: &str) -> String {
+    let orientation = &first[first
+        .find("to drive a run")
+        .expect("a setup that reports a change ends with its orientation block")..];
+    format!(
+        "{}{changes}{orientation}",
+        run_rigger_ok(root, &["version"])
+    )
+}
+
 /// Spec 121, criterion 14 (the shadow's setup report lines, end to end). Given a project `rigger
 /// setup` already provisioned, when its own `using-rigger` copy lands under `.rigger/skills/` and
 /// the operator reruns `rigger setup`, then the copy replaces the installed shipped render and
@@ -22466,9 +22479,12 @@ fn assert_setup_reruns_beside_a_shadow(edit: (&str, Option<&str>), installed: Op
         )
     };
     let (first, shipped) = setup();
-    let orientation = &first[first
-        .find("to drive a run")
-        .expect("a setup that reports a change ends with its orientation block")..];
+    let refreshed = setup_report(
+        root,
+        &first,
+        "refreshed the drifted using-rigger skill (.claude/skills/using-rigger/SKILL.md) to \
+         match this rigger build\n",
+    );
     common::fixtures::write_files(
         root,
         &[(USING_RIGGER_PROJECT_COPY_REL, USING_RIGGER_PROJECT_COPY)],
@@ -22486,11 +22502,7 @@ fn assert_setup_reruns_beside_a_shadow(edit: (&str, Option<&str>), installed: Op
     }
     let report = match installed {
         Some(_) => String::new(),
-        None => format!(
-            "{}refreshed the drifted using-rigger skill (.claude/skills/using-rigger/SKILL.md) to \
-             match this rigger build\n{orientation}",
-            run_rigger_ok(root, &["version"])
-        ),
+        None => refreshed,
     };
     assert_eq!(
         setup(),
@@ -32321,7 +32333,7 @@ fn prime_and_instructions_in_a_project_below_the_repository_root_report_that_pro
     write_operator_layer(repo.path(), &house_and_team_operator_layer());
     let project = subdirectory_of(repo.path());
     run_rigger_ok(&project, &["init"]);
-    std::fs::remove_file(project.join(".rigger/instructions/choosing-a-model.md")).unwrap();
+    std::fs::remove_file(project.join(common::fixtures::MODEL_GUIDANCE_REL)).unwrap();
     write_operator_layer(&project, &shadowing_operator_layer());
     assert_reporters_name_the_shadowing_layer_states(&project);
     assert_reporters_in(&subdirectory_of(&project), &[]);
@@ -32447,7 +32459,7 @@ fn a_scaffolded_project_s_operator_layer_lists_the_model_guidance() {
                 run_rigger_ok(proj.path(), &["instructions"]),
             ),
             (
-                vec!["scaffolded .rigger/instructions/choosing-a-model.md"],
+                vec![common::fixtures::MODEL_GUIDANCE_LINE],
                 common::fixtures::rendered_scaffolded_layer(),
             ),
             "rigger {verb}'s report of the file, then the layer `rigger instructions` prints"
