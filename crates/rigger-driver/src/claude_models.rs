@@ -4,6 +4,85 @@
 //! result and no error of this module holds. `rigger run` reads them once as it starts, so a
 //! planner is told what the host offers now.
 
+use std::time::{Duration, Instant};
+
+use serde::Deserialize;
+
+use crate::claude_auth::{printed, SessionHost};
+use crate::driver::claude_code::isolated_args;
+
+use rigger_domain::agent::HostModel;
+
+/// The request the host answers with what it offers. It is no user message, so no turn runs.
+const INITIALIZE: &str =
+    r#"{"type":"control_request","request_id":"r1","request":{"subtype":"initialize"}}"#;
+
+/// A line the host prints that answers a request with models. These structs name the only fields
+/// read of it.
+#[derive(Deserialize)]
+struct Line {
+    #[serde(rename = "type")]
+    kind: String,
+    response: Envelope,
+}
+
+/// The answer's envelope.
+#[derive(Deserialize)]
+struct Envelope {
+    response: Answer,
+}
+
+/// What the host answers with.
+#[derive(Deserialize)]
+struct Answer {
+    models: Vec<Model>,
+}
+
+/// One model of the answer, each field of which the host may leave out or state as null.
+#[derive(Deserialize)]
+struct Model {
+    value: Option<String>,
+    description: Option<String>,
+    #[serde(rename = "supportedEffortLevels")]
+    efforts: Option<Vec<String>>,
+}
+
+/// The models `host` offers, as its answer to [`INITIALIZE`] states them ([`parse`]). The host is
+/// started on [`isolated_args`], and what it prints is read for no longer than `bound`
+/// ([`printed`]). The error names the binary and why no models were read: it did not start, the
+/// request was not written, or it listed none by the bound.
+pub fn read(host: &SessionHost, bound: Duration) -> Result<Vec<HostModel>, String> {
+    let deadline = Instant::now() + bound;
+    printed(host, &isolated_args(), Some(INITIALIZE), deadline)
+        .map_err(|e| e.to_string())
+        .and_then(|text| parse(&text))
+        .map_err(|e| format!("the models read of `{}`: {e}", host.bin()))
+}
+
+/// The models the first answer in `printed` lists, in its order, leaving out each with no value;
+/// a description or an effort list it does not state is empty. An answer that leaves none is an
+/// error, whose one fixed text quotes nothing of `printed`.
+pub fn parse(printed: &str) -> Result<Vec<HostModel>, String> {
+    let models: Vec<HostModel> = printed
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Line>(line).ok())
+        .find(|line| line.kind == "control_response")
+        .into_iter()
+        .flat_map(|line| line.response.response.models)
+        .filter_map(|model| {
+            Some(HostModel {
+                value: model.value.filter(|value| !value.is_empty())?,
+                description: model.description.unwrap_or_default(),
+                efforts: model.efforts.unwrap_or_default(),
+            })
+        })
+        .collect();
+    if models.is_empty() {
+        return Err("it listed no models".to_string());
+    }
+    Ok(models)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

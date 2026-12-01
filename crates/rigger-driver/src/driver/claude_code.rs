@@ -1835,8 +1835,8 @@ impl AgentDriver for Driver<'_> {
 /// The task a hold probe's canary is given: the least a session can answer.
 pub const CANARY_TASK: &str = "Reply with the single word: ok";
 
-/// The canary's `--settings`: every hook off, the operator's own included.
-const CANARY_SETTINGS: &str = r#"{"disableAllHooks":true}"#;
+/// The `--settings` of [`isolated_args`]: every hook off, the operator's own included.
+const NO_HOOKS_SETTINGS: &str = r#"{"disableAllHooks":true}"#;
 
 impl HoldProbe for Driver<'_> {
     /// THE HOLD PROBE (spec 105 RELEASE): whether a launch on the hold `owed` probes would answer
@@ -1905,11 +1905,12 @@ impl HoldProbe for Driver<'_> {
     }
 }
 
-/// The hold probe's canary argv on `model`: [`stream_json_args`], then no tools, no MCP server
-/// (`--strict-mcp-config` with no config), no hooks ([`CANARY_SETTINGS`]), no session file and
-/// [`model_args`]. Never `--bare`, which reads no OAuth login and so would probe nothing the
+/// The argv the hold probe's canary ([`canary_args`]) and the models read
+/// ([`crate::claude_models::read`]) each start this host on: [`stream_json_args`], then no tools,
+/// no MCP server (`--strict-mcp-config` with no config), no hooks ([`NO_HOOKS_SETTINGS`]) and no
+/// session file. Never `--bare`, which reads no OAuth login and so would ask nothing the
 /// operator's sessions use.
-fn canary_args(model: &str) -> Vec<String> {
+pub(crate) fn isolated_args() -> Vec<String> {
     let mut args = stream_json_args();
     args.extend(
         [
@@ -1917,11 +1918,17 @@ fn canary_args(model: &str) -> Vec<String> {
             "",
             "--strict-mcp-config",
             "--settings",
-            CANARY_SETTINGS,
+            NO_HOOKS_SETTINGS,
             "--no-session-persistence",
         ]
         .map(str::to_string),
     );
+    args
+}
+
+/// The hold probe's canary argv on `model`: [`isolated_args`] and [`model_args`].
+fn canary_args(model: &str) -> Vec<String> {
+    let mut args = isolated_args();
     args.extend(model_args(model));
     args
 }

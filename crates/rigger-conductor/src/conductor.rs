@@ -63,7 +63,7 @@ pub use rigger_domain::agent::{
     SpawnOpts, TreeDuty, STORE_FAULT_MARKER, TYPE_UNIT_PROPOSED,
 };
 use rigger_domain::agent::{
-    in_producer_output, EMIT_REFUSED_MARKER, INTERRUPTED_MARKER, PARKED_MARKER,
+    in_producer_output, HostModel, EMIT_REFUSED_MARKER, INTERRUPTED_MARKER, PARKED_MARKER,
 };
 use rigger_domain::gate_channel::{GateChannel, GateReply, GateRequest, GATE_SOCKET_ENV};
 use rigger_domain::prompt_surface::{debug_escaped, fill};
@@ -13221,9 +13221,9 @@ impl RunCtx<'_> {
         self.template_shape().agent
     }
 
-    /// The planner's refine protocol, with the run's acceptance criteria, the implementer agent id
-    /// and the agent ids of a unit the fan-out template shapes filled in. Empty for a
-    /// non-producer stage.
+    /// The planner's refine protocol, with the run's acceptance criteria, the implementer agent id,
+    /// the agent ids of a unit the fan-out template shapes and the models the spawn host offers
+    /// filled in. Empty for a non-producer stage.
     fn plan_protocol(&self, st: &Stage) -> String {
         if !is_producer(st) {
             return String::new();
@@ -13231,7 +13231,12 @@ impl RunCtx<'_> {
         let unit_agents = self.cfg.workflow.unit_agent_ids(&self.template_shape());
         format!(
             "\n\n{}\n",
-            render_plan_protocol(&self.implementer_agent(), &unit_agents, &self.deps.criteria)
+            render_plan_protocol(
+                &self.implementer_agent(),
+                &unit_agents,
+                self.deps.spawn_host.offered.as_deref(),
+                &self.deps.criteria,
+            )
         )
     }
 
@@ -15035,7 +15040,14 @@ fn emit_protocol() -> String {
 /// slot holds the run's acceptance `criteria`, one line each ([`PLAN_NO_CRITERIA`] when there is
 /// none), `{implementer}` the `implementer` agent id the conductor assigned the baseline and
 /// `{agents}` the agent ids of a unit, `agents`, whose group is left out when there is none.
-fn render_plan_protocol(implementer: &str, agents: &[String], criteria: &[String]) -> String {
+/// After that group, a `{models}` slot holds what is stated of the `offered` models
+/// ([`host_models_block`]).
+fn render_plan_protocol(
+    implementer: &str,
+    agents: &[String],
+    offered: Option<&[HostModel]>,
+    criteria: &[String],
+) -> String {
     let criteria = if criteria.is_empty() {
         PLAN_NO_CRITERIA.to_string()
     } else {
@@ -15063,6 +15075,7 @@ fn render_plan_protocol(implementer: &str, agents: &[String], criteria: &[String
             PLAN_REAL_SPLIT,
             PLAN_UNIT_PROPOSED,
             unit_agents,
+            "{models}",
             PLAN_UNMATCHED,
             PLAN_CRITERIA_LEAD,
         ]
@@ -15070,9 +15083,37 @@ fn render_plan_protocol(implementer: &str, agents: &[String], criteria: &[String
         &[
             ("implementer", implementer),
             ("agents", &agents.join(", ")),
+            ("models", &host_models_block(offered)),
             ("criteria", &criteria),
         ],
     )
+}
+
+/// What a prompt states of the models the session host offers: [`HOST_MODELS_LEAD`] and one
+/// [`HOST_MODEL_ROW`] per model in the host's order, its text escaped so that it stays on its
+/// row, with [`HOST_MODEL_NO_EFFORTS`] for an empty effort list. [`HOST_MODELS_UNKNOWN`] where
+/// `offered` is None.
+fn host_models_block(offered: Option<&[HostModel]>) -> String {
+    let Some(models) = offered else {
+        return HOST_MODELS_UNKNOWN.to_string();
+    };
+    let mut block = HOST_MODELS_LEAD.to_string();
+    for model in models {
+        let efforts = if model.efforts.is_empty() {
+            HOST_MODEL_NO_EFFORTS.to_string()
+        } else {
+            escaped_list(&model.efforts)
+        };
+        block.push_str(&fill(
+            HOST_MODEL_ROW,
+            &[
+                ("value", &debug_escaped(&model.value)),
+                ("description", &debug_escaped(&model.description)),
+                ("efforts", &efforts),
+            ],
+        ));
+    }
+    block
 }
 
 /// A unit's `choices` as a prompt states them: each agent's [`DAG_CHOICE`] in agent-id order,
@@ -15483,12 +15524,12 @@ fn notes_block(notes: &[RunNote]) -> String {
     block
 }
 
-/// `paths` joined by `, `, each escaped ([`debug_escaped`]), so a newline in one cannot end
+/// `items` joined by `, `, each escaped ([`debug_escaped`]), so a newline in one cannot end
 /// the line that lists them.
-fn escaped_list(paths: &[String]) -> String {
-    paths
+fn escaped_list(items: &[String]) -> String {
+    items
         .iter()
-        .map(|path| debug_escaped(path))
+        .map(|item| debug_escaped(item))
         .collect::<Vec<_>>()
         .join(", ")
 }

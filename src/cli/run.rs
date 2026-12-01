@@ -1079,8 +1079,12 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
     }
     // The host values every spawn of this run carries, resolved once, after the run-branch
     // checkout, so the helper copies are the tree's the run drives and its definition pin folds,
-    // and a producer's output is the specs location the project declares.
-    let spawn_host = super::spawn_host(&cfg.workflow.defaults, Path::new(&repo))?;
+    // and a producer's output is the specs location the project declares. The models offered are
+    // read from the host this run launches, each time it starts; a failed read leaves them
+    // unknown and refuses nothing.
+    let mut spawn_host = super::spawn_host(&cfg.workflow.defaults, Path::new(&repo))?;
+    spawn_host.offered =
+        rigger::claude_models::read(&host, rigger::claude_version::READ_BOUND).ok();
     // Register this instance in the machine-global discovery registry (spec 50, criterion 2).
     // `rigger run` drives the WHOLE run in-process through a single `conductor::run` below, so the
     // held guard's heartbeat thread (not a one-shot register) is what keeps the entry from aging out

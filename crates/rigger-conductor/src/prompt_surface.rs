@@ -1,11 +1,12 @@
 //! The conductor's and the canary's prompt texts (spec 121, criterion 16), each one `pub const`
 //! whose doc comment opens with its class: the decision and finding protocols, the planner's
-//! refine protocol, the adjudicator's verdict contract, the retry, review-round and gate-evidence
-//! blocks, the grounding sections and their elision notes, the DAG critique and re-plan prompts,
-//! and the canary's review and adjudicator prompts. A renderer in `conductor.rs` or
-//! `canary_store.rs` formats from these through `fill` wherever a const carries a `{slot}`. The
-//! registry types and `fill` are `rigger_domain::prompt_surface`'s. The module holds the consts
-//! and their registry, [`prompt_groups`], both pure, so it compiles in every lane.
+//! refine protocol, the models the session host offers, the adjudicator's verdict contract, the
+//! retry, review-round and gate-evidence blocks, the grounding sections and their elision notes,
+//! the DAG critique and re-plan prompts, and the canary's review and adjudicator prompts. A
+//! renderer in `conductor.rs` or `canary_store.rs` formats from these through `fill` wherever a
+//! const carries a `{slot}`. The registry types and `fill` are `rigger_domain::prompt_surface`'s.
+//! The module holds the consts and their registry, [`prompt_groups`], both pure, so it compiles
+//! in every lane.
 
 /// CONTRACT: how an agent records a decision, the `rigger_emit` call and the `DecisionMade` JSON
 /// shape the conductor reads; every worker prompt carries it.
@@ -65,6 +66,20 @@ pub const PLAN_UNIT_PROPOSED: &str = "Propose each refinement by calling the rig
 /// fan-out template shapes; left out when it holds none.
 pub const PLAN_UNIT_AGENTS: &str = "A unit's `run_at` is keyed by these agent ids: {agents}. A \
      proposal that names another `agent` keys that agent's entry by its own id.\n";
+
+/// FRAMING: the lead-in to the models the session host offers, one [`HOST_MODEL_ROW`] each.
+pub const HOST_MODELS_LEAD: &str =
+    "The models the session host offers, as it states them, each with its effort levels:\n";
+
+/// FRAMING: one model the session host offers, its `{value}`, its `{description}` and its
+/// `{efforts}`, or [`HOST_MODEL_NO_EFFORTS`] where the host states none.
+pub const HOST_MODEL_ROW: &str = "- {value}: \"{description}\" (efforts: {efforts})\n";
+
+/// FRAMING: the efforts of a model the host states none for.
+pub const HOST_MODEL_NO_EFFORTS: &str = "none stated";
+
+/// FRAMING: what stands for the models when the session host's list was not read.
+pub const HOST_MODELS_UNKNOWN: &str = "The session host's list of offered models is unknown.\n";
 
 /// FRAMING: what an unmatched id does, and that every proposed unit runs the fan-out template's
 /// gates.
@@ -581,6 +596,10 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
             PLAN_REAL_SPLIT,
             PLAN_UNIT_PROPOSED,
             PLAN_UNIT_AGENTS,
+            HOST_MODELS_LEAD,
+            HOST_MODEL_ROW,
+            HOST_MODEL_NO_EFFORTS,
+            HOST_MODELS_UNKNOWN,
             PLAN_UNMATCHED,
             PLAN_CRITERIA_LEAD,
             PLAN_NO_CRITERIA,

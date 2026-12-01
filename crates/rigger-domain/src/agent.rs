@@ -1,8 +1,8 @@
 //! The agent-host interface (workspace split): the `AgentDriver` trait the conductor spawns every
 //! agent through, its per-spawn options, result and error, and the park and failure-class
 //! sentinels that cross it. It names only domain types; the adapters live in `rigger-driver`,
-//! and the root `rigger` crate re-exports every item under its historical `rigger::conductor`
-//! path.
+//! and the items the conductor re-exports keep their `rigger::conductor` path in the root
+//! `rigger` crate.
 
 use serde_json::Value;
 
@@ -80,7 +80,8 @@ pub struct AgentResult {
 
 /// The host values a headless spawn carries, resolved once per command by
 /// `rigger_driver::hooks::resolve_spawn_host` from the workflow's `defaults` and the operator's
-/// checkout, never set by hand.
+/// checkout, never set by hand. One field is set after that: the run command sets
+/// [`SpawnHost::offered`] from its own read of the session host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpawnHost {
     /// Whether the spawn's settings carry the PreToolUse grep-guard: `defaults.grep_guard`.
@@ -93,6 +94,21 @@ pub struct SpawnHost {
     /// may touch: the project's declared specs location, which a producer's `Stop` hook and the
     /// conductor's landing of its commits each take as the stage's output.
     pub producer_output: String,
+    /// The models the session host offers, in its order, as `rigger run` reads them each time it
+    /// starts. None where that read failed, and in every command that does not make it.
+    pub offered: Option<Vec<HostModel>>,
+}
+
+/// One model the session host offers, as the host states it. Rigger passes these strings on and
+/// interprets none of them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostModel {
+    /// The value a launch names the model by.
+    pub value: String,
+    /// What the host says of the model; empty when it says nothing.
+    pub description: String,
+    /// The effort levels the model takes; empty when the host states none.
+    pub efforts: Vec<String>,
 }
 
 /// One fan-out helper's definition as a spawn host resolved it.
