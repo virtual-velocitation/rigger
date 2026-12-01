@@ -3988,8 +3988,7 @@ fn drive(
         // On a FRESH run there are no UnitProposed events yet, so this is a no-op the first
         // time (the planner has not run); its proposals are harvested by the per-iteration
         // `harvest_proposed` below exactly as before. The `integrated`/`terminal` guards in
-        // `harvest_proposed` keep a baseline that already started/integrated in a prior
-        // window from being yanked out from under its own work.
+        // `harvest_proposed` keep a baseline whose work ended in a prior window in the DAG.
         ctx.harvest_proposed(&mut stages, &mut proposed, &mut integrated, &mut terminal)?;
 
         // Coverage gate (§3.2, §8). A planner (`produces`) stage DEFERS coverage to
@@ -14595,7 +14594,7 @@ impl RunCtx<'_> {
                 let served = self.resolve_served_criterion(&u.coverage, &u.criterion_id);
                 if let Some((criterion_id, coverage)) = served {
                     // Enforce ONE LIVE UNIT PER CRITERION (the dual-chain fix): remove
-                    // every not-yet-started, non-terminal stage already serving this
+                    // every stage, neither integrated nor terminal, already serving this
                     // criterion FROM AN EARLIER EPISODE (spec 72, THE SUPERSEDE RULE) -
                     // the conductor-synthesized baseline AND any EARLIER planner unit for
                     // it - so this unit REPLACES whatever an earlier episode left owning
@@ -14613,9 +14612,9 @@ impl RunCtx<'_> {
                     // episode, so a SAME-episode stage (a real split, or this exact
                     // proposal seen again) is NEVER removed, in any event order (round 2's
                     // probe): `u_episode_rank`, not `<=`, keeps a stage's own rank from
-                    // ever comparing less than itself. We GUARD on not-started/non-terminal
-                    // so a unit already underway or merged in a prior wave/window is never
-                    // yanked out from under its own work; matched by the stored criterion
+                    // ever comparing less than itself. We GUARD on neither integrated nor
+                    // terminal, so a unit a wave of this process ran, or whose work ended
+                    // in a prior window, is never removed; matched by the stored criterion
                     // id. Removing ALL earlier owners (not just one) collapses even a
                     // pre-existing dual-chain to a single owner in one harvest.
                     let prior_owners: Vec<String> = stages
@@ -23572,16 +23571,14 @@ mod tests {
     }
 
     #[test]
-    fn a_late_re_emit_never_mutates_a_started_or_terminal_unit() {
-        // spec 31 crit 3 (started-unit immutability). crit 1 loosens the blanket
-        // proposed-not-started skip so a PROPOSED, not-yet-started unit FOLDS a same-id
-        // re-emit. This unit PINS the OTHER half of that guard: a same-id re-emit arriving
-        // AFTER the unit has started/integrated/reached a terminal state is IGNORED - the
-        // stage's `needs` stay UNCHANGED - so a late refinement can never disturb work
-        // already in flight. The fold guard is `!integrated && !terminal`
-        // (conductor.rs:6260-6261); a STARTED unit is covered because `harvest_proposed`
-        // runs only AFTER a wave completes, and the wave `terminal.insert`s every stage it
-        // ran, so a started unit is always in `terminal` by the next harvest.
+    fn a_late_re_emit_never_mutates_an_integrated_or_terminal_unit() {
+        // spec 31 crit 3. crit 1 lets a PROPOSED unit FOLD a same-id re-emit. This test PINS
+        // the guard on that fold, `!integrated && !terminal`: a same-id re-emit of a unit in
+        // either set is IGNORED - the stage's `needs` stay UNCHANGED. `harvest_proposed` runs
+        // only AFTER a wave completes, and the wave `terminal.insert`s every stage it ran, so
+        // a unit this process started is in `terminal` by the next harvest. A unit an earlier
+        // process started and did not end is in neither set, so its re-emit folds
+        // (`harvest_sets_a_units_choices_and_lays_each_refines_over_them_per_agent_id`).
         //
         // The u-a re-emit here (an added `needs` edge on u-b) would fold onto a NOT-settled
         // unit - the primary fold test proves exactly that. What makes this test load-
