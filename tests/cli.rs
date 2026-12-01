@@ -32467,6 +32467,44 @@ fn a_scaffolded_project_s_operator_layer_lists_the_model_guidance() {
     }
 }
 
+/// Spec 136's THE GUIDANCE in a project that is already set up: given a project `rigger init` or
+/// `rigger setup` provisioned, when the operator deletes `choosing-a-model.md` and runs the verb
+/// again, then this repository's copy is written back and is the one change the verb reports; and
+/// when the operator rewrites or empties the file instead, then the rerun leaves it as it is and
+/// reports no change.
+#[test]
+fn a_rerun_writes_back_only_a_deleted_model_guidance_and_reports_it() {
+    use common::cli::ALREADY_INITIALIZED;
+    use common::fixtures::{MODEL_GUIDANCE_LINE, MODEL_GUIDANCE_REL};
+    let shipped = repo_text(MODEL_GUIDANCE_REL);
+    let written = format!("{MODEL_GUIDANCE_LINE}\n");
+    for (verb, unchanged) in [("init", ALREADY_INITIALIZED), ("setup", "")] {
+        for left in [None, Some("Our own.\n"), Some("")] {
+            let proj = temp_project();
+            let root = proj.path();
+            let first = run_rigger_ok(root, &[verb]);
+            let guidance = root.join(MODEL_GUIDANCE_REL);
+            match left {
+                None => std::fs::remove_file(&guidance).unwrap(),
+                Some(text) => std::fs::write(&guidance, text).unwrap(),
+            }
+            let printed = match left {
+                Some(_) => unchanged.to_string(),
+                None if verb == "init" => written.clone(),
+                None => setup_report(root, &first, &written),
+            };
+            assert_eq!(
+                (
+                    run_rigger_ok(root, &[verb]),
+                    std::fs::read_to_string(&guidance).ok()
+                ),
+                (printed, Some(left.map_or(shipped.clone(), str::to_string))),
+                "rigger {verb}'s report and the guidance it leaves, rerun over {left:?}"
+            );
+        }
+    }
+}
+
 /// Given a store holding derived duplicates the derived reset would shed, a `graph.db` that owes
 /// nothing, and a regular file standing at its shadow path - a rebuild left unfinished - when
 /// `rigger reset --derived` runs while another holder has the rebuild lock, then it is refused at
