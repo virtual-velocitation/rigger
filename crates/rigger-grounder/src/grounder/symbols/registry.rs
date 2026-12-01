@@ -11,6 +11,20 @@ use crate::grounder::symbols::extract::CompiledTags;
 use crate::grounder::symbols::model::Lang;
 use std::sync::OnceLock;
 
+// The two name rules a query matches a capture against, each a quoted regex literal spelled once
+// since `concat!` takes literals alone: a capitalised name, the C# and Python queries' qualifier and
+// Python's type, and a constant's all-caps one, Python's constant.
+macro_rules! capitalised {
+    () => {
+        r#""^[A-Z]""#
+    };
+}
+macro_rules! const_spelled {
+    () => {
+        r#""^[A-Z][A-Z0-9_]*$""#
+    };
+}
+
 /// The Rust `tags` query. The upstream `tree-sitter-rust` `tags.scm` records a call only when the
 /// callee is a bare identifier or a method (`f()`, `x.f()`), so every path-qualified or turbofish
 /// call - `Store::open()`, `crate::sqlite::open_connection()`, `make::<T>()` - left no reference
@@ -18,12 +32,15 @@ use std::sync::OnceLock;
 /// for an inherent impl, its type), and only when that name is a bare identifier, and it tags no
 /// `const`, `static`, enum variant, field, trait required fn, associated type or `extern crate`.
 /// This is the upstream query's call references verbatim, plus the path-qualified and turbofish
-/// call shapes, minus the impl-header references, with a definition pattern for every Rust
-/// definition type the grammar names (spec 116): impl blocks and tuple fields, which the grammar
-/// gives no name node, are read off the parsed tree by `extract` instead. A trait is tagged a
-/// trait and a `macro_rules!` a macro; a trait required fn or an extern block's fn is tagged a
-/// function, which `extract` lowers to a declaration; an `extern crate` is a module named by its
-/// alias when it has one, else by its name.
+/// call shapes and the field uses, minus the impl-header references, with a definition pattern
+/// for every Rust definition type the grammar names (spec 116): impl blocks and tuple fields,
+/// which the grammar gives no name node, are read off the parsed tree by `extract` instead. A
+/// trait is tagged a trait and a `macro_rules!` a macro; a trait required fn or an extern block's
+/// fn is tagged a function, which `extract` lowers to a declaration; an `extern crate` is a module
+/// named by its alias when it has one, else by its name. A field use is a field reference (spec
+/// 117, RUST STAGES FIELD USES): a named field read or assigned (`x.f`) and the named field a
+/// struct literal or pattern writes (`T { f }`, `T { f: v }`), its patterns after every call
+/// pattern so a method call's name stays a call's.
 const RUST_TAGS: &str = r#"
 (struct_item name: (type_identifier) @name) @definition.class
 (enum_item name: (type_identifier) @name) @definition.class
@@ -53,17 +70,23 @@ const RUST_TAGS: &str = r#"
 (call_expression
   function: (generic_function function: (scoped_identifier name: (identifier) @name))) @reference.call
 (macro_invocation macro: (identifier) @name) @reference.call
+
+(field_expression field: (field_identifier) @name) @reference.field
+(field_initializer field: (field_identifier) @name) @reference.field
+(shorthand_field_initializer (identifier) @name) @reference.field
+(field_pattern name: (field_identifier) @name) @reference.field
+(field_pattern name: (shorthand_field_identifier) @name) @reference.field
 "#;
 
-/// The C# `tags` query. The upstream `tree-sitter-c-sharp` crate ships a `tags.scm` whose last
-/// pattern captures a bare `@module`, which the extractor's tags reading refuses (it reads only
-/// `@definition.*` / `@reference.*` / `@name` / `@doc`), so the shipped query fails to compile.
-/// That pattern is also redundant: the line above it already tags the same
-/// `namespace_declaration` as `@definition.module`. This is the shipped query without that one
-/// invalid, redundant line - authored here per the spec's "author or verify each grammar's tag
-/// query" mandate - its namespace pattern taking any name node where the shipped one takes an
-/// identifier, plus a definition pattern for every other C# definition type the grammar names
-/// (spec 116). A struct, a record, an enum and a delegate are tagged as a class
+/// The C# definition patterns. The upstream `tree-sitter-c-sharp` crate ships a `tags.scm` whose
+/// last pattern captures a bare `@module`, which the extractor's tags reading refuses (it reads
+/// only `@definition.*` / `@reference.*` / `@name` / `@doc` / `@qualifier.*`), so the shipped
+/// query fails to compile. That pattern is also redundant: the line above it already tags the same
+/// `namespace_declaration` as `@definition.module`. These are the shipped query's definitions
+/// without that one invalid, redundant line - authored here per the spec's "author or verify each
+/// grammar's tag query" mandate - its namespace pattern taking any name node where the shipped one
+/// takes an identifier, plus a definition pattern for every other C# definition type the grammar
+/// names (spec 116). A struct, a record, an enum and a delegate are tagged as a class
 /// is; an enum member a variant; a destructor a method, which `extract` names `~` and its
 /// identifier; a local function a function; a constructor a constructor; a property and an event
 /// with accessors a property. A method, destructor, local function or constructor with no body
@@ -71,66 +94,249 @@ const RUST_TAGS: &str = r#"
 /// its whole name node, so `namespace A.B.C` is `A.B.C`. A `variable_declarator` is a field
 /// under a `field_declaration` or an `event_field_declaration` only, so a method-local variable
 /// is none, and one declaration naming several is one definition per name; its type sits
-/// outside the declarator, so the upstream reference to it stays its container's. Under a
+/// outside the declarator, so the reference to it stays its container's. Under a
 /// `field_declaration` holding the `const` modifier the declarator is a constant: that pattern
 /// stands BEFORE the field pattern because both match a `const` field's name node, and one name
 /// node carries one tag, the earlier pattern's. An operator, a conversion operator and an
-/// indexer have no name node, so `extract` reads them off the parsed tree.
-const CSHARP_TAGS: &str = r#"
-(class_declaration name: (identifier) @name) @definition.class
-
-(struct_declaration name: (identifier) @name) @definition.class
-
-(record_declaration name: (identifier) @name) @definition.class
-
-(enum_declaration name: (identifier) @name) @definition.class
-
-(delegate_declaration name: (identifier) @name) @definition.class
-
-(enum_member_declaration name: (identifier) @name) @definition.variant
-
-(destructor_declaration name: (identifier) @name) @definition.method
-
-(local_function_statement name: (identifier) @name) @definition.function
-
-(constructor_declaration name: (identifier) @name) @definition.constructor
-
-(property_declaration name: (identifier) @name) @definition.property
-
-(event_declaration name: (identifier) @name) @definition.property
-
-(field_declaration
+/// indexer have no name node, so `extract` reads them off the parsed tree, with no doc span.
+const CSHARP_DEFINITION_TAGS: [&str; 18] = [
+    "(class_declaration name: (identifier) @name) @definition.class",
+    "(struct_declaration name: (identifier) @name) @definition.class",
+    "(record_declaration name: (identifier) @name) @definition.class",
+    "(enum_declaration name: (identifier) @name) @definition.class",
+    "(delegate_declaration name: (identifier) @name) @definition.class",
+    "(enum_member_declaration name: (identifier) @name) @definition.variant",
+    "(destructor_declaration name: (identifier) @name) @definition.method",
+    "(local_function_statement name: (identifier) @name) @definition.function",
+    "(constructor_declaration name: (identifier) @name) @definition.constructor",
+    "(property_declaration name: (identifier) @name) @definition.property",
+    "(event_declaration name: (identifier) @name) @definition.property",
+    r#"(field_declaration
   (modifier "const")
-  (variable_declaration (variable_declarator name: (identifier) @name) @definition.constant))
+  (variable_declaration (variable_declarator name: (identifier) @name) @definition.constant))"#,
+    "(field_declaration
+  (variable_declaration (variable_declarator name: (identifier) @name) @definition.field))",
+    "(event_field_declaration
+  (variable_declaration (variable_declarator name: (identifier) @name) @definition.field))",
+    "(interface_declaration name: (identifier) @name) @definition.interface",
+    "(method_declaration name: (identifier) @name) @definition.method",
+    "(namespace_declaration name: (_) @name) @definition.module",
+    "(file_scoped_namespace_declaration name: (_) @name) @definition.module",
+];
 
-(field_declaration
-  (variable_declaration (variable_declarator name: (identifier) @name) @definition.field))
-
-(event_field_declaration
-  (variable_declaration (variable_declarator name: (identifier) @name) @definition.field))
-
-(class_declaration (base_list (_) @name)) @reference.class
-
-(interface_declaration name: (identifier) @name) @definition.interface
-
-(interface_declaration (base_list (_) @name)) @reference.interface
-
-(method_declaration name: (identifier) @name) @definition.method
-
-(object_creation_expression type: (identifier) @name) @reference.class
-
+/// The C# reference patterns (spec 117, OTHER LANGUAGES), after the definitions; of the patterns
+/// naming one node the earliest makes its tag. A class's, struct's, record's or interface's base
+/// list entry named by an identifier, a generic, a qualified or an alias-qualified name is an
+/// implementation, a record's primary-constructor base included, and no type, so a comment inside
+/// the list is none; an enum's base is none. A constructed type, `new T()` or `new List<T>()`,
+/// stays a call ([`CSHARP_CONSTRUCTORS`]). A member access named by an identifier and called stays
+/// a call (`@reference.send`) and one not called, read or assigned, is a field, in a pattern too,
+/// so `x is Ns.T`, which the grammar parses as a member access, is the field `Ns.T`; either is
+/// qualified by its object when that object is exactly a capitalised identifier, so
+/// `Square.SIDES` is the field `Square.SIDES` with leaf `SIDES` and `s.Side` the field `Side`.
+///
+/// An identifier or a generic name, `T` below, is a type, and a qualified name none, as:
+///
+/// - a constraint's type, a local's or a field's declared type, a method's return, the right of
+///   an `as` and a generic's type argument;
+/// - any other `type` field: a parameter's, a property's, an array's or a nullable's element, a
+///   cast's, a `default`'s, a `typeof`'s and a `sizeof`'s, and in a pattern `x is T[]`, `x is T?`,
+///   a declaration pattern's `T t`, a positional pattern's typed argument, `T` of `Pt(T t, 0)`,
+///   and a recursive pattern's `T { P: 1 }` or `T(var (a, b), 0)`;
+/// - a constant pattern, as the grammar parses `x is T`: after `is`, under a `not`, an `and` or an
+///   `or`, in parentheses, two pairs included, in a switch case or arm, as a property
+///   subpattern's value and as a list element, a constant's name included, since the grammar
+///   tells no type from a constant there;
+/// - a positional pattern's name, `Pt` of `Pt(0, 0)`, in each of those positions, under each
+///   parse the grammar gives it: a recursive pattern's `type`, as with a designation,
+///   `Pt(0, 0) d`, a property clause or a first argument `var (a, b)`, and as a declaring pattern
+///   in a switch arm or in a case label with a `when`; an invocation in a constant pattern,
+///   directly or in one pair of parentheses, as `x is Pt(0, 0)` and `case Pt(0, var y):` are; the
+///   constant `Pt`, when the grammar reads `x is Pt(var a, 0)`, its first argument declaring,
+///   typed or discarding, as a call of `x is Pt`; and an invocation directly in a switch section,
+///   as the grammar reads a case label with no `when` whose first argument declares one variable,
+///   is typed or discards, `case Pt(var a, 0):`, stacked labels included;
+/// - an element of a list the grammar reads as a collection expression, a case label with no
+///   `when` holding a declaring positional pattern, `case [Ln, Lo(var a, 0)]:`, or a list in one
+///   pair of parentheses in any pattern position, `x is ([Ln])`: the element's identifier, generic
+///   name or called identifier, directly or in one pair of parentheses;
+/// - the left operand of a binary operator binding looser than `is`, `==`, `!=`, `&`, `^`, `|`,
+///   `&&`, `||` or `??` ([`CSHARP_LOOSER_OPERATORS`]), which the grammar nests inside the constant
+///   pattern before the operator, `Foo` of `x is Foo && ok`, `Pt` of `x is not Pt(0, 0) || ok`
+///   and `Bar` of `x is Foo or Bar && ok`, in a switch case too: its identifier, generic name or
+///   called identifier, or a list as above, directly or in one pair of parentheses, leftmost in a
+///   chain that puts at most [`CSHARP_SPINE_BOUND`], 16, nodes of any kind between the constant
+///   pattern and it, so `case (A | B):` stages `A`; each operator is one such node, and a right
+///   operand the grammar wraps around the chain adds its own, as a conditional access does,
+///   `x is Foo && s?.A?.B > 0` four nodes, so sixteen `&& ok` are staged and seventeen none, while
+///   four `&& s?.A?.B > 0` are staged and five none;
+/// - the right of an `is` the grammar reads as a type test, as it reads `x is Foo && ok ? 1 : 0`
+///   before a conditional's `?`, and the type argument of a one-argument generic the grammar
+///   splits there into comparisons, `A` of `x is Gen<A> & ok ? 1 : 0`, read `x is Gen < A > &ok`,
+///   whose last operand is a prefix `&` or `^`, `&&` read as two, directly or first in the node
+///   there, as in `& s switch { _ => ok }`.
+///
+/// None is a type in:
+///
+/// - a pattern keyword, `nameof`, `not`, `and` or `or`, as the whole name, or as a generic's own
+///   name before its type arguments, of a `type` field, a local's or a field's declared type, a
+///   constant pattern, a left operand, a switch section or the right of an `is` above, the names
+///   a pattern can reach: `nameof` in any of those positions, `case nameof(Foo):`,
+///   `case not nameof(Foo):`, a switch arm's `nameof(Foo)`, `x is { Name: nameof(Foo) }`, a
+///   list's `[nameof(Foo)]`, a declaring `nameof(var a)`, a declaration pattern's `nameof x`, a
+///   left operand's `nameof(Foo) && ok` and a generic's `x is nameof<A>`, whole or split as
+///   `x is nameof<A> & ok ? 1 : 0` is, included, while a member access in its argument is the
+///   field it names, as in any expression; a positional pattern's argument `not null`, `and x` or
+///   `or x`, which the grammar reads as a declaration typed `not`, `and` or `or`; and `not`
+///   opening a statement the grammar recovers as a local's declaration, `case C: not null:`;
+///   while a type argument, `A` of `x is nameof<A>`, `not` of `x is Gen<not> && ok` and `nameof`
+///   of the split `x is Gen<nameof> & ok ? 1 : 0`, stays the type it names whatever its spelling,
+///   since no pattern keyword stands there, and so does a name only starting with a keyword,
+///   `notable` of `x is notable<A> && ok`;
+/// - a predefined type; an identifier that is itself an operand of an arithmetic, a shift or a
+///   relational expression, as `case Cf + 1:`, `x is Foo << 1` and `x is Foo < ok` are, the right
+///   operand of a looser operator, `Bar` of `x is Foo == Bar`, or a prefix expression's operand,
+///   `case -Ch:`, while `case (Cf) + 1:` is a cast of `+1` to the grammar, `Cf` the cast's type,
+///   and the leftmost operand of a looser chain that, in parentheses, is the first operand of such
+///   an expression is the left operand above, `A` of `case (A | B) + 1:` and of
+///   `case !(A && ok):`; a relational pattern's operand, a qualified one the field it names; a
+///   `var` pattern and a discard; a property subpattern's name, an extended one the field it
+///   names; a tuple pattern's elements; and a list after `is` whose slice holds a pattern or
+///   precedes one, and a case label's list whose slice precedes a positional pattern with a
+///   property clause, `case [.., Pt(var x, 0) { }]:`, which the grammar fails to parse;
+/// - a left operand past the bound above; one a comment precedes inside the parentheses holding
+///   its chain in a switch case, `A` of `case (/* c */ A | B):` and of `case !(/* c */ A && ok):`,
+///   since each node of the chain is matched holding the next as its first named child
+///   ([`first_child`]) and the comment stands first there; and a generic name of two or more
+///   type arguments the grammar splits at its commas into elements of a list, an argument list,
+///   an index, an initializer, a collection, a `for` update, an interpolation or parentheses it
+///   then reads as a tuple, as `F(x is Gen<A, B> & s is null)` is, whose kept `Gen < A` is a
+///   relational expression, while `F(x is Gen<A, B> & ok)`, kept whole, is the left operand
+///   above. The cause is the grammar splitting the generic at its comma, a misparse that decision
+///   `op-s117c31-split-generic-is-a-grammar-misparse-not-required` leaves unstaged;
+/// - a call in a case's body or `when` or in an expression's collection; a positional pattern
+///   directly in a second pair of parentheses, which the grammar nests as a further expression,
+///   and a list directly in a second pair or nested in a collection-expression list's element; a
+///   positional pattern's untyped argument subpattern, `Inner` of `Pt(Inner(0, 0), 1)`, where the
+///   grammar reads the pattern as an invocation, whose arguments are no patterns, while under a
+///   recursive pattern's parse, as with a designation, it is a pattern like any other; a generic
+///   positional pattern, `Pt<A>(0, 0)`, comparisons to the grammar; and a qualified one,
+///   `Ns.Pt(0, 0)`, which stays the call `Ns.Pt`.
+fn csharp_reference_tags() -> String {
+    let guard = CSHARP_KEYWORD_GUARD;
+    let type_names = "(identifier) (generic_name)";
+    let type_name = format!("[{type_names}] @name");
+    let base_entry = format!("[{type_names} (qualified_name) (alias_qualified_name)] @name");
+    let bases = ["class", "struct", "record", "interface"]
+        .map(|kind| {
+            format!("({kind}_declaration\n  (base_list {base_entry}))\n  @reference.implementation")
+        })
+        .join("\n");
+    let qualified = "(member_access_expression expression: (identifier) @qualifier.member \
+                     name: (identifier) @name)";
+    let capitalised = concat!("(#match? @qualifier.member ", capitalised!(), ")");
+    let names = format!("(identifier) @name (generic_name) @name {CSHARP_CALLED}");
+    let element = format!("[{names} (parenthesized_expression [{names}])]");
+    let list =
+        format!("(collection_expression (collection_element (expression_element {element})))");
+    let operand = format!("[{names} {list} (parenthesized_expression [{names} {list}])]");
+    let left = format!("(_ left: {operand} operator: {CSHARP_LOOSER_OPERATORS})");
+    let spines = std::iter::successors(Some(left), |spine| Some(first_child(spine)));
+    let chains = std::iter::once(operand)
+        .chain(spines.take(CSHARP_SPINE_BOUND))
+        .map(|spine| format!("((constant_pattern {spine}) @reference.type {guard})"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let prefix = r#"(prefix_unary_expression ["&" "^"])"#;
+    let closing = format!("[{prefix} {}]", first_child(prefix));
+    format!(
+        r#"
+{bases}
+(base_list (primary_constructor_base_type type: (_) @name)) @reference.implementation
+(object_creation_expression type: {type_name}) @reference.class
 (type_parameter_constraints_clause (identifier) @name) @reference.class
-
 (type_parameter_constraint (type type: (identifier) @name)) @reference.class
-
-(variable_declaration type: (identifier) @name) @reference.class
-
+((variable_declaration type: (identifier) @name) @reference.class {guard})
+((_ type: {type_name}) @reference.type {guard})
+(_ returns: {type_name}) @reference.type
+(as_expression right: {type_name}) @reference.type
+{chains}
+((switch_section [{CSHARP_CALLED} {list}]) @reference.type {guard})
+((is_expression right: {type_name}) @reference.type {guard})
+(binary_expression
+  left: (binary_expression
+    left: [(is_expression) (is_pattern_expression)]
+    operator: "<"
+    right: {type_name})
+  operator: ">"
+  right: {closing})
+  @reference.type
+(type_argument_list {type_name}) @reference.type
+((invocation_expression
+  function: {qualified})
+  @reference.send
+  {capitalised})
 (invocation_expression function: (member_access_expression name: (identifier) @name)) @reference.send
+({qualified}
+  @reference.field
+  {capitalised})
+(member_access_expression name: (identifier) @name) @reference.field
+"#
+    )
+}
 
-(namespace_declaration name: (_) @name) @definition.module
+/// The guard on each C# reference pattern a pattern's name can reach: it refuses a pattern
+/// keyword as the whole name and as a generic's own name, which the grammar reads as a whole
+/// name where it splits the generic into comparisons.
+const CSHARP_KEYWORD_GUARD: &str = r#"(#not-match? @name "^(nameof|not|and|or)(\\W|$)")"#;
 
-(file_scoped_namespace_declaration name: (_) @name) @definition.module
-"#;
+/// A called identifier, `Pt` of `Pt(0, 0)`, its invocation matched as any node with a `function`
+/// field, which only an invocation has and which compiles far faster than the typed node.
+const CSHARP_CALLED: &str = "(_ function: (identifier) @name)";
+
+/// The C# binary operators binding looser than `is`; of the nodes with a `left` field, only a
+/// binary expression has one of them as its `operator`, so a wildcard parent with both fields is
+/// one, and compiles far faster than the typed node.
+const CSHARP_LOOSER_OPERATORS: &str = r#"["==" "!=" "&" "^" "|" "&&" "||" "??"]"#;
+
+/// The most nodes between a constant pattern and the left operand it stages.
+const CSHARP_SPINE_BOUND: usize = 16;
+
+/// Any node whose first named child is `inner`.
+fn first_child(inner: &str) -> String {
+    format!("(_ . {inner})")
+}
+
+/// The comment runs a C# definition's doc patterns capture, in order ([`csharp_tags`]): the whole
+/// run of comments directly above the definition, then that run less its first comment, then
+/// less its first two, an uncaptured `(comment)` standing for each one left out.
+const CSHARP_DOC_RUNS: [&str; 3] = [
+    "(comment)* @doc",
+    "(comment) . (comment)+ @doc",
+    "(comment) . (comment) . (comment)+ @doc",
+];
+
+/// The C# `tags` query (spec 117, DOC FACTS): each of [`CSHARP_DEFINITION_TAGS`] first after each
+/// of [`CSHARP_DOC_RUNS`] in turn, each giving the definition its doc span when every comment it
+/// captures is a `///` line, then alone, so a definition none of them passes for is tagged with
+/// no span; then [`csharp_reference_tags`]. The matcher yields each run's longest capture alone,
+/// blank lines inside it included, and the earliest passing pattern makes the tag, so the span is
+/// the `///` block directly above a definition when at most two other comments sit above it in
+/// the run, a plain `//` line or a trailing comment on the line above among them; under three or
+/// more it is none, never a truncated block.
+fn csharp_tags() -> String {
+    let documented = CSHARP_DOC_RUNS.map(|run| {
+        CSHARP_DEFINITION_TAGS
+            .map(|def| format!("({run} . {def} (#match? @doc \"^///([^/]|$)\"))"))
+            .join("\n")
+    });
+    [
+        documented.join("\n"),
+        CSHARP_DEFINITION_TAGS.join("\n"),
+        csharp_reference_tags(),
+    ]
+    .join("\n")
+}
 
 /// Additional JS tags-query patterns (spec 116), appended to the upstream query in all three of
 /// the JS, TS and TSX queries, every grammar of the family holding each node type they name.
@@ -212,16 +418,15 @@ const CONSTANT_TAGS_CLOSE: &str = "]) @definition.constant";
 /// last property is capitalised, is a call of the leaf `f` written `Obj.f`, so `Square.make()` is
 /// the call `Square.make` and `Ns.Kit.make()` the call `Kit.make`. The upstream query's member
 /// call pattern names the same `f`, and both matches finish at the call's arguments, so the
-/// earlier pattern, this one, makes the tag. The TS and TSX queries guard it with
-/// [`TS_UNINSTANTIATED`], and [`MEMBER_CALL_TAGS_CLOSE`] ends it.
+/// earlier pattern, this one, makes the tag. A private method's call, `Square.#make()` or
+/// `this.#g()`, stages nothing: neither call pattern takes a private name, and the field
+/// patterns of [`JS_REFERENCE_TAGS`] leave out a callee. The TS and TSX queries guard this
+/// pattern with [`TS_UNINSTANTIATED`], and [`MEMBER_CALL_TAGS_CLOSE`] ends it.
 const MEMBER_CALL_TAGS_OPEN: &str = "((call_expression";
 
 /// The TS and TSX queries' guard on the qualified member call: a call with type arguments,
-/// `Square.make<T>()`, is the upstream query's call of `make` alone, unqualified. A type
-/// argument is named after the callee and its match arrives first, so the callee's tag is
-/// yielded as soon as it is queued and a second match naming the callee would make a second tag;
-/// the upstream match is the one that names a generic callee. The JS grammar has no type
-/// arguments.
+/// `Square.make<T>()`, is no qualified member call: it is the upstream query's call of `make`
+/// alone, unqualified. The JS grammar has no type arguments.
 const TS_UNINSTANTIATED: &str = "!type_arguments";
 
 /// The close of the pattern [`MEMBER_CALL_TAGS_OPEN`] opens.
@@ -237,7 +442,9 @@ const MEMBER_CALL_TAGS_CLOSE: &str = r#"
 /// The JS query's implementation patterns (spec 117, OTHER LANGUAGES: `extends`): the class a
 /// class extends, named by an identifier or a member, is an implementation reference, a member
 /// qualified by its whole object as a constructor's chain is, so `extends Ns.Base` names
-/// `Ns.Base`. Any other heritage expression (`extends mixin(Base)`) has no pattern.
+/// `Ns.Base`, whatever that object is: `extends models.Base` names `models.Base` and
+/// `extends mixin(X).Base` names `mixin(X).Base`. Any other heritage expression
+/// (`extends mixin(Base)`) has no pattern.
 const JS_HERITAGE_TAGS: &str = r#"
 (class_heritage (identifier) @name) @reference.implementation
 (class_heritage
@@ -274,7 +481,8 @@ const TS_HERITAGE_TAGS: &str = r#"
 /// `Config.MAX` is the const `Config.MAX` and `cfg.TIMEOUT` the const `TIMEOUT`. The const
 /// patterns stand before the field patterns and a qualified pattern before its plain one, because
 /// each pair names the same property node and the earlier pattern makes the tag; an identifier
-/// spelled as a constant in an expression's place is a const too. The parent's fields are tested
+/// spelled as a constant in an expression's place is a const too, while a shorthand property's,
+/// `FOO` of `{ FOO }`, a node of its own kind, stages nothing. The parent's fields are tested
 /// under a wildcard grandparent, the query language reading no negated field on a pattern's root.
 const JS_REFERENCE_TAGS: &str = r#"
 ((_ (_ !arguments !constructor
@@ -308,10 +516,42 @@ const TS_TYPE_TAGS: &str = r#"
   @name @reference.type
 "#;
 
-/// `parts` joined one per line into `cell` on first use - a tags query composed ONCE for the
+/// The TS and TSX queries' parts, in order, `constant_values` the one that differs: the grammar's
+/// own constant value types, after the JS and TS ones. Every other part is the two queries' alike,
+/// so a TS-family part is added once (spec 117, OTHER LANGUAGES: every addition to the TypeScript
+/// entry's query also goes to the TSX entry's).
+fn ts_family_parts(constant_values: &'static str) -> [&'static str; 15] {
+    [
+        MEMBER_CALL_TAGS_OPEN,
+        TS_UNINSTANTIATED,
+        MEMBER_CALL_TAGS_CLOSE,
+        tree_sitter_javascript::TAGS_QUERY,
+        tree_sitter_typescript::TAGS_QUERY,
+        JS_DEFINITION_TAGS,
+        TS_DEFINITION_TAGS,
+        CONSTANT_TAGS_OPEN,
+        JS_CONSTANT_VALUES,
+        TS_CONSTANT_VALUES,
+        constant_values,
+        CONSTANT_TAGS_CLOSE,
+        TS_HERITAGE_TAGS,
+        JS_REFERENCE_TAGS,
+        TS_TYPE_TAGS,
+    ]
+}
+
+/// The query `compose` builds, into `cell` on first use - a tags query composed ONCE for the
 /// process lifetime, so a [`LanguageEntry`] can borrow it as `&'static str`.
+fn composed_once_by(
+    cell: &'static OnceLock<String>,
+    compose: impl FnOnce() -> String,
+) -> &'static str {
+    cell.get_or_init(compose).as_str()
+}
+
+/// `parts` joined one per line, composed ONCE into `cell` ([`composed_once_by`]).
 fn composed_once(cell: &'static OnceLock<String>, parts: &[&str]) -> &'static str {
-    cell.get_or_init(|| parts.join("\n")).as_str()
+    composed_once_by(cell, || parts.join("\n"))
 }
 
 /// Additional Go tags-query patterns (spec 116), appended to the upstream query, which tags a
@@ -346,7 +586,8 @@ const GO_FIELD_TAGS: &str =
 // The statement a Python docstring is, spelled once for `PYTHON_TAGS`'s class, function and
 // module docstring patterns, a literal its own macro names since `concat!` takes literals alone:
 // a statement whose one named child is a string, an implicit concatenation of strings or either in
-// one pair of parentheses, so a tuple a string leads is none, each part and each comment between
+// one pair of parentheses, so a tuple a string leads with a second element is none (the
+// one-element `"a",` is the limit `PYTHON_TAGS`' doc names), each part and each comment between
 // parts a `@doc`, none of them a literal whose prefix holds `b`, `f` or `t` (a bytes, formatted or
 // template literal, which is no str). The prefix predicate sits on a group around the statement,
 // since tree-sitter drops a trailing `.` anchor that a predicate follows.
@@ -392,8 +633,10 @@ macro_rules! python_docstring {
 /// assigned and not called, on an object that is exactly a capitalised identifier, is a `field`
 /// qualified by that object, `Shape.side` and the member constant `Config.MAX` alike, since a
 /// class body's assignment is a field; any other all-caps name read, an attribute's leaf included
-/// (`cfg.TIMEOUT`), is a `constant`; and any other attribute leaf, read or assigned and not
-/// called, is a `field`.
+/// (`cfg.TIMEOUT`), is a `constant`, and so is the all-caps target a `with` or an `except`
+/// binds with `as`, `F` of `with o() as F:` and `ERR` of `except E as ERR:`, which the pattern
+/// reads as an identifier in an expression's place; and any other attribute leaf, read or
+/// assigned and not called, is a `field`.
 const PYTHON_TAGS: &str = concat!(
     r#"
 (module (expression_statement (assignment left: (identifier) @name !right) @definition.constant))
@@ -426,7 +669,9 @@ const PYTHON_TAGS: &str = concat!(
   function: (attribute
     object: (identifier) @qualifier.member
     attribute: (identifier) @name)
-  (#match? @qualifier.member "^[A-Z]")) @reference.call
+  (#match? @qualifier.member "#,
+    capitalised!(),
+    r#")) @reference.call
 
 (call
   function: [
@@ -447,18 +692,30 @@ const PYTHON_TAGS: &str = concat!(
         ])
     ] @reference.implementation))
 
-((type (identifier) @name @reference.type) (#match? @name "^[A-Z]"))
-((type (_ (identifier) @name @reference.type)) (#match? @name "^[A-Z]"))
-((type (_ (_ (identifier) @name @reference.type))) (#match? @name "^[A-Z]"))
+((type (identifier) @name @reference.type) (#match? @name "#,
+    capitalised!(),
+    r#"))
+((type (_ (identifier) @name @reference.type)) (#match? @name "#,
+    capitalised!(),
+    r#"))
+((type (_ (_ (identifier) @name @reference.type))) (#match? @name "#,
+    capitalised!(),
+    r#"))
 
 ((attribute
   object: (identifier) @qualifier.member
   attribute: (identifier) @name @reference.field)
-  (#match? @qualifier.member "^[A-Z]"))
+  (#match? @qualifier.member "#,
+    capitalised!(),
+    r#"))
 ((attribute attribute: (identifier) @name @reference.constant)
-  (#match? @name "^[A-Z][A-Z0-9_]*$"))
+  (#match? @name "#,
+    const_spelled!(),
+    r#"))
 ((primary_expression/identifier) @name @reference.constant
-  (#match? @name "^[A-Z][A-Z0-9_]*$"))
+  (#match? @name "#,
+    const_spelled!(),
+    r#"))
 (attribute attribute: (identifier) @name @reference.field)
 "#
 );
@@ -532,6 +789,8 @@ pub fn for_extension(ext: &str) -> Option<LanguageEntry> {
     // The Go `tags` query, composed ONCE: the upstream query plus `GO_DEFINITION_TAGS` and
     // `GO_FIELD_TAGS`.
     static GO_TAGS: OnceLock<String> = OnceLock::new();
+    // The C# `tags` query, composed ONCE ([`csharp_tags`]).
+    static CSHARP_TAGS: OnceLock<String> = OnceLock::new();
     // The JS, TS and TSX `tags` queries, each composed ONCE. The upstream
     // `tree-sitter-typescript` crate ships a `tags.scm` that tags only TypeScript-specific
     // SIGNATURES (interfaces, ambient function/method signatures, abstract classes, modules),
@@ -576,7 +835,7 @@ pub fn for_extension(ext: &str) -> Option<LanguageEntry> {
         "cs" => (
             Lang::CSharp,
             tree_sitter_c_sharp::LANGUAGE.into(),
-            CSHARP_TAGS,
+            composed_once_by(&CSHARP_TAGS, csharp_tags),
             CSHARP_CONSTRUCTORS,
             CSHARP_TYPE_ARGUMENTS,
             &CSHARP,
@@ -584,26 +843,7 @@ pub fn for_extension(ext: &str) -> Option<LanguageEntry> {
         "ts" => (
             Lang::Ts,
             tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
-            composed_once(
-                &TS_TAGS,
-                &[
-                    MEMBER_CALL_TAGS_OPEN,
-                    TS_UNINSTANTIATED,
-                    MEMBER_CALL_TAGS_CLOSE,
-                    tree_sitter_javascript::TAGS_QUERY,
-                    tree_sitter_typescript::TAGS_QUERY,
-                    JS_DEFINITION_TAGS,
-                    TS_DEFINITION_TAGS,
-                    CONSTANT_TAGS_OPEN,
-                    JS_CONSTANT_VALUES,
-                    TS_CONSTANT_VALUES,
-                    "(type_assertion)",
-                    CONSTANT_TAGS_CLOSE,
-                    TS_HERITAGE_TAGS,
-                    JS_REFERENCE_TAGS,
-                    TS_TYPE_TAGS,
-                ],
-            ),
+            composed_once(&TS_TAGS, &ts_family_parts("(type_assertion)")),
             JS_CONSTRUCTORS,
             TS_GO_TYPE_ARGUMENTS,
             &TS,
@@ -611,26 +851,7 @@ pub fn for_extension(ext: &str) -> Option<LanguageEntry> {
         "tsx" => (
             Lang::Ts,
             tree_sitter_typescript::LANGUAGE_TSX.into(),
-            composed_once(
-                &TSX_TAGS,
-                &[
-                    MEMBER_CALL_TAGS_OPEN,
-                    TS_UNINSTANTIATED,
-                    MEMBER_CALL_TAGS_CLOSE,
-                    tree_sitter_javascript::TAGS_QUERY,
-                    tree_sitter_typescript::TAGS_QUERY,
-                    JS_DEFINITION_TAGS,
-                    TS_DEFINITION_TAGS,
-                    CONSTANT_TAGS_OPEN,
-                    JS_CONSTANT_VALUES,
-                    TS_CONSTANT_VALUES,
-                    JSX_CONSTANT_VALUES,
-                    CONSTANT_TAGS_CLOSE,
-                    TS_HERITAGE_TAGS,
-                    JS_REFERENCE_TAGS,
-                    TS_TYPE_TAGS,
-                ],
-            ),
+            composed_once(&TSX_TAGS, &ts_family_parts(JSX_CONSTANT_VALUES)),
             JS_CONSTRUCTORS,
             TS_GO_TYPE_ARGUMENTS,
             &TSX,
@@ -738,6 +959,7 @@ pub(crate) mod tests {
     use crate::csharp_definition_sources::CSHARP_DEFINITIONS_SOURCE;
     use crate::go_definition_sources::GO_DEFINITIONS_SOURCE;
     use crate::grounder::symbols::extract::extract;
+    use crate::grounder::symbols::extract::tests::compiled_splitting;
     use crate::grounder::symbols::model::{
         Kind, Lang, Qualifier, CSHARP_TAGS_GENERATION, GO_TAGS_GENERATION, JS_TAGS_GENERATION,
         PYTHON_TAGS_GENERATION, RUST_TAGS_GENERATION, TSX_TAGS_GENERATION, TS_TAGS_GENERATION,
@@ -1278,8 +1500,7 @@ pub(crate) mod tests {
             ),
         ] {
             let entry = for_extension(ext).expect("the extension is registered");
-            let tags = CompiledTags::compile(&entry.language, query, &[], entry.type_arguments)
-                .expect("the fixture query compiles");
+            let tags = compiled_splitting(&entry.language, query, entry.type_arguments);
             let symbols = extract(source, entry.lang, &tags).expect("the source extracts");
             let found: Vec<(&str, Option<&Qualifier>)> = symbols
                 .refs
@@ -1453,7 +1674,7 @@ pub(crate) mod tests {
     /// The golden fixtures: an (extension, source) for each registry entry and a malformed Rust
     /// file, each keyed by its entry's extension in [`TAGS_GENERATIONS`]. The extraction golden
     /// and the facts golden both digest them, one row per entry ([`generation_rows`]).
-    pub(crate) const GOLDEN_SOURCES: [(&str, &str); 8] = [
+    pub(crate) const GOLDEN_SOURCES: &[(&str, &str)] = &[
         (
             "rs",
             "\
@@ -1481,6 +1702,12 @@ mod tests {
 }
 impl Kestrel { fn molt(&self) -> u32 { Self::grow(self) + self.grow() } }
 fn pile() -> Vec<u32> { vec![helper(QUOTA_CAP)] }
+use crate::store::Ledger as Book; fn drain() { Book::open(); String::new(); }
+fn route(v: Vec<Kestrel>) -> Vec<u32> { v.iter().map(Kestrel::grow).map(helper).collect() }
+fn hatch(k: Kestrel) -> Kestrel { let Kestrel { size } = k; Kestrel { size: k.size + size } }
+enum Molt { Shed, Grown { size: u32 } }
+fn shed(m: Molt) -> u32 { match m { Molt::Shed => 0, Molt::Grown { size } => size } }
+fn gauge(n: u32) -> String { match n { QUOTA_CAP => format!(\"{QUOTA_CAP}\"), _ => String::new() } }
 ",
         ),
         ("rs", "fn whole() { helper(); }\nfn broken( {\n"),
@@ -1494,7 +1721,14 @@ class Box {
 }
 class Lid : Box { }
 class Tray { object made = new Box(); }
-class Bin : Ns.Shelf<Box> { }
+class Bin : /* c */ Ns.Shelf<Box> { }
+// p
+/// A cover.
+class Cover { void Fit(Box b) { b.Size = Box.Calc(Box.Cap); } }
+// q
+// r
+/// A sort.
+class Sort { bool Out(object x) { return x is not Box; } }
 ",
         ),
         (
@@ -1734,27 +1968,30 @@ def raw():
     /// until its generation is bumped and the row re-pinned, and a snapshot of the code store
     /// written before the change is not trusted. `GRAMMAR_TAGS_VERSION` is held equal to the
     /// generation table's generations joined in its order. The fixtures set an implementation
-    /// reference, the tagged reference kind a Python base class records, and every part a snapshot
-    /// stores, the stored inputs of the derived out-of-line module row and each tagged reference
-    /// kind a registered language records (a const read, a type reference, a use and a field use)
-    /// and a reference's qualifier included, so a change to any of them moves a digest.
+    /// reference, the tagged reference kind a Python base class and a Rust impl header record, and
+    /// every part a snapshot stores, the stored inputs of the derived out-of-line module row and
+    /// each tagged reference kind a registered language records (a const read, a type reference, a
+    /// use, a field use and a variant use) and a reference's qualifier included, so a change to
+    /// any of them moves a digest.
     #[test]
     fn an_extraction_change_ships_with_a_grammar_tags_version_bump() {
-        use crate::contextgraph::{REF_KIND_CONST, REF_KIND_FIELD, REF_KIND_TYPE, REF_KIND_USE};
+        use crate::contextgraph::{
+            REF_KIND_CONST, REF_KIND_FIELD, REF_KIND_TYPE, REF_KIND_USE, REF_KIND_VARIANT,
+        };
         use crate::grounder::symbols::model::{FileSymbols, GRAMMAR_TAGS_VERSION};
         // One row per line with a comment line between rows, so units re-pinning different
         // languages' rows merge clean.
         const PINNED: [(&str, &str, &str); 7] = [
             // Rust
-            ("rs", "rust-tags-v4", "3671ba1249789e5c"),
+            ("rs", "rust-tags-v12", "71684eab40d0f0bd"),
             // C#
-            ("cs", "csharp-tags-v4", "e396669571843f87"),
+            ("cs", "csharp-tags-v6", "65116b75c081716f"),
             // TypeScript
-            ("ts", "typescript-tags-v6", "46fdbe808db7ebdc"),
+            ("ts", "typescript-tags-v7", "46fdbe808db7ebdc"),
             // TSX
-            ("tsx", "tsx-tags-v6", "59d077a2bb782c98"),
+            ("tsx", "tsx-tags-v7", "59d077a2bb782c98"),
             // JavaScript
-            ("js", "javascript-tags-v6", "080c51224e924c72"),
+            ("js", "javascript-tags-v7", "080c51224e924c72"),
             // Go
             ("go", "go-tags-v4", "5775409d3ffc32c0"),
             // Python
@@ -1823,6 +2060,7 @@ def raw():
             ),
             ("a use", tagged(REF_KIND_USE)),
             ("a field use", tagged(REF_KIND_FIELD)),
+            ("a variant use", tagged(REF_KIND_VARIANT)),
             ("a partial file", extracted.iter().any(|(_, fs)| fs.partial)),
             (
                 "a definition's doc span",
@@ -2006,7 +2244,10 @@ def raw():
         /// the leaf its class shares; those in a destructor, an operator, a conversion operator and
         /// an indexer are each named by that member's leaf; and that in a local function is the
         /// local function's, the method keeping its own. Each `new Probe()` is a call, as is `Go`,
-        /// and each field's declared type `Probe` a type reference (spec 117, CAPTURES).
+        /// and each field's declared type `Probe` a type reference (spec 117, CAPTURES). Each type
+        /// a method, a property, an operator or a conversion operator returns or takes is a type
+        /// reference too, those of a bodiless member its class's, since a declaration is no caller,
+        /// and the qualified `System.Action` none (spec 117, OTHER LANGUAGES).
         every_csharp_definition_type_yields_its_definition_at_its_kind:
             crate::symbol_index::assert_definitions_fixture(
                 "cs",
@@ -2064,8 +2305,17 @@ def raw():
                     (17, "Probe", Some("S.T::Foo::Run")),
                     (17, "Probe", Some("S.T::Foo::Run::Inner")),
                 ],
-                "7 type Probe S.T::Cell\n\
-                 7 type Probe S.T::Cell",
+                "2 type Probe S.T::A.B.C::Probe::Go\n\
+                 7 type Probe S.T::Cell\n\
+                 7 type Probe S.T::Cell\n\
+                 11 type Probe S.T::Foo.Size\n\
+                 14 type Foo S.T::Foo::+\n\
+                 14 type Foo S.T::Foo::+\n\
+                 14 type Foo S.T::Foo::+\n\
+                 15 type Foo S.T::Foo::implicit operator int\n\
+                 19 type Ext S.T::Ext\n\
+                 19 type Ext S.T::Ext\n\
+                 19 type Ext S.T::Ext",
             );
         /// JS AND TS DEFINITIONS ARE NODES (spec 116 criterion 9), under the registered JS
         /// query: the fixture yields every definition it holds at its own kind and leaf. A

@@ -15,9 +15,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::code_facts::{FileFacts, Half, Mention};
 use crate::code_view::{CodeView, Tests, ViewFilter};
-use crate::contextgraph::query::{leaf_of, split_path, CANDIDATES_ATTR};
+use crate::contextgraph::query::{leaf_of, placeholder_cut, CANDIDATES_ATTR};
 use crate::contextgraph::{
-    Edge, Graph, Node, KIND_ARTIFACT, KIND_CODE_ENTITY, KIND_FILE, TIER_EXTRACTED,
+    Edge, Graph, Node, Referrer, KIND_ARTIFACT, KIND_CODE_ENTITY, KIND_FILE, TIER_EXTRACTED,
 };
 use crate::resolve::{Entity, Hop, IntentLink, IntentNode, Pool, ProofCall, Resolver};
 
@@ -234,6 +234,11 @@ impl<'v> CodeGraph<'v> {
         }
     }
 
+    /// The tests the graph's filter shows.
+    pub(crate) fn tests(&self) -> Tests {
+        self.filter.tests
+    }
+
     /// The resolver the graph is built by.
     pub fn resolver(&self) -> &Resolver<'v> {
         &self.resolver
@@ -302,14 +307,32 @@ impl<'v> CodeGraph<'v> {
         calls
     }
 
+    /// Every referrer the view's code files make ([`Resolver::file_referrers`]), test ones too,
+    /// by the id each is listed under, each id's in path then mention order: what
+    /// [`Resolver::referrers`] reads for one id. Read apart from [`Self::resolved`], so a read
+    /// that is never walked lists none.
+    pub fn referrers(&self) -> BTreeMap<String, Vec<Referrer>> {
+        let mut by_id: BTreeMap<String, Vec<Referrer>> = BTreeMap::new();
+        for f in self.view.files().filter(|f| f.half == Half::Code) {
+            if let Some(facts) = self.view.file(f.path) {
+                for (id, r) in self.resolver.file_referrers(&facts, facts.mentions.iter()) {
+                    by_id.entry(id).or_default().push(r);
+                }
+            }
+        }
+        by_id
+    }
+
     /// The candidate ids a walk's down-hop from `id` reaches when `id` is a placeholder keyed by a
     /// qualified name, in id order: those its down-hop keeps ([`Resolver::down_hop`]) in the
-    /// product pool under every filter, the pool [`Resolver::callers`] reads a product call in,
-    /// and, when the filter shows tests, those it keeps in the test pool beside them, never in
-    /// their place, since a product call and a test call of one name in one file land on one
-    /// placeholder; none for any other id.
+    /// product pool under every filter and, when the filter shows tests, those it keeps in the
+    /// pool a test call resolves against ([`Pool::All`]) beside them, never in their place, since
+    /// a product call and a test call of one name in one file land on one placeholder; none for
+    /// any other id. The union serves every call on the placeholder, so a walk up from a test
+    /// candidate reaches a product caller that [`Resolver::callers`], reading a product call's
+    /// down-hop in the product pool alone, does not list.
     pub fn down_hop(&self, id: &str) -> Option<Vec<String>> {
-        split_path(leaf_of(id)?).0?;
+        placeholder_cut(id)?.0?;
         let kept = |pool| self.resolver.down_hop(id, pool).map(Hop::into_vec);
         let mut ids: BTreeSet<String> = kept(Pool::Product)?.into_iter().map(|c| c.id).collect();
         if self.filter.tests.admits(true) {

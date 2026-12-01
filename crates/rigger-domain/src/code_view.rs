@@ -5,6 +5,7 @@
 //! no language knowledge: extraction and grouping are passed in.
 
 use crate::code_facts::{FileFacts, Half, MentionKind, ModuleDecl, Scope, Stamp, Tip};
+use crate::contextgraph::{Edge, Node};
 use crate::resolve::ProofCall;
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
@@ -255,6 +256,35 @@ pub trait Settled: Sync {
     fn test_files(&self) -> Vec<&str>;
     /// The proof calls `of` selects, in proof order ([`crate::resolve::Resolver::proof_calls`]).
     fn proofs(&self, of: Proofs<'_>) -> Vec<ProofCall>;
+    /// The code half settled whole, when the store settled it: what
+    /// [`crate::composed::Indexed::resolved`] reads under [`SETTLED_FILTER`], the view's groupings
+    /// joined on. None by default, so a reader resolves the half from the facts; a view answering
+    /// other facts or other groupings than the store settled offers none.
+    fn half(&self) -> Option<&dyn SettledHalf> {
+        None
+    }
+}
+
+/// The filter a store settles the code half under ([`SettledHalf`]) and the one alone a read
+/// takes the settled half under: the default, test code hidden.
+pub const SETTLED_FILTER: ViewFilter = ViewFilter {
+    tests: Tests::Exclude,
+};
+
+/// The code half a store settles whole, under [`SETTLED_FILTER`] with the view's groupings
+/// joined on: each read is what [`crate::composed::Indexed::resolved`] answers through
+/// [`crate::contextgraph::Neighbors`].
+pub trait SettledHalf: Sync {
+    /// The node `id`.
+    fn node(&self, id: &str) -> Option<Node>;
+    /// The edges from `id`, in edge order.
+    fn out(&self, id: &str) -> Vec<Edge>;
+    /// The edges into `id`, in edge order.
+    fn incoming(&self, id: &str) -> Vec<Edge>;
+    /// The named code entities of the file `file`.
+    fn members(&self, file: &str) -> Vec<Node>;
+    /// The nodes `leaf` binds.
+    fn leaf_nodes(&self, leaf: &str) -> Vec<Node>;
 }
 
 /// Where a tree is read from: a git repository, or a directory with no git.
@@ -556,27 +586,12 @@ mod tests {
         }
     }
 
-    /// An extractor with no doc rule of its own, so it keeps [`Extract::doc_text`]'s default.
-    struct NoDocRule;
-
-    impl Extract for NoDocRule {
-        fn fingerprint(&self) -> u64 {
-            0
-        }
-
-        fn extract(&self, entry: &Entry, _bytes: &[u8]) -> FileFacts {
-            FileFacts {
-                path: entry.path.clone(),
-                ..FileFacts::default()
-            }
-        }
-    }
-
     /// An extractor with no doc rule gives a span's raw lines trimmed, whatever the language: split
     /// on `\n` with a trailing `\r` dropped, a final line ending adding no line, a blank line kept
     /// and every marker kept.
     #[test]
     fn an_extractor_with_no_doc_rule_gives_the_lines_trimmed() {
+        use crate::test_support::NoDocRule;
         // (the language, the span's raw lines, the doc text)
         for (lang, raw, text) in [
             (
@@ -780,6 +795,11 @@ mod tests {
     #[test]
     fn view_filter_defaults_to_excluding_tests() {
         let cases = [
+            (
+                "the filter the half settles under",
+                SETTLED_FILTER,
+                Tests::Exclude,
+            ),
             (
                 "the filter's default",
                 ViewFilter::default(),

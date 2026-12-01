@@ -18,20 +18,23 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use crate::code_facts::{Bound, FileFacts, Half, MentionKind, Recorded};
 use crate::code_graph::{Asserts, Builder, CodeGraph};
-use crate::code_view::{Cluster, CodeView, FileRef, Groupings, Tests, ViewFilter};
+use crate::code_view::{
+    Cluster, CodeView, FileRef, Groupings, SettledHalf, Tests, ViewFilter, SETTLED_FILTER,
+};
 use crate::composed::{
-    attachments, binds_leaf, cluster_files, id_binds_leaf, joined, ordered, provers_of, CodeHalf,
-    Indexed,
+    binds_leaf, cluster_files, id_binds_leaf, ordered, provers_of, CodeHalf, Indexed,
 };
 use crate::contextgraph::query::{
-    entity_id, leaf_of, member_file, path_leaf, placeholder_id, split_id,
+    entity_id, leaf_of, member_file, path_leaf, placeholder_cut, placeholder_id, split_id,
 };
 use crate::contextgraph::{
-    holds_attachment, Edge, Error, Graph, Neighbors, Node, KIND_ARTIFACT, KIND_CODE_ENTITY,
-    KIND_COMMUNITY, KIND_CONCEPT, KIND_FILE, PLACEHOLDER_SIGIL, REL_IN_COMMUNITY, REL_REALIZES,
-    REL_TESTS, TIER_INFERRED,
+    holds_attachment, Edge, Error, Graph, Neighbors, Node, Referrer, KIND_ARTIFACT,
+    KIND_CODE_ENTITY, KIND_COMMUNITY, KIND_CONCEPT, KIND_FILE, PLACEHOLDER_SIGIL, REL_IN_COMMUNITY,
+    REL_REALIZES, REL_TESTS, TIER_INFERRED,
 };
-use crate::resolve::{def_leaves, local_leaves, qualifier, IntentLink, IntentNode, INTENT_KINDS};
+use crate::resolve::{
+    def_leaves, local_leaves, IntentLink, IntentNode, ProofCall, Resolver, INTENT_KINDS,
+};
 use crate::test_view::TESTS_ATTR;
 
 /// The groupings' two arms, in the order they are joined: each cluster's node kind and the
@@ -320,6 +323,9 @@ struct State<'v> {
     view: &'v dyn CodeView,
     graph: CodeGraph<'v>,
     tests: Tests,
+    /// The code half the view settles whole, read in place of resolving near an id: offered
+    /// under [`SETTLED_FILTER`] alone, the one it is settled under.
+    half: Option<&'v dyn SettledHalf>,
     files: Vec<FileRef<'v>>,
     places: FxHashMap<&'v str, u32>,
     intent: Option<Intent>,
@@ -350,9 +356,10 @@ struct State<'v> {
     proof_passes: Vec<u32>,
 }
 
-/// The code half of a view under one filter, resolved only near the ids it is asked about. Its
-/// answers are the whole graph's ([`crate::composed::Indexed`] over [`joined`]): the reads that
-/// need every node (`of_kind`, `whole`) resolve the view whole once.
+/// The code half of a view under one filter, resolved only near the ids it is asked about, or
+/// read from the half the view settles whole when the filter is the default. Its answers are the
+/// whole graph's ([`Indexed::resolved`]): the reads that need every node (`of_kind`, `whole`)
+/// resolve the view whole once.
 pub(crate) struct Near<'v> {
     state: Mutex<State<'v>>,
     whole: OnceLock<Indexed>,
@@ -369,6 +376,9 @@ impl<'v> Near<'v> {
                 view,
                 graph: CodeGraph::new(view, filter),
                 tests: filter.tests,
+                half: (filter == SETTLED_FILTER)
+                    .then(|| view.settled()?.half())
+                    .flatten(),
                 files,
                 places,
                 intent: None,
@@ -399,18 +409,7 @@ impl<'v> Near<'v> {
     fn resolved_whole(&self) -> &Indexed {
         self.whole.get_or_init(|| {
             let state = self.state();
-            let resolved = state.graph.resolved();
-            let groupings = state.view.groupings();
-            let proofs = state.graph.resolver().proof_calls();
-            Indexed::new(
-                joined(
-                    resolved.graph,
-                    groupings,
-                    &attachments(proofs, groupings),
-                    state.tests,
-                ),
-                Vec::new(),
-            )
+            Indexed::resolved(&state.graph, state.view.groupings())
         })
     }
 }
@@ -439,10 +438,7 @@ impl<'v> State<'v> {
                 for id in fragment.touching.keys() {
                     at.entry(id.clone()).or_default().push(place as u32);
                     if let Some(rest) = split_id(id).1 {
-                        for leaf in [Some(rest), rest.strip_prefix(PLACEHOLDER_SIGIL)]
-                            .into_iter()
-                            .flatten()
-                        {
+                        for leaf in [Some(rest), leaf_of(id)].into_iter().flatten() {
                             let held = leaves.entry(leaf.to_string()).or_default();
                             held.insert(id.clone());
                         }
@@ -576,16 +572,14 @@ impl<'v> State<'v> {
     /// The places of the code files whose mentions of one of `leaves`, the leaves of `id`, can land
     /// on a definition in another file: those holding a tagged reference to one or a qualified
     /// call of one (`Q::leaf`, `Q.leaf`, which lands on the one candidate its qualifier keeps in
-    /// whatever file defines it), and, with tests shown, a test call of one the proof rule credits
-    /// to `id`, the one definition such a call lands on in another file
-    /// ([`crate::resolve::Resolver::proving_calls`]).
+    /// whatever file defines it, [`Resolver::lands_elsewhere`]), and, with tests shown, a test
+    /// call of one the proof rule credits to `id`, the one definition such a call lands on in
+    /// another file ([`Resolver::proving_calls`]).
     fn landing(&self, id: &str, leaves: &[String]) -> Vec<u32> {
         let mut places = Vec::new();
         for leaf in leaves {
             for m in self.view.mentions_named(leaf) {
-                let lands =
-                    matches!(m.kind, MentionKind::Tagged(_)) || qualifier(m.name, m.leaf).is_some();
-                if m.file.half == Half::Code && lands {
+                if m.file.half == Half::Code && Resolver::lands_elsewhere(&m) {
                     places.extend(self.code_place(m.file.path));
                 }
             }
@@ -625,9 +619,8 @@ impl<'v> State<'v> {
     fn resolve(&mut self, id: &str, sources: &[(u32, Part)], leaves: &[String]) -> Resolved {
         let mut named: Vec<&str> = leaves.iter().map(String::as_str).collect();
         // A placeholder is asserted by the calls to the leaf of the name it is keyed by.
-        let placeholder = leaf_of(id);
-        named.extend(placeholder);
-        named.extend(placeholder.map(path_leaf));
+        named.extend(leaf_of(id));
+        named.extend(placeholder_cut(id).map(|(_, leaf)| leaf));
         let mut b = Builder::default();
         for &(place, part) in sources {
             match part {
@@ -827,6 +820,9 @@ impl<'v> State<'v> {
     /// The node `id`: the last cluster with that id, carrying its attached test count, else the
     /// code node.
     fn node(&mut self, id: &str) -> Option<Node> {
+        if let Some(half) = self.half {
+            return half.node(id);
+        }
         let clusters = self.clusters();
         let Some(&(arm, at)) = clusters.with_id(id).last() else {
             return self.code_node(id);
@@ -852,11 +848,17 @@ impl<'v> State<'v> {
 
     /// Whether the half holds a node `id`.
     fn holds(&mut self, id: &str) -> bool {
+        if let Some(half) = self.half {
+            return half.node(id).is_some();
+        }
         !self.clusters().with_id(id).is_empty() || self.code_node(id).is_some()
     }
 
     /// The edges from `id`: its code edges, its memberships and its tests' attachments.
     fn out(&mut self, id: &str) -> Vec<Edge> {
+        if let Some(half) = self.half {
+            return half.out(id);
+        }
         let mut edges = self.code_out(id).out.clone();
         if let Some(node) = self.code_node(id) {
             let clusters = self.clusters();
@@ -879,6 +881,9 @@ impl<'v> State<'v> {
 
     /// The edges into `id`: its code edges, and into a cluster its members' and its tests'.
     fn incoming(&mut self, id: &str) -> Vec<Edge> {
+        if let Some(half) = self.half {
+            return half.incoming(id);
+        }
         let mut edges = self.code_incoming(id).incoming.clone();
         let clusters = self.clusters();
         for (arm, (_, rel)) in ARMS.into_iter().enumerate() {
@@ -912,6 +917,9 @@ impl<'v> State<'v> {
 
     /// The named code entities of the file `file`, in id order.
     fn members(&mut self, file: &str) -> Vec<Node> {
+        if let Some(half) = self.half {
+            return half.members(file);
+        }
         let Some(place) = self.code_place(file) else {
             return Vec::new();
         };
@@ -935,18 +943,22 @@ impl<'v> State<'v> {
     /// the placeholders of calls to it, keyed by it or by the qualified name a call writes, the
     /// entities whose id ends in it, and the design and workflow ids and cluster ids it binds.
     fn leaf_nodes(&mut self, leaf: &str) -> Vec<Node> {
+        if let Some(half) = self.half {
+            return half.leaf_nodes(leaf);
+        }
         let mut ids: BTreeSet<String> = BTreeSet::new();
         for d in self.view.defs_named(leaf) {
             if d.file.half == Half::Code {
                 ids.insert(entity_id(d.file.path, d.local));
             }
         }
-        // An entity's id rest is its local path, its parent chain then its leaf joined by `::`:
-        // the definitions whose local is `leaf` (or `leaf` behind the sigil) are named by one of
-        // its `::` suffixes.
+        // An entity's id rest is its local path, its parent chain then its leaf joined by `::`, or
+        // by `.` for a dotted member (`Base.area`): the definitions whose local is `leaf` (or
+        // `leaf` behind the sigil) are named by one of its `::` suffixes or by its path leaf.
         let sigiled = format!("{PLACEHOLDER_SIGIL}{leaf}");
         for local in [leaf, sigiled.as_str()] {
-            for name in local_leaves(local) {
+            let names: BTreeSet<&str> = local_leaves(local).chain([path_leaf(local)]).collect();
+            for name in names {
                 for d in self.view.defs_named(name) {
                     if d.file.half == Half::Code && d.local == local {
                         ids.insert(entity_id(d.file.path, d.local));
@@ -1143,28 +1155,32 @@ impl CodeHalf for Near<'_> {
         }?;
         Some((facts.lang.clone(), span))
     }
-    /// Read from the proofs read resolving `ids`, or, once the view is resolved whole, from the
-    /// proof calls that read.
+    /// Read from the proofs read resolving `ids`; once the view is resolved whole, from the proof
+    /// calls that read; and over a settled half, which resolves no id, from each id's proofs.
     fn hidden_provers(&self, ids: &[String]) -> Vec<String> {
         let state = self.state();
         if state.tests != Tests::Exclude {
             return Vec::new();
         }
-        match self.whole.get() {
-            Some(_) => {
-                let proofs = state.graph.resolver().proof_calls().iter();
-                provers_of(
-                    proofs.filter_map(|c| Some((c.target.as_str(), c.caller.as_deref()?))),
-                    ids,
-                )
+        let resolver = state.graph.resolver();
+        let proofs: Cow<[ProofCall]> = match (self.whole.get(), state.half) {
+            (Some(_), _) => Cow::Borrowed(resolver.proof_calls()),
+            (None, Some(_)) => {
+                Cow::Owned(ids.iter().flat_map(|id| resolver.proofs_of(id)).collect())
             }
-            None => {
+            (None, None) => {
                 let proofs = (state.provers.iter()).flat_map(|(id, provers)| {
                     provers.iter().map(move |p| (id.as_str(), p.as_str()))
                 });
-                provers_of(proofs, ids)
+                return provers_of(proofs, ids);
             }
-        }
+        };
+        provers_of(
+            proofs
+                .iter()
+                .filter_map(|c| Some((c.target.as_str(), c.caller.as_deref()?))),
+            ids,
+        )
     }
     /// Read from the mentions of `leaf` alone.
     fn placeholder_callers(&self, id: &str, leaf: &str) -> Vec<String> {
@@ -1177,6 +1193,10 @@ impl CodeHalf for Near<'_> {
     /// Asked of the resolver when walked, never read ahead.
     fn down_hop(&self, id: &str) -> Option<Vec<String>> {
         self.state().graph.down_hop(id)
+    }
+    /// Read from the mentions of the id's leaves alone.
+    fn referrers(&self, id: &str) -> Vec<Referrer> {
+        self.state().graph.resolver().referrers(id)
     }
     fn summarised_files(&self, id: &str) -> Vec<String> {
         let (members, tests) = {
@@ -1202,13 +1222,13 @@ impl CodeHalf for Near<'_> {
 mod tests {
     use super::*;
     use crate::code_facts::{FileFacts, ModuleDecl};
-    use crate::code_view::{Compared, DefRef, FactsView, MentionRef, Proofs, Settled};
+    use crate::code_view::{Compared, DefRef, FactsView, MentionRef, Proofs, Settled, SettledHalf};
     use crate::composed::{Composed, Honesty, Whole};
     use crate::contextgraph::query::node_name;
     use crate::contextgraph::{ContextGraph, Direction, TIER_AMBIGUOUS};
-    use crate::resolve::tests::{fixture, stamp};
+    use crate::resolve::tests::{fixture, narrowing_fixture, settled_rows, stamp};
     use crate::resolve::ProofCall;
-    use crate::resolve::Resolver;
+    use crate::test_support::matching_honesty;
     use std::borrow::Cow;
 
     /// Asserts two answers are the same, by their debug text: nodes and edges are compared
@@ -1294,29 +1314,51 @@ mod tests {
     const FILTERS: [Tests; 3] = [Tests::Exclude, Tests::Include, Tests::Only];
 
     /// `view` holding what a store settles at advance as rows, as a resolver computes them over
-    /// it: a read of it takes the rows and computes neither.
+    /// it: a read of it takes the rows and computes neither. It offers a settled code half only
+    /// when one is given ([`Settles::with_half`]).
     struct Settles {
         view: FactsView,
         test_files: Vec<String>,
         proofs: Vec<ProofCall>,
+        half: Option<Indexed>,
     }
 
     impl Settles {
         fn of(view: FactsView) -> Self {
-            let resolver = Resolver::new(&view);
-            let test_files = (view.files())
-                .filter(|f| resolver.is_test_file(f.path))
-                .map(|f| f.path.to_string())
-                .collect();
-            let proofs = resolver.proof_calls().to_vec();
+            let (test_files, proofs) = settled_rows(&view);
             assert!(!proofs.is_empty(), "the fixture holds proofs");
-            drop(resolver);
             Settles {
                 view,
                 test_files,
                 proofs,
+                half: None,
             }
         }
+
+        /// These rows, offering `half` as the code half settled whole.
+        fn with_half(self, half: Indexed) -> Self {
+            Settles {
+                half: Some(half),
+                ..self
+            }
+        }
+
+        /// The code half offered.
+        fn offered(&self) -> &Indexed {
+            self.half
+                .as_ref()
+                .expect("a half is read only when offered")
+        }
+    }
+
+    /// `view`'s rows with its code half settled whole as a store settles it: resolved under the
+    /// default filter, its groupings joined on.
+    fn halved(view: FactsView) -> Settles {
+        let half = Indexed::resolved(
+            &CodeGraph::new(&view, ViewFilter::default()),
+            view.groupings(),
+        );
+        Settles::of(view).with_half(half)
     }
 
     impl CodeView for Settles {
@@ -1356,6 +1398,27 @@ mod tests {
                 })
                 .cloned()
                 .collect()
+        }
+        fn half(&self) -> Option<&dyn SettledHalf> {
+            self.half.as_ref().map(|_| self as &dyn SettledHalf)
+        }
+    }
+
+    impl SettledHalf for Settles {
+        fn node(&self, id: &str) -> Option<Node> {
+            self.offered().node(id).unwrap()
+        }
+        fn out(&self, id: &str) -> Vec<Edge> {
+            self.offered().out(id).unwrap()
+        }
+        fn incoming(&self, id: &str) -> Vec<Edge> {
+            self.offered().incoming(id).unwrap()
+        }
+        fn members(&self, file: &str) -> Vec<Node> {
+            self.offered().members(file).unwrap()
+        }
+        fn leaf_nodes(&self, leaf: &str) -> Vec<Node> {
+            self.offered().leaf_nodes(leaf).unwrap()
         }
     }
 
@@ -1404,81 +1467,99 @@ mod tests {
     /// ambiguous placeholders, frontiers, tagged references, CONTAINS, module declarations,
     /// proofs, design and workflow links) and the groupings' memberships and test attachments.
     /// Each id is read once from a neighbourhood shared across reads and once from a fresh one,
-    /// so no answer depends on what was read before it.
+    /// so no answer depends on what was read before it. The view is read from its facts, from its
+    /// settled rows, and from its settled rows with the code half settled whole. The same sweep
+    /// runs over the resolver's tree of qualified mentions, whose callers a neighbourhood folds.
     #[test]
     fn a_neighbourhood_answers_what_the_whole_graph_answers_under_every_filter() {
-        let view = view();
-        let ids = ids(&view);
-        let leaves = leaves(&view, &ids);
-        let whole_graph = Whole::new(&view, ViewFilter::default()).whole().unwrap();
+        let whole_graph = Whole::new(&view(), ViewFilter::default()).whole().unwrap();
         let tiers: BTreeSet<&str> = whole_graph.edges.iter().map(|e| e.tier.as_str()).collect();
         assert!(tiers.contains(TIER_AMBIGUOUS) && tiers.contains(TIER_INFERRED));
-        let settles = Settles::of(self::view());
-        for (tests, (held, read)) in FILTERS.into_iter().flat_map(|t| {
-            [
-                (t, ("facts", &view as &dyn CodeView)),
-                (t, ("settled", &settles)),
-            ]
-        }) {
-            let filter = ViewFilter { tests };
-            let whole = Whole::new(&view, filter);
-            same!(
-                Whole::new(read, filter).whole().unwrap(),
-                whole.whole().unwrap()
-            );
-            let shared = Near::new(read, filter);
-            let one = |near: &Near, id: &str, when: &str| {
-                let at = format!("{tests:?} {held} {when} {id}");
-                same!(near.node(id).unwrap(), whole.node(id).unwrap(), "node {at}");
-                same!(near.out(id).unwrap(), whole.out(id).unwrap(), "out {at}");
-                let (got, want) = (near.incoming(id).unwrap(), whole.incoming(id).unwrap());
-                same!(got, want, "incoming {at}");
-                let (got, want) = (near.members(id).unwrap(), whole.members(id).unwrap());
-                same!(got, want, "members {at}");
-                same!(near.holds(id), whole.holds(id), "holds {at}");
-                same!(near.concepts_of(id), whole.concepts_of(id), "concepts {at}");
-                let (got, want) = (near.concept_members(id), whole.concept_members(id));
-                same!(got, want, "concept members {at}");
-            };
-            for id in &ids {
-                one(&shared, id, "shared");
-                one(&Near::new(read, filter), id, "fresh");
-            }
-            for leaf in &leaves {
-                let (got, want) = (shared.leaf_nodes(leaf).unwrap(), whole.leaf_nodes(leaf));
-                same!(got, want.unwrap(), "{tests:?} leaf {leaf}");
-            }
-            for kind in [
-                KIND_CODE_ENTITY,
-                KIND_FILE,
-                KIND_COMMUNITY,
-                "decision",
-                "nothing",
-            ] {
-                let (got, want) = (shared.of_kind(kind).unwrap(), whole.of_kind(kind));
-                same!(got, want.unwrap(), "{tests:?} kind {kind}");
-            }
-            same!(shared.whole().unwrap(), whole.whole().unwrap());
-            same!(shared.hidden_tests(), whole.hidden_tests(), "{tests:?}");
-            // Resolved whole by the reads above, the neighbourhood answers from the whole.
-            for id in &ids {
-                one(&shared, id, "settled");
+        // (the tree, how it is made)
+        let trees = [
+            ("rules", view as fn() -> FactsView),
+            ("qualified", narrowing_fixture),
+        ];
+        for (tree, make) in trees {
+            let view = make();
+            let ids = ids(&view);
+            let leaves = leaves(&view, &ids);
+            let (settles, halved) = (Settles::of(make()), halved(make()));
+            for (tests, (held, read)) in FILTERS.into_iter().flat_map(|t| {
+                [
+                    (t, ("facts", &view as &dyn CodeView)),
+                    (t, ("settled", &settles)),
+                    (t, ("settled half", &halved)),
+                ]
+            }) {
+                let filter = ViewFilter { tests };
+                let whole = Whole::new(&view, filter);
+                same!(
+                    Whole::new(read, filter).whole().unwrap(),
+                    whole.whole().unwrap()
+                );
+                let shared = Near::new(read, filter);
+                let one = |near: &Near, id: &str, when: &str| {
+                    let at = format!("{tree} {tests:?} {held} {when} {id}");
+                    same!(near.node(id).unwrap(), whole.node(id).unwrap(), "node {at}");
+                    same!(near.out(id).unwrap(), whole.out(id).unwrap(), "out {at}");
+                    let (got, want) = (near.incoming(id).unwrap(), whole.incoming(id).unwrap());
+                    same!(got, want, "incoming {at}");
+                    let (got, want) = (near.members(id).unwrap(), whole.members(id).unwrap());
+                    same!(got, want, "members {at}");
+                    same!(near.holds(id), whole.holds(id), "holds {at}");
+                    same!(near.concepts_of(id), whole.concepts_of(id), "concepts {at}");
+                    let (got, want) = (near.concept_members(id), whole.concept_members(id));
+                    same!(got, want, "concept members {at}");
+                };
+                for id in &ids {
+                    one(&shared, id, "shared");
+                    one(&Near::new(read, filter), id, "fresh");
+                }
+                for leaf in &leaves {
+                    let (got, want) = (shared.leaf_nodes(leaf).unwrap(), whole.leaf_nodes(leaf));
+                    same!(got, want.unwrap(), "{tree} {tests:?} leaf {leaf}");
+                }
+                for kind in [
+                    KIND_CODE_ENTITY,
+                    KIND_FILE,
+                    KIND_COMMUNITY,
+                    "decision",
+                    "nothing",
+                ] {
+                    let (got, want) = (shared.of_kind(kind).unwrap(), whole.of_kind(kind));
+                    same!(got, want.unwrap(), "{tree} {tests:?} kind {kind}");
+                }
+                same!(shared.whole().unwrap(), whole.whole().unwrap());
+                same!(
+                    shared.hidden_tests(),
+                    whole.hidden_tests(),
+                    "{tree} {tests:?}"
+                );
+                // Resolved whole by the reads above, the neighbourhood answers from the whole.
+                for id in &ids {
+                    one(&shared, id, "settled");
+                }
             }
         }
     }
 
+    /// What a reader knows of a worktree its view compares with as `compared`.
+    fn honesty(compared: Compared) -> Honesty {
+        Honesty {
+            compared,
+            ..matching_honesty()
+        }
+    }
+
     /// Composed over a neighbourhood answers every search as composed over the whole graph: the
-    /// subgraph, the walks both ways, the lookup of a definition, the hidden tests and the hidden
-    /// tests proving what a subgraph shows.
+    /// subgraph, the walks both ways, the referrers, the lookup of a definition, the hidden tests
+    /// and the hidden tests proving what a subgraph shows, the view read from its facts, its
+    /// settled rows, and its settled rows with the code half settled whole.
     #[test]
     fn composed_near_answers_every_search_as_composed_whole() {
         let view = view();
         let records = Indexed::default();
-        let honesty = || Honesty {
-            worktree: "wt".into(),
-            compared: crate::code_view::Compared::Overlaid(0),
-            behind: None,
-        };
         let seeds = [
             "src/a.rs::run",
             "src/a.rs",
@@ -1488,17 +1569,24 @@ mod tests {
             "docs/d.md",
             "tests/it.rs",
         ];
-        let settles = Settles::of(self::view());
+        let (settles, halved) = (Settles::of(self::view()), halved(self::view()));
         for (tests, (held, read)) in FILTERS.into_iter().flat_map(|t| {
             [
                 (t, ("facts", &view as &dyn CodeView)),
                 (t, ("settled", &settles)),
+                (t, ("settled half", &halved)),
             ]
         }) {
             let filter = ViewFilter { tests };
-            let whole = Composed::new(&records, &view, filter, honesty()).unwrap();
-            let near = Composed::near(&records, read, filter, honesty(), None).unwrap();
+            let whole = Composed::new(&records, &view, filter, matching_honesty()).unwrap();
+            let near = Composed::near(&records, read, filter, matching_honesty(), None).unwrap();
             for seed in seeds {
+                let at = format!("{tests:?} {held} {seed}");
+                same!(
+                    near.referrers(seed, tests),
+                    whole.referrers(seed, tests),
+                    "referrers {at}"
+                );
                 let seed = [seed.to_string()];
                 for depth in [1, 2, 3] {
                     let at = format!("{tests:?} {held} {seed:?} {depth}");
@@ -1559,6 +1647,49 @@ mod tests {
         }
     }
 
+    /// A NEIGHBOURHOOD READS THE SETTLED HALF UNDER THE DEFAULT FILTER ALONE: over rows offering a
+    /// code half settled whole, here an empty one, a read of a node, its edges both ways, a file's
+    /// members and a leaf's nodes answers from the half while tests are hidden, so it answers
+    /// nothing; under a filter that shows tests the half is passed over and the view is resolved
+    /// as the whole graph answers.
+    #[test]
+    fn a_neighbourhood_reads_the_settled_half_under_the_default_filter_alone() {
+        let settles = Settles::of(view()).with_half(Indexed::default());
+        let (id, file, leaf) = ("src/a.rs::run", "src/a.rs", "run");
+        let read = |half: &dyn CodeHalf| {
+            let read = (
+                half.node(id).unwrap(),
+                half.out(id).unwrap(),
+                half.incoming(id).unwrap(),
+                half.members(file).unwrap(),
+                half.leaf_nodes(leaf).unwrap(),
+                half.holds(id),
+            );
+            format!("{read:#?}")
+        };
+        type Read = (
+            Option<Node>,
+            Vec<Edge>,
+            Vec<Edge>,
+            Vec<Node>,
+            Vec<Node>,
+            bool,
+        );
+        let none = format!("{:#?}", Read::default());
+        for tests in FILTERS {
+            let filter = ViewFilter { tests };
+            let want = match tests {
+                Tests::Exclude => none.clone(),
+                Tests::Include | Tests::Only => {
+                    let whole = read(&Whole::new(&view(), filter));
+                    assert_ne!(whole, none, "{tests:?}: the whole graph holds the reads");
+                    whole
+                }
+            };
+            assert_eq!(read(&Near::new(&settles, filter)), want, "{tests:?}");
+        }
+    }
+
     /// HIDDEN PROVERS ARE COUNTED FROM THE PROOFS READ: under exclude, the distinct test entities
     /// proving the nodes asked about, a test proving two counted once; none when tests are shown
     /// or the worktree cannot be compared. The whole graph and a neighbourhood count alike, a
@@ -1567,11 +1698,6 @@ mod tests {
     #[test]
     fn hidden_provers_are_the_distinct_tests_proving_the_nodes_shown_while_tests_are_hidden() {
         let records = Indexed::default();
-        let honesty = |compared| Honesty {
-            worktree: "wt".into(),
-            compared,
-            behind: None,
-        };
         let (run, helper) = ("src/a.rs::run", "src/a.rs::helper");
         let (compared, uncomparable) = (Compared::Overlaid(0), Compared::Uncomparable);
         let cases: &[(Tests, Compared, &[&str], usize)] = &[
@@ -1641,11 +1767,6 @@ mod tests {
     #[test]
     fn hidden_placeholder_callers_are_the_tests_calling_through_a_placeholder() {
         let records = Indexed::default();
-        let honesty = |compared| Honesty {
-            worktree: "wt".into(),
-            compared,
-            behind: None,
-        };
         let (run, draw, other) = ("src/a.rs::run", "src/b.rs::draw", "src/c.rs::draw");
         let (compared, uncomparable) = (Compared::Overlaid(0), Compared::Uncomparable);
         let cases: &[(Tests, Compared, &[&str], usize)] = &[
@@ -2132,15 +2253,9 @@ mod tests {
     #[test]
     fn near_folds_qualified_callers() {
         use crate::contextgraph::{around, REL_CALLS, TIER_EXTRACTED};
-        use crate::resolve::tests::narrowing_fixture;
-        use crate::test_support::edge;
+        use crate::test_support::{edge, halves};
         let view = narrowing_fixture();
         let records = Indexed::default();
-        let honesty = || Honesty {
-            worktree: "wt".into(),
-            compared: Compared::Overlaid(0),
-            behind: None,
-        };
         let (new, open) = (
             "src/code_view.rs::FactsView::new",
             "src/composed.rs::Composed::open",
@@ -2188,18 +2303,16 @@ mod tests {
             ),
         ];
         for (shows, tests, seed, want) in cases {
-            let filter = ViewFilter { tests };
-            let whole = Composed::new(&records, &view, filter, honesty()).unwrap();
-            let near = Composed::near(&records, &view, filter, honesty(), None).unwrap();
+            let [(_, whole), (_, near)] = halves(&records, &view, tests);
             let seed = [seed.to_string()];
             let at = format!("{tests:?} {}: {shows}", seed[0]);
-            let drawn = around(&whole, &seed, 2).unwrap();
+            let drawn = around(&*whole, &seed, 2).unwrap();
             let callers: Vec<Edge> = (drawn.graph.edges.iter())
                 .filter(|e| e.rel == REL_CALLS && e.to == seed[0])
                 .cloned()
                 .collect();
             same!(callers, want, "whole {at}");
-            let got = around(&near, &seed, 2).unwrap();
+            let got = around(&*near, &seed, 2).unwrap();
             same!(got.graph, drawn.graph, "near {at}");
             assert_eq!(got.tests_hidden, drawn.tests_hidden, "near {at}");
         }
@@ -2208,7 +2321,7 @@ mod tests {
     /// A MODULE ROOT IS DECIDED AT READ in both code halves (spec 117): over the resolver's
     /// module-root fixture, the edges into a file, from the whole graph and from a neighbourhood
     /// folding the files declaring it, are the `CONTAINS` edges of the declarations reaching it
-    /// through the list their declaring file's place picks ([`Resolver::module_target`]); a file
+    /// through the list their declaring file's place picks ([`crate::resolve::Resolver::module_target`]); a file
     /// only a declaration's other list names has none.
     #[test]
     fn a_module_is_folded_from_the_files_whose_place_reaches_it() {

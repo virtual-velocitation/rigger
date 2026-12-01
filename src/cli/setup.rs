@@ -2035,31 +2035,19 @@ const SCAFFOLD_WORKFLOW: &str =
 defaults:\n  \
 autonomy: auto_notify   # manual | auto_notify | silent\n  \
 grounder: symbols       # symbols (default; the structural symbol index) | grep | nop\n  \
-# The spawn-budget circuit-breaker: the hard cap on agent spawns one unattended\n  \
-# run may make. At the cap the breaker emits BudgetExhausted and aborts the run,\n  \
-# so a runaway can never spawn unboundedly. NON-ZERO on purpose - 0 = unlimited.\n  \
-budget: 60\n  \
 # The remediation depth: how many attempts a failed unit gets before it escalates\n  \
 # to a human. This is the REFINEMENT-depth knob, not a review-rigor one - raise it\n  \
 # to give a subtle unit room to CONVERGE under the full strict review instead of\n  \
 # escalating prematurely. It loosens the depth limit, never the review bar. Absent\n  \
-# falls back to 3 (the historical default); bounded by `budget` above.\n  \
+# falls back to 3 (the historical default).\n  \
 max_retries: 3\n  \
 # The per-spawn wall-clock bound in seconds: a spawn silent past it with no result is stopped and\n  \
 # recorded as an infrastructure fault, charging no attempt. 0 = unbounded.\n  \
 max_wall_clock: 3600\n  \
-# How many implement units build at once (spec 102, per-unit pipelining). Each\n  \
-# live unit builds in its own worktree, into its own build cache when build.env\n  \
-# points one at {build_cache}, and unbounded parallelism can fill disk on a wide\n  \
-# fan-out. 0 (the default) is unbounded, unchanged until you set this; 2 bounds\n  \
-# the worst case to two live units' builds at a time.\n  \
-max_parallel_units: 2\n  \
 # The graph-first lookup guard: a PreToolUse hook in every agent session and in\n  \
 # this checkout that denies a `grep` not marked literal. Absent or false leaves it\n  \
 # out of every spawn, and `rigger setup` removes it from .claude/settings.json.\n  \
 grep_guard: true\n  \
-# The unit size cap in added lines that the planner and plan critique state; 0 = none.\n  \
-max_unit_added_lines: 3000\n  \
 # The agent that writes each unit's periphery tests after its own tests pass.\n  \
 test_author: sdet-author\n  \
 # The three-tier review panel applied to EVERY implement unit. Declared once\n  \
@@ -2424,14 +2412,17 @@ recurse: true\n\
 ---\n\
 You decompose the spec into a DAG of small, independently-verifiable units, each\n\
 serving one acceptance criterion. Emit each as a UnitProposed decision. Do not write code.\n\
-Add a `needs` edge only for a real dependency: a file one unit edits that another\n\
-reads or edits, or an API one unit adds that another calls. Units with no such\n\
-dependency carry no edge between them and run in parallel; never chain units in\n\
-order by default.\n\
+Add a `needs` edge only for a real dependency: an item both units edit (a function,\n\
+a type, a doc section, or a pinned row both re-pin), or an API one unit adds that the\n\
+other calls, and the edge's reason names that item or API. Two units that edit\n\
+different items of one file carry no edge: their hunks merge at integration, and a\n\
+conflict re-parks the later unit through the merge-in to re-pin on the merged tree.\n\
+A chain decision lists each unit's items, so each edge can be checked against them.\n\
+Units with no such dependency carry no edge between them and run in parallel; never\n\
+chain units in order by default.\n\
 \n\
 Split a criterion whose one unit would be too large into ordered units (each `needs`\n\
-the one before it), each owning a named part. The cap measures review scope - how much\n\
-one review round must read - never code shape. If you discover a NECESSARY sub-unit or\n\
+the one before it), each owning a named part. If you discover a NECESSARY sub-unit or\n\
 an ordering dependency the baseline missed, propose it. NEVER propose a unit that maps\n\
 to no acceptance criterion - that is scope creep. Propose each refinement the moment\n\
 you decide it. Only omit the id when you truly intend a new sub-unit.\n",
@@ -2464,9 +2455,7 @@ You review a diff for architectural defects ONLY. Quote the rule or doc violated
 Name the SOLID principle for each finding.\n\
 Never re-run a gate the GATE EVIDENCE block in your prompt shows green on the tree under review:\n\
 the gates prove what they ran, and your lens covers what no gate sees.\n\
-Output the REVIEW schema: {verdict, issues:[{title,file_line,reason}]}.\n\
-Mark a finding that records your sign-off (the review complete, no defect raised)\n\
-with `\"sign_off\": true`, so peers rank it with the verdicts; never mark one about the code.\n",
+Output the REVIEW schema: {verdict, issues:[{title,file_line,reason}]}.\n",
     ),
     (
         "sdet.md",
@@ -2483,9 +2472,7 @@ defects ONLY. Output the REVIEW schema: {verdict, issues:[{title,file_line,reaso
 Confirm the unit's first source commit follows a test commit (red before green).\n\
 Never re-run a gate the GATE EVIDENCE block in your prompt shows green on the tree under review:\n\
 reproduce only a specific suspicion (one named test, a reversion probe), in your own\n\
-scratch worktree, never the whole battery.\n\
-Mark a finding that records your sign-off (the review complete, no defect raised)\n\
-with `\"sign_off\": true`, so peers rank it with the verdicts; never mark one about the code.\n",
+scratch worktree, never the whole battery.\n",
     ),
     (
         "sdet-author.md",
@@ -2520,8 +2507,6 @@ AND the diff, trying to PROVE THE LENSES WRONG: hold them to a higher bar, surfa
 the substantive issues they all missed, and refute lens overreach. You review the\n\
 reviews - not a parallel lens - and you do NOT render the final verdict. Default to\n\
 skepticism; cite file:line. Record findings with rigger_emit.\n\
-Mark a finding that records your sign-off (the review complete, no defect raised)\n\
-with `\"sign_off\": true`, so peers rank it with the verdicts; never mark one about the code.\n\
 Never re-run a gate the GATE EVIDENCE block in your prompt shows green on the tree under review:\n\
 verify a behavioral claim by running that one claim, never the battery.\n\
 \n\
@@ -2530,10 +2515,10 @@ verify a behavioral claim by running that one claim, never the battery.\n\
 In a spec or plan critique this section's rules decide which finding blocks; the working\n\
 discipline's review rule decides a unit diff's findings. In a plan critique this\n\
 section's criterion reads as a unit (twin and bundled criteria are twin and bundled\n\
-units), and Rules 7 and 8 and the unit-size rule read as written.\n\
+units), and Rules 7 and 8 read as written.\n\
 \n\
 These rules fall in three classes. To a spec only: the two hunts and the ban. To a DAG\n\
-only: the unit-size rule and the overlap rule. To both a spec and a DAG: the stance,\n\
+only: the overlap rule. To both a spec and a DAG: the stance,\n\
 Rules 7 and 8, the blast-radius note and the ownership defects.\n\
 \n\
 Default to skepticism: assume the author missed something, and try to prove the spec\n\
@@ -2559,8 +2544,6 @@ concern cleanly - not for mechanical overlap.\n\
 Ownership defects: twin criteria (two checkboxes claiming one concern) and bundling (one\n\
 checkbox carrying two mitigations) are each a BLOCKING finding.\n\
 \n\
-- Unit size: a unit over the cap your prompt states is a BLOCKING finding. The cap\n\
-measures review scope - how much one review round must read - never code shape.\n\
 - Overlap: judge ownership/coherence, not the overlap.\n\
 \n\
 Run these hunts, and name the hunt in each finding it produces:\n\
@@ -2600,7 +2583,7 @@ blocks integration no matter what the static gates say.\n\
 In a spec or plan critique this section's rules decide which finding blocks; the working\n\
 discipline's review rule decides a unit diff's findings. In a plan critique this\n\
 section's criterion reads as a unit (twin and bundled criteria are twin and bundled\n\
-units), and Rules 7 and 8 and the unit-size rule read as written.\n\
+units), and Rules 7 and 8 read as written.\n\
 \n\
 - Rule 7 (mitigation ownership): every demanded mitigation must be owned by exactly one\n\
 unit, with the exclusion named on its neighbors; an unassigned or ambiguously-owned\n\
@@ -2621,15 +2604,13 @@ concern cleanly - not for mechanical overlap.\n\
 Ownership defects: twin criteria (two checkboxes claiming one concern) and bundling (one\n\
 checkbox carrying two mitigations) are each a BLOCKING finding.\n\
 \n\
-- Unit size: a unit over the cap your prompt states is a BLOCKING finding. The cap\n\
-measures review scope - how much one review round must read - never code shape.\n\
 - Overlap: judge ownership/coherence, not the overlap.\n\
 \n\
 The judging rule: Reject ONLY for a rule 7 (ownership) or rule 8 (open disposition)\n\
-defect, a unit over the size cap, or a defect in a criterion's own text that no\n\
+defect, or a defect in a criterion's own text that no\n\
 decomposition can remove - never for mechanical blast-radius overlap alone. A finding\n\
 stands when it names a Rule 7 ownership defect, a Rule 8 open disposition, a bundled or\n\
-twin criterion, a unit over the cap the prompt states, or a defect in a criterion's own\n\
+twin criterion, or a defect in a criterion's own\n\
 text that no decomposition can remove; mechanical file overlap alone never does; twin\n\
 and bundled units count as Rule 7 defects. The fix is the cause rule's: a re-plan for\n\
 `decomposition-conflict`, the run stopping for `spec-ambiguity`.\n",
@@ -2645,7 +2626,6 @@ mod tests {
     use crate::test_support::run_git;
     use crate::test_support::sorted_dir_names;
     use crate::test_support::AUTHORING_AGENTS_HANDBOOK;
-    use crate::test_support::MAX_PARALLEL_UNITS_DECLARED;
     use crate::test_support::REFUSED_DECLARATIONS;
     use crate::test_support::{agents_beside, stage_agents, ROLE_SEED_FILES};
     use crate::test_support::{
@@ -3229,11 +3209,6 @@ mod tests {
             );
             // The default grounder, set explicitly.
             assert_eq!(cfg.workflow.defaults.grounder, "symbols", "{label}");
-            // A NON-ZERO spawn budget so an unattended `rigger run` cannot spawn unboundedly.
-            assert_eq!(
-                cfg.workflow.defaults.budget, 60,
-                "{label}: scaffold default budget"
-            );
         }
         let sets = repo_sets();
         for set in &sets {
@@ -5099,53 +5074,21 @@ mod tests {
         }
     }
 
-    /// Spec 102 criterion 2 (THE SCAFFOLD WRITES THE KEY): `rigger init`/`setup` scaffold
-    /// `defaults.max_parallel_units: 2`, the wave-width bound `run_wave` (spec 102) enforces,
-    /// WITH a sizing comment explaining why 2 - not a bare unexplained number. This test owns
-    /// the key's scaffolded value and the presence of its comment; the byte-for-byte
-    /// file-write path is covered separately below.
+    /// The scaffold declares no width, so a fresh project runs as many units at once as its
+    /// build budget has slots.
     #[test]
-    fn scaffold_workflow_declares_max_parallel_units_two_with_a_sizing_comment() {
-        for (label, set, workflow) in every_rendering() {
-            assert_eq!(
-                load_scaffold(set.as_ref(), &workflow)
-                    .workflow
-                    .defaults
-                    .max_parallel_units,
-                2,
-                "{label}: a freshly scaffolded workflow.yml must default max_parallel_units to 2"
-            );
-            assert_eq!(
-                (
-                    workflow.matches(MAX_PARALLEL_UNITS_DECLARED).count(),
-                    workflow.matches("max_parallel_units").count()
-                ),
-                (1, 1),
-                "{label}: the scaffold must carry a sizing comment (explaining the per-unit \
-                 build cost) right above max_parallel_units, not a bare number:\n{workflow}"
-            );
-        }
-    }
-
-    /// Spec 121's SCAFFOLD DEFAULTS for the unit size cap: every rendering of the scaffold
-    /// declares `defaults.max_unit_added_lines: 3000`, which loads as that cap, under the one
-    /// comment line naming what the key switches.
-    #[test]
-    fn scaffold_workflow_declares_the_unit_size_cap_under_a_one_line_comment() {
-        const DECLARED: &str = "  # The unit size cap in added lines that the planner and plan \
-                                critique state; 0 = none.\n  max_unit_added_lines: 3000\n";
+    fn scaffold_workflow_leaves_the_width_to_the_build_slot_count() {
         for (label, set, workflow) in every_rendering() {
             assert_eq!(
                 (
                     load_scaffold(set.as_ref(), &workflow)
                         .workflow
                         .defaults
-                        .max_unit_added_lines,
-                    workflow.matches(DECLARED).count(),
-                    workflow.matches("max_unit_added_lines").count()
+                        .max_parallel_units,
+                    workflow.matches("max_parallel_units").count()
                 ),
-                (3000, 1, 1),
-                "{label}: the scaffold declares the cap once, under its comment:\n{workflow}"
+                (0, 0),
+                "{label}: a freshly scaffolded workflow.yml declares no width:\n{workflow}"
             );
         }
     }
@@ -5220,12 +5163,12 @@ mod tests {
     /// template root, and with this repository's root both matching no set and matching the Rust
     /// one - writes `.rigger/agents/sdet-author.md`, its frontmatter and its `## A
     /// documentation-only round` rule byte for byte, reported new; the written workflow declares
-    /// `test_author: sdet-author` once, right after `max_unit_added_lines` under its comment; and
+    /// `test_author: sdet-author` once, right after `grep_guard`; and
     /// the written tree loads with that test author among its seven agents. A project's own
     /// `sdet-author.md`, written before the init, is kept byte for byte and never reported new.
     #[test]
     fn init_project_seeds_a_test_author_and_keeps_a_projects_own() {
-        const DECLARED: &str = "  max_unit_added_lines: 3000\n  # The agent that writes each \
+        const DECLARED: &str = "  grep_guard: true\n  # The agent that writes each \
                                 unit's periphery tests after its own tests pass.\n  test_author: \
                                 sdet-author\n";
         const OWN: &str = "---\nid: sdet-author\n---\nMine.\n";
@@ -5289,26 +5232,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    /// Spec 102 criterion 2: `rigger init` on a FRESH project actually WRITES
-    /// `defaults.max_parallel_units: 2` with its sizing comment to disk - the scaffold
-    /// constant proven above must be what `init_project` emits, not just what it declares.
-    #[test]
-    fn init_project_writes_max_parallel_units_with_its_sizing_comment() {
-        let dir = tempfile::tempdir().unwrap();
-        init_project(dir.path(), &repo_sets()).expect("a fresh project must scaffold cleanly");
-        let workflow_path = dir.path().join(RIGGER_DIR).join("workflow.yml");
-        let written = std::fs::read_to_string(&workflow_path).unwrap();
-        assert_eq!(
-            (
-                written.matches(MAX_PARALLEL_UNITS_DECLARED).count(),
-                written.matches("max_parallel_units").count()
-            ),
-            (1, 1),
-            "rigger init must write defaults.max_parallel_units: 2 right under its sizing \
-             comment; got:\n{written}"
-        );
     }
 
     /// Spec 125's THE SCAFFOLD DECLARES THE SET'S ENVIRONMENT: the workflow `init_project` writes
@@ -5522,10 +5445,12 @@ mod tests {
     // bounces a bare source grep.
     // =======================================================================================
 
-    /// The reviewing personas, committed and seeded, and only they, tell their reviewer to mark a
-    /// sign-off finding with `"sign_off": true`, the mark the peers ranking reads.
+    /// No agent text rigger ships, the reviewing personas committed and seeded among them, asks
+    /// its reviewer to mark a finding `"sign_off": true`: the round's findings block names each
+    /// member that recorded no finding, so no member owes a sign-off record. The readers of the
+    /// mark stay, so a store whose findings carry it still loads.
     #[test]
-    fn the_reviewing_personas_and_only_they_mark_a_sign_off() {
+    fn no_shipped_persona_asks_for_a_sign_off_mark() {
         let reviewing = ["architecture-reviewer.md", "sdet.md", "adversary.md"];
         let shipped = every_shipped_persona();
         for name in reviewing {
@@ -5535,13 +5460,16 @@ mod tests {
                 "{name} is committed and seeded"
             );
         }
-        for (at, text) in shipped {
-            assert_eq!(
-                text.contains(r#"`"sign_off": true`"#),
-                reviewing.iter().any(|name| at.ends_with(name)),
-                "{at}"
-            );
-        }
+        let marking: Vec<&str> = shipped
+            .iter()
+            .filter(|(_, text)| text.contains(r#""sign_off""#))
+            .map(|(at, _)| at.as_str())
+            .collect();
+        assert_eq!(
+            marking,
+            Vec::<&str>::new(),
+            "no shipped persona asks for a sign-off mark"
+        );
     }
 
     /// `install_operator_mcp` is drift-aware and re-runnable, the same three-state contract
@@ -6078,12 +6006,12 @@ mod tests {
     }
 
     /// Spec 120's THE REVIEWER PROMPT CARRIES ONLY THE CONTRACT, with the review rule: the
-    /// working-discipline body, read through the shipped-text helper, holds the three review
-    /// sentences the reviewer discipline no longer carries and the six sentences of the review
-    /// rule, the two the run notes no longer carry among them, in order, as the whole of its
-    /// `## When you review` section, which sits after the
-    /// hand-over section and before the fan-out one, and the fan-out section's `verify` bullet no
-    /// longer restates the battery rule.
+    /// working-discipline body, read through the shipped-text helper, holds the sentence sending a
+    /// reviewer to the REVIEW PACKET, the three review sentences the reviewer discipline no longer
+    /// carries and the six sentences of the review rule, the two the run notes no longer carry
+    /// among them, in order, as the whole of its `## When you review` section, which sits after
+    /// the hand-over section and before the fan-out one, and the fan-out section's `verify`
+    /// bullet no longer restates the battery rule.
     #[test]
     fn the_working_discipline_body_holds_the_review_method_under_when_you_review() {
         let body = shipped_builtin("working-discipline");
@@ -6361,15 +6289,23 @@ mod tests {
     }
 
     /// Units run in parallel unless one depends on another: the committed planner and its scaffold
-    /// seed add a `needs` edge only for a real dependency - a file one unit edits that another
-    /// reads or edits, or an API one unit adds that another calls - and never chain units by
-    /// default.
+    /// seed add a `needs` edge only for a real dependency - an item both units edit, or an API one
+    /// unit adds that the other calls, named in the edge's reason - carry no edge between units
+    /// that edit different items of one file, list each unit's items in a chain decision, and
+    /// never chain units by default.
     #[test]
     fn the_planner_adds_a_needs_edge_only_for_a_real_dependency() {
-        const RULE: &str = "Add a `needs` edge only for a real dependency: a file one unit edits \
-                            that another reads or edits, or an API one unit adds that another \
-                            calls. Units with no such dependency carry no edge between them and \
-                            run in parallel; never chain units in order by default.";
+        const RULE: &str =
+            "Add a `needs` edge only for a real dependency: an item both units edit \
+                            (a function, a type, a doc section, or a pinned row both re-pin), or \
+                            an API one unit adds that the other calls, and the edge's reason \
+                            names that item or API. Two units that edit different items of one \
+                            file carry no edge: their hunks merge at integration, and a conflict \
+                            re-parks the later unit through the merge-in to re-pin on the merged \
+                            tree. A chain decision lists each unit's items, so each edge can be \
+                            checked against them. Units with no such dependency carry no edge \
+                            between them and run in parallel; never chain units in order by \
+                            default.";
         for (at, text) in shipped_planners() {
             assert!(text.contains(RULE), "{at} must say {RULE:?}");
         }
@@ -6385,25 +6321,6 @@ mod tests {
                 crate::test_support::policy_counts(&text),
                 [1; 6],
                 "{at} states each planning policy sentence once"
-            );
-        }
-    }
-
-    /// The unit size cap's scope sentence, which no prompt carries, lives in the planner's persona:
-    /// the committed planner and its scaffold seed each state it once, directly after the split
-    /// sentence of the planning policy.
-    #[test]
-    fn the_planner_persona_and_its_seed_state_the_cap_scope_after_the_split_sentence() {
-        let scope = crate::test_support::UNIT_SIZE_CAP_SCOPE;
-        let after_split = format!("{} {scope}", crate::test_support::PLANNING_POLICY[0]);
-        for (at, text) in shipped_planners() {
-            assert_eq!(
-                (
-                    text.matches(&after_split).count(),
-                    text.matches(scope).count()
-                ),
-                (1, 1),
-                "{at} states {scope:?} once, directly after the split sentence"
             );
         }
     }
@@ -6526,6 +6443,7 @@ mod tests {
             "cargo test --test boundary_audit",
             "content.sh style",
             "content.sh no-os-kill",
+            "content.sh no-new-event-type",
             "red-before-green.sh",
             "cargo test --tests",
             "--no-default-features -- -D warnings",
@@ -6570,10 +6488,10 @@ mod tests {
         }
     }
 
-    /// The retired sentence-walk record is gone (the implementer's hand-over walk, pinned by its
-    /// own test, runs none of its commands), so no persona and no scaffold seed spells a command
-    /// only that record ran: the rule-spelling search over a pair of terms, or the by-shape
-    /// generator of the predicates a range adds. The counted check stays, pinned by its own test.
+    /// The author roles owe no sentence-walk record, so no persona and no scaffold seed spells a
+    /// command only that record ran: the rule-spelling search over a pair of terms, or the
+    /// by-shape generator of the predicates a range adds. The counted check stays, pinned by its
+    /// own test.
     #[test]
     fn no_persona_or_seed_spells_a_retired_walk_command() {
         let seeds = SCAFFOLD_AGENTS
@@ -6605,17 +6523,17 @@ mod tests {
     /// criterion. Test shape - copies of a test function where one table would do, a test-side
     /// shape the unit added twice - and a sentence false at head are notes, each cited with its
     /// `file:line`, while duplication the unit did not write is never a finding. The lens reads
-    /// the hunks and docs itself, the implementer's hand-over walk never standing in for that
-    /// read, keeps no record of its own, and spells none of the retired walk enforcement.
+    /// the hunks and docs itself and requires and keeps no record of searches, walks or
+    /// witnesses, so none of the retired walk enforcement is spelled in the persona.
     #[test]
     fn the_sdet_lens_blocks_on_a_missing_criterion_test_and_notes_shape_and_sentences() {
         const HEADING: &str = "## Review the tests against the criteria";
         assert_section_belongs_to(HEADING, &["sdet.md"]);
         let flat = rigger::wave::normalize_ws(&committed_persona("sdet.md"));
         for wanted in [
-            "Read the unit's test hunks over its whole range, `git diff $(git merge-base \
-             rigger-run HEAD)..HEAD -- tests crates src`, beside the Done-when criteria the unit \
-             owns.",
+            "Read the unit's test hunks beside the Done-when criteria the unit owns: from the \
+             REVIEW PACKET when your prompt carries one, reading each file it lists under ELIDED \
+             before you judge that file, and from the change under review itself otherwise.",
             "A behaviour a criterion names that no test of the unit drives, or that a test drives \
              without an assertion a wrong change would break, is the missing test the review \
              rule blocks on: name the criterion, the behaviour and the test that would prove it.",
@@ -6627,9 +6545,9 @@ mod tests {
              touched only in a lift's call-site rewrite included.",
             "A sentence about the changed behaviour that is false at head is a note, citing the \
              sentence's `file:line` and the `file:line` of the code at head that contradicts it.",
-            "You read the hunks and the docs they touch yourself: an author's record, its \
-             hand-over walk included, never stands in for that read, and your review keeps none of \
-             its own beyond its findings.",
+            "You read the hunks and the docs they touch yourself: no author record of a search, a \
+             walk or a witness is owed or read, and your review keeps none of its own beyond its \
+             findings.",
         ] {
             assert!(flat.contains(wanted), "sdet.md must say {wanted:?}");
         }
@@ -6648,6 +6566,8 @@ mod tests {
             "mutant-probes",
             "test-shape-audit",
             "ENVIRON[\"b\"]",
+            "git merge-base rigger-run HEAD",
+            "(red before green)",
         ] {
             assert!(
                 !flat.contains(retired),
@@ -6659,9 +6579,8 @@ mod tests {
     /// The architecture lens raises each structural defect as a finding the adjudicator weighs by
     /// the built-in review rule - wrong code when it breaks something, a note when it bends a
     /// principle and nothing breaks - and a second spelling of a fact the production delta states
-    /// as a note citing both spellings, read from the hunks itself, no author record (the
-    /// implementer's hand-over walk included) standing in for that read: it spells no generator
-    /// and blocks on no one-home line.
+    /// as a note citing both spellings, read from the hunks itself: it requires and reads no
+    /// author record, spells no generator and blocks on no one-home line.
     #[test]
     fn the_architecture_lens_raises_a_second_spelling_as_a_note_and_reads_no_record() {
         let flat = rigger::wave::normalize_ws(&committed_persona("architecture-reviewer.md"));
@@ -6674,7 +6593,8 @@ mod tests {
             "A fact the unit's production delta spells a second time - a constant, list, closure \
              or predicate the tree already states - is a DRY finding raised as a note, citing \
              both spellings' `file:line`: you read the unit's production hunks for it yourself, \
-             and no author record, the hand-over walk included, stands in for that read.",
+             from the REVIEW PACKET when your prompt carries one, and no author record of it is \
+             owed or read.",
         ] {
             assert!(
                 flat.contains(wanted),
@@ -6694,6 +6614,41 @@ mod tests {
                 !flat.contains(retired),
                 "architecture-reviewer.md requires no record and blocks on no one-home line: \
                  {retired:?}"
+            );
+        }
+    }
+
+    /// The adjudicator's Constraints Recheck walks each of the spec's constraints over the change
+    /// under review - the REVIEW PACKET when its prompt carries one - and leaves to their gates the
+    /// mechanical checks the recheck once ran by hand: no em dash is the `style` gate's and no new
+    /// event type the `no-new-event-type` gate's, so the recheck runs no standing item of its own.
+    /// An event type that gate cannot see, a literal or a const of another name, is wrong code the
+    /// adjudicator rejects on its own line.
+    #[test]
+    fn the_adjudicator_rechecks_the_spec_constraints_over_the_packet_and_leaves_the_rest_to_gates()
+    {
+        let flat = rigger::wave::normalize_ws(&committed_persona("adjudicator.md"));
+        for wanted in [
+            "do not re-run what the gates already prove (fmt, clippy, build, test, style, \
+             no-new-event-type).",
+            "For each listed constraint, walk the change under review - the REVIEW PACKET and \
+             each file it lists under ELIDED, when your prompt carries one - and record an \
+             explicit pass or fail",
+            "An event type the `no-new-event-type` gate cannot see - a string literal passed \
+             where an event type goes, or one held in a const not named `TYPE_<NAME>` - is wrong \
+             code whatever the spec says: a REJECT citing its file:line.",
+        ] {
+            assert!(flat.contains(wanted), "adjudicator.md must say {wanted:?}");
+        }
+        for retired in [
+            "standing items",
+            "walk the unit's actual diff",
+            "no em dashes (U+2014) anywhere the diff adds text",
+            "no new event types - metadata is stamped",
+        ] {
+            assert!(
+                !flat.contains(retired),
+                "adjudicator.md still says {retired:?}"
             );
         }
     }
@@ -6738,82 +6693,6 @@ mod tests {
             flat.contains("Run the hand-over checks below yourself"),
             "rust-engineer.md must send the implementer to its hand-over checks"
         );
-    }
-
-    /// The implementer hands over a walk of its unit's own diff, and of that diff only, as the
-    /// DecisionMade `<unit>-walk`, the one hand-over record the persona asks for over the
-    /// built-in rule that hand-over checks owe none: three lists true against the diff at head -
-    /// each branch with the test that drives it, each new rule, helper, fixture or test shape
-    /// with the lookup run for an existing home, each touched or falsified sentence reread
-    /// against head - an empty one saying "none", the check-in owing none; the exact-assertion
-    /// block's both-arms bullet points at the Branches list instead of restating its corners.
-    /// The adjudicator owns the walk's truth: a missing walk, or a branch the Branches list leaves
-    /// out or pairs with a test that does not drive it, is a missing test, a Homes or Sentences
-    /// line an upheld finding shows false is wrong code, and a walk never asks a re-audit.
-    #[test]
-    fn the_implementer_hands_over_a_walk_and_the_adjudicator_blocks_on_its_truth() {
-        const HEADING: &str = "## The hand-over walk";
-        assert_section_belongs_to(HEADING, &["rust-engineer.md"]);
-        let text = committed_persona("rust-engineer.md");
-        let walk = rigger::wave::normalize_ws(markdown_section(&text, HEADING));
-        for wanted in [
-            "This project's persona asks for exactly one hand-over record, the walk, over the \
-             built-in rule that hand-over checks owe no record; no other record of a search, a \
-             witness or a check is owed.",
-            "walk your unit's own diff, `git diff $(git merge-base rigger-run HEAD)..HEAD`, and \
-             only that diff: the walk is no audit of the tree around it, and its first line names \
-             the range it covers and says so.",
-            "as the DecisionMade `<unit>-walk` (`<unit>` as your spawn id names it), governing the \
-             files the diff changes; a later round emits the same id again, written for its new \
-             head.",
-            "You have not handed over until the record holds three lists, each true against the \
-             diff at head:",
-            "- Branches: each branch or refusal the diff adds, the arm taken on the empty, zero, \
-             absent or repeated input included, with the test that drives it, or \"none\" and \
-             why.",
-            "- Homes: each rule, helper, fixture or test shape the diff adds, with the lookup you \
-             ran for an existing home of it (`rigger graph --lookup <term>`, its tests filter set \
-             to include for test code, or `rigger peers <file>`) and what came back.",
-            "- Sentences: each doc comment, handbook or README sentence the diff touches or makes \
-             false, at its `file:line`, reread against head.",
-            "A list with nothing in it says \"none\". The check-in, whose prompt carries the run's \
-             notes, owes no walk.",
-        ] {
-            assert!(walk.contains(wanted), "rust-engineer.md's walk must say {wanted:?}");
-        }
-        let tests =
-            rigger::wave::normalize_ws(markdown_section(&text, "## Every test asserts exactly"));
-        assert_eq!(
-            (
-                tests
-                    .matches("every early return, as your walk's Branches list names them.")
-                    .count(),
-                tests.matches("including the arm taken on").count()
-            ),
-            (1, 0),
-            "rust-engineer.md's both-arms bullet points at the walk and no longer restates its \
-             corners: {tests}"
-        );
-        let adjudicator = rigger::wave::normalize_ws(&committed_persona("adjudicator.md"));
-        for wanted in [
-            "The implementer's hand-over walk is the DecisionMade `<unit>-walk`, under the \
-             decisions that govern the unit's files; `rigger graph --show <unit>-walk` reads it.",
-            "It is the one record this project's review blocks on.",
-            "A missing walk is a missing test; its item names the missing walk where a criterion \
-             would go.",
-            "A branch the diff adds that the Branches list leaves out, or pairs with a test that \
-             does not drive it, is a missing test; its item names the branch.",
-            "A Homes or Sentences line that an upheld finding shows false against the diff is \
-             wrong code: a false claim in what the unit hands over.",
-            "The walk is never a reason to re-audit what it lists as clean beyond your normal read.",
-            "The check-in works off the run's notes and owes no walk.",
-        ] {
-            assert_eq!(
-                adjudicator.matches(wanted).count(),
-                1,
-                "adjudicator.md must say {wanted:?} once"
-            );
-        }
     }
 
     /// Spec 125's THE IMPLEMENTER LEAVES THE GATES TO THE GATES: whitespace-normalized, each text
@@ -7204,7 +7083,7 @@ mod tests {
     /// Spec 121's EXISTING DATA row for the moved sentences: the handbook's upgrade note, from its
     /// persona lead-in to the next heading, quotes each sentence a prompt no longer carries
     /// verbatim and once, the same text the persona pins hold - the sdet-author's
-    /// documentation-only round rule, the planner's planning policy and the unit size cap's scope.
+    /// documentation-only round rule and the planner's planning policy.
     #[test]
     fn the_handbook_upgrade_note_quotes_each_moved_sentence_once() {
         const LEAD: &str = "Some guidance an agent's prompt once carried now lives in a persona";
@@ -7217,7 +7096,6 @@ mod tests {
         let moved: Vec<&str> = [DOC_ONLY_ROUND_RULE]
             .into_iter()
             .chain(crate::test_support::PLANNING_POLICY)
-            .chain([crate::test_support::UNIT_SIZE_CAP_SCOPE])
             .collect();
         let quoted: Vec<(&str, usize)> = moved
             .iter()

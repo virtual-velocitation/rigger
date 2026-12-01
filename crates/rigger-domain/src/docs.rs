@@ -181,11 +181,14 @@ fn discipline_body(ctx: &DocsContext) -> String {
         "The knowledge graph is the lookup surface - reach for it before grepping the project's \
          sources. One call answers most lookups: `rigger graph --lookup <term>...` (the \
          `rigger_graph` tool's `lookup`) answers each term at once from the graph (definition \
-         site, callers, callees), a live scan of your working tree and the project's ranked prose \
+         site, the doc's first line, the referrers on one line per label - `called by`, `reads`, \
+         `type use` and the rest - and the callees), a live scan of your working tree and the \
+         project's ranked prose \
          (specs, criteria, decisions, findings, lessons, docs), each section labelled by its \
          source. Three verbs answer the narrower questions you have about the code: `rigger graph \
          --around <file|entity>` (structure: who calls X, and the caller/callee neighborhood), \
-         `rigger graph --show <entity>` (text: an entity's definition site and its body, or for a \
+         `rigger graph --show <entity>` (text: an entity's definition site, doc, referrers and \
+         body, or for a \
          name no entity carries, the names it is nearest to), and \
          `rigger peers <file>...` (memory: the prior decisions, findings, and lessons about the \
          files). Grep over the project's sources is a fallback worth reporting, not a habit: if the \
@@ -489,7 +492,7 @@ only.
 Design and Global constraints only - criteria checkboxes are the run's identity (editing one
 orphans the live run). Commit when no step is mid-flight, then `rigger emit DecisionMade` naming
 the spec file so in-flight reviewers see the change through the graph immediately. Still
-escalates? Restart fresh: durable branches carry the work, the budget resets.
+escalates? Restart fresh: durable branches carry the work.
 
 ## Quick reference: churn signature -> planning defect
 
@@ -824,7 +827,7 @@ way). The protocol, validated in production:
    in-flight reviewers ground through the knowledge graph and see it IMMEDIATELY, ahead of
    their worktrees picking up the text.
 4. If the run still escalates, restart FRESH under the amended spec: durable unit branches
-   carry the work forward, the budget resets, and the graph's findings steer the new attempts.
+   carry the work forward, and the graph's findings steer the new attempts.
 
 ## What good looks like, measured
 
