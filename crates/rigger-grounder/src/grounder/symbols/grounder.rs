@@ -13,7 +13,7 @@
 use crate::facts::DirectoryHead;
 use crate::grounder::symbols::model::{percentile_cutoff, GRAMMAR_TAGS_VERSION};
 use crate::grounder::{BlastRadius, Grep, Grounded, Grounder, RankedRef, Ref, StampedRadius};
-use rigger_domain::code_facts::{Half, MentionKind, Scope, Stamp, Tip};
+use rigger_domain::code_facts::{Half, MentionKind, Stamp, Tip};
 use rigger_domain::code_view::{
     CodeView, Compared, DefRef, FactsView, FileRef, Head, MentionRef, OpenCodeView, Tests,
 };
@@ -460,7 +460,7 @@ fn definers<'v>(sight: &Sight<'v>, named: &Named) -> Vec<&'v str> {
     for d in defs.filter(|d| kept.is_empty() || kept.contains(d.file.path)) {
         let test = files
             .entry(d.file.path)
-            .or_insert(d.file.scope == Scope::Test);
+            .or_insert_with(|| sight.resolver().is_test_file(d.file.path));
         *test |= d.test;
     }
     let mut files: Vec<(&'v str, bool)> = files.into_iter().collect();
@@ -608,7 +608,7 @@ fn scored_hits(sight: &Sight<'_>, terms: &[&str]) -> Vec<ScoredHit> {
             continue;
         };
         let lower_path = file.path.to_lowercase();
-        let test_file = file.scope == Scope::Test;
+        let test_file = sight.resolver().is_test_file(file.path);
         let mut score_one = |name: &str, line: u32, kind: HitKind, lexical: u8, test: bool| {
             // The best TIER any query term gives this name: an EXACT match (some term equals the
             // name) always wins over a CONTAINS match (some term merely occurs within it).
@@ -1161,7 +1161,7 @@ mod tests {
     use super::*;
     use crate::facts::FactsExtractor;
     use crate::grounder::Grounder;
-    use rigger_domain::code_facts::{Def, FileFacts, Mention, Stamp, Tip};
+    use rigger_domain::code_facts::{Def, FileFacts, Mention, Scope, Stamp, Tip};
     use rigger_domain::code_view::{Entry, Extract, Head, Tests, WorktreeDiff};
     use rigger_store::code::Overlay;
 
@@ -1810,6 +1810,29 @@ mod tests {
             "`Cursor::open` reads the log",
             &["a.rs", "b.rs"],
             "a qualifier naming nothing narrows nothing",
+        );
+        /// A file only a test-only module declaration reaches is test code to the fill: its
+        /// namesake never seeds.
+        seed_fills_with_no_name_a_test_module_file_defines: assert_seed(
+            &[
+                ("src/lib.rs", "#[cfg(test)]\nmod checks;\n"),
+                ("src/checks.rs", "fn note() {}\n"),
+                ("src/note.rs", "fn note() {}\n"),
+            ],
+            "note",
+            &["src/note.rs"],
+            "the fill holds product code alone",
+        );
+        /// A named identifier's definer in a test-module file seeds after its product definer.
+        seed_puts_a_test_module_file_s_definer_after_the_product_one: assert_seed(
+            &[
+                ("src/lib.rs", "#[cfg(test)]\nmod checks;\n"),
+                ("src/checks.rs", "fn note_it() {}\n"),
+                ("src/note.rs", "fn note_it() {}\n"),
+            ],
+            "`note_it`",
+            &["src/note.rs", "src/checks.rs"],
+            "product code before test code",
         );
     }
 
