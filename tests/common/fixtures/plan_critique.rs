@@ -112,16 +112,31 @@ pub const DAG_DISJOINT_OVERLAP: &str = "\nBlast-radius overlap (informational): 
 /// The line a re-plan round's DAG critique prompt opens with, above the reject it quotes.
 pub const DAG_PRIOR_REJECT_HEADER: &str = "A prior plan-critique REJECTED this decomposition:\n";
 
-/// The whole DAG critique prompt of a round no reject precedes: its opener, one line per `[id,
-/// criterion, needs, blast radius]` of `units`, each stating no choice of models and effort, the
-/// `overlap` text and the [`dag_critique_verdict_paragraph`].
+/// What a unit's line of the DAG critique prompt states when no choice of models and effort was
+/// stated for it.
+pub const NO_CHOICE_STATED: &str = "none stated";
+
+/// [`dag_critique_prompt_stating`] over one `[id, criterion, needs, blast radius]` per unit, each
+/// line stating [`NO_CHOICE_STATED`].
 pub fn dag_critique_prompt(units: &[[&str; 4]], overlap: &str) -> String {
+    let units: Vec<[&str; 5]> = units
+        .iter()
+        .map(|&[id, criterion, needs, radius]| [id, criterion, needs, radius, NO_CHOICE_STATED])
+        .collect();
+    dag_critique_prompt_stating(&units, overlap)
+}
+
+/// The whole DAG critique prompt of a round no reject precedes: its opener, one line per `[id,
+/// criterion, needs, blast radius, choices]` of `units`, `choices` the models and effort its
+/// agents were chosen to run at as the line states them, the `overlap` text and the
+/// [`dag_critique_verdict_paragraph`].
+pub fn dag_critique_prompt_stating(units: &[[&str; 5]], overlap: &str) -> String {
     let list: String = units
         .iter()
-        .map(|[id, criterion, needs, radius]| {
+        .map(|[id, criterion, needs, radius, choices]| {
             format!(
                 "- `{id}`: criterion={criterion:?}; needs=[{needs}]; blast radius=[{radius}]; \
-                 run_at=[none stated]\n"
+                 run_at=[{choices}]\n"
             )
         })
         .collect();
