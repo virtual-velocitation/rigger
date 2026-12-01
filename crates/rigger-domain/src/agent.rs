@@ -50,7 +50,8 @@ error_from_display!(crate::eventstore::Error, serde_json::Error);
 #[derive(Clone, Debug, Default)]
 pub struct AgentResult {
     pub output: String,
-    /// The RESOLVED model id that actually ran this spawn (spec 05 line 52), or empty when
+    /// The RESOLVED model id this spawn's session started on (spec 05 line 52), never one it
+    /// then fell to ([`META_MODEL_FELL`](crate::spawn::META_MODEL_FELL)), or empty when
     /// unknown. The replay driver surfaces it from the recorded result's metadata
     /// ([`SpawnResult::meta_str`](crate::spawn::SpawnResult::meta_str));
     /// the conductor copies it onto the spawn's unit events via [`META_MODEL_RESOLVED`].
@@ -123,7 +124,7 @@ pub struct SpawnOpts {
     /// deterministic `id` encodes after `#`). Every driver resolves the actual spawn
     /// model through [`AgentDef::model_for_attempt`](crate::config::AgentDef::model_for_attempt)
     /// with it, so a `model_ladder` agent (spec 10 unit 4) escalates one rung per attempt
-    /// and the model that runs matches the [`META_MODEL_ALIAS`] the conductor stamps for
+    /// and the model it launches on matches the [`META_MODEL_ALIAS`] the conductor stamps for
     /// the same attempt. 0 for a caller that does not remediate.
     pub attempt: u32,
     /// The agent's PERSONA - its role instructions, the markdown body of its

@@ -1088,11 +1088,11 @@ impl AgentDef {
         !self.isolation.eq_ignore_ascii_case("none")
     }
 
-    /// The model alias this agent runs on for `attempt` (the 0-based remediation attempt),
+    /// The model alias this agent launches on for `attempt` (the 0-based remediation attempt),
     /// resolving the cheap-first cascade (spec 10 unit 4). This is the SINGLE model-selection
     /// authority: every driver (which sets the actual spawn model) and the conductor (which
     /// stamps the requested alias onto the spawn's unit events) resolve through it, so the
-    /// model that runs and the model recorded agree by construction for every attempt.
+    /// model launched on and the model recorded agree by construction for every attempt.
     ///
     /// With a [`model_ladder`](Self::model_ladder) declared, attempt `n` resolves rung `n`,
     /// CLAMPED at the last rung once the ladder is exhausted (a unit that keeps failing stays

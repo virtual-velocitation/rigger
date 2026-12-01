@@ -12185,7 +12185,7 @@ fn a_run_stamps_the_run_id_on_the_run_started_and_every_event_it_emits() {
 
 /// End-to-end through `rigger run` (spec 05 line 52 and spec 61 c10, AUTHORITATIVE MODEL
 /// IDENTITY): each unit's `green` event carries the requested model alias, and the resolved
-/// model key comes only from the host's own report of the model that ran. The fake host
+/// model key comes only from the host's own report of the model it started on. The fake host
 /// reports no model, so a spawn with no reported id records none - the key is ABSENT, never
 /// present-but-empty (a fake measurement of nothing) - and an agent's prose claim of a model
 /// id in its own output (`a`'s result) never enters the record (a forged measurement). `b`
