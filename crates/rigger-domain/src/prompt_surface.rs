@@ -7,8 +7,9 @@
 //! surface's groups concatenate to its render; the binary crate's `all_groups()` collects every
 //! crate's list. This module holds the registry types, [`fill`] and [`debug_escaped`], and the
 //! domain's own texts: the spec critique prompt's, the composed system prompt's heading, the
-//! emit guard's obligation refusals, and an open obligation's line with its overdue mark. It is
-//! pure and compiles in the `core` lane.
+//! emit guard's obligation refusals, of a malformed `owed` and of a run's spawn writing the
+//! ledger, and an open obligation's line with its overdue mark. It is pure and compiles in the
+//! `core` lane.
 
 /// One sentence group of one class on one surface: `surface` names the renderer that prints it,
 /// `name` is its const's identifier and `text` is that const, whose `{slot}` placeholders
@@ -123,6 +124,15 @@ pub const OBLIGATION_REFUSED_EMPTY: &str = "refusing to emit DecisionMade \"{id}
      {field} is empty, and an obligation names who owes it (owner), why (reason) and what closes \
      it (closes), each a non-empty string";
 
+/// FRAMING: the emit guard's refusal of a run's spawn's record that writes the ledger of what is
+/// owed (spec 138): the record's type in `{type}`, its id in `{id}` as its `Debug` form prints it
+/// between its quotes, and the key it writes the ledger through in `{field}`: `owed`, which opens
+/// an obligation, or the `id` or the replaced id that names an open one.
+pub const OBLIGATION_REFUSED_SPAWN: &str = "refusing to emit {type} \"{id}\": a run's spawn \
+     wrote it, and its `{field}` writes the ledger of what is owed, which only the operator \
+     writes. A spawn records what it found as a decision or finding of its own, under an id no \
+     open obligation holds and carrying no `owed`.";
+
 /// FRAMING: one open obligation's line (spec 138): its age in whole seconds in `{age}`, its id in
 /// `{id}`, [`OBLIGATION_OVERDUE`] or nothing in `{overdue}`, and its owner, summary, reason and
 /// what closes it in `{owner}`, `{summary}`, `{reason}` and `{closes}`.
@@ -134,8 +144,9 @@ pub const OBLIGATION_LINE: &str =
 pub const OBLIGATION_OVERDUE: &str = " OVERDUE";
 
 /// The domain's groups: the composed system prompt's heading, then the spec critique prompt's
-/// four in render order, then the emit guard's two obligation refusals, then an open
-/// obligation's line and its overdue mark.
+/// four in render order, then the emit guard's three obligation refusals, of a malformed `owed`
+/// and of a spawn's record writing the ledger, then an open obligation's line and its overdue
+/// mark.
 pub fn prompt_groups() -> &'static [Group] {
     crate::prompt_groups![
         "instructions::compose" => [INSTRUCTIONS_HEADING],
@@ -145,7 +156,11 @@ pub fn prompt_groups() -> &'static [Group] {
             CRITIQUE_RECORDED_FINDINGS,
             CRITIQUE_SPEC_TAIL,
         ],
-        "obligations::refuse_emit" => [OBLIGATION_REFUSED_SHAPE, OBLIGATION_REFUSED_EMPTY],
+        "obligations::refuse_emit" => [
+            OBLIGATION_REFUSED_SHAPE,
+            OBLIGATION_REFUSED_EMPTY,
+            OBLIGATION_REFUSED_SPAWN,
+        ],
         "obligations::line" => [OBLIGATION_LINE, OBLIGATION_OVERDUE],
     ]
 }
@@ -169,6 +184,7 @@ mod tests {
         ("OBLIGATION_OVERDUE", "FRAMING"),
         ("OBLIGATION_REFUSED_EMPTY", "FRAMING"),
         ("OBLIGATION_REFUSED_SHAPE", "FRAMING"),
+        ("OBLIGATION_REFUSED_SPAWN", "FRAMING"),
     ];
 
     registry_test!(
