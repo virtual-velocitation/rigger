@@ -14,12 +14,11 @@ use std::time::Duration;
 use crate::common;
 
 use common::cli::{
-    open_graph, read_run_events, run_rigger, seed_run_events, temp_store_project, with_run_store,
+    open_graph, open_obligations_after, run_rigger, seed_run_events, temp_store_project,
 };
 use common::fixtures::{an_owed, live_node_ids, obligation_payload, OBLIGATION_ID};
 use rigger::contextgraph::KIND_DECISION;
-use rigger::obligations::{open, Obligation, Owed};
-use rigger::run::read::read_run;
+use rigger::obligations::{Obligation, Owed};
 
 /// Given an obligation the operator emitted in run r1, an ordinary decision after it and a later
 /// `RunStarted` for r2, when the open fold reads the on-disk run read, then it keeps the
@@ -45,17 +44,7 @@ fn the_open_fold_over_the_run_read_keeps_one_opened_before_the_latest_run_across
         &[("RunStarted", r#"{"run":"r2","criteria":["crit"]}"#)],
     );
 
-    let recorded_at = read_run_events(root)
-        .into_iter()
-        .find(|e| e.decode::<serde_json::Value>().unwrap()["id"] == OBLIGATION_ID)
-        .unwrap()
-        .recorded_at;
-    let now = recorded_at + Duration::from_secs(90);
-    let fold = || {
-        with_run_store(root, |store| {
-            open(&read_run(store, rigger::conductor::STREAM).unwrap(), now)
-        })
-    };
+    let fold = || open_obligations_after(root, Duration::from_secs(90));
     let decisions = || live_node_ids(&open_graph(root).whole().unwrap(), KIND_DECISION);
     let expected = vec![Obligation {
         id: OBLIGATION_ID.to_string(),

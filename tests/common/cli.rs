@@ -1281,6 +1281,26 @@ pub fn read_run_events(root: &Path) -> Vec<Event> {
     })
 }
 
+/// The open obligations [`rigger::obligations::open`] folds over the run read of `root`'s on-disk
+/// log at `after` past the record of [`OBLIGATION_ID`](super::fixtures::OBLIGATION_ID), so that
+/// obligation is aged exactly `after`.
+pub fn open_obligations_after(
+    root: &Path,
+    after: Duration,
+) -> Vec<rigger::obligations::Obligation> {
+    let recorded_at = read_run_events(root)
+        .into_iter()
+        .find(|e| e.decode::<serde_json::Value>().unwrap()["id"] == super::fixtures::OBLIGATION_ID)
+        .unwrap()
+        .recorded_at;
+    with_run_store(root, |store| {
+        rigger::obligations::open(
+            &rigger::run::read::read_run(store, rigger::conductor::STREAM).unwrap(),
+            recorded_at + after,
+        )
+    })
+}
+
 /// The position of the newest event in `root`'s namespaced run stream ([`read_run_events`]).
 pub fn run_log_head(root: &Path) -> u64 {
     read_run_events(root).last().unwrap().position
