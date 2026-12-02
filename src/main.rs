@@ -534,3 +534,31 @@ mod prompt_surface_registry {
         CLASS_TABLE
     );
 }
+
+/// RIGGER OWED LISTS WHAT IS OWED (spec 138): the command surface names `owed`.
+#[cfg(test)]
+mod owed_is_on_the_command_surface {
+    use super::{usage_entry, SUBCOMMANDS};
+
+    /// `SUBCOMMANDS` lists `owed` right after `peers`, beside the other read of the log's
+    /// records, and `USAGE_TEXT` documents it in one entry, which `rigger help owed` prints.
+    #[test]
+    fn subcommands_and_the_usage_text_list_owed() {
+        let after_peers = SUBCOMMANDS
+            .iter()
+            .position(|command| *command == "peers")
+            .and_then(|peers| SUBCOMMANDS.get(peers + 1));
+        assert_eq!(
+            (after_peers.copied(), usage_entry("owed")),
+            (
+                Some("owed"),
+                "  rigger owed                 print each open obligation on the log, oldest first,\n\
+                 \x20                             or `nothing owed`, then the age bound that marks\n\
+                 \x20                             one overdue (defaults.obligation_age_bound in\n\
+                 \x20                             .rigger/workflow.yml)\n"
+                    .to_string()
+            ),
+            "`owed` follows `peers` in SUBCOMMANDS and has its own usage entry"
+        );
+    }
+}

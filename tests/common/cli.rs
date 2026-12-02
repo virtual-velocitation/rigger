@@ -1302,6 +1302,28 @@ pub fn open_obligations_at(root: &Path, now: SystemTime) -> Vec<rigger::obligati
     })
 }
 
+/// Date the well-shaped obligation [`obligation`](super::fixtures::obligation) `id` of `summary`
+/// `age` before now on `root`'s run stream, at the revision after its newest, through
+/// [`insert_aged_rows`](super::fixtures::insert_aged_rows): the one way a test ages an obligation
+/// that a built binary, reading the real clock, folds.
+pub fn seed_aged_obligation(root: &Path, id: &str, summary: &str, age: Duration) {
+    let revision = read_run_events(root).last().map_or(1, |e| e.revision + 1);
+    super::fixtures::insert_aged_rows(
+        &rigger_file(root, "events.db"),
+        &format!(
+            "{}{}",
+            Namespaced::prefix_for(&run_stream_identity(root)),
+            rigger::conductor::STREAM
+        ),
+        &[(
+            revision,
+            rigger::contextgraph::TYPE_DECISION_MADE,
+            super::fixtures::obligation(id, summary).to_string(),
+            now_nanos() - age.as_nanos() as i64,
+        )],
+    );
+}
+
 /// The position of the newest event in `root`'s namespaced run stream ([`read_run_events`]).
 pub fn run_log_head(root: &Path) -> u64 {
     read_run_events(root).last().unwrap().position

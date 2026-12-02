@@ -33357,3 +33357,157 @@ fn validate_warns_of_the_derived_events_left_and_names_the_delete_until_it_has_r
         "a store whose derived events are deleted draws no warning"
     );
 }
+
+/// `rigger owed` in the project at `root`, whose store exists: its stdout is each obligation
+/// [`rigger::obligations::open`] folds over the run read, oldest first, rendered by
+/// [`rigger::obligations::line`] under `bound` at an age whole seconds between the folds just
+/// before and just after the call, then `tail`; the ids it lists are `open`; and the store holds
+/// as many events after the call as before.
+fn assert_owed(root: &Path, case: &str, open: &[&str], bound: Option<Duration>, tail: &[String]) {
+    use common::cli::open_obligations_at;
+    use rigger::obligations::{line, Obligation};
+    let events = || -> i64 {
+        common::cli::rigger_db(root, "events.db")
+            .query_row("SELECT COUNT(*) FROM events", [], |row| row.get(0))
+            .unwrap()
+    };
+    let before = events();
+    let early = std::time::SystemTime::now();
+    let out = run_rigger_ok(root, &["owed"]);
+    let late = std::time::SystemTime::now();
+    let (first, last) = (
+        open_obligations_at(root, early),
+        open_obligations_at(root, late),
+    );
+    let printed: Vec<&str> = out.lines().collect();
+    let mut expected = String::new();
+    for (at, (first, last)) in first.iter().zip(&last).enumerate() {
+        let age = printed
+            .get(at)
+            .and_then(|printed| printed.split_once("s "))
+            .and_then(|(secs, _)| secs.parse().ok())
+            .unwrap_or(first.age.as_secs());
+        assert!(
+            first.age.as_secs() <= age && age <= last.age.as_secs(),
+            "{case}: the printed age {age}s of {} lies outside [{}s, {}s]",
+            first.id,
+            first.age.as_secs(),
+            last.age.as_secs()
+        );
+        let aged = Obligation {
+            age: Duration::from_secs(age),
+            ..first.clone()
+        };
+        expected.push_str(&format!("{}\n", line(&aged, bound)));
+    }
+    for tail in tail {
+        expected.push_str(&format!("{tail}\n"));
+    }
+    assert_eq!(
+        (
+            first.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(),
+            out,
+            events()
+        ),
+        (open.to_vec(), expected, before),
+        "{case}"
+    );
+}
+
+/// RIGGER OWED LISTS WHAT IS OWED (spec 138): given a project with no store, `rigger owed` prints
+/// `nothing owed` alone and creates none. Over a store, step by step, it prints each open
+/// obligation through `obligations::line`, oldest first, or `nothing owed`, then the bound line:
+/// the no-bound line with nothing emitted, and after two obligations and a closer for the first;
+/// with `defaults.obligation_age_bound: 3600`, the bound line, the obligation seeded two hours
+/// back through `insert_aged_rows` marked OVERDUE and the fresh one not; and over a workflow that
+/// does not parse, the unreadable line naming the read's error, with nothing marked. No call
+/// changes the store's event count.
+#[test]
+fn rigger_owed_lists_each_open_obligation_then_the_age_bound_line() {
+    use common::fixtures::obligation;
+    let bare = temp_project();
+    assert_eq!(
+        (
+            run_rigger_ok(bare.path(), &["owed"]),
+            bare.path().join(".rigger").join("events.db").exists()
+        ),
+        ("nothing owed\n".to_string(), false),
+        "no store: `nothing owed` alone, and no store made"
+    );
+
+    let dir = temp_store_project();
+    let root = dir.path();
+    let rigger_dir = root.join(rigger::config::RIGGER_DIR);
+    let workflow = rigger_dir.join(rigger::config::WORKFLOW_FILE);
+    let nothing = "nothing owed".to_string();
+    let no_bound = "no obligation age bound declared (defaults.obligation_age_bound in \
+                    .rigger/workflow.yml): nothing is marked overdue"
+        .to_string();
+    let hour = Some(Duration::from_secs(3600));
+    let bound_line = "an obligation older than 3600s is overdue (defaults.obligation_age_bound \
+                      in .rigger/workflow.yml)"
+        .to_string();
+    let emit = |body: serde_json::Value| common::cli::emit(root, "DecisionMade", &body.to_string());
+    // (the case, the step taken before the call, the ids listed, the bound they are judged by,
+    // the lines after them, read once the step is taken)
+    type After<'a, T> = Box<dyn Fn() -> T + 'a>;
+    let cases: [(
+        &str,
+        After<()>,
+        &[&str],
+        Option<Duration>,
+        After<Vec<String>>,
+    ); 4] = [
+        (
+            "a store with nothing emitted",
+            Box::new(|| {}),
+            &[],
+            None,
+            Box::new(|| vec![nothing.clone(), no_bound.clone()]),
+        ),
+        (
+            "two obligations and a closer for the first",
+            Box::new(|| {
+                emit(obligation("o-1", "rotate the key"));
+                emit(obligation("o-2", "tag the release"));
+                emit(serde_json::json!(
+                    {"id": "o-1-done", "summary": "rotated the key", "supersedes": "o-1"}
+                ));
+            }),
+            &["o-2"],
+            None,
+            Box::new(|| vec![no_bound.clone()]),
+        ),
+        (
+            "a bound of 3600 and an obligation seeded two hours back",
+            Box::new(|| {
+                common::cli::seed_aged_obligation(
+                    root,
+                    "o-3",
+                    "renew the certificate",
+                    Duration::from_secs(7200),
+                );
+                std::fs::write(&workflow, "defaults:\n  obligation_age_bound: 3600\n").unwrap();
+            }),
+            &["o-2", "o-3"],
+            hour,
+            Box::new(|| vec![bound_line.clone()]),
+        ),
+        (
+            "a workflow that does not parse",
+            Box::new(|| std::fs::write(&workflow, "defaults: [\n").unwrap()),
+            &["o-2", "o-3"],
+            None,
+            Box::new(|| {
+                vec![format!(
+                    "the obligation age bound could not be read from .rigger/workflow.yml: {}",
+                    rigger::config_store::read_scratch_defaults(&rigger_dir).unwrap_err()
+                )]
+            }),
+        ),
+    ];
+    for (case, step, open, bound, tail) in cases {
+        step();
+        assert_owed(root, case, open, bound, &tail());
+    }
+}
