@@ -14,7 +14,7 @@ use std::time::Duration;
 use crate::common;
 
 use common::cli::{
-    obligation_recorded_at, open_graph, open_obligations_at, run_rigger, seed_run_events,
+    emit, obligation_recorded_at, open_graph, open_obligations_at, run_rigger, seed_run_events,
     temp_store_project,
 };
 use common::fixtures::{an_owed, live_node_ids, obligation_payload, OBLIGATION_ID};
@@ -29,17 +29,17 @@ use rigger::obligations::{Obligation, Owed};
 fn the_open_fold_over_the_run_read_keeps_one_opened_before_the_latest_run_across_reset_runs() {
     let dir = temp_store_project();
     let root = dir.path();
-    let emit = |payload: &str| {
-        let (_out, err, ok) = run_rigger(root, &["emit", "DecisionMade", payload]);
-        assert!(ok, "emit {payload} must land; stderr: {err}");
-    };
     // `rigger emit` refuses RunStarted (spec 22), so each run boundary is seeded directly.
     seed_run_events(
         root,
         &[("RunStarted", r#"{"run":"r1","criteria":["crit"]}"#)],
     );
-    emit(&obligation_payload(&an_owed()).to_string());
-    emit(r#"{"id":"d1","summary":"no owed"}"#);
+    emit(
+        root,
+        "DecisionMade",
+        &obligation_payload(&an_owed()).to_string(),
+    );
+    emit(root, "DecisionMade", r#"{"id":"d1","summary":"no owed"}"#);
     seed_run_events(
         root,
         &[("RunStarted", r#"{"run":"r2","criteria":["crit"]}"#)],
