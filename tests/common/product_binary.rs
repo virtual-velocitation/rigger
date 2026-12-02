@@ -1,12 +1,35 @@
 //! WHERE THE PRODUCT BINARY IS: the one authority every integration suite resolves the `rigger`
-//! binary through ([`rigger_bin`]). Its own file, re-exported by `tests/common/mod.rs`, so a suite
-//! that must build on every OS (`tests/bare_rigger_hooks_resolve_periphery.rs`) declares this file
-//! alone (`#[path = "common/product_binary.rs"]`) rather than the whole shared module, whose
-//! fixtures are Unix-only.
+//! binary through ([`rigger_bin`]), and the run markers a suite clears before spawning it
+//! ([`outside_a_run`]). Its own file, re-exported by `tests/common/mod.rs`, so a suite that must
+//! build on every OS (`tests/bare_rigger_hooks_resolve_periphery.rs`) declares this file alone
+//! (`#[path = "common/product_binary.rs"]`) rather than the whole shared module, whose fixtures are
+//! Unix-only.
 
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// The run markers: the variables any one of which, set, puts a rigger invocation inside a run -
+/// a run's spawn ([`rigger::driver::SPAWN_ENV`]), a gate's store fence
+/// ([`rigger::gate::STORE_FENCE_ENV`]) or a gate's channel
+/// ([`rigger::gate_channel::GATE_SOCKET_ENV`]). A gate sets one on its whole subprocess tree, this
+/// suite included, so [`outside_a_run`] strips all three from a spawn of the product.
+pub const RUN_MARKERS: [&str; 3] = [
+    rigger::driver::SPAWN_ENV,
+    rigger::gate::STORE_FENCE_ENV,
+    rigger::gate_channel::GATE_SOCKET_ENV,
+];
+
+/// `cmd` with every [`RUN_MARKERS`] variable removed, so the product binary it runs is outside a
+/// run however this suite was started; a test that drives a marker sets it on `cmd` afterwards,
+/// which wins.
+pub fn outside_a_run(cmd: &mut Command) -> &mut Command {
+    for marker in RUN_MARKERS {
+        cmd.env_remove(marker);
+    }
+    cmd
+}
 
 /// The profile dir (`<target>/<profile>`) a cargo-run integration suite is running out of, read
 /// from where its executable sits, or `None` when `test_exe` sits in neither place cargo runs an
