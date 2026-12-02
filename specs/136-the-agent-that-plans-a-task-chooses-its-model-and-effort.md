@@ -293,24 +293,28 @@ states.
   reject's map is not taken: its branch `continue`s before the charge (`:8251-8269`). A
   speculation lane's reject is not taken either, as its `required` is not: `LostLanes`
   (`:1810-1895`) gathers neither.
-- `adjudicator_contract` (`conductor.rs:15395`) gains `choice: Option<(&RunAtMap,
-  Option<&[HostModel]>)>`, threaded through `run_adjudicator` (`:10230`, its one call
-  `:10258`). For `Some` it adds:
+- `adjudicator_contract` (`conductor.rs:15395`) gains `told: Option<ChoiceTold>`, where
+  `ChoiceTold` is `(&RunAtMap, &[String], Option<&[HostModel]>)`: the choice in force, the
+  agent ids a `run_at` keys by, and the host's list. It is threaded through `run_adjudicator`
+  (`:10230`, its one call `:10258`). For `Some` it adds:
   - `NEXT_PROTOCOL`, the optional `run_at` on a reject;
   - `CHOICE_THIS_ATTEMPT`, the attempt's map rendered through `DAG_CHOICE`, or `DAG_NO_CHOICE`;
   - the facts block.
 
-  `review_unit` (`:6643`) passes `Some` with the unit's choice in force. The standalone review
-  loop (`run_fan_out_review_loop`, `:9374`, call `:9449`) passes `None`, since nothing carries
-  its verdict into a next attempt. The plan-critique adjudicator spawns through `run_reviewer`
-  with the DAG critique prompt (`plan_critique_loop`, `:10520`), so it never sees the protocol.
+  `review_unit` (`:6643`) passes `Some` with the unit's choice in force and the unit's agent
+  ids, and `None` for a speculation lane's adjudicator, whose reject no attempt takes. The
+  standalone review loop (`run_fan_out_review_loop`, `:9374`, call `:9449`) passes `None`,
+  since nothing carries its verdict into a next attempt. The plan-critique adjudicator spawns
+  through `run_reviewer` with the DAG critique prompt (`plan_critique_loop`, `:10520`), so it
+  never sees the protocol.
 
 **SPAWNS NO PLANNER CHOOSES FOR.** The plan-stage planner, `re_plan`, the plan critique, the
-standalone review loop's tiers, `rigger critique`, the canary and the helpers run at their
-persona's `model:`, `model_ladder`, `fallback_model` and `effort:`, or the host default. A plan,
-gate or authored review stage holds an empty `run_at`, so `stage_agent` returns the persona
-there with no special case. `re_plan`'s lookup (`conductor.rs:10357`) stays a persona lookup.
-Helpers keep the `model:` their files declare.
+standalone review loop's tiers, `rigger critique` and the helpers run at their persona's
+`model:`, `model_ladder`, `fallback_model` and `effort:`, or the host default. The canary runs
+its tiers' personas the same way but passes no `fallback_model`, and a `rigger canary --model`
+pin replaces a tier's model. A plan, gate or authored review stage holds an empty `run_at`, so
+`stage_agent` returns the persona there with no special case. `re_plan`'s lookup
+(`conductor.rs:10357`) stays a persona lookup. Helpers keep the `model:` their files declare.
 
 **THE RECORD, decided here.**
 
