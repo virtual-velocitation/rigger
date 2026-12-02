@@ -333,6 +333,87 @@ pub struct CompiledTags {
     /// The node kinds that hold a generic's type arguments in the grammar, which the leaf split
     /// leaves out with all they hold ([`CompiledTags::split_leaf`]).
     type_arguments: &'static [&'static str],
+    /// Each pattern's `#within?` walks, by pattern index, in the order the pattern writes them;
+    /// a pattern with none never walks (spec 137, THE PREDICATE).
+    // Interim: no production reader until spec 137's A DROPPED MATCH LEAVES NO TRACE.
+    #[allow(dead_code)]
+    within_walks: Vec<Vec<WithinWalk>>,
+}
+
+/// The general predicate that walks: `(#within? @cap "K")`.
+const WITHIN: &str = "within?";
+
+/// The operators a tags query writes beyond the text predicates the query cursor applies itself:
+/// `#within?`, compiled into [`CompiledTags::within_walks`], and `#strip!`, `#select-adjacent!`
+/// and `#set-adjacent!`, which the upstream tags queries write and which are accepted and not
+/// evaluated.
+const KNOWN_PREDICATES: [&str; 4] = [WITHIN, "strip!", "select-adjacent!", "set-adjacent!"];
+
+/// One `(#within? @cap "K")` of a tags query pattern: a match of the pattern stands only when
+/// some ancestor of the node its `capture` names, that node excluded, is of kind `kind`
+/// (spec 137, THE PREDICATE).
+#[derive(Debug, PartialEq)]
+struct WithinWalk {
+    /// The index of the capture the walk starts from, as a match's captures carry it.
+    // Interim: no production reader until spec 137's A DROPPED MATCH LEAVES NO TRACE.
+    #[allow(dead_code)]
+    capture: u32,
+    /// The node kind an ancestor must be of, as the grammar names it.
+    // Interim: no production reader until spec 137's A DROPPED MATCH LEAVES NO TRACE.
+    #[allow(dead_code)]
+    kind: &'static str,
+}
+
+/// The walk one `#within?` of `pattern` writes with `args`, or why no walk can mean it: its
+/// arguments, read in order, are not a capture its pattern makes exactly once
+/// ([`tree_sitter::Query::capture_quantifiers`]) and then a named kind of `language` that is no
+/// supertype, with nothing after them.
+fn within_of(
+    query: &tree_sitter::Query,
+    language: &tree_sitter::Language,
+    pattern: usize,
+    args: &[tree_sitter::QueryPredicateArg],
+) -> Result<WithinWalk, String> {
+    use tree_sitter::QueryPredicateArg::{Capture, String as Text};
+    let malformed = |defect: &str| format!("#{WITHIN} takes a capture and a kind: {defect}");
+    let Some(Capture(capture)) = args.first() else {
+        return Err(malformed("its first argument is not a capture"));
+    };
+    let at = *capture as usize;
+    if query.capture_quantifiers(pattern)[at] != tree_sitter::CaptureQuantifier::One {
+        return Err(format!(
+            "#{WITHIN} walks from @{}, which its pattern does not capture once",
+            query.capture_names()[at]
+        ));
+    }
+    let kind = match args.get(1) {
+        None => return Err(malformed("it names no kind")),
+        Some(Capture(_)) => return Err(malformed("its kind is a capture")),
+        Some(Text(kind)) => kind,
+    };
+    // `id_for_node_kind` gives ERROR's id for any prefix of "ERROR" and 0 for no kind, which
+    // `node_kind_for_id` still names, so only the round trip proves the kind named.
+    let id = language.id_for_node_kind(kind, true);
+    let Some(named) = language
+        .node_kind_for_id(id)
+        .filter(|named| id != 0 && named == &&**kind)
+    else {
+        return Err(format!(
+            "#{WITHIN} names `{kind}`, which is no named kind of the grammar"
+        ));
+    };
+    if language.node_kind_is_supertype(id) {
+        return Err(format!(
+            "#{WITHIN} names the supertype `{kind}`, which no node is"
+        ));
+    }
+    if args.len() > 2 {
+        return Err(malformed("it takes no third argument"));
+    }
+    Ok(WithinWalk {
+        capture: *capture,
+        kind: named,
+    })
 }
 
 /// What one capture of a tags query is to the tags reading ([`CompiledTags::tags_in`]).
@@ -422,18 +503,29 @@ impl CompiledTags {
     /// `@reference.class` one on a node of a `constructors` kind a call ([`Capture::Class`]), a
     /// `@qualifier.path` or `@qualifier.member` one its reference's qualifier
     /// ([`Capture::Qualifier`]), and a reference's name split around the nodes of the
-    /// `type_arguments` kinds ([`CompiledTags::split_leaf`]); or an `Err` naming the tags-config
-    /// step when the query is malformed, does not fit the grammar, or captures what the tags
-    /// reading does not read (anything but `@name`, `@doc`, `@definition.*`, `@reference.*`,
-    /// `@qualifier.path` and `@qualifier.member`).
+    /// `type_arguments` kinds ([`CompiledTags::split_leaf`]), and each pattern's `#within?` a
+    /// [`WithinWalk`] ([`within_of`]); or an `Err` naming the tags-config step when the query is
+    /// malformed, does not fit the grammar, captures what the tags reading does not read
+    /// (anything but `@name`, `@doc`, `@definition.*`, `@reference.*`, `@qualifier.path` and
+    /// `@qualifier.member`), writes an operator outside [`KNOWN_PREDICATES`] and the text
+    /// predicates (`#set!`, `#is?` and `#is-not?` included), or writes a `#within?` no walk can
+    /// mean. Each pattern's property operators are checked before its general predicates, those
+    /// in the order the pattern writes them, and the first refusal is the one returned.
     pub fn compile(
         language: &tree_sitter::Language,
         tags_query: &str,
         constructors: &'static [&'static str],
         type_arguments: &'static [&'static str],
     ) -> Result<Self, String> {
-        let query = tree_sitter::Query::new(language, tags_query)
-            .map_err(|e| format!("symbols: tags config: {e}"))?;
+        let refused = |why: String| format!("symbols: tags config: {why}");
+        let not_taken = |operator: &str| {
+            refused(format!(
+                "the predicate #{operator} is not one a tags query takes: {} or a text predicate",
+                KNOWN_PREDICATES.map(|known| format!("#{known}")).join(", ")
+            ))
+        };
+        let query =
+            tree_sitter::Query::new(language, tags_query).map_err(|e| refused(e.to_string()))?;
         let captures = query
             .capture_names()
             .iter()
@@ -449,12 +541,40 @@ impl CompiledTags {
                     (Some(kind), _) => Ok(Capture::Tagged(TagRole::Definition(kind_of(kind)))),
                     (_, Some(kind @ "class")) => Ok(Capture::Class(ref_kind_of(kind))),
                     (_, Some(kind)) => Ok(Capture::Tagged(TagRole::Reference(ref_kind_of(kind)))),
-                    _ => Err(format!(
-                        "symbols: tags config: the capture @{name} is not one a tags query \
-                         makes: @name, @doc, @definition.*, @reference.*, @qualifier.path or \
-                         @qualifier.member"
-                    )),
+                    _ => Err(refused(format!(
+                        "the capture @{name} is not one a tags query makes: @name, @doc, \
+                         @definition.*, @reference.*, @qualifier.path or @qualifier.member"
+                    ))),
                 },
+            })
+            .collect::<Result<_, _>>()?;
+        let within_walks = (0..query.pattern_count())
+            .map(|pattern| {
+                let mut properties = query
+                    .property_settings(pattern)
+                    .iter()
+                    .map(|_| "set!")
+                    .chain(query.property_predicates(pattern).iter().map(|(_, is)| {
+                        if *is {
+                            "is?"
+                        } else {
+                            "is-not?"
+                        }
+                    }));
+                if let Some(operator) = properties.next() {
+                    return Err(not_taken(operator));
+                }
+                query
+                    .general_predicates(pattern)
+                    .iter()
+                    .filter_map(|predicate| match &*predicate.operator {
+                        WITHIN => Some(
+                            within_of(&query, language, pattern, &predicate.args).map_err(refused),
+                        ),
+                        operator if KNOWN_PREDICATES.contains(&operator) => None,
+                        operator => Some(Err(not_taken(operator))),
+                    })
+                    .collect()
             })
             .collect::<Result<_, _>>()?;
         Ok(Self {
@@ -463,6 +583,7 @@ impl CompiledTags {
             captures,
             constructors,
             type_arguments,
+            within_walks,
         })
     }
 
