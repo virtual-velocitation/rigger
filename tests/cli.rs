@@ -33515,3 +33515,28 @@ fn rigger_owed_lists_each_open_obligation_then_the_age_bound_line() {
         assert_owed(root, case, open, bound, &tail());
     }
 }
+
+/// RIGGER OWED LISTS WHAT IS OWED (spec 138): `rigger owed` folds every decision `read_run` reads,
+/// not the current run's slice, so an obligation emitted before a later run's `RunStarted` still
+/// prints, oldest first, beside one emitted after it, then the no-bound line, and the call appends
+/// nothing.
+#[test]
+fn rigger_owed_lists_an_obligation_emitted_before_a_later_run_started() {
+    use common::fixtures::obligation;
+    let dir = temp_project();
+    let root = dir.path();
+    common::cli::init_event_log(root);
+    let emit = |id: &str, summary: &str| {
+        common::cli::emit(root, "DecisionMade", &obligation(id, summary).to_string())
+    };
+    emit("o-1", "rotate the key");
+    common::cli::seed_run_events(root, &[(rigger::run::TYPE_RUN_STARTED, r#"{"run":"r2"}"#)]);
+    emit("o-2", "tag the release");
+    assert_owed(
+        root,
+        "an obligation on each side of a later RunStarted",
+        &["o-1", "o-2"],
+        None,
+        &[rigger::prompt_surface::OWED_NO_BOUND.to_string()],
+    );
+}
