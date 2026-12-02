@@ -5666,6 +5666,92 @@ fn product() {}
         }
     }
 
+    /// THE DROP (spec 137): `tags_in` skips a match whose walk drops before its captures are
+    /// read, so it makes no tag, never replaces a later pattern's tag on its name node, and gives
+    /// no file doc, while a match whose walk stands makes its tag and gives its doc as before.
+    /// Each row reads every tag over its source as its leaf's text and its definition kind (`None`
+    /// for a reference), and the file doc as its text.
+    #[test]
+    fn a_dropped_match_leaves_no_trace() {
+        let language: tree_sitter::Language = tree_sitter_python::LANGUAGE.into();
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&language).unwrap();
+        let later = "((identifier) @name @reference.call)";
+        let doc_in_list = "((comment) @doc (#within? @doc \"list\"))";
+        // (why, the query, the source, each tag's leaf text and definition kind, the file doc)
+        type Row = (
+            &'static str,
+            String,
+            &'static str,
+            Vec<(&'static str, Option<Kind>)>,
+            Option<&'static str>,
+        );
+        let table: [Row; 5] = [
+            (
+                "a dropped earlier pattern and a kept later pattern naming one name node",
+                format!(
+                    "((identifier) @name @definition.function (#within? @name \"list\"))\n{later}"
+                ),
+                "[x]\ny\n",
+                vec![("x", Some(Kind::Function)), ("y", None)],
+                None,
+            ),
+            (
+                "a dropped earlier pattern whose match comes after the later pattern's tag",
+                format!(
+                    "((call function: (identifier) @name) @definition.function \
+                     (#within? @name \"list\"))\n{later}"
+                ),
+                "[f(x)]\ng(y)\n",
+                vec![
+                    ("f", Some(Kind::Function)),
+                    ("x", None),
+                    ("g", None),
+                    ("y", None),
+                ],
+                None,
+            ),
+            (
+                "a dropped match holding a doc capture and no tagged capture",
+                doc_in_list.into(),
+                "# a\nx\n",
+                vec![],
+                None,
+            ),
+            (
+                "a dropped doc match ahead of a kept one, which gives the file doc",
+                doc_in_list.into(),
+                "# a\n[# b\n]\n",
+                vec![],
+                Some("# b"),
+            ),
+            (
+                "a kept match, which makes its tag as before",
+                "((identifier) @name @definition.function (#within? @name \"list\"))".into(),
+                "[x]\n",
+                vec![("x", Some(Kind::Function))],
+                None,
+            ),
+        ];
+        for (why, query, source, expected_tags, expected_doc) in table {
+            let tags = compiled(&language, &query);
+            let tree = parser.parse(source, None).unwrap();
+            let (found, file_doc) = tags.tags_in(tree.root_node(), source);
+            let found: Vec<_> = found
+                .iter()
+                .map(|tag| {
+                    let kind = match tag.role {
+                        TagRole::Definition(kind) => Some(kind),
+                        TagRole::Reference(_) => None,
+                    };
+                    (&source[tag.leaf.clone()], kind)
+                })
+                .collect();
+            assert_eq!(found, expected_tags, "{why}");
+            assert_eq!(file_doc.map(|doc| &source[doc]), expected_doc, "{why}");
+        }
+    }
+
     /// THE LEAF SPLIT (spec 117, CAPTURES): a C# base type the fixture query names whole is a
     /// reference to its last leaf, qualified by the text before that leaf's separator. The text
     /// of a type-argument kind is left out of a separator and kept in a qualifier
