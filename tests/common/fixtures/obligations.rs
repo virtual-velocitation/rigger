@@ -35,7 +35,12 @@ pub fn owed_rows() -> Vec<(&'static str, Value, Result<(), String>)> {
         (
             "an owed that is not an object",
             json!("operator"),
-            shape("invalid type: string \"operator\", expected struct Owed"),
+            shape("invalid type: string \"operator\", expected a map"),
+        ),
+        (
+            "an owed that is an array of three strings",
+            json!(["operator", "r", "c"]),
+            shape("invalid type: sequence, expected a map"),
         ),
         (
             "an owed missing a field",
