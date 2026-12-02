@@ -15194,12 +15194,11 @@ fn choices_text(choices: &RunAtMap) -> String {
         }
     };
     let agents = choices.0.iter().map(|(agent, choice)| {
-        let models: Vec<String> = choice.models.iter().map(|m| debug_escaped(m)).collect();
         fill(
             DAG_CHOICE,
             &[
                 ("agent", &debug_escaped(agent)),
-                ("models", &stated(models.join(", "))),
+                ("models", &stated(escaped_list(&choice.models))),
                 ("effort", &stated(debug_escaped(&choice.effort))),
                 ("why", &stated(debug_escaped(&choice.why))),
             ],
