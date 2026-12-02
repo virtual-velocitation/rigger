@@ -1,15 +1,36 @@
-//! `rigger prime`, what the SessionStart hook runs: the instruction layers in force, then the
-//! project's recent decisions, rendered from `rigger::prompt_surface`'s `PRIME_*` texts after the
-//! domain's `INSTRUCTIONS_HEADING` (spec 121, criterion 16).
+//! `rigger prime`, what the SessionStart hook runs: outside a run, first the count of the
+//! obligations open on the project's log, or `nothing owed` (spec 138); then the instruction layers
+//! in force, then the project's recent decisions, rendered from `rigger::prompt_surface`'s
+//! `PRIME_*` texts and [`NOTHING_OWED`] after the domain's `INSTRUCTIONS_HEADING` (spec 121,
+//! criterion 16). Inside a run it prints no count line.
 
 use super::*;
 use rigger::prompt_surface::{
-    PRIME_DECISIONS_HEADER, PRIME_IN_FORCE, PRIME_NONE_YET, PRIME_NO_STORE, PRIME_OPERATOR_FILES,
+    NOTHING_OWED, PRIME_DECISIONS_HEADER, PRIME_IN_FORCE, PRIME_NONE_YET, PRIME_NO_STORE,
+    PRIME_OBLIGATIONS, PRIME_OBLIGATIONS_OVERDUE, PRIME_OPERATOR_FILES,
 };
+use rigger_domain::obligations;
 use rigger_domain::prompt_surface::{fill, INSTRUCTIONS_HEADING};
 
-/// The first line `rigger prime` prints: the instruction layers in force for this project, read
-/// from `instructions::resolve_layers` over its `operator` files, so a session starts knowing
+/// The count line `rigger prime` prints first outside a run: [`NOTHING_OWED`] when `open` is 0,
+/// else [`PRIME_OBLIGATIONS`] over `open`, whose `{overdue}` is [`PRIME_OBLIGATIONS_OVERDUE`] over
+/// `overdue` when an age bound is declared (`Some`), and nothing when none is (`None`).
+fn owed_line(open: usize, overdue: Option<usize>) -> String {
+    if open == 0 {
+        return NOTHING_OWED.to_string();
+    }
+    let overdue = overdue.map_or_else(String::new, |k| {
+        fill(PRIME_OBLIGATIONS_OVERDUE, &[("k", &k.to_string())])
+    });
+    fill(
+        PRIME_OBLIGATIONS,
+        &[("n", &open.to_string()), ("overdue", &overdue)],
+    )
+}
+
+/// The line `rigger prime` prints after its count line, its first inside a run: the instruction
+/// layers in force for this project, read from `instructions::resolve_layers` over its `operator`
+/// files, so a session starts knowing
 /// which law its agents are held to. It lists the built-ins in force in `BUILTIN` order, a
 /// replaced one as `<name> (replaced)` and a switched-off one not at all (`none` when no built-in
 /// is in force), and counts only the operator files that shadow no built-in.
@@ -77,6 +98,13 @@ fn decisions_block(shown: Option<&[PeerDecision]>) -> String {
 /// path; the bare `rigger prime` the installed hook actually runs carries none, and stays
 /// exactly as it was - no lint mention. The decisions shown are the ten newest that are not
 /// obligations (spec 138), newest first.
+///
+/// It reads the store before it prints (spec 138). Outside a run ([`super::relaunch::inside_a_run`])
+/// its first line is [`owed_line`]: the obligations [`obligations::open`] folds over the same typed
+/// read of every decision, each judged overdue by [`obligations::overdue`] against the bound
+/// [`super::workflow_defaults`] reads, a workflow it cannot read counting as no bound; with no store
+/// it is [`NOTHING_OWED`]. Over a store it cannot resolve, open or read, it prints the in-force
+/// line alone and returns the error.
 pub(crate) fn cmd_prime(args: &[String]) -> Res {
     let spec_path = args.first();
     // A session started in a subdirectory or a unit worktree of a git repository reads the
@@ -84,34 +112,56 @@ pub(crate) fn cmd_prime(args: &[String]) -> Res {
     // worktree's own, and outside git the layer at the cwd, with or without a store and inside a
     // gate's store fence alike ([`project_instruction_layer`]); its store and identity come from
     // the one store-location authority every courier resolves through.
-    println!(
-        "{}",
-        instructions_in_force_line(&project_instruction_layer()?)
-    );
-    let shown = match store_if_any()? {
-        None => None,
-        Some((loc, selection)) => {
-            // Every run's decisions BY TYPE on this project's run stream (spec 101): a session
-            // start reads the decisions it prints and nothing else - no derived event, no other
-            // project's.
-            let decisions = over_the_run_store_at(&loc, &selection, |store| {
-                Ok(store.read_stream_typed(
-                    conductor::STREAM,
-                    0,
-                    rigger::eventstore::TypeSelection::Only(&[contextgraph::TYPE_DECISION_MADE]),
-                )?)
-            })?;
-            Some(
-                decisions
-                    .iter()
-                    .rev()
-                    .filter(|e| !rigger_domain::obligations::is_obligation(e))
-                    .filter_map(|e| serde_json::from_slice::<PeerDecision>(&e.data).ok())
-                    .take(10)
-                    .collect::<Vec<_>>(),
-            )
+    let in_force = instructions_in_force_line(&project_instruction_layer()?);
+    let read = store_if_any().and_then(|store| {
+        let Some((loc, selection)) = store else {
+            return Ok(None);
+        };
+        // Every run's decisions BY TYPE on this project's run stream (spec 101): a session
+        // start reads the decisions it prints and nothing else - no derived event, no other
+        // project's.
+        let decisions = over_the_run_store_at(&loc, &selection, |store| {
+            Ok(store.read_stream_typed(
+                conductor::STREAM,
+                0,
+                rigger::eventstore::TypeSelection::Only(&[contextgraph::TYPE_DECISION_MADE]),
+            )?)
+        })?;
+        Ok(Some((loc, decisions)))
+    });
+    let read = match read {
+        Ok(read) => read,
+        Err(error) => {
+            println!("{in_force}");
+            return Err(error);
         }
     };
+    if !super::relaunch::inside_a_run() {
+        let line = match &read {
+            None => NOTHING_OWED.to_string(),
+            Some((loc, decisions)) => {
+                let bound = obligations::bound(&super::workflow_defaults(loc).0);
+                let open = obligations::open(decisions, std::time::SystemTime::now());
+                let overdue = bound.map(|_| {
+                    open.iter()
+                        .filter(|o| obligations::overdue(o.age, bound))
+                        .count()
+                });
+                owed_line(open.len(), overdue)
+            }
+        };
+        println!("{line}");
+    }
+    println!("{in_force}");
+    let shown = read.map(|(_, decisions)| {
+        decisions
+            .iter()
+            .rev()
+            .filter(|e| !obligations::is_obligation(e))
+            .filter_map(|e| serde_json::from_slice::<PeerDecision>(&e.data).ok())
+            .take(10)
+            .collect::<Vec<_>>()
+    });
     print!("{}", decisions_block(shown.as_deref()));
     if let Some(spec) = spec_path {
         println!("{}", spec_lint_next_step(spec));
@@ -125,11 +175,13 @@ mod tests {
     use crate::prompt_surface_fixtures::{assert_renders, GroupPicks};
 
     /// `rigger prime`'s hook form (no spec argument) is its groups concatenated in registry order
-    /// on each branch: no store, a store with no decision, and a store with two, each beside an
-    /// operator file count of none or some. The render composes the two seams `cmd_prime` prints,
-    /// `in_force_line` then `decisions_block`, with no store read; the binary's whole stdout is
-    /// pinned through the periphery. The built-ins in force and the decisions are `{slot}`
-    /// values; the count, a number, takes a fixed one. The heading is the domain's
+    /// on each branch: inside a run, no count line over no store, a store with no decision, and a
+    /// store with two, each beside an operator file count of none or some; outside one, the count
+    /// line first over nothing open, two open with no age bound declared, one open within a declared
+    /// bound, and three open with one past it. The render composes the seams `cmd_prime` prints, `owed_line` when outside a
+    /// run, then `in_force_line` then `decisions_block`, with no store read; the binary's whole
+    /// stdout is pinned through the periphery. The built-ins in force and the decisions are
+    /// `{slot}` values; the counts, numbers, take fixed ones. The heading is the domain's
     /// `instructions::compose` group, and the line breaks and the decision line's skeleton are
     /// the test's.
     #[test]
@@ -155,15 +207,30 @@ mod tests {
             decision("{id1}", "{summary1}"),
             decision("{id2}", "{summary2}"),
         ];
-        let rows: [(&str, usize, Option<&[PeerDecision]>, String); 3] = [
+        type Row<'a> = (
+            &'a str,
+            Option<(usize, Option<usize>)>,
+            usize,
+            Option<&'a [PeerDecision]>,
+            String,
+        );
+        let obligations = |n: &str, overdue: &str| {
+            fill(
+                &pick(&["PRIME_OBLIGATIONS"]),
+                &[("n", n), ("overdue", overdue)],
+            )
+        };
+        let rows: [Row; 7] = [
             (
-                "no store, no operator file",
+                "inside a run, no store, no operator file",
+                None,
                 0,
                 None,
                 format!("{}\n{}\n", in_force(""), pick(&["PRIME_NO_STORE"])),
             ),
             (
-                "a store with no decision, three operator files",
+                "inside a run, a store with no decision, three operator files",
+                None,
                 3,
                 Some(&[]),
                 format!(
@@ -174,7 +241,8 @@ mod tests {
                 ),
             ),
             (
-                "a store with two decisions, one operator file",
+                "inside a run, a store with two decisions, one operator file",
+                None,
                 1,
                 Some(&two),
                 format!(
@@ -183,10 +251,71 @@ mod tests {
                     pick(&["PRIME_DECISIONS_HEADER"]),
                 ),
             ),
+            (
+                "outside a run, nothing open under a declared bound",
+                Some((0, Some(0))),
+                0,
+                Some(&[]),
+                format!(
+                    "{}\n{}\n{}\n{}\n",
+                    pick(&["NOTHING_OWED"]),
+                    in_force(""),
+                    pick(&["PRIME_DECISIONS_HEADER"]),
+                    pick(&["PRIME_NONE_YET"]),
+                ),
+            ),
+            (
+                "outside a run, two open and no bound declared",
+                Some((2, None)),
+                0,
+                Some(&[]),
+                format!(
+                    "{}\n{}\n{}\n{}\n",
+                    obligations("2", ""),
+                    in_force(""),
+                    pick(&["PRIME_DECISIONS_HEADER"]),
+                    pick(&["PRIME_NONE_YET"]),
+                ),
+            ),
+            (
+                "outside a run, one open, none past the declared bound",
+                Some((1, Some(0))),
+                0,
+                Some(&[]),
+                format!(
+                    "{}\n{}\n{}\n{}\n",
+                    obligations(
+                        "1",
+                        &fill(&pick(&["PRIME_OBLIGATIONS_OVERDUE"]), &[("k", "0")])
+                    ),
+                    in_force(""),
+                    pick(&["PRIME_DECISIONS_HEADER"]),
+                    pick(&["PRIME_NONE_YET"]),
+                ),
+            ),
+            (
+                "outside a run, three open, one past the declared bound",
+                Some((3, Some(1))),
+                0,
+                Some(&[]),
+                format!(
+                    "{}\n{}\n{}\n{}\n",
+                    obligations(
+                        "3",
+                        &fill(&pick(&["PRIME_OBLIGATIONS_OVERDUE"]), &[("k", "1")])
+                    ),
+                    in_force(""),
+                    pick(&["PRIME_DECISIONS_HEADER"]),
+                    pick(&["PRIME_NONE_YET"]),
+                ),
+            ),
         ];
-        for (case, operator, shown, expected) in rows {
+        for (case, owed, operator, shown, expected) in rows {
+            let count = owed.map_or_else(String::new, |(open, overdue)| {
+                format!("{}\n", owed_line(open, overdue))
+            });
             let render = format!(
-                "{}\n{}",
+                "{count}{}\n{}",
                 in_force_line("{builtin}", operator),
                 decisions_block(shown)
             );
@@ -194,7 +323,7 @@ mod tests {
         }
     }
 
-    /// `rigger prime`'s first line lists the built-ins in force over the named-entry fixture, a
+    /// `rigger prime`'s in-force line lists the built-ins in force over the named-entry fixture, a
     /// replaced one marked and a switched-off one left out, and counts only the operator files
     /// that shadow no built-in: one, then none once the unshadowed file is dropped.
     #[test]
@@ -213,7 +342,7 @@ mod tests {
         );
     }
 
-    /// With every built-in switched off, `rigger prime`'s first line says none is in force.
+    /// With every built-in switched off, `rigger prime`'s in-force line says none is in force.
     #[test]
     fn the_in_force_line_says_none_when_every_built_in_is_switched_off() {
         use crate::test_support::op;

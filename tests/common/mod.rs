@@ -142,6 +142,17 @@ pub fn rigger_courier() -> Command {
     cmd
 }
 
+/// The run markers: the variables any one of which, set, puts a rigger invocation inside a run -
+/// a run's spawn ([`rigger::driver::SPAWN_ENV`]), a gate's store fence
+/// ([`rigger::gate::STORE_FENCE_ENV`]) or a gate's channel
+/// ([`rigger::gate_channel::GATE_SOCKET_ENV`]). [`unfenced`] strips all three, so a binary test runs
+/// outside a run unless it sets one.
+pub const RUN_MARKERS: [&str; 3] = [
+    rigger::driver::SPAWN_ENV,
+    rigger::gate::STORE_FENCE_ENV,
+    rigger::gate_channel::GATE_SOCKET_ENV,
+];
+
 /// Applies [`rigger_courier`]'s own env hygiene (the `STORE_FENCE_ENV`/`KURRENTDB_CONN`/
 /// `SPAWN_ENV`/`GATE_SOCKET_ENV` strip and the `XDG_CACHE_HOME`, keep-awake, relaunch and
 /// login-start pins - see that function's doc
@@ -165,10 +176,10 @@ pub fn rigger_courier() -> Command {
 /// round trip, which never opens a store at all) has no reason to call this - applying it
 /// there would be a harmless no-op, but an unused one, so it does not.
 pub fn unfenced(cmd: &mut Command) -> &mut Command {
-    cmd.env_remove(rigger::gate::STORE_FENCE_ENV);
+    for marker in RUN_MARKERS {
+        cmd.env_remove(marker);
+    }
     cmd.env_remove("KURRENTDB_CONN");
-    cmd.env_remove(rigger::driver::SPAWN_ENV);
-    cmd.env_remove(rigger::gate_channel::GATE_SOCKET_ENV);
     cmd.env("XDG_CACHE_HOME", test_cache_home());
     let record = test_cache_home().join("keep-awake");
     cmd.env(KEEP_AWAKE_ENV, format!("record:{}", record.display()));
