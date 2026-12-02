@@ -248,14 +248,6 @@ fn every_mcp_peers_and_progress_call_reads_the_run_afresh_from_its_boundary() {
     );
 }
 
-/// `root`'s run stream as the compiled binary names it inside `events.db`.
-fn scoped_run_stream(root: &Path) -> String {
-    format!(
-        "{}{STREAM}",
-        Namespaced::prefix_for(&run_stream_identity(root))
-    )
-}
-
 /// Rewrite every event on `root`'s run stream that `condition` (an SQL predicate over the
 /// `events` row) selects with `set` (an SQL assignment), around the store's own write guards - a
 /// log state only a stale or broken writer leaves. Returns how many rows it rewrote.
@@ -263,7 +255,7 @@ fn rewrite_run_stream(root: &Path, set: &str, condition: &str) -> usize {
     let conn = rigger_db(root, "events.db");
     conn.execute(
         &format!("UPDATE events SET {set} WHERE stream = ?1 AND ({condition})"),
-        [scoped_run_stream(root)],
+        [common::cli::scoped_run_stream(root)],
     )
     .unwrap()
 }

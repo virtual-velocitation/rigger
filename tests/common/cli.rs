@@ -1342,19 +1342,24 @@ pub fn obligation_line_at_printed_age(
     rigger::obligations::line(&aged, bound)
 }
 
+/// `root`'s run stream as the compiled binary names it inside `events.db`.
+pub fn scoped_run_stream(root: &Path) -> String {
+    format!(
+        "{}{}",
+        Namespaced::prefix_for(&run_stream_identity(root)),
+        rigger::conductor::STREAM
+    )
+}
+
 /// Date the well-shaped obligation [`obligation`](super::fixtures::obligation) `id` of `summary`
-/// `age` before now on `root`'s run stream, at the revision after its newest, through
-/// [`insert_aged_rows`](super::fixtures::insert_aged_rows): the one way a test ages an obligation
-/// that a built binary, reading the real clock, folds.
+/// `age` before now on `root`'s run stream, at the revision after its newest (revision 1 on an
+/// empty stream), through [`insert_aged_rows`](super::fixtures::insert_aged_rows): the one way a
+/// test ages an obligation that a built binary, reading the real clock, folds.
 pub fn seed_aged_obligation(root: &Path, id: &str, summary: &str, age: Duration) {
     let revision = read_run_events(root).last().map_or(1, |e| e.revision + 1);
     super::fixtures::insert_aged_rows(
         &rigger_file(root, "events.db"),
-        &format!(
-            "{}{}",
-            Namespaced::prefix_for(&run_stream_identity(root)),
-            rigger::conductor::STREAM
-        ),
+        &scoped_run_stream(root),
         &[(
             revision,
             rigger::contextgraph::TYPE_DECISION_MADE,
