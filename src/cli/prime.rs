@@ -75,7 +75,8 @@ fn decisions_block(shown: Option<&[PeerDecision]>) -> String {
 /// criterion 5) so an operator or agent about to drive `rigger run <spec>` finds `rigger
 /// validate <spec>` instead of stumbling onto it by accident. `args.first()` is the spec
 /// path; the bare `rigger prime` the installed hook actually runs carries none, and stays
-/// exactly as it was - no lint mention. The decisions shown are the ten newest, newest first.
+/// exactly as it was - no lint mention. The decisions shown are the ten newest that are not
+/// obligations (spec 138), newest first.
 pub(crate) fn cmd_prime(args: &[String]) -> Res {
     let spec_path = args.first();
     // A session started in a subdirectory or a unit worktree of a git repository reads the
@@ -104,6 +105,7 @@ pub(crate) fn cmd_prime(args: &[String]) -> Res {
                 decisions
                     .iter()
                     .rev()
+                    .filter(|e| !rigger_domain::obligations::is_obligation(e))
                     .filter_map(|e| serde_json::from_slice::<PeerDecision>(&e.data).ok())
                     .take(10)
                     .collect::<Vec<_>>(),
