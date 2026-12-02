@@ -368,9 +368,9 @@ fn within_of(
     pattern: usize,
     args: &[tree_sitter::QueryPredicateArg],
 ) -> Result<WithinWalk, String> {
-    use tree_sitter::QueryPredicateArg::{Capture, String as Text};
+    use tree_sitter::QueryPredicateArg as Arg;
     let malformed = |defect: &str| format!("#{WITHIN} takes a capture and a kind: {defect}");
-    let Some(Capture(capture)) = args.first() else {
+    let Some(Arg::Capture(capture)) = args.first() else {
         return Err(malformed("its first argument is not a capture"));
     };
     let at = *capture as usize;
@@ -382,11 +382,12 @@ fn within_of(
     }
     let kind = match args.get(1) {
         None => return Err(malformed("it names no kind")),
-        Some(Capture(_)) => return Err(malformed("its kind is a capture")),
-        Some(Text(kind)) => kind,
+        Some(Arg::Capture(_)) => return Err(malformed("its kind is a capture")),
+        Some(Arg::String(kind)) => kind,
     };
-    // `id_for_node_kind` gives ERROR's id for any prefix of "ERROR" and 0 for no kind, which
-    // `node_kind_for_id` still names, so only the round trip proves the kind named.
+    // `id_for_node_kind` gives ERROR's id for any prefix of "ERROR" and 0 for no kind, and
+    // `node_kind_for_id` names 0 the end symbol `end`, so only a non-zero id whose name round-trips
+    // to the kind proves the kind named.
     let id = language.id_for_node_kind(kind, true);
     let Some(named) = language
         .node_kind_for_id(id)
