@@ -32786,6 +32786,72 @@ fn prime_outside_a_run_opens_with_what_is_owed_then_the_instructions_in_force() 
     );
 }
 
+/// RIGGER PRIME COUNTS WHAT IS OWED (spec 138), operator-facing: given one project taken step by
+/// step, when a session starts `rigger prime` outside a run after each step, then it exits 0 and
+/// its count line judges the open obligations by the bound `.rigger/workflow.yml` declares: with
+/// `defaults.obligation_age_bound: 3600` and one fresh obligation, `(0 overdue)`; once a later run
+/// has started and a second obligation is seeded two hours back, both counted, one overdue; and
+/// over a workflow whose bound is not a number, the count with no overdue part, as with no bound.
+#[test]
+fn prime_counts_the_open_obligations_against_the_bound_the_workflow_declares() {
+    use common::fixtures::{obligation, BUILT_INS_ONLY_IN_FORCE_LINE};
+    let dir = temp_project();
+    let root = dir.path();
+    common::cli::init_event_log(root);
+    let workflow = root
+        .join(rigger::config::RIGGER_DIR)
+        .join(rigger::config::WORKFLOW_FILE);
+    // (the case, the step taken before the call, prime's count line)
+    type Case<'a> = (&'a str, Box<dyn Fn() + 'a>, &'a str);
+    let cases: [Case; 3] = [
+        (
+            "a bound of 3600 and one fresh obligation",
+            Box::new(|| {
+                std::fs::write(&workflow, "defaults:\n  obligation_age_bound: 3600\n").unwrap();
+                common::cli::emit(
+                    root,
+                    "DecisionMade",
+                    &obligation("o-1", "rotate the key").to_string(),
+                );
+            }),
+            "open obligations: 1 (0 overdue) - rigger owed lists them",
+        ),
+        (
+            "a later run started and an obligation seeded two hours back",
+            Box::new(|| {
+                common::cli::seed_run_events(
+                    root,
+                    &[(rigger::run::TYPE_RUN_STARTED, r#"{"run":"r2"}"#)],
+                );
+                common::cli::seed_aged_obligation(
+                    root,
+                    "o-2",
+                    "renew the certificate",
+                    Duration::from_secs(7200),
+                );
+            }),
+            "open obligations: 2 (1 overdue) - rigger owed lists them",
+        ),
+        (
+            "a workflow whose bound is not a number",
+            Box::new(|| {
+                std::fs::write(&workflow, "defaults:\n  obligation_age_bound: soon\n").unwrap();
+            }),
+            "open obligations: 2 - rigger owed lists them",
+        ),
+    ];
+    for (case, step, count) in cases {
+        step();
+        assert_eq!(
+            common::cli::run_rigger_envs_ok(root, &["prime"], &[]),
+            format!(
+                "{count}\n{BUILT_INS_ONLY_IN_FORCE_LINE}\n# Rigger: recent decisions\n(none yet)\n"
+            ),
+            "{case}"
+        );
+    }
+}
+
 /// NOT A PEER DECISION (spec 138), operator-facing: given a log holding an obligation and a
 /// decision, both emitted from the operator's shell, when a spawn's session starts `rigger prime`
 /// (`SPAWN_ENV` set), then its decisions block lists the decision and not the obligation.
