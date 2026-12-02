@@ -32838,8 +32838,8 @@ fn prime_outside_a_run_opens_with_what_is_owed_then_the_instructions_in_force() 
 
 /// NOT A PEER DECISION (spec 138), operator-facing: given a log whose records are emitted from
 /// the operator's shell, when a spawn's session starts `rigger prime` (`SPAWN_ENV` set), then its
-/// decisions block lists the decisions and never an obligation: beside an obligation, the one
-/// decision; and at prime's bound, ten decisions with an obligation recorded after them, all ten
+/// decisions block lists the decisions and never an obligation: over an obligation alone, `(none
+/// yet)`; beside an obligation, the one decision; and at prime's bound, ten decisions with an obligation recorded after them, all ten
 /// newest first - the obligation is left out before the ten newest are taken, never counted among
 /// them.
 #[test]
@@ -32848,7 +32848,12 @@ fn prime_inside_a_run_lists_the_decisions_and_never_an_obligation() {
         numbered_decision, numbered_decision_line, obligation, BUILT_INS_ONLY_IN_FORCE_LINE,
     };
     // (the case, the records emitted in order, the decisions block's lines)
-    let cases: [(&str, Vec<serde_json::Value>, Vec<String>); 2] = [
+    let cases: [(&str, Vec<serde_json::Value>, Vec<String>); 3] = [
+        (
+            "an obligation alone",
+            vec![obligation("o-1", "an owed step")],
+            vec!["(none yet)".to_string()],
+        ),
         (
             "an obligation then a decision",
             vec![
