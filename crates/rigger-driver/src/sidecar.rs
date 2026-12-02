@@ -685,9 +685,10 @@ mod tests {
     }
 
     /// THE LOGGED SITE READS ITS ID ALONE: a show surface's read of a record the graph no longer
-    /// holds hands back the record [`Sidecar::site_of`] reads from the whole run, and the store
-    /// hands back only the decisions, lessons and findings holding that id - none for an id no
-    /// record holds, and never an event of another type that carries the id.
+    /// holds, one that is not an obligation, hands back the record [`Sidecar::site_of`] reads from
+    /// the whole run, and the store hands back only the decisions, lessons and findings holding
+    /// that id - none for an id no record holds, and never an event of another type that carries
+    /// the id.
     #[test]
     fn a_logged_site_reads_only_the_records_holding_its_id() {
         let inner = Store::open(":memory:").unwrap();

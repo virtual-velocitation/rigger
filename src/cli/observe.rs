@@ -613,8 +613,8 @@ pub(crate) fn cmd_peers(args: &[String]) -> Res {
     let files: Vec<String> = args.to_vec();
 
     // The side-car reads the run from its boundary and the carried-over decisions, lessons and
-    // findings by type (spec 101) - every record committed before this call, never the whole
-    // log.
+    // findings by type (spec 101) - every record committed before this call but an obligation,
+    // never the whole log.
     let peers = over_the_run_store(|_, _, store| Ok(Sidecar::read(store, conductor::STREAM)?))?;
 
     let result = mcpserver::peers_json(&peers, &files, None);

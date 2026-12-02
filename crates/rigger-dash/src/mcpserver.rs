@@ -491,10 +491,10 @@ impl<'a> Server<'a> {
     /// List peers' decisions, lessons, AND review findings, optionally scoped to a
     /// blast-radius (§5.3). When the caller passes a `files` array (the agent's
     /// blast-radius), only decisions whose `governs`, lessons whose `about`, and findings
-    /// whose `about` intersect it come back; absent or empty, every one does - ranked for the
-    /// spawn this server is bound to (none on the other surfaces) and kept under one budget
-    /// (see [`peers_json`]). The findings are how concurrent review
-    /// lenses see each other's findings LIVE, before any of them grounds again - the same
+    /// whose `about` intersect it come back; absent or empty, every one does, an obligation never
+    /// (the side-car's read leaves it out) - ranked for the spawn this server is bound to (none on
+    /// the other surfaces) and kept under one budget (see [`peers_json`]). The findings are how
+    /// concurrent review lenses see each other's findings LIVE, before any of them grounds again - the same
     /// side-car channel that surfaces peer decisions and lessons.
     fn tool_peers(&self, args: &Value) -> Result<Value, ToolError> {
         let files: Vec<String> = args
@@ -632,8 +632,8 @@ impl<'a> Server<'a> {
             let label = graph.stamp_label().to_string();
             return Ok(match located {
                 // A record the graph no longer holds (pruned by `rigger reset --runs`, which
-                // deletes no event) is read from the run store's log by its id alone, the site
-                // `rigger peers` reads.
+                // deletes no event) is read from the run store's log by its id alone, an
+                // obligation included, which `rigger peers` leaves out.
                 Located::None => match Sidecar::logged_site(self.store, &self.stream, show)
                     .map_err(|e| e.to_string())?
                 {
@@ -1898,8 +1898,8 @@ mod tests {
     /// NOT A PEER DECISION (spec 138): over a log holding obligation `o-1` and a decision before
     /// the run's boundary, then a closer of `o-1` carrying no `owed`, obligation `o-2`, a closer
     /// of `o-2` carrying `owed`, and a second decision, the `rigger_peers` reply lists the closer
-    /// carrying no `owed` and the two decisions, newest first with the earlier run's decision
-    /// HISTORICAL and the rest LIVE, and no record carrying `owed`; the by-id read still resolves
+    /// carrying no `owed` and the two decisions, newest first with the decision recorded before
+    /// the run's boundary HISTORICAL and the rest LIVE, and no record carrying `owed`; the by-id read still resolves
     /// `o-1`.
     #[test]
     fn the_peers_reply_leaves_out_every_obligation_and_the_by_id_read_keeps_one() {

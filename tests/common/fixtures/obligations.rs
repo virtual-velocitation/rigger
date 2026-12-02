@@ -45,8 +45,8 @@ pub fn peer_log() -> (Vec<Value>, Vec<Value>) {
 }
 
 /// The record lines a peer read of [`peer_log`] lists, best first: the closer carrying no `owed`
-/// and the two decisions, the earlier run's HISTORICAL and the rest LIVE, and no record carrying
-/// `owed`.
+/// and the two decisions, the one recorded before the run's boundary HISTORICAL and the rest LIVE,
+/// and no record carrying `owed`.
 pub const PEER_LOG_LINES: [&str; 3] = [
     "decision d-new | LIVE | d-new",
     "decision o-1-done | LIVE | o-1-done",
