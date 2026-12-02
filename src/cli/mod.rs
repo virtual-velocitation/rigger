@@ -1718,7 +1718,8 @@ fn scratch_defaults(loc: &StoreLocation) -> (String, u32) {
 /// [`config_store::read_scratch_defaults`] over `loc.dir`'s `workflow.yml`, answering its
 /// `Defaults` and no error, or, over a workflow that read refuses, the default `Defaults` and
 /// that read's error. An absent workflow reads as the default `Defaults` with no error.
-/// [`scratch_defaults`] reads through it and takes the `Defaults` alone.
+/// [`scratch_defaults`] reads through it and takes the `Defaults` alone, and `rigger owed`
+/// ([`cmd_owed`]) takes both, printing that error in its bound line.
 fn workflow_defaults(loc: &StoreLocation) -> (config::Defaults, Option<config::Error>) {
     match config_store::read_scratch_defaults(&loc.dir) {
         Ok(defaults) => (defaults, None),

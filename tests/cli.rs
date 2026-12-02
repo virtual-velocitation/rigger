@@ -33419,8 +33419,8 @@ fn assert_owed(root: &Path, case: &str, open: &[&str], bound: Option<Duration>, 
 /// obligation through `obligations::line`, oldest first, or `nothing owed`, then the bound line:
 /// the no-bound line with nothing emitted, and after two obligations and a closer for the first;
 /// with `defaults.obligation_age_bound: 3600`, the bound line, the obligation seeded two hours
-/// back through `insert_aged_rows` marked OVERDUE and the fresh one not; and over a workflow that
-/// does not parse, the unreadable line naming the read's error, with nothing marked. No call
+/// back through `insert_aged_rows` marked OVERDUE and the fresh one not; and over a workflow whose
+/// bound is not a number, the unreadable line naming the read's error, with nothing marked. No call
 /// changes the store's event count.
 #[test]
 fn rigger_owed_lists_each_open_obligation_then_the_age_bound_line() {
@@ -33435,8 +33435,9 @@ fn rigger_owed_lists_each_open_obligation_then_the_age_bound_line() {
         "no store: `nothing owed` alone, and no store made"
     );
 
-    let dir = temp_store_project();
+    let dir = temp_project();
     let root = dir.path();
+    common::cli::init_event_log(root);
     let rigger_dir = root.join(rigger::config::RIGGER_DIR);
     let workflow = rigger_dir.join(rigger::config::WORKFLOW_FILE);
     let nothing = "nothing owed".to_string();
@@ -33451,13 +33452,14 @@ fn rigger_owed_lists_each_open_obligation_then_the_age_bound_line() {
     // (the case, the step taken before the call, the ids listed, the bound they are judged by,
     // the lines after them, read once the step is taken)
     type After<'a, T> = Box<dyn Fn() -> T + 'a>;
-    let cases: [(
-        &str,
-        After<()>,
-        &[&str],
+    type Case<'a> = (
+        &'a str,
+        After<'a, ()>,
+        &'a [&'a str],
         Option<Duration>,
-        After<Vec<String>>,
-    ); 4] = [
+        After<'a, Vec<String>>,
+    );
+    let cases: [Case; 4] = [
         (
             "a store with nothing emitted",
             Box::new(|| {}),
@@ -33494,8 +33496,10 @@ fn rigger_owed_lists_each_open_obligation_then_the_age_bound_line() {
             Box::new(|| vec![bound_line.clone()]),
         ),
         (
-            "a workflow that does not parse",
-            Box::new(|| std::fs::write(&workflow, "defaults: [\n").unwrap()),
+            "a workflow whose age bound is not a number",
+            Box::new(|| {
+                std::fs::write(&workflow, "defaults:\n  obligation_age_bound: soon\n").unwrap()
+            }),
             &["o-2", "o-3"],
             None,
             Box::new(|| {

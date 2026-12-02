@@ -56,6 +56,7 @@ const SUBCOMMANDS: &[&str] = &[
     "progress",
     "result",
     "peers",
+    "owed",
     "reset",
     "critique",
     "validate",
@@ -162,6 +163,7 @@ fn main() {
         "progress" => cmd_progress(&args[2..]),
         "result" => cmd_result(&args[2..]),
         "peers" => cmd_peers(&args[2..]),
+        "owed" => cmd_owed(),
         "reset" => cmd_reset(&args[2..]),
         "critique" => cmd_critique(&args[2..]),
         "validate" => cmd_validate(&args[2..]),
@@ -300,6 +302,10 @@ ended unless --supersede, the repair a reviewer halt names\n  \
 rigger peers [file ...]     print peer decisions, lessons, and findings from the\n                              \
 context graph, scoped to the given files (the CLI form of\n                              \
 rigger_peers)\n  \
+rigger owed                 print each open obligation on the log, oldest first,\n                              \
+or `nothing owed`, then the age bound that marks\n                              \
+one overdue (defaults.obligation_age_bound in\n                              \
+.rigger/workflow.yml)\n  \
 rigger reset --runs         drop every superseded / dead run's decisions and\n                              \
 findings from the context graph, keeping every lesson and\n                              \
 the active run's own decisions/findings. Sheds dead-run\n                              \
@@ -527,6 +533,10 @@ mod prompt_surface_registry {
         ("PRIME_NO_STORE", "FRAMING"),
         ("PRIME_DECISIONS_HEADER", "FRAMING"),
         ("PRIME_NONE_YET", "FRAMING"),
+        ("NOTHING_OWED", "FRAMING"),
+        ("OWED_BOUND", "FRAMING"),
+        ("OWED_NO_BOUND", "FRAMING"),
+        ("OWED_BOUND_UNREADABLE", "FRAMING"),
     ];
 
     registry_test!(
