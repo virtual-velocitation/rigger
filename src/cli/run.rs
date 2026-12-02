@@ -1137,7 +1137,7 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
     step_record.keep(parsed, &cwd, &loc.dir, &run);
     // The orphan sweep runs behind `--fresh`'s mint, so a superseded run's scratch reads as dead.
     if let Some(root) = sweep_root {
-        reclaim_orphans_at_start(&repo, root, &cfg.workflow, &store);
+        reclaim_orphans_at_start(&repo, root, &cfg.workflow, &store, &mut stderr_line);
     }
     let driver = claude_code::Driver {
         host,
@@ -1365,30 +1365,47 @@ fn sweep_terminal_at_start(
 
 /// Reclaim the scratch under `root` no live unit of the current run owns: an earlier run's
 /// stranded worktree or build cache, or a cache an agent wrote outside its assigned path
-/// ([`reclaim_orphan_scratch`]). The shared areas a running spawn may write into are spared.
-/// Best-effort: a failure warns and never blocks the run.
+/// ([`reclaim_orphan_scratch`]), and with a stranded tree the branch git had checked out there
+/// when an earlier run's unit left it ([`reap_dead_run_branch`]). The shared areas a running spawn
+/// may write into are spared. Best-effort: a failure warns and never blocks the run. `say` takes
+/// the lines this sweep's summary and branch decisions give.
 fn reclaim_orphans_at_start(
     repo: &str,
     root: &str,
     workflow: &config::Workflow,
     store: &dyn EventStore,
+    say: &mut dyn FnMut(&str),
 ) {
     match runscope::read::read_run(store, conductor::STREAM) {
         Ok(events) => {
+            let declared = declared_unit_branches(workflow);
+            let mut lifecycle = None;
             let removed = reclaim_orphan_scratch(
                 repo,
                 root,
                 &current_run_units(&events),
-                &declared_unit_branches(workflow),
+                &declared,
+                &mut |branch| {
+                    let lifecycle = lifecycle.get_or_insert_with(|| {
+                        store.read_stream_typed(
+                            conductor::STREAM,
+                            0,
+                            TypeSelection::Only(&runscope::read::ADOPTION_TYPES),
+                        )
+                    });
+                    if let Some(line) = reap_dead_run_branch(repo, branch, lifecycle, &declared) {
+                        say(&line);
+                    }
+                },
             );
             if removed > 0 {
-                stderr_line(&format!(
+                say(&format!(
                     "rigger run: reclaimed {removed} orphaned scratch entr{} under {root}",
                     if removed == 1 { "y" } else { "ies" }
                 ));
             }
         }
-        Err(e) => stderr_line(&format!("rigger run: orphan sweep skipped: {e}")),
+        Err(e) => say(&format!("rigger run: orphan sweep skipped: {e}")),
     }
 }
 
@@ -2650,7 +2667,7 @@ mod tests {
         let store = Store::open(":memory:").unwrap();
         let workflow = config::Workflow::default();
         sweep_terminal_at_start(repo, repo, &workflow, &store);
-        reclaim_orphans_at_start(repo, repo, &workflow, &store);
+        reclaim_orphans_at_start(repo, repo, &workflow, &store, &mut |_| {});
         let listed = git_out(&root, &["worktree", "list", "--porcelain"]);
         let registered = |dir: &std::path::Path| {
             listed
@@ -2666,5 +2683,249 @@ mod tests {
             (false, true, true),
             "the merged tree is swept; the prunable tree's work and registration survive:\n{listed}"
         );
+    }
+
+    /// The run-start orphan sweep, reclaiming a stranded unit tree, deletes the branch git had
+    /// checked out there when an earlier run's unit started it and either the run branch holds
+    /// its tip, under any spec, or it holds commits the run branch lacks under a spec other than
+    /// this run's; it keeps a branch whose start or run the log does not record, one whose
+    /// commits this run's spec may adopt (the same spec, or either run naming none), one the
+    /// current run's units started, one the workflow declares, and one
+    /// another tree still has checked out.
+    #[test]
+    fn the_orphan_sweep_reaps_a_dead_runs_unit_branch_with_its_stranded_tree() {
+        use crate::test_support::{git_ok, git_out, init_repo, run_git, write_file};
+        use rigger::eventstore::{EventStore, ExpectedRevision};
+        const OLD_RUN: (&str, &str) = (
+            runscope::TYPE_RUN_STARTED,
+            r#"{"run":"r0","spec":"specs/1-old.md"}"#,
+        );
+        const NEW_RUN: (&str, &str) = (
+            runscope::TYPE_RUN_STARTED,
+            r#"{"run":"r1","spec":"specs/2-new.md"}"#,
+        );
+        const SAME_SPEC_RUN: (&str, &str) = (
+            runscope::TYPE_RUN_STARTED,
+            r#"{"run":"r1","spec":"specs/1-old.md"}"#,
+        );
+        const OLD_RUN_NO_SPEC: (&str, &str) = (runscope::TYPE_RUN_STARTED, r#"{"run":"r0"}"#);
+        const NEW_RUN_NO_SPEC: (&str, &str) = (runscope::TYPE_RUN_STARTED, r#"{"run":"r1"}"#);
+        const START: (&str, &str) = (
+            ledger::TYPE_UNIT_STARTED,
+            r#"{"id":"u1","branch":"rigger/u/u1"}"#,
+        );
+        const ESCALATED: (&str, &str) = (ledger::TYPE_UNIT_ESCALATED, r#"{"id":"u1"}"#);
+        enum Tree {
+            /// A unit tree git lists, on the unit's branch.
+            Listed,
+            /// A bare `rigger-wt-` dir git never listed, the branch standing apart.
+            Bare,
+            /// A listed tree whose branch a second tree outside the sweep also has checked out.
+            AlsoElsewhere,
+        }
+        struct Row {
+            name: &'static str,
+            events: &'static [(&'static str, &'static str)],
+            tree: Tree,
+            integrated: bool,
+            declared: bool,
+            kept: bool,
+            /// What the one line naming the branch says, `{tip}` its tip; none for no line.
+            said: &'static [&'static str],
+        }
+        let rows = [
+            Row {
+                name: "an earlier run's branch the run branch holds",
+                events: &[OLD_RUN, START, NEW_RUN],
+                tree: Tree::Listed,
+                integrated: true,
+                declared: false,
+                kept: false,
+                said: &["deleted branch rigger/u/u1 of earlier run r0, whose tip {tip} rigger-run holds"],
+            },
+            Row {
+                name: "an abandoned run's branch with commits the run branch lacks, another spec",
+                events: &[OLD_RUN, START, NEW_RUN],
+                tree: Tree::Listed,
+                integrated: false,
+                declared: false,
+                kept: false,
+                said: &["deleted branch rigger/u/u1 of abandoned run r0", "its tip was {tip}", "`git branch rigger/u/u1 {tip}` restores it"],
+            },
+            Row {
+                name: "an abandoned run's unlanded branch under this run's spec",
+                events: &[OLD_RUN, START, SAME_SPEC_RUN],
+                tree: Tree::Listed,
+                integrated: false,
+                declared: false,
+                kept: true,
+                said: &["kept branch rigger/u/u1 - it holds commits rigger-run lacks (tip {tip})", "may adopt them"],
+            },
+            Row {
+                name: "an earlier run's landed branch under this run's spec",
+                events: &[OLD_RUN, START, SAME_SPEC_RUN],
+                tree: Tree::Listed,
+                integrated: true,
+                declared: false,
+                kept: false,
+                said: &["deleted branch rigger/u/u1 of earlier run r0, whose tip {tip} rigger-run holds"],
+            },
+            Row {
+                name: "an abandoned run's unlanded branch whose run names no spec",
+                events: &[OLD_RUN_NO_SPEC, START, NEW_RUN],
+                tree: Tree::Listed,
+                integrated: false,
+                declared: false,
+                kept: true,
+                said: &["kept branch rigger/u/u1 - it holds commits rigger-run lacks (tip {tip})", "may adopt them"],
+            },
+            Row {
+                name: "an abandoned run's unlanded branch while this run names no spec",
+                events: &[OLD_RUN, START, NEW_RUN_NO_SPEC],
+                tree: Tree::Listed,
+                integrated: false,
+                declared: false,
+                kept: true,
+                said: &["kept branch rigger/u/u1 - it holds commits rigger-run lacks (tip {tip})", "may adopt them"],
+            },
+            Row {
+                name: "a branch no unit start records",
+                events: &[NEW_RUN],
+                tree: Tree::Listed,
+                integrated: true,
+                declared: false,
+                kept: true,
+                said: &["kept branch rigger/u/u1 - no unit start in the run log records it"],
+            },
+            Row {
+                name: "a branch started before any run",
+                events: &[START, NEW_RUN],
+                tree: Tree::Listed,
+                integrated: true,
+                declared: false,
+                kept: true,
+                said: &["kept branch rigger/u/u1 - the run log does not say which run started it"],
+            },
+            Row {
+                name: "the current run's escalated unit's branch",
+                events: &[OLD_RUN, NEW_RUN, START, ESCALATED],
+                tree: Tree::Listed,
+                integrated: true,
+                declared: false,
+                kept: true,
+                said: &[],
+            },
+            Row {
+                name: "a branch the workflow declares",
+                events: &[OLD_RUN, START, NEW_RUN],
+                tree: Tree::Listed,
+                integrated: false,
+                declared: true,
+                kept: true,
+                said: &[],
+            },
+            Row {
+                name: "a bare dir git never listed",
+                events: &[OLD_RUN, START, NEW_RUN],
+                tree: Tree::Bare,
+                integrated: false,
+                declared: false,
+                kept: true,
+                said: &[],
+            },
+            Row {
+                name: "a branch another tree still has checked out",
+                events: &[OLD_RUN, START, NEW_RUN],
+                tree: Tree::AlsoElsewhere,
+                integrated: false,
+                declared: false,
+                kept: true,
+                said: &["kept branch rigger/u/u1 - deleting it failed"],
+            },
+        ];
+        for row in rows {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().canonicalize().unwrap();
+            init_repo(&root);
+            git_ok(&root, &["checkout", "-q", "-b", RUN_BRANCH]);
+            let repo = root.to_str().unwrap();
+            let branch = "rigger/u/u1";
+            let dir = root.join("rigger-wt-u1");
+            match row.tree {
+                Tree::Bare => {
+                    git_ok(&root, &["branch", branch]);
+                    std::fs::create_dir(&dir).unwrap();
+                }
+                Tree::Listed | Tree::AlsoElsewhere => {
+                    rigger::worktree::Worktree::create(repo, dir.to_str().unwrap(), branch, "")
+                        .unwrap();
+                    write_file(&dir.join("work.txt"), b"work\n");
+                    git_ok(&dir, &["add", "work.txt"]);
+                    git_ok(&dir, &["commit", "-q", "-m", "work"]);
+                }
+            }
+            if row.integrated {
+                git_ok(&root, &["merge", "-q", "--ff-only", branch]);
+            }
+            if let Tree::AlsoElsewhere = row.tree {
+                let elsewhere = root.join("elsewhere");
+                git_ok(
+                    &root,
+                    &[
+                        "worktree",
+                        "add",
+                        "-q",
+                        "-f",
+                        elsewhere.to_str().unwrap(),
+                        branch,
+                    ],
+                );
+            }
+            let tip = git_out(&root, &["rev-parse", branch]);
+            let store = Store::open(":memory:").unwrap();
+            let events: Vec<Event> = row
+                .events
+                .iter()
+                .map(|&(type_, body)| Event::new(type_, body.as_bytes().to_vec()))
+                .collect();
+            store
+                .append(conductor::STREAM, ExpectedRevision::Any, &events)
+                .unwrap();
+            let mut workflow = config::Workflow::default();
+            if row.declared {
+                workflow
+                    .stages
+                    .insert("u1".to_string(), config::Stage::default());
+            }
+            let mut lines = Vec::new();
+            reclaim_orphans_at_start(repo, repo, &workflow, &store, &mut |line| {
+                lines.push(line.to_string())
+            });
+            let present = run_git(&root, &["rev-parse", "--verify", "-q", branch])
+                .status
+                .success();
+            let named: Vec<&String> = lines.iter().filter(|l| l.contains(branch)).collect();
+            let says = |line: &String| {
+                row.said
+                    .iter()
+                    .all(|part| line.contains(&part.replace("{tip}", &tip)))
+            };
+            let said_as_listed = match named.as_slice() {
+                [] => row.said.is_empty(),
+                [line] => !row.said.is_empty() && says(line),
+                _ => false,
+            };
+            assert_eq!(
+                (dir.exists(), present, said_as_listed),
+                (false, row.kept, true),
+                "{}: the stranded tree is reclaimed and its branch {}, said as listed: {lines:?}",
+                row.name,
+                if row.kept { "kept" } else { "deleted" }
+            );
+            if !row.kept {
+                git_ok(&root, &["cat-file", "-e", &tip]);
+                git_ok(&root, &["branch", branch, &tip]);
+            }
+        }
     }
 }

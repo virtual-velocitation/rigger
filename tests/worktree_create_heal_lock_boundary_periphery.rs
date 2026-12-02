@@ -1,5 +1,5 @@
 //! Periphery (real-git, crate-boundary) tests for spec 103 criterion 4 (HEAL NEVER TOUCHES
-//! A LIVE ADD): `Worktree::create`'s heal predicate (`worktree_admin_is_corrupt` sparing a
+//! A LIVE ADD): `Worktree::create`'s heal predicate (`admin_entry_state` sparing a
 //! `locked` or too-young admin entry) and its per-repository admin-directory lock
 //! (`repo_admin_lock` - renamed and widened from `repo_create_lock` by the round-4 checkin
 //! fix this file's own soak test below drove; see that test's doc comment) serialization.
@@ -39,7 +39,7 @@
 //!
 //! WHAT THIS FILE OWNS: the heal predicate's 3-way decision table and the admin-directory
 //! lock (`repo_admin_lock`), driven through `rigger::worktree::Worktree`'s PUBLIC API only
-//! (never `worktree_admin_is_corrupt`/`repo_admin_lock`/`heal_corrupt_worktree_admin`
+//! (never `admin_entry_state`/`repo_admin_lock`/`heal_corrupt_worktree_admin`
 //! directly, all crate-private) - proving the fix survives the real crate boundary, the thing the
 //! implementer's own `mod tests` cannot attest to since they can see (and could accidentally
 //! depend on) `worktree.rs`'s private internals; and the NEW discard-then-create-vs-plain-

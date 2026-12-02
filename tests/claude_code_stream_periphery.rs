@@ -5213,3 +5213,93 @@ fn a_release_behind_the_hosts_held_read_relaunches_the_session_naming_the_hold()
         "the results"
     );
 }
+
+// ---- A STOP CHECK THE HOST CUT SHORT: a session that ends with a result while its last stop
+// check has no outcome line gets one line naming the host's bound ----
+
+/// A progress store that records `lines` as `SPAWN`'s progress right after its launch opens, as
+/// `rigger hook stop` records its lines during the session the launch starts.
+struct SaysOnLaunch<'a> {
+    inner: &'a dyn EventStore,
+    lines: &'a [&'a str],
+}
+
+/// The spawn [`SaysOnLaunch`] speaks for.
+const STOP_CHECKED_SPAWN: &str = "u-stop/implementer#0";
+
+impl EventStore for SaysOnLaunch<'_> {
+    fn append(
+        &self,
+        stream: &str,
+        expected: ExpectedRevision,
+        events: &[Event],
+    ) -> Result<rigger::eventstore::Appended, rigger::eventstore::Error> {
+        let appended = self.inner.append(stream, expected, events)?;
+        let opened = common::cli::spawn_launches(events)
+            .iter()
+            .any(|(_, launch)| launch.spawn == STOP_CHECKED_SPAWN && launch.is_open());
+        if opened {
+            for line in self.lines {
+                rigger::progress_store::record(
+                    self.inner,
+                    &opts("").run_id,
+                    STOP_CHECKED_SPAWN,
+                    line,
+                )
+                .unwrap();
+            }
+        }
+        Ok(appended)
+    }
+    crate::delegate_event_store_reads!();
+}
+
+/// A session that ends with a result while its last stop check has no outcome line after it
+/// records one line saying the check went unanswered, naming the host's bound and where it is
+/// set; a check an outcome line followed, and a session with no check, record none.
+#[test]
+fn a_session_ending_past_an_unanswered_stop_check_says_so_naming_the_bound() {
+    let check = "stop check: /tree on rigger/u-stop; an outcome line follows";
+    let rows: [(&str, &[&str], usize); 3] = [
+        ("a check no outcome followed", &[check], 1),
+        (
+            "a check its allowance followed",
+            &[check, "stop allowed: nothing refuses the checkpoint"],
+            0,
+        ),
+        ("no check", &[], 0),
+    ];
+    for (name, lines, expected) in rows {
+        let fx = Fixture::new();
+        let store = SaysOnLaunch {
+            inner: &fx.progress_store,
+            lines,
+        };
+        Driver {
+            progress_store: &store,
+            ..fx.driver()
+        }
+        .spawn(
+            &AgentDef::default(),
+            "do the thing",
+            &opts(STOP_CHECKED_SPAWN),
+            &no_emit,
+        )
+        .expect("the recorded stream ends in a result");
+
+        let unanswered: Vec<String> = fx
+            .activities()
+            .into_iter()
+            .filter(|a| a.starts_with(rigger::progress::STOP_UNANSWERED_PREFIX))
+            .collect();
+        assert_eq!(unanswered.len(), expected, "{name}: {unanswered:?}");
+        let bound = format!(
+            "{} s bound (STOP_HOOK_TIMEOUT_SECS)",
+            rigger::hooks::STOP_HOOK_TIMEOUT_SECS
+        );
+        assert!(
+            unanswered.iter().all(|line| line.contains(&bound)),
+            "{name}: the line names the bound: {unanswered:?}"
+        );
+    }
+}

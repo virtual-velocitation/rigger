@@ -604,12 +604,12 @@ fn reclamation_lines(reclamation: &rigger::eventstore::sqlite::Reclamation) -> V
         (None, true, Some(bytes), _) => vec![format!(
             "reset --derived: compacted the log file and reclaimed {bytes} byte(s) on disk"
         )],
-        (None, true, None, true) => vec![
+        (None, true, None, true) => vec![format!(
             "reset --derived: compacted the log file, but the freed pages could not be folded \
-             back into it: a concurrent reader held the write-ahead log, so they land at the next \
-             checkpoint and this run reclaimed an unmeasured amount"
-                .to_string(),
-        ],
+             back into it: a concurrent reader held the write-ahead log through {}, so they land \
+             at the next checkpoint and this run reclaimed an unmeasured amount",
+            rigger::sqlite::truncate_bound()
+        )],
         (None, true, None, false) => vec![
             "reset --derived: compacted the log, which has no file behind it (an in-memory or \
              temporary database): there are no bytes on disk to have been reclaimed, so the \
@@ -963,9 +963,11 @@ fn reset_runs(loc: &StoreLocation, selection: &StoreSelection, env: &ResetEnv) -
         // speedup; it rebuilds only the rebuildable projection and the event log is untouched.
         let reclaimed = match graph.compact()? {
             Some(bytes) => format!("reclaimed {bytes} byte(s) on disk"),
-            None => "a concurrent reader held its write-ahead log, so the freed pages land at \
-                     the next checkpoint and the bytes reclaimed are unmeasured"
-                .to_string(),
+            None => format!(
+                "a concurrent reader held its write-ahead log through {}, so the freed pages \
+                 land at the next checkpoint and the bytes reclaimed are unmeasured",
+                rigger::sqlite::truncate_bound()
+            ),
         };
         println!(
             "reset --runs: {} from the context graph, then compacted the graph file ({reclaimed}) \
@@ -1532,8 +1534,10 @@ mod tests {
                 ],
                 vec![
                     "reset --derived: compacted the log file, but the freed pages could not be \
-                     folded back into it: a concurrent reader held the write-ahead log, so they \
-                     land at the next checkpoint and this run reclaimed an unmeasured amount"
+                     folded back into it: a concurrent reader held the write-ahead log through \
+                     the checkpoint's 5 asks 50 ms apart, its bound (TRUNCATE_ATTEMPTS, \
+                     TRUNCATE_BACKOFF), so they land at the next checkpoint and this run \
+                     reclaimed an unmeasured amount"
                         .to_string()
                 ],
             )

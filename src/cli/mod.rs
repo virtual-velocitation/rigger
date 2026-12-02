@@ -4018,12 +4018,17 @@ fn live_slugs(
 /// `sweep_terminal` - narrowing this backstop's own dirty-spare exception (see the worktree arm
 /// below) to a unit this run's definition actually declares.
 ///
+/// `reaped` is handed the branch git had checked out in each unit tree this removes, read before
+/// the removal ([`rigger::worktree::registered_branch_at`]); a branch that read fails on is named
+/// on stderr and stays.
+///
 /// Returns how many entries were reclaimed.
 fn reclaim_orphan_scratch(
     repo: &str,
     root: &str,
     run_units: &RunUnits,
     declared_units: &std::collections::HashSet<String>,
+    reaped: &mut dyn FnMut(&str),
 ) -> usize {
     let live = live_slugs(&run_units.live_branches);
     let declared_slugs = live_slugs(declared_units);
@@ -4085,13 +4090,25 @@ fn reclaim_orphan_scratch(
             }) && path.join(".git").exists()
                 && rigger::worktree::path_is_dirty(&path.to_string_lossy()).unwrap_or(true);
             if !worktree_belongs_to_live(&name, &live, &run_units.dead_slugs) && !dirty {
+                let branch = rigger::worktree::registered_branch_at(repo, &path.to_string_lossy());
                 let kept = match rigger::worktree::kept_by_git(repo, &path.to_string_lossy()) {
                     None => reap_then_remove_worktree(repo, &path, root_path).err(),
                     why => why,
                 };
-                match kept {
-                    None => removed += 1,
-                    Some(why) => say_orphan_kept(&path, &why),
+                match (kept, branch) {
+                    (None, Ok(branch)) => {
+                        removed += 1;
+                        if let Some(branch) = branch {
+                            reaped(&branch);
+                        }
+                    }
+                    (None, Err(e)) => {
+                        removed += 1;
+                        stderr_line(&format!(
+                            "rigger run: orphan sweep: removed {path:?}, and the branch git had checked out there stays, since reading which it was failed: {e}"
+                        ));
+                    }
+                    (Some(why), _) => say_orphan_kept(&path, &why),
                 }
             }
         } else if let Some(slug) = rigger::worktree::unit_scratch_slug(&name) {
@@ -4130,6 +4147,82 @@ fn reclaim_orphan_scratch(
         // here and reclaimed, if ever, by the run-level fixpoint/teardown - never this backstop.
     }
     removed
+}
+
+/// What the run-start orphan sweep does with `branch`, the branch git had checked out in a unit
+/// tree the sweep just removed ([`reclaim_orphan_scratch`]), read over `lifecycle`, every run's
+/// lifecycle events ([`runscope::read::ADOPTION_TYPES`]) or the error reading them gave: the line
+/// to say of it, or `None` when it says nothing. A branch outside
+/// [`rigger::worktree::UNIT_BRANCHES`], one the workflow declares (`declared_units`) and one the
+/// current run's units started are kept unsaid. One an earlier run's unit started is deleted when
+/// [`RUN_BRANCH`] holds its tip, or when it holds commits the run branch lacks under a spec known
+/// to differ from this run's, which no unit of this run adopts; that line names its tip, from
+/// which `git branch` restores it until git prunes the commit. One whose start or run the log
+/// does not record, or whose log could not be read, one whose spec this run's units may adopt it
+/// under, and one git does not answer for or will not delete are kept and named.
+fn reap_dead_run_branch(
+    repo: &str,
+    branch: &str,
+    lifecycle: &Result<Vec<Event>, rigger::eventstore::Error>,
+    declared_units: &std::collections::HashSet<String>,
+) -> Option<String> {
+    let owners = || rigger::worktree::owner_names(branch);
+    if !branch.starts_with(rigger::worktree::UNIT_BRANCHES)
+        || owners().any(|name| declared_units.contains(name))
+    {
+        return None;
+    }
+    let kept = |why: String| {
+        Some(format!(
+            "rigger run: orphan sweep: kept branch {branch} - {why}"
+        ))
+    };
+    let events = match lifecycle {
+        Ok(events) => events.as_slice(),
+        Err(e) => return kept(format!("the run log's unit starts could not be read: {e}")),
+    };
+    let Some((run, spec)) = owners().find_map(|name| conductor::branch_start(events, name)) else {
+        return kept(
+            "no unit start in the run log records it, so whose it is cannot be read".to_string(),
+        );
+    };
+    let current = runscope::current_run_id(events).unwrap_or_default();
+    if run.is_empty() || current.is_empty() {
+        return kept("the run log does not say which run started it".to_string());
+    }
+    if run == current {
+        return None;
+    }
+    let tip = match rigger::worktree::branch_tip(repo, branch) {
+        Ok(tip) => tip,
+        Err(e) => return kept(format!("its tip could not be read: {e}")),
+    };
+    let landed = match rigger::worktree::in_history(repo, &tip, RUN_BRANCH) {
+        Ok(landed) => landed,
+        Err(e) => {
+            return kept(format!(
+                "whether {RUN_BRANCH} holds its tip {tip} could not be read: {e}"
+            ))
+        }
+    };
+    let this_spec = conductor::current_run_spec(events);
+    if !landed && (spec.is_empty() || this_spec.is_empty() || spec == this_spec) {
+        return kept(format!(
+            "it holds commits {RUN_BRANCH} lacks (tip {tip}), and its run's spec is not known to differ from this run's, so this run's units may adopt them"
+        ));
+    }
+    if let Err(e) = rigger::worktree::Worktree::delete_branch(repo, branch) {
+        return kept(format!("deleting it failed: {e}"));
+    }
+    Some(if landed {
+        format!(
+            "rigger run: orphan sweep: deleted branch {branch} of earlier run {run}, whose tip {tip} {RUN_BRANCH} holds"
+        )
+    } else {
+        format!(
+            "rigger run: orphan sweep: deleted branch {branch} of abandoned run {run}, which held commits {RUN_BRANCH} lacks; its tip was {tip}, and `git branch {branch} {tip}` restores it until git prunes that commit"
+        )
+    })
 }
 
 /// Scan `scratch_root` (a filesystem read, no mutation) plus the given local `rigger/u/*`
@@ -8843,6 +8936,7 @@ mod tests {
             scratch.to_str().unwrap(),
             &run_units,
             &std::collections::HashSet::new(),
+            &mut |_| {},
         );
         assert_eq!(
             removed, 5,
@@ -8908,6 +9002,7 @@ mod tests {
                 scratch.to_str().unwrap(),
                 &run_units,
                 &std::collections::HashSet::new(),
+                &mut |_| {},
             ),
             0,
             "the sweep is idempotent - a clean root reclaims nothing"
@@ -8946,8 +9041,13 @@ mod tests {
         // `reclaim_orphan_scratch_spares_only_a_declared_dirty_worktree` below's genuinely
         // dead, undeclared one.
         let declared_units = slugs(["rigger/u/halted-unit"]);
-        let removed =
-            reclaim_orphan_scratch(repo, root.to_str().unwrap(), &run_units, &declared_units);
+        let removed = reclaim_orphan_scratch(
+            repo,
+            root.to_str().unwrap(),
+            &run_units,
+            &declared_units,
+            &mut |_| {},
+        );
         assert_eq!(
             removed, 0,
             "a dirty, non-live-owned, but DECLARED worktree is spared, never force-removed"
@@ -8963,8 +9063,13 @@ mod tests {
         // non-liveness, is what changed.
         run_git(&wt_dir, &["add", "-A"]);
         run_git(&wt_dir, &["commit", "-q", "-m", "resolved"]);
-        let removed =
-            reclaim_orphan_scratch(repo, root.to_str().unwrap(), &run_units, &declared_units);
+        let removed = reclaim_orphan_scratch(
+            repo,
+            root.to_str().unwrap(),
+            &run_units,
+            &declared_units,
+            &mut |_| {},
+        );
         assert_eq!(
             removed, 1,
             "a CLEAN non-live-owned worktree is still reclaimed as before"
@@ -9002,8 +9107,13 @@ mod tests {
         };
         // Declares an UNRELATED unit only - never "undeclared-orphan".
         let declared_units = slugs(["rigger/u/halted-unit"]);
-        let removed =
-            reclaim_orphan_scratch(repo, root.to_str().unwrap(), &run_units, &declared_units);
+        let removed = reclaim_orphan_scratch(
+            repo,
+            root.to_str().unwrap(),
+            &run_units,
+            &declared_units,
+            &mut |_| {},
+        );
         assert_eq!(
             removed, 1,
             "a dirty, non-live-owned, and UNDECLARED worktree is still reclaimed"
@@ -9092,8 +9202,13 @@ mod tests {
                 &["rigger/u/held-spec1".to_string()],
                 &run_units.live_branches,
             );
-            let removed =
-                reclaim_orphan_scratch(repo, root.to_str().unwrap(), &run_units, &declared);
+            let removed = reclaim_orphan_scratch(
+                repo,
+                root.to_str().unwrap(),
+                &run_units,
+                &declared,
+                &mut |_| {},
+            );
 
             assert_eq!(
                 lane.join("refused.txt").exists(),
@@ -9153,6 +9268,7 @@ mod tests {
             root.to_str().unwrap(),
             &run_units,
             &std::collections::HashSet::new(),
+            &mut |_| {},
         );
         assert_eq!(removed, 1, "only the tree git does not mark is reclaimed");
         assert!(
@@ -9344,6 +9460,7 @@ mod tests {
             root.to_str().unwrap(),
             &run_units,
             &std::collections::HashSet::new(),
+            &mut |_| {},
         );
         let violations: Vec<String> = rows
             .iter()
@@ -9381,6 +9498,7 @@ mod tests {
             scratch.to_str().unwrap(),
             &run_units,
             &std::collections::HashSet::new(),
+            &mut |_| {},
         );
         assert_eq!(removed, 1, "exactly the one stray tombstone is reclaimed");
         assert!(!tombstone.exists(), "the stray tombstone must be reaped");

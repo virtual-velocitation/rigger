@@ -483,27 +483,69 @@ pub const STOP_HOLD_BOUND: u32 = 3;
 /// [`stop_holds_since_launch`], which counts them against [`STOP_HOLD_BOUND`].
 pub const STOP_HELD_PREFIX: &str = "stop held";
 
+/// The prefix of the progress line `rigger hook stop` records as it starts a check, before the
+/// outcome line ([`STOP_ALLOWED_PREFIX`] or [`STOP_HELD_PREFIX`]) it records once the check ends.
+pub const STOP_CHECK_PREFIX: &str = "stop check:";
+
+/// The prefix of every progress line `rigger hook stop` records when it lets a session stop.
+pub const STOP_ALLOWED_PREFIX: &str = "stop allowed";
+
+/// The prefix of the progress line the host records when a session ended with a result while its
+/// last stop check has no outcome line: the check, not the session, was cut short.
+pub const STOP_UNANSWERED_PREFIX: &str = "stop check unanswered:";
+
+/// The activities of `spawn_id`'s progress lines since its last open [`SpawnLaunched`], in
+/// stream order: a relaunch or a resume is a new session, so its launch starts the lines over.
+fn activities_since_launch(progress_events: &[Event], spawn_id: &str) -> Vec<AgentProgress> {
+    let mut lines = Vec::new();
+    for e in progress_events {
+        if let Some(launch) = decode_launch(e) {
+            if launch.spawn == spawn_id && launch.is_open() {
+                lines.clear();
+            }
+        } else if e.type_ == TYPE_AGENT_PROGRESS {
+            if let Ok(line) = serde_json::from_slice::<AgentProgress>(&e.data) {
+                if line.id == spawn_id {
+                    lines.push(line);
+                }
+            }
+        }
+    }
+    lines
+}
+
 /// How many times `rigger hook stop` held `spawn_id`'s latest session from stopping: its progress
 /// lines that begin with [`STOP_HELD_PREFIX`] since that spawn's last open [`SpawnLaunched`],
 /// which starts the count over, since a relaunch or a resume is a new session with its own
 /// bound. Scoped by stream order, as [`latest_stop_failure_class`] scopes its records. PURE (no
 /// IO): `progress_events` is already-read progress-store events.
 pub fn stop_holds_since_launch(progress_events: &[Event], spawn_id: &str) -> u32 {
-    let mut holds = 0;
-    for e in progress_events {
-        if let Some(launch) = decode_launch(e) {
-            if launch.spawn == spawn_id && launch.is_open() {
-                holds = 0;
-            }
-        } else if e.type_ == TYPE_AGENT_PROGRESS {
-            if let Ok(line) = serde_json::from_slice::<AgentProgress>(&e.data) {
-                if line.id == spawn_id && line.activity.starts_with(STOP_HELD_PREFIX) {
-                    holds += 1;
-                }
-            }
-        }
-    }
-    holds
+    let lines = activities_since_launch(progress_events, spawn_id);
+    let holds = lines
+        .iter()
+        .filter(|line| line.activity.starts_with(STOP_HELD_PREFIX))
+        .count();
+    u32::try_from(holds).unwrap_or(u32::MAX)
+}
+
+/// Whether `spawn_id`'s latest session has a stop check with no outcome after it: its last stop
+/// line since its last open [`SpawnLaunched`] is a [`STOP_CHECK_PREFIX`] line, where an
+/// allowance, a hold or an earlier [`STOP_UNANSWERED_PREFIX`] line would answer it. The host
+/// cancels a stop hook at its bound without telling the hook, so the missing outcome line is
+/// the only trace that check leaves. PURE (no IO): `progress_events` is already-read
+/// progress-store events.
+pub fn stop_check_unanswered_since_launch(progress_events: &[Event], spawn_id: &str) -> bool {
+    let answers = [
+        STOP_ALLOWED_PREFIX,
+        STOP_HELD_PREFIX,
+        STOP_UNANSWERED_PREFIX,
+    ];
+    activities_since_launch(progress_events, spawn_id)
+        .iter()
+        .rev()
+        .map(|line| line.activity.as_str())
+        .find(|a| a.starts_with(STOP_CHECK_PREFIX) || answers.iter().any(|p| a.starts_with(p)))
+        .is_some_and(|a| a.starts_with(STOP_CHECK_PREFIX))
 }
 
 /// The event type an [`ApiRetry`] record serializes as (spec 105 LIVENESS). Recorded to the
@@ -1103,6 +1145,17 @@ mod tests {
         record.to_stamped_event("run-1").unwrap()
     }
 
+    /// The progress line `activity` of spawn `id`, as a stamped event.
+    fn said(id: &str, activity: &str) -> Event {
+        AgentProgress {
+            id: id.into(),
+            activity: activity.into(),
+            revision: None,
+        }
+        .to_stamped_event("run-1")
+        .unwrap()
+    }
+
     /// A launch close `ended` at `revision`, as a stamped event.
     fn closing(ended: &str, revision: Option<Revision>) -> Event {
         closing_as(ended, "", revision)
@@ -1201,15 +1254,7 @@ mod tests {
     fn stop_holds_count_this_spawns_hold_lines_since_its_latest_launch() {
         const SPAWN: &str = "u/implementer#0";
         const OTHER: &str = "other/implementer#0";
-        let line = |id: &str, activity: &str| {
-            AgentProgress {
-                id: id.into(),
-                activity: activity.into(),
-                revision: None,
-            }
-            .to_stamped_event("run-1")
-            .unwrap()
-        };
+        let line = said;
         let held = |id: &str| line(id, &format!("{STOP_HELD_PREFIX} (1 of 3): refused"));
         let rows: [(&str, Vec<Event>, u32); 6] = [
             ("no line at all", vec![opened(SPAWN, 0)], 0),
@@ -1252,6 +1297,92 @@ mod tests {
         ];
         for (name, events, expected) in rows {
             assert_eq!(stop_holds_since_launch(&events, SPAWN), expected, "{name}");
+        }
+    }
+
+    /// A stop check is unanswered when this spawn's last stop line since its latest launch opened
+    /// is a check: an allowance, a hold or the host's unanswered line answers it, and a launch
+    /// opening starts over. Another spawn's lines and this spawn's other lines answer nothing.
+    #[test]
+    fn a_stop_check_is_unanswered_until_an_outcome_line_follows_it_in_its_launch() {
+        const SPAWN: &str = "u/implementer#0";
+        const OTHER: &str = "other/implementer#0";
+        let check = |id: &str| said(id, "stop check: /tree on rigger/u/x");
+        let rows: [(&str, Vec<Event>, bool); 9] = [
+            ("no stop line", vec![opened(SPAWN, 0)], false),
+            ("a check alone", vec![opened(SPAWN, 0), check(SPAWN)], true),
+            (
+                "a check its allowance follows",
+                vec![
+                    opened(SPAWN, 0),
+                    check(SPAWN),
+                    said(SPAWN, "stop allowed: nothing refuses the checkpoint"),
+                ],
+                false,
+            ),
+            (
+                "a check the bound's allowance follows",
+                vec![
+                    opened(SPAWN, 0),
+                    check(SPAWN),
+                    said(
+                        SPAWN,
+                        "stop allowed with the refusal standing after 3 holds: x",
+                    ),
+                ],
+                false,
+            ),
+            (
+                "a check its hold follows",
+                vec![
+                    opened(SPAWN, 0),
+                    check(SPAWN),
+                    said(SPAWN, &format!("{STOP_HELD_PREFIX} (1 of 3): x")),
+                ],
+                false,
+            ),
+            (
+                "a check the host already said was unanswered",
+                vec![
+                    opened(SPAWN, 0),
+                    check(SPAWN),
+                    said(SPAWN, "stop check unanswered: no outcome line followed"),
+                ],
+                false,
+            ),
+            (
+                "a second check after an answered one",
+                vec![
+                    opened(SPAWN, 0),
+                    check(SPAWN),
+                    said(SPAWN, &format!("{STOP_HELD_PREFIX} (1 of 3): x")),
+                    check(SPAWN),
+                    said(SPAWN, "building"),
+                ],
+                true,
+            ),
+            (
+                "an earlier launch's check",
+                vec![opened(SPAWN, 0), check(SPAWN), opened(SPAWN, 1)],
+                false,
+            ),
+            (
+                "another spawn's check, and its outcome after this spawn's check",
+                vec![
+                    opened(SPAWN, 0),
+                    check(OTHER),
+                    check(SPAWN),
+                    said(OTHER, "stop allowed: nothing refuses the checkpoint"),
+                ],
+                true,
+            ),
+        ];
+        for (name, events, expected) in rows {
+            assert_eq!(
+                stop_check_unanswered_since_launch(&events, SPAWN),
+                expected,
+                "{name}"
+            );
         }
     }
 
