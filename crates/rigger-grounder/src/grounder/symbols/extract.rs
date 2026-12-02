@@ -503,8 +503,9 @@ impl CompiledTags {
     /// (anything but `@name`, `@doc`, `@definition.*`, `@reference.*`, `@qualifier.path` and
     /// `@qualifier.member`), writes an operator outside [`KNOWN_PREDICATES`] and the text
     /// predicates (`#set!`, `#is?` and `#is-not?` included), or writes a `#within?` no walk can
-    /// mean. Each pattern's property operators are checked before its general predicates, those
-    /// in the order the pattern writes them, and the first refusal is the one returned.
+    /// mean. Each pattern's `#set!` operators are checked before its `#is?` and `#is-not?`, then
+    /// its general predicates in the order the pattern writes them, and the first refusal is the
+    /// one returned.
     pub fn compile(
         language: &tree_sitter::Language,
         tags_query: &str,
