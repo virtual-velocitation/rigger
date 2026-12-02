@@ -16,7 +16,8 @@ use crate::common;
 use common::cli::{
     open_graph, read_run_events, run_rigger, seed_run_events, temp_store_project, with_run_store,
 };
-use common::fixtures::{an_owed, obligation_payload, RecordsRead, OBLIGATION_ID};
+use common::fixtures::{an_owed, live_node_ids, obligation_payload, OBLIGATION_ID};
+use rigger::contextgraph::KIND_DECISION;
 use rigger::obligations::{open, Obligation, Owed};
 use rigger::run::read::read_run;
 
@@ -55,16 +56,7 @@ fn the_open_fold_over_the_run_read_keeps_one_opened_before_the_latest_run_across
             open(&read_run(store, rigger::conductor::STREAM).unwrap(), now)
         })
     };
-    let decisions = || {
-        let mut ids = open_graph(root)
-            .nodes_of_kind("decision")
-            .unwrap()
-            .into_iter()
-            .map(|n| n.id)
-            .collect::<Vec<_>>();
-        ids.sort();
-        ids
-    };
+    let decisions = || live_node_ids(&open_graph(root).whole().unwrap(), KIND_DECISION);
     let expected = vec![Obligation {
         id: OBLIGATION_ID.to_string(),
         summary: "s".to_string(),
