@@ -3497,7 +3497,8 @@ pub struct Deps<'a> {
     pub log: &'a (dyn Fn(&str) + Sync),
     /// THE ONE EMIT GUARD every emit surface runs: judges an event an agent's spawn emits, built
     /// with its stamps, against the store BEFORE it is appended, answering why it refuses a
-    /// payload the fold cannot apply or a record whose id another seat holds. Injected because
+    /// payload the fold cannot apply, a malformed `owed`, a spawn's record writing the ledger of
+    /// what is owed, or a record whose id another seat holds. Injected because
     /// its home, the graph adapter's `contextgraph::check_emit`, is a crate the conductor may not
     /// name (the dependency direction the boundary audit enforces): the composition root binds it.
     pub check_emit: &'a EmitGuard,

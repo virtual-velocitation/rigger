@@ -1522,11 +1522,23 @@ mod tests {
         id: &str,
         spawn: Option<&str>,
     ) -> Result<crate::eventstore::Position, String> {
-        let mut args = json!({"type": typ, "data": {"id": id, "summary": "s", "about": ["a.rs"]}});
+        let data = json!({"id": id, "summary": "s", "about": ["a.rs"]});
+        emit_payload(store, typ, data, spawn).map(|emitted| emitted.position)
+    }
+
+    /// Emit a `typ` record whose payload is `data` to `store`'s `run` stream through the one
+    /// emit core, stamped by `spawn` when given, with no graph wired.
+    fn emit_payload(
+        store: &dyn EventStore,
+        typ: &str,
+        data: Value,
+        spawn: Option<&str>,
+    ) -> Result<Emitted, String> {
+        let mut args = json!({"type": typ, "data": data});
         if let Some(spawn) = spawn {
             args["meta"][crate::conductor::META_SPAWN] = json!(spawn);
         }
-        emit_event(store, "run", || wired(None), &args).map(|emitted| emitted.position)
+        emit_event(store, "run", || wired(None), &args)
     }
 
     /// The records of the three graph record types `store` holds on `run`.
@@ -1742,6 +1754,88 @@ mod tests {
                 .collect::<Vec<_>>(),
             "each landed row appends one event folded as a decision node; each refused row \
              appends nothing"
+        );
+    }
+
+    /// ONLY THE OPERATOR WRITES THE LEDGER (spec 138): over a log the operator wrote, holding open
+    /// obligations `o-1` and `""` and the closed `o-2`, a record a run's spawn stamps is refused
+    /// with `OBLIGATION_REFUSED_SPAWN`, before the id step would tell it to supersede, and
+    /// nothing is appended, when it carries `owed`, restates an open obligation's id as any of
+    /// the three record types, or names an open obligation in `supersedes`; the text names the
+    /// first key met in that order. A stamped decision naming a closed obligation in
+    /// `supersedes`, one carrying `owed: null`, and one unrelated to any obligation pass. Every
+    /// stamped emit costs one read of the run, the same reads one `read_run` makes; unstamped,
+    /// every row lands and reads nothing.
+    #[test]
+    fn only_the_operator_writes_the_ledger() {
+        use crate::test_support::{writer_log, writer_rows, CountedRead, ReadCountingStore};
+        use rigger_domain::prompt_surface::OBLIGATION_REFUSED_SPAWN;
+
+        // (the case, the type, the payload, the stamped emit's answer)
+        let cases: Vec<(&str, &str, Value, Result<(), String>)> = writer_rows()
+            .into_iter()
+            .map(|(case, typ, data, answer)| {
+                (
+                    case,
+                    typ,
+                    data,
+                    answer.map_err(|text| format!("rigger_emit: {text}")),
+                )
+            })
+            .collect();
+        // What one emit of a row does to a fresh log the operator wrote, stamped by `spawn` when
+        // given: its answer, the events it appended, and the reads it made, with the reads one
+        // bare `read_run` of that log makes.
+        let emit = |typ: &str, data: &Value, spawn: Option<&str>| {
+            let inner = Store::open(":memory:").unwrap();
+            for seed in writer_log() {
+                emit_payload(&inner, "DecisionMade", seed, None)
+                    .map(drop)
+                    .expect("the operator's seed lands");
+            }
+            let logged = || {
+                inner
+                    .read_all(0, Direction::Forward, &Filter::default())
+                    .unwrap()
+                    .len()
+            };
+            let one_run_read = ReadCountingStore::new(&inner);
+            crate::run::read::read_run(&one_run_read, "run").unwrap();
+            let before = logged();
+            let store = ReadCountingStore::new(&inner);
+            let answer = emit_payload(&store, typ, data.clone(), spawn).map(drop);
+            (
+                (answer, logged() - before, store.reads()),
+                one_run_read.reads(),
+            )
+        };
+        let observed = cases
+            .iter()
+            .map(|(case, typ, data, _)| {
+                let (stamped, one_run_read) = emit(typ, data, Some("u1/implementer#0"));
+                let (unstamped, _) = emit(typ, data, None);
+                (*case, stamped, unstamped, one_run_read)
+            })
+            .collect::<Vec<_>>();
+        let no_reads: Vec<CountedRead> = vec![];
+        assert_eq!(
+            observed,
+            cases
+                .into_iter()
+                .zip(&observed)
+                .map(|((case, _, _, answer), (_, _, _, one_run_read))| {
+                    let appended = usize::from(answer.is_ok());
+                    let stamped = (answer, appended, one_run_read.clone());
+                    let unstamped = (Ok(()), 1, no_reads.clone());
+                    (case, stamped, unstamped, one_run_read.clone())
+                })
+                .collect::<Vec<_>>(),
+            "a stamped row is answered as the table says, appending one event when it passes and \
+             none when refused, over one read of the run; an unstamped row lands, reading nothing"
+        );
+        assert!(
+            !OBLIGATION_REFUSED_SPAWN.contains("supersede"),
+            "the spawn's refusal never says to supersede: {OBLIGATION_REFUSED_SPAWN}"
         );
     }
 

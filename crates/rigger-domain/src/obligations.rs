@@ -2,7 +2,8 @@
 //! closes}`, three non-empty strings saying who owes the step, why, and what closes it. This
 //! module declares the record's shape once ([`Owed`]), the one view of a `DecisionMade` the spec
 //! reads ([`Decision`]), the test that marks an event an obligation ([`is_obligation`]), the
-//! emit guard's obligation step ([`refuse_emit`]), whose refusals are the domain registry's
+//! emit guard's obligation step ([`refuse_emit`]), holding the shape check and the writer rule
+//! that only the operator writes the ledger, whose refusals are the domain registry's
 //! `obligations::refuse_emit` texts, the one fold of what is open ([`open`], answering each
 //! [`Obligation`] with its age), the age bound a workflow declares ([`bound`]), the one judgment
 //! of an obligation past it ([`overdue`]), and the one renderer of an open obligation ([`line`]),
@@ -10,7 +11,7 @@
 //! and compiles in the `core` lane.
 
 use std::collections::BTreeMap;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 
@@ -19,7 +20,7 @@ use crate::contextgraph::TYPE_DECISION_MADE;
 use crate::eventstore::Event;
 use crate::prompt_surface::{
     debug_escaped, fill, OBLIGATION_LINE, OBLIGATION_OVERDUE, OBLIGATION_REFUSED_EMPTY,
-    OBLIGATION_REFUSED_SHAPE,
+    OBLIGATION_REFUSED_SHAPE, OBLIGATION_REFUSED_SPAWN,
 };
 
 /// What an obligation owes: who owes it, why, and what closes it. Unknown keys are admitted and
@@ -144,7 +145,59 @@ pub fn is_obligation(event: &Event) -> bool {
 }
 
 /// The emit guard's obligation step, which every emit surface runs through `check_emit`: it
-/// refuses a `DecisionMade` whose `owed` is not an object of three strings
+/// refuses a malformed `owed` from any writer ([`refuse_a_malformed_owed`]), then, given `run`,
+/// a record a run's spawn wrote that writes the ledger ([`refuse_a_spawn_writing_the_ledger`]).
+/// `run` is the one read of the run `check_emit` makes for a stamped emit of a record type, the
+/// read the id step after it judges over too; it is `None` for an unstamped emit, the
+/// operator's, which the writer rule passes.
+pub fn refuse_emit(event: &Event, run: Option<&[Event]>) -> Result<(), String> {
+    refuse_a_malformed_owed(event)?;
+    run.map_or(Ok(()), |run| refuse_a_spawn_writing_the_ledger(event, run))
+}
+
+/// THE WRITER RULE: only the operator writes the ledger, so a run's spawn's record is refused
+/// ([`OBLIGATION_REFUSED_SPAWN`]) when it carries `owed`, when its id is an open obligation's,
+/// whatever its record type, or when a decision's `supersedes` names an open obligation, the
+/// refusal naming the first of those keys it met in that order. The open ids are those [`open`]
+/// returns over `run` at a fixed `now`, so it reads no clock and adds no second fold. A
+/// decision is judged through [`Decision`], the view [`open`] folds with, so a payload the fold
+/// reads as a closer is refused whatever its form; a lesson's or finding's id is
+/// [`crate::run::graph_node_id`]'s. An `owed` of `null` is not carried, and an empty
+/// `supersedes` names no obligation.
+fn refuse_a_spawn_writing_the_ledger(event: &Event, run: &[Event]) -> Result<(), String> {
+    let open_ids: Vec<String> = open(run, UNIX_EPOCH).into_iter().map(|o| o.id).collect();
+    let is_open = |id: &str| open_ids.iter().any(|open| open == id);
+    let (id, field) = if event.type_ == TYPE_DECISION_MADE {
+        let Some(decision) = event.decode::<Decision>() else {
+            return Ok(());
+        };
+        let field = if decision.owed.is_some() {
+            "owed"
+        } else if is_open(&decision.id) {
+            "id"
+        } else if !decision.supersedes.is_empty() && is_open(&decision.supersedes) {
+            "supersedes"
+        } else {
+            return Ok(());
+        };
+        (decision.id, field)
+    } else {
+        match crate::run::graph_node_id(event) {
+            Some(id) if is_open(&id) => (id, "id"),
+            _ => return Ok(()),
+        }
+    };
+    Err(fill(
+        OBLIGATION_REFUSED_SPAWN,
+        &[
+            ("type", &event.type_),
+            ("id", &debug_escaped(&id)),
+            ("field", field),
+        ],
+    ))
+}
+
+/// The shape check: it refuses a `DecisionMade` whose `owed` is not an object of three strings
 /// ([`OBLIGATION_REFUSED_SHAPE`], the parse naming the field it met when it met one), then one
 /// whose owner, reason or closes is empty ([`OBLIGATION_REFUSED_EMPTY`], naming the first in that
 /// order), from any writer. An absent `owed` and an `owed` of `null` pass, and so does every event
@@ -152,7 +205,7 @@ pub fn is_obligation(event: &Event) -> bool {
 /// and [`Decision`] cannot parse one, and holds it to a JSON object before it builds [`Owed`],
 /// whose derived parse would also read an array by position; it runs on a payload the fold's
 /// judge has just accepted, so its parse of the payload succeeds.
-pub fn refuse_emit(event: &Event) -> Result<(), String> {
+fn refuse_a_malformed_owed(event: &Event) -> Result<(), String> {
     use serde_json::{Map, Value};
     if event.type_ != TYPE_DECISION_MADE {
         return Ok(());
@@ -247,15 +300,15 @@ mod tests {
         );
     }
 
-    /// The obligation step judges a `DecisionMade` alone: an event of another type passes it
-    /// whatever its `owed` holds.
+    /// The shape check judges a `DecisionMade` alone: an unstamped event of another type passes
+    /// the obligation step whatever its `owed` holds.
     #[test]
     fn the_obligation_step_passes_another_type_whatever_its_owed_holds() {
         let lesson = event(
             crate::contextgraph::TYPE_LESSON_LEARNED,
             json!({"id": "l", "owed": "operator"}),
         );
-        assert_eq!(refuse_emit(&lesson), Ok(()));
+        assert_eq!(refuse_emit(&lesson, None), Ok(()));
     }
 
     /// The `now` every fold test folds at, in seconds past the epoch.
@@ -536,7 +589,7 @@ mod tests {
             json!({"id": "d", "owed": {"owner": "operator", "reason": "", "closes": ""}}),
         );
         assert_eq!(
-            refuse_emit(&decision),
+            refuse_emit(&decision, None),
             Err(fill(
                 OBLIGATION_REFUSED_EMPTY,
                 &[("id", "d"), ("field", "reason")]

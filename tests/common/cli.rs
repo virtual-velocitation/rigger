@@ -1687,10 +1687,10 @@ pub fn pruned_from_the_rebuilt_graph(nodes: usize, edges: usize) -> String {
 /// How the stdout of a `rigger emit` that appended its event and folded it into `graph.db` ends.
 pub const EMIT_FOLDED_ENDING: &str = " and folded it into the context graph\n";
 
-/// The stdout of a `rigger emit` that appended its `DecisionMade` at `position` and folded it into
+/// The stdout of a `rigger emit` that appended its `typ` record at `position` and folded it into
 /// `graph.db` ([`EMIT_FOLDED_ENDING`]).
-pub fn emit_folded_line(position: u64) -> String {
-    format!("emitted DecisionMade (position {position}){EMIT_FOLDED_ENDING}")
+pub fn emit_folded_line(typ: &str, position: u64) -> String {
+    format!("emitted {typ} (position {position}){EMIT_FOLDED_ENDING}")
 }
 
 /// What `rigger setup` prints, exiting zero, when the transaction that seeds the `graph.db` cursor

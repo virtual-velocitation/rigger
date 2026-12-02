@@ -173,16 +173,38 @@ pub fn check_fold_payload(type_: &str, data: &[u8]) -> Result<(), String> {
 /// `rigger critique` copies - so no surface lands what another refuses. It refuses a payload the
 /// fold cannot apply ([`check_fold_payload`]), which would sit in the log passed over by every
 /// fold, then a lesson or finding naming no location ([`refuse_a_record_naming_no_location`]),
-/// then a decision whose `owed` is malformed or leaves a field empty
-/// ([`rigger_domain::obligations::refuse_emit`]), then a record whose id another author's kept
-/// record holds ([`refuse_another_authors_id`]). The error reads "refusing to emit ..."; each
-/// surface prefixes its own name.
+/// then a decision whose `owed` is malformed or leaves a field empty, and a record a run's spawn
+/// wrote that writes the ledger of what is owed ([`rigger_domain::obligations::refuse_emit`]),
+/// then a record whose id another author's kept record holds ([`refuse_another_authors_id`]). A
+/// stamped emit of one of the three record types reads the run once ([`run::read::read_run`]),
+/// and the obligation step and the id step both judge over that read; any other emit reads
+/// nothing. The error reads "refusing to emit ..."; each surface prefixes its own name.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub fn check_emit(store: &dyn EventStore, stream: &str, event: &Event) -> Result<(), String> {
     check_fold_payload(&event.type_, &event.data).map_err(|e| format!("refusing to emit: {e}"))?;
     refuse_a_record_naming_no_location(event)?;
-    rigger_domain::obligations::refuse_emit(event)?;
-    refuse_another_authors_id(store, stream, event)
+    let stamped =
+        seat(event).filter(|_| run::read::CARRY_OVER_TYPES.contains(&event.type_.as_str()));
+    let read = stamped
+        .map(|emitter| run::read::read_run(store, stream).map(|events| (emitter, events)))
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    rigger_domain::obligations::refuse_emit(event, read.as_ref().map(|(_, events)| &events[..]))?;
+    match read {
+        Some((emitter, events)) => refuse_another_authors_id(&emitter, event, &events),
+        None => Ok(()),
+    }
+}
+
+/// The `{unit}/{role}` seat of `event`'s [`META_SPAWN`] stamp ([`unit_role_of`]), the attempt
+/// left out; `None` for an unstamped event, the operator's.
+#[cfg(any(feature = "store", not(feature = "core")))]
+fn seat(event: &Event) -> Option<String> {
+    event
+        .meta
+        .get(META_SPAWN)
+        .filter(|s| !s.is_empty())
+        .map(|s| unit_role_of(s).to_string())
 }
 
 /// Refuse a lesson or finding that names no location - an empty `about` and no `file`
@@ -214,35 +236,21 @@ fn refuse_a_record_naming_no_location(event: &Event) -> Result<(), String> {
 /// Refuse a record whose id a kept record of ANOTHER author holds ([`run::kept_holder`]): the
 /// graph keeps one node per record id, so landing it would leave the holder reachable only by
 /// reading the log. The author is the `{unit}/{role}` seat of the [`META_SPAWN`] stamp
-/// ([`unit_role_of`]), the attempt left out, so a unit's role re-emitting its own record across
-/// attempts and respawns is the update path, the later record winning. An unstamped emit - the
-/// operator's - is never refused, while an unstamped holder is another author to every stamped
-/// emit. Only the three record types are judged, so no other emit pays the read.
+/// ([`seat`]), so a unit's role re-emitting its own record across attempts and respawns is the
+/// update path, the later record winning. [`check_emit`] calls it only for a stamped emit of one
+/// of the three record types, the `emitter` seat, over the run it read once; an unstamped emit -
+/// the operator's - is never refused, while an unstamped holder is another author to every
+/// stamped emit.
 #[cfg(any(feature = "store", not(feature = "core")))]
-fn refuse_another_authors_id(
-    store: &dyn EventStore,
-    stream: &str,
-    event: &Event,
-) -> Result<(), String> {
-    let seat = |e: &Event| {
-        e.meta
-            .get(META_SPAWN)
-            .filter(|s| !s.is_empty())
-            .map(|s| unit_role_of(s).to_string())
-    };
-    let Some(emitter) = seat(event) else {
+fn refuse_another_authors_id(emitter: &str, event: &Event, events: &[Event]) -> Result<(), String> {
+    let Some(id) = run::graph_node_id(event) else {
         return Ok(());
     };
-    let record = run::read::CARRY_OVER_TYPES.contains(&event.type_.as_str());
-    let Some(id) = record.then(|| run::graph_node_id(event)).flatten() else {
-        return Ok(());
-    };
-    let events = run::read::read_run(store, stream).map_err(|e| e.to_string())?;
-    let Some(holder) = run::kept_holder(&events, &id) else {
+    let Some(holder) = run::kept_holder(events, &id) else {
         return Ok(());
     };
     let author = seat(holder);
-    if author.as_deref() == Some(emitter.as_str()) {
+    if author.as_deref() == Some(emitter) {
         return Ok(());
     }
     Err(format!(
