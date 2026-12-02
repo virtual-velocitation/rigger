@@ -164,8 +164,9 @@ pub fn refuse_emit(event: &Event, run: Option<&[Event]>) -> Result<(), String> {
 /// those [`open`] returns over `run` at a fixed `now`, so it reads no clock and adds no second
 /// fold. A decision is judged through [`Decision`], the view [`open`] folds with, so a payload
 /// the fold reads as a closer is refused whatever its form; any other record's id, a lesson's, a
-/// finding's or a decision's that does not parse as one, is [`crate::run::graph_node_id`]'s. An `owed` of `null` is not carried, and an
-/// empty `supersedes` names no obligation ([`superseded`]).
+/// finding's or a decision's that does not parse as one, is [`crate::run::graph_node_id`]'s. An
+/// `owed` of `null` is not carried, and an empty `supersedes` names no obligation
+/// ([`superseded`]).
 fn refuse_a_spawn_writing_the_ledger(event: &Event, run: &[Event]) -> Result<(), String> {
     let open_ids: Vec<String> = open(run, UNIX_EPOCH).into_iter().map(|o| o.id).collect();
     let is_open = |id: &str| open_ids.iter().any(|open| open == id);

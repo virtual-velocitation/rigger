@@ -871,9 +871,9 @@ pub(crate) fn cmd_ground(args: &[String]) -> Res {
 /// EXACTLY as the MCP `rigger_emit` tool does (both call [`mcpserver::emit_event`]).
 /// The store and graph are opened the way `rigger run` opens them - the namespaced
 /// per-project event store and the `graph.db` projector on the `conductor::STREAM`.
-/// A bad / non-object JSON payload, one whose shape the context-graph fold cannot apply, or a
-/// record whose id another author's kept record holds (both checked by the shared core before
-/// the append), is a clear error to stderr with a non-zero exit.
+/// A bad / non-object JSON payload, or a record the shared core's emit guard refuses before the
+/// append (`rigger::contextgraph::check_emit`, whose doc lists what it refuses), is a clear error
+/// to stderr with a non-zero exit.
 pub(crate) fn cmd_emit(args: &[String]) -> Res {
     // Optional `--spawn <id>`: stamp the emit with the EMITTING spawn's id
     // ([`META_SPAWN`](conductor::META_SPAWN)) at RECORD time. An agent's `rigger emit` is
