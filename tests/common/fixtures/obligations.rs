@@ -5,7 +5,7 @@
 //! reply's own test and the peer surfaces' periphery both read, and the operator's log and the
 //! stamped rows the writer rule is judged over, which the emit core's own test and the stamped
 //! `rigger emit` periphery share, and an open obligation as the fold answers it, which the fold's
-//! own test and the watchdog's share.
+//! own test and the watchdog's share, with the `owed` the fold's own test states by its owner.
 
 use rigger_domain::prompt_surface::{
     fill, OBLIGATION_REFUSED_EMPTY, OBLIGATION_REFUSED_SHAPE, OBLIGATION_REFUSED_SPAWN,
@@ -155,7 +155,12 @@ fn owing(id: &str, summary: &str, owed: &Value) -> Value {
 
 /// A well-shaped `owed`: the operator owes it, for reason `r`, and `c` closes it.
 pub fn an_owed() -> Value {
-    json!({"owner": "operator", "reason": "r", "closes": "c"})
+    owed_by("operator")
+}
+
+/// A well-shaped `owed` that `owner` owes, for reason `r`, and `c` closes.
+pub fn owed_by(owner: &str) -> Value {
+    json!({"owner": owner, "reason": "r", "closes": "c"})
 }
 
 /// An open obligation as [`open`](rigger_domain::obligations::open) folds it: `id` of `summary`,

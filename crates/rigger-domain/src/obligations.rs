@@ -248,42 +248,57 @@ fn refuse_a_malformed_owed(event: &Event) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contextgraph::TYPE_LESSON_LEARNED;
     use crate::run::TYPE_RUN_STARTED;
-    use crate::test_support::{at, open_obligation};
+    use crate::test_support::{an_owed, at, ev, open_obligation, owed_by};
     use serde_json::json;
 
-    /// An event of `type_` whose payload is `data`.
-    fn event(type_: &str, data: serde_json::Value) -> Event {
-        Event::new(type_, data.to_string().into_bytes())
-    }
-
-    /// `is_obligation` marks a decision carrying `owed` and nothing else: not a decision without
-    /// `owed`, not one whose `owed` is `null`, and not another type carrying `owed`.
+    /// `is_obligation` marks a decision whose payload parses as a [`Decision`] carrying `owed`
+    /// and nothing else: not a decision without `owed`, not one whose `owed` is `null`, not one
+    /// whose `owed` or id does not parse, and not another type carrying `owed`.
     #[test]
     fn only_a_decision_carrying_owed_is_an_obligation() {
-        let owed = json!({"owner": "operator", "reason": "r", "closes": "c"});
         // (the case, the event, whether it is an obligation)
         let cases = [
             (
                 "a decision with owed",
-                event(TYPE_DECISION_MADE, json!({"id": "d", "owed": owed})),
+                ev(
+                    TYPE_DECISION_MADE,
+                    &json!({"id": "d", "owed": an_owed()}).to_string(),
+                ),
                 true,
             ),
             (
                 "a decision without owed",
-                event(TYPE_DECISION_MADE, json!({"id": "d"})),
+                ev(TYPE_DECISION_MADE, &json!({"id": "d"}).to_string()),
                 false,
             ),
             (
                 "a decision whose owed is null",
-                event(TYPE_DECISION_MADE, json!({"id": "d", "owed": null})),
+                ev(
+                    TYPE_DECISION_MADE,
+                    &json!({"id": "d", "owed": null}).to_string(),
+                ),
+                false,
+            ),
+            (
+                "a decision whose owed is not an Owed",
+                ev(
+                    TYPE_DECISION_MADE,
+                    &json!({"id": "d", "owed": "operator"}).to_string(),
+                ),
+                false,
+            ),
+            (
+                "a decision carrying owed and no id",
+                ev(TYPE_DECISION_MADE, &json!({"owed": an_owed()}).to_string()),
                 false,
             ),
             (
                 "a non-decision event carrying owed",
-                event(
-                    crate::contextgraph::TYPE_LESSON_LEARNED,
-                    json!({"id": "d", "owed": owed}),
+                ev(
+                    TYPE_LESSON_LEARNED,
+                    &json!({"id": "d", "owed": an_owed()}).to_string(),
                 ),
                 false,
             ),
@@ -300,15 +315,76 @@ mod tests {
         );
     }
 
-    /// The shape check judges a `DecisionMade` alone: an unstamped event of another type passes
-    /// the obligation step whatever its `owed` holds.
+    /// THE SHAPE CHECK over an unstamped emit, the cases the shared owed rows do not carry: it
+    /// judges a `DecisionMade` alone, so another type passes whatever its `owed` holds; with
+    /// more than one field empty its refusal names the first in owner, reason, closes order; it
+    /// names the id as its Debug form prints it between its quotes, and an absent id as empty.
     #[test]
-    fn the_obligation_step_passes_another_type_whatever_its_owed_holds() {
-        let lesson = event(
-            crate::contextgraph::TYPE_LESSON_LEARNED,
-            json!({"id": "l", "owed": "operator"}),
-        );
-        assert_eq!(refuse_emit(&lesson, None), Ok(()));
+    fn the_shape_check_judges_a_decision_and_names_its_first_empty_field() {
+        let empty = |id: &str, field: &str| {
+            Err(fill(
+                OBLIGATION_REFUSED_EMPTY,
+                &[("id", id), ("field", field)],
+            ))
+        };
+        let owed = |owner: &str, reason: &str, closes: &str| json!({"owner": owner, "reason": reason, "closes": closes});
+        // (the case, the event, the obligation step's answer)
+        let cases = [
+            (
+                "a lesson whose owed is not an Owed passes",
+                ev(
+                    TYPE_LESSON_LEARNED,
+                    &json!({"id": "l", "owed": "operator"}).to_string(),
+                ),
+                Ok(()),
+            ),
+            (
+                "reason and closes empty names reason",
+                ev(
+                    TYPE_DECISION_MADE,
+                    &json!({"id": "d", "owed": owed("operator", "", "")}).to_string(),
+                ),
+                empty("d", "reason"),
+            ),
+            (
+                "all three empty names owner",
+                ev(
+                    TYPE_DECISION_MADE,
+                    &json!({"id": "d", "owed": owed("", "", "")}).to_string(),
+                ),
+                empty("d", "owner"),
+            ),
+            (
+                "owner and closes empty names owner",
+                ev(
+                    TYPE_DECISION_MADE,
+                    &json!({"id": "d", "owed": owed("", "r", "")}).to_string(),
+                ),
+                empty("d", "owner"),
+            ),
+            (
+                "an id holding a quote is named escaped",
+                ev(
+                    TYPE_DECISION_MADE,
+                    &json!({"id": "d\"x", "owed": owed("", "r", "c")}).to_string(),
+                ),
+                empty(r#"d\"x"#, "owner"),
+            ),
+            (
+                "an absent id is named empty",
+                ev(TYPE_DECISION_MADE, &json!({"owed": "operator"}).to_string()),
+                Err(fill(
+                    OBLIGATION_REFUSED_SHAPE,
+                    &[
+                        ("id", ""),
+                        ("why", "invalid type: string \"operator\", expected a map"),
+                    ],
+                )),
+            ),
+        ];
+        for (case, event, answer) in cases {
+            assert_eq!(refuse_emit(&event, None), answer, "{case}");
+        }
     }
 
     /// The `now` every fold test folds at, in seconds past the epoch.
@@ -316,7 +392,7 @@ mod tests {
 
     /// An event of `type_` whose payload is `data`, recorded `secs` after the epoch.
     fn recorded(type_: &str, data: serde_json::Value, secs: u64) -> Event {
-        let mut e = event(type_, data);
+        let mut e = ev(type_, &data.to_string());
         e.recorded_at = at(secs);
         e
     }
@@ -324,11 +400,6 @@ mod tests {
     /// A `DecisionMade` whose payload is `data`, recorded `secs` after the epoch.
     fn decision(data: serde_json::Value, secs: u64) -> Event {
         recorded(TYPE_DECISION_MADE, data, secs)
-    }
-
-    /// An `owed` owed by `owner`.
-    fn owed_by(owner: &str) -> serde_json::Value {
-        json!({"owner": owner, "reason": "r", "closes": "c"})
     }
 
     /// A `DecisionMade` stating obligation `id` with `summary`, owed by `owner`, recorded `secs`
@@ -351,7 +422,7 @@ mod tests {
 
     /// THE OPEN FOLD over events in log order, folded at [`NOW`]: what stays open, with the
     /// newest fields its id was stated with, aged from the id's first record carrying `owed`,
-    /// oldest first.
+    /// oldest first by that record's log position.
     #[test]
     fn the_open_fold_keeps_what_no_later_record_closes_oldest_first() {
         let run_started = |secs| recorded(TYPE_RUN_STARTED, json!({"run": "r2"}), secs);
@@ -459,6 +530,29 @@ mod tests {
                 vec![open_obligation("o2", "s2", "lead", 800)],
             ),
             (
+                "a record superseding its own open id and carrying owed restates it",
+                vec![
+                    opened("o1", "s", "operator", 100),
+                    decision(
+                        json!({"id": "o1", "summary": "s2", "supersedes": "o1",
+                               "owed": owed_by("lead")}),
+                        200,
+                    ),
+                ],
+                vec![open_obligation("o1", "s2", "lead", 900)],
+            ),
+            (
+                "the order is each first owed record's log position, not its recorded_at",
+                vec![
+                    opened("o1", "s", "operator", 300),
+                    opened("o2", "s", "operator", 100),
+                ],
+                vec![
+                    open_obligation("o1", "s", "operator", 700),
+                    open_obligation("o2", "s", "operator", 900),
+                ],
+            ),
+            (
                 "one whose id is empty stays open past a decision naming no supersedes",
                 vec![
                     opened("", "s", "operator", 100),
@@ -501,7 +595,7 @@ mod tests {
                 opened("o1", "s", "operator", 100),
                 decision(json!({"id": "d1", "summary": "x"}), 150),
                 recorded(TYPE_RUN_STARTED, json!({"run": "r2"}), 200),
-                recorded("UnitStarted", json!({"id": "u1"}), 300),
+                recorded(crate::ledger::TYPE_UNIT_STARTED, json!({"id": "u1"}), 300),
             ],
         );
         let read = crate::run::read::read_run(&log, stream).unwrap();
@@ -564,22 +658,5 @@ mod tests {
                 "{case}"
             );
         }
-    }
-
-    /// With more than one field empty, the refusal names the first in owner, reason, closes
-    /// order.
-    #[test]
-    fn the_empty_refusal_names_the_first_empty_field() {
-        let decision = event(
-            TYPE_DECISION_MADE,
-            json!({"id": "d", "owed": {"owner": "operator", "reason": "", "closes": ""}}),
-        );
-        assert_eq!(
-            refuse_emit(&decision, None),
-            Err(fill(
-                OBLIGATION_REFUSED_EMPTY,
-                &[("id", "d"), ("field", "reason")]
-            ))
-        );
     }
 }
