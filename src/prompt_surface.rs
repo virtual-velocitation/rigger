@@ -128,8 +128,8 @@ pub const OWED_BOUND: &str = "an obligation older than {bound}s is overdue \
 pub const OWED_NO_BOUND: &str = "no obligation age bound declared \
      (defaults.obligation_age_bound in .rigger/workflow.yml): nothing is marked overdue";
 
-/// FRAMING: `rigger owed`'s bound line over a workflow its defaults read refuses, naming that
-/// read's error in `{error}`; the obligations print as with no bound.
+/// FRAMING: `rigger owed`'s bound line over a workflow store resolution reads and its defaults
+/// read refuses, naming that read's error in `{error}`; the obligations print as with no bound.
 pub const OWED_BOUND_UNREADABLE: &str =
     "the obligation age bound could not be read from .rigger/workflow.yml: {error}";
 

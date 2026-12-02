@@ -33574,10 +33574,19 @@ fn validate_warns_of_the_derived_events_left_and_names_the_delete_until_it_has_r
 /// `rigger owed` in the project at `root`, whose store exists: its stdout is each obligation
 /// [`rigger::obligations::open`] folds over the run read, oldest first, rendered by
 /// [`rigger::obligations::line`] under `bound` at an age whole seconds between the folds just
-/// before and just after the call, then `tail`; the ids it lists are `open`; and the store holds
-/// as many events after the call as before.
-fn assert_owed(root: &Path, case: &str, open: &[&str], bound: Option<Duration>, tail: &[String]) {
+/// before and just after the call, then `tail`; the ids it lists are `open`, those whose line
+/// carries [`OBLIGATION_OVERDUE`](rigger_domain::prompt_surface::OBLIGATION_OVERDUE) are
+/// `overdue`; and the store holds as many events after the call as before.
+fn assert_owed(
+    root: &Path,
+    case: &str,
+    open: &[&str],
+    overdue: &[&str],
+    bound: Option<Duration>,
+    tail: &[String],
+) {
     use common::cli::{obligation_line_at_printed_age, open_obligations_at};
+    use rigger_domain::prompt_surface::OBLIGATION_OVERDUE;
     let events = || -> i64 {
         common::cli::rigger_db(root, "events.db")
             .query_row("SELECT COUNT(*) FROM events", [], |row| row.get(0))
@@ -33601,13 +33610,20 @@ fn assert_owed(root: &Path, case: &str, open: &[&str], bound: Option<Duration>, 
     for tail in tail {
         expected.push_str(&format!("{tail}\n"));
     }
+    let marked = first
+        .iter()
+        .zip(&printed)
+        .filter(|(o, line)| line.contains(&format!(" {}{OBLIGATION_OVERDUE} ", o.id)))
+        .map(|(o, _)| o.id.as_str())
+        .collect::<Vec<_>>();
     assert_eq!(
         (
             first.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(),
+            marked,
             out,
             events()
         ),
-        (open.to_vec(), expected, before),
+        (open.to_vec(), overdue.to_vec(), expected, before),
         "{case}"
     );
 }
@@ -33619,7 +33635,8 @@ fn assert_owed(root: &Path, case: &str, open: &[&str], bound: Option<Duration>, 
 /// with `defaults.obligation_age_bound: 3600`, the bound line, the obligation seeded two hours
 /// back through `insert_aged_rows` marked OVERDUE and the fresh one not; and over a workflow whose
 /// bound is not a number, the unreadable line naming the read's error, with nothing marked. No call
-/// changes the store's event count.
+/// changes the store's event count. Over a workflow whose YAML does not parse, store resolution
+/// refuses first: the call fails with that refusal on stderr and prints nothing.
 #[test]
 fn rigger_owed_lists_each_open_obligation_then_the_age_bound_line() {
     use common::fixtures::obligation;
@@ -33647,12 +33664,13 @@ fn rigger_owed_lists_each_open_obligation_then_the_age_bound_line() {
                       in .rigger/workflow.yml)"
         .to_string();
     let emit = |body: serde_json::Value| common::cli::emit(root, "DecisionMade", &body.to_string());
-    // (the case, the step taken before the call, the ids listed, the bound they are judged by,
-    // the lines after them, read once the step is taken)
+    // (the case, the step taken before the call, the ids listed, those marked overdue, the bound
+    // they are judged by, the lines after them, read once the step is taken)
     type After<'a, T> = Box<dyn Fn() -> T + 'a>;
     type Case<'a> = (
         &'a str,
         After<'a, ()>,
+        &'a [&'a str],
         &'a [&'a str],
         Option<Duration>,
         After<'a, Vec<String>>,
@@ -33661,6 +33679,7 @@ fn rigger_owed_lists_each_open_obligation_then_the_age_bound_line() {
         (
             "a store with nothing emitted",
             Box::new(|| {}),
+            &[],
             &[],
             None,
             Box::new(|| vec![nothing.clone(), no_bound.clone()]),
@@ -33675,6 +33694,7 @@ fn rigger_owed_lists_each_open_obligation_then_the_age_bound_line() {
                 ));
             }),
             &["o-2"],
+            &[],
             None,
             Box::new(|| vec![no_bound.clone()]),
         ),
@@ -33690,6 +33710,7 @@ fn rigger_owed_lists_each_open_obligation_then_the_age_bound_line() {
                 std::fs::write(&workflow, "defaults:\n  obligation_age_bound: 3600\n").unwrap();
             }),
             &["o-2", "o-3"],
+            &["o-3"],
             hour,
             Box::new(|| vec![bound_line.clone()]),
         ),
@@ -33699,6 +33720,7 @@ fn rigger_owed_lists_each_open_obligation_then_the_age_bound_line() {
                 std::fs::write(&workflow, "defaults:\n  obligation_age_bound: soon\n").unwrap()
             }),
             &["o-2", "o-3"],
+            &[],
             None,
             Box::new(|| {
                 vec![format!(
@@ -33708,10 +33730,30 @@ fn rigger_owed_lists_each_open_obligation_then_the_age_bound_line() {
             }),
         ),
     ];
-    for (case, step, open, bound, tail) in cases {
+    for (case, step, open, overdue, bound, tail) in cases {
         step();
-        assert_owed(root, case, open, bound, &tail());
+        assert_owed(root, case, open, overdue, bound, &tail());
     }
+
+    // A workflow whose YAML does not parse fails earlier, at store resolution, which never falls
+    // back silently to another store: the call exits non-zero naming that refusal, prints no
+    // obligation and no bound line, and appends nothing.
+    std::fs::write(&workflow, "defaults: [\n").unwrap();
+    let before = common::cli::read_run_events(root).len();
+    let (out, err, ok) = run_rigger(root, &["owed"]);
+    assert_eq!(
+        (out, err, ok, common::cli::read_run_events(root).len()),
+        (
+            String::new(),
+            format!(
+                "rigger: {}\n",
+                rigger::config_store::read_store_config(&rigger_dir).unwrap_err()
+            ),
+            false,
+            before
+        ),
+        "a workflow that does not parse: store resolution's refusal alone, and nothing appended"
+    );
 }
 
 /// RIGGER OWED LISTS WHAT IS OWED (spec 138): `rigger owed` folds every decision `read_run` reads,
@@ -33734,6 +33776,7 @@ fn rigger_owed_lists_an_obligation_emitted_before_a_later_run_started() {
         root,
         "an obligation on each side of a later RunStarted",
         &["o-1", "o-2"],
+        &[],
         None,
         &[rigger::prompt_surface::OWED_NO_BOUND.to_string()],
     );

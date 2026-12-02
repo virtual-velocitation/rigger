@@ -630,8 +630,10 @@ pub(crate) fn cmd_peers(args: &[String]) -> Res {
 /// `rigger owed` (spec 138): each obligation open on this project's log, oldest first, through
 /// [`obligations::line`], or [`NOTHING_OWED`], then the age bound line: [`OWED_BOUND`] with
 /// `defaults.obligation_age_bound` declared, [`OWED_NO_BOUND`] with none, and over a workflow
-/// [`workflow_defaults`] cannot read, [`OWED_BOUND_UNREADABLE`] naming that read's error, with
-/// nothing marked overdue. With no store it prints [`NOTHING_OWED`] alone. The open obligations
+/// store resolution reads and [`workflow_defaults`] cannot, [`OWED_BOUND_UNREADABLE`] naming that
+/// read's error, with nothing marked overdue. With no store it prints [`NOTHING_OWED`] alone; a
+/// workflow store resolution cannot read (YAML that does not parse, a file that cannot be opened)
+/// fails there, naming that refusal and printing nothing. The open obligations
 /// are [`obligations::open`] over one [`rigger::run::read::read_run`] of the store
 /// [`store_if_any`] resolves, at the clock's now. It reads no argument, appends nothing and takes
 /// no lock.
