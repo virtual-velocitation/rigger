@@ -1,6 +1,6 @@
 //! PYTHON STAGES ITS ROW (spec 117, OTHER LANGUAGES): the facts the bundled Python grammar gives a
-//! file hold a `const` mention for a constant read, a `type` mention for a capitalised name in an
-//! annotation, an `impl` mention for a base class, a `field` mention for an attribute that is not
+//! file hold a `const` mention for a constant read, a `type` mention for a capitalised name at any
+//! depth in an annotation, an `impl` mention for a base class, a `field` mention for an attribute that is not
 //! called while a called one stays a call, a call named `Shape.area` for `Shape.area()`, and a
 //! docstring's doc span, a definition's and the module's, found as Python finds a docstring.
 
@@ -27,8 +27,8 @@ type Case = (
 );
 
 /// PYTHON STAGES ITS ROW: a read of a module constant is a `const` mention, an all-caps attribute
-/// of a lowercase object (`cfg.TIMEOUT`) included; a capitalised name in an annotation is a `type`
-/// mention, an all-caps one included; each base class, dotted or subscripted, is an `impl` mention
+/// of a lowercase object (`cfg.TIMEOUT`) included; a capitalised name at any depth in an annotation
+/// is a `type` mention, an all-caps one included; each base class, dotted or subscripted, is an `impl` mention
 /// and a keyword argument none; `x.f` read or assigned and not called is a `field` mention,
 /// qualified by an object that is exactly a capitalised identifier, `Shape.side` and the member
 /// constant `Config.MAX` alike, while a called `x.g()` is a call; `Shape.area()` is a call named
@@ -43,7 +43,7 @@ fn python_stages_its_row() {
     let in_def = |at: u32, name: &str, leaf: &str, kind: Option<&str>, line: u32| {
         mention_in(Some(at), name, leaf, kind, line, false)
     };
-    let cases: [Case; 20] = [
+    let cases: [Case; 21] = [
         (
             "a module constant's read",
             "LIMIT = 3\n\n\ndef size():\n    return LIMIT\n",
@@ -227,6 +227,17 @@ fn python_stages_its_row() {
             vec![],
             vec![("noted", Some((5, 5)))],
             Some((1, 1)),
+        ),
+        (
+            "an annotation name at any depth inside a type",
+            "def fit(k: typing.Optional[typing.List[Box]]):\n    pass\n",
+            vec![
+                in_def(0, "Optional", "Optional", Some(REF_KIND_TYPE), 1),
+                in_def(0, "List", "List", Some(REF_KIND_TYPE), 1),
+                in_def(0, "Box", "Box", Some(REF_KIND_TYPE), 1),
+            ],
+            vec![("fit", None)],
+            None,
         ),
     ];
     for (case, source, mentions, docs, file_doc) in cases {
