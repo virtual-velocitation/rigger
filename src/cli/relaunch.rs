@@ -512,20 +512,26 @@ pub(crate) fn check_point(args: &[String]) -> CheckPoint {
     }
 }
 
+/// Whether this invocation runs inside a run: any of a run's spawn (`SPAWN_ENV`), a gate's store
+/// fence (`STORE_FENCE_ENV`) or a gate's channel (`GATE_SOCKET_ENV`) is set. A relaunch checks
+/// nothing there, and `rigger prime` prints no count of what is owed.
+pub(crate) fn inside_a_run() -> bool {
+    [
+        rigger::driver::SPAWN_ENV,
+        rigger::gate::STORE_FENCE_ENV,
+        rigger::gate_channel::GATE_SOCKET_ENV,
+    ]
+    .iter()
+    .any(|var| std::env::var_os(var).is_some())
+}
+
 /// THE RELAUNCH ENTRY: relaunch the run whose driver died in the project at `site`, the one call
 /// the checking verbs make ([`check_point`]); `released` is whether it follows the operator's
 /// `rigger release`. Silent unless it relaunched a driver or left a run stopped, which it says on
 /// stderr in one line. An invocation inside a run (a spawn, a gate) or from a linked worktree
 /// checks nothing.
 pub(crate) fn relaunch_a_dead_driver(site: &Site, released: bool) {
-    let inside_a_run = [
-        rigger::driver::SPAWN_ENV,
-        rigger::gate::STORE_FENCE_ENV,
-        rigger::gate_channel::GATE_SOCKET_ENV,
-    ]
-    .iter()
-    .any(|var| std::env::var_os(var).is_some());
-    if inside_a_run {
+    if inside_a_run() {
         return;
     }
     let Ok(root) = site.project_root() else {

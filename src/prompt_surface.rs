@@ -1,7 +1,8 @@
 //! The binary crate's prompt texts (spec 121, criterion 16), each one `pub const` whose doc
 //! comment opens with its class: `rigger grep-guard`'s deny reason, `rigger guard-write`'s deny
-//! reason and the stderr texts of its exit-2 refusals, `rigger prime`'s fixed texts, and `rigger
-//! owed`'s fixed lines: what it prints with nothing owed, and its age bound line. The
+//! reason and the stderr texts of its exit-2 refusals, `rigger prime`'s fixed texts, its count of
+//! the open obligations among them, and `rigger owed`'s fixed lines: what it prints with nothing
+//! owed, which prime's count prints too, and its age bound line. The
 //! renderers in `src/cli` format from these through `fill` wherever a const carries a `{slot}`.
 //! [`all_groups`] is the one enumeration of every crate's registry groups. The registry types
 //! and `fill` are `rigger_domain::prompt_surface`'s. The consts and this crate's own groups are
@@ -105,7 +106,17 @@ pub const PRIME_DECISIONS_HEADER: &str = "# Rigger: recent decisions";
 /// FRAMING: the line under the decisions header when no decision shows.
 pub const PRIME_NONE_YET: &str = "(none yet)";
 
-/// FRAMING: what `rigger owed` prints when no obligation is open or no store exists.
+/// FRAMING: `rigger prime`'s first line outside a run with an obligation open: their count in
+/// `{n}`, and in `{overdue}` [`PRIME_OBLIGATIONS_OVERDUE`] when an age bound is declared, else
+/// nothing.
+pub const PRIME_OBLIGATIONS: &str = "open obligations: {n}{overdue} - rigger owed lists them";
+
+/// FRAMING: the `{overdue}` of [`PRIME_OBLIGATIONS`] with an age bound declared, the count of the
+/// open obligations older than it in `{k}`.
+pub const PRIME_OBLIGATIONS_OVERDUE: &str = " ({k} overdue)";
+
+/// FRAMING: what `rigger owed` prints, and `rigger prime` prints first outside a run, when no
+/// obligation is open or no store exists.
 pub const NOTHING_OWED: &str = "nothing owed";
 
 /// FRAMING: `rigger owed`'s bound line with an age bound declared, in whole seconds in
@@ -124,9 +135,10 @@ pub const OWED_BOUND_UNREADABLE: &str =
 
 /// This crate's groups by surface, each named by its renderer and in render order: the
 /// discipline docs' grep-guard message, the two guards' deny reasons, `rigger guard-write`'s
-/// exit-2 prefix and refusals, `rigger hook stop`'s reason, `rigger prime`'s fixed texts, the
-/// slot-filling [`PRIME_OPERATOR_FILES`] included, and `rigger owed`'s [`NOTHING_OWED`] and its
-/// three bound lines.
+/// exit-2 prefix and refusals, `rigger hook stop`'s reason, `rigger prime`'s fixed texts, its
+/// count line ([`PRIME_OBLIGATIONS`] with the slot-filling [`PRIME_OBLIGATIONS_OVERDUE`], or
+/// [`NOTHING_OWED`]) ahead of its in-force line, the slot-filling [`PRIME_OPERATOR_FILES`]
+/// included, and `rigger owed`'s [`NOTHING_OWED`] and its three bound lines.
 pub fn prompt_groups() -> &'static [Group] {
     rigger_domain::prompt_groups![
         "cli::docs_context" => [GREP_GUARD_MESSAGE],
@@ -143,6 +155,9 @@ pub fn prompt_groups() -> &'static [Group] {
         ],
         "guard::stop_hook_reason" => [STOP_HOOK_HELD, STOP_HOOK_UNCOMMITTED],
         "prime::cmd_prime" => [
+            PRIME_OBLIGATIONS,
+            PRIME_OBLIGATIONS_OVERDUE,
+            NOTHING_OWED,
             PRIME_IN_FORCE,
             PRIME_OPERATOR_FILES,
             PRIME_NO_STORE,

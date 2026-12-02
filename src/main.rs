@@ -386,9 +386,12 @@ handbook page) into their committed paths\n  \
 rigger docs --check         check every rendered output against a fresh render,\n                              \
 writing nothing: prints `fresh <path>` or `drifted <path>`\n                              \
 per output on disk; exits 1 when any drifted\n  \
-rigger prime [<spec>]       print recent decisions (what the hook runs); given a spec\n                              \
-path, also names `rigger validate <spec>` (the pre-launch\n                              \
-spec lint) as a next step\n  \
+rigger prime [<spec>]       print what the hook runs: outside a run, first the count\n                              \
+of the open obligations, and of the overdue ones when an\n                              \
+age bound is declared; then the instructions in force and\n                              \
+the recent decisions. Given a spec path, also names\n                              \
+`rigger validate <spec>` (the pre-launch spec lint) as a\n                              \
+next step\n  \
 rigger instructions         print the instructions every spawned agent is held to:\n                              \
 each built-in with its state (in force, replaced,\n                              \
 switched off), then each unshadowed operator file in\n                              \
@@ -528,6 +531,8 @@ mod prompt_surface_registry {
         ("GUARD_WRITE_PAYLOAD_UNREADABLE", "FRAMING"),
         ("STOP_HOOK_HELD", "FRAMING"),
         ("STOP_HOOK_UNCOMMITTED", "FRAMING"),
+        ("PRIME_OBLIGATIONS", "FRAMING"),
+        ("PRIME_OBLIGATIONS_OVERDUE", "FRAMING"),
         ("PRIME_IN_FORCE", "FRAMING"),
         ("PRIME_OPERATOR_FILES", "FRAMING"),
         ("PRIME_NO_STORE", "FRAMING"),

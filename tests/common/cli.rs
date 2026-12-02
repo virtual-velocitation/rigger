@@ -261,8 +261,8 @@ pub fn assert_validate_names_the_shadowed_built_ins(root: &Path, advisories: &[&
 /// Assert that over `root`, whose operator layer replaces the communication built-in, switches the
 /// working-discipline built-in off and adds one file that shadows nothing, `rigger instructions`
 /// prints each built-in with its state, `rigger validate` warns once per shadowed built-in on a
-/// success exit with the same lines on the repeat, and `rigger prime` opens with the built-ins in
-/// force and the unshadowed file count.
+/// success exit with the same lines on the repeat, and `rigger prime`, after its count line, names
+/// the built-ins in force and the unshadowed file count.
 pub fn assert_reporters_name_the_shadowing_layer_states(root: &Path) {
     use super::fixtures::SHADOWING_LAYER_ADVISORIES;
     assert_instructions_render_the_shadowing_layer(root, &[]);
