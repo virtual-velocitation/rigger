@@ -1687,19 +1687,20 @@ impl StoreLocation {
 }
 
 /// The shared `defaults.workdir`/`defaults.max_retries` resolver EVERY production reader of
-/// those two fields delegates to (spec 83 criterion 2): [`cmd_status`], [`watch_poll`],
+/// those two fields delegates to (spec 83 criterion 2), but for [`watch_poll`], which reads
+/// [`workflow_defaults`] itself for the obligation age bound too: [`cmd_status`],
 /// [`reclaim_spawn_scratch`] and `rigger mcp --spawn` ([`cmd_mcp`]) (round 2 + round 3's `loc`,
 /// resolved by [`require_store_dir`]'s owning-root walk), plus [`cmd_dash`] and `cmd_replay` (round
 /// 3, each passing a `StoreLocation` built from ITS OWN pre-existing repo/cwd resolution -
 /// `cmd_dash`'s raw process cwd and `cmd_replay`'s [`git_repo`] - unchanged by this function;
-/// see each caller's own doc comment for why). Every caller reads via
-/// [`config_store::read_scratch_defaults`], NEVER [`config::load`]: `config::load` additionally
+/// see each caller's own doc comment for why). Its read is [`workflow_defaults`], the binary's one
+/// call of [`config_store::read_scratch_defaults`], NEVER [`config::load`]: `config::load` additionally
 /// requires a fully loadable `.rigger/agents/` fleet AND a passing [`config::Config::validate`]
 /// just to learn two string/int fields - a committed `.rigger/workflow.yml` may declare a gate
 /// whose `requires` names an executable, which `validate` rejects whenever it is off PATH,
 /// so ANY environment invoking one of these commands without it on PATH would silently lose a
 /// configured `defaults.workdir` (and `defaults.max_retries`) via a call site's own
-/// `.unwrap_or_default()` over `config::load`'s `Err`. Separately, for the FOUR `loc`-from-
+/// `.unwrap_or_default()` over `config::load`'s `Err`. Separately, for the THREE `loc`-from-
 /// `require_store_dir` callers, `loc.dir` is `<owning-root>/.rigger` - the SAME owning root
 /// [`StoreLocation::repo_root`] resolves the scratch root from, never a nested unit
 /// worktree's own cwd (round 1's original defect). [`config_store::read_scratch_defaults`] requires
@@ -1710,8 +1711,22 @@ impl StoreLocation {
 /// marker - so it reads [`config_store::read_scratch_workdir`] fail-closed instead
 /// ([`hygiene::ResetEnv`]).
 fn scratch_defaults(loc: &StoreLocation) -> (String, u32) {
-    let d = config_store::read_scratch_defaults(&loc.dir).unwrap_or_default();
+    let (d, _) = workflow_defaults(loc);
     (d.workdir, d.max_retries)
+}
+
+/// The binary's one fail-soft read of the `defaults:` block (spec 138): the one call of
+/// [`config_store::read_scratch_defaults`] over `loc.dir`'s `workflow.yml`, answering its
+/// `Defaults` and no error, or, over a workflow that read refuses, the default `Defaults` and
+/// that read's error. An absent workflow reads as the default `Defaults` with no error.
+/// [`scratch_defaults`] reads through it and takes the `Defaults` alone, as `rigger watch`'s poll
+/// ([`watch_poll_over`]) does for its scratch workdir and obligation age bound, and `rigger owed`
+/// ([`cmd_owed`]) takes both, printing that error in its bound line.
+fn workflow_defaults(loc: &StoreLocation) -> (config::Defaults, Option<config::Error>) {
+    match config_store::read_scratch_defaults(&loc.dir) {
+        Ok(defaults) => (defaults, None),
+        Err(e) => (config::Defaults::default(), Some(e)),
+    }
 }
 
 /// The [`StoreLocation`] a SERVER-backed project resolves to, anchored at `site`. The server
@@ -3021,7 +3036,7 @@ pub(crate) fn cmd_replay(args: &[String]) -> Res {
 
     // 2. Materialize the candidate config at <rev> in a throwaway checkout. `workdir` is read
     //    via the SAME shared, validate-independent `scratch_defaults` resolver
-    //    `cmd_status`/`watch_poll`/`reclaim_spawn_scratch`/`cmd_dash` all use
+    //    `cmd_status`/`reclaim_spawn_scratch`/`cmd_dash` all use
     //    (spec 83 criterion 2, round 3) - never `config::load`, which additionally requires a
     //    fully loadable `.rigger/agents/` fleet AND a passing `Config::validate` just to learn
     //    this one string field; `adv-u83c3r2-cmd-replay-fourth-unmigrated-site` found this was
@@ -3488,8 +3503,9 @@ fn parse_watch_args(args: &[String]) -> Result<WatchArgs, Box<dyn std::error::Er
 /// One poll's worth of I/O for [`cmd_watch`]: reads the run's event slice (scoped
 /// exactly as `rigger status` scopes it), which is also the scope store integrity is
 /// judged over (`rigger validate` keeps the whole-store order-signature
-/// detector, spec 71), tries the step lock non-blocking (free = no `rigger run` holds it
-/// right now), gathers each currently-parked spawn's heartbeat-marker age
+/// detector, spec 71), folds the open obligations over the same read with the age bound
+/// `defaults.obligation_age_bound` declares, tries the step lock non-blocking (free = no
+/// `rigger run` holds it right now), gathers each currently-parked spawn's heartbeat-marker age
 /// exactly as `cmd_status` does, and probes the dash's liveness with a real serve check
 /// (the recorded marker's port when one exists, else the recorded `dash.url`'s own port;
 /// see the dash-probe comment inline below for why both breadcrumbs matter), then hands
@@ -3607,8 +3623,11 @@ fn ci_probe_from_check_runs(sha: &str, body: &str) -> watch::CiProbe {
 }
 
 /// [`watch_poll`] over an already-opened run store: every store input [`watch::detect`] needs
-/// comes from ONE read of the run ([`runscope::read::read_current_run`], spec 101), so a poll costs the run's
-/// own events plus the carried-over knowledge, never the project's history.
+/// comes from ONE read of the run stream ([`runscope::read::read_run`], spec 101), so a poll costs
+/// the run's own events plus the carried-over knowledge, never the project's history. The current
+/// run's slice ([`runscope::read::current_of`]) feeds every signal but the overdue obligation, and
+/// the open obligations ([`rigger::obligations::open`]) fold over the whole read at the poll's
+/// `now`, against the age bound [`workflow_defaults`] reads (none over an unreadable workflow).
 fn watch_poll_over(
     loc: &StoreLocation,
     run_store: &dyn EventStore,
@@ -3616,7 +3635,9 @@ fn watch_poll_over(
 ) -> Result<Vec<watch::Anomaly>, Box<dyn std::error::Error>> {
     let now = std::time::SystemTime::now();
 
-    let (run_events, run_id) = runscope::read::read_current_run(run_store, conductor::STREAM)?;
+    let read = runscope::read::read_run(run_store, conductor::STREAM)?;
+    let obligations = rigger::obligations::open(&read, now);
+    let (run_events, run_id) = runscope::read::current_of(&read);
     let last_event_at = run_events.last().map(|e| e.recorded_at);
     // When THIS run began - its own leading `RunStarted`'s `recorded_at` (`current_run`
     // always slices from that event onward), or `None` when no run has started yet in
@@ -3640,10 +3661,12 @@ fn watch_poll_over(
     // Each currently-parked spawn's heartbeat-marker age (spec 19a), through the builder
     // `cmd_status` calls but on wall clock, with no hold subtracted: `DeadDriver` needs every
     // age past `DEAD_DRIVER_HEARTBEAT_BOUND`, and an age with an open hold subtracted never
-    // gets there, so reading the run's holds here would lose a dead supervisor. `watch_poll`
-    // never reads `max_retries` (only `cmd_status`'s blocker-line rendering needs it), so the
-    // second half of the shared `scratch_defaults` pair is deliberately discarded here.
-    let (workdir, _max_retries) = scratch_defaults(loc);
+    // gets there, so reading the run's holds here would lose a dead supervisor. The one
+    // fail-soft `defaults:` read answers the scratch workdir and the obligation age bound; its
+    // error is dropped, so an unreadable workflow watches with no workdir and no bound.
+    let (defaults, _unreadable) = workflow_defaults(loc);
+    let obligation_age_bound = rigger::obligations::bound(&defaults);
+    let workdir = defaults.workdir;
     let wave = spawn::step_result(&run_events)?.wave;
     let wave_liveness_ages = liveness_ages_for_wave(
         &run_events,
@@ -3810,6 +3833,8 @@ fn watch_poll_over(
         dash_breadcrumb_written_at,
         dash_attempted_this_run,
         ci,
+        obligations: &obligations,
+        obligation_age_bound,
     };
     Ok(watch::detect(&inputs))
 }
@@ -5820,6 +5845,10 @@ fn compose_precommit(existing: Option<&str>) -> String {
 /// this one pipeline; `global_constraints`, which only an overlay supplies, starts empty.
 fn docs_context() -> rigger::docs::DocsContext {
     use rigger::spec::ShapeRule;
+    let fact = |signal: watch::Signal| rigger::docs::WatchSignalFact {
+        name: signal.name().to_string(),
+        response: signal.response().to_string(),
+    };
     rigger::docs::DocsContext {
         base_ref: DEFAULT_BASE_REF.to_string(),
         dash_port: dash::DEFAULT_PORT,
@@ -5849,10 +5878,8 @@ fn docs_context() -> rigger::docs::DocsContext {
             watch::Signal::RejectRecurrence,
             watch::Signal::FrontierStall,
         ]
-        .map(|signal| rigger::docs::WatchSignalFact {
-            name: signal.name().to_string(),
-            response: signal.response().to_string(),
-        }),
+        .map(fact),
+        obligation_signal: fact(watch::Signal::ObligationOverdue),
         watch_poll_interval_secs: watch::DEFAULT_INTERVAL_SECS,
         reject_recurrence_diagnose_threshold: blocker::REJECT_RECURRENCE_DIAGNOSE_THRESHOLD,
         // Spec 92, criterion 4 (IN EVERY SESSION'S HAND): the discipline docs' "Looking
@@ -7014,6 +7041,14 @@ mod tests {
             response: signal.response().to_string(),
         });
         assert_eq!(ctx.watch_signals, expected_signals);
+        assert_eq!(
+            ctx.obligation_signal,
+            rigger::docs::WatchSignalFact {
+                name: "obligation overdue".to_string(),
+                response: "do what it owes, then emit a `DecisionMade` whose `supersedes` names it"
+                    .to_string(),
+            }
+        );
         assert_eq!(ctx.watch_poll_interval_secs, watch::DEFAULT_INTERVAL_SECS);
         assert_eq!(
             ctx.reject_recurrence_diagnose_threshold,
@@ -13171,8 +13206,8 @@ mod tests {
     }
 
     /// Spec 83 criterion 2, ROUND 2 (the reject's own required fix - a half-applied fix left
-    /// standing): [`scratch_defaults`] - the shared resolver [`cmd_status`], [`watch_poll`],
-    /// and [`reclaim_spawn_scratch`] ALL now delegate to - must resolve `defaults.workdir`
+    /// standing): [`scratch_defaults`] - the shared resolver [`cmd_status`] and
+    /// [`reclaim_spawn_scratch`] ALL now delegate to - must resolve `defaults.workdir`
     /// AND `defaults.max_retries` from the store's OWNING root (`loc.dir`'s `workflow.yml`)
     /// and must succeed even when that owning root has NO loadable `.rigger/agents/` fleet
     /// at all (the exact shape `config::load` refuses outright, silently zeroing both fields
@@ -13213,6 +13248,73 @@ mod tests {
             "must read the owning root's configured max_retries via the lightweight \
              resolver, never silently defaulting to 0 because config::load would have failed"
         );
+    }
+
+    /// Spec 138 THE AGE BOUND: [`workflow_defaults`] answers a readable workflow's `Defaults`
+    /// with no error, an absent one's default `Defaults` with no error, and the default
+    /// `Defaults` with the read's own error over a workflow that does not parse, and
+    /// [`scratch_defaults`] answers that read's `workdir` and `max_retries`.
+    #[test]
+    fn workflow_defaults_answers_the_read_or_the_default_with_its_error() {
+        let read = config::Defaults {
+            workdir: "/configured/scratch".to_string(),
+            max_retries: 5,
+            obligation_age_bound: 3600,
+            ..Default::default()
+        };
+        let unread = config::Defaults::default();
+        // (the case, the workflow.yml body or none, the Defaults answered, whether it errs)
+        let cases = [
+            (
+                "a readable workflow",
+                Some(
+                    "defaults:\n  workdir: \"/configured/scratch\"\n  max_retries: 5\n  \
+                     obligation_age_bound: 3600\n",
+                ),
+                &read,
+                false,
+            ),
+            ("no workflow", None, &unread, false),
+            (
+                "a workflow whose YAML does not parse",
+                Some("defaults: [\n"),
+                &unread,
+                true,
+            ),
+            (
+                "a workflow whose defaults name an unknown key",
+                Some("defaults:\n  max_retries: 5\n  no_such_key: 1\n"),
+                &unread,
+                true,
+            ),
+        ];
+        for (case, body, defaults, errs) in cases {
+            let root = tempfile::tempdir().unwrap();
+            let rigger_dir = root.path().join(RIGGER_DIR);
+            std::fs::create_dir_all(&rigger_dir).unwrap();
+            if let Some(body) = body {
+                std::fs::write(rigger_dir.join(WORKFLOW_FILE), body).unwrap();
+            }
+            let read_error = config_store::read_scratch_defaults(&rigger_dir)
+                .err()
+                .map(|e| e.to_string());
+            assert_eq!(read_error.is_some(), errs, "fixture: {case}");
+            let loc = StoreLocation::at(rigger_dir);
+            let (answered, error) = workflow_defaults(&loc);
+            assert_eq!(
+                (
+                    format!("{answered:?}"),
+                    error.map(|e| e.to_string()),
+                    scratch_defaults(&loc),
+                ),
+                (
+                    format!("{defaults:?}"),
+                    read_error,
+                    (defaults.workdir.clone(), defaults.max_retries),
+                ),
+                "{case}"
+            );
+        }
     }
 
     #[test]

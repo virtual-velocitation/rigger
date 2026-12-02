@@ -27,9 +27,10 @@ use std::process::Stdio;
 
 use common::cli::{rigger_db, rigger_file, run_rigger, run_stream_identity, temp_store_project};
 use common::fixtures::{
-    ev, generation_ingested, run_started, seed_one_shot_fixture, seed_one_shot_progress,
-    stand_in_launches, types_of, CountedRead, HandBuiltLog, OneShotFixture, PreLedgerStore,
-    ReadCountingStore, ONE_SHOT_PERCEPTION_TYPES, RECORD_EACH_LAUNCH,
+    ev, generation_ingested, numbered_decision, numbered_decision_line, run_started,
+    seed_one_shot_fixture, seed_one_shot_progress, stand_in_launches, types_of, CountedRead,
+    HandBuiltLog, OneShotFixture, PreLedgerStore, ReadCountingStore, ONE_SHOT_PERCEPTION_TYPES,
+    RECORD_EACH_LAUNCH,
 };
 use rigger::conductor::STREAM;
 use rigger::eventstore::namespace::Namespaced;
@@ -248,14 +249,6 @@ fn every_mcp_peers_and_progress_call_reads_the_run_afresh_from_its_boundary() {
     );
 }
 
-/// `root`'s run stream as the compiled binary names it inside `events.db`.
-fn scoped_run_stream(root: &Path) -> String {
-    format!(
-        "{}{STREAM}",
-        Namespaced::prefix_for(&run_stream_identity(root))
-    )
-}
-
 /// Rewrite every event on `root`'s run stream that `condition` (an SQL predicate over the
 /// `events` row) selects with `set` (an SQL assignment), around the store's own write guards - a
 /// log state only a stale or broken writer leaves. Returns how many rows it rewrote.
@@ -263,7 +256,7 @@ fn rewrite_run_stream(root: &Path, set: &str, condition: &str) -> usize {
     let conn = rigger_db(root, "events.db");
     conn.execute(
         &format!("UPDATE events SET {set} WHERE stream = ?1 AND ({condition})"),
-        [scoped_run_stream(root)],
+        [common::cli::scoped_run_stream(root)],
     )
     .unwrap()
 }
@@ -448,11 +441,12 @@ fn the_one_shot_commands_answer_from_the_run_without_materializing_a_derived_or_
     // `rigger mcp`'s `rigger_peers`: the same records, answered on the first call.
     assert_eq!(mcp_peers(root), json!({"records": every}));
 
-    // `rigger prime`: every run's decisions by type, newest first, after its instructions line.
+    // `rigger prime`: every run's decisions by type, newest first, after its count line and its
+    // instructions line.
     assert_eq!(
         rigger_ok(root, &["prime"])
             .lines()
-            .skip(1)
+            .skip(2)
             .collect::<Vec<_>>(),
         [
             "# Rigger: recent decisions",
@@ -921,12 +915,7 @@ fn prime_prints_this_projects_ten_newest_decisions_never_a_neighbors() {
         let backend = Store::open(rigger_file(root, "events.db").to_str().unwrap()).unwrap();
         let own = Namespaced::new(&backend, &run_stream_identity(root));
         let decisions: Vec<Event> = (1..=11)
-            .map(|i| {
-                ev(
-                    "DecisionMade",
-                    &format!(r#"{{"id":"d-{i:02}","summary":"chose {i:02}","governs":["x.rs"]}}"#),
-                )
-            })
+            .map(|i| ev("DecisionMade", &numbered_decision(i).to_string()))
             .chain([ev("DecisionMade", r#"{"note":"not a decision"}"#)])
             .collect();
         own.append(STREAM, ExpectedRevision::Any, &decisions)
@@ -944,12 +933,12 @@ fn prime_prints_this_projects_ten_newest_decisions_never_a_neighbors() {
     }
 
     let expected: Vec<String> = std::iter::once("# Rigger: recent decisions".to_string())
-        .chain((2..=11).rev().map(|i| format!("- d-{i:02}: chose {i:02}")))
+        .chain((2..=11).rev().map(numbered_decision_line))
         .collect();
     assert_eq!(
         rigger_ok(root, &["prime"])
             .lines()
-            .skip(1)
+            .skip(2)
             .collect::<Vec<_>>(),
         expected
     );
@@ -1312,7 +1301,7 @@ fn the_binary_answers_from_a_started_run_without_materializing_a_ledger_entry() 
     assert_eq!(
         rigger_ok(root, &["prime"])
             .lines()
-            .skip(1)
+            .skip(2)
             .collect::<Vec<_>>(),
         [
             "# Rigger: recent decisions",

@@ -491,10 +491,10 @@ impl<'a> Server<'a> {
     /// List peers' decisions, lessons, AND review findings, optionally scoped to a
     /// blast-radius (§5.3). When the caller passes a `files` array (the agent's
     /// blast-radius), only decisions whose `governs`, lessons whose `about`, and findings
-    /// whose `about` intersect it come back; absent or empty, every one does - ranked for the
-    /// spawn this server is bound to (none on the other surfaces) and kept under one budget
-    /// (see [`peers_json`]). The findings are how concurrent review
-    /// lenses see each other's findings LIVE, before any of them grounds again - the same
+    /// whose `about` intersect it come back; absent or empty, every one does, an obligation never
+    /// (the side-car's read leaves it out) - ranked for the spawn this server is bound to (none on
+    /// the other surfaces) and kept under one budget (see [`peers_json`]). The findings are how
+    /// concurrent review lenses see each other's findings LIVE, before any of them grounds again - the same
     /// side-car channel that surfaces peer decisions and lessons.
     fn tool_peers(&self, args: &Value) -> Result<Value, ToolError> {
         let files: Vec<String> = args
@@ -632,8 +632,8 @@ impl<'a> Server<'a> {
             let label = graph.stamp_label().to_string();
             return Ok(match located {
                 // A record the graph no longer holds (pruned by `rigger reset --runs`, which
-                // deletes no event) is read from the run store's log by its id alone, the site
-                // `rigger peers` reads.
+                // deletes no event) is read from the run store's log by its id alone, an
+                // obligation included, which `rigger peers` leaves out.
                 Located::None => match Sidecar::logged_site(self.store, &self.stream, show)
                     .map_err(|e| e.to_string())?
                 {
@@ -1522,11 +1522,23 @@ mod tests {
         id: &str,
         spawn: Option<&str>,
     ) -> Result<crate::eventstore::Position, String> {
-        let mut args = json!({"type": typ, "data": {"id": id, "summary": "s", "about": ["a.rs"]}});
+        let data = json!({"id": id, "summary": "s", "about": ["a.rs"]});
+        emit_payload(store, typ, data, spawn).map(|emitted| emitted.position)
+    }
+
+    /// Emit a `typ` record whose payload is `data` to `store`'s `run` stream through the one
+    /// emit core, stamped by `spawn` when given, with no graph wired.
+    fn emit_payload(
+        store: &dyn EventStore,
+        typ: &str,
+        data: Value,
+        spawn: Option<&str>,
+    ) -> Result<Emitted, String> {
+        let mut args = json!({"type": typ, "data": data});
         if let Some(spawn) = spawn {
             args["meta"][crate::conductor::META_SPAWN] = json!(spawn);
         }
-        emit_event(store, "run", || wired(None), &args).map(|emitted| emitted.position)
+        emit_event(store, "run", || wired(None), &args)
     }
 
     /// The records of the three graph record types `store` holds on `run`.
@@ -1693,6 +1705,149 @@ mod tests {
         );
     }
 
+    /// AN OBLIGATION LANDS THROUGH THE EMIT CORE (spec 138): an unstamped `DecisionMade` carrying
+    /// `owed {owner, reason, closes}` is appended and folds as a decision node, and so is one whose
+    /// `owed` carries an unknown extra key and one whose `owed` is `null`. An `owed` that is not an
+    /// object, misses a field, holds a non-string field, or leaves its owner, reason or closes
+    /// empty is refused by the emit guard with its text, and nothing is appended.
+    #[test]
+    fn an_obligation_lands_through_the_emit_core_and_a_malformed_owed_is_refused() {
+        use crate::contextgraph::sqlite::Projector;
+        use crate::test_support::{obligation_payload, owed_rows, RecordsRead, OBLIGATION_ID};
+
+        // (the case, the `owed`, the emit guard's answer)
+        let cases = owed_rows();
+        let observed = cases
+            .iter()
+            .map(|(case, owed, _)| {
+                let store = Store::open(":memory:").unwrap();
+                let graph = Projector::open(":memory:", "test").unwrap();
+                let args = json!({
+                    "type": "DecisionMade",
+                    "data": obligation_payload(owed),
+                });
+                let outcome =
+                    emit_event(&store, "run", || wired(Some(&graph)), &args).map(|emitted| {
+                        let decisions = graph.nodes_of_kind("decision").unwrap();
+                        (emitted.fold, decisions.into_iter().map(|n| n.id).collect())
+                    });
+                let appended = store
+                    .read_all(0, Direction::Forward, &Filter::default())
+                    .unwrap()
+                    .len();
+                (*case, outcome, appended)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            observed,
+            cases
+                .into_iter()
+                .map(|(case, _, answer)| {
+                    // A landed row's outcome is the fold it made and the decision nodes the graph
+                    // then holds; a refused row's is the guard's text under the tool's name.
+                    let outcome = answer
+                        .map(|()| (Fold::Folded, vec![OBLIGATION_ID.to_string()]))
+                        .map_err(|text| format!("rigger_emit: {text}"));
+                    let appended = usize::from(outcome.is_ok());
+                    (case, outcome, appended)
+                })
+                .collect::<Vec<_>>(),
+            "each landed row appends one event folded as a decision node; each refused row \
+             appends nothing"
+        );
+    }
+
+    /// ONLY THE OPERATOR WRITES THE LEDGER (spec 138): over a log the operator wrote, holding open
+    /// obligations `o-1` and `""` and the closed `o-2`, a record a run's spawn stamps is refused
+    /// with `OBLIGATION_REFUSED_SPAWN`, before the id step would tell it to supersede, and
+    /// nothing is appended, when it carries `owed`, restates an open obligation's id as any of
+    /// the three record types, or names an open obligation in `supersedes`; the text names the
+    /// first key met in that order. A stamped decision naming a closed obligation in
+    /// `supersedes`, one carrying `owed: null`, one unrelated to any obligation, and a lesson or
+    /// finding under an id no obligation holds, a lesson carrying `owed` included, pass. Every
+    /// stamped emit costs one read of the run, the same reads one `read_run` makes; unstamped, or
+    /// stamped with an empty spawn, every row lands and reads nothing.
+    #[test]
+    fn only_the_operator_writes_the_ledger() {
+        use crate::test_support::{writer_log, writer_rows, CountedRead, ReadCountingStore};
+        use rigger_domain::prompt_surface::OBLIGATION_REFUSED_SPAWN;
+
+        // (the case, the type, the payload, the stamped emit's answer)
+        let cases: Vec<(&str, &str, Value, Result<(), String>)> = writer_rows()
+            .into_iter()
+            .map(|(case, typ, data, answer)| {
+                (
+                    case,
+                    typ,
+                    data,
+                    answer.map_err(|text| format!("rigger_emit: {text}")),
+                )
+            })
+            .collect();
+        // What one emit of a row does to a fresh log the operator wrote, stamped by `spawn` when
+        // given: its answer, the events it appended, and the reads it made, with the reads one
+        // bare `read_run` of that log makes.
+        let emit = |typ: &str, data: &Value, spawn: Option<&str>| {
+            let inner = Store::open(":memory:").unwrap();
+            for seed in writer_log() {
+                emit_payload(&inner, "DecisionMade", seed, None)
+                    .map(drop)
+                    .expect("the operator's seed lands");
+            }
+            let logged = || {
+                inner
+                    .read_all(0, Direction::Forward, &Filter::default())
+                    .unwrap()
+                    .len()
+            };
+            let one_run_read = ReadCountingStore::new(&inner);
+            crate::run::read::read_run(&one_run_read, "run").unwrap();
+            let before = logged();
+            let store = ReadCountingStore::new(&inner);
+            let answer = emit_payload(&store, typ, data.clone(), spawn).map(drop);
+            (
+                (answer, logged() - before, store.reads()),
+                one_run_read.reads(),
+            )
+        };
+        let observed = cases
+            .iter()
+            .map(|(case, typ, data, _)| {
+                let (stamped, one_run_read) = emit(typ, data, Some("u1/implementer#0"));
+                let (unstamped, _) = emit(typ, data, None);
+                let (empty_stamp, _) = emit(typ, data, Some(""));
+                (*case, stamped, unstamped, empty_stamp, one_run_read)
+            })
+            .collect::<Vec<_>>();
+        let no_reads: Vec<CountedRead> = vec![];
+        assert_eq!(
+            observed,
+            cases
+                .into_iter()
+                .zip(&observed)
+                .map(|((case, _, _, answer), (_, _, _, _, one_run_read))| {
+                    let appended = usize::from(answer.is_ok());
+                    let stamped = (answer, appended, one_run_read.clone());
+                    let unstamped = (Ok(()), 1, no_reads.clone());
+                    (
+                        case,
+                        stamped,
+                        unstamped.clone(),
+                        unstamped,
+                        one_run_read.clone(),
+                    )
+                })
+                .collect::<Vec<_>>(),
+            "a stamped row is answered as the table says, appending one event when it passes and \
+             none when refused, over one read of the run; an unstamped row, and one whose stamp is \
+             empty, lands, reading nothing"
+        );
+        assert!(
+            !OBLIGATION_REFUSED_SPAWN.contains("supersede"),
+            "the spawn's refusal never says to supersede: {OBLIGATION_REFUSED_SPAWN}"
+        );
+    }
+
     /// The shared `peers_json` core (which the CLI `rigger peers` renders from) must
     /// produce the SAME structured value the MCP `rigger_peers` tool returns - both
     /// scope decisions, lessons, and findings to the files arg through the one core.
@@ -1737,6 +1892,42 @@ mod tests {
         assert_eq!(
             core,
             json!({"records": ["lesson la | y", "decision da | LIVE | x"]})
+        );
+    }
+
+    /// NOT A PEER DECISION (spec 138): over a log holding obligation `o-1` and a decision before
+    /// the run's boundary, then a closer of `o-1` carrying no `owed`, obligation `o-2`, a closer
+    /// of `o-2` carrying `owed`, and a second decision, the `rigger_peers` reply lists the closer
+    /// carrying no `owed` and the two decisions, newest first with the decision recorded before
+    /// the run's boundary HISTORICAL and the rest LIVE, and no record carrying `owed`; the by-id read still resolves
+    /// `o-1`.
+    #[test]
+    fn the_peers_reply_leaves_out_every_obligation_and_the_by_id_read_keeps_one() {
+        use crate::test_support::{peer_log, PEER_LOG_LINES};
+        let store = Store::open(":memory:").unwrap();
+        let (before, after) = peer_log();
+        for data in before {
+            append_run(&store, crate::contextgraph::TYPE_DECISION_MADE, data);
+        }
+        start_run(&store, "r1");
+        for data in after {
+            append_run(&store, crate::contextgraph::TYPE_DECISION_MADE, data);
+        }
+        assert_eq!(
+            peers_json(&Sidecar::read(&store, "run").unwrap(), &[], None),
+            json!({"records": PEER_LOG_LINES}),
+            "the closer carrying no owed and the two decisions, labelled as without the drop"
+        );
+        assert_eq!(
+            Sidecar::logged_site(&store, "run", "o-1")
+                .unwrap()
+                .map(|site| (site.id, site.kind, site.attrs)),
+            Some((
+                "o-1".to_string(),
+                crate::contextgraph::KIND_DECISION.to_string(),
+                [("summary".to_string(), "o-1".to_string())].into()
+            )),
+            "the by-id read keeps the obligation the peer read drops"
         );
     }
 

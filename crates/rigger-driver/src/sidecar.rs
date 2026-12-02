@@ -14,6 +14,7 @@ use crate::contextgraph::query::referenced_id;
 use crate::eventstore::{self, Event, EventStore};
 use crate::run::{self, RunOf};
 use crate::spawn::{review_step_of, spawn_role, unit_of, META_SPAWN};
+use rigger_domain::obligations;
 
 /// A peer's decision, as the side-car surfaces it to an agent.
 #[derive(Clone, Debug, Deserialize)]
@@ -260,8 +261,9 @@ struct Rank {
 }
 
 /// Sidecar is ONE read of the run's peer records (spec 101): the run's own events from its
-/// boundary and every run's carried-over decisions, lessons and findings, exactly as
-/// [`crate::run::read::read_run`] hands them back - never a replay of the whole log from position 0, so
+/// boundary and every run's carried-over decisions, lessons and findings, as
+/// [`crate::run::read::read_run`] hands them back less every obligation ([`Sidecar::read`]) - never
+/// a replay of the whole log from position 0, so
 /// a one-shot `rigger peers` or an MCP `rigger_peers` call costs the run and its carry-over, not
 /// the project's history. A caller that wants what peers recorded since reads again: each call
 /// sees every record committed before it.
@@ -270,11 +272,14 @@ pub struct Sidecar {
 }
 
 impl Sidecar {
-    /// Read the peer records of the current run on `stream`.
+    /// Read the peer records of the current run on `stream`, leaving out every obligation
+    /// ([`obligations::is_obligation`], spec 138): what is owed is the operator's ledger, never a
+    /// peer's decision. No run boundary is dropped, so the provenance labels over this read
+    /// stay aligned.
     pub fn read(store: &dyn EventStore, stream: &str) -> Result<Self, eventstore::Error> {
-        Ok(Sidecar {
-            seen: run::read::read_run(store, stream)?,
-        })
+        let mut seen = run::read::read_run(store, stream)?;
+        seen.retain(|e| !obligations::is_obligation(e));
+        Ok(Sidecar { seen })
     }
 
     /// Every peer record of kind `T` this read holds ([`Peer::collect`] over the whole read):
@@ -299,9 +304,10 @@ impl Sidecar {
     /// [`Self::site_of`] of `id` over `stream`'s log, read for that id alone
     /// ([`EventStore::read_by_record_id`]): the decisions, lessons and findings whose id is `id`.
     /// A run read holds every one of them, as it reads the carry-over types over the whole
-    /// stream, so these are exactly the records [`Self::site_of`] chooses among, and a show
-    /// surface's read of a record the graph no longer holds, or of an id no record holds, costs
-    /// those records and never the run or its carry-over.
+    /// stream, but this by-id read keeps an obligation, which [`Self::read`] drops, so `rigger
+    /// graph --show <id>` still resolves one. A show surface's read of a record the graph no
+    /// longer holds, or of an id no record holds, costs those records and never the run or its
+    /// carry-over.
     pub fn logged_site(
         store: &dyn EventStore,
         stream: &str,
@@ -679,9 +685,10 @@ mod tests {
     }
 
     /// THE LOGGED SITE READS ITS ID ALONE: a show surface's read of a record the graph no longer
-    /// holds hands back the record [`Sidecar::site_of`] reads from the whole run, and the store
-    /// hands back only the decisions, lessons and findings holding that id - none for an id no
-    /// record holds, and never an event of another type that carries the id.
+    /// holds, one that is not an obligation, hands back the record [`Sidecar::site_of`] reads from
+    /// the whole run, and the store hands back only the decisions, lessons and findings holding
+    /// that id - none for an id no record holds, and never an event of another type that carries
+    /// the id.
     #[test]
     fn a_logged_site_reads_only_the_records_holding_its_id() {
         let inner = Store::open(":memory:").unwrap();

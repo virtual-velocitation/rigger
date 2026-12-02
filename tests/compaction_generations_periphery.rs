@@ -3160,7 +3160,7 @@ fn an_emit_while_the_rebuild_folds_its_tail_waits_for_the_tail_and_is_met_exactl
     );
     assert_eq!(
         (ok, out),
-        (true, emit_folded_line(emitted)),
+        (true, emit_folded_line("DecisionMade", emitted)),
         "the emit answers its event folded once the tail has folded it; stderr: {err}"
     );
     assert_eq!(
@@ -3288,7 +3288,13 @@ fn an_emit_behind_a_held_lock_folds_once_it_is_released_and_marks_nothing(
             caught_up_at(&graph_db),
             mark_stands_beside(&graph_db)
         ),
-        (true, emit_folded_line(locked), true, cursor(locked), false),
+        (
+            true,
+            emit_folded_line("DecisionMade", locked),
+            true,
+            cursor(locked),
+            false
+        ),
         "the emit waits out the lock, folds its event once it is released and marks nothing; \
          stderr: {err}"
     );
@@ -6253,7 +6259,7 @@ fn an_emit_above_another_writers_decision_folds_it_as_the_file_s_cursor_says(
         ),
         (
             true,
-            emit_folded_line(emitted),
+            emit_folded_line("DecisionMade", emitted),
             other,
             true,
             cursor(emitted),

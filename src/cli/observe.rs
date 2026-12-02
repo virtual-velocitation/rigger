@@ -1,4 +1,8 @@
 use super::*;
+use rigger::obligations;
+use rigger::prompt_surface::{NOTHING_OWED, OWED_BOUND, OWED_BOUND_UNREADABLE, OWED_NO_BOUND};
+use rigger_domain::prompt_surface::fill;
+use std::time::SystemTime;
 
 /// `rigger stats` - print the operator metrics for the current project's run: the
 /// implement -> review loop's first-pass yield, per-gate remediation (pass/fail)
@@ -530,7 +534,7 @@ fn release_ready_lines(run_events: &[Event], run_branch: &str, base: &str) -> Ve
 /// in the very store it reads (a torn read racing a concurrent writer, a momentarily locked
 /// file) rather than itself becoming the thing that silently stops monitoring. Matches every
 /// other fallible read [`watch_poll`] already performs beyond the store (the shared
-/// `scratch_defaults` config probe, the step-lock probe, the liveness-marker stat, the
+/// `workflow_defaults` config probe, the step-lock probe, the liveness-marker stat, the
 /// dash-marker read) - all deliberately fail-soft; only the store reads used to be the
 /// exception.
 pub(crate) fn cmd_watch(args: &[String]) -> Res {
@@ -609,8 +613,8 @@ pub(crate) fn cmd_peers(args: &[String]) -> Res {
     let files: Vec<String> = args.to_vec();
 
     // The side-car reads the run from its boundary and the carried-over decisions, lessons and
-    // findings by type (spec 101) - every record committed before this call, never the whole
-    // log.
+    // findings by type (spec 101) - every record committed before this call but an obligation,
+    // never the whole log.
     let peers = over_the_run_store(|_, _, store| Ok(Sidecar::read(store, conductor::STREAM)?))?;
 
     let result = mcpserver::peers_json(&peers, &files, None);
@@ -620,6 +624,42 @@ pub(crate) fn cmd_peers(args: &[String]) -> Res {
     if let Some(note) = result["left_out"]["note"].as_str() {
         println!("{note}");
     }
+    Ok(())
+}
+
+/// `rigger owed` (spec 138): each obligation open on this project's log, oldest first, through
+/// [`obligations::line`], or [`NOTHING_OWED`], then the age bound line: [`OWED_BOUND`] with
+/// `defaults.obligation_age_bound` declared, [`OWED_NO_BOUND`] with none, and over a workflow
+/// store resolution reads and [`workflow_defaults`] cannot, [`OWED_BOUND_UNREADABLE`] naming that
+/// read's error, with nothing marked overdue. With no store it prints [`NOTHING_OWED`] alone; a
+/// workflow store resolution cannot read (YAML that does not parse, a file that cannot be opened)
+/// fails there, naming that refusal and printing nothing. The open obligations
+/// are [`obligations::open`] over one [`rigger::run::read::read_run`] of the store
+/// [`store_if_any`] resolves, at the clock's now. It reads no argument, appends nothing and takes
+/// no lock.
+pub(crate) fn cmd_owed() -> Res {
+    let Some((loc, selection)) = store_if_any()? else {
+        println!("{NOTHING_OWED}");
+        return Ok(());
+    };
+    let events = over_the_run_store_at(&loc, &selection, |store| {
+        Ok(rigger::run::read::read_run(store, conductor::STREAM)?)
+    })?;
+    let (defaults, unreadable) = workflow_defaults(&loc);
+    let bound = obligations::bound(&defaults);
+    let open = obligations::open(&events, SystemTime::now());
+    if open.is_empty() {
+        println!("{NOTHING_OWED}");
+    }
+    for obligation in &open {
+        println!("{}", obligations::line(obligation, bound));
+    }
+    let bound_line = match (unreadable, bound) {
+        (Some(error), _) => fill(OWED_BOUND_UNREADABLE, &[("error", &error.to_string())]),
+        (None, Some(bound)) => fill(OWED_BOUND, &[("bound", &bound.as_secs().to_string())]),
+        (None, None) => OWED_NO_BOUND.to_string(),
+    };
+    println!("{bound_line}");
     Ok(())
 }
 

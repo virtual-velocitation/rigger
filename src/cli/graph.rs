@@ -242,8 +242,9 @@ fn print_around_subgraph(g: &contextgraph::Graph, around: &str, unresolved: &[St
 const SHOW_MAX_BODY_LINES: u32 = 60;
 
 /// The decision, lesson or finding `id` names, read from the run store's log by its id alone
-/// ([`Sidecar::logged_site`], the site `rigger peers` reads), for an id the graph no longer holds: a `rigger reset
-/// --runs` prune drops a superseded run's records from the graph and deletes no event. A project
+/// ([`Sidecar::logged_site`], which keeps an obligation `rigger peers` leaves out), for an id the
+/// graph no longer holds: a `rigger reset --runs` prune drops a superseded run's records from the
+/// graph and deletes no event. A project
 /// with no store yet holds no such record. The store is the one `site` resolves.
 fn logged_site(
     site: &Site,
@@ -871,9 +872,9 @@ pub(crate) fn cmd_ground(args: &[String]) -> Res {
 /// EXACTLY as the MCP `rigger_emit` tool does (both call [`mcpserver::emit_event`]).
 /// The store and graph are opened the way `rigger run` opens them - the namespaced
 /// per-project event store and the `graph.db` projector on the `conductor::STREAM`.
-/// A bad / non-object JSON payload, one whose shape the context-graph fold cannot apply, or a
-/// record whose id another author's kept record holds (both checked by the shared core before
-/// the append), is a clear error to stderr with a non-zero exit.
+/// A bad / non-object JSON payload, or a record the shared core's emit guard refuses before the
+/// append (`rigger::contextgraph::check_emit`, whose doc lists what it refuses), is a clear error
+/// to stderr with a non-zero exit.
 pub(crate) fn cmd_emit(args: &[String]) -> Res {
     // Optional `--spawn <id>`: stamp the emit with the EMITTING spawn's id
     // ([`META_SPAWN`](conductor::META_SPAWN)) at RECORD time. An agent's `rigger emit` is

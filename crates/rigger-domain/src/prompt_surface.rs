@@ -6,8 +6,10 @@
 //! from its own `prompt_groups()`, grouped by surface and in render order within one, so a
 //! surface's groups concatenate to its render; the binary crate's `all_groups()` collects every
 //! crate's list. This module holds the registry types, [`fill`] and [`debug_escaped`], and the
-//! domain's own texts: the spec critique prompt's and the composed system prompt's heading. It is
-//! pure and compiles in the `core` lane.
+//! domain's own texts: the spec critique prompt's, the composed system prompt's heading, the
+//! emit guard's obligation refusals, of a malformed `owed` and of a run's spawn writing the
+//! ledger, an open obligation's line with its overdue mark, and the watch's overdue-obligation
+//! signal name with its response. It is pure and compiles in the `core` lane.
 
 /// One sentence group of one class on one surface: `surface` names the renderer that prints it,
 /// `name` is its const's identifier and `text` is that const, whose `{slot}` placeholders
@@ -109,8 +111,51 @@ pub const CRITIQUE_RECORDED_FINDINGS: &str = "The findings already recorded for 
 pub const CRITIQUE_SPEC_TAIL: &str =
     "The spec under critique, `{spec_path}`, verbatim:\n\n{spec_text}";
 
+/// FRAMING: the emit guard's refusal of a `DecisionMade` whose `owed` is not an object of three
+/// strings (spec 138), the decision's id in `{id}` as its `Debug` form prints it between its
+/// quotes and the parse's account of the shape it met in `{why}`.
+pub const OBLIGATION_REFUSED_SHAPE: &str = "refusing to emit DecisionMade \"{id}\": its `owed` \
+     is not an obligation's shape, an object whose owner, reason and closes are strings: {why}";
+
+/// FRAMING: the emit guard's refusal of a `DecisionMade` whose `owed` leaves one of its three
+/// fields empty (spec 138), the decision's id in `{id}` as its `Debug` form prints it between
+/// its quotes and the first empty field's name in `{field}`.
+pub const OBLIGATION_REFUSED_EMPTY: &str = "refusing to emit DecisionMade \"{id}\": its `owed` \
+     {field} is empty, and an obligation names who owes it (owner), why (reason) and what closes \
+     it (closes), each a non-empty string";
+
+/// FRAMING: the emit guard's refusal of a run's spawn's record that writes the ledger of what is
+/// owed (spec 138): the record's type in `{type}`, its id in `{id}` as its `Debug` form prints it
+/// between its quotes, and the key it writes the ledger through in `{field}`: `owed`, which opens
+/// an obligation, or the `id` or `supersedes` (the replaced id) that names an open one.
+pub const OBLIGATION_REFUSED_SPAWN: &str = "refusing to emit {type} \"{id}\": a run's spawn \
+     wrote it, and its `{field}` writes the ledger of what is owed, which only the operator \
+     writes. A spawn records what it found as a decision or finding of its own, under an id no \
+     open obligation holds and carrying no `owed`.";
+
+/// FRAMING: one open obligation's line (spec 138): its age in whole seconds in `{age}`, its id in
+/// `{id}`, [`OBLIGATION_OVERDUE`] or nothing in `{overdue}`, and its owner, summary, reason and
+/// what closes it in `{owner}`, `{summary}`, `{reason}` and `{closes}`.
+pub const OBLIGATION_LINE: &str =
+    "{age}s {id}{overdue} {owner}: {summary} (why: {reason}; closes: {closes})";
+
+/// FRAMING: the mark [`OBLIGATION_LINE`] carries in `{overdue}` for an obligation older than the
+/// declared age bound (spec 138).
+pub const OBLIGATION_OVERDUE: &str = " OVERDUE";
+
+/// FRAMING: the name `rigger watch` prints an overdue obligation's anomaly under (spec 138), the
+/// watch skill naming it too.
+pub const OBLIGATION_OVERDUE_SIGNAL: &str = "obligation overdue";
+
+/// FRAMING: what the operator does about an overdue obligation (spec 138): the response
+/// `rigger watch` prints beside [`OBLIGATION_OVERDUE_SIGNAL`] and the watch skill names.
+pub const OBLIGATION_OVERDUE_RESPONSE: &str =
+    "do what it owes, then emit a `DecisionMade` whose `supersedes` names it";
+
 /// The domain's groups: the composed system prompt's heading, then the spec critique prompt's
-/// four in render order.
+/// four in render order, then the emit guard's three obligation refusals, of a malformed `owed`
+/// and of a spawn's record writing the ledger, then an open obligation's line and its overdue
+/// mark, then the watch's overdue-obligation signal name and its response.
 pub fn prompt_groups() -> &'static [Group] {
     crate::prompt_groups![
         "instructions::compose" => [INSTRUCTIONS_HEADING],
@@ -120,6 +165,13 @@ pub fn prompt_groups() -> &'static [Group] {
             CRITIQUE_RECORDED_FINDINGS,
             CRITIQUE_SPEC_TAIL,
         ],
+        "obligations::refuse_emit" => [
+            OBLIGATION_REFUSED_SHAPE,
+            OBLIGATION_REFUSED_EMPTY,
+            OBLIGATION_REFUSED_SPAWN,
+        ],
+        "obligations::line" => [OBLIGATION_LINE, OBLIGATION_OVERDUE],
+        "watch::detect" => [OBLIGATION_OVERDUE_SIGNAL, OBLIGATION_OVERDUE_RESPONSE],
     ]
 }
 
@@ -138,6 +190,13 @@ mod tests {
         ("CRITIQUE_RECORDED_FINDINGS", "CONTRACT"),
         ("CRITIQUE_SPEC_TAIL", "FRAMING"),
         ("INSTRUCTIONS_HEADING", "FRAMING"),
+        ("OBLIGATION_LINE", "FRAMING"),
+        ("OBLIGATION_OVERDUE", "FRAMING"),
+        ("OBLIGATION_OVERDUE_RESPONSE", "FRAMING"),
+        ("OBLIGATION_OVERDUE_SIGNAL", "FRAMING"),
+        ("OBLIGATION_REFUSED_EMPTY", "FRAMING"),
+        ("OBLIGATION_REFUSED_SHAPE", "FRAMING"),
+        ("OBLIGATION_REFUSED_SPAWN", "FRAMING"),
     ];
 
     registry_test!(

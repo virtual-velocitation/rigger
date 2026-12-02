@@ -95,6 +95,7 @@ pub use rigger_domain::hold_probe;
 pub use rigger_domain::instructions;
 pub use rigger_domain::ledger;
 pub use rigger_domain::metrics;
+pub use rigger_domain::obligations;
 pub use rigger_domain::progress;
 /// The binary crate's prompt texts and [`prompt_surface::all_groups`], every crate's registry
 /// groups (spec 121, criterion 16): see that module's own doc.

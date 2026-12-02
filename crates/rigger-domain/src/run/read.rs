@@ -94,17 +94,22 @@ pub fn read_run_at_head(
     Ok((run, head))
 }
 
-/// THE CURRENT RUN, READ ONCE: [`read_run`]'s slice of the current run
-/// ([`crate::run::current_run`]) and the run's id ([`crate::run::current_run_id`], empty when no
-/// run has started) - the one composition every one-shot command, the MCP tools and a step's
-/// run-scoped folds share.
+/// THE CURRENT RUN, READ ONCE: [`current_of`] over [`read_run`] - the one composition every
+/// one-shot command, the MCP tools and a step's run-scoped folds share.
 pub fn read_current_run(
     store: &dyn EventStore,
     stream: &str,
 ) -> Result<(Vec<Event>, String), Error> {
-    let read = read_run(store, stream)?;
-    let run_id = super::current_run_id(&read).unwrap_or_default();
-    Ok((super::current_run(&read).to_vec(), run_id))
+    Ok(current_of(&read_run(store, stream)?))
+}
+
+/// A run-stream read's slice of the current run ([`crate::run::current_run`]) and the run's id
+/// ([`crate::run::current_run_id`], empty when no run has started): what [`read_current_run`]
+/// answers, for a caller that folds the same read over more than the current run too, as
+/// `rigger watch`'s poll folds the open obligations over it.
+pub fn current_of(read: &[Event]) -> (Vec<Event>, String) {
+    let run_id = super::current_run_id(read).unwrap_or_default();
+    (super::current_run(read).to_vec(), run_id)
 }
 
 /// THE CURRENT RUN'S ID, READ ALONE: [`crate::run::current_run_id`] of the run's `RunStarted`,
@@ -247,7 +252,7 @@ mod tests {
     use crate::ingest::DERIVED_INDEX_TYPES;
     use crate::retention::{GenerationIngested, TYPE_GENERATION_INGESTED};
     use crate::test_support::{
-        ev, positions_of, types_of, CountedRead, HandBuiltLog, ReadCountingStore,
+        ev, positions_of, run_started, types_of, CountedRead, HandBuiltLog, ReadCountingStore,
         ReadsFailWhenArmed, SilentStore, ONE_SHOT_PERCEPTION_TYPES,
     };
     use std::sync::atomic::AtomicBool;
@@ -274,6 +279,40 @@ mod tests {
         let mut events: Vec<Event> = DERIVED_INDEX_TYPES.iter().map(|t| ev(t, "{}")).collect();
         events.push(entry(generation));
         events
+    }
+
+    /// THE CURRENT RUN OF A READ: `current_of` splits a read into its latest run's slice, from
+    /// that run's `RunStarted`, and the run's id; with no run started, the whole read and an empty
+    /// id.
+    #[test]
+    fn current_of_splits_a_read_into_its_latest_runs_slice_and_id() {
+        let (a, b) = (ev("A", "{}"), ev("B", "{}"));
+        let (r1, r2) = (run_started("r1", &[]), run_started("r2", &[]));
+        // (the case, the read, the slice, the id)
+        let cases: [(&str, Vec<Event>, Vec<Event>, &str); 4] = [
+            ("an empty read", vec![], vec![], ""),
+            (
+                "no run started",
+                vec![a.clone(), b.clone()],
+                vec![a.clone(), b.clone()],
+                "",
+            ),
+            (
+                "one run started",
+                vec![a.clone(), r1.clone(), b.clone()],
+                vec![r1.clone(), b.clone()],
+                "r1",
+            ),
+            (
+                "two runs started",
+                vec![r1.clone(), a.clone(), r2.clone(), b.clone()],
+                vec![r2.clone(), b.clone()],
+                "r2",
+            ),
+        ];
+        for (case, read, slice, id) in cases {
+            assert_eq!(current_of(&read), (slice, id.to_string()), "{case}");
+        }
     }
 
     /// READERS SKIP PERCEPTION, with a `RunStarted` before the entry: the run slice refuses the

@@ -18,6 +18,9 @@
 //! against a store that keeps changing while the process runs, which no synchronous single-call
 //! unit test can exercise by construction. That is the API-and-integration edge this file owns:
 //! the compiled `rigger watch` binary, driven for real, over real time, against a real store.
+//! Spec 138's overdue-obligation signal is driven through the same binary: its line printed past a
+//! declared age bound, over an obligation older than the current run, and its absence with no
+//! bound.
 //!
 //! NOT OWNED here: `watch::detect`/`Signal`/`Anomaly`/`WatchInputs`/`Dedup`/the threshold
 //! constants (`src/watch.rs`) - the pure domain core, exhaustively covered by the implementer's
@@ -616,4 +619,122 @@ fn watch_streaming_re_alerts_a_reject_recurrence_churn_count_on_each_increment()
 
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// WATCH RAISES AN OVERDUE OBLIGATION (spec 138), each line whole, through the real binary:
+/// `rigger watch --once` prints `obligation overdue: <id> - <obligations::line> (respond: ...)` for
+/// each obligation seeded past a declared `defaults.obligation_age_bound` of an hour, ordered by
+/// id; its age is the whole seconds between the folds just before and just after the call. It
+/// prints none for one a minute old within that bound or for one two hours old with the key
+/// absent. The poll folds the whole run read, so an obligation seeded before a later `RunStarted`
+/// is still raised, and over a bound the workflow states as no number it watches with no bound,
+/// prints no such line and exits 0.
+#[test]
+fn watch_once_prints_each_overdue_obligation_line_whole_across_a_later_run_and_none_unbounded() {
+    let hour = Some(Duration::from_secs(3600));
+    let bounded = "defaults:\n  obligation_age_bound: 3600\n";
+    // (the case, each obligation seeded with its age in seconds, whether a RunStarted follows
+    // them, the workflow, the bound the lines are rendered under, the ids raised in print order)
+    type Case<'a> = (
+        &'a str,
+        &'a [(&'a str, u64)],
+        bool,
+        &'a str,
+        Option<Duration>,
+        &'a [&'a str],
+    );
+    let cases: [Case; 5] = [
+        (
+            "two past a declared bound with no RunStarted, listed by id",
+            &[("o-2", 7200), ("o-1", 5400)],
+            false,
+            bounded,
+            hour,
+            &["o-1", "o-2"],
+        ),
+        (
+            "one a minute old within a declared bound",
+            &[("o-1", 60)],
+            false,
+            bounded,
+            hour,
+            &[],
+        ),
+        (
+            "one two hours old with the key absent",
+            &[("o-1", 7200)],
+            false,
+            "defaults:\n  max_retries: 3\n",
+            None,
+            &[],
+        ),
+        (
+            "one past a declared bound before a later RunStarted",
+            &[("o-1", 7200)],
+            true,
+            bounded,
+            hour,
+            &["o-1"],
+        ),
+        (
+            "one two hours old under a bound that is not a number",
+            &[("o-1", 7200)],
+            false,
+            "defaults:\n  obligation_age_bound: soon\n",
+            None,
+            &[],
+        ),
+    ];
+    for (case, seeds, run_follows, workflow, bound, raised) in cases {
+        let dir = temp_project();
+        let root = dir.path();
+        common::cli::init_event_log(root);
+        for (id, age) in seeds {
+            common::cli::seed_aged_obligation(
+                root,
+                id,
+                "renew the certificate",
+                Duration::from_secs(*age),
+            );
+        }
+        if run_follows {
+            seed_run_events(root, &[(rigger::run::TYPE_RUN_STARTED, r#"{"run":"r2"}"#)]);
+        }
+        common::workflow_probe::write_workflow(&root.join(rigger::config::RIGGER_DIR), workflow);
+
+        let early = std::time::SystemTime::now();
+        let lines = watch_once(root, case);
+        let late = std::time::SystemTime::now();
+        let printed: Vec<&str> = lines
+            .iter()
+            .filter(|l| l.starts_with("obligation overdue: "))
+            .map(String::as_str)
+            .collect();
+        let (first, last) = (
+            common::cli::open_obligations_at(root, early),
+            common::cli::open_obligations_at(root, late),
+        );
+        let folded = |at: &[rigger::obligations::Obligation], id: &str| {
+            at.iter().find(|o| o.id == id).unwrap().clone()
+        };
+        let expected: Vec<String> = raised
+            .iter()
+            .enumerate()
+            .map(|(at, id)| {
+                let head = format!("obligation overdue: {id} - ");
+                let detail = common::cli::obligation_line_at_printed_age(
+                    case,
+                    &folded(&first, id),
+                    &folded(&last, id),
+                    printed.get(at).and_then(|l| l.strip_prefix(head.as_str())),
+                    bound,
+                );
+                format!(
+                    "{head}{detail} (respond: do what it owes, then emit a `DecisionMade` whose \
+                     `supersedes` names it)"
+                )
+            })
+            .collect();
+        assert_eq!(printed, expected, "{case}");
+    }
 }

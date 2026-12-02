@@ -85,6 +85,10 @@ use rigger_domain::{code_facts, code_view, composed};
 mod graph_fixtures;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 #[allow(dead_code, unused_imports)]
+#[path = "../../../tests/common/fixtures/obligations.rs"]
+mod obligation_fixtures;
+#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
+#[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/page.rs"]
 mod page_fixtures;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
@@ -107,6 +111,7 @@ mod test_support {
     pub use crate::event_fixtures::*;
     pub use crate::fold_fixtures::*;
     pub use crate::graph_fixtures::*;
+    pub use crate::obligation_fixtures::*;
     pub use crate::page_fixtures::*;
     pub use crate::shown_fixtures::*;
     pub use crate::spawn_fixtures::*;

@@ -23367,8 +23367,9 @@ const WATCHING_DISCIPLINE_SKILL_NAMES: [&str; 3] = [
 /// this family, so a path-wiring bug specific to one of these three (`skill_source_rel`
 /// mapping a name to the wrong directory, or a registry entry silently dropped from the
 /// loop) would satisfy every existing binary-driving test and only show up here. This test
-/// also pins each skill's own runtime-interpolated content (the five signal names and the
-/// poll interval `rigger-watch-a-run` reads from `crate::watch`, the hung-holder/singleton
+/// also pins each skill's own runtime-interpolated content (the five signal names, the
+/// overdue-obligation signal with its response, and the poll interval `rigger-watch-a-run` reads
+/// from `crate::watch`, the hung-holder/singleton
 /// language `rigger-restore-the-dash` carries, and the finding-audit/infra-separation
 /// language `rigger-diagnose-churn` carries) all the way through the render-to-disk seam, not
 /// just the render function's own return value the unit tests already check in-process.
@@ -23396,6 +23397,15 @@ fn docs_renders_every_watching_discipline_skill_through_the_compiled_binary() {
     assert!(
         watch_a_run.contains("ARM") && watch_a_run.contains("rigger watch"),
         "rigger-watch-a-run on disk must tell the reader to ARM `rigger watch`; \
+         got:\n{watch_a_run}"
+    );
+    assert!(
+        watch_a_run.contains(
+            "It also prints an `obligation overdue` line for every open obligation older than the \
+             age bound `.rigger/workflow.yml` declares in `defaults.obligation_age_bound`, and its \
+             response: do what it owes, then emit a `DecisionMade` whose `supersedes` names it."
+        ),
+        "rigger-watch-a-run on disk must name the overdue-obligation signal and its response; \
          got:\n{watch_a_run}"
     );
 
@@ -32611,29 +32621,30 @@ fn run_spawns_the_worker_with_no_section_for_a_built_in_an_empty_same_named_file
     );
 }
 
-/// `rigger prime` opens with the instructions in force on the absent-db path, counting the
-/// operator files that shadow no built-in: here there are none.
+/// `rigger prime` names the instructions in force after what is owed on the absent-db path,
+/// counting the operator files that shadow no built-in: here there are none.
 #[test]
-fn prime_first_line_names_the_instructions_in_force_on_the_absent_db_path() {
+fn prime_names_the_instructions_in_force_after_what_is_owed_on_the_absent_db_path() {
     let proj = temp_project();
     assert_eq!(
-        common::cli::prime_first_line(proj.path(), &[]).as_deref(),
+        common::cli::prime_in_force_line(proj.path(), &[]).as_deref(),
         Some(common::fixtures::BUILT_INS_ONLY_IN_FORCE_LINE),
         "with no operator files the parenthetical is omitted"
     );
 }
 
-/// `rigger prime` opens with the instructions in force on the recent-decisions path too,
-/// counting the operator files that shadow no built-in (both of them here), and keeps the
+/// `rigger prime` names the instructions in force after what is owed on the recent-decisions path
+/// too, counting the operator files that shadow no built-in (both of them here), and keeps the
 /// recent-decisions heading next.
 #[test]
-fn prime_first_line_names_the_instructions_in_force_on_the_recent_decisions_path() {
+fn prime_names_the_instructions_in_force_after_what_is_owed_on_the_recent_decisions_path() {
     let proj = temp_store_project();
     let root = proj.path();
     common::cli::write_operator_layer(root, &common::fixtures::house_and_team_operator_layer());
     let (out, err, ok) = run_rigger(root, &["prime"]);
     assert!(ok, "`rigger prime` must succeed; stderr:\n{err}");
     let mut lines = out.lines();
+    assert_eq!(lines.next(), Some("nothing owed"), "got:\n{out}");
     assert_eq!(
         lines.next(),
         Some(
@@ -32646,6 +32657,274 @@ fn prime_first_line_names_the_instructions_in_force_on_the_recent_decisions_path
         lines.next(),
         Some("# Rigger: recent decisions"),
         "got:\n{out}"
+    );
+}
+
+/// RIGGER PRIME COUNTS WHAT IS OWED (spec 138), operator-facing: given one project taken step by
+/// step, when the operator's session starts `rigger prime` after each step, then outside a run its
+/// stdout opens with what is owed, then the in-force line, then the decisions block: `nothing
+/// owed` over no store, over a log holding a decision and no obligation, and once the one open
+/// obligation is closed; `open obligations: 1 - rigger owed lists them` with one open and no
+/// bound. Once `.rigger/workflow.yml` declares `defaults.obligation_age_bound: 3600` the count
+/// judges each open obligation by it: `1 (0 overdue)` for a fresh one, `2 (1 overdue)` beside one
+/// seeded two hours back through `seed_aged_obligation`, `1 (1 overdue)` once the fresh one is
+/// closed, `2 (2 overdue)` once a later run has started and a second is seeded two hours back in
+/// it, and over a bound that is not a number the count with no overdue part, as with no bound.
+/// Inside a run
+/// (`SPAWN_ENV`, or a gate's channel) over the log holding no obligation, its stdout is the
+/// in-force line then the decisions block, as before spec 138. Over the store's `events.db` then
+/// overwritten with bytes that are not a database, its stdout is the in-force line alone, and it
+/// exits non-zero with stderr carrying SQLite's `file is not a database`.
+#[test]
+fn prime_outside_a_run_opens_with_what_is_owed_then_the_instructions_in_force() {
+    use common::fixtures::{obligation, BUILT_INS_ONLY_IN_FORCE_LINE, NOT_A_DATABASE};
+    let dir = temp_project();
+    let root = dir.path();
+    let workflow = root
+        .join(rigger::config::RIGGER_DIR)
+        .join(rigger::config::WORKFLOW_FILE);
+    let emit = |body: serde_json::Value| common::cli::emit(root, "DecisionMade", &body.to_string());
+    let two_hours = Duration::from_secs(7200);
+    let closed_three =
+        "- o-3-done: tagged the release\n- o-1-done: rotated the key\n- d-1: chose one\n";
+    let opened = |count: &str, decisions: &str| {
+        format!("{count}\n{BUILT_INS_ONLY_IN_FORCE_LINE}\n# Rigger: recent decisions\n{decisions}")
+    };
+    let inside =
+        format!("{BUILT_INS_ONLY_IN_FORCE_LINE}\n# Rigger: recent decisions\n- d-1: chose one\n");
+    let spawn = [(rigger::driver::SPAWN_ENV, "s-1")];
+    let channel = [(rigger::gate_channel::GATE_SOCKET_ENV, "/nowhere/gate.sock")];
+    // (the case, the step taken before the call, the environment prime runs in, its stdout)
+    type Case<'a> = (
+        &'a str,
+        Box<dyn Fn() + 'a>,
+        &'a [(&'a str, &'a str)],
+        String,
+    );
+    let cases: [Case; 11] = [
+        (
+            "no store",
+            Box::new(|| {}),
+            &[],
+            format!(
+                "nothing owed\n{BUILT_INS_ONLY_IN_FORCE_LINE}\n# Rigger: no decisions recorded yet \
+                 (run `rigger run` to start).\n"
+            ),
+        ),
+        (
+            "a store holding a decision and no obligation",
+            Box::new(|| {
+                common::cli::init_event_log(root);
+                emit(serde_json::json!({"id": "d-1", "summary": "chose one"}));
+            }),
+            &[],
+            opened("nothing owed", "- d-1: chose one\n"),
+        ),
+        (
+            "the same log inside a run's spawn",
+            Box::new(|| {}),
+            &spawn,
+            inside.clone(),
+        ),
+        (
+            "the same log beside a gate's channel",
+            Box::new(|| {}),
+            &channel,
+            inside.clone(),
+        ),
+        (
+            "one obligation open and no bound",
+            Box::new(|| emit(obligation("o-1", "rotate the key"))),
+            &[],
+            opened(
+                "open obligations: 1 - rigger owed lists them",
+                "- d-1: chose one\n",
+            ),
+        ),
+        (
+            "that obligation closed",
+            Box::new(|| {
+                emit(serde_json::json!(
+                    {"id": "o-1-done", "summary": "rotated the key", "supersedes": "o-1"}
+                ))
+            }),
+            &[],
+            opened(
+                "nothing owed",
+                "- o-1-done: rotated the key\n- d-1: chose one\n",
+            ),
+        ),
+        (
+            "a bound of 3600 and one fresh obligation",
+            Box::new(|| {
+                std::fs::write(&workflow, "defaults:\n  obligation_age_bound: 3600\n").unwrap();
+                emit(obligation("o-3", "tag the release"));
+            }),
+            &[],
+            opened(
+                "open obligations: 1 (0 overdue) - rigger owed lists them",
+                "- o-1-done: rotated the key\n- d-1: chose one\n",
+            ),
+        ),
+        (
+            "a second obligation seeded two hours back",
+            Box::new(|| {
+                common::cli::seed_aged_obligation(root, "o-2", "renew the certificate", two_hours)
+            }),
+            &[],
+            opened(
+                "open obligations: 2 (1 overdue) - rigger owed lists them",
+                "- o-1-done: rotated the key\n- d-1: chose one\n",
+            ),
+        ),
+        (
+            "the fresh obligation closed",
+            Box::new(|| {
+                emit(serde_json::json!(
+                    {"id": "o-3-done", "summary": "tagged the release", "supersedes": "o-3"}
+                ))
+            }),
+            &[],
+            opened(
+                "open obligations: 1 (1 overdue) - rigger owed lists them",
+                closed_three,
+            ),
+        ),
+        (
+            "a later run started and an obligation seeded two hours back in it",
+            Box::new(|| {
+                common::cli::seed_run_events(
+                    root,
+                    &[(rigger::run::TYPE_RUN_STARTED, r#"{"run":"r2"}"#)],
+                );
+                common::cli::seed_aged_obligation(root, "o-4", "rotate the token", two_hours);
+            }),
+            &[],
+            opened(
+                "open obligations: 2 (2 overdue) - rigger owed lists them",
+                closed_three,
+            ),
+        ),
+        (
+            "a workflow whose bound is not a number",
+            Box::new(|| {
+                std::fs::write(&workflow, "defaults:\n  obligation_age_bound: soon\n").unwrap();
+            }),
+            &[],
+            opened("open obligations: 2 - rigger owed lists them", closed_three),
+        ),
+    ];
+    for (case, step, envs, expected) in cases {
+        step();
+        assert_eq!(
+            common::cli::run_rigger_envs_ok(root, &["prime"], envs),
+            expected,
+            "{case}"
+        );
+    }
+
+    std::fs::write(
+        common::cli::rigger_file(root, "events.db"),
+        b"not a database, deliberately corrupted",
+    )
+    .unwrap();
+    let (out, err, ok) = run_rigger(root, &["prime"]);
+    assert_eq!(
+        (out, ok, err.contains(NOT_A_DATABASE)),
+        (format!("{BUILT_INS_ONLY_IN_FORCE_LINE}\n"), false, true),
+        "a store that is not a database: the in-force line alone, then the error; stderr:\n{err}"
+    );
+}
+
+/// NOT A PEER DECISION (spec 138), operator-facing: given a log whose records are emitted from
+/// the operator's shell, when a spawn's session starts `rigger prime` (`SPAWN_ENV` set), then its
+/// decisions block lists the decisions and never an obligation: over an obligation alone, `(none
+/// yet)`; beside an obligation, the one decision; and at prime's bound, ten decisions with an obligation recorded after them, all ten
+/// newest first - the obligation is left out before the ten newest are taken, never counted among
+/// them.
+#[test]
+fn prime_inside_a_run_lists_the_decisions_and_never_an_obligation() {
+    use common::fixtures::{
+        numbered_decision, numbered_decision_line, obligation, BUILT_INS_ONLY_IN_FORCE_LINE,
+    };
+    // (the case, the records emitted in order, the decisions block's lines)
+    let cases: [(&str, Vec<serde_json::Value>, Vec<String>); 3] = [
+        (
+            "an obligation alone",
+            vec![obligation("o-1", "an owed step")],
+            vec!["(none yet)".to_string()],
+        ),
+        (
+            "an obligation then a decision",
+            vec![
+                obligation("o-1", "an owed step"),
+                serde_json::json!({"id": "d-one", "summary": "a decision"}),
+            ],
+            vec!["- d-one: a decision".to_string()],
+        ),
+        (
+            "ten decisions then an obligation",
+            (1..=10)
+                .map(numbered_decision)
+                .chain([obligation("o-1", "an owed step")])
+                .collect(),
+            (1..=10).rev().map(numbered_decision_line).collect(),
+        ),
+    ];
+    for (case, bodies, lines) in cases {
+        let proj = temp_store_project();
+        let root = proj.path();
+        for body in bodies {
+            common::cli::emit(root, "DecisionMade", &body.to_string());
+        }
+        assert_eq!(
+            common::cli::run_rigger_envs_ok(
+                root,
+                &["prime"],
+                &[(rigger::driver::SPAWN_ENV, "s-1")]
+            ),
+            format!(
+                "{BUILT_INS_ONLY_IN_FORCE_LINE}\n{}\n{}\n",
+                rigger::prompt_surface::PRIME_DECISIONS_HEADER,
+                lines.join("\n")
+            ),
+            "{case}"
+        );
+    }
+}
+
+/// NOT A PEER DECISION (spec 138), at both peer surfaces of the built binary: given obligation
+/// `o-1` and decision `d-old` recorded with `rigger emit` before a run starts, then in the run a
+/// closer of `o-1` carrying no `owed`, obligation `o-2`, a closer of `o-2` carrying `owed` and
+/// decision `d-new`, when the operator runs `rigger peers` and an agent calls `rigger_peers` in a
+/// live `rigger mcp` session, then both list the closer carrying no `owed` and the two decisions,
+/// `d-old` HISTORICAL and the rest LIVE, and no record carrying `owed`.
+#[test]
+fn both_peer_surfaces_leave_out_every_obligation_and_keep_its_plain_closer() {
+    use common::fixtures::{peer_log, PEER_LOG_LINES};
+    let dir = temp_store_project();
+    let root = dir.path();
+    let emit_each = |bodies: Vec<serde_json::Value>| {
+        for body in bodies {
+            common::cli::emit(root, "DecisionMade", &body.to_string());
+        }
+    };
+    let (before, after) = peer_log();
+    emit_each(before);
+    seed_run_events(root, &[("RunStarted", r#"{"run":"r1","spec":"s.md"}"#)]);
+    emit_each(after);
+
+    let mut mcp = McpSession::start(root);
+    let tool = mcp.peers()["result"]["structuredContent"].clone();
+    mcp.finish_cleanly();
+    assert_eq!(
+        (run_rigger_ok(root, &["peers"]), tool),
+        (
+            format!("{}\n", PEER_LOG_LINES.join("\n")),
+            serde_json::json!({"records": PEER_LOG_LINES})
+        ),
+        "`rigger peers` and `rigger_peers` list the plain closer and the two decisions, labelled \
+         as without the drop, and no record carrying owed"
     );
 }
 
@@ -32747,7 +33026,7 @@ fn instructions_validate_and_prime_report_a_built_in_in_force_beside_a_near_name
         );
         assert_validate_names_the_shadowed_built_ins(root, &SHADOWING_LAYER_ADVISORIES[..1]);
         assert_eq!(
-            common::cli::prime_first_line(root, &[]).as_deref(),
+            common::cli::prime_in_force_line(root, &[]).as_deref(),
             Some(
                 "# Rigger instructions in force: engineering-principles, communication (+2 \
                  operator files) - see rigger instructions"
@@ -33259,5 +33538,216 @@ fn validate_warns_of_the_derived_events_left_and_names_the_delete_until_it_has_r
         bloat_lines(&after_err),
         [""; 0],
         "a store whose derived events are deleted draws no warning"
+    );
+}
+
+/// `rigger owed` in the project at `root`, whose store exists: its stdout is each obligation
+/// [`rigger::obligations::open`] folds over the run read, oldest first, rendered by
+/// [`rigger::obligations::line`] under `bound` at an age whole seconds between the folds just
+/// before and just after the call, then `tail`; the ids it lists are `open`, those whose line
+/// carries [`OBLIGATION_OVERDUE`](rigger_domain::prompt_surface::OBLIGATION_OVERDUE) are
+/// `overdue`; and the store holds as many events after the call as before.
+fn assert_owed(
+    root: &Path,
+    case: &str,
+    open: &[&str],
+    overdue: &[&str],
+    bound: Option<Duration>,
+    tail: &[String],
+) {
+    use common::cli::{obligation_line_at_printed_age, open_obligations_at};
+    use rigger_domain::prompt_surface::OBLIGATION_OVERDUE;
+    let events = || -> i64 {
+        common::cli::rigger_db(root, "events.db")
+            .query_row("SELECT COUNT(*) FROM events", [], |row| row.get(0))
+            .unwrap()
+    };
+    let before = events();
+    let early = std::time::SystemTime::now();
+    let out = run_rigger_ok(root, &["owed"]);
+    let late = std::time::SystemTime::now();
+    let (first, last) = (
+        open_obligations_at(root, early),
+        open_obligations_at(root, late),
+    );
+    let printed: Vec<&str> = out.lines().collect();
+    let mut expected = String::new();
+    for (at, (first, last)) in first.iter().zip(&last).enumerate() {
+        let line =
+            obligation_line_at_printed_age(case, first, last, printed.get(at).copied(), bound);
+        expected.push_str(&format!("{line}\n"));
+    }
+    for tail in tail {
+        expected.push_str(&format!("{tail}\n"));
+    }
+    let marked = first
+        .iter()
+        .zip(&printed)
+        .filter(|(o, line)| line.contains(&format!(" {}{OBLIGATION_OVERDUE} ", o.id)))
+        .map(|(o, _)| o.id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        (
+            first.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(),
+            marked,
+            out,
+            events()
+        ),
+        (open.to_vec(), overdue.to_vec(), expected, before),
+        "{case}"
+    );
+}
+
+/// RIGGER OWED LISTS WHAT IS OWED (spec 138): given a project with no store, `rigger owed` prints
+/// `nothing owed` alone and creates none. Over a store, step by step, it prints each open
+/// obligation through `obligations::line`, oldest first, or `nothing owed`, then the bound line:
+/// the no-bound line with nothing emitted, and after two obligations and a closer for the first;
+/// with `defaults.obligation_age_bound: 3600`, the bound line, the obligation seeded two hours
+/// back through `insert_aged_rows` marked OVERDUE and the fresh one not; and over a workflow whose
+/// bound is not a number, the unreadable line naming the read's error, with nothing marked. No call
+/// changes the store's event count. Over a workflow whose YAML does not parse, store resolution
+/// refuses first: the call fails with that refusal on stderr and prints nothing.
+#[test]
+fn rigger_owed_lists_each_open_obligation_then_the_age_bound_line() {
+    use common::fixtures::obligation;
+    let bare = temp_project();
+    assert_eq!(
+        (
+            run_rigger_ok(bare.path(), &["owed"]),
+            bare.path().join(".rigger").join("events.db").exists()
+        ),
+        ("nothing owed\n".to_string(), false),
+        "no store: `nothing owed` alone, and no store made"
+    );
+
+    let dir = temp_project();
+    let root = dir.path();
+    common::cli::init_event_log(root);
+    let rigger_dir = root.join(rigger::config::RIGGER_DIR);
+    let workflow = rigger_dir.join(rigger::config::WORKFLOW_FILE);
+    let nothing = "nothing owed".to_string();
+    let no_bound = "no obligation age bound declared (defaults.obligation_age_bound in \
+                    .rigger/workflow.yml): nothing is marked overdue"
+        .to_string();
+    let hour = Some(Duration::from_secs(3600));
+    let bound_line = "an obligation older than 3600s is overdue (defaults.obligation_age_bound \
+                      in .rigger/workflow.yml)"
+        .to_string();
+    let emit = |body: serde_json::Value| common::cli::emit(root, "DecisionMade", &body.to_string());
+    // (the case, the step taken before the call, the ids listed, those marked overdue, the bound
+    // they are judged by, the lines after them, read once the step is taken)
+    type After<'a, T> = Box<dyn Fn() -> T + 'a>;
+    type Case<'a> = (
+        &'a str,
+        After<'a, ()>,
+        &'a [&'a str],
+        &'a [&'a str],
+        Option<Duration>,
+        After<'a, Vec<String>>,
+    );
+    let cases: [Case; 4] = [
+        (
+            "a store with nothing emitted",
+            Box::new(|| {}),
+            &[],
+            &[],
+            None,
+            Box::new(|| vec![nothing.clone(), no_bound.clone()]),
+        ),
+        (
+            "two obligations and a closer for the first",
+            Box::new(|| {
+                emit(obligation("o-1", "rotate the key"));
+                emit(obligation("o-2", "tag the release"));
+                emit(serde_json::json!(
+                    {"id": "o-1-done", "summary": "rotated the key", "supersedes": "o-1"}
+                ));
+            }),
+            &["o-2"],
+            &[],
+            None,
+            Box::new(|| vec![no_bound.clone()]),
+        ),
+        (
+            "a bound of 3600 and an obligation seeded two hours back",
+            Box::new(|| {
+                common::cli::seed_aged_obligation(
+                    root,
+                    "o-3",
+                    "renew the certificate",
+                    Duration::from_secs(7200),
+                );
+                std::fs::write(&workflow, "defaults:\n  obligation_age_bound: 3600\n").unwrap();
+            }),
+            &["o-2", "o-3"],
+            &["o-3"],
+            hour,
+            Box::new(|| vec![bound_line.clone()]),
+        ),
+        (
+            "a workflow whose age bound is not a number",
+            Box::new(|| {
+                std::fs::write(&workflow, "defaults:\n  obligation_age_bound: soon\n").unwrap()
+            }),
+            &["o-2", "o-3"],
+            &[],
+            None,
+            Box::new(|| {
+                vec![format!(
+                    "the obligation age bound could not be read from .rigger/workflow.yml: {}",
+                    rigger::config_store::read_scratch_defaults(&rigger_dir).unwrap_err()
+                )]
+            }),
+        ),
+    ];
+    for (case, step, open, overdue, bound, tail) in cases {
+        step();
+        assert_owed(root, case, open, overdue, bound, &tail());
+    }
+
+    // A workflow whose YAML does not parse fails earlier, at store resolution, which never falls
+    // back silently to another store: the call exits non-zero naming that refusal, prints no
+    // obligation and no bound line, and appends nothing.
+    std::fs::write(&workflow, "defaults: [\n").unwrap();
+    let before = common::cli::read_run_events(root).len();
+    let (out, err, ok) = run_rigger(root, &["owed"]);
+    assert_eq!(
+        (out, err, ok, common::cli::read_run_events(root).len()),
+        (
+            String::new(),
+            format!(
+                "rigger: {}\n",
+                rigger::config_store::read_store_config(&rigger_dir).unwrap_err()
+            ),
+            false,
+            before
+        ),
+        "a workflow that does not parse: store resolution's refusal alone, and nothing appended"
+    );
+}
+
+/// RIGGER OWED LISTS WHAT IS OWED (spec 138): `rigger owed` folds every decision `read_run` reads,
+/// not the current run's slice, so an obligation emitted before a later run's `RunStarted` still
+/// prints, oldest first, beside one emitted after it, then the no-bound line, and the call appends
+/// nothing.
+#[test]
+fn rigger_owed_lists_an_obligation_emitted_before_a_later_run_started() {
+    use common::fixtures::obligation;
+    let dir = temp_project();
+    let root = dir.path();
+    common::cli::init_event_log(root);
+    let emit = |id: &str, summary: &str| {
+        common::cli::emit(root, "DecisionMade", &obligation(id, summary).to_string())
+    };
+    emit("o-1", "rotate the key");
+    common::cli::seed_run_events(root, &[(rigger::run::TYPE_RUN_STARTED, r#"{"run":"r2"}"#)]);
+    emit("o-2", "tag the release");
+    assert_owed(
+        root,
+        "an obligation on each side of a later RunStarted",
+        &["o-1", "o-2"],
+        &[],
+        None,
+        &[rigger::prompt_surface::OWED_NO_BOUND.to_string()],
     );
 }

@@ -188,6 +188,10 @@ mod no_os_kill_audit;
 // Unix only: it pins the unix signal helpers.
 #[cfg(unix)]
 mod no_os_kill_test_helper_periphery;
+mod obligation_bound_periphery;
+mod obligation_emit_periphery;
+mod obligation_fold_periphery;
+mod obligation_writer_periphery;
 mod one_path_is_one_event_periphery;
 mod one_shot_reads_periphery;
 mod os_home_boundary;

@@ -709,6 +709,23 @@ pub struct Candidate {
     pub file: String,
 }
 
+/// The decision a `DecisionMade`'s `supersedes` names: `None` for an empty one, as an absent
+/// `supersedes` reads, so it never names a decision whose id is empty. The one rule both folds of
+/// the record read: the graph's `SUPERSEDES` edge and the open fold of what is owed
+/// ([`crate::obligations::open`]).
+pub fn superseded(supersedes: &str) -> Option<&str> {
+    (!supersedes.is_empty()).then_some(supersedes)
+}
+
+/// The field a payload parse error's `path` names: `None` at the payload's root, which
+/// `serde_path_to_error` prints as `.`. The one reading the fold's shape judge
+/// (`check_fold_payload`) and the obligation step's shape check
+/// ([`crate::obligations::refuse_emit`]) each word their refusal around.
+pub fn path_field(path: &serde_path_to_error::Path) -> Option<String> {
+    let field = path.to_string();
+    (field != ".").then_some(field)
+}
+
 // Event type discriminators carried in Event.type_.
 pub const TYPE_DECISION_MADE: &str = "DecisionMade";
 pub const TYPE_FILE_TOUCHED: &str = "FileTouched";

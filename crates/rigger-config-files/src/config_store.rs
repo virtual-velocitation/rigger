@@ -1589,6 +1589,41 @@ mod tests {
                 "an absent defaults.max_retries must default to 0 (the fall-back-to-3 sentinel)",
             );
         };
+        /// Spec 138 THE AGE BOUND: `defaults.obligation_age_bound` parses as integer seconds and
+        /// is 0 when absent, and `obligations::bound` reads absent and 0 as no bound and `n` as
+        /// `n` seconds.
+        obligation_age_bound_parses_and_bound_reads_absent_and_zero_as_no_bound: {
+            // (the case, the workflow YAML, the parsed key, the bound)
+            let cases = [
+                ("an absent key", "{}", 0, None),
+                ("0", "defaults:\n  obligation_age_bound: 0\n", 0, None),
+                (
+                    "1",
+                    "defaults:\n  obligation_age_bound: 1\n",
+                    1,
+                    Some(std::time::Duration::from_secs(1)),
+                ),
+                (
+                    "3600",
+                    "defaults:\n  obligation_age_bound: 3600\n",
+                    3600,
+                    Some(std::time::Duration::from_secs(3600)),
+                ),
+            ];
+            for (case, yaml, key, bound) in cases {
+                assert_parsed(
+                    yaml,
+                    |w| {
+                        (
+                            w.defaults.obligation_age_bound,
+                            rigger_domain::obligations::bound(&w.defaults),
+                        )
+                    },
+                    (key, bound),
+                    case,
+                );
+            }
+        };
         /// `build.wrapper` / `build.cache_dir` are retired keys no run reads, kept as fields so a
         /// workflow still carrying them parses and `Config::validate` refuses a non-empty value
         /// naming the line to delete. An omitted `build:` section (the common case)

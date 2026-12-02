@@ -3496,8 +3496,8 @@ pub struct Deps<'a> {
     /// wired graph it could not make. The composition root wires it to stderr.
     pub log: &'a (dyn Fn(&str) + Sync),
     /// THE ONE EMIT GUARD every emit surface runs: judges an event an agent's spawn emits, built
-    /// with its stamps, against the store BEFORE it is appended, answering why it refuses a
-    /// payload the fold cannot apply or a record whose id another seat holds. Injected because
+    /// with its stamps, against the store BEFORE it is appended, answering why it refuses one;
+    /// its home's doc is the one list of what it refuses. Injected because
     /// its home, the graph adapter's `contextgraph::check_emit`, is a crate the conductor may not
     /// name (the dependency direction the boundary audit enforces): the composition root binds it.
     pub check_emit: &'a EmitGuard,
@@ -4767,11 +4767,10 @@ impl RunCtx<'_> {
     /// THE AGENT EMIT: an event an agent's spawn emits through the driver's in-process emit
     /// callback - built like [`emit_meta`](RunCtx::emit_meta) with the spawn's `stamps`,
     /// then judged by the one emit guard every emit surface runs ([`Deps::check_emit`]) before it
-    /// is appended. A payload the fold cannot apply, or a record whose id another seat holds,
-    /// lands nothing, and the refusal is the callback's error, so it is the spawn's, marked
-    /// with [`EMIT_REFUSED_MARKER`]: the implementer's attempt is charged with it, and every
-    /// other author's spawn re-runs once told why ([`rerun_once_on_refusal`]); neither is rerun
-    /// as infra. A store fault appending it reaches the spawn as its text alone, its
+    /// is appended. A record the guard refuses lands nothing, and the refusal is the callback's
+    /// error, so it is the spawn's, marked with [`EMIT_REFUSED_MARKER`]: the implementer's
+    /// attempt is charged with it, and every other author's spawn re-runs once told why
+    /// ([`rerun_once_on_refusal`]); neither is rerun as infra. A store fault appending it reaches the spawn as its text alone, its
     /// [`infra_fault`] marker stripped: the agent and the driver read the store's words, and the
     /// spawn's failure is handled as the driver's own error.
     fn emit_agent(
@@ -7897,12 +7896,12 @@ impl RunCtx<'_> {
                     // UnitFailed and no remediation, so the step ends once every in-flight
                     // spawn is parked and a later step over the log replays the result.
                     Err(e) if is_parked(&e) => return Err(e),
-                    // A record this spawn emitted that the emit guard refused (a payload the
-                    // fold cannot apply, an id another seat holds) is a defect in what the
-                    // attempt printed, not an outage: an uncharged rerun would reprint it. It is
-                    // charged like a review reject - CAUSE_REJECT already covers "this unit's
-                    // output was refused" - and the refusal rides into the next attempt's
-                    // prompt, so the agent learns why. An implementer's edits are committed as the
+                    // A record this spawn emitted that the emit guard refused
+                    // ([`Deps::check_emit`]) is a defect in what the attempt printed, not an
+                    // outage: an uncharged rerun would reprint it. It is charged like a review
+                    // reject - CAUSE_REJECT already covers "this unit's output was refused" -
+                    // and the refusal rides into the next attempt's prompt, so the agent learns
+                    // why. An implementer's edits are committed as the
                     // attempt's checkpoint, as a gate failure's are before its gates run, so the
                     // UnitFailed below carries that sha and an escalation's teardown keeps them; a
                     // producer's tree is never checkpointed, as only the commits it makes land.
@@ -9896,8 +9895,8 @@ impl RunCtx<'_> {
     /// lane reruns the review uncharged under its F3 infra retry in the next ordinal's window
     /// and halts on infrastructure past the taxonomy's infra limit.
     ///
-    /// A spawn whose record the emit guard refused (a line the fold cannot apply, or an id
-    /// another seat holds) is the reviewer's own defect, not infra: it re-runs once at the
+    /// A spawn whose record the emit guard refused ([`Deps::check_emit`]) is the reviewer's own
+    /// defect, not infra: it re-runs once at the
     /// window's next id with the refusal after its prompt ([`RefusedRecord`]), so the reviewer
     /// reads why; a second refusal, or one at the window's last id, takes the stage error below,
     /// its text unmarked.
@@ -15027,8 +15026,8 @@ fn review_evidence(reason: &str) -> BTreeMap<String, String> {
 ///   a review verdict), and a producer's own commit touching a path outside its output
 ///   (spec 88 criterion 4: the conductor's OWN scope check refuses the unit's output,
 ///   the same kind of refusal a review verdict is), and a record the implementer emitted
-///   that the emit guard refused (a payload the fold cannot apply, an id another seat
-///   holds: the guard refuses the unit's output the same way).
+///   that the emit guard refused ([`Deps::check_emit`]: the guard refuses the unit's output
+///   the same way).
 /// - [`CAUSE_INTEGRATE_CONFLICT`]: the merge landed cleanly but the POST-MERGE re-gate
 ///   went red - a batch-mate's already-integrated change combined into a broken tree -
 ///   or a producer's cherry-pick of its output conflicted with a concurrent operator

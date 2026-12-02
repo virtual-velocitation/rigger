@@ -73,7 +73,7 @@ fn a_bare_rigger_exec_form_hook_runs_the_binary_path_holds() {
             "the session-start hook",
             hooks::install_session_start(b"", hooks::PRIME_COMMAND).unwrap(),
             "SessionStart",
-            "# Rigger",
+            "nothing owed\n# Rigger",
         ),
         (
             "the grep guard",

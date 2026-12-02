@@ -261,8 +261,8 @@ pub fn assert_validate_names_the_shadowed_built_ins(root: &Path, advisories: &[&
 /// Assert that over `root`, whose operator layer replaces the communication built-in, switches the
 /// working-discipline built-in off and adds one file that shadows nothing, `rigger instructions`
 /// prints each built-in with its state, `rigger validate` warns once per shadowed built-in on a
-/// success exit with the same lines on the repeat, and `rigger prime` opens with the built-ins in
-/// force and the unshadowed file count.
+/// success exit with the same lines on the repeat, and `rigger prime`, after its count line, names
+/// the built-ins in force and the unshadowed file count.
 pub fn assert_reporters_name_the_shadowing_layer_states(root: &Path) {
     use super::fixtures::SHADOWING_LAYER_ADVISORIES;
     assert_instructions_render_the_shadowing_layer(root, &[]);
@@ -272,13 +272,24 @@ pub fn assert_reporters_name_the_shadowing_layer_states(root: &Path) {
     assert_prime_names_the_shadowing_layer_states(root, &[]);
 }
 
-/// The first line `rigger prime` prints run in `cwd` ([`run_rigger_ok`]): the instructions in
-/// force.
-pub fn prime_first_line(cwd: &Path, envs: &[(&str, &str)]) -> Option<String> {
-    run_rigger_envs_ok(cwd, &["prime"], envs)
-        .lines()
-        .next()
-        .map(str::to_string)
+/// The instructions-in-force line `rigger prime` prints run in `cwd` with `envs` set
+/// ([`run_rigger_envs_ok`]), over a log holding no open obligation: its first line inside a run (a
+/// [`RUN_MARKERS`](super::RUN_MARKERS) variable among `envs`), and outside one the line after
+/// `nothing owed`, which it asserts prime opens with.
+pub fn prime_in_force_line(cwd: &Path, envs: &[(&str, &str)]) -> Option<String> {
+    let out = run_rigger_envs_ok(cwd, &["prime"], envs);
+    let mut lines = out.lines();
+    if !envs
+        .iter()
+        .any(|(name, _)| super::RUN_MARKERS.contains(name))
+    {
+        assert_eq!(
+            lines.next(),
+            Some("nothing owed"),
+            "outside a run `rigger prime` opens with what is owed; stdout:\n{out}"
+        );
+    }
+    lines.next().map(str::to_string)
 }
 
 /// A reporter assertion: it runs one instruction reporter (`rigger prime`, `rigger instructions`)
@@ -373,13 +384,13 @@ pub fn assert_instructions_render_the_shadowing_layer(cwd: &Path, envs: &[(&str,
     );
 }
 
-/// `rigger prime` run in `cwd` opens with the in-force line of the named-entry fixture
-/// (`shadowing_operator_layer`) its project holds.
+/// `rigger prime` run in `cwd` prints the in-force line of the named-entry fixture
+/// (`shadowing_operator_layer`) its project holds ([`prime_in_force_line`]).
 pub fn assert_prime_names_the_shadowing_layer_states(cwd: &Path, envs: &[(&str, &str)]) {
     assert_eq!(
-        prime_first_line(cwd, envs).as_deref(),
+        prime_in_force_line(cwd, envs).as_deref(),
         Some(super::fixtures::SHADOWING_LAYER_IN_FORCE_LINE),
-        "`rigger prime` opens with the built-ins in force and the unshadowed file count"
+        "`rigger prime` names the built-ins in force and the unshadowed file count"
     );
 }
 
@@ -1281,6 +1292,83 @@ pub fn read_run_events(root: &Path) -> Vec<Event> {
     })
 }
 
+/// When `root`'s on-disk run stream recorded the first event whose id is
+/// [`OBLIGATION_ID`](super::fixtures::OBLIGATION_ID).
+pub fn obligation_recorded_at(root: &Path) -> SystemTime {
+    read_run_events(root)
+        .into_iter()
+        .find(|e| e.decode::<serde_json::Value>().unwrap()["id"] == super::fixtures::OBLIGATION_ID)
+        .unwrap()
+        .recorded_at
+}
+
+/// The open obligations [`rigger::obligations::open`] folds at `now` over the run read of
+/// `root`'s on-disk log.
+pub fn open_obligations_at(root: &Path, now: SystemTime) -> Vec<rigger::obligations::Obligation> {
+    with_run_store(root, |store| {
+        rigger::obligations::open(
+            &rigger::run::read::read_run(store, rigger::conductor::STREAM).unwrap(),
+            now,
+        )
+    })
+}
+
+/// `first` rendered by [`rigger::obligations::line`] under `bound` at the whole-second age that
+/// `printed`, the text of a printed line from its age on, opens with (`first`'s own age when
+/// `printed` is absent or names none), once that age lies between `first`'s, folded just before
+/// the call that printed it, and `last`'s, the same obligation folded just after.
+pub fn obligation_line_at_printed_age(
+    case: &str,
+    first: &rigger::obligations::Obligation,
+    last: &rigger::obligations::Obligation,
+    printed: Option<&str>,
+    bound: Option<Duration>,
+) -> String {
+    let age = printed
+        .and_then(|printed| printed.split_once("s "))
+        .and_then(|(secs, _)| secs.parse().ok())
+        .unwrap_or(first.age.as_secs());
+    assert!(
+        first.age.as_secs() <= age && age <= last.age.as_secs(),
+        "{case}: the printed age {age}s of {} lies outside [{}s, {}s]",
+        first.id,
+        first.age.as_secs(),
+        last.age.as_secs()
+    );
+    let aged = rigger::obligations::Obligation {
+        age: Duration::from_secs(age),
+        ..first.clone()
+    };
+    rigger::obligations::line(&aged, bound)
+}
+
+/// `root`'s run stream as the compiled binary names it inside `events.db`.
+pub fn scoped_run_stream(root: &Path) -> String {
+    format!(
+        "{}{}",
+        Namespaced::prefix_for(&run_stream_identity(root)),
+        rigger::conductor::STREAM
+    )
+}
+
+/// Date the well-shaped obligation [`obligation`](super::fixtures::obligation) `id` of `summary`
+/// `age` before now on `root`'s run stream, at the revision after its newest (revision 1 on an
+/// empty stream), through [`insert_aged_rows`](super::fixtures::insert_aged_rows): the one way a
+/// test ages an obligation that a built binary, reading the real clock, folds.
+pub fn seed_aged_obligation(root: &Path, id: &str, summary: &str, age: Duration) {
+    let revision = read_run_events(root).last().map_or(1, |e| e.revision + 1);
+    super::fixtures::insert_aged_rows(
+        &rigger_file(root, "events.db"),
+        &scoped_run_stream(root),
+        &[(
+            revision,
+            rigger::contextgraph::TYPE_DECISION_MADE,
+            super::fixtures::obligation(id, summary).to_string(),
+            now_nanos() - age.as_nanos() as i64,
+        )],
+    );
+}
+
 /// The position of the newest event in `root`'s namespaced run stream ([`read_run_events`]).
 pub fn run_log_head(root: &Path) -> u64 {
     read_run_events(root).last().unwrap().position
@@ -1633,10 +1721,10 @@ pub fn pruned_from_the_rebuilt_graph(nodes: usize, edges: usize) -> String {
 /// How the stdout of a `rigger emit` that appended its event and folded it into `graph.db` ends.
 pub const EMIT_FOLDED_ENDING: &str = " and folded it into the context graph\n";
 
-/// The stdout of a `rigger emit` that appended its `DecisionMade` at `position` and folded it into
+/// The stdout of a `rigger emit` that appended its `typ` record at `position` and folded it into
 /// `graph.db` ([`EMIT_FOLDED_ENDING`]).
-pub fn emit_folded_line(position: u64) -> String {
-    format!("emitted DecisionMade (position {position}){EMIT_FOLDED_ENDING}")
+pub fn emit_folded_line(typ: &str, position: u64) -> String {
+    format!("emitted {typ} (position {position}){EMIT_FOLDED_ENDING}")
 }
 
 /// What `rigger setup` prints, exiting zero, when the transaction that seeds the `graph.db` cursor

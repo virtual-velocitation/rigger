@@ -18,6 +18,21 @@ pub fn dated_ago(event: Event, ago: u64) -> Event {
     event.with_valid_from(std::time::SystemTime::now() - std::time::Duration::from_secs(ago))
 }
 
+/// The `DecisionMade` payload of decision `d-{i:02}`, choosing `{i:02}`: one of the numbered
+/// decisions a test of `rigger prime`'s ten-decision bound records.
+pub fn numbered_decision(i: usize) -> serde_json::Value {
+    serde_json::json!({
+        "id": format!("d-{i:02}"),
+        "summary": format!("chose {i:02}"),
+        "governs": ["x.rs"],
+    })
+}
+
+/// The line `rigger prime` lists [`numbered_decision`] `i` as.
+pub fn numbered_decision_line(i: usize) -> String {
+    format!("- d-{i:02}: chose {i:02}")
+}
+
 /// An event of type `type_` whose payload is the UTF-8 bytes of `json`.
 pub fn ev(type_: &str, json: &str) -> Event {
     Event::new(type_, json.as_bytes().to_vec())

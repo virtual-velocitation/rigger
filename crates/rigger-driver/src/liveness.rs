@@ -395,8 +395,10 @@ pub fn is_stale(now: SystemTime, last_seen: SystemTime, max_wall_clock: Duration
 }
 
 /// Whether a silence is past a spawn's `max_wall_clock`: strictly above it, and never above a
-/// zero bound, which means "no bound". The one spelling of that rule, for the wall-clock
-/// [`is_stale`] and for every reading of [`silent_time`].
+/// zero bound, which means "no bound". The driver's one spelling of that rule, for the wall-clock
+/// [`is_stale`] and for every reading of [`silent_time`]; an obligation's age is judged by the
+/// same rule through `obligations::overdue` over `obligations::bound`, and this module's test
+/// table holds the two to one answer.
 pub fn past_bound(silent: Duration, bound: Duration) -> bool {
     !bound.is_zero() && silent > bound
 }
@@ -2053,9 +2055,12 @@ mod tests {
         assert_eq!(beat_times(&[]), Vec::<SystemTime>::new());
     }
 
-    /// A silence is past its bound strictly above it, and a zero bound is no bound.
+    /// A silence is past its bound strictly above it, and a zero bound is no bound: the rule
+    /// spec 138's obligation age bound states too, so each row holds `past_bound` and
+    /// `obligations::overdue` over the bound a workflow of those seconds declares to one answer.
     #[test]
     fn past_bound_is_strictly_above_a_bound_and_never_above_no_bound() {
+        use rigger_domain::{config::Defaults, obligations};
         for (case, silent, bound, past) in [
             ("one under", 59, 60, false),
             ("at the bound", 60, 60, false),
@@ -2063,9 +2068,17 @@ mod tests {
             ("no bound, however long the silence", 99_999, 0, false),
             ("no bound and no silence", 0, 0, false),
         ] {
+            let silent = Duration::from_secs(silent);
+            let declared = Defaults {
+                obligation_age_bound: bound,
+                ..Defaults::default()
+            };
             assert_eq!(
-                past_bound(Duration::from_secs(silent), Duration::from_secs(bound)),
-                past,
+                (
+                    past_bound(silent, Duration::from_secs(bound)),
+                    obligations::overdue(silent, obligations::bound(&declared)),
+                ),
+                (past, past),
                 "{case}"
             );
         }

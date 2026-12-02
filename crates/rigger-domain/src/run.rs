@@ -564,9 +564,10 @@ pub fn kept_holder<'e>(events: &'e [Event], id: &str) -> Option<&'e Event> {
 
 /// The graph-node id the projector folds a `DecisionMade` / `LessonLearned` / `ReviewFinding`
 /// event under: the `id` field of its JSON body (the exact key `contextgraph`'s fold reads,
-/// verbatim - a record id is never alias-resolved). `None` for a malformed body or a
-/// missing/empty id, so a corrupt event is skipped exactly as the projector's own fold skips
-/// it, never dropping an unrelated node.
+/// verbatim - a record id is never alias-resolved). `None` for a body that is not a JSON object,
+/// or whose `id` is missing, not a string or empty, so such an event names no node and never
+/// drops an unrelated one; the projector's fold also reads an array body by position, which this
+/// reader does not.
 pub fn graph_node_id(e: &Event) -> Option<String> {
     let body: serde_json::Value = serde_json::from_slice(&e.data).ok()?;
     let id = body.get("id")?.as_str()?;

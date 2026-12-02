@@ -64,6 +64,10 @@ pub struct DocsContext {
     /// (`name()`/`response()`) by the composition root so `rigger-watch-a-run`'s
     /// render never imports `crate::watch` directly.
     pub watch_signals: [WatchSignalFact; 5],
+    /// The `rigger watch` signal an open obligation past the declared age bound raises (spec
+    /// 138), its name and response read from `crate::watch::Signal::ObligationOverdue` by the
+    /// composition root like [`Self::watch_signals`]'.
+    pub obligation_signal: WatchSignalFact,
     /// The default `rigger watch` poll interval in seconds
     /// (`crate::watch::DEFAULT_INTERVAL_SECS`).
     pub watch_poll_interval_secs: u64,
@@ -1228,8 +1232,9 @@ fn render_handle_an_escalation_skill(ctx: &DocsContext) -> String {
 
 /// Render the `rigger-watch-a-run` skill (spec 69, criterion 1): the manual-look monitoring
 /// protocol for a launched run. The FIVE SIGNAL NAMES and each one's RESPONSE text are
-/// interpolated from `ctx.watch_signals`, and the poll interval from
-/// `ctx.watch_poll_interval_secs` - both populated by the composition root straight from
+/// interpolated from `ctx.watch_signals`, the overdue-obligation signal's from
+/// `ctx.obligation_signal`, and the poll interval from `ctx.watch_poll_interval_secs` - all
+/// populated by the composition root straight from
 /// `crate::watch::Signal` (`name()`/`response()`) and `crate::watch::DEFAULT_INTERVAL_SECS`,
 /// the exact values `rigger watch` itself prints on an anomaly line (`src/watch.rs`) - so
 /// this skill's own headline claim ("names the five signals each mapped to its response
@@ -1288,10 +1293,14 @@ fn render_watch_a_run_skill(ctx: &DocsContext) -> String {
                  store-integrity check of its own, into one printed line per anomaly. It also \
                  prints a line for every open hold no probe will end, driver or no driver, naming \
                  who resolves it (you, the orchestrator, first; a person once your fix has not \
-                 held) and its response. The manual look \
+                 held) and its response. It also prints an `{}` line for every open obligation \
+                 older than the age bound `.rigger/workflow.yml` declares in \
+                 `defaults.obligation_age_bound`, and its response: {}. The manual look \
                  above is the FALLBACK for when nothing is armed, exercised at least once per \
                  remediation cycle even while `rigger watch` is running.\n",
-                ctx.watch_poll_interval_secs
+                ctx.watch_poll_interval_secs,
+                ctx.obligation_signal.name,
+                ctx.obligation_signal.response
             ),
         ],
         "Do not make polling `git log` or `ps` by hand the PRIMARY view - a shell only shows \
@@ -1547,6 +1556,10 @@ mod tests {
                     response: "sentinel-response-frontier-stall".to_string(),
                 },
             ],
+            obligation_signal: WatchSignalFact {
+                name: "sentinel-signal-obligation-overdue".to_string(),
+                response: "sentinel-response-obligation-overdue".to_string(),
+            },
             watch_poll_interval_secs: 424_242,
             reject_recurrence_diagnose_threshold: 909_090,
             grep_guard_message: "sentinel grep-guard message".to_string(),
@@ -1558,7 +1571,7 @@ mod tests {
     }
 
     /// A [`DocsContext`] carrying `sentinel_ctx`'s values for every unrelated field, but the
-    /// REAL `crate::watch` facts for the three watch fields - so a test built on it can prove
+    /// REAL `crate::watch` facts for the four watch fields - so a test built on it can prove
     /// `render_watch_a_run_skill`/`render_diagnose_churn_skill` show the runtime's actual
     /// signal names/responses/thresholds, the accuracy-pin `sentinel_ctx` alone cannot make
     /// (its watch fields are deliberately fake).
@@ -1575,6 +1588,12 @@ mod tests {
                 name: signal.name().to_string(),
                 response: signal.response().to_string(),
             }),
+            obligation_signal: WatchSignalFact {
+                name: crate::watch::Signal::ObligationOverdue.name().to_string(),
+                response: crate::watch::Signal::ObligationOverdue
+                    .response()
+                    .to_string(),
+            },
             watch_poll_interval_secs: crate::watch::DEFAULT_INTERVAL_SECS,
             reject_recurrence_diagnose_threshold:
                 crate::blocker::REJECT_RECURRENCE_DIAGNOSE_THRESHOLD,
@@ -2421,6 +2440,15 @@ mod tests {
             out.contains("ARM") && out.contains("rigger watch"),
             "the FIRST instruction must tell the reader to arm `rigger watch`"
         );
+        assert!(
+            out.contains(
+                "It also prints an `obligation overdue` line for every open obligation older \
+                 than the age bound `.rigger/workflow.yml` declares in \
+                 `defaults.obligation_age_bound`, and its response: do what it owes, then emit a \
+                 `DecisionMade` whose `supersedes` names it."
+            ),
+            "the FIRST instruction names the overdue-obligation signal and its response"
+        );
     }
 
     /// Spec 69, criterion 1 (the DI-provable property every other fact in this file already
@@ -2433,16 +2461,16 @@ mod tests {
     fn watch_and_diagnose_churn_skills_are_parameterized_by_watch_facts() {
         let ctx = sentinel_ctx();
         let watch_out = render_watch_a_run_skill(&ctx);
-        for signal in &ctx.watch_signals {
+        for signal in ctx.watch_signals.iter().chain([&ctx.obligation_signal]) {
             assert!(
                 watch_out.contains(&signal.name),
-                "rigger-watch-a-run must interpolate ctx.watch_signals, not hard-code a name; \
+                "rigger-watch-a-run must interpolate its watch signal facts, not hard-code a name; \
                  missing {:?}",
                 signal.name
             );
             assert!(
                 watch_out.contains(&signal.response),
-                "rigger-watch-a-run must interpolate ctx.watch_signals, not hard-code a \
+                "rigger-watch-a-run must interpolate its watch signal facts, not hard-code a \
                  response; missing {:?}",
                 signal.response
             );

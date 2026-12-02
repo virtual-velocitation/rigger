@@ -2959,12 +2959,12 @@ fn fold_event(tx: &Transaction, e: &Event, project: &str) -> Result<(), Error> {
                     TIER_EXTRACTED,
                 )?;
             }
-            if !d.supersedes.is_empty() {
-                ensure_node(tx, &d.supersedes, KIND_DECISION, &[], project)?;
+            if let Some(superseded) = super::superseded(&d.supersedes) {
+                ensure_node(tx, superseded, KIND_DECISION, &[], project)?;
                 add_edge(
                     tx,
                     &d.id,
-                    &d.supersedes,
+                    superseded,
                     REL_SUPERSEDES,
                     at,
                     e.position,
@@ -2977,7 +2977,7 @@ fn fold_event(tx: &Transaction, e: &Event, project: &str) -> Result<(), Error> {
                 tx.execute(
                     "UPDATE edges SET valid_to = ?1
                      WHERE from_id = ?2 AND rel = ?3 AND valid_to IS NULL AND project = ?4",
-                    params![at, d.supersedes, REL_GOVERNS, project],
+                    params![at, superseded, REL_GOVERNS, project],
                 )
                 .map_err(be)?;
             }
