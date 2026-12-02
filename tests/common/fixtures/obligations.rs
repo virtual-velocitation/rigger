@@ -1,6 +1,7 @@
 //! Obligation fixtures (spec 138): the `owed` rows the emit guard judges and the text it answers
 //! each, the one table the emit core's own test and the `rigger emit` periphery share, and the
-//! payload of a well-shaped obligation the peer reads and `rigger prime` are seeded with.
+//! payload of a well-shaped obligation the peer reads and `rigger prime` are seeded with, and the
+//! one log the `rigger_peers` reply's own test and the peer surfaces' periphery both read.
 
 use rigger_domain::prompt_surface::{fill, OBLIGATION_REFUSED_EMPTY, OBLIGATION_REFUSED_SHAPE};
 use serde_json::{json, Value};
@@ -17,6 +18,34 @@ pub fn obligation_payload(owed: &Value) -> Value {
 pub fn obligation(id: &str, summary: &str) -> Value {
     owing(id, summary, &an_owed())
 }
+
+/// The log the peer reads are judged over, as `DecisionMade` payloads: those recorded before
+/// the run's boundary (obligation `o-1`, decision `d-old`), then those recorded in the run (a
+/// closer of `o-1` carrying no `owed`, obligation `o-2`, a closer of `o-2` carrying `owed`,
+/// decision `d-new`).
+pub fn peer_log() -> (Vec<Value>, Vec<Value>) {
+    let decision = |id: &str| json!({"id": id, "summary": id});
+    let mut closer_carrying_owed = obligation("o-2-done", "o-2-done");
+    closer_carrying_owed["supersedes"] = json!("o-2");
+    (
+        vec![obligation("o-1", "o-1"), decision("d-old")],
+        vec![
+            json!({"id": "o-1-done", "summary": "o-1-done", "supersedes": "o-1"}),
+            obligation("o-2", "o-2"),
+            closer_carrying_owed,
+            decision("d-new"),
+        ],
+    )
+}
+
+/// The record lines a peer read of [`peer_log`] lists, best first: the closer carrying no `owed`
+/// and the two decisions, the earlier run's HISTORICAL and the rest LIVE, and no record carrying
+/// `owed`.
+pub const PEER_LOG_LINES: [&str; 3] = [
+    "decision d-new | LIVE | d-new",
+    "decision o-1-done | LIVE | o-1-done",
+    "decision d-old | HISTORICAL | d-old",
+];
 
 /// A `DecisionMade` payload of `id` and `summary` carrying `owed`.
 fn owing(id: &str, summary: &str, owed: &Value) -> Value {

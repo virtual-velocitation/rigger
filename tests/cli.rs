@@ -32685,30 +32685,18 @@ fn prime_inside_a_run_lists_a_decision_and_not_an_obligation() {
 /// `d-old` HISTORICAL and the rest LIVE, and no record carrying `owed`.
 #[test]
 fn both_peer_surfaces_leave_out_every_obligation_and_keep_its_plain_closer() {
-    use common::fixtures::obligation;
+    use common::fixtures::{peer_log, PEER_LOG_LINES};
     let dir = temp_store_project();
     let root = dir.path();
-    let decision = |id: &str| serde_json::json!({"id": id, "summary": id});
-    let mut closer_carrying_owed = obligation("o-2-done", "o-2-done");
-    closer_carrying_owed["supersedes"] = serde_json::json!("o-2");
-    let emit_each = |bodies: &[serde_json::Value]| {
+    let emit_each = |bodies: Vec<serde_json::Value>| {
         for body in bodies {
             common::cli::emit(root, "DecisionMade", &body.to_string());
         }
     };
-    emit_each(&[obligation("o-1", "o-1"), decision("d-old")]);
+    let (before, after) = peer_log();
+    emit_each(before);
     seed_run_events(root, &[("RunStarted", r#"{"run":"r1","spec":"s.md"}"#)]);
-    emit_each(&[
-        serde_json::json!({"id": "o-1-done", "summary": "o-1-done", "supersedes": "o-1"}),
-        obligation("o-2", "o-2"),
-        closer_carrying_owed,
-        decision("d-new"),
-    ]);
-    let listed = [
-        "decision d-new | LIVE | d-new",
-        "decision o-1-done | LIVE | o-1-done",
-        "decision d-old | HISTORICAL | d-old",
-    ];
+    emit_each(after);
 
     let mut mcp = McpSession::start(root);
     let tool = mcp.peers()["result"]["structuredContent"].clone();
@@ -32716,8 +32704,8 @@ fn both_peer_surfaces_leave_out_every_obligation_and_keep_its_plain_closer() {
     assert_eq!(
         (run_rigger_ok(root, &["peers"]), tool),
         (
-            format!("{}\n", listed.join("\n")),
-            serde_json::json!({"records": listed})
+            format!("{}\n", PEER_LOG_LINES.join("\n")),
+            serde_json::json!({"records": PEER_LOG_LINES})
         ),
         "`rigger peers` and `rigger_peers` list the plain closer and the two decisions, labelled \
          as without the drop, and no record carrying owed"

@@ -1800,18 +1800,9 @@ mod tests {
     /// `o-1`.
     #[test]
     fn the_peers_reply_leaves_out_every_obligation_and_the_by_id_read_keeps_one() {
-        use crate::test_support::obligation;
+        use crate::test_support::{peer_log, PEER_LOG_LINES};
         let store = Store::open(":memory:").unwrap();
-        let decision = |id: &str| json!({"id": id, "summary": id});
-        let mut closer_carrying_owed = obligation("o-2-done", "o-2-done");
-        closer_carrying_owed["supersedes"] = json!("o-2");
-        let before = [obligation("o-1", "o-1"), decision("d-old")];
-        let after = [
-            json!({"id": "o-1-done", "summary": "o-1-done", "supersedes": "o-1"}),
-            obligation("o-2", "o-2"),
-            closer_carrying_owed,
-            decision("d-new"),
-        ];
+        let (before, after) = peer_log();
         for data in before {
             append_run(&store, crate::contextgraph::TYPE_DECISION_MADE, data);
         }
@@ -1821,11 +1812,7 @@ mod tests {
         }
         assert_eq!(
             peers_json(&Sidecar::read(&store, "run").unwrap(), &[], None),
-            json!({"records": [
-                "decision d-new | LIVE | d-new",
-                "decision o-1-done | LIVE | o-1-done",
-                "decision d-old | HISTORICAL | d-old",
-            ]}),
+            json!({"records": PEER_LOG_LINES}),
             "the closer carrying no owed and the two decisions, labelled as without the drop"
         );
         assert_eq!(
