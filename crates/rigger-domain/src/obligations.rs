@@ -47,31 +47,35 @@ pub fn is_obligation(event: &Event) -> bool {
 /// ([`OBLIGATION_REFUSED_SHAPE`], the parse naming the field it met when it met one), then one
 /// whose owner, reason or closes is empty ([`OBLIGATION_REFUSED_EMPTY`], naming the first in that
 /// order), from any writer. An absent `owed` and an `owed` of `null` pass, and so does every event
-/// of another type. It reads the decision's `owed` raw, since a malformed one is what it judges
-/// and [`Decision`] cannot parse one; it runs on a payload the fold's judge has just accepted, so
-/// its parse of the decision's id succeeds.
+/// of another type. It reads the decision's `owed` by key, since a malformed one is what it judges
+/// and [`Decision`] cannot parse one, and holds it to a JSON object before it builds [`Owed`],
+/// whose derived parse would also read an array by position; it runs on a payload the fold's
+/// judge has just accepted, so its parse of the payload succeeds.
 pub fn refuse_emit(event: &Event) -> Result<(), String> {
-    #[derive(Deserialize)]
-    struct Payload {
-        id: String,
-        #[serde(default)]
-        owed: Option<serde_json::Value>,
-    }
+    use serde_json::{Map, Value};
     if event.type_ != TYPE_DECISION_MADE {
         return Ok(());
     }
-    let payload: Payload =
+    let payload: Value =
         serde_json::from_slice(&event.data).map_err(|e| format!("refusing to emit: {e}"))?;
-    let Some(owed) = payload.owed else {
-        return Ok(());
+    let owed = match payload.get("owed") {
+        None | Some(Value::Null) => return Ok(()),
+        Some(owed) => owed.clone(),
     };
-    let id = debug_escaped(&payload.id);
-    let owed: Owed = serde_path_to_error::deserialize(owed).map_err(|e| {
-        let why = match e.path().to_string().as_str() {
+    let id = debug_escaped(
+        payload
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+    );
+    let refused = |why: String| fill(OBLIGATION_REFUSED_SHAPE, &[("id", &id), ("why", &why)]);
+    let owed: Map<String, Value> =
+        serde_json::from_value(owed).map_err(|e| refused(e.to_string()))?;
+    let owed: Owed = serde_path_to_error::deserialize(Value::Object(owed)).map_err(|e| {
+        refused(match e.path().to_string().as_str() {
             "." => e.inner().to_string(),
             field => format!("`{field}`: {}", e.inner()),
-        };
-        fill(OBLIGATION_REFUSED_SHAPE, &[("id", &id), ("why", &why)])
+        })
     })?;
     let fields = [
         ("owner", &owed.owner),
