@@ -47,6 +47,9 @@ pub use rigger_domain::concepts;
 /// the auth method `rigger validate` reports.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_driver::claude_auth;
+/// The one reader of the models the session host offers, which `rigger run` reads as it starts.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub use rigger_driver::claude_models;
 /// The one reader of `claude --version`: the session host's version, which `rigger validate`
 /// warns of and `rigger run` refuses to launch on when the installed hooks need a newer one.
 #[cfg(any(feature = "store", not(feature = "core")))]

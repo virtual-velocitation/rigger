@@ -68,6 +68,7 @@ pub mod retention;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod review;
 pub mod run;
+pub mod run_at;
 pub mod safety;
 /// The keep-awake interface (spec 105): the hold a run's driver takes so the machine does not sleep.
 pub mod sleep_hold;

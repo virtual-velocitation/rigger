@@ -285,7 +285,7 @@ pub struct HoldSighting<'a> {
     pub cause: &'a str,
     /// The sighting line's error text, empty when no line sighted it.
     pub detail: &'a str,
-    /// The model the launch ran on, empty for the default model.
+    /// The launch's model, or the last one it fell to, empty for the default model.
     pub model: &'a str,
 }
 

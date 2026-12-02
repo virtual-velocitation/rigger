@@ -79,7 +79,8 @@ pub const HELPER_AGENTS_DIR: &str = ".claude/agents";
 /// `defaults`, the checkout at `repo_root` and the project's declared `producer_output`: the
 /// PreToolUse grep-guard exactly when `defaults.grep_guard` declares it, the fan-out helpers
 /// [`resolved_helpers`] reads there, and the directory a producer's commits may touch, as the
-/// caller read it from the project's declaration. Fails as [`resolved_helpers`] does.
+/// caller read it from the project's declaration. It starts no host, so the models one offers
+/// stay unread ([`SpawnHost::offered`]). Fails as [`resolved_helpers`] does.
 pub fn resolve_spawn_host(
     defaults: &rigger_domain::config::Defaults,
     repo_root: &Path,
@@ -89,6 +90,7 @@ pub fn resolve_spawn_host(
         grep_guard: defaults.grep_guard,
         helpers: resolved_helpers(repo_root)?,
         producer_output: producer_output.to_string(),
+        offered: None,
     })
 }
 
@@ -1290,6 +1292,7 @@ mod tests {
                     grep_guard: row.grep_guard,
                     helpers: row.helpers,
                     producer_output: "requirements/".to_string(),
+                    offered: None,
                 }),
                 "{}",
                 row.name

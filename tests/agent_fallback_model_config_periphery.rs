@@ -14,7 +14,7 @@
 //! `tests/claude_code_launch_wire_periphery.rs` explicitly defers the argv shape
 //! (including `--fallback-model`) to `crates/rigger-driver/src/driver/claude_code.rs`'s own inline tests - this
 //! file does not re-litigate that (it asserts the SAME flag, but only ever downstream of a
-//! REAL parse, which is the one link in the chain nothing else exercises).
+//! REAL parse).
 
 use crate::common;
 use common::fixtures::implementer_opts as opts;

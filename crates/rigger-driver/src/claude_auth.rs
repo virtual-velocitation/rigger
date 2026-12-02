@@ -6,6 +6,8 @@
 //! not parse or names no such key answers not logged in, and no auth method. Every read and
 //! every session starts the one [`SessionHost`]: which binary the host is and how it is started.
 
+use std::ffi::OsStr;
+use std::io::Write;
 use std::ops::ControlFlow;
 use std::process::Stdio;
 use std::time::Instant;
@@ -18,10 +20,10 @@ use rigger_domain::spawn::AGENT_TOKEN_VAR;
 pub use rigger_domain::spawn::RIGGER_AGENT_TOKEN_VAR;
 
 /// The ONE credential rule every launch of the agent binary applies (unit spawns of both hosts,
-/// the hold probe's canary and the login reads `claude auth status` that the probe and `rigger
-/// validate` make): a non-empty [`RIGGER_AGENT_TOKEN_VAR`] becomes [`AGENT_TOKEN_VAR`] on `cmd`
-/// alone, which, built by the process-spawn interface ([`crate::subprocess::command`]), inherits
-/// no [`RIGGER_AGENT_TOKEN_VAR`] itself. Unset or empty, the inherited environment rides through
+/// the hold probe's canary and every read [`printed`] makes): a non-empty
+/// [`RIGGER_AGENT_TOKEN_VAR`] becomes [`AGENT_TOKEN_VAR`] on `cmd` alone, which, built by the
+/// process-spawn interface ([`crate::subprocess::command`]), inherits no
+/// [`RIGGER_AGENT_TOKEN_VAR`] itself. Unset or empty, the inherited environment rides through
 /// untouched, an ambient [`AGENT_TOKEN_VAR`] included. The value is set on the command and held
 /// nowhere else: no field, no record, no message.
 fn apply_agent_credential(cmd: &mut std::process::Command) {
@@ -48,9 +50,10 @@ pub const DEFAULT_BIN: &str = "claude";
 /// THE SESSION HOST: which binary the host is and how it is started, the one home every start
 /// of it reads. A driver of either host kind holds one and starts each session from it; the
 /// hold probe reads its login and starts its canary from it; `rigger run` builds the one its
-/// driver holds before any start effect and reads that host's version first, so the version it
-/// checks is the binary it launches; and `rigger validate` reads the login and the version of
-/// the same default host. A host given no binary is [`DEFAULT_BIN`] on `PATH`.
+/// driver holds before any start effect, reads that host's version first and then the models it
+/// offers, so the version it checks and the models it states are those of the binary it
+/// launches; and `rigger validate` reads the login and the version of the same default host. A
+/// host given no binary is [`DEFAULT_BIN`] on `PATH`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SessionHost {
     /// The binary as given; empty is [`DEFAULT_BIN`] on `PATH`.
@@ -140,28 +143,37 @@ pub fn auth_method(host: &SessionHost, deadline: Instant) -> Option<String> {
 /// The lines `host`'s `auth status --json` printed by `deadline`, joined ([`printed`]): a binary
 /// that does not start reports nothing at once.
 fn report(host: &SessionHost, deadline: Instant) -> String {
-    printed(host, &["auth", "status", "--json"], deadline).unwrap_or_default()
+    printed(host, &["auth", "status", "--json"], None, deadline).unwrap_or_default()
 }
 
 /// The one bounded read of what the session host prints for a read that carries no task: the
 /// lines `host` given `args` printed by `deadline`, joined, started as every session of it is
-/// ([`SessionHost::command_in`]). The child reads no input and its stderr and exit status go
-/// unread; a child still running at `deadline` is reaped ([`ReapedChild`]). The error is the
-/// one the binary did not start on.
+/// ([`SessionHost::command_in`]). The child is sent `input` as one line and its input is closed,
+/// so a host that answers it exits; given none, it reads no input. Its stderr and exit status go
+/// unread; a child still running at `deadline`, or when `input` cannot be written, is reaped
+/// ([`ReapedChild`]). The error is the one the binary did not start on, or the one `input` was
+/// not written on.
 pub(crate) fn printed(
     host: &SessionHost,
-    args: &[&str],
+    args: &[impl AsRef<OsStr>],
+    input: Option<&str>,
     deadline: Instant,
 ) -> std::io::Result<String> {
     let mut cmd = host.command_in("");
     let child = cmd
         .args(args)
-        .stdin(Stdio::null())
+        .stdin(input.map_or_else(Stdio::null, |_| Stdio::piped()))
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
+    let mut child = ReapedChild::new(child);
+    if let Some((line, mut stdin)) = input.zip(child.take_stdin()) {
+        // shortcut: `deadline` does not bound this write, bound it before sending a line longer
+        // than a pipe holds.
+        writeln!(stdin, "{line}")?;
+    }
     let mut lines = Vec::new();
-    ReapedChild::new(child).read_lines_until(deadline, |line| {
+    child.read_lines_until(deadline, |line| {
         lines.push(line.to_string());
         ControlFlow::Continue(())
     });
@@ -346,6 +358,32 @@ mod tests {
             .as_deref(),
             Some("rigger-named")
         );
+    }
+
+    /// A read whose input the host stops reading fails with the write's own error at once,
+    /// well before its deadline, and the host it started is ended: the stand-in reads one line,
+    /// closes its input and sleeps, so the rest, more than a pipe holds, cannot be written.
+    #[cfg(unix)]
+    #[test]
+    fn a_read_whose_input_cannot_be_written_fails_and_ends_its_host() {
+        let fake = tempfile::tempdir().unwrap();
+        // The pid is on record before the input closes, so it is there once the write fails.
+        let deaf = "    echo $$ >> \"$here/sleepers\"\n    exec sleep 30 <&-\n";
+        let bin = crate::test_support::arms_claude(fake.path(), &probe_arms(deaf, ""));
+        let input = format!("first\n{}", "x".repeat(1 << 20));
+        let started = Instant::now();
+        let read = printed(
+            &SessionHost::at(bin),
+            &["auth"],
+            Some(&input),
+            started + Duration::from_secs(5),
+        );
+        assert!(started.elapsed() < Duration::from_secs(3), "at once");
+        assert_eq!(
+            read.map_err(|e| e.kind()),
+            Err(std::io::ErrorKind::BrokenPipe)
+        );
+        assert_no_sleeper_left(fake.path(), 1, "the unwritten input");
     }
 
     /// THE SESSION HOST IS ONE HOME: a host given no binary is `claude` on `PATH`, a host given

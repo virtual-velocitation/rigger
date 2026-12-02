@@ -1,8 +1,12 @@
 //! Plan-critique fixtures: the widget unit a scripted planner proposes, the planning policy the
 //! planner persona states in place of the plan protocol, the plan protocol a planner's task closes
-//! with, the whole DAG critique prompt, the disjoint overlap text, the line a re-plan round opens with and the verdict
-//! paragraph it is spelled from, the adjudicator's reject line and the records a spec-defect stop
-//! appends (spec 112, criterion 5).
+//! with, what it states of the models the session host offers and the line that opens it, what a
+//! re-plan's directive says of a unit's choices, what an adjudicator is told of the choices a reject
+//! states and the words of it a prompt is searched for, the whole DAG
+//! critique prompt, the disjoint overlap text, the line a re-plan
+//! round opens with, what a unit with no choice states and the verdict paragraph it is spelled
+//! from, the adjudicator's reject line and the records a spec-defect stop appends (spec 112,
+//! criterion 5).
 
 use rigger::conductor::{META_REPLAY_KEY, TYPE_SPEC_DEFECT};
 use rigger::contextgraph::TYPE_LESSON_LEARNED;
@@ -33,10 +37,40 @@ pub fn policy_counts(text: &str) -> [usize; 6] {
     PLANNING_POLICY.map(|sentence| text.matches(sentence).count())
 }
 
-/// The plan protocol that closes a planner's task, as the planner is served it: the framing and
-/// contract sentences, `implementer` as the agent of the `UnitProposed` shape and `criteria` as the
+/// What a prompt states of the models the session host offers when that list was not read.
+pub const HOST_MODELS_UNREAD: &str = "The session host's list of offered models is unknown.\n";
+
+/// What a prompt states of the models the session host offers when they are the `host_models()`
+/// of the spawn fixtures.
+pub const HOST_MODELS_STATED: &str = "The models the session host offers, as it states them, each \
+    with its effort levels:\n\
+    - model-a: \"For the hardest work\" (efforts: low, high)\n\
+    - model-b: \"For quick work\" (efforts: none stated)\n";
+
+/// The line a prompt's statement of the models the session host offers opens with, as
+/// [`HOST_MODELS_STATED`] spells it.
+pub fn host_models_lead() -> &'static str {
+    HOST_MODELS_STATED
+        .split_inclusive('\n')
+        .next()
+        .unwrap_or_default()
+}
+
+/// The plan protocol that closes a planner's task, as the planner is served it when the models
+/// the session host offers were not read ([`HOST_MODELS_UNREAD`]): the framing and contract
+/// sentences, `implementer` as the agent of the `UnitProposed` shape, `agents` as the ids its
+/// `run_at` is keyed by, with no sentence on them when there are none, and `criteria` as the
 /// criteria block, with none of the [`PLANNING_POLICY`].
-pub fn plan_protocol_text(implementer: &str, criteria: &str) -> String {
+pub fn plan_protocol_text(implementer: &str, agents: &[&str], criteria: &str) -> String {
+    let agent_ids = if agents.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "A unit's `run_at` is keyed by these agent ids: {}. A proposal that names another \
+             `agent` keys that agent's entry by its own id.\n",
+            agents.join(", ")
+        )
+    };
     format!(
         "\n\nYou are the planner. The conductor has ALREADY created one baseline implement \
          unit per acceptance criterion below - the spec is decomposed by construction. Your \
@@ -59,7 +93,16 @@ pub fn plan_protocol_text(implementer: &str, criteria: &str) -> String {
          and data:\n\
          {{\"id\":\"<short-id>\",\"agent\":\"{implementer}\",\"criterion\":\"<the spec criterion \
          it serves>\",\"criterion_id\":\"<the id shown in [brackets] next to that \
-         criterion>\",\"needs\":[\"<unit ids it depends on>\"]}}\n\
+         criterion>\",\"needs\":[\"<unit ids it depends on>\"],\"run_at\":{{\"<agent \
+         id>\":{{\"models\":[\"<the model to run on>\",\"<the model to use when the one \
+         before it is unavailable>\"],\"effort\":\"<the effort to run at>\",\"why\":\"<why, \
+         in one sentence>\"}}}}}}\n\
+         `run_at` states, by agent id, the models, the effort or both that agent runs at in \
+         this unit, and why. An entry replaces that agent's earlier entry for the unit whole, \
+         an agent id left out keeps its earlier entry, and an agent with no entry runs at its \
+         persona's own model and effort.\n\
+         {agent_ids}\
+         {HOST_MODELS_UNREAD}\
          A unit whose `criterion_id` is none of the ids below still runs, but as a \
          genuinely-new sub-unit that the conductor flags as unmatched. Every unit you propose \
          - a refinement, a split, or a new sub-unit - automatically runs the fan-out \
@@ -67,6 +110,41 @@ pub fn plan_protocol_text(implementer: &str, criteria: &str) -> String {
          The acceptance criteria to refine against (echo the [id] shown next to each \
          criterion into that unit's `criterion_id`, and copy the text into `criterion`):\n\
          {criteria}\n"
+    )
+}
+
+/// What a re-plan's directive says each kind of re-emit does to the needs and choices its unit
+/// holds, in the directive's order: one under the unit's own id, then one under a new id.
+pub const REPLAN_CHOICE_RULES: [&str; 2] = [
+    "its needs edges are replaced and its `run_at` is laid over the unit's. Needs left \
+     out are dropped, so a re-emit that changes only `run_at` restates them. An entry \
+     replaces that agent's earlier entry whole, and an agent id left out of `run_at` \
+     keeps its earlier entry.",
+    "A unit under a NEW id starts with only the `run_at` its own proposal states.\n\n",
+];
+
+/// The words of [`next_attempt_text`] that say a reject may state the next attempt's choice.
+pub const NEXT_ATTEMPT_CHOICE: &str =
+    "your verdict line may also state what the unit's agents run at";
+
+/// The words of [`next_attempt_text`] that open what this attempt's agents run at.
+pub const THIS_ATTEMPT_CHOICE: &str = "What this attempt's agents were chosen to run at:";
+
+/// What an adjudicator told of a choice is told beside the rest of its contract: how its
+/// reject states the next attempt's for the agent ids `agents`, that `choice` is this
+/// attempt's, and `models`, what stands for the models the host offers.
+pub fn next_attempt_text(agents: &str, choice: &str, models: &str) -> String {
+    format!(
+        " On a reject, {NEXT_ATTEMPT_CHOICE} from its next attempt on, as \
+         \"run_at\":{{\"<agent id>\":{{\"models\":[\"<the model to run on>\",\"<the model to \
+         use when the one before it is unavailable>\"],\
+         \"effort\":\"<the effort to run at>\",\"why\":\"<why, in one sentence>\"}}}}, keyed \
+         by these agent ids: {agents}. Each entry states the models, the effort or both, and \
+         why. An entry replaces that agent's earlier entry for the unit whole, an agent id \
+         left out keeps its earlier entry, and an agent with no entry runs at its persona's \
+         own model and effort.\n\
+         {THIS_ATTEMPT_CHOICE} {choice}\n\
+         {models}"
     )
 }
 
@@ -94,14 +172,32 @@ pub const DAG_DISJOINT_OVERLAP: &str = "\nBlast-radius overlap (informational): 
 /// The line a re-plan round's DAG critique prompt opens with, above the reject it quotes.
 pub const DAG_PRIOR_REJECT_HEADER: &str = "A prior plan-critique REJECTED this decomposition:\n";
 
-/// The whole DAG critique prompt of a round no reject precedes: its opener, one line per `[id,
-/// criterion, needs, blast radius]` of `units`, the `overlap` text and the
-/// [`dag_critique_verdict_paragraph`].
+/// What a unit's line of the DAG critique prompt states when no choice of models and effort was
+/// stated for it.
+pub const NO_CHOICE_STATED: &str = "none stated";
+
+/// [`dag_critique_prompt_stating`] over one `[id, criterion, needs, blast radius]` per unit, each
+/// line stating [`NO_CHOICE_STATED`].
 pub fn dag_critique_prompt(units: &[[&str; 4]], overlap: &str) -> String {
+    let units: Vec<[&str; 5]> = units
+        .iter()
+        .map(|&[id, criterion, needs, radius]| [id, criterion, needs, radius, NO_CHOICE_STATED])
+        .collect();
+    dag_critique_prompt_stating(&units, overlap)
+}
+
+/// The whole DAG critique prompt of a round no reject precedes: its opener, one line per `[id,
+/// criterion, needs, blast radius, choices]` of `units`, `choices` the models and effort its
+/// agents were chosen to run at as the line states them, the `overlap` text and the
+/// [`dag_critique_verdict_paragraph`].
+pub fn dag_critique_prompt_stating(units: &[[&str; 5]], overlap: &str) -> String {
     let list: String = units
         .iter()
-        .map(|[id, criterion, needs, radius]| {
-            format!("- `{id}`: criterion={criterion:?}; needs=[{needs}]; blast radius=[{radius}]\n")
+        .map(|[id, criterion, needs, radius, choices]| {
+            format!(
+                "- `{id}`: criterion={criterion:?}; needs=[{needs}]; blast radius=[{radius}]; \
+                 run_at=[{choices}]\n"
+            )
         })
         .collect();
     format!(

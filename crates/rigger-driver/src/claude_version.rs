@@ -26,7 +26,8 @@ impl fmt::Display for HostVersion {
     }
 }
 
-/// How long a version read waits on `<host> --version`.
+/// How long a version read waits on `<host> --version`, and a models read
+/// ([`crate::claude_models::read`]) on the host's answer.
 pub const READ_BOUND: Duration = Duration::from_secs(5);
 
 /// The version `host`'s binary prints for `--version` within `bound` ([`printed`], [`parse`]),
@@ -34,7 +35,7 @@ pub const READ_BOUND: Duration = Duration::from_secs(5);
 /// bound, or printed a first line that opens with no version.
 pub fn read(host: &SessionHost, bound: Duration) -> Result<HostVersion, String> {
     let read = format!("`{} --version`", host.bin());
-    let text = printed(host, &["--version"], Instant::now() + bound)
+    let text = printed(host, &["--version"], None, Instant::now() + bound)
         .map_err(|e| format!("{read} did not start: {e}"))?;
     let first = text.lines().next().unwrap_or_default().trim();
     if first.is_empty() {

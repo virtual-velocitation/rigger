@@ -13,6 +13,7 @@ use crate::run::{
     RunHeld, RunReleased, HOLD_BY_CONDUCTOR, HOLD_BY_OPERATOR, TYPE_RUN_HELD, TYPE_RUN_RELEASED,
     TYPE_RUN_STARTED,
 };
+use crate::run_at::RunAtMap;
 
 /// Status of a unit of work, over its lifecycle
 /// pending -> grounding -> red -> green -> verified -> reviewed -> integrated.
@@ -142,6 +143,12 @@ pub struct Unit {
     /// removes every keep the unit made, one since set aside included, by its commit. Empty on a
     /// unit that kept nothing, and on a record that predates the field (serde-defaulted).
     pub keeps: Vec<Kept>,
+    /// What this unit's rejects chose its agents to run at: each `UnitFailed`'s `run_at` laid
+    /// over the ones before it ([`RunAtMap::lay_over`]). Like `keeps` it outlives the failure
+    /// that recorded it: a later failure that states none leaves it, and so does every other
+    /// event. Empty while no reject stated a choice, and on a record that predates the field
+    /// (serde-defaulted).
+    pub run_at: RunAtMap,
 }
 
 impl Unit {
@@ -735,6 +742,10 @@ struct UnitFailed {
     /// serde-defaulted like `cause`.
     #[serde(default)]
     kept: Vec<Kept>,
+    /// The choice the failure's reject stated ([`Unit::run_at`]), additive and serde-defaulted
+    /// like `cause`.
+    #[serde(default)]
+    run_at: RunAtMap,
 }
 #[derive(Deserialize)]
 struct UnitEscalated {
@@ -824,6 +835,7 @@ impl RunState {
             resumed: None,
             escalation_reason: String::new(),
             keeps: Vec::new(),
+            run_at: RunAtMap::default(),
         })
     }
 
@@ -879,6 +891,7 @@ impl RunState {
                         u.keeps.push(kept);
                     }
                 }
+                u.run_at.lay_over(p.run_at);
             }
             TYPE_UNIT_ESCALATED => {
                 let p: UnitEscalated = serde_json::from_slice(&e.data)?;
@@ -1081,7 +1094,7 @@ mod tests {
 
     use super::*;
     use crate::run::current_run;
-    use crate::test_support::ev;
+    use crate::test_support::{ev, run_at, run_at_map};
 
     #[test]
     fn projects_unit_lifecycle() {
@@ -1355,6 +1368,66 @@ mod tests {
                 })
                 .collect();
             assert_eq!(project(&events).unwrap().units["u"].keeps, keeps, "{row}");
+        }
+    }
+
+    /// A UNIT'S RE-CHOICES ARE LAID OVER EACH OTHER: each `UnitFailed`'s `run_at` replaces the
+    /// entries of the agents it names whole and leaves every other agent's. A failure that
+    /// carries none, a resume, a new start and an integration each change nothing.
+    #[test]
+    fn a_units_failures_lay_their_choices_over_the_ones_before() {
+        const FIRST: (&str, &str) = (
+            TYPE_UNIT_FAILED,
+            r#"{"id":"u","run_at":{"worker":{"models":["model-b"],"effort":"","why":"it is subtle","by":"adjudicator"}}}"#,
+        );
+        const OF_ANOTHER_AGENT: (&str, &str) = (
+            TYPE_UNIT_FAILED,
+            r#"{"id":"u","run_at":{"judge":{"models":["model-c"],"effort":"low","why":"it is short","by":"adjudicator"}}}"#,
+        );
+        const OF_THE_SAME_AGENT: (&str, &str) = (
+            TYPE_UNIT_FAILED,
+            r#"{"id":"u","run_at":{"worker":{"models":[],"effort":"high","why":"it missed a case","by":"adjudicator"}}}"#,
+        );
+        const OF_NONE: (&str, &str) = (TYPE_UNIT_FAILED, r#"{"id":"u","attempts":1}"#);
+        let first = || run_at(&["model-b"], "", "it is subtle", "adjudicator");
+        let judge = run_at(&["model-c"], "low", "it is short", "adjudicator");
+        let effort_only = run_at(&[], "high", "it missed a case", "adjudicator");
+        type Row<'a> = (&'a str, &'a [(&'a str, &'a str)], RunAtMap);
+        let cases: [Row; 5] = [
+            ("a failure with none", &[OF_NONE], run_at_map([])),
+            ("one choice", &[FIRST], run_at_map([("worker", first())])),
+            (
+                "a later choice for another agent",
+                &[FIRST, OF_ANOTHER_AGENT],
+                run_at_map([("worker", first()), ("judge", judge)]),
+            ),
+            (
+                "a later choice for the same agent",
+                &[FIRST, OF_THE_SAME_AGENT],
+                run_at_map([("worker", effort_only)]),
+            ),
+            (
+                "every later event that states none",
+                &[
+                    FIRST,
+                    OF_NONE,
+                    (
+                        TYPE_UNIT_RESUMED,
+                        r#"{"unit":"u","attempts_granted":1,"by":"operator"}"#,
+                    ),
+                    (TYPE_UNIT_STARTED, r#"{"id":"u"}"#),
+                    (TYPE_UNIT_INTEGRATED, r#"{"id":"u","commit":"abc"}"#),
+                ],
+                run_at_map([("worker", first())]),
+            ),
+        ];
+        for (row, events, expected) in cases {
+            let events: Vec<_> = events.iter().map(|(type_, body)| ev(type_, body)).collect();
+            assert_eq!(
+                project(&events).unwrap().units["u"].run_at,
+                expected,
+                "{row}"
+            );
         }
     }
 

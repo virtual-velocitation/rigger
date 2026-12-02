@@ -26,8 +26,9 @@ pub fn test_request(
 /// resolver `hooks::resolve_spawn_host` returns, with the grep-guard off, over a checkout holding
 /// exactly the [`OPERATOR_HELPER_COPIES`] and declaring no specs location, so its producer output
 /// is `specs/`; a spawn that reads its helpers anywhere but the host carries the embedded text
-/// instead of these copies, and a test pinning the copies goes red. A test that needs the flag
-/// or another output set spreads this one.
+/// instead of these copies, and a test pinning the copies goes red. The models the host offers
+/// are unread, as that resolver leaves them. A test that needs another value of a field spreads
+/// this one.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub fn test_spawn_host() -> rigger_domain::agent::SpawnHost {
     rigger_domain::agent::SpawnHost {
@@ -41,7 +42,30 @@ pub fn test_spawn_host() -> rigger_domain::agent::SpawnHost {
             })
             .collect(),
         producer_output: "specs/".to_string(),
+        offered: None,
     }
+}
+
+/// The choice `by` made, for `why`, that an agent runs at `models` and `effort`.
+pub fn run_at(models: &[&str], effort: &str, why: &str, by: &str) -> rigger_domain::run_at::RunAt {
+    rigger_domain::run_at::RunAt {
+        models: models.iter().map(|model| model.to_string()).collect(),
+        effort: effort.to_string(),
+        why: why.to_string(),
+        by: by.to_string(),
+    }
+}
+
+/// The choice map holding each `(agent id, choice)` of `choices`.
+pub fn run_at_map<'a>(
+    choices: impl IntoIterator<Item = (&'a str, rigger_domain::run_at::RunAt)>,
+) -> rigger_domain::run_at::RunAtMap {
+    rigger_domain::run_at::RunAtMap(
+        choices
+            .into_iter()
+            .map(|(agent, choice)| (agent.to_string(), choice))
+            .collect(),
+    )
 }
 
 /// One hook block running `command` under `matcher`, as the settings installers write it.
@@ -295,6 +319,25 @@ pub fn recorded_argv(path: &std::path::Path) -> Vec<String> {
         .collect()
 }
 
+/// The model, fallback and effort flags a launch's `argv` carries, each with its value, in order.
+pub fn chosen_flags(argv: &[String]) -> Vec<(&str, &str)> {
+    argv.windows(2)
+        .map(|pair| (pair[0].as_str(), pair[1].as_str()))
+        .filter(|(flag, _)| ["--model", "--fallback-model", "--effort"].contains(flag))
+        .collect()
+}
+
+/// The fields of `body`, a parked request's or a launch record's, that name its models, its
+/// effort and who chose them, taken out of it: a field `body` leaves off stays off.
+pub fn take_chosen(
+    body: &mut serde_json::Map<String, serde_json::Value>,
+) -> serde_json::Map<String, serde_json::Value> {
+    ["model", "fallback_model", "effort", "chosen_by"]
+        .into_iter()
+        .filter_map(|field| body.remove_entry(field))
+        .collect()
+}
+
 /// One launch a stand-in `claude` put on record through `tests/fixtures/launch-args.sh`'s
 /// `record_launch`.
 pub struct StandInLaunch {
@@ -339,6 +382,14 @@ pub fn stand_in_launches(dir: &std::path::Path) -> Vec<StandInLaunch> {
         .collect();
     launches.sort_by(|a, b| a.spawn.cmp(&b.spawn));
     launches
+}
+
+/// The spawn each of `launches` ran as, with the [`chosen_flags`] it was started with.
+pub fn launch_flags(launches: &[StandInLaunch]) -> Vec<(&str, Vec<(&str, &str)>)> {
+    launches
+        .iter()
+        .map(|launch| (launch.spawn.as_str(), chosen_flags(&launch.argv)))
+        .collect()
 }
 
 /// The task the one launch of `spawn` recorded under `dir` was served, its first user message's
@@ -421,16 +472,17 @@ pub const LOGGED_OUT_STATUS: &str = r#"{
   "apiProvider": "firstParty"
 }"#;
 
-/// The shell of a [`probe_arms`] body printing `text`, as it stands, straight to the host's
-/// stream, so a body that then sleeps ([`sleeping`]) has answered already.
+/// The shell of an arm printing `text`, as it stands, straight to the host's stream, so a
+/// [`probe_arms`] body that then sleeps ([`sleeping`]) has answered already.
 pub fn printing(text: &str) -> String {
     format!("    cat >&3 <<'TEXT'\n{text}\nTEXT\n")
 }
 
-/// The shell of a [`probe_arms`] body that sleeps `seconds` in the stand-in's own place,
-/// answering nothing more and holding the host's stream open: it records its pid as a line of
-/// `sleepers` beside the stand-in, then becomes the sleep, so the sleep is the very process the
-/// host's deadline ends ([`assert_no_sleeper_left`]).
+/// The shell of a [`probe_arms`] body, or of the `models-hang` file of `launch-args.sh`'s
+/// `answer_models`, that sleeps `seconds` in the stand-in's own place, answering nothing more and
+/// holding the host's stream open: it records its pid as a line of `sleepers` beside the stand-in,
+/// then becomes the sleep, so the sleep is the very process the host's deadline ends
+/// ([`assert_no_sleeper_left`]).
 pub fn sleeping(seconds: u32) -> String {
     format!("    exec sh -c 'echo $$ >> \"$1\"; exec sleep {seconds}' sh \"$here/sleepers\"\n")
 }
@@ -483,6 +535,19 @@ pub fn api_retry_lines(categories: &[&str], delay_ms: u32) -> String {
         .collect()
 }
 
+/// A `system/model_fallback` line announcing a step to `to` from `from`, a model the host could
+/// not find.
+pub fn fallback_line(from: &str, to: &str) -> String {
+    serde_json::json!({
+        "type": "system",
+        "subtype": "model_fallback",
+        "trigger": "model_not_found",
+        "original_model": from,
+        "fallback_model": to,
+    })
+    .to_string()
+}
+
 /// The shell printing, to the host's stream, the `is_error` result a session ending on an API
 /// error prints.
 pub const ERROR_RESULT: &str = r#"    printf '%s\n' '{"type":"result","subtype":"success","is_error":true,"num_turns":1,"session_id":"arms","result":"the API failed"}' >&3
@@ -498,7 +563,8 @@ pub fn failing_canary(categories: &[&str]) -> String {
 }
 
 /// The argv the hold probe's canary is launched with on `model`: the host's stream-json base, no
-/// tools, no MCP server, no hooks, no session file, and `--model` only for a model it names.
+/// tools, no MCP server, no hooks, no session file, and `--model` only for a model it names. With
+/// none it is the models read's argv too.
 pub fn canary_argv(model: &str) -> Vec<String> {
     let mut argv = vec![
         "-p",
@@ -518,6 +584,73 @@ pub fn canary_argv(model: &str) -> Vec<String> {
         argv.extend(["--model", model]);
     }
     argv.into_iter().map(str::to_string).collect()
+}
+
+/// The account text every [`initialize_answer`] carries, which the models read never returns.
+pub const ACCOUNT_TEXT: &str = "operator@example.com";
+
+/// The line a session host answers an `initialize` request with, `stated` the answer's object,
+/// beside which it states its account ([`ACCOUNT_TEXT`]).
+pub fn initialize_answer(mut stated: serde_json::Value) -> String {
+    stated["account"] = serde_json::json!({ "email": ACCOUNT_TEXT });
+    serde_json::json!({
+        "type": "control_response",
+        "response": { "subtype": "success", "request_id": "r1", "response": stated },
+    })
+    .to_string()
+}
+
+/// The [`initialize_answer`] listing the [`host_models`], each under every key the host lists a
+/// model with, the model with no effort levels by a null list of them.
+pub fn host_models_answer() -> String {
+    initialize_answer(serde_json::json!({ "models": [
+        {
+            "value": "model-a",
+            "resolvedModel": "model-a-1",
+            "displayName": "Model A",
+            "description": "For the hardest work",
+            "supportsEffort": true,
+            "supportedEffortLevels": ["low", "high"],
+        },
+        {
+            "value": "model-b",
+            "resolvedModel": "model-b-1",
+            "displayName": "Model B",
+            "description": "For quick work",
+            "supportsEffort": false,
+            "supportedEffortLevels": null,
+        },
+    ] }))
+}
+
+/// The models the [`host_models_answer`] lists, in its order.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub fn host_models() -> Vec<rigger_domain::agent::HostModel> {
+    vec![
+        host_model("model-a", "For the hardest work", &["low", "high"]),
+        host_model("model-b", "For quick work", &[]),
+    ]
+}
+
+/// The model a session host offers as `value`, with its `description` and `efforts`.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub fn host_model(
+    value: &str,
+    description: &str,
+    efforts: &[&str],
+) -> rigger_domain::agent::HostModel {
+    rigger_domain::agent::HostModel {
+        value: value.to_string(),
+        description: description.to_string(),
+        efforts: efforts.iter().map(|effort| effort.to_string()).collect(),
+    }
+}
+
+/// Have the stand-in `claude` in `dir` answer the models read with the [`host_models_answer`]
+/// (`launch-args.sh`'s `answer_models`), which it otherwise gives no answer.
+pub fn offer_host_models(dir: &std::path::Path) {
+    let answer = format!("{}\n", host_models_answer());
+    std::fs::write(dir.join("host-models"), answer).unwrap();
 }
 
 /// A stand-in `claude` in `dir`: the checked-in `claude-code-arms-agent.sh` linked as

@@ -182,7 +182,7 @@ pub struct RunHeld {
     /// [`HOLD_BY_CONDUCTOR`].
     pub by: String,
     /// The model the hold's probes ask, empty for the default model: a host hold names its
-    /// launch's model.
+    /// launch's model, or the last one that launch fell to.
     pub model: String,
 }
 

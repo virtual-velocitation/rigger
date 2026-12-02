@@ -138,8 +138,8 @@ use crate::spawn::{
 pub const TYPE_BLAST_RADIUS_COMPUTED: &str = "BlastRadiusComputed";
 
 /// The metadata key carrying the REQUESTED model ALIAS on a spawn's recorded unit events
-/// (spec 05 line 52). It is the workflow-configured alias the agent was spawned with
-/// (`AgentDef::model`, the same value that rides the [`SpawnRequest`](crate::spawn::SpawnRequest)),
+/// (spec 05 line 52). It is the alias the agent was spawned with, its persona's or one chosen
+/// for it (the same value that rides the [`SpawnRequest`](crate::spawn::SpawnRequest)),
 /// copied here onto the ledger unit-lifecycle events the conductor emits FOR that spawn -
 /// UnitStarted and the green/verified/reviewed statuses - so every spawn's events name the
 /// model that was asked for, not only the request event. Stamped as metadata (never a new
@@ -147,7 +147,7 @@ pub const TYPE_BLAST_RADIUS_COMPUTED: &str = "BlastRadiusComputed";
 /// like `META_REPLAY_KEY` and [`contextgraph::META_ACTOR`].
 pub const META_MODEL_ALIAS: &str = "model_alias";
 
-/// The metadata key carrying the RESOLVED model id that actually ran a spawn (spec 05
+/// The metadata key carrying the RESOLVED model id a spawn's session started on (spec 05
 /// line 52). Unlike the requested [`META_MODEL_ALIAS`], the resolved id is known only
 /// AFTER the agent runs: the headless host reads it off the session's stream (see
 /// [`spawn::META_RESOLVED_MODEL`](crate::spawn::META_RESOLVED_MODEL)), it lands in the spawn's
@@ -1354,14 +1354,14 @@ pub fn project_canary(events: &[Event]) -> CanaryMetrics {
 }
 
 /// One tier's resolved-model change between two runs (spec 13b, unit 1). The `alias` is the
-/// tier's REQUESTED model alias (the stable [`META_MODEL_ALIAS`] config token the agent was
+/// tier's REQUESTED model alias (the [`META_MODEL_ALIAS`] token the agent was
 /// spawned with); `previous` and `current` are the concrete resolved model ids
-/// ([`META_MODEL_RESOLVED`]) that alias actually ran as in the prior and current runs. A
+/// ([`META_MODEL_RESOLVED`]) that alias resolved to in the prior and current runs. A
 /// change is a SILENT ALIAS RE-POINT - the same requested alias resolving to a different
 /// concrete model - the exact drift the canary exists to re-measure the review panel against.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModelChange {
-    /// The tier's requested model alias (the stable config token, e.g. `opus`).
+    /// The tier's requested model alias (e.g. `opus`).
     pub alias: String,
     /// The concrete model id the alias resolved to in the previous run.
     pub previous: String,
@@ -1430,7 +1430,7 @@ impl ModelDrift {
 /// Fold the whole event stream into the cross-run resolved-model [`ModelDrift`] (spec 13b,
 /// unit 1). Every conductor-emitted event carries its run id ([`META_RUN_ID`]); a spawn's
 /// unit-lifecycle events additionally carry the requested alias ([`META_MODEL_ALIAS`]) and
-/// the resolved model the spawn ran as ([`META_MODEL_RESOLVED`], read by the headless host off
+/// the resolved model the spawn started on ([`META_MODEL_RESOLVED`], read by the headless host off
 /// the session's stream). This fold groups the resolved-model stamps by run, keyed by
 /// alias (last stamp wins within a run), then compares the two most recent runs that stamped
 /// ANY resolved model - so a run that recorded none (e.g. a cli-driver run, which
@@ -3313,7 +3313,7 @@ mod tests {
     }
 
     /// A conductor-emitted unit-lifecycle event as a spawn's model stamps ride it (spec 05
-    /// line 52): the run id, the requested alias, and the resolved model the tier ran as.
+    /// line 52): the run id, the requested alias, and the resolved model the tier started on.
     /// The drift fold reads only the metadata, so any lifecycle type stands in for the real
     /// green/verified/reviewed statuses that carry these stamps.
     fn model_status(run: &str, alias: &str, resolved: &str) -> Event {

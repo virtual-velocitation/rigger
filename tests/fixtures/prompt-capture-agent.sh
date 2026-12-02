@@ -19,6 +19,7 @@
 self=$(readlink "$0") || self=$0
 . "$(dirname "$self")/launch-args.sh"
 answer_version "$@"
+answer_models "$@"
 : "${PROMPT_CAPTURE_DIR:?the test names the capture directory}"
 record_launch "$PROMPT_CAPTURE_DIR/launches" "$@"
 if [ -d "$PROMPT_CAPTURE_DIR/writes" ]; then

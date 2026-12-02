@@ -28,8 +28,9 @@ use crate::driver::replay::{
     answered, read_or_park, reclaim_spawn_registered_scratch, spawn_scratch_path, Logged,
 };
 use crate::driver::{
-    allowed_tools_args, bin_or_path_default, harness_env, json_arg, progress_framed,
-    spawn_config_args, system_prompt_file, LaunchSession, SystemPromptFile,
+    allowed_tools_args, bin_or_path_default, effort_args, flag_args, harness_env, json_arg,
+    model_args, progress_framed, spawn_config_args, system_prompt_file, LaunchSession,
+    SystemPromptFile,
 };
 use crate::eventstore::EventStore;
 use crate::hold_probe::{HoldProbe, OwedProbe, ProbeOutcome};
@@ -190,8 +191,8 @@ impl Default for Driver<'static> {
 pub struct Launch {
     pub child: crate::child_tree::ReapedChild,
     pub session_id: String,
-    /// The model this launch runs on, the `--model` it was given, empty for the default model:
-    /// what a hold of this launch names.
+    /// The model this launch starts on, the `--model` it was given, empty for the default model:
+    /// what a hold of this launch names until a fall ([`Driver::read_stream`]).
     pub model: String,
     /// The ordinal this launch took on the record ([`progress_store::next_launch`]), the one
     /// its transcript and its close carry.
@@ -282,14 +283,16 @@ enum HoldRead {
 }
 
 /// One launch as the record names it: the ordinal it took and the session it ran as, what every
-/// close of it carries ([`Driver::close`]), and the model a hold of it names ([`Driver::sight`]).
+/// close of it carries ([`Driver::close`]), and the model a hold of it names ([`Driver::sight`]):
+/// [`Launch::model`] until a fall, then the last fallback the host announced.
 #[derive(Clone, Copy)]
 struct LaunchId<'a> {
     ordinal: u32,
     session_id: &'a str,
     /// The session the launch continues, empty on a fresh launch: what the fallback names.
     resumed_from: &'a str,
-    model: &'a str,
+    /// A cell, so each fall replaces the text behind every copy of this id.
+    model: &'a std::cell::RefCell<String>,
 }
 
 impl Driver<'_> {
@@ -379,6 +382,7 @@ impl Driver<'_> {
             Some(ordinal) => ordinal,
             None => progress_store::next_launch(store, &opts.run_id, &opts.id)?,
         };
+        let model = agent.model_for_attempt(opts.attempt);
         progress_store::record_launch(
             store,
             &opts.run_id,
@@ -392,6 +396,10 @@ impl Driver<'_> {
                 class: None,
                 revision: None,
                 dir: opts.dir.clone(),
+                model: model.clone(),
+                fallback_model: agent.fallback_model.clone(),
+                effort: agent.effort.clone(),
+                chosen_by: agent.chosen_by(),
             },
         )?;
 
@@ -432,7 +440,7 @@ impl Driver<'_> {
         Ok(Launch {
             child,
             session_id,
-            model: agent.model_for_attempt(opts.attempt).to_string(),
+            model,
             ordinal,
             resumed_from: session.resumed_from(),
             resumed: session.resumed(),
@@ -631,6 +639,15 @@ impl Driver<'_> {
     /// close keeps the turn until it exits, as a no-result child does, and a read error behind that
     /// `result` fails the launch unclassed, as a read error before any result does.
     ///
+    /// FALL (spec 136): a `system/model_fallback` line naming a `fallback_model` is the host's step
+    /// down its model list, and a line naming none is no fall. The first fall of the launch is one
+    /// progress line ([`model_fallback_line`]). Each one sets the model a later sighting names
+    /// ([`Driver::sight`]), and the result read from its `result` line carries the last before it
+    /// ([`crate::spawn::META_MODEL_FELL`]); the liveness fault a stopped launch records carries
+    /// none ([`Driver::close_stopped`]). All of it is this launch's alone: a relaunch that
+    /// falls shows and records its own. A spent list ends in an `is_error` `result` behind a
+    /// `model_not_found`, which HOLD above answers.
+    ///
     /// THE RESUME FALLBACK (spec 105 criterion 1): a `--resume` launch awaits its session until
     /// the first `system/init`. Ending while it still awaits one - at the end of the stream,
     /// silent to the stop, on a read error, with or without the refusal's own `result` line -
@@ -659,11 +676,12 @@ impl Driver<'_> {
         // The session the first `system/init` names when it is not the one the launch named: the
         // launch runs as it from that line on (the `system/init` arm below).
         let ran_as = std::cell::OnceCell::<String>::new();
+        let model = std::cell::RefCell::new(launch.model);
         let mut id = LaunchId {
             ordinal: launch.ordinal,
             session_id: &launch.session_id,
             resumed_from: &launch.resumed_from,
-            model: &launch.model,
+            model: &model,
         };
         let mut reaper = launch.child;
 
@@ -701,6 +719,8 @@ impl Driver<'_> {
         );
 
         let mut resolved_model = String::new();
+        // Set by the first fall: from then on `id.model` is a fallback, not the launch's own model.
+        let mut fell = false;
         let mut result: Option<AgentResult> = None;
         // FAILURE CLASS's second-priority source (spec 104 criterion 5, Design: "the last
         // `api_retry.error`"): the category of the MOST RECENT `system/api_retry` line THIS
@@ -930,6 +950,20 @@ impl Driver<'_> {
                         last_api_retry_category = Some(category.to_string());
                     }
                 }
+                (Some("system"), Some("model_fallback")) => {
+                    let to = v
+                        .get("fallback_model")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    // An empty model on a hold is the default model, so it can be no fallback.
+                    if !to.is_empty() {
+                        if !fell {
+                            self.record_progress(opts, &model_fallback_line(&v, to));
+                            fell = true;
+                        }
+                        id.model.replace(to.to_string());
+                    }
+                }
                 (Some("assistant"), _) => {
                     assistant_error = message_error(&v).map(str::to_string);
                 }
@@ -966,7 +1000,9 @@ impl Driver<'_> {
                         // The real result supersedes a liveness fault recorded for a launch
                         // this one replaced, and lands nothing beside a real result already
                         // standing.
-                        let res = spawn_result_from(&v, opts, &resolved_model);
+                        let model = id.model.borrow();
+                        let fallback = fell.then_some(model.as_str());
+                        let res = spawn_result_from(&v, opts, &resolved_model, fallback);
                         spawn_store::record_result_unless_ended(self.run_store, &res)?;
                         self.close(opts, id, progress::ENDED_COMPLETED, "");
                         // The session this launch ran as rides back for the conductor to record:
@@ -1264,7 +1300,7 @@ impl Driver<'_> {
         let sighting = run_store::HoldSighting {
             cause,
             detail,
-            model: id.model,
+            model: &id.model.borrow(),
         };
         if let Err(e) = run_store::record_hold_sighting(sink, &sighting) {
             self.record_progress(opts, &format!("hold sighting {cause} not recorded: {e}"));
@@ -1287,8 +1323,9 @@ impl Driver<'_> {
     /// HELD): until `line_rx` is empty or closed, each line is written to `stream_file` and an
     /// `api_retry` among them sighted as the read loop sights one ([`Driver::sight_retry`]), so a
     /// hold the launch's last lines sighted holds the run before that read. It acts on nothing
-    /// else: a drained `result` stays unread, the ending takes no class from a drained line and no
-    /// close changes. A line that does not read is skipped.
+    /// else: a drained `result` stays unread, the ending takes no class from a drained line, no
+    /// close changes, and a drained `model_fallback` is no fall, so a sighting behind it still
+    /// names the model before it. A line that does not read is skipped.
     fn drain_lines(
         &self,
         line_rx: &std::sync::mpsc::Receiver<std::io::Result<String>>,
@@ -1799,8 +1836,8 @@ impl AgentDriver for Driver<'_> {
 /// The task a hold probe's canary is given: the least a session can answer.
 pub const CANARY_TASK: &str = "Reply with the single word: ok";
 
-/// The canary's `--settings`: every hook off, the operator's own included.
-const CANARY_SETTINGS: &str = r#"{"disableAllHooks":true}"#;
+/// The `--settings` of [`isolated_args`]: every hook off, the operator's own included.
+const NO_HOOKS_SETTINGS: &str = r#"{"disableAllHooks":true}"#;
 
 impl HoldProbe for Driver<'_> {
     /// THE HOLD PROBE (spec 105 RELEASE): whether a launch on the hold `owed` probes would answer
@@ -1869,11 +1906,12 @@ impl HoldProbe for Driver<'_> {
     }
 }
 
-/// The hold probe's canary argv on `model`: [`stream_json_args`], then no tools, no MCP server
-/// (`--strict-mcp-config` with no config), no hooks ([`CANARY_SETTINGS`]), no session file and
-/// [`model_args`]. Never `--bare`, which reads no OAuth login and so would probe nothing the
+/// The argv the hold probe's canary ([`canary_args`]) and the models read
+/// ([`crate::claude_models::read`]) each start this host on: [`stream_json_args`], then no tools,
+/// no MCP server (`--strict-mcp-config` with no config), no hooks ([`NO_HOOKS_SETTINGS`]) and no
+/// session file. Never `--bare`, which reads no OAuth login and so would ask nothing the
 /// operator's sessions use.
-fn canary_args(model: &str) -> Vec<String> {
+pub(crate) fn isolated_args() -> Vec<String> {
     let mut args = stream_json_args();
     args.extend(
         [
@@ -1881,11 +1919,17 @@ fn canary_args(model: &str) -> Vec<String> {
             "",
             "--strict-mcp-config",
             "--settings",
-            CANARY_SETTINGS,
+            NO_HOOKS_SETTINGS,
             "--no-session-persistence",
         ]
         .map(str::to_string),
     );
+    args
+}
+
+/// The hold probe's canary argv on `model`: [`isolated_args`] and [`model_args`].
+fn canary_args(model: &str) -> Vec<String> {
+    let mut args = isolated_args();
     args.extend(model_args(model));
     args
 }
@@ -2029,6 +2073,18 @@ fn api_retry_line(v: &Value) -> String {
     format!("waiting: {category} (attempt {attempt}, retrying in {delay_ms}ms)")
 }
 
+/// The progress line for a launch's first fall, the `system/model_fallback` message `v` announcing
+/// `to` (spec 136): it names the model the host fell from and the trigger, each `unknown` when `v`
+/// leaves it out.
+fn model_fallback_line(v: &Value, to: &str) -> String {
+    let named = |key: &str| v.get(key).and_then(Value::as_str).unwrap_or("unknown");
+    format!(
+        "fell from {} to {to} ({})",
+        named("original_model"),
+        named("trigger")
+    )
+}
+
 /// The lines the hold probe says on stderr for its canary's end
 /// ([`crate::child_tree::EndReport::lines`]), since the probe writes no store. Empty when the end
 /// was sent to nothing besides the canary's main, left nothing and nothing was refused.
@@ -2074,8 +2130,14 @@ fn read_agent_stream_error(opts: &SpawnOpts, e: &std::io::Error) -> Error {
 /// with the result line in the raw stream transcript. Every numeric field defaults to its
 /// zero value when the real message omits it, so a result line missing a field it usually
 /// carries still yields a well-formed record rather than failing the whole spawn over one
-/// absent number.
-fn spawn_result_from(v: &Value, opts: &SpawnOpts, resolved_model: &str) -> SpawnResult {
+/// absent number. The meta also carries `fallback`, the last one the launch's host announced,
+/// under [`crate::spawn::META_MODEL_FELL`], a key left out when nothing fell (spec 136).
+fn spawn_result_from(
+    v: &Value,
+    opts: &SpawnOpts,
+    resolved_model: &str,
+    fallback: Option<&str>,
+) -> SpawnResult {
     let output = v
         .get("result")
         .and_then(Value::as_str)
@@ -2087,7 +2149,7 @@ fn spawn_result_from(v: &Value, opts: &SpawnOpts, resolved_model: &str) -> Spawn
         .unwrap_or_default();
     let usage = v.get("usage").cloned().unwrap_or(Value::Null);
     let get_u64 = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
-    let meta = serde_json::json!({
+    let mut meta = serde_json::json!({
         crate::spawn::META_RESOLVED_MODEL: resolved_model,
         crate::spawn::META_SESSION_ID: session_id,
         "usage": {
@@ -2103,6 +2165,9 @@ fn spawn_result_from(v: &Value, opts: &SpawnOpts, resolved_model: &str) -> Spawn
             .and_then(Value::as_array)
             .map_or(0, Vec::len),
     });
+    if let Some(fallback) = fallback {
+        meta[crate::spawn::META_MODEL_FELL] = fallback.into();
+    }
     SpawnResult::ok(opts.id.clone(), output).with_meta(meta)
 }
 
@@ -2179,15 +2244,6 @@ fn stream_json_args() -> Vec<String> {
     .to_vec()
 }
 
-/// `--model <model>`, or nothing for an empty `model`, which leaves the session on its default.
-fn model_args(model: &str) -> Vec<String> {
-    if model.is_empty() {
-        Vec::new()
-    } else {
-        vec!["--model".to_string(), model.to_string()]
-    }
-}
-
 /// Build the typed `claude` headless invocation (architecture addendum §4.1 table): the
 /// ONE argv authority for this driver, exactly as `cli::build_args` is for the cli driver
 /// - every field below is a fact, never inferred at read time.
@@ -2221,10 +2277,8 @@ pub fn build_args(
     args.extend(session.args());
     args.extend(persona.args());
     args.extend(model_args(&agent.model_for_attempt(opts.attempt)));
-    if !agent.fallback_model.is_empty() {
-        args.push("--fallback-model".to_string());
-        args.push(agent.fallback_model.clone());
-    }
+    args.extend(flag_args("--fallback-model", &agent.fallback_model));
+    args.extend(effort_args(&agent.effort));
     args.extend(allowed_tools_args(agent, &opts.host, &SPAWN_BOUND_TOOLS)?);
     let settings = json_arg(
         hooks::install_spawn_hooks(
@@ -2256,7 +2310,7 @@ mod tests {
     use crate::test_support::implementer_opts as opts;
     use crate::test_support::{
         captured, exec_hook, fixture_script, no_emit, operator_helpers_agents_json,
-        spawn_result_rows, PROMPT_CAPTURE_DIR,
+        spawn_result_rows, take_chosen, PROMPT_CAPTURE_DIR,
     };
     use std::io::Read;
     use std::time::Duration;
@@ -3159,6 +3213,25 @@ mod tests {
         out.lines().map(str::to_string).collect()
     }
 
+    /// Launch `agent` as `o` on a host whose binary does not exist: the error the launch fails
+    /// with, and what it recorded on `o`'s run before it failed.
+    fn launch_on_a_missing_host(
+        agent: &AgentDef,
+        o: &SpawnOpts,
+    ) -> (Error, Vec<crate::eventstore::Event>) {
+        let driver = Driver {
+            host: "/definitely/does/not/exist/claude-xyz".into(),
+            rigger_bin: "rigger".to_string(),
+            ..Driver::default()
+        };
+        let store = Store::open(":memory:").unwrap();
+        let err = match driver.launch(agent, "do the thing", o, &store) {
+            Ok(_) => panic!("spawning a nonexistent binary must fail"),
+            Err(e) => e,
+        };
+        (err, crate::progress::read_run(&store, &o.run_id).unwrap())
+    }
+
     #[test]
     fn launch_records_before_the_child_starts_even_when_spawn_fails() {
         // spec 104 criterion 1: the ordering IS the criterion. Point `bin` at a path
@@ -3167,23 +3240,13 @@ mod tests {
         // attempt, not after a successful one. The record names the directory the launch was
         // to run in (spec 105): the next supervisor start reaps that directory as it closes the
         // record this failed spawn left open.
-        let driver = Driver {
-            host: "/definitely/does/not/exist/claude-xyz".into(),
-            rigger_bin: "rigger".to_string(),
-            ..Driver::default()
-        };
-        let store = Store::open(":memory:").unwrap();
         let mut o = opts("u104-launch/implementer#0");
         o.run_id = "run-1".to_string();
         o.dir = "/definitely/does/not/exist/scratch/u104-launch".to_string();
 
-        let err = match driver.launch(&AgentDef::default(), "do the thing", &o, &store) {
-            Ok(_) => panic!("spawning a nonexistent binary must fail"),
-            Err(e) => e,
-        };
+        let (err, recorded) = launch_on_a_missing_host(&AgentDef::default(), &o);
         assert!(err.0.contains("u104-launch/implementer#0"), "{}", err.0);
 
-        let recorded = crate::progress::read_run(&store, "run-1").unwrap();
         assert_eq!(
             recorded.len(),
             1,
@@ -3198,6 +3261,61 @@ mod tests {
             ("/definitely/does/not/exist/scratch/u104-launch", None),
             "the open record names the directory the launch was to run in"
         );
+    }
+
+    /// A launch's opening record carries the model of its attempt, the fallback model, the effort
+    /// and who chose them, as the launched agent gives them and an empty one left off; a record
+    /// written without any of the four reads each as empty.
+    #[test]
+    fn a_launch_records_the_chosen_values_it_runs_on() {
+        let rows = [
+            (
+                "every value set, on the second attempt",
+                AgentDef {
+                    model_ladder: vec!["model-0".into(), "model-1".into()],
+                    fallback_model: "fallback".into(),
+                    effort: "effort".into(),
+                    chooser: "chooser".into(),
+                    ..AgentDef::default()
+                },
+                1,
+                serde_json::json!({
+                    "model": "model-1",
+                    "fallback_model": "fallback",
+                    "effort": "effort",
+                    "chosen_by": "chooser",
+                }),
+            ),
+            (
+                "nothing set",
+                AgentDef::default(),
+                0,
+                serde_json::json!({ "chosen_by": "host default" }),
+            ),
+        ];
+        for (name, agent, attempt, chosen) in rows {
+            let mut o = opts("u/implementer#0");
+            o.attempt = attempt;
+            let (_, recorded) = launch_on_a_missing_host(&agent, &o);
+            let [opening] = recorded.as_slice() else {
+                panic!("{name}: one opening record: {recorded:?}");
+            };
+            let mut body: serde_json::Map<String, serde_json::Value> =
+                serde_json::from_slice(&opening.data).unwrap();
+            let written = take_chosen(&mut body);
+            assert_eq!(serde_json::Value::Object(written), chosen, "{name}");
+            let older: SpawnLaunched = serde_json::from_value(body.into()).unwrap();
+            assert_eq!(
+                [
+                    &older.model,
+                    &older.fallback_model,
+                    &older.effort,
+                    &older.chosen_by
+                ],
+                ["", "", "", ""],
+                "{name}: a record written without them"
+            );
+        }
     }
 
     #[test]
@@ -4119,6 +4237,7 @@ mod tests {
                         "session_id": "sess-logged"}),
                     &opts(ID),
                     "claude-logged",
+                    None,
                 )],
                 answer: answer("from the log", "claude-logged", "sess-logged"),
                 launches: vec![],
@@ -4297,7 +4416,7 @@ mod tests {
         )
         .unwrap();
         let o = opts("u1/implementer#0");
-        let res = spawn_result_from(&v, &o, "claude-sonnet-4-5-20250929");
+        let res = spawn_result_from(&v, &o, "claude-sonnet-4-5-20250929", None);
 
         assert_eq!(res.id, "u1/implementer#0");
         assert_eq!(res.output, "done: the answer is 42");
@@ -4321,7 +4440,7 @@ mod tests {
     fn spawn_result_from_degrades_gracefully_on_missing_fields() {
         let v: Value = serde_json::from_str(r#"{"type":"result","result":"ok"}"#).unwrap();
         let o = opts("u/implementer#0");
-        let res = spawn_result_from(&v, &o, "");
+        let res = spawn_result_from(&v, &o, "", None);
         assert_eq!(res.output, "ok");
         assert_eq!(res.meta["permission_denials"], 0);
         assert_eq!(res.meta["usage"]["input"], 0);
