@@ -32611,29 +32611,30 @@ fn run_spawns_the_worker_with_no_section_for_a_built_in_an_empty_same_named_file
     );
 }
 
-/// `rigger prime` opens with the instructions in force on the absent-db path, counting the
-/// operator files that shadow no built-in: here there are none.
+/// `rigger prime` names the instructions in force after what is owed on the absent-db path,
+/// counting the operator files that shadow no built-in: here there are none.
 #[test]
-fn prime_first_line_names_the_instructions_in_force_on_the_absent_db_path() {
+fn prime_names_the_instructions_in_force_after_what_is_owed_on_the_absent_db_path() {
     let proj = temp_project();
     assert_eq!(
-        common::cli::prime_first_line(proj.path(), &[]).as_deref(),
+        common::cli::prime_in_force_line(proj.path(), &[]).as_deref(),
         Some(common::fixtures::BUILT_INS_ONLY_IN_FORCE_LINE),
         "with no operator files the parenthetical is omitted"
     );
 }
 
-/// `rigger prime` opens with the instructions in force on the recent-decisions path too,
-/// counting the operator files that shadow no built-in (both of them here), and keeps the
+/// `rigger prime` names the instructions in force after what is owed on the recent-decisions path
+/// too, counting the operator files that shadow no built-in (both of them here), and keeps the
 /// recent-decisions heading next.
 #[test]
-fn prime_first_line_names_the_instructions_in_force_on_the_recent_decisions_path() {
+fn prime_names_the_instructions_in_force_after_what_is_owed_on_the_recent_decisions_path() {
     let proj = temp_store_project();
     let root = proj.path();
     common::cli::write_operator_layer(root, &common::fixtures::house_and_team_operator_layer());
     let (out, err, ok) = run_rigger(root, &["prime"]);
     assert!(ok, "`rigger prime` must succeed; stderr:\n{err}");
     let mut lines = out.lines();
+    assert_eq!(lines.next(), Some("nothing owed"), "got:\n{out}");
     assert_eq!(
         lines.next(),
         Some(
@@ -32646,6 +32647,142 @@ fn prime_first_line_names_the_instructions_in_force_on_the_recent_decisions_path
         lines.next(),
         Some("# Rigger: recent decisions"),
         "got:\n{out}"
+    );
+}
+
+/// RIGGER PRIME COUNTS WHAT IS OWED (spec 138), operator-facing: given one project taken step by
+/// step, when the operator's session starts `rigger prime` after each step, then outside a run its
+/// stdout opens with what is owed, then the in-force line, then the decisions block: `nothing
+/// owed` over no store, over a log holding a decision and no obligation, and once the one open
+/// obligation is closed; `open obligations: 1 - rigger owed lists them` with one open and no
+/// bound; and with `defaults.obligation_age_bound: 3600`, `(1 overdue)` for one seeded two hours
+/// back through `insert_aged_rows`, and `2 (1 overdue)` beside a fresh one. Inside a run
+/// (`SPAWN_ENV`, or a gate's channel) over the log holding no obligation, its stdout is the
+/// in-force line then the decisions block, as before spec 138. Over the store's `events.db` then
+/// overwritten with bytes that are not a database, its stdout is the in-force line alone, and it
+/// exits non-zero with stderr carrying SQLite's `file is not a database`.
+#[test]
+fn prime_outside_a_run_opens_with_what_is_owed_then_the_instructions_in_force() {
+    use common::fixtures::{obligation, BUILT_INS_ONLY_IN_FORCE_LINE, NOT_A_DATABASE};
+    let dir = temp_project();
+    let root = dir.path();
+    let workflow = root
+        .join(rigger::config::RIGGER_DIR)
+        .join(rigger::config::WORKFLOW_FILE);
+    let emit = |body: serde_json::Value| common::cli::emit(root, "DecisionMade", &body.to_string());
+    let opened = |count: &str, decisions: &str| {
+        format!("{count}\n{BUILT_INS_ONLY_IN_FORCE_LINE}\n# Rigger: recent decisions\n{decisions}")
+    };
+    let inside =
+        format!("{BUILT_INS_ONLY_IN_FORCE_LINE}\n# Rigger: recent decisions\n- d-1: chose one\n");
+    let spawn = [(rigger::driver::SPAWN_ENV, "s-1")];
+    let channel = [(rigger::gate_channel::GATE_SOCKET_ENV, "/nowhere/gate.sock")];
+    // (the case, the step taken before the call, the environment prime runs in, its stdout)
+    type Case<'a> = (
+        &'a str,
+        Box<dyn Fn() + 'a>,
+        &'a [(&'a str, &'a str)],
+        String,
+    );
+    let cases: [Case; 8] = [
+        (
+            "no store",
+            Box::new(|| {}),
+            &[],
+            format!(
+                "nothing owed\n{BUILT_INS_ONLY_IN_FORCE_LINE}\n# Rigger: no decisions recorded yet \
+                 (run `rigger run` to start).\n"
+            ),
+        ),
+        (
+            "a store holding a decision and no obligation",
+            Box::new(|| {
+                common::cli::init_event_log(root);
+                emit(serde_json::json!({"id": "d-1", "summary": "chose one"}));
+            }),
+            &[],
+            opened("nothing owed", "- d-1: chose one\n"),
+        ),
+        (
+            "the same log inside a run's spawn",
+            Box::new(|| {}),
+            &spawn,
+            inside.clone(),
+        ),
+        (
+            "the same log beside a gate's channel",
+            Box::new(|| {}),
+            &channel,
+            inside.clone(),
+        ),
+        (
+            "one obligation open and no bound",
+            Box::new(|| emit(obligation("o-1", "rotate the key"))),
+            &[],
+            opened(
+                "open obligations: 1 - rigger owed lists them",
+                "- d-1: chose one\n",
+            ),
+        ),
+        (
+            "that obligation closed",
+            Box::new(|| {
+                emit(serde_json::json!(
+                    {"id": "o-1-done", "summary": "rotated the key", "supersedes": "o-1"}
+                ))
+            }),
+            &[],
+            opened(
+                "nothing owed",
+                "- o-1-done: rotated the key\n- d-1: chose one\n",
+            ),
+        ),
+        (
+            "a bound of 3600 and one obligation seeded two hours back",
+            Box::new(|| {
+                common::cli::seed_aged_obligation(
+                    root,
+                    "o-2",
+                    "renew the certificate",
+                    Duration::from_secs(7200),
+                );
+                std::fs::write(&workflow, "defaults:\n  obligation_age_bound: 3600\n").unwrap();
+            }),
+            &[],
+            opened(
+                "open obligations: 1 (1 overdue) - rigger owed lists them",
+                "- o-1-done: rotated the key\n- d-1: chose one\n",
+            ),
+        ),
+        (
+            "a second obligation inside the bound",
+            Box::new(|| emit(obligation("o-3", "tag the release"))),
+            &[],
+            opened(
+                "open obligations: 2 (1 overdue) - rigger owed lists them",
+                "- o-1-done: rotated the key\n- d-1: chose one\n",
+            ),
+        ),
+    ];
+    for (case, step, envs, expected) in cases {
+        step();
+        assert_eq!(
+            common::cli::run_rigger_envs_ok(root, &["prime"], envs),
+            expected,
+            "{case}"
+        );
+    }
+
+    std::fs::write(
+        common::cli::rigger_file(root, "events.db"),
+        b"not a database, deliberately corrupted",
+    )
+    .unwrap();
+    let (out, err, ok) = run_rigger(root, &["prime"]);
+    assert_eq!(
+        (out, ok, err.contains(NOT_A_DATABASE)),
+        (format!("{BUILT_INS_ONLY_IN_FORCE_LINE}\n"), false, true),
+        "a store that is not a database: the in-force line alone, then the error; stderr:\n{err}"
     );
 }
 
@@ -32843,7 +32980,7 @@ fn instructions_validate_and_prime_report_a_built_in_in_force_beside_a_near_name
         );
         assert_validate_names_the_shadowed_built_ins(root, &SHADOWING_LAYER_ADVISORIES[..1]);
         assert_eq!(
-            common::cli::prime_first_line(root, &[]).as_deref(),
+            common::cli::prime_in_force_line(root, &[]).as_deref(),
             Some(
                 "# Rigger instructions in force: engineering-principles, communication (+2 \
                  operator files) - see rigger instructions"

@@ -272,13 +272,24 @@ pub fn assert_reporters_name_the_shadowing_layer_states(root: &Path) {
     assert_prime_names_the_shadowing_layer_states(root, &[]);
 }
 
-/// The first line `rigger prime` prints run in `cwd` ([`run_rigger_ok`]): the instructions in
-/// force.
-pub fn prime_first_line(cwd: &Path, envs: &[(&str, &str)]) -> Option<String> {
-    run_rigger_envs_ok(cwd, &["prime"], envs)
-        .lines()
-        .next()
-        .map(str::to_string)
+/// The instructions-in-force line `rigger prime` prints run in `cwd` with `envs` set
+/// ([`run_rigger_envs_ok`]), over a log holding no open obligation: its first line inside a run (a
+/// [`RUN_MARKERS`](super::RUN_MARKERS) variable among `envs`), and outside one the line after
+/// `nothing owed`, which it asserts prime opens with.
+pub fn prime_in_force_line(cwd: &Path, envs: &[(&str, &str)]) -> Option<String> {
+    let out = run_rigger_envs_ok(cwd, &["prime"], envs);
+    let mut lines = out.lines();
+    if !envs
+        .iter()
+        .any(|(name, _)| super::RUN_MARKERS.contains(name))
+    {
+        assert_eq!(
+            lines.next(),
+            Some("nothing owed"),
+            "outside a run `rigger prime` opens with what is owed; stdout:\n{out}"
+        );
+    }
+    lines.next().map(str::to_string)
 }
 
 /// A reporter assertion: it runs one instruction reporter (`rigger prime`, `rigger instructions`)
@@ -373,13 +384,13 @@ pub fn assert_instructions_render_the_shadowing_layer(cwd: &Path, envs: &[(&str,
     );
 }
 
-/// `rigger prime` run in `cwd` opens with the in-force line of the named-entry fixture
-/// (`shadowing_operator_layer`) its project holds.
+/// `rigger prime` run in `cwd` prints the in-force line of the named-entry fixture
+/// (`shadowing_operator_layer`) its project holds ([`prime_in_force_line`]).
 pub fn assert_prime_names_the_shadowing_layer_states(cwd: &Path, envs: &[(&str, &str)]) {
     assert_eq!(
-        prime_first_line(cwd, envs).as_deref(),
+        prime_in_force_line(cwd, envs).as_deref(),
         Some(super::fixtures::SHADOWING_LAYER_IN_FORCE_LINE),
-        "`rigger prime` opens with the built-ins in force and the unshadowed file count"
+        "`rigger prime` names the built-ins in force and the unshadowed file count"
     );
 }
 

@@ -448,11 +448,12 @@ fn the_one_shot_commands_answer_from_the_run_without_materializing_a_derived_or_
     // `rigger mcp`'s `rigger_peers`: the same records, answered on the first call.
     assert_eq!(mcp_peers(root), json!({"records": every}));
 
-    // `rigger prime`: every run's decisions by type, newest first, after its instructions line.
+    // `rigger prime`: every run's decisions by type, newest first, after its count line and its
+    // instructions line.
     assert_eq!(
         rigger_ok(root, &["prime"])
             .lines()
-            .skip(1)
+            .skip(2)
             .collect::<Vec<_>>(),
         [
             "# Rigger: recent decisions",
@@ -949,7 +950,7 @@ fn prime_prints_this_projects_ten_newest_decisions_never_a_neighbors() {
     assert_eq!(
         rigger_ok(root, &["prime"])
             .lines()
-            .skip(1)
+            .skip(2)
             .collect::<Vec<_>>(),
         expected
     );
@@ -1312,7 +1313,7 @@ fn the_binary_answers_from_a_started_run_without_materializing_a_ledger_entry() 
     assert_eq!(
         rigger_ok(root, &["prime"])
             .lines()
-            .skip(1)
+            .skip(2)
             .collect::<Vec<_>>(),
         [
             "# Rigger: recent decisions",
