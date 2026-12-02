@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::Deserialize;
 
 use crate::config::Defaults;
-use crate::contextgraph::TYPE_DECISION_MADE;
+use crate::contextgraph::{path_field, superseded, TYPE_DECISION_MADE};
 use crate::eventstore::Event;
 use crate::prompt_surface::{
     debug_escaped, fill, OBLIGATION_LINE, OBLIGATION_OVERDUE, OBLIGATION_REFUSED_EMPTY,
@@ -68,14 +68,9 @@ pub struct Obligation {
 pub fn open(events: &[Event], now: SystemTime) -> Vec<Obligation> {
     let mut first_owed: Vec<(String, SystemTime)> = Vec::new();
     let mut open: BTreeMap<String, (String, Owed)> = BTreeMap::new();
-    for (event, decision) in events
-        .iter()
-        .filter(|e| e.type_ == TYPE_DECISION_MADE)
-        .filter_map(|e| Some((e, e.decode::<Decision>()?)))
-    {
-        // An absent `supersedes` reads as empty and names no id, not an obligation whose id is "".
-        if !decision.supersedes.is_empty() {
-            open.remove(&decision.supersedes);
+    for (event, decision) in events.iter().filter_map(|e| Some((e, decision(e)?))) {
+        if let Some(closed) = superseded(&decision.supersedes) {
+            open.remove(closed);
         }
         let Some(owed) = decision.owed else {
             open.remove(&decision.id);
@@ -115,7 +110,7 @@ pub fn overdue(age: Duration, bound: Option<Duration>) -> bool {
 }
 
 /// The one renderer of an open obligation, through [`OBLIGATION_LINE`]: its age in whole
-/// seconds, the unit the bound is declared in, its id, [`OBLIGATION_OVERDUE`] exactly when
+/// seconds (the unit the bound is declared in), its id, [`OBLIGATION_OVERDUE`] exactly when
 /// [`overdue`] judges it past `bound`, then its owner, summary, reason and what closes it.
 pub fn line(obligation: &Obligation, bound: Option<Duration>) -> String {
     let mark = if overdue(obligation.age, bound) {
@@ -140,8 +135,15 @@ pub fn line(obligation: &Obligation, bound: Option<Duration>) -> String {
 /// Whether `event` is an obligation: a `DecisionMade` whose payload parses as a [`Decision`]
 /// with `owed` set.
 pub fn is_obligation(event: &Event) -> bool {
-    event.type_ == TYPE_DECISION_MADE
-        && serde_json::from_slice::<Decision>(&event.data).is_ok_and(|d| d.owed.is_some())
+    decision(event).is_some_and(|d| d.owed.is_some())
+}
+
+/// The one read of an event as a [`Decision`]: a `DecisionMade` whose payload parses as one,
+/// `None` for one that does not and for every other type.
+fn decision(event: &Event) -> Option<Decision> {
+    (event.type_ == TYPE_DECISION_MADE)
+        .then(|| event.decode::<Decision>())
+        .flatten()
 }
 
 /// The emit guard's obligation step, which every emit surface runs through `check_emit`: it
@@ -156,36 +158,34 @@ pub fn refuse_emit(event: &Event, run: Option<&[Event]>) -> Result<(), String> {
 }
 
 /// THE WRITER RULE: only the operator writes the ledger, so a run's spawn's record is refused
-/// ([`OBLIGATION_REFUSED_SPAWN`]) when it carries `owed`, when its id is an open obligation's,
-/// whatever its record type, or when a decision's `supersedes` names an open obligation, the
-/// refusal naming the first of those keys it met in that order. The open ids are those [`open`]
-/// returns over `run` at a fixed `now`, so it reads no clock and adds no second fold. A
-/// decision is judged through [`Decision`], the view [`open`] folds with, so a payload the fold
-/// reads as a closer is refused whatever its form; a lesson's or finding's id is
-/// [`crate::run::graph_node_id`]'s. An `owed` of `null` is not carried, and an empty
-/// `supersedes` names no obligation.
+/// ([`OBLIGATION_REFUSED_SPAWN`]) when it is a decision that carries `owed`, when its id is an
+/// open obligation's, whatever its record type, or when a decision's `supersedes` names an open
+/// obligation, the refusal naming the first of those keys it met in that order. The open ids are
+/// those [`open`] returns over `run` at a fixed `now`, so it reads no clock and adds no second
+/// fold. A decision is judged through [`Decision`], the view [`open`] folds with, so a payload
+/// the fold reads as a closer is refused whatever its form; any other record's id, a lesson's, a
+/// finding's or a decision's that does not parse as one, is [`crate::run::graph_node_id`]'s. An `owed` of `null` is not carried, and an
+/// empty `supersedes` names no obligation ([`superseded`]).
 fn refuse_a_spawn_writing_the_ledger(event: &Event, run: &[Event]) -> Result<(), String> {
     let open_ids: Vec<String> = open(run, UNIX_EPOCH).into_iter().map(|o| o.id).collect();
     let is_open = |id: &str| open_ids.iter().any(|open| open == id);
-    let (id, field) = if event.type_ == TYPE_DECISION_MADE {
-        let Some(decision) = event.decode::<Decision>() else {
-            return Ok(());
-        };
-        let field = if decision.owed.is_some() {
-            "owed"
-        } else if is_open(&decision.id) {
-            "id"
-        } else if !decision.supersedes.is_empty() && is_open(&decision.supersedes) {
-            "supersedes"
-        } else {
-            return Ok(());
-        };
-        (decision.id, field)
-    } else {
-        match crate::run::graph_node_id(event) {
+    let (id, field) = match decision(event) {
+        Some(decision) => {
+            let field = if decision.owed.is_some() {
+                "owed"
+            } else if is_open(&decision.id) {
+                "id"
+            } else if superseded(&decision.supersedes).is_some_and(is_open) {
+                "supersedes"
+            } else {
+                return Ok(());
+            };
+            (decision.id, field)
+        }
+        None => match crate::run::graph_node_id(event) {
             Some(id) if is_open(&id) => (id, "id"),
             _ => return Ok(()),
-        }
+        },
     };
     Err(fill(
         OBLIGATION_REFUSED_SPAWN,
@@ -216,19 +216,14 @@ fn refuse_a_malformed_owed(event: &Event) -> Result<(), String> {
         None | Some(Value::Null) => return Ok(()),
         Some(owed) => owed.clone(),
     };
-    let id = debug_escaped(
-        payload
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or_default(),
-    );
+    let id = debug_escaped(&crate::run::graph_node_id(event).unwrap_or_default());
     let refused = |why: String| fill(OBLIGATION_REFUSED_SHAPE, &[("id", &id), ("why", &why)]);
     let owed: Map<String, Value> =
         serde_json::from_value(owed).map_err(|e| refused(e.to_string()))?;
     let owed: Owed = serde_path_to_error::deserialize(Value::Object(owed)).map_err(|e| {
-        refused(match e.path().to_string().as_str() {
-            "." => e.inner().to_string(),
-            field => format!("`{field}`: {}", e.inner()),
+        refused(match path_field(e.path()) {
+            None => e.inner().to_string(),
+            Some(field) => format!("`{field}`: {}", e.inner()),
         })
     })?;
     let fields = [

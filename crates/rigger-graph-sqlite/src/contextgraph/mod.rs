@@ -138,9 +138,9 @@ pub fn check_fold_payload(type_: &str, data: &[u8]) -> Result<(), String> {
         serde_path_to_error::deserialize::<_, T>(&mut de)
             .map_err(|e| {
                 let why = e.inner().to_string().replace("a sequence", "an array");
-                match e.path().to_string().as_str() {
-                    "." => format!("{type_} payload: {why}"),
-                    field => format!("{type_} payload field `{field}`: {why}"),
+                match path_field(e.path()) {
+                    None => format!("{type_} payload: {why}"),
+                    Some(field) => format!("{type_} payload field `{field}`: {why}"),
                 }
             })
             .and_then(|_| de.end().map_err(|e| format!("{type_} payload: {e}")))
