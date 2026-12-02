@@ -7027,6 +7027,14 @@ mod tests {
             response: signal.response().to_string(),
         });
         assert_eq!(ctx.watch_signals, expected_signals);
+        assert_eq!(
+            ctx.obligation_signal,
+            rigger::docs::WatchSignalFact {
+                name: "obligation overdue".to_string(),
+                response: "do what it owes, then emit a `DecisionMade` whose `supersedes` names it"
+                    .to_string(),
+            }
+        );
         assert_eq!(ctx.watch_poll_interval_secs, watch::DEFAULT_INTERVAL_SECS);
         assert_eq!(
             ctx.reject_recurrence_diagnose_threshold,

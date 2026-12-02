@@ -1547,6 +1547,10 @@ mod tests {
                     response: "sentinel-response-frontier-stall".to_string(),
                 },
             ],
+            obligation_signal: WatchSignalFact {
+                name: "sentinel-signal-obligation-overdue".to_string(),
+                response: "sentinel-response-obligation-overdue".to_string(),
+            },
             watch_poll_interval_secs: 424_242,
             reject_recurrence_diagnose_threshold: 909_090,
             grep_guard_message: "sentinel grep-guard message".to_string(),
@@ -1558,7 +1562,7 @@ mod tests {
     }
 
     /// A [`DocsContext`] carrying `sentinel_ctx`'s values for every unrelated field, but the
-    /// REAL `crate::watch` facts for the three watch fields - so a test built on it can prove
+    /// REAL `crate::watch` facts for the four watch fields - so a test built on it can prove
     /// `render_watch_a_run_skill`/`render_diagnose_churn_skill` show the runtime's actual
     /// signal names/responses/thresholds, the accuracy-pin `sentinel_ctx` alone cannot make
     /// (its watch fields are deliberately fake).
@@ -1575,6 +1579,12 @@ mod tests {
                 name: signal.name().to_string(),
                 response: signal.response().to_string(),
             }),
+            obligation_signal: WatchSignalFact {
+                name: crate::watch::Signal::ObligationOverdue.name().to_string(),
+                response: crate::watch::Signal::ObligationOverdue
+                    .response()
+                    .to_string(),
+            },
             watch_poll_interval_secs: crate::watch::DEFAULT_INTERVAL_SECS,
             reject_recurrence_diagnose_threshold:
                 crate::blocker::REJECT_RECURRENCE_DIAGNOSE_THRESHOLD,
@@ -2421,6 +2431,15 @@ mod tests {
             out.contains("ARM") && out.contains("rigger watch"),
             "the FIRST instruction must tell the reader to arm `rigger watch`"
         );
+        assert!(
+            out.contains(
+                "It also prints an `obligation overdue` line for every open obligation older \
+                 than the age bound `.rigger/workflow.yml` declares in \
+                 `defaults.obligation_age_bound`, and its response: do what it owes, then emit a \
+                 `DecisionMade` whose `supersedes` names it."
+            ),
+            "the FIRST instruction names the overdue-obligation signal and its response"
+        );
     }
 
     /// Spec 69, criterion 1 (the DI-provable property every other fact in this file already
@@ -2433,16 +2452,16 @@ mod tests {
     fn watch_and_diagnose_churn_skills_are_parameterized_by_watch_facts() {
         let ctx = sentinel_ctx();
         let watch_out = render_watch_a_run_skill(&ctx);
-        for signal in &ctx.watch_signals {
+        for signal in ctx.watch_signals.iter().chain([&ctx.obligation_signal]) {
             assert!(
                 watch_out.contains(&signal.name),
-                "rigger-watch-a-run must interpolate ctx.watch_signals, not hard-code a name; \
+                "rigger-watch-a-run must interpolate its watch signal facts, not hard-code a name; \
                  missing {:?}",
                 signal.name
             );
             assert!(
                 watch_out.contains(&signal.response),
-                "rigger-watch-a-run must interpolate ctx.watch_signals, not hard-code a \
+                "rigger-watch-a-run must interpolate its watch signal facts, not hard-code a \
                  response; missing {:?}",
                 signal.response
             );

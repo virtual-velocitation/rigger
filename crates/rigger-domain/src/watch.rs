@@ -780,6 +780,8 @@ mod tests {
             dash_breadcrumb_written_at: None,
             dash_attempted_this_run: false,
             ci: CiProbe::NoRunTip,
+            obligations: &[],
+            obligation_age_bound: None,
         }
     }
 
@@ -1160,6 +1162,8 @@ mod tests {
             dash_breadcrumb_written_at: None,
             dash_attempted_this_run: false,
             ci: CiProbe::NoRunTip,
+            obligations: &[],
+            obligation_age_bound: None,
         };
         let anomalies = detect(&inputs);
         assert_eq!(anomalies.len(), 1);
@@ -1802,6 +1806,8 @@ mod tests {
             dash_breadcrumb_written_at: None,
             dash_attempted_this_run: false,
             ci: CiProbe::NoRunTip,
+            obligations: &[],
+            obligation_age_bound: None,
         };
         let anomalies = detect(&inputs);
         assert_eq!(anomalies.len(), 1);
@@ -1889,6 +1895,114 @@ mod tests {
         }
     }
 
+    // --- Signal 8 (beyond the skill's five): an open obligation past the age bound ---
+
+    /// WATCH RAISES AN OVERDUE OBLIGATION (spec 138): each open obligation older than the declared
+    /// age bound raises one `ObligationOverdue`, its id the subject, magnitude 0 and
+    /// `obligations::line` the detail. One a second within the bound or at it raises none, and
+    /// with no bound declared none is raised however old. The anomalies sort by subject, after
+    /// `CiRed`.
+    #[test]
+    fn an_obligation_past_the_age_bound_raises_one_obligation_overdue_after_ci_red() {
+        use crate::obligations::{line, Obligation};
+        use crate::test_support::open_obligation;
+        let aged = |id: &str, age: u64| open_obligation(id, "s", "operator", age);
+        let hour = Some(Duration::from_secs(3600));
+        let overdue = |o: &Obligation| Anomaly {
+            signal: Signal::ObligationOverdue,
+            subject: o.id.clone(),
+            magnitude: 0,
+            detail: line(o, hour),
+        };
+        let red = CiProbe::Red {
+            sha: "0123abcd".to_string(),
+            checks: vec!["build-test".to_string()],
+        };
+        let ci_red = Anomaly {
+            signal: Signal::CiRed,
+            subject: "0123abcd".to_string(),
+            magnitude: 1,
+            detail: "1 check(s) failed on the run tip: build-test".to_string(),
+        };
+        let none = CiProbe::NoRunTip;
+        // (the case, the open obligations, the bound, the CI reading, the anomalies raised)
+        let cases: [(&str, Vec<Obligation>, Option<Duration>, CiProbe, Vec<Anomaly>); 7] = [
+            ("nothing open", vec![], hour, none.clone(), vec![]),
+            (
+                "one a second past the bound",
+                vec![aged("o-1", 3601)],
+                hour,
+                none.clone(),
+                vec![overdue(&aged("o-1", 3601))],
+            ),
+            (
+                "one at the bound",
+                vec![aged("o-1", 3600)],
+                hour,
+                none.clone(),
+                vec![],
+            ),
+            (
+                "one a second within the bound",
+                vec![aged("o-1", 3599)],
+                hour,
+                none.clone(),
+                vec![],
+            ),
+            (
+                "one far past any bound with no bound declared",
+                vec![aged("o-1", 999_999)],
+                None,
+                none.clone(),
+                vec![],
+            ),
+            (
+                "several, only those past the bound, by id",
+                vec![
+                    aged("o-c", 7200),
+                    aged("o-b", 3600),
+                    aged("o-a", 3601),
+                    aged("o-d", 3599),
+                ],
+                hour,
+                none.clone(),
+                vec![overdue(&aged("o-a", 3601)), overdue(&aged("o-c", 7200))],
+            ),
+            (
+                "one past the bound beside a red CI check",
+                vec![aged("o-1", 3601)],
+                hour,
+                red,
+                vec![ci_red, overdue(&aged("o-1", 3601))],
+            ),
+        ];
+        let no_heartbeats = BTreeMap::new();
+        for (case, obligations, bound, ci, expected) in cases {
+            let raised = detect(&WatchInputs {
+                ci,
+                obligations: &obligations,
+                obligation_age_bound: bound,
+                ..empty_inputs(&[], &no_heartbeats)
+            });
+            assert_eq!(raised, expected, "{case}");
+        }
+
+        let signal = Signal::ObligationOverdue;
+        assert_eq!(
+            (signal.name(), signal.response()),
+            (
+                crate::prompt_surface::OBLIGATION_OVERDUE_SIGNAL,
+                crate::prompt_surface::OBLIGATION_OVERDUE_RESPONSE
+            ),
+            "the name and response are the registry's"
+        );
+        assert_eq!(
+            overdue(&aged("o-1", 3601)).line(),
+            "obligation overdue: o-1 - 3601s o-1 OVERDUE operator: s (why: r; closes: c) \
+             (respond: do what it owes, then emit a `DecisionMade` whose `supersedes` names it)"
+        );
+    }
+
     // --- The seeded multi-anomaly scenario (spec 69 Done-when's own combination) ---
 
     #[test]
@@ -1949,6 +2063,8 @@ mod tests {
             dash_breadcrumb_written_at: None,
             dash_attempted_this_run: false,
             ci: CiProbe::NoRunTip,
+            obligations: &[],
+            obligation_age_bound: None,
         };
         let anomalies = detect(&inputs);
         let signals: Vec<Signal> = anomalies.iter().map(|a| a.signal).collect();

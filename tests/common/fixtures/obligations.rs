@@ -4,7 +4,8 @@
 //! peer reads, `rigger prime` and `rigger owed` are seeded with, the one log the `rigger_peers`
 //! reply's own test and the peer surfaces' periphery both read, and the operator's log and the
 //! stamped rows the writer rule is judged over, which the emit core's own test and the stamped
-//! `rigger emit` periphery share.
+//! `rigger emit` periphery share, and an open obligation as the fold answers it, which the fold's
+//! own test and the watchdog's share.
 
 use rigger_domain::prompt_surface::{
     fill, OBLIGATION_REFUSED_EMPTY, OBLIGATION_REFUSED_SHAPE, OBLIGATION_REFUSED_SPAWN,
@@ -155,6 +156,26 @@ fn owing(id: &str, summary: &str, owed: &Value) -> Value {
 /// A well-shaped `owed`: the operator owes it, for reason `r`, and `c` closes it.
 pub fn an_owed() -> Value {
     json!({"owner": "operator", "reason": "r", "closes": "c"})
+}
+
+/// An open obligation as [`open`](rigger_domain::obligations::open) folds it: `id` of `summary`,
+/// owed by `owner` for reason `r` and closed by `c`, `age` seconds old.
+pub fn open_obligation(
+    id: &str,
+    summary: &str,
+    owner: &str,
+    age: u64,
+) -> rigger_domain::obligations::Obligation {
+    rigger_domain::obligations::Obligation {
+        id: id.to_string(),
+        summary: summary.to_string(),
+        owed: rigger_domain::obligations::Owed {
+            owner: owner.to_string(),
+            reason: "r".to_string(),
+            closes: "c".to_string(),
+        },
+        age: std::time::Duration::from_secs(age),
+    }
 }
 
 /// THE OWED ROWS, each (the case, the `owed`, the emit guard's answer): `Ok` for a row that lands,

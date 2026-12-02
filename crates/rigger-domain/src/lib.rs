@@ -127,6 +127,10 @@ mod ingest_fixtures;
 mod instructions_fixtures;
 #[cfg(test)]
 #[allow(dead_code, unused_imports)]
+#[path = "../../../tests/common/fixtures/obligations.rs"]
+mod obligations_fixtures;
+#[cfg(test)]
+#[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/panic_message.rs"]
 mod panic_message_fixtures;
 #[cfg(test)]
@@ -145,6 +149,7 @@ mod test_support {
     #[cfg(any(feature = "store", not(feature = "core")))]
     pub use crate::ingest_fixtures::*;
     pub use crate::instructions_fixtures::*;
+    pub use crate::obligations_fixtures::*;
     pub use crate::panic_message_fixtures::*;
     pub use crate::spawn_fixtures::*;
 }

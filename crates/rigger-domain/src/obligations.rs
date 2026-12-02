@@ -249,7 +249,7 @@ fn refuse_a_malformed_owed(event: &Event) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::run::TYPE_RUN_STARTED;
-    use crate::test_support::at;
+    use crate::test_support::{at, open_obligation};
     use serde_json::json;
 
     /// An event of `type_` whose payload is `data`.
@@ -349,20 +349,6 @@ mod tests {
         )
     }
 
-    /// The open obligation `id` with `summary`, owed by `owner`, `age` seconds old.
-    fn obligation(id: &str, summary: &str, owner: &str, age: u64) -> Obligation {
-        Obligation {
-            id: id.to_string(),
-            summary: summary.to_string(),
-            owed: Owed {
-                owner: owner.to_string(),
-                reason: "r".to_string(),
-                closes: "c".to_string(),
-            },
-            age: Duration::from_secs(age),
-        }
-    }
-
     /// THE OPEN FOLD over events in log order, folded at [`NOW`]: what stays open, with the
     /// newest fields its id was stated with, aged from the id's first record carrying `owed`,
     /// oldest first.
@@ -375,7 +361,7 @@ mod tests {
             (
                 "one opened before a later RunStarted is kept",
                 vec![opened("o1", "s", "operator", 100), run_started(200)],
-                vec![obligation("o1", "s", "operator", 900)],
+                vec![open_obligation("o1", "s", "operator", 900)],
             ),
             (
                 "one a later decision supersedes is dropped",
@@ -396,7 +382,7 @@ mod tests {
                     opened("o1", "s", "operator", 100),
                     opened("o1", "s2", "lead", 600),
                 ],
-                vec![obligation("o1", "s2", "lead", 900)],
+                vec![open_obligation("o1", "s2", "lead", 900)],
             ),
             (
                 "one restated with owed after its close reopens, aged from its first owed record",
@@ -405,7 +391,7 @@ mod tests {
                     closer("c1", "o1", 200),
                     opened("o1", "s2", "lead", 600),
                 ],
-                vec![obligation("o1", "s2", "lead", 900)],
+                vec![open_obligation("o1", "s2", "lead", 900)],
             ),
             (
                 "one whose id was first stated without owed is aged from its first owed record",
@@ -413,7 +399,7 @@ mod tests {
                     decision(json!({"id": "o1", "summary": "s0"}), 50),
                     opened("o1", "s", "operator", 100),
                 ],
-                vec![obligation("o1", "s", "operator", 900)],
+                vec![open_obligation("o1", "s", "operator", 900)],
             ),
             (
                 "a closer naming an id that is not open opens nothing",
@@ -429,7 +415,7 @@ mod tests {
                         200,
                     ),
                 ],
-                vec![obligation("o1", "s", "operator", 900)],
+                vec![open_obligation("o1", "s", "operator", 900)],
             ),
             (
                 "a decision with no owed and a non-decision event are passed over",
@@ -442,7 +428,7 @@ mod tests {
                     ),
                     opened("o1", "s", "operator", 100),
                 ],
-                vec![obligation("o1", "s", "operator", 900)],
+                vec![open_obligation("o1", "s", "operator", 900)],
             ),
             (
                 "the rest are returned oldest first, by each id's first owed record",
@@ -455,9 +441,9 @@ mod tests {
                     closer("c1", "d", 600),
                 ],
                 vec![
-                    obligation("b", "s2", "lead", 900),
-                    obligation("a", "s", "operator", 800),
-                    obligation("c", "s", "operator", 700),
+                    open_obligation("b", "s2", "lead", 900),
+                    open_obligation("a", "s", "operator", 800),
+                    open_obligation("c", "s", "operator", 700),
                 ],
             ),
             (
@@ -470,7 +456,7 @@ mod tests {
                         200,
                     ),
                 ],
-                vec![obligation("o2", "s2", "lead", 800)],
+                vec![open_obligation("o2", "s2", "lead", 800)],
             ),
             (
                 "one whose id is empty stays open past a decision naming no supersedes",
@@ -478,22 +464,22 @@ mod tests {
                     opened("", "s", "operator", 100),
                     decision(json!({"id": "d1", "summary": "x"}), 200),
                 ],
-                vec![obligation("", "s", "operator", 900)],
+                vec![open_obligation("", "s", "operator", 900)],
             ),
             (
                 "one recorded one second before now is one second old",
                 vec![opened("o1", "s", "operator", NOW - 1)],
-                vec![obligation("o1", "s", "operator", 1)],
+                vec![open_obligation("o1", "s", "operator", 1)],
             ),
             (
                 "one recorded at now is zero seconds old",
                 vec![opened("o1", "s", "operator", NOW)],
-                vec![obligation("o1", "s", "operator", 0)],
+                vec![open_obligation("o1", "s", "operator", 0)],
             ),
             (
                 "one recorded later than now is zero seconds old",
                 vec![opened("o1", "s", "operator", NOW + 1)],
-                vec![obligation("o1", "s", "operator", 0)],
+                vec![open_obligation("o1", "s", "operator", 0)],
             ),
         ];
         for (case, events, expected) in cases {
@@ -521,7 +507,7 @@ mod tests {
         let read = crate::run::read::read_run(&log, stream).unwrap();
         assert_eq!(
             open(&read, at(NOW)),
-            vec![obligation("o1", "s", "operator", 900)]
+            vec![open_obligation("o1", "s", "operator", 900)]
         );
     }
 
@@ -570,7 +556,7 @@ mod tests {
         for (case, age, bound, is_overdue, head) in cases {
             let aged = Obligation {
                 age,
-                ..obligation("o1", "rebuild the binary", "operator", 0)
+                ..open_obligation("o1", "rebuild the binary", "operator", 0)
             };
             assert_eq!(
                 (overdue(age, bound), line(&aged, bound)),
