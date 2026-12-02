@@ -272,7 +272,10 @@ SCHEDULING = ("live wall hours, not unit hours: the run's first RunStarted to it
               "chain_hours slot_hours.solo_needs_waiting. co_schedulable_share is derived: no "
               "event carries it, so it is recomputed from each unit's latest BlastRadiusComputed "
               "by the driver's own rule (a shared file or an empty radius conflicts; units join "
-              "the first batch they conflict with no member of, in unit id order)")
+              "the first batch they conflict with no member of, in unit id order); it reads "
+              "'partition not declared' when the radii record that no stage asked for a "
+              "by-blast-radius partition, so none held a unit apart")
+NO_PARTITION = "partition not declared"
 SESSIONS_ONLY = ("; approximate: the slice records no gate verdict, so units_in_flight counts "
                  "agent sessions only")
 NO_SESSIONS = "; units_in_flight is unmeasured: the slice has no spawn record"
@@ -500,8 +503,10 @@ class Fold:
         self.verdicts = 0
         # Scheduling: each unit's first start as (position, seconds), its closed slots and its open
         # one, its first integration, its latest blast radius as (position, safe, precise), how
-        # many radii it recorded and the first one's position, the files a landing changed (those
-        # recorded since the last integration) and each integrated unit's changed files.
+        # many radii it recorded and the first one's position, whether any radius was taken under a
+        # declared by-blast-radius partition (None while no radius records it), the files a landing
+        # changed (those recorded since the last integration) and each integrated unit's changed
+        # files.
         self.first_start = {}
         self.slots = {}
         self.slot_open = {}
@@ -509,6 +514,7 @@ class Fold:
         self.radius = {}
         self.radius_records = Counter()
         self.first_radius = {}
+        self.partitioned = None
         self.touched = set()
         self.changed = {}
         # Each landing that integrated a commit, as (position, unit, commit, seconds), in log order.
@@ -545,6 +551,8 @@ class Fold:
             self.radius[unit] = (pos, data.get("safe") or [], data.get("precise") or [])
             self.radius_records[unit] += 1
             self.first_radius.setdefault(unit, pos)
+            if "partitioned" in data:
+                self.partitioned = bool(self.partitioned or data["partitioned"])
             return
         if typ == "FileTouched":
             self.touched.add(str(data.get("path") or ""))
@@ -1200,7 +1208,8 @@ def scheduling_card(fold, states, overlap_of, outage_source):
         "serial_share": timed.get("serial_share"),
         "queued_share": timed.get("queued_share"),
         "chain_share": timed.get("chain_share"),
-        "co_schedulable_share": ratio(overlap_of["co_schedulable"], len(overlap_of["grounded"])),
+        "co_schedulable_share": NO_PARTITION if fold.partitioned is False
+        else ratio(overlap_of["co_schedulable"], len(overlap_of["grounded"])),
         "grounded_units": len(overlap_of["grounded"]),
         "empty_radii": len(overlap_of["empty_radius"]["units"]),
         "conflicting_pairs": len(overlap_of["conflicting_pairs"]),

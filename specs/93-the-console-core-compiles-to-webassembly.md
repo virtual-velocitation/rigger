@@ -5,7 +5,7 @@
 `crates/rigger-domain/src/concepts.rs`, `crates/rigger-domain/src/contextgraph.rs` and the fold half of `crates/rigger-domain/src/spawn.rs` import no
 `rusqlite`, `tokio`, `std::fs`, `std::process` or `std::net` - yet the library cannot be built
 without its I/O dependencies, because every one of them (`rusqlite`, `kurrentdb`, `tokio`,
-`rustix`, `fs2`, `ignore`, `uuid`) is unconditional in `Cargo.toml`. So the dashboard page
+`rustix`, `ignore`, `uuid`) is unconditional in `Cargo.toml`. So the dashboard page
 reimplements the fold and the graph queries in JavaScript (`crates/rigger-dash/src/dash.html`, 2,398 lines) over
 payloads `crates/rigger-dash/src/dash.rs` (11,240 lines) computes, and a fourth copy of the fold is written every
 time an operator scripts against the store. The Mission Control console
@@ -31,7 +31,7 @@ lanes build exactly what they build now; a third lane, `--no-default-features --
 core`, builds the pure subset natively and for the wasm target.
 
 THE PURITY RULE, decided: a `core` module imports none of `std::fs`, `std::process`,
-`std::net`, `std::time::SystemTime::now`, `rusqlite`, `tokio`, `rustix`, `fs2`, `ignore` or
+`std::net`, `std::time::SystemTime::now`, `rusqlite`, `tokio`, `rustix`, `ignore` or
 `uuid`; every time and age the core needs is an input. An audit test enforces the rule by
 reading the sources, and the core lane's build enforces it by compiling.
 

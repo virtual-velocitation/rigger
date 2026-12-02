@@ -27,7 +27,7 @@ core = ["rigger-console/core", "rigger-domain/core"]
 
 [dependencies]
 # default-features = false drops `store`, so the default (`core`) lane of this crate - and
-# therefore the wasm32 build - never pulls rusqlite/tokio/rustix/fs2/ignore/uuid/kurrentdb. Both
+# therefore the wasm32 build - never pulls rusqlite/tokio/rustix/ignore/uuid/kurrentdb. Both
 # are workspace members, not new external crates: the console fold and code map, and the domain
 # model they fold over.
 rigger-console = { path = "../rigger-console", default-features = false }
