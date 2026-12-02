@@ -5683,7 +5683,7 @@ fn product() {}
             Vec<(&'static str, Option<Kind>)>,
             Option<&'static str>,
         );
-        let table: [Row; 5] = [
+        let table: [Row; 6] = [
             (
                 "a dropped earlier pattern and a kept later pattern naming one name node",
                 format!(
@@ -5694,10 +5694,25 @@ fn product() {}
                 None,
             ),
             (
-                "a dropped earlier pattern whose match comes after the later pattern's tag",
+                "a dropped earlier pattern whose tagged node spans past its name",
                 format!(
                     "((call function: (identifier) @name) @definition.function \
                      (#within? @name \"list\"))\n{later}"
+                ),
+                "[f(x)]\ng(y)\n",
+                vec![
+                    ("f", Some(Kind::Function)),
+                    ("x", None),
+                    ("g", None),
+                    ("y", None),
+                ],
+                None,
+            ),
+            (
+                "a dropped earlier pattern whose match comes after the later pattern's tag",
+                format!(
+                    "((call function: (identifier) @name arguments: (argument_list)) \
+                     @definition.function (#within? @name \"list\"))\n{later}"
                 ),
                 "[f(x)]\ng(y)\n",
                 vec![
