@@ -587,6 +587,31 @@ impl CompiledTags {
         })
     }
 
+    /// Whether `found` stands: for each [`WithinWalk`] of its pattern, some ancestor of the node
+    /// its capture names, that node excluded, is of the walk's kind (spec 137, THE PREDICATE).
+    /// Each walk is one descent from `root`, the root of the tree `found` matched in: a node of
+    /// the kind stands it, the captured node drops it, and any other gives way to its child
+    /// holding the captured node, so the root is tested and a captured root drops.
+    // Interim: no production reader until spec 137's A DROPPED MATCH LEAVES NO TRACE.
+    #[allow(dead_code)]
+    fn walk_stands(&self, found: &tree_sitter::QueryMatch, root: tree_sitter::Node) -> bool {
+        self.within_walks[found.pattern_index].iter().all(|walk| {
+            found
+                .nodes_for_capture_index(walk.capture)
+                .next()
+                .is_some_and(|captured| {
+                    let mut at = Some(root);
+                    while let Some(node) = at.filter(|node| *node != captured) {
+                        if node.kind() == walk.kind {
+                            return true;
+                        }
+                        at = node.child_with_descendant(captured);
+                    }
+                    false
+                })
+        })
+    }
+
     /// THE LEAF SPLIT (spec 117, CAPTURES): the byte range of the leaf a reference's `@name` node
     /// names, and the qualifier its text writes before that leaf. A name with no named children is
     /// its own leaf, unqualified. One with named children is split only when it is an identifier
