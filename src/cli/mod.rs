@@ -13215,6 +13215,73 @@ mod tests {
         );
     }
 
+    /// Spec 138 THE AGE BOUND: [`workflow_defaults`] answers a readable workflow's `Defaults`
+    /// with no error, an absent one's default `Defaults` with no error, and the default
+    /// `Defaults` with the read's own error over a workflow that does not parse, and
+    /// [`scratch_defaults`] answers that read's `workdir` and `max_retries`.
+    #[test]
+    fn workflow_defaults_answers_the_read_or_the_default_with_its_error() {
+        let read = config::Defaults {
+            workdir: "/configured/scratch".to_string(),
+            max_retries: 5,
+            obligation_age_bound: 3600,
+            ..Default::default()
+        };
+        let unread = config::Defaults::default();
+        // (the case, the workflow.yml body or none, the Defaults answered, whether it errs)
+        let cases = [
+            (
+                "a readable workflow",
+                Some(
+                    "defaults:\n  workdir: \"/configured/scratch\"\n  max_retries: 5\n  \
+                     obligation_age_bound: 3600\n",
+                ),
+                &read,
+                false,
+            ),
+            ("no workflow", None, &unread, false),
+            (
+                "a workflow whose YAML does not parse",
+                Some("defaults: [\n"),
+                &unread,
+                true,
+            ),
+            (
+                "a workflow whose defaults name an unknown key",
+                Some("defaults:\n  max_retries: 5\n  no_such_key: 1\n"),
+                &unread,
+                true,
+            ),
+        ];
+        for (case, body, defaults, errs) in cases {
+            let root = tempfile::tempdir().unwrap();
+            let rigger_dir = root.path().join(RIGGER_DIR);
+            std::fs::create_dir_all(&rigger_dir).unwrap();
+            if let Some(body) = body {
+                std::fs::write(rigger_dir.join(WORKFLOW_FILE), body).unwrap();
+            }
+            let read_error = config_store::read_scratch_defaults(&rigger_dir)
+                .err()
+                .map(|e| e.to_string());
+            assert_eq!(read_error.is_some(), errs, "fixture: {case}");
+            let loc = StoreLocation::at(rigger_dir);
+            let (answered, error) = workflow_defaults(&loc);
+            assert_eq!(
+                (
+                    format!("{answered:?}"),
+                    error.map(|e| e.to_string()),
+                    scratch_defaults(&loc),
+                ),
+                (
+                    format!("{defaults:?}"),
+                    read_error,
+                    (defaults.workdir.clone(), defaults.max_retries),
+                ),
+                "{case}"
+            );
+        }
+    }
+
     #[test]
     fn watch_once_on_a_clean_store_reports_no_anomalies() {
         let (_dir, loc, identity) = watch_test_store();

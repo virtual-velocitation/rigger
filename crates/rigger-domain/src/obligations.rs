@@ -430,6 +430,61 @@ mod tests {
         );
     }
 
+    /// THE AGE BOUND MARKS OVERDUE: `overdue` is true for an age above the bound, false at it,
+    /// below it and with no bound, and `line` renders through `OBLIGATION_LINE` with the age in
+    /// whole seconds and ` OVERDUE` exactly when `overdue` is true.
+    #[test]
+    fn overdue_is_an_age_above_the_bound_and_line_marks_it() {
+        let secs = Duration::from_secs;
+        let bound = Some(secs(60));
+        let rest = "operator: rebuild the binary (why: r; closes: c)";
+        // (the case, the age, the bound, whether it is overdue, the line's head before `rest`)
+        let cases = [
+            ("below the bound", secs(59), bound, false, "59s o1"),
+            ("at the bound", secs(60), bound, false, "60s o1"),
+            (
+                "a nanosecond above the bound",
+                secs(60) + Duration::from_nanos(1),
+                bound,
+                true,
+                "60s o1 OVERDUE",
+            ),
+            (
+                "a second above the bound",
+                secs(61),
+                bound,
+                true,
+                "61s o1 OVERDUE",
+            ),
+            (
+                "a fraction of a second, printed in whole seconds",
+                Duration::from_millis(59_900),
+                bound,
+                false,
+                "59s o1",
+            ),
+            (
+                "no bound, however old",
+                secs(u64::MAX),
+                None,
+                false,
+                "18446744073709551615s o1",
+            ),
+            ("no bound, at zero", Duration::ZERO, None, false, "0s o1"),
+        ];
+        for (case, age, bound, is_overdue, head) in cases {
+            let aged = Obligation {
+                age,
+                ..obligation("o1", "rebuild the binary", "operator", 0)
+            };
+            assert_eq!(
+                (overdue(age, bound), line(&aged, bound)),
+                (is_overdue, format!("{head} {rest}")),
+                "{case}"
+            );
+        }
+    }
+
     /// With more than one field empty, the refusal names the first in owner, reason, closes
     /// order.
     #[test]

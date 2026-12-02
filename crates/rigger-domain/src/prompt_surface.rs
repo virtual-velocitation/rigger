@@ -6,8 +6,9 @@
 //! from its own `prompt_groups()`, grouped by surface and in render order within one, so a
 //! surface's groups concatenate to its render; the binary crate's `all_groups()` collects every
 //! crate's list. This module holds the registry types, [`fill`] and [`debug_escaped`], and the
-//! domain's own texts: the spec critique prompt's, the composed system prompt's heading, and the
-//! emit guard's obligation refusals. It is pure and compiles in the `core` lane.
+//! domain's own texts: the spec critique prompt's, the composed system prompt's heading, the
+//! emit guard's obligation refusals, and an open obligation's line with its overdue mark. It is
+//! pure and compiles in the `core` lane.
 
 /// One sentence group of one class on one surface: `surface` names the renderer that prints it,
 /// `name` is its const's identifier and `text` is that const, whose `{slot}` placeholders
@@ -122,8 +123,19 @@ pub const OBLIGATION_REFUSED_EMPTY: &str = "refusing to emit DecisionMade \"{id}
      {field} is empty, and an obligation names who owes it (owner), why (reason) and what closes \
      it (closes), each a non-empty string";
 
+/// FRAMING: one open obligation's line (spec 138): its age in whole seconds in `{age}`, its id in
+/// `{id}`, [`OBLIGATION_OVERDUE`] or nothing in `{overdue}`, and its owner, summary, reason and
+/// what closes it in `{owner}`, `{summary}`, `{reason}` and `{closes}`.
+pub const OBLIGATION_LINE: &str =
+    "{age}s {id}{overdue} {owner}: {summary} (why: {reason}; closes: {closes})";
+
+/// FRAMING: the mark [`OBLIGATION_LINE`] carries in `{overdue}` for an obligation older than the
+/// declared age bound (spec 138).
+pub const OBLIGATION_OVERDUE: &str = " OVERDUE";
+
 /// The domain's groups: the composed system prompt's heading, then the spec critique prompt's
-/// four in render order, then the emit guard's two obligation refusals.
+/// four in render order, then the emit guard's two obligation refusals, then an open
+/// obligation's line and its overdue mark.
 pub fn prompt_groups() -> &'static [Group] {
     crate::prompt_groups![
         "instructions::compose" => [INSTRUCTIONS_HEADING],
@@ -134,6 +146,7 @@ pub fn prompt_groups() -> &'static [Group] {
             CRITIQUE_SPEC_TAIL,
         ],
         "obligations::refuse_emit" => [OBLIGATION_REFUSED_SHAPE, OBLIGATION_REFUSED_EMPTY],
+        "obligations::line" => [OBLIGATION_LINE, OBLIGATION_OVERDUE],
     ]
 }
 
@@ -152,6 +165,8 @@ mod tests {
         ("CRITIQUE_RECORDED_FINDINGS", "CONTRACT"),
         ("CRITIQUE_SPEC_TAIL", "FRAMING"),
         ("INSTRUCTIONS_HEADING", "FRAMING"),
+        ("OBLIGATION_LINE", "FRAMING"),
+        ("OBLIGATION_OVERDUE", "FRAMING"),
         ("OBLIGATION_REFUSED_EMPTY", "FRAMING"),
         ("OBLIGATION_REFUSED_SHAPE", "FRAMING"),
     ];
