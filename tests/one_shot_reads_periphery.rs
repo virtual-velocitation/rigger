@@ -27,9 +27,10 @@ use std::process::Stdio;
 
 use common::cli::{rigger_db, rigger_file, run_rigger, run_stream_identity, temp_store_project};
 use common::fixtures::{
-    ev, generation_ingested, run_started, seed_one_shot_fixture, seed_one_shot_progress,
-    stand_in_launches, types_of, CountedRead, HandBuiltLog, OneShotFixture, PreLedgerStore,
-    ReadCountingStore, ONE_SHOT_PERCEPTION_TYPES, RECORD_EACH_LAUNCH,
+    ev, generation_ingested, numbered_decision, numbered_decision_line, run_started,
+    seed_one_shot_fixture, seed_one_shot_progress, stand_in_launches, types_of, CountedRead,
+    HandBuiltLog, OneShotFixture, PreLedgerStore, ReadCountingStore, ONE_SHOT_PERCEPTION_TYPES,
+    RECORD_EACH_LAUNCH,
 };
 use rigger::conductor::STREAM;
 use rigger::eventstore::namespace::Namespaced;
@@ -914,12 +915,7 @@ fn prime_prints_this_projects_ten_newest_decisions_never_a_neighbors() {
         let backend = Store::open(rigger_file(root, "events.db").to_str().unwrap()).unwrap();
         let own = Namespaced::new(&backend, &run_stream_identity(root));
         let decisions: Vec<Event> = (1..=11)
-            .map(|i| {
-                ev(
-                    "DecisionMade",
-                    &format!(r#"{{"id":"d-{i:02}","summary":"chose {i:02}","governs":["x.rs"]}}"#),
-                )
-            })
+            .map(|i| ev("DecisionMade", &numbered_decision(i).to_string()))
             .chain([ev("DecisionMade", r#"{"note":"not a decision"}"#)])
             .collect();
         own.append(STREAM, ExpectedRevision::Any, &decisions)
@@ -937,7 +933,7 @@ fn prime_prints_this_projects_ten_newest_decisions_never_a_neighbors() {
     }
 
     let expected: Vec<String> = std::iter::once("# Rigger: recent decisions".to_string())
-        .chain((2..=11).rev().map(|i| format!("- d-{i:02}: chose {i:02}")))
+        .chain((2..=11).rev().map(numbered_decision_line))
         .collect();
     assert_eq!(
         rigger_ok(root, &["prime"])
