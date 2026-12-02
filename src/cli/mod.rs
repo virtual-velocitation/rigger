@@ -1717,9 +1717,8 @@ fn scratch_defaults(loc: &StoreLocation) -> (String, u32) {
 /// The binary's one fail-soft read of the `defaults:` block (spec 138): the one call of
 /// [`config_store::read_scratch_defaults`] over `loc.dir`'s `workflow.yml`, answering its
 /// `Defaults` and no error, or, over a workflow that read refuses, the default `Defaults` and
-/// that read's error, so a caller that only degrades takes the `Defaults` and one that reports
-/// takes the error too. An absent workflow reads as the default `Defaults` with no error.
-/// [`scratch_defaults`] reads through it.
+/// that read's error. An absent workflow reads as the default `Defaults` with no error.
+/// [`scratch_defaults`] reads through it and takes the `Defaults` alone.
 fn workflow_defaults(loc: &StoreLocation) -> (config::Defaults, Option<config::Error>) {
     match config_store::read_scratch_defaults(&loc.dir) {
         Ok(defaults) => (defaults, None),
