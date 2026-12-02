@@ -36,20 +36,20 @@ The body below the frontmatter is the agent's entire system prompt. Everything t
 A persona's `model:` and `effort:` are its default. The agent that reads a task chooses what each unit spawn runs at:
 
 - **The planner** states, in each unit it proposes, the models and effort each of the unit's agents runs at, with one sentence why: a `run_at` on the `UnitProposed`, keyed by agent id (the unit's own agents, its review panel and its test author). An entry replaces that agent's earlier entry whole, and an agent a later proposal leaves out keeps its entry.
-- **The adjudicator** of a unit may choose again after it rejects an attempt: its verdict line may carry a `run_at` of the same shape, which decides what the unit's later spawns run at and wins over the planner's entry for each agent it names. When nobody says anything (a red gate, a crash, a reject with no `run_at`), the next attempt runs at the last choice.
+- **The adjudicator** of a unit's attempt may choose again when it rejects the attempt: its verdict line may carry a `run_at` of the same shape, keyed by the agent ids it is shown, which decides what the unit's later spawns run at and wins over the planner's entry for each agent it names. A speculation lane's adjudicator is not asked, and an infra-fault reject's `run_at` is not taken. When nobody says anything (a red gate, a crash, a reject with no `run_at`), the next attempt runs at the last choice.
 
 Both choose from two sources, and neither binds:
 
 - **The guidance file**, `.rigger/instructions/choosing-a-model.md`, the operator file of advice on which model and effort suit which work (see "Injecting instructions" below). Your project owns its advice; this chapter does not repeat it.
-- **The host's list**: the models the session host offers, each with its effort levels, which `rigger run` asks the host for as it starts and states to the planner and to each unit's adjudicator. A host that does not answer is stated as unknown, and the run goes on.
+- **The host's list**: the models the session host offers, each with its effort levels, which `rigger run` asks the host for as it starts and states to the planner and to each adjudicator it asks to choose. A host that does not answer is stated as unknown, and the run goes on.
 
 Rigger checks no choice against either: each model and effort reaches the host as written.
 
 A unit spawn launches on its first chosen model and passes the later ones as `--fallback-model`, so the host tries each in order when the one before it is unavailable. The host keeps three fallback places and rigger keeps one of them for the persona's own model, so that model is tried after the chosen ones and a chosen model past the places is not passed. When every model on the list is unavailable, the run holds until the agent's configured model is fixed. Each headless spawn's parked request and launch record name the model, fallback list and effort it was given and who chose them (the chooser with its reason, `persona` or `host default`), and a fall to a fallback model writes one progress line.
 
-The persona's `model:`, `effort:`, `model_ladder` and `fallback_model` run every spawn no planner chooses for: the plan-stage planner, a re-plan, the plan critique, a standalone review loop's tiers, `rigger critique` and the canary. They also run a unit's agent no choice names, and fill what a choice leaves out: a choice of effort alone keeps the persona's model, and a choice of models alone keeps its effort. Where neither states a value, the host's default applies. This repository's personas default to the strongest tier (`model: opus`), since planning, implementing, reviewing and adjudicating are all judgment; the `lookup` and `verify` helpers declare their own models in their files (see "Fanning out" below).
+The persona's `model:`, `effort:`, `model_ladder` and `fallback_model` run every spawn no planner chooses for: the plan-stage planner, a re-plan, the plan critique, a standalone review loop's tiers, `rigger critique` and the canary. They also run a unit's agent no choice names, and fill what a choice leaves out: a choice of effort alone keeps the persona's model, and a choice of models alone keeps its effort. Where neither states a value, the host's default applies. This repository's personas declare `model: opus` as their default; the `lookup` and `verify` helpers declare their own models in their files (see "Fanning out" below).
 
-In a persona's `model:`, prefer the host's alias (`opus`, say) to a pinned model ID (`claude-sonnet-4-6`): the alias resolves to the host's current model of its tier at spawn time, so the default upgrades when the host does.
+In a persona's `model:`, prefer the host's alias (`opus`, say) to a pinned model ID: the alias resolves to the host's current model of its tier at spawn time, so the default upgrades when the host does.
 
 ## Fanning out: the lookup and verify helpers
 
