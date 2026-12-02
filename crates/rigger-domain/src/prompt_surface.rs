@@ -127,7 +127,7 @@ pub const OBLIGATION_REFUSED_EMPTY: &str = "refusing to emit DecisionMade \"{id}
 /// FRAMING: the emit guard's refusal of a run's spawn's record that writes the ledger of what is
 /// owed (spec 138): the record's type in `{type}`, its id in `{id}` as its `Debug` form prints it
 /// between its quotes, and the key it writes the ledger through in `{field}`: `owed`, which opens
-/// an obligation, or the `id` or the replaced id that names an open one.
+/// an obligation, or the `id` or `supersedes` (the replaced id) that names an open one.
 pub const OBLIGATION_REFUSED_SPAWN: &str = "refusing to emit {type} \"{id}\": a run's spawn \
      wrote it, and its `{field}` writes the ledger of what is owed, which only the operator \
      writes. A spawn records what it found as a decision or finding of its own, under an id no \
