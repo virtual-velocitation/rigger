@@ -18,6 +18,9 @@
 //! against a store that keeps changing while the process runs, which no synchronous single-call
 //! unit test can exercise by construction. That is the API-and-integration edge this file owns:
 //! the compiled `rigger watch` binary, driven for real, over real time, against a real store.
+//! Spec 138's overdue-obligation signal is driven through the same binary: its line printed past a
+//! declared age bound, over an obligation older than the current run, and its absence with no
+//! bound.
 //!
 //! NOT OWNED here: `watch::detect`/`Signal`/`Anomaly`/`WatchInputs`/`Dedup`/the threshold
 //! constants (`src/watch.rs`) - the pure domain core, exhaustively covered by the implementer's
@@ -733,12 +736,7 @@ fn watch_once_prints_each_overdue_obligation_line_whole_across_a_later_run_and_n
         if run_follows {
             seed_run_events(root, &[(rigger::run::TYPE_RUN_STARTED, r#"{"run":"r2"}"#)]);
         }
-        std::fs::write(
-            root.join(rigger::config::RIGGER_DIR)
-                .join(rigger::config::WORKFLOW_FILE),
-            workflow,
-        )
-        .unwrap();
+        common::workflow_probe::write_workflow(&root.join(rigger::config::RIGGER_DIR), workflow);
 
         let early = std::time::SystemTime::now();
         let lines = watch_once(root, case);
