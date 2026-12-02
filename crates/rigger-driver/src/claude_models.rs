@@ -210,9 +210,8 @@ mod tests {
 
     /// The read starts the host on the canary's arguments with no model, sends it the one
     /// `initialize` line, ended by its newline, and closes its input, which the stand-in waits
-    /// for, so it answers well
-    /// within the bound and reaches neither probe arm. Its errors name the binary: one that lists
-    /// no models, and one that does not start.
+    /// for, so it answers well within the bound and reaches neither probe arm. Its errors name the
+    /// binary: one that lists no models, and one that does not start.
     #[cfg(unix)]
     #[test]
     fn the_read_sends_one_initialize_line_and_its_errors_name_the_binary() {
