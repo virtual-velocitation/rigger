@@ -173,12 +173,15 @@ pub fn check_fold_payload(type_: &str, data: &[u8]) -> Result<(), String> {
 /// `rigger critique` copies - so no surface lands what another refuses. It refuses a payload the
 /// fold cannot apply ([`check_fold_payload`]), which would sit in the log passed over by every
 /// fold, then a lesson or finding naming no location ([`refuse_a_record_naming_no_location`]),
-/// then a record whose id another author's kept record holds ([`refuse_another_authors_id`]).
-/// The error reads "refusing to emit ..."; each surface prefixes its own name.
+/// then a decision whose `owed` is malformed or leaves a field empty
+/// ([`rigger_domain::obligations::refuse_emit`]), then a record whose id another author's kept
+/// record holds ([`refuse_another_authors_id`]). The error reads "refusing to emit ..."; each
+/// surface prefixes its own name.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub fn check_emit(store: &dyn EventStore, stream: &str, event: &Event) -> Result<(), String> {
     check_fold_payload(&event.type_, &event.data).map_err(|e| format!("refusing to emit: {e}"))?;
     refuse_a_record_naming_no_location(event)?;
+    rigger_domain::obligations::refuse_emit(event)?;
     refuse_another_authors_id(store, stream, event)
 }
 

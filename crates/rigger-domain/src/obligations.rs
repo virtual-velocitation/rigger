@@ -9,6 +9,9 @@ use serde::Deserialize;
 
 use crate::contextgraph::TYPE_DECISION_MADE;
 use crate::eventstore::Event;
+use crate::prompt_surface::{
+    debug_escaped, fill, OBLIGATION_REFUSED_EMPTY, OBLIGATION_REFUSED_SHAPE,
+};
 
 /// What an obligation owes: who owes it, why, and what closes it. Unknown keys are admitted and
 /// ignored.
@@ -35,14 +38,52 @@ pub struct Decision {
 /// Whether `event` is an obligation: a `DecisionMade` whose payload parses as a [`Decision`]
 /// with `owed` set.
 pub fn is_obligation(event: &Event) -> bool {
-    let _ = event;
-    false
+    event.type_ == TYPE_DECISION_MADE
+        && serde_json::from_slice::<Decision>(&event.data).is_ok_and(|d| d.owed.is_some())
 }
 
-/// The emit guard's obligation step: `Ok` for every event until spec 138 lands its refusals.
+/// The emit guard's obligation step, which every emit surface runs through `check_emit`: it
+/// refuses a `DecisionMade` whose `owed` is not an object of three strings
+/// ([`OBLIGATION_REFUSED_SHAPE`], the parse naming the field it met when it met one), then one
+/// whose owner, reason or closes is empty ([`OBLIGATION_REFUSED_EMPTY`], naming the first in that
+/// order), from any writer. An absent `owed` and an `owed` of `null` pass, and so does every event
+/// of another type. It runs on a payload the fold's judge has just accepted, so its parse of the
+/// decision's id succeeds.
 pub fn refuse_emit(event: &Event) -> Result<(), String> {
-    let _ = event;
-    Ok(())
+    #[derive(Deserialize)]
+    struct Payload {
+        id: String,
+        #[serde(default)]
+        owed: Option<serde_json::Value>,
+    }
+    if event.type_ != TYPE_DECISION_MADE {
+        return Ok(());
+    }
+    let payload: Payload =
+        serde_json::from_slice(&event.data).map_err(|e| format!("refusing to emit: {e}"))?;
+    let Some(owed) = payload.owed else {
+        return Ok(());
+    };
+    let id = debug_escaped(&payload.id);
+    let owed: Owed = serde_path_to_error::deserialize(owed).map_err(|e| {
+        let why = match e.path().to_string().as_str() {
+            "." => e.inner().to_string(),
+            field => format!("`{field}`: {}", e.inner()),
+        };
+        fill(OBLIGATION_REFUSED_SHAPE, &[("id", &id), ("why", &why)])
+    })?;
+    let fields = [
+        ("owner", &owed.owner),
+        ("reason", &owed.reason),
+        ("closes", &owed.closes),
+    ];
+    match fields.iter().find(|(_, value)| value.is_empty()) {
+        Some((field, _)) => Err(fill(
+            OBLIGATION_REFUSED_EMPTY,
+            &[("id", &id), ("field", field)],
+        )),
+        None => Ok(()),
+    }
 }
 
 #[cfg(test)]
