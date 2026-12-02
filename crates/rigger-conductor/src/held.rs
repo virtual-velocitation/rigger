@@ -254,6 +254,17 @@ fn is_rejected(e: &Error) -> bool {
     !is_interrupted(e) && failure_class(e).is_some_and(AgentFailure::is_rejected)
 }
 
+/// `e`, an error that would carry across but that spawn `id` has no relaunch left for, with the
+/// bound it reached and the constant that holds it after the error's own text. The text goes at
+/// the tail, so the markers at the head still classify the error.
+fn past_the_bound(e: &Error, id: &str) -> Error {
+    Error(format!(
+        "{}; spawn {id} has relaunched {RELAUNCH_BOUND} times with no outcome between, its bound \
+         (RELAUNCH_BOUND), so this error passes to the run",
+        e.0
+    ))
+}
+
 /// Whether spawn `id` has a relaunch left under [`RELAUNCH_BOUND`] in `counts`.
 fn relaunch_owed(counts: &HashMap<String, u32>, id: &str) -> bool {
     counts.get(id).is_none_or(|count| *count < RELAUNCH_BOUND)
@@ -285,10 +296,14 @@ impl AgentDriver for HeldDriver<'_> {
                         .remove(&opts.id);
                     return Ok(result);
                 }
-                Err(e)
-                    if self.carries_across(&e, &opts.id) && self.try_spend_relaunch(&opts.id) =>
-                {
-                    relaunched = Some(e)
+                Err(e) if self.carries_across(&e, &opts.id) => {
+                    if self.try_spend_relaunch(&opts.id) {
+                        relaunched = Some(e);
+                    } else {
+                        let e = past_the_bound(&e, &opts.id);
+                        self.record_error(&e, &opts.id);
+                        return Err(e);
+                    }
                 }
                 Err(e) => {
                     self.record_error(&e, &opts.id);
@@ -350,6 +365,16 @@ mod tests {
     /// An error carrying no class, as the host's wall-clock stop returns.
     fn unclassed() -> Error {
         Error("the session stopped".into())
+    }
+
+    /// `e` as it passes once spawn [`ID`] has spent its relaunches: the bound and the constant
+    /// that holds it follow the error.
+    fn spent(e: Error) -> Error {
+        Error(format!(
+            "{}; spawn {ID} has relaunched 2 times with no outcome between, its bound \
+             (RELAUNCH_BOUND), so this error passes to the run",
+            e.0
+        ))
     }
 
     /// The error the emit guard's refusal returns.
@@ -918,9 +943,9 @@ mod tests {
                     fails(interrupted()),
                     fails(interrupted()),
                 ],
-                calls: one_call(Err(interrupted())),
+                calls: one_call(Err(spent(interrupted()))),
                 launched: vec![ID, ID, ID],
-                results: vec![ended_on(interrupted())],
+                results: vec![ended_on(spent(interrupted()))],
                 ..Row::default()
             },
             Row {
@@ -1063,7 +1088,7 @@ mod tests {
                     held_then_fails(classed(FAULT)),
                     held_then_fails(classed(FAULT)),
                 ],
-                calls: one_call(Err(classed(FAULT))),
+                calls: one_call(Err(spent(classed(FAULT)))),
                 launched: vec![ID, ID, ID],
                 paused_at: vec![1, 2],
                 ..Row::default()
@@ -1075,7 +1100,7 @@ mod tests {
                     fails(classed(WAIT)),
                     fails(classed(WAIT)),
                 ],
-                calls: one_call(Err(classed(WAIT))),
+                calls: one_call(Err(spent(classed(WAIT)))),
                 launched: vec![ID, ID, ID],
                 ..Row::default()
             },
@@ -1086,7 +1111,7 @@ mod tests {
                     held_then_fails(unclassed()),
                     fails(classed(HOLD)),
                 ],
-                calls: one_call(Err(classed(HOLD))),
+                calls: one_call(Err(spent(classed(HOLD)))),
                 launched: vec![ID, ID, ID],
                 paused_at: vec![2],
                 ..Row::default()
@@ -1099,7 +1124,10 @@ mod tests {
                     held_then_fails(classed(FAULT)),
                     held_then_fails(unclassed()),
                 ],
-                calls: vec![(ID, Err(classed(FAULT))), (ID, Err(unclassed()))],
+                calls: vec![
+                    (ID, Err(spent(classed(FAULT)))),
+                    (ID, Err(spent(unclassed()))),
+                ],
                 launched: vec![ID, ID, ID, ID],
                 paused_at: vec![1, 2, 3],
                 ..Row::default()
@@ -1114,7 +1142,11 @@ mod tests {
                     fails(classed(WAIT)),
                     done(),
                 ],
-                calls: vec![(ID, Err(classed(WAIT))), (ID, Ok(OUTPUT)), (ID, Ok(OUTPUT))],
+                calls: vec![
+                    (ID, Err(spent(classed(WAIT)))),
+                    (ID, Ok(OUTPUT)),
+                    (ID, Ok(OUTPUT)),
+                ],
                 launched: vec![ID, ID, ID, ID, ID, ID],
                 ..Row::default()
             },
@@ -1141,7 +1173,7 @@ mod tests {
                     fails(classed(WAIT)),
                     done(),
                 ],
-                calls: vec![(ID, Err(classed(WAIT))), (SIBLING, Ok(OUTPUT))],
+                calls: vec![(ID, Err(spent(classed(WAIT)))), (SIBLING, Ok(OUTPUT))],
                 launched: vec![ID, ID, ID, SIBLING, SIBLING],
                 ..Row::default()
             },
@@ -1157,7 +1189,7 @@ mod tests {
                 calls: vec![
                     (ID, Err(unclassed())),
                     (ID, Err(parked_spawn(ID))),
-                    (ID, Err(classed(WAIT))),
+                    (ID, Err(spent(classed(WAIT)))),
                 ],
                 launched: vec![ID, ID, ID, ID, ID],
                 ..Row::default()
@@ -1252,9 +1284,9 @@ mod tests {
                     fails(classed(WAIT)),
                     fails(classed(WAIT)),
                 ],
-                calls: one_call(Err(classed(WAIT))),
+                calls: one_call(Err(spent(classed(WAIT)))),
                 launched: vec![ID, ID, ID],
-                results: vec![ended_on(classed(WAIT))],
+                results: vec![ended_on(spent(classed(WAIT)))],
                 ..Row::default()
             },
             Row {
