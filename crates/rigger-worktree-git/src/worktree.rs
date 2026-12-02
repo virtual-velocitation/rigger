@@ -3008,17 +3008,36 @@ fn listed_at(repo: &str, dir: &str) -> Result<Option<Option<String>>, Error> {
             e.0,
         )
     })?;
-    let spelled = spellings(dir);
     let mut found = None;
-    for entry in
-        listed(&out).filter(|entry| spellings(entry.path).iter().any(|s| spelled.contains(s)))
-    {
+    for entry in listed_there(&out, dir) {
         if let Some(mark) = entry.mark {
             return Ok(Some(Some(mark.to_string())));
         }
         found = Some(None);
     }
     Ok(found)
+}
+
+/// The entries of `porcelain` ([`listed`]) whose path, as git lists it or resolved, is a spelling
+/// of `dir`, as given or resolved ([`spellings`]).
+fn listed_there<'a>(porcelain: &'a str, dir: &str) -> impl Iterator<Item = Listed<'a>> {
+    let spelled = spellings(dir);
+    listed(porcelain).filter(move |entry| spellings(entry.path).iter().any(|s| spelled.contains(s)))
+}
+
+/// The branch, short form, git lists checked out in the worktree at `dir` (matched as
+/// [`listed_at`] matches it), or `None` when git lists no tree there, its HEAD is detached or
+/// `repo` is empty (no repository, as [`kept_by_git`] reads it). A list git refuses is an error.
+pub fn registered_branch_at(repo: &str, dir: &str) -> Result<Option<String>, Error> {
+    if repo.is_empty() {
+        return Ok(None);
+    }
+    let out = git(repo, &["worktree", "list", "--porcelain"])
+        .map_err(|e| step_failed(format!("reading the branch git lists at {dir}"), e.0))?;
+    let branch = listed_there(&out, dir)
+        .find_map(|entry| entry.branch)
+        .map(str::to_string);
+    Ok(branch)
 }
 
 /// Whether git marks the worktree it lists at `dir` `prunable` ([`git_mark_at`]), and not
