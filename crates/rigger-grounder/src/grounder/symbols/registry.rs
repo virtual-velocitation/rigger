@@ -629,8 +629,8 @@ macro_rules! python_docstring {
 /// capitalised identifier is qualified by it, `Shape.area()` the call `Shape.area`, ahead of the
 /// upstream call; a base class, a name, an attribute's leaf or a subscript's value, is an
 /// `implementation`, a keyword argument none; a capitalised identifier a `type` node holds at any
-/// depth (`#within?`) is a `type`, unqualified, an all-caps one included; an attribute's leaf read or
-/// assigned and not called, on an object that is exactly a capitalised identifier, is a `field`
+/// depth (`#within?`) is a `type`, unqualified, an all-caps one included; an attribute's leaf read
+/// or assigned and not called, on an object that is exactly a capitalised identifier, is a `field`
 /// qualified by that object, `Shape.side` and the member constant `Config.MAX` alike, since a
 /// class body's assignment is a field; any other all-caps name read, an attribute's leaf included
 /// (`cfg.TIMEOUT`), is a `constant`, and so is the all-caps target a `with` or an `except`
