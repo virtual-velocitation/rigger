@@ -26,14 +26,15 @@ fn hook_command(settings: &[u8], event: &str) -> (String, Vec<String>) {
 }
 
 /// `command` with `args` spawned by name as the host spawns an exec-form hook, from `cwd`, with
-/// `PATH` naming `path` alone, no input: whether it started, and then its success and stdout.
+/// `PATH` naming `path` alone, no input and outside any run (a gate running this suite sets a run
+/// marker): whether it started, and then its success and stdout.
 fn spawn_on_path(
     command: &str,
     args: &[String],
     cwd: &Path,
     path: &Path,
 ) -> Option<(bool, String)> {
-    let out = Command::new(command)
+    let out = product_binary::outside_a_run(&mut Command::new(command))
         .args(args)
         .current_dir(cwd)
         .env("PATH", path)
