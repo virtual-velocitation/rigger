@@ -47,8 +47,9 @@ pub fn is_obligation(event: &Event) -> bool {
 /// ([`OBLIGATION_REFUSED_SHAPE`], the parse naming the field it met when it met one), then one
 /// whose owner, reason or closes is empty ([`OBLIGATION_REFUSED_EMPTY`], naming the first in that
 /// order), from any writer. An absent `owed` and an `owed` of `null` pass, and so does every event
-/// of another type. It runs on a payload the fold's judge has just accepted, so its parse of the
-/// decision's id succeeds.
+/// of another type. It reads the decision's `owed` raw, since a malformed one is what it judges
+/// and [`Decision`] cannot parse one; it runs on a payload the fold's judge has just accepted, so
+/// its parse of the decision's id succeeds.
 pub fn refuse_emit(event: &Event) -> Result<(), String> {
     #[derive(Deserialize)]
     struct Payload {
@@ -148,5 +149,22 @@ mod tests {
             json!({"id": "l", "owed": "operator"}),
         );
         assert_eq!(refuse_emit(&lesson), Ok(()));
+    }
+
+    /// With more than one field empty, the refusal names the first in owner, reason, closes
+    /// order.
+    #[test]
+    fn the_empty_refusal_names_the_first_empty_field() {
+        let decision = event(
+            TYPE_DECISION_MADE,
+            json!({"id": "d", "owed": {"owner": "operator", "reason": "", "closes": ""}}),
+        );
+        assert_eq!(
+            refuse_emit(&decision),
+            Err(fill(
+                OBLIGATION_REFUSED_EMPTY,
+                &[("id", "d"), ("field", "reason")]
+            ))
+        );
     }
 }
