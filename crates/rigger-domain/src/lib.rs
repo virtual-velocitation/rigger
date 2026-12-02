@@ -53,6 +53,7 @@ pub mod ledger;
 pub mod lookup;
 pub mod metrics;
 mod near;
+pub mod obligations;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod playbooks;
 pub mod progress;

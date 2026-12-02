@@ -1693,6 +1693,107 @@ mod tests {
         );
     }
 
+    /// AN OBLIGATION LANDS THROUGH THE EMIT CORE (spec 138): an unstamped `DecisionMade` carrying
+    /// `owed {owner, reason, closes}` is appended and folds as a decision node, and so is one whose
+    /// `owed` carries an unknown extra key and one whose `owed` is `null`. An `owed` that is not an
+    /// object, misses a field, holds a non-string field, or leaves its owner, reason or closes
+    /// empty is refused by the emit guard with its text, and nothing is appended.
+    #[test]
+    fn an_obligation_lands_through_the_emit_core_and_a_malformed_owed_is_refused() {
+        use crate::contextgraph::sqlite::Projector;
+        use crate::test_support::RecordsRead;
+        use rigger_domain::prompt_surface::{
+            fill, OBLIGATION_REFUSED_EMPTY, OBLIGATION_REFUSED_SHAPE,
+        };
+
+        let refused = |text: &str, slot: &str, value: &str| {
+            Err(format!(
+                "rigger_emit: {}",
+                fill(text, &[("id", "d-x"), (slot, value)])
+            ))
+        };
+        let shape = |why| refused(OBLIGATION_REFUSED_SHAPE, "why", why);
+        let empty = |field| refused(OBLIGATION_REFUSED_EMPTY, "field", field);
+        // A landed row's outcome: the fold it made and the decision nodes the graph then holds.
+        let landed = Ok((Fold::Folded, vec!["d-x".to_string()]));
+        // (the case, the `owed`, the outcome)
+        let cases = [
+            (
+                "an owed",
+                json!({"owner": "operator", "reason": "r", "closes": "c"}),
+                landed.clone(),
+            ),
+            (
+                "an owed with an unknown extra key",
+                json!({"owner": "operator", "reason": "r", "closes": "c", "due": "friday"}),
+                landed.clone(),
+            ),
+            ("an owed of null", Value::Null, landed),
+            (
+                "an owed that is not an object",
+                json!("operator"),
+                shape("invalid type: string \"operator\", expected struct Owed"),
+            ),
+            (
+                "an owed missing a field",
+                json!({"owner": "operator", "reason": "r"}),
+                shape("missing field `closes`"),
+            ),
+            (
+                "an owed with a non-string field",
+                json!({"owner": "operator", "reason": 7, "closes": "c"}),
+                shape("`reason`: invalid type: integer `7`, expected a string"),
+            ),
+            (
+                "an empty owner",
+                json!({"owner": "", "reason": "r", "closes": "c"}),
+                empty("owner"),
+            ),
+            (
+                "an empty reason",
+                json!({"owner": "operator", "reason": "", "closes": "c"}),
+                empty("reason"),
+            ),
+            (
+                "an empty closes",
+                json!({"owner": "operator", "reason": "r", "closes": ""}),
+                empty("closes"),
+            ),
+        ];
+        let observed = cases
+            .iter()
+            .map(|(case, owed, _)| {
+                let store = Store::open(":memory:").unwrap();
+                let graph = Projector::open(":memory:", "test").unwrap();
+                let args = json!({
+                    "type": "DecisionMade",
+                    "data": {"id": "d-x", "summary": "s", "owed": owed},
+                });
+                let outcome =
+                    emit_event(&store, "run", || wired(Some(&graph)), &args).map(|emitted| {
+                        let decisions = graph.nodes_of_kind("decision").unwrap();
+                        (emitted.fold, decisions.into_iter().map(|n| n.id).collect())
+                    });
+                let appended = store
+                    .read_all(0, Direction::Forward, &Filter::default())
+                    .unwrap()
+                    .len();
+                (*case, outcome, appended)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            observed,
+            cases
+                .map(|(case, _, outcome)| {
+                    let appended = usize::from(outcome.is_ok());
+                    (case, outcome, appended)
+                })
+                .to_vec(),
+            "each landed row appends one event folded as a decision node; each refused row \
+             appends nothing"
+        );
+    }
+
     /// The shared `peers_json` core (which the CLI `rigger peers` renders from) must
     /// produce the SAME structured value the MCP `rigger_peers` tool returns - both
     /// scope decisions, lessons, and findings to the files arg through the one core.

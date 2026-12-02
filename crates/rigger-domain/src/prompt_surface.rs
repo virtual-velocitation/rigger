@@ -6,8 +6,8 @@
 //! from its own `prompt_groups()`, grouped by surface and in render order within one, so a
 //! surface's groups concatenate to its render; the binary crate's `all_groups()` collects every
 //! crate's list. This module holds the registry types, [`fill`] and [`debug_escaped`], and the
-//! domain's own texts: the spec critique prompt's and the composed system prompt's heading. It is
-//! pure and compiles in the `core` lane.
+//! domain's own texts: the spec critique prompt's, the composed system prompt's heading, and the
+//! emit guard's obligation refusals. It is pure and compiles in the `core` lane.
 
 /// One sentence group of one class on one surface: `surface` names the renderer that prints it,
 /// `name` is its const's identifier and `text` is that const, whose `{slot}` placeholders
@@ -109,8 +109,21 @@ pub const CRITIQUE_RECORDED_FINDINGS: &str = "The findings already recorded for 
 pub const CRITIQUE_SPEC_TAIL: &str =
     "The spec under critique, `{spec_path}`, verbatim:\n\n{spec_text}";
 
+/// FRAMING: the emit guard's refusal of a `DecisionMade` whose `owed` is not an object of three
+/// strings (spec 138), the decision's id in `{id}` as its `Debug` form prints it between its
+/// quotes and the parse's account of the shape it met in `{why}`.
+pub const OBLIGATION_REFUSED_SHAPE: &str = "refusing to emit DecisionMade \"{id}\": its `owed` \
+     is not an obligation's shape, an object whose owner, reason and closes are strings: {why}";
+
+/// FRAMING: the emit guard's refusal of a `DecisionMade` whose `owed` leaves one of its three
+/// fields empty (spec 138), the decision's id in `{id}` as its `Debug` form prints it between
+/// its quotes and the first empty field's name in `{field}`.
+pub const OBLIGATION_REFUSED_EMPTY: &str = "refusing to emit DecisionMade \"{id}\": its `owed` \
+     {field} is empty, and an obligation names who owes it (owner), why (reason) and what closes \
+     it (closes), each a non-empty string";
+
 /// The domain's groups: the composed system prompt's heading, then the spec critique prompt's
-/// four in render order.
+/// four in render order, then the emit guard's two obligation refusals.
 pub fn prompt_groups() -> &'static [Group] {
     crate::prompt_groups![
         "instructions::compose" => [INSTRUCTIONS_HEADING],
@@ -120,6 +133,7 @@ pub fn prompt_groups() -> &'static [Group] {
             CRITIQUE_RECORDED_FINDINGS,
             CRITIQUE_SPEC_TAIL,
         ],
+        "obligations::refuse_emit" => [OBLIGATION_REFUSED_SHAPE, OBLIGATION_REFUSED_EMPTY],
     ]
 }
 
@@ -138,6 +152,8 @@ mod tests {
         ("CRITIQUE_RECORDED_FINDINGS", "CONTRACT"),
         ("CRITIQUE_SPEC_TAIL", "FRAMING"),
         ("INSTRUCTIONS_HEADING", "FRAMING"),
+        ("OBLIGATION_REFUSED_EMPTY", "FRAMING"),
+        ("OBLIGATION_REFUSED_SHAPE", "FRAMING"),
     ];
 
     registry_test!(
