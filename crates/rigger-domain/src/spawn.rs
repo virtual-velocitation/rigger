@@ -1101,6 +1101,7 @@ mod tests {
     use super::*;
     use crate::eventstore::Event;
     use crate::ledger::RequiredItem;
+    use crate::test_support::{run_at, run_at_map};
 
     /// Every scratch walk classifies a per-unit cache by one predicate (spec 113, THE GATE
     /// SCRATCH ROOT HAS ONE LIFECYCLE): the text after a `cargo-target-` or `rigger-gate-`
@@ -1164,6 +1165,38 @@ mod tests {
             "no json here",
         ] {
             assert_eq!(required(none), Vec::new(), "{none}");
+        }
+    }
+
+    /// A verdict line states, by agent id, what its unit's agents run at from the next attempt:
+    /// each entry the adjudicator's, whoever the line names, and one that states no model and no
+    /// effort dropped. A line that states none, or states them in another shape, is empty.
+    #[test]
+    fn the_next_attempts_choice_parses_from_the_verdict_line() {
+        let line = r#"{"verdict":"reject","run_at":{"worker":{"models":["model-b","model-c"],"effort":"high","why":"it is subtle","by":"planner"},"judge":{"effort":"low","why":"it is short"},"lens":{"why":"it states no choice"}}}"#;
+        let stated = run_at_map([
+            (
+                "worker",
+                run_at(
+                    &["model-b", "model-c"],
+                    "high",
+                    "it is subtle",
+                    "adjudicator",
+                ),
+            ),
+            ("judge", run_at(&[], "low", "it is short", "adjudicator")),
+        ]);
+        let reasoned = format!("the reasoning\n{line}");
+        let restated = format!("{line}\n{{\"verdict\":\"reject\"}}");
+        for (output, expected) in [
+            (reasoned.as_str(), stated),
+            // The last verdict line is the one read.
+            (restated.as_str(), run_at_map([])),
+            (r#"{"verdict":"reject"}"#, run_at_map([])),
+            (r#"{"verdict":"reject","run_at":"model-b"}"#, run_at_map([])),
+        ] {
+            let parsed = Adjudication::parse(output).map(|a| a.run_at);
+            assert_eq!(parsed, Some(expected), "{output}");
         }
     }
 
