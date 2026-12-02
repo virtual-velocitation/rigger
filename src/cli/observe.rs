@@ -1,4 +1,8 @@
 use super::*;
+use rigger::obligations;
+use rigger::prompt_surface::{NOTHING_OWED, OWED_BOUND, OWED_BOUND_UNREADABLE, OWED_NO_BOUND};
+use rigger_domain::prompt_surface::fill;
+use std::time::SystemTime;
 
 /// `rigger stats` - print the operator metrics for the current project's run: the
 /// implement -> review loop's first-pass yield, per-gate remediation (pass/fail)
@@ -620,6 +624,40 @@ pub(crate) fn cmd_peers(args: &[String]) -> Res {
     if let Some(note) = result["left_out"]["note"].as_str() {
         println!("{note}");
     }
+    Ok(())
+}
+
+/// `rigger owed` (spec 138): each obligation open on this project's log, oldest first, through
+/// [`obligations::line`], or [`NOTHING_OWED`], then the age bound line: [`OWED_BOUND`] with
+/// `defaults.obligation_age_bound` declared, [`OWED_NO_BOUND`] with none, and over a workflow
+/// [`workflow_defaults`] cannot read, [`OWED_BOUND_UNREADABLE`] naming that read's error, with
+/// nothing marked overdue. With no store it prints [`NOTHING_OWED`] alone. The open obligations
+/// are [`obligations::open`] over one [`rigger::run::read::read_run`] of the store
+/// [`store_if_any`] resolves, at the clock's now. It reads no argument, appends nothing and takes
+/// no lock.
+pub(crate) fn cmd_owed() -> Res {
+    let Some((loc, selection)) = store_if_any()? else {
+        println!("{NOTHING_OWED}");
+        return Ok(());
+    };
+    let events = over_the_run_store_at(&loc, &selection, |store| {
+        Ok(rigger::run::read::read_run(store, conductor::STREAM)?)
+    })?;
+    let (defaults, unreadable) = workflow_defaults(&loc);
+    let bound = obligations::bound(&defaults);
+    let open = obligations::open(&events, SystemTime::now());
+    if open.is_empty() {
+        println!("{NOTHING_OWED}");
+    }
+    for obligation in &open {
+        println!("{}", obligations::line(obligation, bound));
+    }
+    let bound_line = match (unreadable, bound) {
+        (Some(error), _) => fill(OWED_BOUND_UNREADABLE, &[("error", &error.to_string())]),
+        (None, Some(bound)) => fill(OWED_BOUND, &[("bound", &bound.as_secs().to_string())]),
+        (None, None) => OWED_NO_BOUND.to_string(),
+    };
+    println!("{bound_line}");
     Ok(())
 }
 

@@ -426,6 +426,28 @@ const ALLOW_LIST: &[Allowed] = &[
         ],
     ),
     (
+        "src/cli/observe.rs",
+        OperatorMessage,
+        &[
+            "stats: expected no arguments, --all, or --canary, got {}",
+            "# Rigger: no canary run recorded yet (run `rigger canary` to",
+            "dashboard: not serving (marker names dead pid {pid}) - run '",
+            "dashboard: not serving (recorded url is unreachable) - run '",
+            "dashboard: {url}{} did not answer within {}ms - busy, not de",
+            "dashboard: {url}{} could not be probed: {error} - unknown, n",
+            "progress: expected a spawn id: rigger progress <id> \"<activi",
+            "progress: expected an activity: rigger progress <id> \"<activ",
+            "progress: expected an id and a single activity string, got {",
+            "progress recorded for {id} (position {pos})",
+            "no run recorded; start one with `rigger run <spec>`",
+            "status: unknown argument {other:?} (only --json or --line)",
+            "status: --line and --json are mutually exclusive",
+            "      doing: {} ({}) | heartbeat {} | last store event: {} (",
+            "  Nothing needs a human right now. Walk away - you will be t",
+            "rigger: watch: poll failed, will retry: {e}",
+        ],
+    ),
+    (
         "src/main.rs",
         OperatorMessage,
         &[
