@@ -32649,6 +32649,102 @@ fn prime_first_line_names_the_instructions_in_force_on_the_recent_decisions_path
     );
 }
 
+/// NOT A PEER DECISION (spec 138), operator-facing: given a log holding an obligation and a
+/// decision, both emitted from the operator's shell, when a spawn's session starts `rigger prime`
+/// (`SPAWN_ENV` set), then its decisions block lists the decision and not the obligation.
+#[test]
+fn prime_inside_a_run_lists_a_decision_and_not_an_obligation() {
+    let proj = temp_store_project();
+    let root = proj.path();
+    for body in [
+        common::fixtures::obligation("o-1", "an owed step"),
+        serde_json::json!({"id": "d-one", "summary": "a decision"}),
+    ] {
+        let (_out, err, ok) = run_rigger(root, &["emit", "DecisionMade", &body.to_string()]);
+        assert!(
+            ok,
+            "seeding {body} via `rigger emit` must succeed; stderr:\n{err}"
+        );
+    }
+    assert_eq!(
+        common::cli::run_rigger_envs_ok(root, &["prime"], &[(rigger::driver::SPAWN_ENV, "s-1")]),
+        format!(
+            "{}\n{}\n- d-one: a decision\n",
+            common::fixtures::BUILT_INS_ONLY_IN_FORCE_LINE,
+            rigger::prompt_surface::PRIME_DECISIONS_HEADER,
+        ),
+        "the decision is listed and the obligation is not"
+    );
+}
+
+/// NOT A PEER DECISION (spec 138), at both peer surfaces of the built binary: given obligation
+/// `o-1` and decision `d-old` recorded with `rigger emit` before a run starts, then in the run a
+/// closer of `o-1` carrying no `owed`, obligation `o-2`, a closer of `o-2` carrying `owed` and
+/// decision `d-new`, when the operator runs `rigger peers` and an agent calls `rigger_peers` in a
+/// live `rigger mcp` session, then both list the closer carrying no `owed` and the two decisions,
+/// `d-old` HISTORICAL and the rest LIVE, and no record carrying `owed`.
+#[test]
+fn both_peer_surfaces_leave_out_every_obligation_and_keep_its_plain_closer() {
+    use common::fixtures::{peer_log, PEER_LOG_LINES};
+    let dir = temp_store_project();
+    let root = dir.path();
+    let emit_each = |bodies: Vec<serde_json::Value>| {
+        for body in bodies {
+            common::cli::emit(root, "DecisionMade", &body.to_string());
+        }
+    };
+    let (before, after) = peer_log();
+    emit_each(before);
+    seed_run_events(root, &[("RunStarted", r#"{"run":"r1","spec":"s.md"}"#)]);
+    emit_each(after);
+
+    let mut mcp = McpSession::start(root);
+    let tool = mcp.peers()["result"]["structuredContent"].clone();
+    mcp.finish_cleanly();
+    assert_eq!(
+        (run_rigger_ok(root, &["peers"]), tool),
+        (
+            format!("{}\n", PEER_LOG_LINES.join("\n")),
+            serde_json::json!({"records": PEER_LOG_LINES})
+        ),
+        "`rigger peers` and `rigger_peers` list the plain closer and the two decisions, labelled \
+         as without the drop, and no record carrying owed"
+    );
+}
+
+/// NOT A PEER DECISION (spec 138), at prime's bound: given ten decisions and one obligation
+/// recorded after them, when a spawn's session starts `rigger prime` (`SPAWN_ENV` set), then its
+/// decisions block lists all ten decisions newest first - the obligation is left out before the
+/// ten newest are taken, never counted among them.
+#[test]
+fn prime_inside_a_run_lists_ten_decisions_past_a_newer_obligation() {
+    let proj = temp_store_project();
+    let root = proj.path();
+    let bodies: Vec<String> = (1..=10)
+        .map(|i| serde_json::json!({"id": format!("d-{i:02}"), "summary": format!("chose {i:02}")}))
+        .chain([common::fixtures::obligation("o-1", "an owed step")])
+        .map(|body| body.to_string())
+        .collect();
+    let seeded: Vec<(&str, &str)> = bodies
+        .iter()
+        .map(|b| ("DecisionMade", b.as_str()))
+        .collect();
+    seed_run_events(root, &seeded);
+    let decisions: String = (1..=10)
+        .rev()
+        .map(|i| format!("- d-{i:02}: chose {i:02}\n"))
+        .collect();
+    assert_eq!(
+        common::cli::run_rigger_envs_ok(root, &["prime"], &[(rigger::driver::SPAWN_ENV, "s-1")]),
+        format!(
+            "{}\n{}\n{decisions}",
+            common::fixtures::BUILT_INS_ONLY_IN_FORCE_LINE,
+            rigger::prompt_surface::PRIME_DECISIONS_HEADER,
+        ),
+        "the ten decisions are listed and the newer obligation takes none of their places"
+    );
+}
+
 /// Spec 120's EVERY BUILT-IN'S STATE IS REPORTED, operator-facing: given a project whose
 /// `.rigger/instructions/` holds the named-entry fixture - a file replacing the communication
 /// built-in, an empty one switching the working-discipline built-in off and one shadowing no

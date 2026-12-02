@@ -1792,6 +1792,42 @@ mod tests {
         );
     }
 
+    /// NOT A PEER DECISION (spec 138): over a log holding obligation `o-1` and a decision before
+    /// the run's boundary, then a closer of `o-1` carrying no `owed`, obligation `o-2`, a closer
+    /// of `o-2` carrying `owed`, and a second decision, the `rigger_peers` reply lists the closer
+    /// carrying no `owed` and the two decisions, newest first with the earlier run's decision
+    /// HISTORICAL and the rest LIVE, and no record carrying `owed`; the by-id read still resolves
+    /// `o-1`.
+    #[test]
+    fn the_peers_reply_leaves_out_every_obligation_and_the_by_id_read_keeps_one() {
+        use crate::test_support::{peer_log, PEER_LOG_LINES};
+        let store = Store::open(":memory:").unwrap();
+        let (before, after) = peer_log();
+        for data in before {
+            append_run(&store, crate::contextgraph::TYPE_DECISION_MADE, data);
+        }
+        start_run(&store, "r1");
+        for data in after {
+            append_run(&store, crate::contextgraph::TYPE_DECISION_MADE, data);
+        }
+        assert_eq!(
+            peers_json(&Sidecar::read(&store, "run").unwrap(), &[], None),
+            json!({"records": PEER_LOG_LINES}),
+            "the closer carrying no owed and the two decisions, labelled as without the drop"
+        );
+        assert_eq!(
+            Sidecar::logged_site(&store, "run", "o-1")
+                .unwrap()
+                .map(|site| (site.id, site.kind, site.attrs)),
+            Some((
+                "o-1".to_string(),
+                crate::contextgraph::KIND_DECISION.to_string(),
+                [("summary".to_string(), "o-1".to_string())].into()
+            )),
+            "the by-id read keeps the obligation the peer read drops"
+        );
+    }
+
     #[test]
     fn emit_tool_folds_a_review_finding_into_the_wired_graph() {
         // rigger_emit's bridge to the graph: when a graph is wired, a ReviewFinding an agent emits folds into a KIND_FINDING node
