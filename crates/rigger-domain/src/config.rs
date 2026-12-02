@@ -1204,6 +1204,15 @@ impl AgentDef {
         self.model_ladder[(attempt as usize).min(last)].clone()
     }
 
+    /// Runs this agent on `model` on every attempt: sets the [`model`](Self::model) and clears
+    /// the [`model_ladder`](Self::model_ladder), which
+    /// [`model_for_attempt`](Self::model_for_attempt) reads before it.
+    #[cfg_attr(all(feature = "core", not(feature = "store")), allow(dead_code))] // only called from the store-gated half under core-only
+    pub fn pin_model(&mut self, model: String) {
+        self.model = model;
+        self.model_ladder.clear();
+    }
+
     /// This persona with `choice` laid over it, as a spawn launches it on `attempt` (the 0-based
     /// remediation attempt); every field the choice does not move stays the persona's.
     ///
@@ -1237,8 +1246,7 @@ impl AgentDef {
                 .map(String::as_str)
                 .collect();
             chosen.fallback_model = fallbacks.join(",");
-            chosen.model = first.clone();
-            chosen.model_ladder = Vec::new();
+            chosen.pin_model(first.clone());
         }
         if !choice.effort.is_empty() {
             chosen.effort = choice.effort.clone();
