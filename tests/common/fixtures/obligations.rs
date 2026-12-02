@@ -145,6 +145,24 @@ pub fn writer_rows() -> Vec<(&'static str, &'static str, Value, Result<(), Strin
             json!({"id": "d-new", "summary": "s"}),
             Ok(()),
         ),
+        (
+            "a lesson under an id no obligation holds",
+            lesson,
+            record("l-new"),
+            Ok(()),
+        ),
+        (
+            "a finding under an id no obligation holds",
+            finding,
+            record("f-new"),
+            Ok(()),
+        ),
+        (
+            "a lesson carrying owed under an id no obligation holds",
+            lesson,
+            json!({"id": "l-new", "summary": "s", "about": ["a.rs"], "owed": an_owed()}),
+            Ok(()),
+        ),
     ]
 }
 

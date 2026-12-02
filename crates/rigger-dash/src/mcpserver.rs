@@ -1763,9 +1763,10 @@ mod tests {
     /// nothing is appended, when it carries `owed`, restates an open obligation's id as any of
     /// the three record types, or names an open obligation in `supersedes`; the text names the
     /// first key met in that order. A stamped decision naming a closed obligation in
-    /// `supersedes`, one carrying `owed: null`, and one unrelated to any obligation pass. Every
-    /// stamped emit costs one read of the run, the same reads one `read_run` makes; unstamped,
-    /// every row lands and reads nothing.
+    /// `supersedes`, one carrying `owed: null`, one unrelated to any obligation, and a lesson or
+    /// finding under an id no obligation holds, a lesson carrying `owed` included, pass. Every
+    /// stamped emit costs one read of the run, the same reads one `read_run` makes; unstamped, or
+    /// stamped with an empty spawn, every row lands and reads nothing.
     #[test]
     fn only_the_operator_writes_the_ledger() {
         use crate::test_support::{writer_log, writer_rows, CountedRead, ReadCountingStore};
@@ -1814,7 +1815,8 @@ mod tests {
             .map(|(case, typ, data, _)| {
                 let (stamped, one_run_read) = emit(typ, data, Some("u1/implementer#0"));
                 let (unstamped, _) = emit(typ, data, None);
-                (*case, stamped, unstamped, one_run_read)
+                let (empty_stamp, _) = emit(typ, data, Some(""));
+                (*case, stamped, unstamped, empty_stamp, one_run_read)
             })
             .collect::<Vec<_>>();
         let no_reads: Vec<CountedRead> = vec![];
@@ -1823,15 +1825,22 @@ mod tests {
             cases
                 .into_iter()
                 .zip(&observed)
-                .map(|((case, _, _, answer), (_, _, _, one_run_read))| {
+                .map(|((case, _, _, answer), (_, _, _, _, one_run_read))| {
                     let appended = usize::from(answer.is_ok());
                     let stamped = (answer, appended, one_run_read.clone());
                     let unstamped = (Ok(()), 1, no_reads.clone());
-                    (case, stamped, unstamped, one_run_read.clone())
+                    (
+                        case,
+                        stamped,
+                        unstamped.clone(),
+                        unstamped,
+                        one_run_read.clone(),
+                    )
                 })
                 .collect::<Vec<_>>(),
             "a stamped row is answered as the table says, appending one event when it passes and \
-             none when refused, over one read of the run; an unstamped row lands, reading nothing"
+             none when refused, over one read of the run; an unstamped row, and one whose stamp is \
+             empty, lands, reading nothing"
         );
         assert!(
             !OBLIGATION_REFUSED_SPAWN.contains("supersede"),
