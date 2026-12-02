@@ -6892,9 +6892,10 @@ mod tests {
     }
 
     /// The reader over the live tree: of the conductor crate's tracked files it excludes exactly
-    /// the test-only module `#[cfg(all(test, ..))] mod blast_radius_eval;` declares, and cuts its
-    /// `lib.rs` where the attribute run of `mod test_support {` begins, after the multi-line
-    /// `cfg` whose run continues through `#[allow]` and `#[path]` to `mod host_fixtures;`.
+    /// the test-only modules `#[cfg(all(test, ..))] mod blast_radius_eval;` and `conductor.rs`'s
+    /// `#[cfg(test)] mod tests;` declare, and cuts its `lib.rs` where the attribute run of
+    /// `mod test_support {` begins, after the multi-line `cfg` whose run continues through
+    /// `#[allow]` and `#[path]` to `mod host_fixtures;`.
     #[test]
     fn the_production_boundary_reader_reads_the_conductor_crate_by_its_test_gates() {
         let tracked: Vec<String> = tracked_files(&["crates/rigger-conductor"])
@@ -6906,7 +6907,10 @@ mod tests {
         let excluded: Vec<&String> = tracked.iter().filter(|file| !read.contains(file)).collect();
         assert_eq!(
             excluded,
-            ["crates/rigger-conductor/src/blast_radius_eval.rs"]
+            [
+                "crates/rigger-conductor/src/blast_radius_eval.rs",
+                "crates/rigger-conductor/src/conductor/tests.rs"
+            ]
         );
         let lib_path = "crates/rigger-conductor/src/lib.rs";
         let lib = read_text(&repo().join(lib_path));
