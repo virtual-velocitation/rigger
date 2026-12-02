@@ -2177,7 +2177,7 @@ pub(crate) mod tests {
             // Go
             ("go", "go-tags-v4", "dc89c1ebc294684f"),
             // Python
-            ("py", "python-tags-v2", "ca3c7d0d1a679ab9"),
+            ("py", "python-tags-v3", "64984d4a2c070ce8"),
         ];
         const PINNED_FACTS: (&str, &str) = ("facts-v6", "006133eb2aae6c76");
         fn digest(facts: &impl std::fmt::Debug) -> String {

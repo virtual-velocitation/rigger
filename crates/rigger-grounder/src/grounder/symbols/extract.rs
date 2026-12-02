@@ -333,6 +333,82 @@ pub struct CompiledTags {
     /// The node kinds that hold a generic's type arguments in the grammar, which the leaf split
     /// leaves out with all they hold ([`CompiledTags::split_leaf`]).
     type_arguments: &'static [&'static str],
+    /// Each pattern's `#within?` walks, by pattern index, in the order the pattern writes them;
+    /// a pattern with none never walks (spec 137, THE PREDICATE).
+    within_walks: Vec<Vec<WithinWalk>>,
+}
+
+/// The general predicate that walks: `(#within? @cap "K")`.
+const WITHIN: &str = "within?";
+
+/// The operators a tags query writes beyond the text predicates the query cursor applies itself:
+/// `#within?`, compiled into [`CompiledTags::within_walks`], and `#strip!`, `#select-adjacent!`
+/// and `#set-adjacent!`, which the upstream tags queries write and which are accepted and not
+/// evaluated.
+const KNOWN_PREDICATES: [&str; 4] = [WITHIN, "strip!", "select-adjacent!", "set-adjacent!"];
+
+/// One `(#within? @cap "K")` of a tags query pattern: a match of the pattern stands only when
+/// some ancestor of the node its `capture` names, that node excluded, is of kind `kind`
+/// (spec 137, THE PREDICATE).
+#[derive(Debug, PartialEq)]
+struct WithinWalk {
+    /// The index of the capture the walk starts from, as a match's captures carry it.
+    capture: u32,
+    /// The node kind an ancestor must be of, as the grammar names it.
+    kind: &'static str,
+}
+
+/// The walk one `#within?` of `pattern` writes with `args`, or why no walk can mean it: its
+/// arguments, read in order, are not a capture its pattern makes exactly once
+/// ([`tree_sitter::Query::capture_quantifiers`]) and then a named kind of `language` that is no
+/// supertype, with nothing after them.
+fn within_of(
+    query: &tree_sitter::Query,
+    language: &tree_sitter::Language,
+    pattern: usize,
+    args: &[tree_sitter::QueryPredicateArg],
+) -> Result<WithinWalk, String> {
+    use tree_sitter::QueryPredicateArg as Arg;
+    let malformed = |defect: &str| format!("#{WITHIN} takes a capture and a kind: {defect}");
+    let Some(Arg::Capture(capture)) = args.first() else {
+        return Err(malformed("its first argument is not a capture"));
+    };
+    let at = *capture as usize;
+    if query.capture_quantifiers(pattern)[at] != tree_sitter::CaptureQuantifier::One {
+        return Err(format!(
+            "#{WITHIN} walks from @{}, which its pattern does not capture once",
+            query.capture_names()[at]
+        ));
+    }
+    let kind = match args.get(1) {
+        None => return Err(malformed("it names no kind")),
+        Some(Arg::Capture(_)) => return Err(malformed("its kind is a capture")),
+        Some(Arg::String(kind)) => kind,
+    };
+    // `id_for_node_kind` gives ERROR's id for any prefix of "ERROR" and 0 for no kind, and
+    // `node_kind_for_id` names 0 the end symbol `end`, so only a non-zero id whose name round-trips
+    // to the kind proves the kind named.
+    let id = language.id_for_node_kind(kind, true);
+    let Some(named) = language
+        .node_kind_for_id(id)
+        .filter(|named| id != 0 && named == &&**kind)
+    else {
+        return Err(format!(
+            "#{WITHIN} names `{kind}`, which is no named kind of the grammar"
+        ));
+    };
+    if language.node_kind_is_supertype(id) {
+        return Err(format!(
+            "#{WITHIN} names the supertype `{kind}`, which no node is"
+        ));
+    }
+    if args.len() > 2 {
+        return Err(malformed("it takes no third argument"));
+    }
+    Ok(WithinWalk {
+        capture: *capture,
+        kind: named,
+    })
 }
 
 /// What one capture of a tags query is to the tags reading ([`CompiledTags::tags_in`]).
@@ -348,7 +424,7 @@ enum Capture {
     /// (spec 117, CAPTURES).
     Class(Option<&'static str>),
     /// `@doc`: a doc comment or docstring of the match's definition, which gives it its doc span,
-    /// or of the file when the match tags nothing ([`CompiledTags::tags_in`]).
+    /// or of the file when the match tags nothing and its walks stand ([`CompiledTags::tags_in`]).
     Doc,
     /// `@qualifier.path` (true) or `@qualifier.member` (false): the node the match's reference is
     /// qualified by, a path or a member access, in place of the qualifier its name's text writes
@@ -422,18 +498,30 @@ impl CompiledTags {
     /// `@reference.class` one on a node of a `constructors` kind a call ([`Capture::Class`]), a
     /// `@qualifier.path` or `@qualifier.member` one its reference's qualifier
     /// ([`Capture::Qualifier`]), and a reference's name split around the nodes of the
-    /// `type_arguments` kinds ([`CompiledTags::split_leaf`]); or an `Err` naming the tags-config
-    /// step when the query is malformed, does not fit the grammar, or captures what the tags
-    /// reading does not read (anything but `@name`, `@doc`, `@definition.*`, `@reference.*`,
-    /// `@qualifier.path` and `@qualifier.member`).
+    /// `type_arguments` kinds ([`CompiledTags::split_leaf`]), and each pattern's `#within?` a
+    /// [`WithinWalk`] ([`within_of`]); or an `Err` naming the tags-config step when the query is
+    /// malformed, does not fit the grammar, captures what the tags reading does not read
+    /// (anything but `@name`, `@doc`, `@definition.*`, `@reference.*`, `@qualifier.path` and
+    /// `@qualifier.member`), writes an operator outside [`KNOWN_PREDICATES`] and the text
+    /// predicates (`#set!`, `#is?` and `#is-not?` included), or writes a `#within?` no walk can
+    /// mean. Each pattern's `#set!` operators are checked before its `#is?` and `#is-not?`, then
+    /// its general predicates in the order the pattern writes them, and the first refusal is the
+    /// one returned.
     pub fn compile(
         language: &tree_sitter::Language,
         tags_query: &str,
         constructors: &'static [&'static str],
         type_arguments: &'static [&'static str],
     ) -> Result<Self, String> {
-        let query = tree_sitter::Query::new(language, tags_query)
-            .map_err(|e| format!("symbols: tags config: {e}"))?;
+        let refused = |why: String| format!("symbols: tags config: {why}");
+        let not_taken = |operator: &str| {
+            refused(format!(
+                "the predicate #{operator} is not one a tags query takes: {} or a text predicate",
+                KNOWN_PREDICATES.map(|known| format!("#{known}")).join(", ")
+            ))
+        };
+        let query =
+            tree_sitter::Query::new(language, tags_query).map_err(|e| refused(e.to_string()))?;
         let captures = query
             .capture_names()
             .iter()
@@ -449,12 +537,40 @@ impl CompiledTags {
                     (Some(kind), _) => Ok(Capture::Tagged(TagRole::Definition(kind_of(kind)))),
                     (_, Some(kind @ "class")) => Ok(Capture::Class(ref_kind_of(kind))),
                     (_, Some(kind)) => Ok(Capture::Tagged(TagRole::Reference(ref_kind_of(kind)))),
-                    _ => Err(format!(
-                        "symbols: tags config: the capture @{name} is not one a tags query \
-                         makes: @name, @doc, @definition.*, @reference.*, @qualifier.path or \
-                         @qualifier.member"
-                    )),
+                    _ => Err(refused(format!(
+                        "the capture @{name} is not one a tags query makes: @name, @doc, \
+                         @definition.*, @reference.*, @qualifier.path or @qualifier.member"
+                    ))),
                 },
+            })
+            .collect::<Result<_, _>>()?;
+        let within_walks = (0..query.pattern_count())
+            .map(|pattern| {
+                let mut properties = query
+                    .property_settings(pattern)
+                    .iter()
+                    .map(|_| "set!")
+                    .chain(query.property_predicates(pattern).iter().map(|(_, is)| {
+                        if *is {
+                            "is?"
+                        } else {
+                            "is-not?"
+                        }
+                    }));
+                if let Some(operator) = properties.next() {
+                    return Err(not_taken(operator));
+                }
+                query
+                    .general_predicates(pattern)
+                    .iter()
+                    .filter_map(|predicate| match &*predicate.operator {
+                        WITHIN => Some(
+                            within_of(&query, language, pattern, &predicate.args).map_err(refused),
+                        ),
+                        operator if KNOWN_PREDICATES.contains(&operator) => None,
+                        operator => Some(Err(not_taken(operator))),
+                    })
+                    .collect()
             })
             .collect::<Result<_, _>>()?;
         Ok(Self {
@@ -463,6 +579,30 @@ impl CompiledTags {
             captures,
             constructors,
             type_arguments,
+            within_walks,
+        })
+    }
+
+    /// Whether `found` stands: for each [`WithinWalk`] of its pattern, some ancestor of the node
+    /// its capture names, that node excluded, is of the walk's kind (spec 137, THE PREDICATE).
+    /// Each walk is one descent from `root`, the root of the tree `found` matched in: a node of
+    /// the kind stands it, the captured node drops it, and any other gives way to its child
+    /// holding the captured node, so the root is tested and a captured root drops.
+    fn walk_stands(&self, found: &tree_sitter::QueryMatch, root: tree_sitter::Node) -> bool {
+        self.within_walks[found.pattern_index].iter().all(|walk| {
+            found
+                .nodes_for_capture_index(walk.capture)
+                .next()
+                .is_some_and(|captured| {
+                    let mut at = Some(root);
+                    while let Some(node) = at.filter(|node| *node != captured) {
+                        if node.kind() == walk.kind {
+                            return true;
+                        }
+                        at = node.child_with_descendant(captured);
+                    }
+                    false
+                })
         })
     }
 
@@ -550,7 +690,9 @@ impl CompiledTags {
     /// `@qualifier.member` capture, else by the qualifier the split reads off its name's text.
     /// A match that tags nothing, no definition and no reference captured, makes no tag: its
     /// `@doc` captures cover the file's doc, the first such match holding one giving it, which
-    /// the reading returns beside the tags (spec 117, DOC FACTS).
+    /// the reading returns beside the tags (spec 117, DOC FACTS). A match whose pattern's walks
+    /// do not stand ([`CompiledTags::walk_stands`], over `root`) is skipped before its captures
+    /// are read, so it makes no tag, gives no file doc and replaces no tag (spec 137, THE DROP).
     fn tags_in(
         &self,
         root: tree_sitter::Node,
@@ -579,6 +721,9 @@ impl CompiledTags {
             let Some(found) = matches.next() else {
                 break;
             };
+            if !self.walk_stands(found, root) {
+                continue;
+            }
             let mut name = None;
             let mut tagged = None;
             let mut doc = None;
@@ -715,7 +860,8 @@ impl CompiledTags {
 /// encloses even inside a function (spec 117, RUST TAGS IMPL HEADERS).
 ///
 /// Doc spans (spec 117, DOC FACTS): a definition's `@doc` capture gives it its span, and the
-/// first match that tags nothing and holds a capture gives the file its span, in every language;
+/// first match whose walks stand that tags nothing and holds a capture gives the file its span
+/// ([`CompiledTags::tags_in`]), in every language;
 /// in Rust, a definition with no capture takes its outer doc lines' ([`outer_doc`]) and a file
 /// with no such match its opening inner doc lines' ([`inner_doc`]). Every other definition and
 /// file has none.
@@ -982,11 +1128,11 @@ pub fn extract(source: &str, lang: Lang, tags: &CompiledTags) -> Result<FileSymb
     } = recorded;
     // The root of the tree each definition came from, at its index.
     let def_roots: Vec<tree_sitter::Node> = def_reads.iter().map(|&at| reads[at].root).collect();
-    // Spec 117 (DOC FACTS): the file takes the span of the first match that tags nothing and holds
-    // a `@doc` capture ([`CompiledTags::tags_in`]). In Rust, a definition no `@doc` capture gave a
-    // span, an impl block's and a read-off's included, takes the one its outer doc lines give it
-    // ([`outer_doc`]), and a file no such match gave one takes the one its opening inner doc lines
-    // give it ([`inner_doc`]).
+    // Spec 117 (DOC FACTS): the file takes the span of the first match whose walks stand that tags
+    // nothing and holds a `@doc` capture ([`CompiledTags::tags_in`]). In Rust, a definition no
+    // `@doc` capture gave a span, an impl block's and a read-off's included, takes the one its
+    // outer doc lines give it ([`outer_doc`]), and a file no such match gave one takes the one its
+    // opening inner doc lines give it ([`inner_doc`]).
     let file_doc = file_doc.map(|doc| text.span(&doc));
     let doc = if lang == Lang::Rust {
         for ((d, (range, _, _)), &def_root) in defs.iter_mut().zip(&def_ranges).zip(&def_roots) {
@@ -5187,6 +5333,447 @@ fn product() {}
             "symbols: tags config: the capture @module is not one a tags query makes: @name, \
              @doc, @definition.*, @reference.*, @qualifier.path or @qualifier.member"
         );
+    }
+
+    /// THE PREDICATE (spec 137): `compile` keeps each `#within?` of a pattern as a [`WithinWalk`]
+    /// of its capture's index and its kind, in the order the pattern writes them, under the
+    /// pattern's index in [`CompiledTags::within_walks`]; a pattern with none holds no walk.
+    #[test]
+    fn compile_keeps_each_within_as_a_walk_of_its_capture_and_kind() {
+        let language: tree_sitter::Language = tree_sitter_python::LANGUAGE.into();
+        let walk = |capture, kind| WithinWalk { capture, kind };
+        // (why, the query, each pattern's walks by pattern index)
+        let table: [(&str, &str, Vec<Vec<WithinWalk>>); 3] = [
+            (
+                "one: the second pattern's walk from @name, capture 1 after @reference.call",
+                "((identifier) @reference.call @name) \
+                 ((identifier) @reference.type @name (#within? @name \"type\"))",
+                vec![vec![], vec![walk(1, "type")]],
+            ),
+            (
+                "two on one pattern, from @name (capture 1) and @qualifier.member (capture 0)",
+                "((attribute object: (identifier) @qualifier.member attribute: (identifier) @name) \
+                 @reference.type (#within? @name \"type\") (#within? @qualifier.member \"module\"))",
+                vec![vec![walk(1, "type"), walk(0, "module")]],
+            ),
+            (
+                "none: a text predicate is no walk",
+                "((identifier) @name @reference.call) \
+                 ((identifier) @name @reference.type (#match? @name \"^[A-Z]\"))",
+                vec![vec![], vec![]],
+            ),
+        ];
+        for (why, query, walks) in table {
+            assert_eq!(compiled(&language, query).within_walks, walks, "{why}");
+        }
+    }
+
+    /// THE COMPILE CHECKS (spec 137): `compile` refuses, with its named error under the
+    /// tags-config prefix, an operator a tags query does not take (a misspelt one, `#set!`,
+    /// `#is?`, `#is-not?`), a `#within?` that is not a capture and a kind, one that walks from a
+    /// capture its pattern does not make exactly once, and one naming no named kind of the
+    /// grammar or a supertype; and compiles `#strip!`, `#select-adjacent!`, `#set-adjacent!` and a
+    /// well-formed `#within?`, `"ERROR"` included. Each refusal row holds one defect.
+    #[test]
+    fn compile_refuses_what_no_walk_can_mean() {
+        let language: tree_sitter::Language = tree_sitter_python::LANGUAGE.into();
+        const SHAPE: &str = "symbols: tags config: #within? takes a capture and a kind:";
+        let once = |capture: &str| {
+            format!(
+                "symbols: tags config: #within? walks from @{capture}, which its pattern does not \
+                 capture once"
+            )
+        };
+        let on_name =
+            |predicates: &str| format!("((identifier) @name @reference.call {predicates})");
+        let not_taken = |operator: &str| {
+            format!(
+                "symbols: tags config: the predicate #{operator} is not one a tags query takes: \
+                 #within?, #strip!, #select-adjacent!, #set-adjacent! or a text predicate"
+            )
+        };
+        let no_kind = |kind: &str| {
+            format!(
+                "symbols: tags config: #within? names `{kind}`, which is no named kind of the \
+                 grammar"
+            )
+        };
+        let in_arguments = |quantified: &str| {
+            format!(
+                "(call function: (identifier) @reference.call arguments: (argument_list \
+                 {quantified}) (#within? @name \"module\"))"
+            )
+        };
+        // (why, the query, the refusal or None when it compiles)
+        let table: [(&str, String, Option<String>); 29] = [
+            (
+                "a misspelt #match?",
+                on_name("(#mtach? @name \"^A\")"),
+                Some(not_taken("mtach?")),
+            ),
+            ("#set!", on_name("(#set! k)"), Some(not_taken("set!"))),
+            ("#is?", on_name("(#is? local)"), Some(not_taken("is?"))),
+            (
+                "#is-not?",
+                on_name("(#is-not? local)"),
+                Some(not_taken("is-not?")),
+            ),
+            (
+                "a first argument that is not a capture",
+                on_name("(#within? \"type\" \"type\")"),
+                Some(format!("{SHAPE} its first argument is not a capture")),
+            ),
+            (
+                "no argument at all",
+                on_name("(#within?)"),
+                Some(format!("{SHAPE} its first argument is not a capture")),
+            ),
+            (
+                "a missing second argument",
+                on_name("(#within? @name)"),
+                Some(format!("{SHAPE} it names no kind")),
+            ),
+            (
+                "a capture as the second argument",
+                on_name("(#within? @name @name)"),
+                Some(format!("{SHAPE} its kind is a capture")),
+            ),
+            (
+                "three arguments",
+                on_name("(#within? @name \"type\" \"module\")"),
+                Some(format!("{SHAPE} it takes no third argument")),
+            ),
+            (
+                "a kind the grammar lacks",
+                on_name("(#within? @name \"nope\")"),
+                Some(no_kind("nope")),
+            ),
+            (
+                "the end symbol, kind 0, which node_kind_for_id names",
+                on_name("(#within? @name \"end\")"),
+                Some(no_kind("end")),
+            ),
+            (
+                "a prefix of ERROR",
+                on_name("(#within? @name \"ERR\")"),
+                Some(no_kind("ERR")),
+            ),
+            (
+                "the empty string",
+                on_name("(#within? @name \"\")"),
+                Some(no_kind("")),
+            ),
+            (
+                "a supertype kind",
+                on_name("(#within? @name \"expression\")"),
+                Some(
+                    "symbols: tags config: #within? names the supertype `expression`, which no \
+                     node is"
+                        .into(),
+                ),
+            ),
+            (
+                "a capture inside an optional group",
+                in_arguments("((identifier) @name)?"),
+                Some(once("name")),
+            ),
+            (
+                "a capture repeated one or more times",
+                in_arguments("(identifier)+ @name"),
+                Some(once("name")),
+            ),
+            (
+                "a capture repeated zero or more times",
+                in_arguments("(identifier)* @name"),
+                Some(once("name")),
+            ),
+            (
+                "a capture only another pattern makes",
+                "((identifier) @name @reference.call) ((string) @doc (#within? @name \"module\"))"
+                    .into(),
+                Some(once("name")),
+            ),
+            (
+                "an optional capture other than @name, named in the refusal",
+                on_name("(string)? @doc (#within? @doc \"module\")"),
+                Some(once("doc")),
+            ),
+            (
+                "a misspelt operator after a well-formed #within?",
+                on_name("(#within? @name \"type\") (#mtach? @name \"^A\")"),
+                Some(not_taken("mtach?")),
+            ),
+            (
+                "a malformed #within? after a well-formed one",
+                on_name("(#within? @name \"type\") (#within? @name)"),
+                Some(format!("{SHAPE} it names no kind")),
+            ),
+            ("#strip!", on_name("(#strip! @name \"^_\")"), None),
+            (
+                "#select-adjacent!",
+                on_name("(#select-adjacent! @name @reference.call)"),
+                None,
+            ),
+            (
+                "#set-adjacent!",
+                on_name("(#set-adjacent! @name @reference.call)"),
+                None,
+            ),
+            (
+                "a well-formed #within?",
+                on_name("(#within? @name \"type\")"),
+                None,
+            ),
+            (
+                "ERROR itself, a named kind",
+                on_name("(#within? @name \"ERROR\")"),
+                None,
+            ),
+            (
+                "two well-formed #within? on one pattern",
+                on_name("(#within? @name \"type\") (#within? @name \"module\")"),
+                None,
+            ),
+            ("a text predicate", on_name("(#match? @name \"^A\")"), None),
+            ("no predicate", on_name(""), None),
+        ];
+        for (why, query, refusal) in table {
+            assert_eq!(
+                CompiledTags::compile(&language, &query, &[], &[]).err(),
+                refusal,
+                "{why}"
+            );
+        }
+    }
+
+    /// THE PREDICATE (spec 137): `walk_stands` keeps a match when, for each walk of its pattern,
+    /// some ancestor of the captured node, that node excluded and the root included, is of the
+    /// walk's kind, and drops any other; a match walks only its own pattern's walks, each from the
+    /// capture it names. Each row reads every match of its query over its source, in match order,
+    /// as its first capture's text and whether the match stands.
+    #[test]
+    fn a_walk_stands_only_inside_its_kind() {
+        let language: tree_sitter::Language = tree_sitter_python::LANGUAGE.into();
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&language).unwrap();
+        let on_name = |predicates: &str| format!("((identifier) @name {predicates})");
+        let in_list = on_name("(#within? @name \"list\")");
+        let in_call = |predicates: &str| {
+            format!(
+                "(call function: (identifier) @reference.call arguments: (argument_list \
+                 (identifier) @name) {predicates})"
+            )
+        };
+        // `x` inside 199 lists inside one set inside 200 lists: the set is 200 levels above `x`,
+        // and the descent from the root crosses 202 levels of no set to reach it.
+        let deep = format!(
+            "{}{{{}x{}}}{}\n",
+            "[".repeat(200),
+            "[".repeat(199),
+            "]".repeat(199),
+            "]".repeat(200)
+        );
+        // (why, the query, the source, each match's first capture text and whether it stands)
+        let table = [
+            (
+                "the kind as the parent",
+                in_list.clone(),
+                "[x]\n",
+                vec![("x", true)],
+            ),
+            (
+                "the kind two hundred levels up",
+                on_name("(#within? @name \"set\")"),
+                deep.as_str(),
+                vec![("x", true)],
+            ),
+            (
+                "a nearer and a farther ancestor both of the kind",
+                in_list.clone(),
+                "[[x]]\n",
+                vec![("x", true)],
+            ),
+            (
+                "the kind as the root, which the walk tests",
+                on_name("(#within? @name \"module\")"),
+                "x\n",
+                vec![("x", true)],
+            ),
+            (
+                "no ancestor of the kind",
+                in_list.clone(),
+                "(x)\n",
+                vec![("x", false)],
+            ),
+            (
+                "each match walks its own pattern's walks: the first pattern has none",
+                format!("((identifier) @name) {in_list}"),
+                "(x)\n",
+                vec![("x", true), ("x", false)],
+            ),
+            (
+                "a walk from the pattern's second capture, not its first",
+                in_call("(#within? @name \"argument_list\")"),
+                "f(x)\n",
+                vec![("f", true)],
+            ),
+            (
+                "a walk from capture index 1, the first capture of its match",
+                format!("((identifier) @reference.call) {in_list}"),
+                "[x]\n",
+                vec![("x", true), ("x", true)],
+            ),
+            (
+                "two walks from two captures, each deciding alone: @reference.call's first",
+                in_call("(#within? @reference.call \"list\") (#within? @name \"argument_list\")"),
+                "[f(x)]\nf(x)\n",
+                vec![("f", true), ("f", false)],
+            ),
+            (
+                "two walks from two captures, each deciding alone: @name's first",
+                in_call("(#within? @name \"argument_list\") (#within? @reference.call \"list\")"),
+                "[f(x)]\nf(x)\n",
+                vec![("f", true), ("f", false)],
+            ),
+            (
+                "a parent of the kind spanning exactly the captured node",
+                on_name("(#within? @name \"type\")"),
+                "x: Box\n",
+                vec![("x", false), ("Box", true)],
+            ),
+            (
+                "a captured node of the kind with none above it",
+                "((list) @name (#within? @name \"list\"))".into(),
+                "[x]\n",
+                vec![("[x]", false)],
+            ),
+            (
+                "a captured root, of the kind",
+                "((module) @name (#within? @name \"module\"))".into(),
+                "x\n",
+                vec![("x\n", false)],
+            ),
+            (
+                "two #within? on one pattern: the second failing, the first, then both standing",
+                on_name("(#within? @name \"list\") (#within? @name \"set\")"),
+                "[x]\n{y}\n[{z}]\n",
+                vec![("x", false), ("y", false), ("z", true)],
+            ),
+        ];
+        for (why, query, source, verdicts) in table {
+            let tags = compiled(&language, &query);
+            let tree = parser.parse(source, None).unwrap();
+            let root = tree.root_node();
+            let mut cursor = tree_sitter::QueryCursor::new();
+            let mut matches = cursor.matches(&tags.query, root, source.as_bytes());
+            let mut read = Vec::new();
+            while let Some(found) = matches.next() {
+                let text = found.captures[0].node.utf8_text(source.as_bytes());
+                read.push((text.unwrap(), tags.walk_stands(found, root)));
+            }
+            assert_eq!(read, verdicts, "{why}");
+        }
+    }
+
+    /// THE DROP (spec 137): `tags_in` skips a match whose walk drops before its captures are
+    /// read, so it makes no tag, never replaces a later pattern's tag on its name node, and gives
+    /// no file doc, while a match whose walk stands makes its tag and gives its doc as before.
+    /// Each row reads every tag over its source as its leaf's text and its definition kind (`None`
+    /// for a reference), and the file doc as its text.
+    #[test]
+    fn a_dropped_match_leaves_no_trace() {
+        let language: tree_sitter::Language = tree_sitter_python::LANGUAGE.into();
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&language).unwrap();
+        let later = "((identifier) @name @reference.call)";
+        let doc_in_list = "((comment) @doc (#within? @doc \"list\"))";
+        // (why, the query, the source, each tag's leaf text and definition kind, the file doc)
+        type Row = (
+            &'static str,
+            String,
+            &'static str,
+            Vec<(&'static str, Option<Kind>)>,
+            Option<&'static str>,
+        );
+        let table: [Row; 6] = [
+            (
+                "a dropped earlier pattern and a kept later pattern naming one name node",
+                format!(
+                    "((identifier) @name @definition.function (#within? @name \"list\"))\n{later}"
+                ),
+                "[x]\ny\n",
+                vec![("x", Some(Kind::Function)), ("y", None)],
+                None,
+            ),
+            (
+                "a dropped earlier pattern whose tagged node spans past its name",
+                format!(
+                    "((call function: (identifier) @name) @definition.function \
+                     (#within? @name \"list\"))\n{later}"
+                ),
+                "[f(x)]\ng(y)\n",
+                vec![
+                    ("f", Some(Kind::Function)),
+                    ("x", None),
+                    ("g", None),
+                    ("y", None),
+                ],
+                None,
+            ),
+            (
+                "a dropped earlier pattern whose match comes after the later pattern's tag",
+                format!(
+                    "((call function: (identifier) @name arguments: (argument_list)) \
+                     @definition.function (#within? @name \"list\"))\n{later}"
+                ),
+                "[f(x)]\ng(y)\n",
+                vec![
+                    ("f", Some(Kind::Function)),
+                    ("x", None),
+                    ("g", None),
+                    ("y", None),
+                ],
+                None,
+            ),
+            (
+                "a dropped match holding a doc capture and no tagged capture",
+                doc_in_list.into(),
+                "# a\nx\n",
+                vec![],
+                None,
+            ),
+            (
+                "a dropped doc match ahead of a kept one, which gives the file doc",
+                doc_in_list.into(),
+                "# a\n[# b\n]\n",
+                vec![],
+                Some("# b"),
+            ),
+            (
+                "a kept match, which makes its tag as before",
+                "((identifier) @name @definition.function (#within? @name \"list\"))".into(),
+                "[x]\n",
+                vec![("x", Some(Kind::Function))],
+                None,
+            ),
+        ];
+        for (why, query, source, expected_tags, expected_doc) in table {
+            let tags = compiled(&language, &query);
+            let tree = parser.parse(source, None).unwrap();
+            let (found, file_doc) = tags.tags_in(tree.root_node(), source);
+            let found: Vec<_> = found
+                .iter()
+                .map(|tag| {
+                    let kind = match tag.role {
+                        TagRole::Definition(kind) => Some(kind),
+                        TagRole::Reference(_) => None,
+                    };
+                    (&source[tag.leaf.clone()], kind)
+                })
+                .collect();
+            assert_eq!(found, expected_tags, "{why}");
+            assert_eq!(file_doc.map(|doc| &source[doc]), expected_doc, "{why}");
+        }
     }
 
     /// THE LEAF SPLIT (spec 117, CAPTURES): a C# base type the fixture query names whole is a
