@@ -1768,99 +1768,28 @@ mod tests {
     /// every row lands and reads nothing.
     #[test]
     fn only_the_operator_writes_the_ledger() {
-        use crate::test_support::{an_owed, obligation, CountedRead, ReadCountingStore};
-        use rigger_domain::prompt_surface::{fill, OBLIGATION_REFUSED_SPAWN};
+        use crate::test_support::{writer_log, writer_rows, CountedRead, ReadCountingStore};
+        use rigger_domain::prompt_surface::OBLIGATION_REFUSED_SPAWN;
 
-        let refused = |typ: &str, id: &str, field: &str| {
-            let text = fill(
-                OBLIGATION_REFUSED_SPAWN,
-                &[("type", typ), ("id", id), ("field", field)],
-            );
-            Err(format!("rigger_emit: {text}"))
-        };
-        let (decision, lesson, finding) = ("DecisionMade", "LessonLearned", "ReviewFinding");
-        let record = |id: &str| json!({"id": id, "summary": "s", "about": ["a.rs"]});
         // (the case, the type, the payload, the stamped emit's answer)
-        let cases: Vec<(&str, &str, Value, Result<(), String>)> = vec![
-            (
-                "a decision carrying owed",
-                decision,
-                obligation("d-new", "s"),
-                refused(decision, "d-new", "owed"),
-            ),
-            (
-                "a decision restating an open obligation's id without owed",
-                decision,
-                json!({"id": "o-1", "summary": "done"}),
-                refused(decision, "o-1", "id"),
-            ),
-            (
-                "a decision whose supersedes names an open obligation",
-                decision,
-                json!({"id": "d-new", "summary": "done", "supersedes": "o-1"}),
-                refused(decision, "d-new", "supersedes"),
-            ),
-            (
-                "a lesson reusing an open obligation's id",
-                lesson,
-                record("o-1"),
-                refused(lesson, "o-1", "id"),
-            ),
-            (
-                "a finding reusing an open obligation's id",
-                finding,
-                record("o-1"),
-                refused(finding, "o-1", "id"),
-            ),
-            (
-                "a decision carrying owed under an open id it supersedes names owed first",
-                decision,
-                json!({"id": "o-1", "summary": "s", "supersedes": "o-1", "owed": an_owed()}),
-                refused(decision, "o-1", "owed"),
-            ),
-            (
-                "a decision restating an open id it supersedes names id before supersedes",
-                decision,
-                json!({"id": "o-1", "summary": "done", "supersedes": "o-1"}),
-                refused(decision, "o-1", "id"),
-            ),
-            (
-                "a decision restating an open obligation's id as an array payload",
-                decision,
-                json!(["o-1", "done"]),
-                refused(decision, "o-1", "id"),
-            ),
-            (
-                "a decision whose supersedes names a closed obligation",
-                decision,
-                json!({"id": "d-new", "summary": "done", "supersedes": "o-2"}),
-                Ok(()),
-            ),
-            (
-                "a decision carrying owed null",
-                decision,
-                json!({"id": "d-new", "summary": "s", "owed": null}),
-                Ok(()),
-            ),
-            (
-                "a decision unrelated to any obligation",
-                decision,
-                json!({"id": "d-new", "summary": "s"}),
-                Ok(()),
-            ),
-        ];
+        let cases: Vec<(&str, &str, Value, Result<(), String>)> = writer_rows()
+            .into_iter()
+            .map(|(case, typ, data, answer)| {
+                (
+                    case,
+                    typ,
+                    data,
+                    answer.map_err(|text| format!("rigger_emit: {text}")),
+                )
+            })
+            .collect();
         // What one emit of a row does to a fresh log the operator wrote, stamped by `spawn` when
         // given: its answer, the events it appended, and the reads it made, with the reads one
         // bare `read_run` of that log makes.
         let emit = |typ: &str, data: &Value, spawn: Option<&str>| {
             let inner = Store::open(":memory:").unwrap();
-            for seed in [
-                obligation("o-1", "o-1"),
-                obligation("", "an obligation whose id is empty"),
-                obligation("o-2", "o-2"),
-                json!({"id": "o-2-done", "summary": "done", "supersedes": "o-2"}),
-            ] {
-                emit_payload(&inner, decision, seed, None)
+            for seed in writer_log() {
+                emit_payload(&inner, "DecisionMade", seed, None)
                     .map(drop)
                     .expect("the operator's seed lands");
             }
