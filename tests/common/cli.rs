@@ -1302,6 +1302,35 @@ pub fn open_obligations_at(root: &Path, now: SystemTime) -> Vec<rigger::obligati
     })
 }
 
+/// `first` rendered by [`rigger::obligations::line`] under `bound` at the whole-second age that
+/// `printed`, the text of a printed line from its age on, opens with (`first`'s own age when
+/// `printed` is absent or names none), once that age lies between `first`'s, folded just before
+/// the call that printed it, and `last`'s, the same obligation folded just after.
+pub fn obligation_line_at_printed_age(
+    case: &str,
+    first: &rigger::obligations::Obligation,
+    last: &rigger::obligations::Obligation,
+    printed: Option<&str>,
+    bound: Option<Duration>,
+) -> String {
+    let age = printed
+        .and_then(|printed| printed.split_once("s "))
+        .and_then(|(secs, _)| secs.parse().ok())
+        .unwrap_or(first.age.as_secs());
+    assert!(
+        first.age.as_secs() <= age && age <= last.age.as_secs(),
+        "{case}: the printed age {age}s of {} lies outside [{}s, {}s]",
+        first.id,
+        first.age.as_secs(),
+        last.age.as_secs()
+    );
+    let aged = rigger::obligations::Obligation {
+        age: Duration::from_secs(age),
+        ..first.clone()
+    };
+    rigger::obligations::line(&aged, bound)
+}
+
 /// Date the well-shaped obligation [`obligation`](super::fixtures::obligation) `id` of `summary`
 /// `age` before now on `root`'s run stream, at the revision after its newest, through
 /// [`insert_aged_rows`](super::fixtures::insert_aged_rows): the one way a test ages an obligation

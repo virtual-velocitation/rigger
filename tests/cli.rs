@@ -33364,8 +33364,7 @@ fn validate_warns_of_the_derived_events_left_and_names_the_delete_until_it_has_r
 /// before and just after the call, then `tail`; the ids it lists are `open`; and the store holds
 /// as many events after the call as before.
 fn assert_owed(root: &Path, case: &str, open: &[&str], bound: Option<Duration>, tail: &[String]) {
-    use common::cli::open_obligations_at;
-    use rigger::obligations::{line, Obligation};
+    use common::cli::{obligation_line_at_printed_age, open_obligations_at};
     let events = || -> i64 {
         common::cli::rigger_db(root, "events.db")
             .query_row("SELECT COUNT(*) FROM events", [], |row| row.get(0))
@@ -33382,23 +33381,9 @@ fn assert_owed(root: &Path, case: &str, open: &[&str], bound: Option<Duration>, 
     let printed: Vec<&str> = out.lines().collect();
     let mut expected = String::new();
     for (at, (first, last)) in first.iter().zip(&last).enumerate() {
-        let age = printed
-            .get(at)
-            .and_then(|printed| printed.split_once("s "))
-            .and_then(|(secs, _)| secs.parse().ok())
-            .unwrap_or(first.age.as_secs());
-        assert!(
-            first.age.as_secs() <= age && age <= last.age.as_secs(),
-            "{case}: the printed age {age}s of {} lies outside [{}s, {}s]",
-            first.id,
-            first.age.as_secs(),
-            last.age.as_secs()
-        );
-        let aged = Obligation {
-            age: Duration::from_secs(age),
-            ..first.clone()
-        };
-        expected.push_str(&format!("{}\n", line(&aged, bound)));
+        let line =
+            obligation_line_at_printed_age(case, first, last, printed.get(at).copied(), bound);
+        expected.push_str(&format!("{line}\n"));
     }
     for tail in tail {
         expected.push_str(&format!("{tail}\n"));
