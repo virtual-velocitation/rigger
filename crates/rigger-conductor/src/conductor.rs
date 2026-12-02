@@ -18086,12 +18086,13 @@ mod tests {
         assert_winner_reviewed_sha_is_round_start, speculation_regen_door_cfg,
     };
     use crate::test_support::{
-        critique_reject, dag_critique_prompt, dag_critique_verdict_paragraph, keyed_index,
-        keyed_payload, next_attempt_text, payloads_of_type, plan_protocol_text, policy_counts,
-        run_log, spec_defect_halt_text, stop_records, the_stop_records, wave_lessons,
-        DAG_DISJOINT_OVERLAP, DAG_PRIOR_REJECT_HEADER, HOST_MODELS_STATED, HOST_MODELS_UNREAD,
-        REPLAN_CHOICE_RULES, STOP_ESCALATED_KEY, STOP_LESSON_KEY, STOP_SPEC_DEFECT_KEY,
-        WIDGET_CRITERION,
+        critique_reject, dag_critique_prompt, dag_critique_prompt_stating,
+        dag_critique_verdict_paragraph, host_models_lead, keyed_index, keyed_payload,
+        next_attempt_text, payloads_of_type, plan_protocol_text, policy_counts, run_log,
+        spec_defect_halt_text, stop_records, the_stop_records, wave_lessons, DAG_DISJOINT_OVERLAP,
+        DAG_PRIOR_REJECT_HEADER, HOST_MODELS_STATED, HOST_MODELS_UNREAD, NEXT_ATTEMPT_CHOICE,
+        NO_CHOICE_STATED, REPLAN_CHOICE_RULES, STOP_ESCALATED_KEY, STOP_LESSON_KEY,
+        STOP_SPEC_DEFECT_KEY, THIS_ATTEMPT_CHOICE, WIDGET_CRITERION,
     };
     use crate::test_support::{
         critique_stage, fan_out_stage, plan_stage, review_stage_cfg, workflow_cfg,
@@ -24338,8 +24339,8 @@ mod tests {
     fn plan_protocol_tells_the_planner_gates_come_from_the_template() {
         // spec 103 criterion 1 ("THE PROTOCOL STAYS SILENT ON GATES", decided):
         // The planner's refine protocol ([`render_plan_protocol`]) keeps its JSON proposal
-        // shape exactly as documented - id, agent, criterion, criterion_id, needs - but states
-        // in prose that every proposed unit runs the fan-out template's own gates
+        // shape exactly as documented - id, agent, criterion, criterion_id, needs, run_at - but
+        // states in prose that every proposed unit runs the fan-out template's own gates
         // automatically, so the planner never needs to (though a `gates` field is still
         // accepted for compatibility, per the harvest-side union proven above).
         let plan_protocol = render_plan_protocol("worker", &[], None, &[]);
@@ -24411,13 +24412,13 @@ mod tests {
 
     /// The plan protocol states the models the run's spawn host offers, after the agent ids: the
     /// lead and one line per model in the host's order, or that the list is unknown when the host
-    /// has none. A model's text stays its own line and fills no slot of the protocol.
+    /// has none. A model's text, its value included, is escaped, stays its own line and fills no
+    /// slot of the protocol.
     #[test]
     fn the_plan_protocol_states_the_models_the_spawn_host_offers() {
-        let lead = "The models the session host offers, as it states them, each with its effort \
-                    levels:\n";
+        let lead = host_models_lead();
         let slots = host_model(
-            "{criteria}",
+            "{criteria}\n\"x\"",
             "{agents}\n- \"model-b\"",
             &["{implementer}", "low\nhigh"],
         );
@@ -24429,8 +24430,8 @@ mod tests {
             (
                 Some(vec![slots]),
                 format!(
-                    "{lead}- {{criteria}}: \"{{agents}}\\n- \\\"model-b\\\"\" (efforts: \
-                     {{implementer}}, low\\nhigh)\n"
+                    "{lead}- {{criteria}}\\n\\\"x\\\": \"{{agents}}\\n- \\\"model-b\\\"\" \
+                     (efforts: {{implementer}}, low\\nhigh)\n"
                 ),
             ),
         ] {
@@ -38448,7 +38449,8 @@ stage "implement" adjudicator "adj" failed
     /// until a later reject restates it, agent by agent, in the process that read the verdict
     /// and in one that resumes the unit from the log. A red gate, a reject that states none, a
     /// compensation and a conflicting merge repeat the choice, an agent no reject named keeps
-    /// what the planner chose for it, and an infra-fault reject's `run_at` is not taken. The next
+    /// what the planner chose for it, and an infra-fault reject's `run_at` is not taken. A
+    /// compensation repeats it too in a process that starts with the unit integrated. The next
     /// unit launches at its personas. Each adjudicator is told what its own attempt runs at, and
     /// the ledger holds what the rejects chose.
     #[test]
@@ -38502,14 +38504,14 @@ stage "implement" adjudicator "adj" failed
         let last = || (round("v", 0), &none);
 
         // (what decides the choice, the verdicts that are no approval, what attempt 1 meets, the
-        // spawn the resumed run's first process parks at, every spawn in order with the choices
-        // in force for it, what the rejects chose)
+        // spawns a resumed run's first process parks at, one resumed run each, every spawn in
+        // order with the choices in force for it, what the rejects chose)
         for (case, verdicts, meets, parked, rounds, held) in [
             (
                 "a reject with a choice",
                 vec![("u/adjudicator#0", reject(chosen("")))],
                 Meets::Nothing,
-                "u/implementer#1",
+                vec!["u/implementer#1"],
                 vec![first(), (round("u", 1), &rechosen), last()],
                 &folded,
             ),
@@ -38517,7 +38519,7 @@ stage "implement" adjudicator "adj" failed
                 "a red gate after it",
                 vec![("u/adjudicator#0", reject(chosen("")))],
                 Meets::RedGate,
-                "u/implementer#2",
+                vec!["u/implementer#2"],
                 vec![
                     first(),
                     (only("u/implementer#1"), &rechosen),
@@ -38533,7 +38535,7 @@ stage "implement" adjudicator "adj" failed
                     ("u/adjudicator#1", silent()),
                 ],
                 Meets::Nothing,
-                "u/implementer#2",
+                vec!["u/implementer#2"],
                 vec![
                     first(),
                     (round("u", 1), &rechosen),
@@ -38549,7 +38551,7 @@ stage "implement" adjudicator "adj" failed
                     ("u/adjudicator#1", reject(restated(""))),
                 ],
                 Meets::Nothing,
-                "u/implementer#2",
+                vec!["u/implementer#2"],
                 vec![
                     first(),
                     (round("u", 1), &rechosen),
@@ -38565,7 +38567,7 @@ stage "implement" adjudicator "adj" failed
                     ("u/adjudicator#0~retry3", silent()),
                 ],
                 Meets::Nothing,
-                "u/implementer#1",
+                vec!["u/implementer#1"],
                 vec![
                     first(),
                     (
@@ -38590,7 +38592,7 @@ stage "implement" adjudicator "adj" failed
                     ),
                 ],
                 Meets::Nothing,
-                "u/implementer#2",
+                vec!["u/implementer#2", "v/implementer#0"],
                 vec![
                     first(),
                     (round("u", 1), &rechosen),
@@ -38606,7 +38608,7 @@ stage "implement" adjudicator "adj" failed
                     ("u/adjudicator#2", silent()),
                 ],
                 Meets::RedGate,
-                "u/implementer#3",
+                vec!["u/implementer#3"],
                 vec![
                     first(),
                     (only("u/implementer#1"), &rechosen),
@@ -38620,7 +38622,7 @@ stage "implement" adjudicator "adj" failed
                 "an approved merge that conflicts",
                 vec![("u/adjudicator#0", reject(chosen("")))],
                 Meets::Conflict,
-                RESOLVER,
+                vec![RESOLVER],
                 vec![
                     first(),
                     (round("u", 1), &rechosen),
@@ -38654,15 +38656,16 @@ stage "implement" adjudicator "adj" failed
                     )
                 })
                 .collect::<Vec<_>>();
-            let cut = launches.iter().position(|(id, _)| id == parked).unwrap();
-            // Each process of the run: the spawn it parks at, and what it launches.
-            for (leg, processes) in [
-                ("live", vec![(None, &launches[..])]),
+            let resumed = parked.iter().map(|&park| {
+                let cut = launches.iter().position(|(id, _)| id == park).unwrap();
                 (
-                    "resumed",
-                    vec![(Some(parked), &launches[..=cut]), (None, &launches[cut..])],
-                ),
-            ] {
+                    format!("resumed at {park}"),
+                    vec![(Some(park), &launches[..=cut]), (None, &launches[cut..])],
+                )
+            });
+            // Each process of the run: the spawn it parks at, and what it launches.
+            let live = ("live".to_string(), vec![(None, &launches[..])]);
+            for (leg, processes) in std::iter::once(live).chain(resumed) {
                 let repo = temp_git_project_with_commit();
                 let repo_path = repo.path().to_str().unwrap().to_string();
                 let mut writes =
@@ -60367,21 +60370,16 @@ stage "implement" adjudicator "adj" failed
                 proposed_dag(&[("u-a", "A", &["u-b"], &["a.rs"]), ("u-b", "B", &[], &[])]);
             stages.get_mut("u-a").unwrap().run_at = run_at_map(choices);
             let overlap = DagOverlap::new(&stages, &radii);
-            let prompt = build_dag_critique_prompt(&stages, &radii, &overlap, true, "", false);
             assert_eq!(
-                prompt
-                    .lines()
-                    .filter(|line| line.starts_with("- `"))
-                    .collect::<Vec<_>>(),
-                [
-                    format!(
-                        "- `u-a`: criterion=\"A\"; needs=[u-b]; \
-                         blast radius=[1 file(s): a.rs]; run_at=[{stated}]"
-                    ),
-                    "- `u-b`: criterion=\"B\"; needs=[none]; blast radius=[(none grounded)]; \
-                     run_at=[none stated]"
-                        .to_string(),
-                ]
+                build_dag_critique_prompt(&stages, &radii, &overlap, true, "", false),
+                dag_critique_prompt_stating(
+                    &[
+                        ["u-a", "A", "u-b", "1 file(s): a.rs", stated],
+                        ["u-b", "B", "none", "(none grounded)", NO_CHOICE_STATED],
+                    ],
+                    DAG_DISJOINT_OVERLAP
+                ),
+                "{stated}"
             );
         }
     }
@@ -60389,12 +60387,8 @@ stage "implement" adjudicator "adj" failed
     /// How many times `prompt` states each part of the [`next_attempt_text`]: the reject's
     /// `run_at`, this attempt's choice and the host's models.
     fn next_attempt_counts(prompt: &str) -> [usize; 3] {
-        [
-            "your verdict line may also state what the unit's agents run at",
-            "What this attempt's agents were chosen to run at:",
-            "The models the session host offers, as it states them",
-        ]
-        .map(|part| prompt.matches(part).count())
+        [NEXT_ATTEMPT_CHOICE, THIS_ATTEMPT_CHOICE, host_models_lead()]
+            .map(|part| prompt.matches(part).count())
     }
 
     /// `adjudicator_contract` closes with `NEXT_PROTOCOL`, `CHOICE_THIS_ATTEMPT` and the facts
@@ -60435,8 +60429,10 @@ stage "implement" adjudicator "adj" failed
                 next_attempt_text(
                     "worker",
                     "none stated",
-                    "The models the session host offers, as it states them, each with its effort \
-                     levels:\n- {choice}: \"{agents}\" (efforts: {models})\n",
+                    &format!(
+                        "{}- {{choice}}: \"{{agents}}\" (efforts: {{models}})\n",
+                        host_models_lead()
+                    ),
                 ),
             ),
         ] {
@@ -63974,7 +63970,8 @@ stage "implement" adjudicator "adj" failed
     /// first plan under no cap whose one unit owns no criterion, needs, radius and choice and
     /// overlaps none, one whose unit states a choice, its slots filled, one whose criterion
     /// holds a quote and a backslash, filled trimmed and escaped, a
-    /// re-plan under a cap whose two units hold each and overlap under the partition rule, its
+    /// re-plan under a cap whose two units hold a criterion, needs and a radius, state no choice
+    /// and overlap under the partition rule, its
     /// rows' lists filled into their slots, a first plan whose overlap the rule does not
     /// serialize, one whose overlapping units `needs` orders, one whose common file stands in the
     /// common row and whose lists name fewer files than they count, followed by the lookup

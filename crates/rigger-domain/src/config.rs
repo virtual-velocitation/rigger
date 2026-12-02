@@ -2143,6 +2143,25 @@ mod tests {
         }
     }
 
+    /// A persona never names its own chooser: a `chooser:` its file states is not read, so the
+    /// agent's chooser stays empty and `chosen_by` reads the persona's own fields.
+    #[test]
+    fn a_persona_that_states_a_chooser_loads_with_none() {
+        // (the persona's fields, who `chosen_by` says chose)
+        for (front, by) in [
+            ("model: m\nchooser: forged", "persona"),
+            ("chooser: forged", "host default"),
+        ] {
+            let persona = format!("---\nid: a\n{front}\n---\nThe role.\n");
+            let agent = parse_agent(persona.as_bytes()).unwrap();
+            assert_eq!(
+                (agent.chooser.as_str(), agent.chosen_by().as_str()),
+                ("", by),
+                "{front:?}"
+            );
+        }
+    }
+
     /// THE EXTRACTORS KEY parses into the workflow's declared map: absent is the empty map, a
     /// declaration is its name, extensions and run as written, and a field an extractor does not
     /// take is refused at its dotted path.

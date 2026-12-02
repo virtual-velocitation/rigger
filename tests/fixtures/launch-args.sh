@@ -20,7 +20,8 @@ answer_version() {
 # The session host's answer to the models read: an `initialize` control request, its one line of
 # input, under the arguments the hold probe's canary shares. When the directory the fixture is
 # started from holds a `host-models` file, the arguments go on record beside it (`models-argv`,
-# one NUL-terminated field each) with the line (`models-first`), and the file is the answer; with
+# one NUL-terminated field each) with the line as it was sent, its newline only when the request
+# ended it (`models-first`), and the file is the answer; with
 # no such file the read gets no answer and nothing goes on record. The fixture then exits once its
 # input closes, as the host does, so a read that leaves it open is seen to wait. When that
 # directory holds a `models-hang` file, the shell in it runs first, once the input has closed, in
@@ -36,7 +37,8 @@ answer_models() {
         *" --no-session-persistence "*) ;;
         *) return 0 ;;
     esac
-    IFS= read -r am_line
+    am_ended=1
+    IFS= read -r am_line || am_ended=
     case "$am_line" in
         *'"subtype":"initialize"'*) ;;
         *)
@@ -49,7 +51,8 @@ LINE
     am_dir=$(dirname "$0")
     if [ -e "$am_dir/host-models" ]; then
         printf '%s\0' "$@" > "$am_dir/models-argv"
-        printf '%s\n' "$am_line" > "$am_dir/models-first"
+        printf '%s' "$am_line" > "$am_dir/models-first"
+        [ -z "$am_ended" ] || printf '\n' >> "$am_dir/models-first"
         cat "$am_dir/host-models"
     fi
     cat > /dev/null

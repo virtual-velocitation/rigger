@@ -1,7 +1,8 @@
 //! Plan-critique fixtures: the widget unit a scripted planner proposes, the planning policy the
 //! planner persona states in place of the plan protocol, the plan protocol a planner's task closes
-//! with, what it states of the models the session host offers, what a re-plan's directive says of a
-//! unit's choices, what an adjudicator is told of the choices a reject states, the whole DAG
+//! with, what it states of the models the session host offers and the line that opens it, what a
+//! re-plan's directive says of a unit's choices, what an adjudicator is told of the choices a reject
+//! states and the words of it a prompt is searched for, the whole DAG
 //! critique prompt, the disjoint overlap text, the line a re-plan
 //! round opens with, what a unit with no choice states and the verdict paragraph it is spelled
 //! from, the adjudicator's reject line and the records a spec-defect stop appends (spec 112,
@@ -45,6 +46,15 @@ pub const HOST_MODELS_STATED: &str = "The models the session host offers, as it 
     with its effort levels:\n\
     - model-a: \"For the hardest work\" (efforts: low, high)\n\
     - model-b: \"For quick work\" (efforts: none stated)\n";
+
+/// The line a prompt's statement of the models the session host offers opens with, as
+/// [`HOST_MODELS_STATED`] spells it.
+pub fn host_models_lead() -> &'static str {
+    HOST_MODELS_STATED
+        .split_inclusive('\n')
+        .next()
+        .unwrap_or_default()
+}
 
 /// The plan protocol that closes a planner's task, as the planner is served it when the models
 /// the session host offers were not read ([`HOST_MODELS_UNREAD`]): the framing and contract
@@ -113,20 +123,27 @@ pub const REPLAN_CHOICE_RULES: [&str; 2] = [
     "A unit under a NEW id starts with only the `run_at` its own proposal states.\n\n",
 ];
 
+/// The words of [`next_attempt_text`] that say a reject may state the next attempt's choice.
+pub const NEXT_ATTEMPT_CHOICE: &str =
+    "your verdict line may also state what the unit's agents run at";
+
+/// The words of [`next_attempt_text`] that open what this attempt's agents run at.
+pub const THIS_ATTEMPT_CHOICE: &str = "What this attempt's agents were chosen to run at:";
+
 /// What an adjudicator told of a choice is told beside the rest of its contract: how its
 /// reject states the next attempt's for the agent ids `agents`, that `choice` is this
 /// attempt's, and `models`, what stands for the models the host offers.
 pub fn next_attempt_text(agents: &str, choice: &str, models: &str) -> String {
     format!(
-        " On a reject, your verdict line may also state what the unit's agents run at from \
-         its next attempt on, as \"run_at\":{{\"<agent id>\":{{\"models\":[\"<the model to \
-         run on>\",\"<the model to use when the one before it is unavailable>\"],\
+        " On a reject, {NEXT_ATTEMPT_CHOICE} from its next attempt on, as \
+         \"run_at\":{{\"<agent id>\":{{\"models\":[\"<the model to run on>\",\"<the model to \
+         use when the one before it is unavailable>\"],\
          \"effort\":\"<the effort to run at>\",\"why\":\"<why, in one sentence>\"}}}}, keyed \
          by these agent ids: {agents}. Each entry states the models, the effort or both, and \
          why. An entry replaces that agent's earlier entry for the unit whole, an agent id \
          left out keeps its earlier entry, and an agent with no entry runs at its persona's \
          own model and effort.\n\
-         What this attempt's agents were chosen to run at: {choice}\n\
+         {THIS_ATTEMPT_CHOICE} {choice}\n\
          {models}"
     )
 }
