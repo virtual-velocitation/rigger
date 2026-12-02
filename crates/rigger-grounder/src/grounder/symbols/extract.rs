@@ -5375,8 +5375,12 @@ fn product() {}
     fn compile_refuses_what_no_walk_can_mean() {
         let language: tree_sitter::Language = tree_sitter_python::LANGUAGE.into();
         const SHAPE: &str = "symbols: tags config: #within? takes a capture and a kind:";
-        const ONCE: &str = "symbols: tags config: #within? walks from @name, which its pattern \
-                            does not capture once";
+        let once = |capture: &str| {
+            format!(
+                "symbols: tags config: #within? walks from @{capture}, which its pattern does not \
+                 capture once"
+            )
+        };
         let on_name =
             |predicates: &str| format!("((identifier) @name @reference.call {predicates})");
         let not_taken = |operator: &str| {
@@ -5398,7 +5402,7 @@ fn product() {}
             )
         };
         // (why, the query, the refusal or None when it compiles)
-        let table: [(&str, String, Option<String>); 28] = [
+        let table: [(&str, String, Option<String>); 29] = [
             (
                 "a misspelt #match?",
                 on_name("(#mtach? @name \"^A\")"),
@@ -5468,23 +5472,28 @@ fn product() {}
             (
                 "a capture inside an optional group",
                 in_arguments("((identifier) @name)?"),
-                Some(ONCE.into()),
+                Some(once("name")),
             ),
             (
                 "a capture repeated one or more times",
                 in_arguments("(identifier)+ @name"),
-                Some(ONCE.into()),
+                Some(once("name")),
             ),
             (
                 "a capture repeated zero or more times",
                 in_arguments("(identifier)* @name"),
-                Some(ONCE.into()),
+                Some(once("name")),
             ),
             (
                 "a capture only another pattern makes",
                 "((identifier) @name @reference.call) ((string) @doc (#within? @name \"module\"))"
                     .into(),
-                Some(ONCE.into()),
+                Some(once("name")),
+            ),
+            (
+                "an optional capture other than @name, named in the refusal",
+                on_name("(string)? @doc (#within? @doc \"module\")"),
+                Some(once("doc")),
             ),
             (
                 "a misspelt operator after a well-formed #within?",
