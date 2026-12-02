@@ -27,6 +27,10 @@ defaults:
   # first and a literal search is a deliberate, reported fallback.
   grep_guard: true
 
+  # An open obligation older than this many seconds is overdue: `rigger owed` marks it, and
+  # `rigger watch` raises it. Three days.
+  obligation_age_bound: 259200
+
   # The agent that writes each unit's periphery tests at the build seam, after its implementer
   # is green and before the gates (.rigger/agents/sdet-author.md). Absent, no test author runs
   # and a unit's tests are only those its implementer wrote.
