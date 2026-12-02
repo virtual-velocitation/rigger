@@ -5512,6 +5512,107 @@ fn product() {}
         }
     }
 
+    /// THE PREDICATE (spec 137): `walk_stands` keeps a match when, for each walk of its pattern,
+    /// some ancestor of the captured node, that node excluded and the root included, is of the
+    /// walk's kind, and drops any other; a match walks only its own pattern's walks, each from the
+    /// capture it names. Each row reads every match of its query over its source, in match order,
+    /// as its first capture's text and whether the match stands.
+    #[test]
+    fn a_walk_stands_only_inside_its_kind() {
+        let language: tree_sitter::Language = tree_sitter_python::LANGUAGE.into();
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&language).unwrap();
+        let on_name = |predicates: &str| format!("((identifier) @name {predicates})");
+        let in_list = on_name("(#within? @name \"list\")");
+        // `x` inside 199 lists inside one set inside 200 lists: the set is 200 levels above `x`,
+        // and the descent from the root crosses 202 levels of no set to reach it.
+        let deep = format!(
+            "{}{{{}x{}}}{}\n",
+            "[".repeat(200),
+            "[".repeat(199),
+            "]".repeat(199),
+            "]".repeat(200)
+        );
+        // (why, the query, the source, each match's first capture text and whether it stands)
+        let table = [
+            (
+                "the kind as the parent",
+                in_list.clone(),
+                "[x]\n",
+                vec![("x", true)],
+            ),
+            (
+                "the kind two hundred levels up",
+                on_name("(#within? @name \"set\")"),
+                deep.as_str(),
+                vec![("x", true)],
+            ),
+            (
+                "a nearer and a farther ancestor both of the kind",
+                in_list.clone(),
+                "[[x]]\n",
+                vec![("x", true)],
+            ),
+            (
+                "the kind as the root, which the walk tests",
+                on_name("(#within? @name \"module\")"),
+                "x\n",
+                vec![("x", true)],
+            ),
+            (
+                "no ancestor of the kind",
+                in_list.clone(),
+                "(x)\n",
+                vec![("x", false)],
+            ),
+            (
+                "each match walks its own pattern's walks: the first pattern has none",
+                format!("((identifier) @name) {in_list}"),
+                "(x)\n",
+                vec![("x", true), ("x", false)],
+            ),
+            (
+                "a walk from the pattern's second capture, not its first",
+                "(call function: (identifier) @reference.call arguments: (argument_list \
+                 (identifier) @name) (#within? @name \"argument_list\"))"
+                    .into(),
+                "f(x)\n",
+                vec![("f", true)],
+            ),
+            (
+                "a captured node of the kind with none above it",
+                "((list) @name (#within? @name \"list\"))".into(),
+                "[x]\n",
+                vec![("[x]", false)],
+            ),
+            (
+                "a captured root, of the kind",
+                "((module) @name (#within? @name \"module\"))".into(),
+                "x\n",
+                vec![("x\n", false)],
+            ),
+            (
+                "two #within? on one pattern: the second failing, the first, then both standing",
+                on_name("(#within? @name \"list\") (#within? @name \"set\")"),
+                "[x]\n{y}\n[{z}]\n",
+                vec![("x", false), ("y", false), ("z", true)],
+            ),
+        ];
+        for (why, query, source, verdicts) in table {
+            let tags = compiled(&language, &query);
+            let tree = parser.parse(source, None).unwrap();
+            let root = tree.root_node();
+            let mut cursor = tree_sitter::QueryCursor::new();
+            let mut matches = cursor.matches(&tags.query, root, source.as_bytes());
+            let mut read = Vec::new();
+            while let Some(found) = matches.next() {
+                let text = found.captures[0].node.utf8_text(source.as_bytes());
+                read.push((text.unwrap(), tags.walk_stands(found, root)));
+            }
+            assert_eq!(read, verdicts, "{why}");
+        }
+    }
+
     /// THE LEAF SPLIT (spec 117, CAPTURES): a C# base type the fixture query names whole is a
     /// reference to its last leaf, qualified by the text before that leaf's separator. The text
     /// of a type-argument kind is left out of a separator and kept in a qualifier
