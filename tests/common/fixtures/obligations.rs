@@ -1,5 +1,6 @@
 //! Obligation fixtures (spec 138): the `owed` rows the emit guard judges and the text it answers
-//! each, the one table the emit core's own test and the `rigger emit` periphery share.
+//! each, the one table the emit core's own test and the `rigger emit` periphery share, and the
+//! well-shaped `owed` the open fold's periphery lands.
 
 use rigger_domain::prompt_surface::{fill, OBLIGATION_REFUSED_EMPTY, OBLIGATION_REFUSED_SHAPE};
 use serde_json::{json, Value};
@@ -12,6 +13,11 @@ pub fn obligation_payload(owed: &Value) -> Value {
     json!({"id": OBLIGATION_ID, "summary": "s", "owed": owed})
 }
 
+/// A well-shaped `owed`: the operator owes it, for reason `r`, and `c` closes it.
+pub fn an_owed() -> Value {
+    json!({"owner": "operator", "reason": "r", "closes": "c"})
+}
+
 /// THE OWED ROWS, each (the case, the `owed`, the emit guard's answer): `Ok` for a row that lands,
 /// else the guard's refusal of [`obligation_payload`], before a surface prefixes its own name.
 pub fn owed_rows() -> Vec<(&'static str, Value, Result<(), String>)> {
@@ -21,11 +27,7 @@ pub fn owed_rows() -> Vec<(&'static str, Value, Result<(), String>)> {
     let shape = |why| refused(OBLIGATION_REFUSED_SHAPE, "why", why);
     let empty = |field| refused(OBLIGATION_REFUSED_EMPTY, "field", field);
     vec![
-        (
-            "an owed",
-            json!({"owner": "operator", "reason": "r", "closes": "c"}),
-            Ok(()),
-        ),
+        ("an owed", an_owed(), Ok(())),
         (
             "an owed with an unknown extra key",
             json!({"owner": "operator", "reason": "r", "closes": "c", "due": "friday"}),
