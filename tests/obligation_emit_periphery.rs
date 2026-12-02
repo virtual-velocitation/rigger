@@ -10,7 +10,7 @@
 //! NOT OWNED HERE: the emit core's own table over an in-memory store (`rigger-dash`'s
 //! `mcpserver.rs` tests, which share [`owed_rows`] with this suite), `is_obligation` over
 //! hand-built events (`rigger-domain`'s `obligations.rs` tests), and a stamped writer's emit
-//! (spec 138's ONLY THE OPERATOR WRITES THE LEDGER).
+//! (spec 138's ONLY THE OPERATOR WRITES THE LEDGER, `obligation_writer_periphery`).
 
 use crate::common;
 
