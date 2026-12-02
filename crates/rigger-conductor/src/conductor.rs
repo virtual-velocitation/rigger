@@ -61,10 +61,11 @@ pub use rigger_domain::agent::{
     SpawnOpts, TreeDuty, STORE_FAULT_MARKER, TYPE_UNIT_PROPOSED,
 };
 use rigger_domain::agent::{
-    in_producer_output, EMIT_REFUSED_MARKER, INTERRUPTED_MARKER, PARKED_MARKER,
+    in_producer_output, HostModel, EMIT_REFUSED_MARKER, INTERRUPTED_MARKER, PARKED_MARKER,
 };
 use rigger_domain::gate_channel::{GateChannel, GateReply, GateRequest, GATE_SOCKET_ENV};
 use rigger_domain::prompt_surface::{debug_escaped, fill};
+use rigger_domain::run_at::{RunAt, RunAtMap};
 #[cfg(test)]
 use rigger_domain::wave::{ready_stages, unit_slug};
 
@@ -1743,11 +1744,14 @@ struct ReviewOutcome {
     /// A reject's REQUIRED list: the items the next attempt must fix and the next review
     /// round holds it to. Empty on an approve.
     required: Vec<RequiredItem>,
+    /// What a reject chooses the unit's agents to run at from the next attempt on. Empty on an
+    /// approve, a converged reject's included.
+    run_at: RunAtMap,
 }
 
 impl ReviewOutcome {
     /// The one constructor: a bare `approved` verdict carrying `reason`, with no rollback, no
-    /// adjudicator resolution, no round-start sha and no REQUIRED list.
+    /// adjudicator resolution, no round-start sha, no REQUIRED list and no choice.
     fn verdict(approved: bool, reason: String) -> Self {
         ReviewOutcome {
             approved,
@@ -1756,6 +1760,7 @@ impl ReviewOutcome {
             adj_resolved: String::new(),
             round_start_sha: String::new(),
             required: Vec::new(),
+            run_at: RunAtMap::default(),
         }
     }
     fn approved(reason: String) -> Self {
@@ -2457,7 +2462,8 @@ impl PriorFailure {
     /// re-enters the unit, and the bound rides on it so an operator surface holding only the
     /// log and the run's defaults shows the bound the unit escalates at, and the trees kept for
     /// it ride on it so its integration removes them ([`ledger::Unit::keeps`]). The one body
-    /// every `UnitFailed` writes, whichever path failed.
+    /// every `UnitFailed` writes, whichever path failed; [`RunCtx::charge_failed_attempt`] adds
+    /// the choice its reject stated.
     fn failed_body(&self, unit: &str, attempts: u32, max_retries: u32, cause: &str) -> Value {
         json!({
             "id": unit,
@@ -3487,8 +3493,8 @@ pub struct Deps<'a> {
     /// its home, the graph adapter's `contextgraph::check_emit`, is a crate the conductor may not
     /// name (the dependency direction the boundary audit enforces): the composition root binds it.
     pub check_emit: &'a EmitGuard,
-    /// The host values every spawn of the run carries, resolved once by the command that built
-    /// these deps (`rigger_driver::hooks::resolve_spawn_host`) and only read here.
+    /// The host values every spawn of the run carries, filled by the command that built these
+    /// deps as [`SpawnHost`]'s doc states, and only read here.
     pub spawn_host: SpawnHost,
     /// The project's code store, advanced to the landed tip right after every landed merge;
     /// None advances nothing. Injected because the store is an adapter the conductor may not
@@ -3555,7 +3561,14 @@ struct UnitProposed {
     /// id is the natural choice) - that it is PERSISTED ON THE EVENT is not.
     #[serde(default)]
     episode: String,
+    /// What the planner chose the unit's agents to run at, read by [`RunAt::read_map`]. Kept as
+    /// raw JSON so a malformed choice never costs its proposal.
+    #[serde(default)]
+    run_at: Value,
 }
+
+/// Who a choice is by ([`RunAt::by`]) when the proposal stating it carries no spawn stamp.
+const PROPOSAL_CHOOSER: &str = "proposal";
 
 /// The replayable TRAJECTORY of a completed run (spec 13, unit 2 - trajectory replay/eval):
 /// the events recording what the WORLD did during the run - each agent's recorded
@@ -3820,6 +3833,13 @@ fn drive(
         .filter(|u| !u.keeps.is_empty())
         .map(|u| (u.id.clone(), u.keeps.clone()))
         .collect();
+    // What each unit's rejects chose from the SAME fold, so a unit this process re-enters runs
+    // at the choice the log recorded.
+    let rechosen: HashMap<String, RunAtMap> = prior
+        .units
+        .values()
+        .map(|u| (u.id.clone(), u.run_at.clone()))
+        .collect();
     let ctx = RunCtx {
         cfg,
         deps,
@@ -3843,6 +3863,7 @@ fn drive(
         live_units: Mutex::new(HashMap::new()),
         compensations: Mutex::new(pending_compensations),
         compensation_feedback: Mutex::new(compensation_feedback),
+        rechosen: Mutex::new(rechosen),
         compensation_attempts: Mutex::new(HashMap::new()),
         compensated_commits: Mutex::new(compensated_commits),
         conflict_regenerate_pending: Mutex::new(conflict_regenerate_pending),
@@ -3979,8 +4000,7 @@ fn drive(
         // On a FRESH run there are no UnitProposed events yet, so this is a no-op the first
         // time (the planner has not run); its proposals are harvested by the per-iteration
         // `harvest_proposed` below exactly as before. The `integrated`/`terminal` guards in
-        // `harvest_proposed` keep a baseline that already started/integrated in a prior
-        // window from being yanked out from under its own work.
+        // `harvest_proposed` keep a baseline whose work ended in a prior window in the DAG.
         ctx.harvest_proposed(&mut stages, &mut proposed, &mut integrated, &mut terminal)?;
 
         // Coverage gate (§3.2, §8). A planner (`produces`) stage DEFERS coverage to
@@ -4417,6 +4437,13 @@ struct RunCtx<'a> {
     /// re-entered unit's first-attempt prompt; an already-re-integrated (terminal) unit never
     /// reads it, so a stale entry is harmless.
     compensation_feedback: Mutex<HashMap<String, String>>,
+    /// What each unit's rejects chose its agents to run at: unit id -> the `run_at` of each of
+    /// its `UnitFailed`s laid over the ones before it ([`RunAtMap::lay_over`]). Seeded at run
+    /// start from [`ledger::Unit::run_at`] and laid over live by its one writer,
+    /// [`charge_failed_attempt`](RunCtx::charge_failed_attempt). Nothing clears an entry, a
+    /// compensation, a resume grant and an approval included, so a choice stands until a later
+    /// reject restates it; [`choice_in_force`](RunCtx::choice_in_force) is its one reader.
+    rechosen: Mutex<HashMap<String, RunAtMap>>,
     /// The attempt counter a compensated unit RE-ENTERS at (spec 12, unit 4): unit id -> the
     /// attempt its LAST compensation stamped. A compensation drain writes it (the same count
     /// its `UnitFailed` records) and `run_single_stage` reads it (via
@@ -4513,6 +4540,7 @@ impl<'a> RunCtx<'a> {
             live_units: Mutex::new(HashMap::new()),
             compensations: Mutex::new(Vec::new()),
             compensation_feedback: Mutex::new(HashMap::new()),
+            rechosen: Mutex::new(HashMap::new()),
             compensation_attempts: Mutex::new(HashMap::new()),
             compensated_commits: Mutex::new(HashSet::new()),
             conflict_regenerate_pending: Mutex::new(HashMap::new()),
@@ -4827,17 +4855,15 @@ impl RunCtx<'_> {
         Ok(())
     }
 
-    /// The requested model ALIAS an agent is spawned with for `attempt` - the cascade rung
+    /// The requested model ALIAS stage `st` spawns an agent with for `attempt` - what
     /// [`AgentDef::model_for_attempt`](crate::config::AgentDef::model_for_attempt) resolves
-    /// (spec 10 unit 4), which is `AgentDef::model` for a ladder-less agent - or empty when
-    /// the stage names no agent (a producer/review-only stage) or the agent is unknown. This
-    /// is the SAME resolution the driver runs to pick the actual spawn model, so the alias
-    /// stamped onto the spawn's unit events via [`META_MODEL_ALIAS`] (spec 05 line 52) names
-    /// exactly the rung that ran for that attempt.
-    fn agent_model(&self, agent_id: &str, attempt: u32) -> String {
-        self.cfg
-            .agents
-            .get(agent_id)
+    /// for the agent [`stage_agent`](Self::stage_agent) gives - or empty when the stage names
+    /// no agent (a producer/review-only stage) or the agent is unknown. A spawn's driver runs
+    /// the SAME resolution on the same agent, so the alias stamped onto the spawn's unit events
+    /// via [`META_MODEL_ALIAS`] (spec 05 line 52) names the model a spawn of that attempt
+    /// launches on.
+    fn agent_model(&self, st: &Stage, agent_id: &str, attempt: u32) -> String {
+        self.stage_agent(st, "agent", agent_id, attempt)
             .map(|a| a.model_for_attempt(attempt))
             .unwrap_or_default()
     }
@@ -5835,10 +5861,10 @@ impl RunCtx<'_> {
             ledger::TYPE_UNIT_STARTED,
             unit_started_payload(name, st, &unit_branch(name), adopted_from.as_ref()),
             // UnitStarted is a once-per-unit checkpoint, so it names the model the unit's
-            // FIRST attempt asks for - rung 0 of any cascade. The per-attempt rungs a
-            // remediating unit escalates through ride on the per-attempt green/verified
-            // status events below (spec 10 unit 4).
-            &[(META_MODEL_ALIAS, &self.agent_model(&st.agent, 0))],
+            // FIRST attempt asks for: a chosen model, or rung 0 of its persona's cascade. The
+            // model each attempt asks for rides on the per-attempt green/verified status
+            // events below (spec 10 unit 4).
+            &[(META_MODEL_ALIAS, &self.agent_model(st, &st.agent, 0))],
         )?;
         self.run_stage(st)
     }
@@ -5912,7 +5938,7 @@ impl RunCtx<'_> {
         // unit's kept ref, off its branch, and its tree goes as any escalated unit's does.
         let refused = matches!(&result, Err(e) if refused_unit_work(e));
         let result = match result {
-            Err(e) if refused => self.charge_refused_work(st, wt.as_ref(), &dir, &open, &e),
+            Err(e) if refused => self.charge_refused_work(st, wt.as_ref(), &open, &e),
             other => other,
         };
         let kept_for_retry = refused && result.is_err();
@@ -6072,14 +6098,39 @@ impl RunCtx<'_> {
         Ok(())
     }
 
-    /// The definition of the agent `agent_id` that stage `st` spawns as `role`, or the stage
-    /// error naming the stage, the role and the id when no agent defines it.
-    fn stage_agent(&self, st: &Stage, role: &str, agent_id: &str) -> Result<&AgentDef, Error> {
-        self.cfg.agents.get(agent_id).ok_or_else(|| {
+    /// The choice in force for the unit stage `st` runs: the stage's own with what the unit's
+    /// rejects chose (`rechosen`) laid over it, so a reject's entry for an agent beats the
+    /// planner's, one a later refine writes included. [`Self::stage_agent`] launches the unit's
+    /// spawns at it and [`Self::review_unit`] shows it to the adjudicator.
+    fn choice_in_force(&self, st: &Stage) -> RunAtMap {
+        let mut in_force = st.run_at.clone();
+        if let Some(rechosen) = self.rechosen.lock().unwrap().get(&st.name) {
+            in_force.lay_over(rechosen.clone());
+        }
+        in_force
+    }
+
+    /// The agent `agent_id` as stage `st` spawns it as `role` on `attempt`: its persona with the
+    /// [`Self::choice_in_force`] for that id laid over it ([`AgentDef::running_at`]), or the
+    /// persona unchanged where none is. Every spawn of a unit reads its agent here, so one agent
+    /// id in two roles of a unit runs at one choice. The stage error names the stage, the role
+    /// and the id when no agent defines it.
+    fn stage_agent(
+        &self,
+        st: &Stage,
+        role: &str,
+        agent_id: &str,
+        attempt: u32,
+    ) -> Result<AgentDef, Error> {
+        let persona = self.cfg.agents.get(agent_id).ok_or_else(|| {
             Error(format!(
                 "stage {:?} references unknown {role} {agent_id:?}",
                 st.name
             ))
+        })?;
+        Ok(match self.choice_in_force(st).0.get(agent_id) {
+            Some(choice) => persona.running_at(choice, attempt),
+            None => persona.clone(),
         })
     }
 
@@ -6121,10 +6172,10 @@ impl RunCtx<'_> {
         } else {
             crate::worktree::UNIT_REVIEW_CACHE_PREFIX
         };
-        let agent_def = self.stage_agent(st, role, agent_id)?;
+        let agent_def = self.stage_agent(st, role, agent_id, attempt)?;
         let site = self.spawn_env(&self.build_env()?, dir, cache);
         Ok(SpawnOpts {
-            system_prompt: self.build_system_prompt(agent_def),
+            system_prompt: self.build_system_prompt(&agent_def),
             dir: dir.to_string(),
             // A reviewer runs in the unit's existing worktree; it does not own a
             // fresh isolated worktree of its own (it must not get its writes merged).
@@ -6140,11 +6191,9 @@ impl RunCtx<'_> {
             // The live work-line: the unit's criterion, so a reviewer spawn narrates the
             // WORK it is judging, not just `{unit}:{stage}` (spec 19a, c4).
             title: st.coverage.trim().to_string(),
-            // A reviewer keeps a FIXED tier - judgment is not laddered (spec 10 unit 4
-            // exclusion) - so a scaffold reviewer declares no `model_ladder` and resolves
-            // its single `model` regardless. The attempt is threaded through anyway so the
-            // model the driver spawns and the alias the conductor stamps agree by
-            // construction if a reviewer ever were given a ladder.
+            // The attempt the driver resolves this spawn's model for. The conductor stamps the
+            // adjudicator's alias for the same attempt, so the two agree whether the model is
+            // its persona's, a `model_ladder` rung or a chosen one.
             attempt,
             run_id: self.run_id.clone(),
             // The ONE build-environment authority resolved at the `cache` sibling of this `dir`
@@ -6481,9 +6530,10 @@ impl RunCtx<'_> {
     /// `prior_required` is the REQUIRED list this attempt's implementer was handed. On a LATER
     /// review round - one whose unit an earlier round of the same branch judged
     /// ([`Self::round_delta`]) - every step reviews the delta since that round against it
-    /// ([`ReviewRound`]); a reject's own REQUIRED list rides back on the outcome. A later round
-    /// whose tree is the one that earlier round approved reuses the approve and runs no step
-    /// ([`Self::reuse_approve`]).
+    /// ([`ReviewRound`]); a reject's own REQUIRED list and choice ride back on the outcome. A
+    /// later round whose tree is the one that earlier round approved reuses the approve and runs
+    /// no step ([`Self::reuse_approve`]). `defer_reviewed` is a speculation lane's review: its
+    /// adjudicator is told of no choice, since no attempt takes one a lane's reject states.
     // Each argument is a distinct, already-documented review input (stage, worktree dir,
     // attempt, the two routing/deferral flags, the blast-radius view, the caller's
     // any-parked out-param, the unit worktree object itself for the ensure-on-park
@@ -6591,6 +6641,10 @@ impl RunCtx<'_> {
                 .as_ref()
                 .is_none_or(|members| members.contains(token))
         };
+        let in_force = self.choice_in_force(st);
+        let unit_agents = self.cfg.workflow.unit_agent_ids(st);
+        let offered = self.deps.spawn_host.offered.as_deref();
+        let told = (!defer_reviewed).then_some((&in_force, unit_agents.as_slice(), offered));
         let mut verdict = None;
         for (index, step) in steps.iter().enumerate() {
             let k = step_ordinal(&steps, index);
@@ -6650,6 +6704,7 @@ impl RunCtx<'_> {
                         &roster,
                         round.as_ref(),
                         &packet,
+                        told,
                     )
                     .map(|judged| verdict = Some((id.as_str(), judged))),
             };
@@ -6675,8 +6730,8 @@ impl RunCtx<'_> {
         // unit as the real defect source, INDEPENDENTLY of whether it approves this unit.
         // Carried on the outcome so the run loop can roll that unit back after the wave.
         let compensate = verdict_compensates(&reason);
-        let (approved, reason, required) = if approved {
-            (true, reason, Vec::new())
+        let (approved, reason, required, run_at) = if approved {
+            (true, reason, Vec::new(), RunAtMap::default())
         } else {
             self.split_reject(&st.name, attempt, ordinal, round.as_ref(), reason)?
         };
@@ -6730,7 +6785,10 @@ impl RunCtx<'_> {
                     "evidence": review_evidence(&reason),
                 }),
                 &[
-                    (META_MODEL_ALIAS, &self.agent_model(adjudicator, attempt)),
+                    (
+                        META_MODEL_ALIAS,
+                        &self.agent_model(st, adjudicator, attempt),
+                    ),
                     (META_MODEL_RESOLVED, &adj_resolved),
                     // The approved worktree sha (spec 11, unit 1): pairs with a prior
                     // reject on the SAME sha to surface reviewer flip-flop. THE sha the
@@ -6748,6 +6806,7 @@ impl RunCtx<'_> {
             let mut outcome = ReviewOutcome::rejected(reason);
             outcome.compensate = compensate;
             outcome.required = required;
+            outcome.run_at = run_at;
             Ok(outcome)
         }
     }
@@ -6757,10 +6816,11 @@ impl RunCtx<'_> {
     /// [`ReviewRound::blocks`] does not keep is recorded as a lesson for the operator about its
     /// file and leaves the verdict; a reject that leaves no item converges to an approve whose
     /// evidence is [`CONVERGED`] above the verdict text, so the notes that round upheld are
-    /// read from it like an approve's. Returns the verdict, its reason, and the REQUIRED list the
-    /// next round holds the unit to. A first round's reject keeps every item, and so does a
-    /// reject blaming infrastructure. `ordinal` is the stage run's infra retry ordinal, so an
-    /// infra rerun's review records its own lessons.
+    /// read from it like an approve's. Returns the verdict, its reason, the REQUIRED list the
+    /// next round holds the unit to, and the choice the reject states, none when it converges. A
+    /// first round's reject keeps every item, and so does a reject blaming infrastructure.
+    /// `ordinal` is the stage run's infra retry ordinal, so an infra rerun's review records its
+    /// own lessons.
     fn split_reject(
         &self,
         unit: &str,
@@ -6768,12 +6828,12 @@ impl RunCtx<'_> {
         ordinal: u32,
         round: Option<&ReviewRound>,
         reason: String,
-    ) -> Result<(bool, String, Vec<RequiredItem>), Error> {
+    ) -> Result<(bool, String, Vec<RequiredItem>, RunAtMap), Error> {
         let adjudication = spawn::Adjudication::parse(&reason).unwrap_or_default();
         // A reject blaming infrastructure judged no code (F3): it reaches the stage's failure
         // cause whole, so the stage reruns uncharged.
         let Some(round) = round.filter(|_| !adjudication.is_infra_fault()) else {
-            return Ok((false, reason, adjudication.required));
+            return Ok((false, reason, adjudication.required, adjudication.run_at));
         };
         let (kept, dropped): (Vec<_>, Vec<_>) = adjudication
             .required
@@ -6797,9 +6857,10 @@ impl RunCtx<'_> {
             )?;
         }
         if kept.is_empty() && !dropped.is_empty() {
-            return Ok((true, format!("{CONVERGED}\n{reason}"), kept));
+            let converged = format!("{CONVERGED}\n{reason}");
+            return Ok((true, converged, kept, RunAtMap::default()));
         }
-        Ok((false, reason, kept))
+        Ok((false, reason, kept, adjudication.run_at))
     }
 
     /// A REVIEW ROUND LEAVES THE TREE IT REVIEWED (spec 103, criterion 6): reviewers never
@@ -7018,7 +7079,7 @@ impl RunCtx<'_> {
         };
         // A load refuses a declared id no agent defines (`Config::validate`); a config that never
         // went through one fails here, before any spawn, as an unknown review agent does.
-        let sdet_def = self.stage_agent(st, ROLE_SDET_AUTHOR, author)?;
+        let sdet_def = self.stage_agent(st, ROLE_SDET_AUTHOR, author, attempt)?;
         // The SDET-author spawn is part of the IMPLEMENT lifecycle stage (the build seam), reached
         // only for a non-producer unit (after the producer early-return in `run_single_stage`), so it
         // gets the trimmed implement slice like the implementer it authors periphery tests alongside.
@@ -7119,7 +7180,7 @@ impl RunCtx<'_> {
             match self
                 .deps
                 .driver
-                .spawn(sdet_def, &refused.task(&sdet_prompt), &opts, &sdet_emit)
+                .spawn(&sdet_def, &refused.task(&sdet_prompt), &opts, &sdet_emit)
             {
                 // A handed-over result: its authored files are already in the worktree, so the
                 // caller falls through to the commit that sweeps them in. The session it ran as
@@ -7461,7 +7522,14 @@ impl RunCtx<'_> {
                     gate_evidence: full.evidence,
                     ..Default::default()
                 };
-                self.charge_failed_attempt(st, wt, dir, attempts, &failure, &cause)?;
+                self.charge_failed_attempt(
+                    st,
+                    wt,
+                    attempts,
+                    &failure,
+                    &cause,
+                    RunAtMap::default(),
+                )?;
                 return Ok(false);
             }
             // The prior window approved the unit: a `reviewed` is emitted ONLY on an explicit
@@ -7494,10 +7562,10 @@ impl RunCtx<'_> {
                 self.charge_failed_attempt(
                     st,
                     wt,
-                    dir,
                     attempts,
                     &failure,
                     CAUSE_INTEGRATE_CONFLICT,
+                    RunAtMap::default(),
                 )?;
                 return Ok(false);
             }
@@ -7540,10 +7608,10 @@ impl RunCtx<'_> {
         loop {
             // The implementer's requested model ALIAS for THIS attempt (spec 05 line 52),
             // stamped on every unit event this stage records for the implementer spawn.
-            // Recomputed each iteration from the live `attempts` so a `model_ladder` agent
-            // (spec 10 unit 4) escalates one rung per remediation attempt - the same rung
-            // the driver spawns on for `attempts`. Empty for an agentless stage.
-            let impl_alias = self.agent_model(&st.agent, attempts);
+            // Recomputed each iteration from the live `attempts`, so it names the model the
+            // driver spawns on for `attempts`: a chosen model, or the rung a persona's
+            // `model_ladder` (spec 10 unit 4) has escalated to. Empty for an agentless stage.
+            let impl_alias = self.agent_model(st, &st.agent, attempts);
             // The PRECISE seed for THIS attempt: it seeds the implementer spawn's `blast_radius`
             // AND selects which gates the blast-radius-narrowed inner loop runs (spec 12, unit 3),
             // so the gates a remediation iteration re-verifies are exactly the files the implementer
@@ -7578,6 +7646,9 @@ impl RunCtx<'_> {
             // distinct causes - a plain gate failure and a post-merge conflict - both
             // populate identically for the retry-prompt evidence).
             let mut cause = String::new();
+            // What this attempt's reject chooses the next one to run at. Only the charge below
+            // takes it, so an infra rerun of this attempt leaves the choice in force as it was.
+            let mut run_at = RunAtMap::default();
             // The RESOLVED model id the implementer's driver reported for THIS attempt (the
             // host reads it off the session's stream and records it on the spawn's result,
             // which a replayed answer carries). Empty until the spawn's
@@ -7614,12 +7685,7 @@ impl RunCtx<'_> {
                 // Subsequent iterations (after a review reject) re-implement normally.
                 skip_implement = false;
             } else if !st.agent.is_empty() {
-                let agent_def = self.cfg.agents.get(&st.agent).ok_or_else(|| {
-                    Error(format!(
-                        "stage {:?} references unknown agent {:?}",
-                        st.name, st.agent
-                    ))
-                })?;
+                let agent_def = self.stage_agent(st, "agent", &st.agent, attempts)?;
                 // An infra rerun (F3) spawns under its retry ordinal's id, so a crashed or
                 // halted run's recorded result is never replayed as this run's.
                 let implementer_id = spawn_retry_id(
@@ -7713,7 +7779,7 @@ impl RunCtx<'_> {
                 // instead of embedding a `target/` dir inside the worktree itself.
                 let site = self.spawn_env(&build_env, dir, crate::worktree::UNIT_CACHE_PREFIX);
                 let fresh = SpawnOpts {
-                    system_prompt: self.build_system_prompt(agent_def),
+                    system_prompt: self.build_system_prompt(&agent_def),
                     dir: dir.to_string(),
                     isolation: wt.is_some(),
                     parallel: false,
@@ -7767,7 +7833,7 @@ impl RunCtx<'_> {
                     )?,
                 };
                 let spawned = isolation_check
-                    .and_then(|()| self.deps.driver.spawn(agent_def, &prompt, &opts, &emit));
+                    .and_then(|()| self.deps.driver.spawn(&agent_def, &prompt, &opts, &emit));
                 let miss = match &spawned {
                     Ok(result) if !is_producer(st) => self.handover_miss(
                         &format!("agent {:?}: the implementer", st.agent),
@@ -7806,8 +7872,8 @@ impl RunCtx<'_> {
                         // Replay-keyed on unit + attempt: a step replaying the recorded
                         // implementer result re-reaches this line every step, but the
                         // green status is appended once per attempt (spec 04, criterion 4).
-                        // Stamped with the requested alias AND the resolved id the spawn ran
-                        // as (spec 05 line 52).
+                        // Stamped with the requested alias AND the resolved id the spawn
+                        // started on (spec 05 line 52).
                         self.emit_keyed_meta(
                             &format!("{}/green#{attempts}", st.name),
                             ledger::TYPE_UNIT_STATUS,
@@ -8229,6 +8295,7 @@ impl RunCtx<'_> {
                                     // reject blaming infrastructure reruns the stage uncharged
                                     // instead (F3).
                                     cause = review_failure_cause(&review.reason);
+                                    run_at = review.run_at;
                                     next.review_reason = review.reason;
                                 }
                             }
@@ -8271,7 +8338,7 @@ impl RunCtx<'_> {
             // spec 69, criterion 3: `cause` was set above, at the branch that actually failed
             // this attempt (spawn crash / gate / merge-block / review reject) - never inferred
             // here from the shared evidence.
-            let rem = self.charge_failed_attempt(st, wt, dir, attempts, &next, &cause)?;
+            let rem = self.charge_failed_attempt(st, wt, attempts, &next, &cause, run_at)?;
             if rem.decision == safety::Decision::Escalate {
                 return Ok(false);
             }
@@ -8298,15 +8365,17 @@ impl RunCtx<'_> {
     /// the failure's specifics riding along (gap 61) so a later process re-entering the unit
     /// prompts it from the log, and, once the unit's retry bound is spent, its escalation
     /// lesson and `UnitEscalated`. Returns the remediation decided, whose `attempts` is the
-    /// count recorded.
+    /// count recorded. `run_at` is the choice the failure's reject stated, empty on every other
+    /// failure: unless it is empty it rides on that `UnitFailed`, and once that is recorded it is
+    /// laid over what the unit's earlier rejects chose ([`Self::choice_in_force`]).
     fn charge_failed_attempt(
         &self,
         st: &Stage,
         wt: Option<&Worktree>,
-        dir: &str,
         attempts: u32,
         failure: &PriorFailure,
         cause: &str,
+        run_at: RunAtMap,
     ) -> Result<safety::Remediation, Error> {
         let max_retries = self.max_retries_for(&st.name, st);
         let rem = self.remediation(st, attempts);
@@ -8314,7 +8383,7 @@ impl RunCtx<'_> {
         // ran last could have deleted the tree as its side effect after the last re-assert
         // and BEFORE this read - a review tier's own spawn (most reachably the adjudicator's,
         // on the reject arm), a resumed approve's exhaustive gate run, or its post-merge
-        // re-gate, which never re-touches `dir`. Re-assert immediately before it, mirroring the
+        // re-gate, which never re-touches the tree. Re-assert immediately before it, mirroring the
         // `verified` stamp's fix.
         if let Some(w) = wt {
             git_step(w.ensure_present())?;
@@ -8323,12 +8392,24 @@ impl RunCtx<'_> {
         // sha the tiers judged, so the flip-flop fold can pair it with a later approve on the
         // SAME sha. Harmless on any other failure (the fold only reads it for a detected review
         // reject); empty (omitted) on a repo-less unit.
-        let failed_sha = worktree::head_sha_of(dir);
+        let failed_sha = wt
+            .map(|w| worktree::head_sha_of(&w.dir))
+            .unwrap_or_default();
+        let mut body = failure.failed_body(&st.name, rem.attempts, max_retries, cause);
+        if !run_at.0.is_empty() {
+            body["run_at"] = json!(run_at.0);
+        }
         self.emit_meta(
             ledger::TYPE_UNIT_FAILED,
-            failure.failed_body(&st.name, rem.attempts, max_retries, cause),
+            body,
             &[(META_WORKTREE_SHA, &failed_sha)],
         )?;
+        self.rechosen
+            .lock()
+            .unwrap()
+            .entry(st.name.clone())
+            .or_default()
+            .lay_over(run_at);
         if rem.decision == safety::Decision::Escalate {
             // The escalation lesson carries the CONCRETE final failure. A spawn crash never
             // reaches here - it is infra (F3).
@@ -8367,7 +8448,6 @@ impl RunCtx<'_> {
         &self,
         st: &Stage,
         wt: Option<&Worktree>,
-        dir: &str,
         open: &OpenAttempt,
         e: &Error,
     ) -> Result<bool, Error> {
@@ -8378,8 +8458,14 @@ impl RunCtx<'_> {
             kept: self.kept_at_the_bound(st, wt, open.attempts, "which git refused")?,
             ..Default::default()
         };
-        let rem =
-            self.charge_failed_attempt(st, wt, dir, open.attempts, &failure, CAUSE_GIT_REFUSED)?;
+        let rem = self.charge_failed_attempt(
+            st,
+            wt,
+            open.attempts,
+            &failure,
+            CAUSE_GIT_REFUSED,
+            RunAtMap::default(),
+        )?;
         if rem.decision == safety::Decision::Escalate {
             return Ok(false);
         }
@@ -8579,17 +8665,6 @@ impl RunCtx<'_> {
             radius,
             ..
         } = stamped;
-        let agent_def = self
-            .cfg
-            .agents
-            .get(&st.agent)
-            .ok_or_else(|| {
-                Error(format!(
-                    "stage {:?} references unknown agent {:?}",
-                    st.name, st.agent
-                ))
-            })?
-            .clone();
 
         // The ONE build-environment authority (spec 65): read once for the whole fan-out,
         // not once per lane - every speculation candidate shares the one declaration, and
@@ -8626,6 +8701,7 @@ impl RunCtx<'_> {
         let mut lost = LostLanes::default();
         for lane in 0..width {
             let attempt = base + lane;
+            let agent_def = self.stage_agent(st, "agent", &st.agent, attempt)?;
             let impl_id = spawn_id(&st.name, ROLE_IMPLEMENTER, attempt);
             let wt = self.speculation_lane_worktree(st, lane)?;
             let dir = wt.dir.clone();
@@ -9124,7 +9200,7 @@ impl RunCtx<'_> {
         candidate: &SpecCandidate,
         review: &ReviewOutcome,
     ) -> Result<(), Error> {
-        let winner_alias = self.agent_model(&st.agent, attempt);
+        let winner_alias = self.agent_model(st, &st.agent, attempt);
         let winner_resolved = candidate.resolved_model.clone();
         let mut green = BTreeMap::new();
         green.insert(
@@ -9195,7 +9271,10 @@ impl RunCtx<'_> {
                     "evidence": review_evidence(&review.reason),
                 }),
                 &[
-                    (META_MODEL_ALIAS, &self.agent_model(adjudicator, attempt)),
+                    (
+                        META_MODEL_ALIAS,
+                        &self.agent_model(st, adjudicator, attempt),
+                    ),
                     (META_MODEL_RESOLVED, &review.adj_resolved),
                     (META_WORKTREE_SHA, &review.round_start_sha),
                     (META_SPEC_GROUP, group),
@@ -9456,6 +9535,7 @@ impl RunCtx<'_> {
                     &adjudicator_roster(&lenses, &st.adversary),
                     None,
                     "",
+                    None,
                 )?
             };
 
@@ -9509,7 +9589,7 @@ impl RunCtx<'_> {
                     &[
                         (
                             META_MODEL_ALIAS,
-                            &self.agent_model(&st.adjudicator, attempts),
+                            &self.agent_model(st, &st.adjudicator, attempts),
                         ),
                         (META_MODEL_RESOLVED, &adj_resolved),
                         // The reviewed base-HEAD sha of the throwaway review worktree
@@ -9858,12 +9938,7 @@ impl RunCtx<'_> {
         wt: Option<&Worktree>,
         reviews: &[String],
     ) -> Result<AgentResult, Error> {
-        let agent_def = self.cfg.agents.get(agent_id).ok_or_else(|| {
-            Error(format!(
-                "stage {:?} references unknown {tier} {agent_id:?}",
-                st.name
-            ))
-        })?;
+        let agent_def = self.stage_agent(st, tier, agent_id, attempt)?;
         // The round's first retry id is the reviewer's ORIGINAL spawn (its plain `spawn_id` on
         // a stage's first run); each later id is a `~retry{n}` respawn. At most
         // `1 + REVIEWER_RESPAWN_BOUND` spawns per round.
@@ -9935,7 +10010,7 @@ impl RunCtx<'_> {
                 self.emit_agent(t, v, &[(contextgraph::META_ACTOR, role), (META_SPAWN, &id)])
             };
             let result = match self.deps.driver.spawn(
-                agent_def,
+                &agent_def,
                 &refused.task(&format!("{prompt}{block}")),
                 &opts,
                 &emit,
@@ -10219,13 +10294,14 @@ impl RunCtx<'_> {
     /// over the routed panel (light or full), [`step_roster`] or [`adjudicator_roster`] -
     /// stamped verbatim as this spawn's [`SpawnOpts::reviews`].
     /// Its prompt carries the [`adjudicator_contract`] - which findings its verdict line upholds
-    /// ([`UPHELD_PROTOCOL`]) and how a reject names its REQUIRED list ([`REQUIRED_PROTOCOL`]) -
-    /// and, on a later review round, ends with that round's block, where a reject naming no
-    /// REQUIRED item is degenerate ([`ReviewerOutput::RoundVerdict`]).
+    /// ([`UPHELD_PROTOCOL`]), how a reject names its REQUIRED list ([`REQUIRED_PROTOCOL`]) and,
+    /// when it is `told` of a choice, how a reject states the next attempt's
+    /// ([`NEXT_PROTOCOL`]) - and, on a later review round, ends with that round's block, where a
+    /// reject naming no REQUIRED item is degenerate ([`ReviewerOutput::RoundVerdict`]).
     // Each argument is a distinct, already-documented review input (stage, agent id, dir,
-    // attempt, the ensure-on-park worktree, the step's roster, the review round and its review
-    // packet) - the same primitive-argument shape `run_reviewer`/`reviewer_spawn_opts` already
-    // carry this allow for.
+    // attempt, the ensure-on-park worktree, the step's roster, the review round, its review
+    // packet and the choice it is told of) - the same primitive-argument shape
+    // `run_reviewer`/`reviewer_spawn_opts` already carry this allow for.
     #[allow(clippy::too_many_arguments)]
     fn run_adjudicator(
         &self,
@@ -10238,6 +10314,7 @@ impl RunCtx<'_> {
         roster: &[String],
         round: Option<&ReviewRound>,
         packet: &str,
+        told: Option<ChoiceTold<'_>>,
     ) -> Result<(bool, String, String), Error> {
         // Unlike the other tiers the adjudicator's result IS the verdict, so it is read
         // here (not discarded). `run_reviewer` guarantees it is non-degenerate before it
@@ -10255,7 +10332,7 @@ impl RunCtx<'_> {
         let prompt = format!(
             "{}{}{}",
             self.review_base_prompt(st, dir, packet)?,
-            adjudicator_contract(self.reviewer_has_build_cache(dir)?),
+            adjudicator_contract(self.reviewer_has_build_cache(dir)?, told),
             round.map(ReviewRound::block).unwrap_or_default()
         );
         let resume = round
@@ -10286,7 +10363,7 @@ impl RunCtx<'_> {
             wt,
             roster,
         )?;
-        // The resolved model the adjudicator ran as (spec 05 line 52) rides back with the
+        // The resolved model the adjudicator started on (spec 05 line 52) rides back with the
         // verdict so the `reviewed` status - this spawn's unit event - can carry it.
         Ok((
             verdict_approves(&result.output),
@@ -10550,6 +10627,7 @@ impl RunCtx<'_> {
             &[(
                 META_MODEL_ALIAS,
                 &self.agent_model(
+                    gate_st,
                     &gate_st.adjudicator,
                     self.prior_attempts.get(&gate_name).copied().unwrap_or(0),
                 ),
@@ -10699,7 +10777,7 @@ impl RunCtx<'_> {
                     &[
                         (
                             META_MODEL_ALIAS,
-                            &self.agent_model(&gate_st.adjudicator, attempts),
+                            &self.agent_model(gate_st, &gate_st.adjudicator, attempts),
                         ),
                         (META_MODEL_RESOLVED, &adj_resolved),
                     ],
@@ -13105,12 +13183,7 @@ impl RunCtx<'_> {
         refused: &RefusedRecord,
     ) -> Result<(), Error> {
         let id = spawn_retry_id(&st.name, ROLE_IMPLEMENTER, attempt, retry);
-        let agent_def = self.cfg.agents.get(&st.agent).ok_or_else(|| {
-            Error(format!(
-                "stage {:?} references unknown agent {:?}",
-                st.name, st.agent
-            ))
-        })?;
+        let agent_def = self.stage_agent(st, "agent", &st.agent, attempt)?;
         if self.agent_isolated(&st.agent) {
             self.assert_isolated_cwd("implementer", &st.agent, &wt.dir)
                 .map_err(|refused| infra_fault(refused.0))?;
@@ -13133,10 +13206,10 @@ impl RunCtx<'_> {
             )
         };
         let spawned = self.deps.driver.spawn(
-            agent_def,
+            &agent_def,
             &prompt,
             &SpawnOpts {
-                system_prompt: self.build_system_prompt(agent_def),
+                system_prompt: self.build_system_prompt(&agent_def),
                 dir: wt.dir.clone(),
                 isolation: true,
                 parallel: false,
@@ -13213,15 +13286,22 @@ impl RunCtx<'_> {
         self.template_shape().agent
     }
 
-    /// The planner's refine protocol, with the run's acceptance criteria and the implementer agent
-    /// id filled in. Empty for a non-producer stage.
+    /// The planner's refine protocol, with the run's acceptance criteria, the implementer agent id,
+    /// the agent ids of a unit the fan-out template shapes and the models the spawn host offers
+    /// filled in. Empty for a non-producer stage.
     fn plan_protocol(&self, st: &Stage) -> String {
         if !is_producer(st) {
             return String::new();
         }
+        let unit_agents = self.cfg.workflow.unit_agent_ids(&self.template_shape());
         format!(
             "\n\n{}\n",
-            render_plan_protocol(&self.implementer_agent(), &self.deps.criteria)
+            render_plan_protocol(
+                &self.implementer_agent(),
+                &unit_agents,
+                self.deps.spawn_host.offered.as_deref(),
+                &self.deps.criteria,
+            )
         )
     }
 
@@ -14403,7 +14483,8 @@ impl RunCtx<'_> {
             // to keep working - so a hand-authored/seam-tested event, or a future
             // producer with its own reason to author an identity, with no META_SPAWN
             // stamp still resolves exactly as before.
-            if let Some(spawn) = e.meta.get(META_SPAWN).filter(|s| !s.is_empty()) {
+            let stamp = e.meta.get(META_SPAWN).filter(|s| !s.is_empty());
+            if let Some(spawn) = stamp {
                 u.episode = spawn.clone();
             }
             // Register this proposal's episode's rank the moment its FIRST event is
@@ -14419,16 +14500,18 @@ impl RunCtx<'_> {
             if u.id.is_empty() {
                 continue;
             }
+            // By the stamp alone: `u.episode` falls back to the payload, which names no chooser.
+            let run_at = RunAt::read_map(&u.run_at, stamp.map_or(PROPOSAL_CHOOSER, String::as_str));
             // Update-in-place on a same-id re-emit (spec 31 crit 1). A `UnitProposed`
             // whose id already names a stage is a REFINEMENT, never a second unit: FOLD
-            // its re-emitted text, `needs` (with the plan-critique gate-hold re-applied)
-            // and gates into that ONE stage instead of skipping. Before this, the re-emit
-            // hit the `proposed.contains` short-circuit and was dropped, so a same-id refine
-            // never "took" and the planner had to mint a NEW id, ADDING a second unit per
-            // criterion - the rule-7 duplicate-ownership the loop could not clear.
+            // its re-emitted text, `needs` (with the plan-critique gate-hold re-applied),
+            // `run_at` and gates into that ONE stage instead of skipping. Before this, the
+            // re-emit hit the `proposed.contains` short-circuit and was dropped, so a same-id
+            // refine never "took" and the planner had to mint a NEW id, ADDING a second unit
+            // per criterion - the rule-7 duplicate-ownership the loop could not clear.
             //
             // We fold ONLY when the id names an actual PROPOSED unit (already in
-            // `proposed`) that has not started/integrated/reached a terminal state. Two
+            // `proposed`) that this harvest holds neither integrated nor terminal. Two
             // guards, both load-bearing:
             //   - `proposed.contains(&u.id)`: a same-id proposal can only REFINE a unit
             //     that came from a prior `UnitProposed` this run. A collision with a
@@ -14438,8 +14521,14 @@ impl RunCtx<'_> {
             //     into the gate would clobber its fan-out hold (`with_gate_hold` adds
             //     nothing when the id IS the gate), and the add path below must never
             //     `stages.insert` over a reserved stage.
-            //   - `!integrated && !terminal`: a started/integrated/terminal stage is NEVER
-            //     mutated, so a late refinement can never disturb work already in flight.
+            //   - `!integrated && !terminal`: a late refinement never changes a unit whose
+            //     work is over, nor one a wave of this process ran. A unit an earlier process
+            //     started and did not end is in neither set, so this process's first harvest,
+            //     run before any wave, takes its refine and the unit reads it when it is next
+            //     entered. A unit a compensation clears re-enters at the choice harvested
+            //     before the compensation: the next wave can admit it before any harvest runs,
+            //     and a later refine reaches it only at a harvest that finds it in neither
+            //     set. No harvest runs inside a wave, so none changes a unit while it runs.
             //
             // THE TEXT FOLD: the refine's text resolves exactly as a first proposal's does
             // ([`RunCtx::resolve_served_criterion`]; unmatched text stays raw, the add
@@ -14455,9 +14544,10 @@ impl RunCtx<'_> {
             // [`unit_of_gate_key`] never reads it as a gate key). A refine with no text keeps
             // the unit's text.
             //
-            // Re-folding on a later harvest is idempotent: it REPLACES `needs` and the text
-            // with the same values (never appends), and the log's later refine is folded
-            // last, so an identical event sequence rebuilds an identical DAG.
+            // Re-folding on a later harvest is idempotent: it REPLACES `needs`, the text and
+            // each agent's `run_at` entry with the same values (never appends), and the log's
+            // later refine is folded last, so an identical event sequence rebuilds an identical
+            // DAG.
             if stages.contains_key(&u.id) {
                 if proposed.contains(&u.id)
                     && !integrated.contains(&u.id)
@@ -14470,6 +14560,7 @@ impl RunCtx<'_> {
                     });
                     if let Some(existing) = stages.get_mut(&u.id) {
                         existing.needs = refined_needs;
+                        existing.run_at.lay_over(run_at);
                         match refined_text {
                             Some((served, text)) if served == existing.criterion_id => {
                                 existing.coverage = text;
@@ -14575,7 +14666,7 @@ impl RunCtx<'_> {
                 let served = self.resolve_served_criterion(&u.coverage, &u.criterion_id);
                 if let Some((criterion_id, coverage)) = served {
                     // Enforce ONE LIVE UNIT PER CRITERION (the dual-chain fix): remove
-                    // every not-yet-started, non-terminal stage already serving this
+                    // every stage, neither integrated nor terminal, already serving this
                     // criterion FROM AN EARLIER EPISODE (spec 72, THE SUPERSEDE RULE) -
                     // the conductor-synthesized baseline AND any EARLIER planner unit for
                     // it - so this unit REPLACES whatever an earlier episode left owning
@@ -14593,9 +14684,9 @@ impl RunCtx<'_> {
                     // episode, so a SAME-episode stage (a real split, or this exact
                     // proposal seen again) is NEVER removed, in any event order (round 2's
                     // probe): `u_episode_rank`, not `<=`, keeps a stage's own rank from
-                    // ever comparing less than itself. We GUARD on not-started/non-terminal
-                    // so a unit already underway or merged in a prior wave/window is never
-                    // yanked out from under its own work; matched by the stored criterion
+                    // ever comparing less than itself. We GUARD on neither integrated nor
+                    // terminal, so a unit a wave of this process ran, or whose work ended
+                    // in a prior window, is never removed; matched by the stored criterion
                     // id. Removing ALL earlier owners (not just one) collapses even a
                     // pre-existing dual-chain to a single owner in one harvest.
                     let prior_owners: Vec<String> = stages
@@ -14739,6 +14830,7 @@ impl RunCtx<'_> {
                     // of the same rank this proposal was just ranked by above.
                     episode: u.episode,
                     unmatched_fanout_proposal,
+                    run_at,
                     // The rest of the template's inherited shape (its `on_pass`,
                     // `partition`, `review`, `autonomy`, `speculation_width` and
                     // `max_retries`), on both branches, as a baseline carries it.
@@ -15013,8 +15105,16 @@ fn emit_protocol() -> String {
 /// baseline implement unit per acceptance criterion, which the planner REFINES; each
 /// refinement is a `UnitProposed` carrying the spec criterion it serves. Its groups' `{criteria}`
 /// slot holds the run's acceptance `criteria`, one line each ([`PLAN_NO_CRITERIA`] when there is
-/// none) and `{implementer}` the `implementer` agent id the conductor assigned the baseline.
-fn render_plan_protocol(implementer: &str, criteria: &[String]) -> String {
+/// none), `{implementer}` the `implementer` agent id the conductor assigned the baseline and
+/// `{agents}` the agent ids of a unit, `agents`, whose group is left out when there is none.
+/// After that group, a `{models}` slot holds what is stated of the `offered` models
+/// ([`host_models_block`]).
+fn render_plan_protocol(
+    implementer: &str,
+    agents: &[String],
+    offered: Option<&[HostModel]>,
+    criteria: &[String],
+) -> String {
     let criteria = if criteria.is_empty() {
         PLAN_NO_CRITERIA.to_string()
     } else {
@@ -15028,6 +15128,11 @@ fn render_plan_protocol(implementer: &str, criteria: &[String]) -> String {
             .collect::<Vec<_>>()
             .join("\n")
     };
+    let unit_agents = if agents.is_empty() {
+        ""
+    } else {
+        PLAN_UNIT_AGENTS
+    };
     fill(
         &[
             PLAN_ROLE,
@@ -15036,17 +15141,77 @@ fn render_plan_protocol(implementer: &str, criteria: &[String]) -> String {
             PLAN_COPY_TEXT,
             PLAN_REAL_SPLIT,
             PLAN_UNIT_PROPOSED,
+            unit_agents,
+            "{models}",
             PLAN_UNMATCHED,
             PLAN_CRITERIA_LEAD,
         ]
         .concat(),
-        &[("implementer", implementer), ("criteria", &criteria)],
+        &[
+            ("implementer", implementer),
+            ("agents", &agents.join(", ")),
+            ("models", &host_models_block(offered)),
+            ("criteria", &criteria),
+        ],
     )
+}
+
+/// What a prompt states of the models the session host offers: [`HOST_MODELS_LEAD`] and one
+/// [`HOST_MODEL_ROW`] per model in the host's order, its text escaped so that it stays on its
+/// row, with [`HOST_MODEL_NO_EFFORTS`] for an empty effort list. [`HOST_MODELS_UNKNOWN`] where
+/// `offered` is None.
+fn host_models_block(offered: Option<&[HostModel]>) -> String {
+    let Some(models) = offered else {
+        return HOST_MODELS_UNKNOWN.to_string();
+    };
+    let mut block = HOST_MODELS_LEAD.to_string();
+    for model in models {
+        let efforts = if model.efforts.is_empty() {
+            HOST_MODEL_NO_EFFORTS.to_string()
+        } else {
+            escaped_list(&model.efforts)
+        };
+        block.push_str(&fill(
+            HOST_MODEL_ROW,
+            &[
+                ("value", &debug_escaped(&model.value)),
+                ("description", &debug_escaped(&model.description)),
+                ("efforts", &efforts),
+            ],
+        ));
+    }
+    block
+}
+
+/// A unit's `choices` as a prompt states them: each agent's [`DAG_CHOICE`] in agent-id order,
+/// its values escaped, joined by `; `. [`DAG_NO_CHOICE`] stands for an empty `choices` and for
+/// each value a choice leaves unstated.
+fn choices_text(choices: &RunAtMap) -> String {
+    let stated = |text: String| {
+        if text.is_empty() {
+            DAG_NO_CHOICE.to_string()
+        } else {
+            text
+        }
+    };
+    let agents = choices.0.iter().map(|(agent, choice)| {
+        fill(
+            DAG_CHOICE,
+            &[
+                ("agent", &debug_escaped(agent)),
+                ("models", &stated(escaped_list(&choice.models))),
+                ("effort", &stated(debug_escaped(&choice.effort))),
+                ("why", &stated(debug_escaped(&choice.why))),
+            ],
+        )
+    });
+    stated(agents.collect::<Vec<_>>().join("; "))
 }
 
 /// Build the plan-critique reviewer prompt (Unit 1, spec 10): the task framing and the
 /// output contract, never the method, which stands in each reviewer's persona. It names
-/// those decomposition rules, lists the proposed unit DAG and the deterministic rule-6
+/// those decomposition rules, lists the proposed unit DAG, each unit with what its agents were
+/// chosen to run at ([`choices_text`]), and the deterministic rule-6
 /// blast-radius analysis, `overlap`, whose overlap header says the listed units are serialized
 /// only when `serialized` (the partition rule is in force for each of them) and otherwise that
 /// they run side by side unless one `needs` the other. Every file list is bounded and the overlap
@@ -15108,6 +15273,7 @@ fn build_dag_critique_prompt(
                 ("criterion", &debug_escaped(criterion)),
                 ("needs", &needs),
                 ("radius", &radius),
+                ("choice", &choices_text(&st.run_at)),
             ],
         ));
     }
@@ -15385,6 +15551,11 @@ fn reviewer_discipline(carries_cache: bool) -> String {
     format!("{REVIEWER_DISCIPLINE}{cache}")
 }
 
+/// What an adjudicator is told of its attempt's choice ([`adjudicator_contract`]): the choice
+/// in force for its unit, the agent ids a reject's `run_at` may key, and the models the host
+/// offers, `None` when they were not read.
+type ChoiceTold<'a> = (&'a RunAtMap, &'a [String], Option<&'a [HostModel]>);
+
 /// The contract every adjudicator's prompt carries after its review base
 /// ([`RunCtx::run_adjudicator`]): the [`reviewer_discipline`] of `carries_cache`, then what its
 /// verdict line names beside the verdict, approve or reject - the id of every finding it agrees
@@ -15392,10 +15563,25 @@ fn reviewer_discipline(carries_cache: bool) -> String {
 /// learns the notes it fixes ([`UPHELD_NOTES`], [`run_notes`]) - and, on a reject, its REQUIRED
 /// list ([`REQUIRED_PROTOCOL`], [`RequiredItem`]), which the next attempt is handed
 /// ([`PriorFailure::block`]) and the next review round holds it to ([`ReviewRound::block`]).
-fn adjudicator_contract(carries_cache: bool) -> String {
+/// When it is `told` the choice this attempt ran at, its unit's agent ids and the models the
+/// host offers, it closes with how a reject states what those ids run at from the next attempt
+/// on ([`NEXT_PROTOCOL`]), then the choice ([`CHOICE_THIS_ATTEMPT`], [`choices_text`]) and the
+/// models ([`host_models_block`]).
+fn adjudicator_contract(carries_cache: bool, told: Option<ChoiceTold<'_>>) -> String {
+    let next = told.map(|(choice, agents, offered)| {
+        fill(
+            &[NEXT_PROTOCOL, CHOICE_THIS_ATTEMPT, "{models}"].concat(),
+            &[
+                ("agents", &agents.join(", ")),
+                ("choice", &choices_text(choice)),
+                ("models", &host_models_block(offered)),
+            ],
+        )
+    });
     format!(
-        "{}{UPHELD_PROTOCOL}{UPHELD_NOTES}{REQUIRED_PROTOCOL}",
-        reviewer_discipline(carries_cache)
+        "{}{UPHELD_PROTOCOL}{UPHELD_NOTES}{REQUIRED_PROTOCOL}{}",
+        reviewer_discipline(carries_cache),
+        next.unwrap_or_default()
     )
 }
 
@@ -15424,12 +15610,12 @@ fn notes_block(notes: &[RunNote]) -> String {
     block
 }
 
-/// `paths` joined by `, `, each escaped ([`debug_escaped`]), so a newline in one cannot end
+/// `items` joined by `, `, each escaped ([`debug_escaped`]), so a newline in one cannot end
 /// the line that lists them.
-fn escaped_list(paths: &[String]) -> String {
-    paths
+fn escaped_list(items: &[String]) -> String {
+    items
         .iter()
-        .map(|path| debug_escaped(path))
+        .map(|item| debug_escaped(item))
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -17883,6 +18069,8 @@ mod tests {
     use crate::test_support::holds_in;
     use crate::test_support::one_gated_stage_cfg;
     use crate::test_support::repo_review_panel;
+    use crate::test_support::run_at;
+    use crate::test_support::run_at_map;
     use crate::test_support::run_git;
     use crate::test_support::run_isolated;
     use crate::test_support::strand_worktree_at;
@@ -17898,11 +18086,13 @@ mod tests {
         assert_winner_reviewed_sha_is_round_start, speculation_regen_door_cfg,
     };
     use crate::test_support::{
-        critique_reject, dag_critique_prompt, dag_critique_verdict_paragraph, keyed_index,
-        keyed_payload, payloads_of_type, plan_protocol_text, policy_counts, run_log,
+        critique_reject, dag_critique_prompt, dag_critique_prompt_stating,
+        dag_critique_verdict_paragraph, host_models_lead, keyed_index, keyed_payload,
+        next_attempt_text, payloads_of_type, plan_protocol_text, policy_counts, run_log,
         spec_defect_halt_text, stop_records, the_stop_records, wave_lessons, DAG_DISJOINT_OVERLAP,
-        DAG_PRIOR_REJECT_HEADER, STOP_ESCALATED_KEY, STOP_LESSON_KEY, STOP_SPEC_DEFECT_KEY,
-        WIDGET_CRITERION,
+        DAG_PRIOR_REJECT_HEADER, HOST_MODELS_STATED, HOST_MODELS_UNREAD, NEXT_ATTEMPT_CHOICE,
+        NO_CHOICE_STATED, REPLAN_CHOICE_RULES, STOP_ESCALATED_KEY, STOP_LESSON_KEY,
+        STOP_SPEC_DEFECT_KEY, THIS_ATTEMPT_CHOICE, WIDGET_CRITERION,
     };
     use crate::test_support::{
         critique_stage, fan_out_stage, plan_stage, review_stage_cfg, workflow_cfg,
@@ -17911,6 +18101,7 @@ mod tests {
         failed_keys_beside, the_compensation, the_grant, LANE_0_BREAK_KEY,
         TWO_LOST_GROUPS_SPLIT_BY_A_GRANT, TWO_WINNING_GROUPS_SPLIT_BY_A_COMPENSATION,
     };
+    use crate::test_support::{host_model, host_models};
     use crate::test_support::{MergeBreakDriver, MERGE_BREAK_BASE, REJECT_FEATURE};
     use std::path::Path;
     use std::sync::atomic::AtomicU32;
@@ -19809,6 +20000,37 @@ mod tests {
     /// carried, then the `cargo_target_dir` its recorded request names.
     type SpawnBuild = (Vec<(String, String)>, String);
 
+    /// What one spawn launches as, as [`Stub`] records it: its model, its fallback models, its
+    /// effort and its chooser.
+    type Launched = [String; 4];
+
+    /// The persona `id`, its ladder a rung for each of four attempts, so a launch shows the
+    /// attempt its agent was looked up for.
+    fn laddered(id: &str) -> AgentDef {
+        AgentDef {
+            model_ladder: (0..4).map(|rung| format!("{id}-{rung}")).collect(),
+            fallback_model: format!("{id}-spare"),
+            effort: "low".into(),
+            ..agent(id)
+        }
+    }
+
+    /// What the persona [`laddered`] makes of `id` launches as at `attempt` where `choices`, each
+    /// of at most one model and an effort, are in force: at its entry, with its own models behind
+    /// a chosen one, or at its own values where it has none.
+    fn launched_at(id: &str, attempt: u32, choices: &RunAtMap) -> Launched {
+        let (rung, spare) = (format!("{id}-{attempt}"), format!("{id}-spare"));
+        let Some(choice) = choices.0.get(id) else {
+            return [rung, spare, "low".into(), String::new()];
+        };
+        let [model, fallbacks] = match choice.models.first() {
+            Some(model) => [model.clone(), format!("{rung},{spare}")],
+            None => [rung, spare],
+        };
+        let chooser = format!("{}: {}", choice.by, choice.why);
+        [model, fallbacks, choice.effort.clone(), chooser]
+    }
+
     struct Stub {
         write_file: Option<String>,
         /// Per-AGENT file write, in addition to (and independent of) the shared
@@ -19892,6 +20114,9 @@ mod tests {
         reviews_by_agent: Mutex<HashMap<String, Vec<String>>>,
         /// The routed review roster of each spawn, by id, so two steps of one agent read apart.
         reviews_by_spawn_id: Mutex<HashMap<String, Vec<String>>>,
+        /// What the agent each spawn was handed launches as, by spawn id: the model its attempt
+        /// runs on, its fallback models, its effort and its chooser.
+        launched: Mutex<BTreeMap<String, Launched>>,
         /// Every prompt each agent was spawned with, in order, keyed by agent id.
         /// Used to assert the cross-tier findings block (item 1) and the prior-failure
         /// block on a retry (items 3 + 5) reached the right agent's prompt.
@@ -20016,6 +20241,7 @@ mod tests {
                 titles_by_agent: Mutex::new(HashMap::new()),
                 reviews_by_agent: Mutex::new(HashMap::new()),
                 reviews_by_spawn_id: Mutex::new(HashMap::new()),
+                launched: Mutex::new(BTreeMap::new()),
                 prompts_by_agent: Mutex::new(HashMap::new()),
                 call_order: Mutex::new(Vec::new()),
                 targets_by_agent: Mutex::new(HashMap::new()),
@@ -20152,6 +20378,15 @@ mod tests {
                 .lock()
                 .unwrap()
                 .insert(opts.id.clone(), opts.reviews.clone());
+            self.launched.lock().unwrap().insert(
+                opts.id.clone(),
+                [
+                    a.model_for_attempt(opts.attempt),
+                    a.fallback_model.clone(),
+                    a.effort.clone(),
+                    a.chooser.clone(),
+                ],
+            );
             self.prompts_by_agent
                 .lock()
                 .unwrap()
@@ -22541,6 +22776,211 @@ mod tests {
         }
     }
 
+    /// `harvest_proposed` sets a proposal's `run_at` on the stage it adds and lays a refine's
+    /// over it per agent id, each entry made by the proposal's spawn stamp and by nothing its
+    /// data says. A started unit's refine is taken; an integrated or an escalated unit's is not.
+    /// Each row's log is harvested after each of its events over one DAG, then by a resume
+    /// refolding the whole log over a fresh one, and both hold the same choices. Each harvest
+    /// takes the integrated and terminal units from the log, as `drive` does when it starts.
+    #[test]
+    fn harvest_sets_a_units_choices_and_lays_each_refines_over_them_per_agent_id() {
+        const FIRST: &str = "plan/implementer#0";
+        const REPLAN: &str = "plan/replan#1";
+        let crit_a = "criterion A: the alpha module is implemented";
+        let crit_b = "criterion B: the beta module is implemented";
+        let (cid_a, cid_b) = (
+            criterion_stable_id(1, crit_a),
+            criterion_stable_id(2, crit_b),
+        );
+        // A proposal of `u-a` against criterion A by `spawn`, with `fields` set over its data.
+        let proposal = |fields: Value, spawn: Option<&str>| {
+            let mut data = proposal_data("u-a", crit_a, &cid_a);
+            data.as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            proposal_event(data, spawn)
+        };
+        let add = || {
+            proposal(
+                json!({"run_at": {
+                    "sdet": {"models": ["m2"], "why": "reads the tests"},
+                    "worker": {"models": ["m1", "m0"], "effort": "high", "why": "hard"},
+                }}),
+                Some(FIRST),
+            )
+        };
+        let worker_low = || json!({"worker": {"effort": "low"}});
+        let refine = || proposal(json!({"run_at": worker_low()}), Some(REPLAN));
+        let sdet = || ("sdet", run_at(&["m2"], "", "reads the tests", FIRST));
+        let worker = || ("worker", run_at(&["m1", "m0"], "high", "hard", FIRST));
+        let worker_low_by = |by| ("worker", run_at(&[], "low", "", by));
+        // (the row, its log, the choices its unit holds)
+        let rows = [
+            ("an add", vec![add()], vec![sdet(), worker()]),
+            (
+                "an add with no run_at",
+                vec![proposal(json!({}), Some(FIRST))],
+                vec![],
+            ),
+            (
+                "a refine restating one id",
+                vec![add(), refine()],
+                vec![sdet(), worker_low_by(REPLAN)],
+            ),
+            (
+                "a refine stating an id the add left out",
+                vec![proposal(json!({}), Some(FIRST)), refine()],
+                vec![worker_low_by(REPLAN)],
+            ),
+            (
+                "a refine with no run_at",
+                vec![add(), proposal(json!({}), Some(REPLAN))],
+                vec![sdet(), worker()],
+            ),
+            (
+                "a refine with no text",
+                vec![
+                    add(),
+                    proposal(
+                        json!({"criterion": "", "run_at": worker_low()}),
+                        Some(REPLAN),
+                    ),
+                ],
+                vec![sdet(), worker_low_by(REPLAN)],
+            ),
+            (
+                "a refine whose text serves another criterion",
+                vec![
+                    add(),
+                    proposal(
+                        json!({
+                            "criterion": crit_b,
+                            "criterion_id": cid_b,
+                            "run_at": worker_low(),
+                        }),
+                        Some(REPLAN),
+                    ),
+                ],
+                vec![sdet(), worker_low_by(REPLAN)],
+            ),
+            (
+                "two refines restating one id",
+                vec![
+                    add(),
+                    refine(),
+                    proposal(
+                        json!({"run_at": {"worker": {"models": ["m3"]}}}),
+                        Some("plan/replan#2"),
+                    ),
+                ],
+                vec![sdet(), ("worker", run_at(&["m3"], "", "", "plan/replan#2"))],
+            ),
+            (
+                "a refine of a started unit",
+                vec![add(), started_on_branch("u-a"), refine()],
+                vec![sdet(), worker_low_by(REPLAN)],
+            ),
+            (
+                "a refine of an integrated unit",
+                vec![add(), started_on_branch("u-a"), integrated("u-a"), refine()],
+                vec![sdet(), worker()],
+            ),
+            (
+                "a refine of an escalated unit",
+                vec![add(), started_on_branch("u-a"), escalated("u-a"), refine()],
+                vec![sdet(), worker()],
+            ),
+            (
+                "a malformed entry beside a well-formed one",
+                vec![
+                    add(),
+                    proposal(
+                        json!({"run_at": {
+                            "adversary": {"effort": "max"},
+                            "sdet": {"models": [], "effort": "", "why": "none"},
+                            "worker": "m9",
+                        }}),
+                        Some(REPLAN),
+                    ),
+                ],
+                vec![
+                    ("adversary", run_at(&[], "max", "", REPLAN)),
+                    sdet(),
+                    worker(),
+                ],
+            ),
+            (
+                "a malformed run_at",
+                vec![add(), proposal(json!({"run_at": "high"}), Some(REPLAN))],
+                vec![sdet(), worker()],
+            ),
+            (
+                "an entry stating its own by",
+                vec![proposal(
+                    json!({"run_at": {"worker": {"effort": "low", "by": "the operator"}}}),
+                    Some(FIRST),
+                )],
+                vec![worker_low_by(FIRST)],
+            ),
+            (
+                "a proposal with no stamp",
+                vec![proposal(json!({"run_at": worker_low()}), None)],
+                vec![worker_low_by("proposal")],
+            ),
+            (
+                "a proposal with an empty stamp",
+                vec![proposal(json!({"run_at": worker_low()}), Some(""))],
+                vec![worker_low_by("proposal")],
+            ),
+            (
+                "a proposal with no stamp whose data names an episode",
+                vec![proposal(
+                    json!({"run_at": worker_low(), "episode": "plan/implementer#7"}),
+                    None,
+                )],
+                vec![worker_low_by("proposal")],
+            ),
+        ];
+        for (row, log, choices) in rows {
+            let choices = run_at_map(choices);
+            let cfg = supersede_cfg();
+            let st = Store::open(":memory:").unwrap();
+            let driver = Stub::new();
+            let deps = stub_deps(&st, &driver, vec![crit_a.to_string(), crit_b.to_string()]);
+            let ctx = RunCtx::for_test(&cfg, &deps);
+            let harvest = |stages: &mut BTreeMap<String, Stage>, proposed: &mut HashSet<String>| {
+                let log = st.read_stream(STREAM, 0, Direction::Forward).unwrap();
+                let prior = ledger::project(&log).unwrap();
+                let units = || prior.units.values();
+                let mut integrated = units()
+                    .filter(|u| u.status == ledger::Status::Integrated)
+                    .map(|u| u.id.clone())
+                    .collect();
+                let mut terminal = units()
+                    .filter(|u| prior.is_terminal(&u.id))
+                    .map(|u| u.id.clone())
+                    .collect();
+                ctx.harvest_proposed(stages, proposed, &mut integrated, &mut terminal)
+                    .unwrap();
+            };
+            let (mut stages, mut proposed) = (seed_refine_dag(&deps.criteria), HashSet::new());
+            for event in log {
+                st.append(STREAM, ExpectedRevision::Any, &[event]).unwrap();
+                harvest(&mut stages, &mut proposed);
+            }
+            assert_eq!(
+                stages["u-a"].run_at, choices,
+                "{row}: harvested after each event"
+            );
+            let mut resumed = seed_refine_dag(&deps.criteria);
+            harvest(&mut resumed, &mut HashSet::new());
+            assert_eq!(
+                resumed["u-a"].run_at, choices,
+                "{row}: refolded by a resume"
+            );
+        }
+    }
+
     /// The spec both runs of a landed-criterion row run under, unless the row moves run 1.
     const LANDED_SPEC: &str = "specs/7-landed-criteria.md";
 
@@ -23305,16 +23745,14 @@ mod tests {
     }
 
     #[test]
-    fn a_late_re_emit_never_mutates_a_started_or_terminal_unit() {
-        // spec 31 crit 3 (started-unit immutability). crit 1 loosens the blanket
-        // proposed-not-started skip so a PROPOSED, not-yet-started unit FOLDS a same-id
-        // re-emit. This unit PINS the OTHER half of that guard: a same-id re-emit arriving
-        // AFTER the unit has started/integrated/reached a terminal state is IGNORED - the
-        // stage's `needs` stay UNCHANGED - so a late refinement can never disturb work
-        // already in flight. The fold guard is `!integrated && !terminal`
-        // (conductor.rs:6260-6261); a STARTED unit is covered because `harvest_proposed`
-        // runs only AFTER a wave completes, and the wave `terminal.insert`s every stage it
-        // ran, so a started unit is always in `terminal` by the next harvest.
+    fn a_late_re_emit_never_mutates_an_integrated_or_terminal_unit() {
+        // spec 31 crit 3. crit 1 lets a PROPOSED unit FOLD a same-id re-emit. This test PINS
+        // the guard on that fold, `!integrated && !terminal`: a same-id re-emit of a unit in
+        // either set is IGNORED - the stage's `needs` stay UNCHANGED. No harvest runs inside a
+        // wave, and a wave `terminal.insert`s every stage it ran, so a unit this process
+        // started is in `terminal` by the next harvest. A unit an earlier process started and
+        // did not end is in neither set, so its re-emit folds
+        // (`harvest_sets_a_units_choices_and_lays_each_refines_over_them_per_agent_id`).
         //
         // The u-a re-emit here (an added `needs` edge on u-b) would fold onto a NOT-settled
         // unit - the primary fold test proves exactly that. What makes this test load-
@@ -23901,11 +24339,11 @@ mod tests {
     fn plan_protocol_tells_the_planner_gates_come_from_the_template() {
         // spec 103 criterion 1 ("THE PROTOCOL STAYS SILENT ON GATES", decided):
         // The planner's refine protocol ([`render_plan_protocol`]) keeps its JSON proposal
-        // shape exactly as documented - id, agent, criterion, criterion_id, needs - but states
-        // in prose that every proposed unit runs the fan-out template's own gates
+        // shape exactly as documented - id, agent, criterion, criterion_id, needs, run_at - but
+        // states in prose that every proposed unit runs the fan-out template's own gates
         // automatically, so the planner never needs to (though a `gates` field is still
         // accepted for compatibility, per the harvest-side union proven above).
-        let plan_protocol = render_plan_protocol("worker", &[]);
+        let plan_protocol = render_plan_protocol("worker", &[], None, &[]);
         assert!(
             plan_protocol.to_lowercase().contains("gate"),
             "the refine protocol must tell the planner that every proposed unit runs the \
@@ -23916,6 +24354,102 @@ mod tests {
             "the refine protocol's JSON proposal shape must stay silent on gates - the \
              planner never authors them; got:\n{plan_protocol}"
         );
+    }
+
+    /// The plan protocol lists the agent ids of a unit the fan-out template shapes
+    /// (`Workflow::unit_agent_ids`), in their order, through `PLAN_UNIT_AGENTS`, and leaves that
+    /// text out when a unit has none. A stage that is no producer carries no plan protocol.
+    #[test]
+    fn the_plan_protocol_lists_the_agent_ids_of_a_unit_of_the_fan_out_template() {
+        use crate::test_support::panel_of;
+        let fan_out = || fan_out_stage("implement", &["plan"], &["ok"]);
+        let own_panel = Stage {
+            review: panel_of(&["own-lens"], "", "own-judge"),
+            ..fan_out()
+        };
+        let default_panel = || panel_of(&["lens-a", "lens-b"], "adv", "adj");
+        // (the fan-out template, the default panel, the test author, the implementer, the ids)
+        for (template, panel, author, implementer, ids) in [
+            (None, config::ReviewPanel::default(), "", "", vec![]),
+            (
+                Some(fan_out()),
+                config::ReviewPanel::default(),
+                "",
+                "worker",
+                vec!["worker"],
+            ),
+            (
+                Some(fan_out()),
+                default_panel(),
+                "author",
+                "worker",
+                vec!["worker", "lens-a", "lens-b", "adv", "adj", "author"],
+            ),
+            (
+                Some(own_panel),
+                default_panel(),
+                "worker",
+                "worker",
+                vec!["worker", "own-lens", "own-judge"],
+            ),
+        ] {
+            let stages = [plan_stage()].into_iter().chain(template).collect();
+            let mut cfg = workflow_cfg(&["planner", "worker"], &[("ok", "true")], stages);
+            cfg.workflow.defaults.review = panel;
+            cfg.workflow.defaults.test_author = author.into();
+            let st = Store::open(":memory:").unwrap();
+            let driver = Stub::new();
+            let deps = stub_deps(&st, &driver, Vec::new());
+            let ctx = RunCtx::for_test(&cfg, &deps);
+            assert_eq!(
+                ctx.plan_protocol(&plan_stage()),
+                plan_protocol_text(implementer, &ids, "(no enumerated acceptance criteria)"),
+                "{ids:?}"
+            );
+            assert_eq!(ctx.plan_protocol(&fan_out()), "", "{ids:?}");
+        }
+    }
+
+    /// The plan protocol states the models the run's spawn host offers, after the agent ids: the
+    /// lead and one line per model in the host's order, or that the list is unknown when the host
+    /// has none. A model's text, its value included, is escaped, stays its own line and fills no
+    /// slot of the protocol.
+    #[test]
+    fn the_plan_protocol_states_the_models_the_spawn_host_offers() {
+        let lead = host_models_lead();
+        let slots = host_model(
+            "{criteria}\n\"x\"",
+            "{agents}\n- \"model-b\"",
+            &["{implementer}", "low\nhigh"],
+        );
+        // (the models offered, what the protocol states of them)
+        for (offered, stated) in [
+            (None, HOST_MODELS_UNREAD.to_string()),
+            (Some(host_models()), HOST_MODELS_STATED.to_string()),
+            (Some(vec![]), lead.to_string()),
+            (
+                Some(vec![slots]),
+                format!(
+                    "{lead}- {{criteria}}\\n\\\"x\\\": \"{{agents}}\\n- \\\"model-b\\\"\" \
+                     (efforts: {{implementer}}, low\\nhigh)\n"
+                ),
+            ),
+        ] {
+            let stages = vec![plan_stage(), fan_out_stage("implement", &["plan"], &["ok"])];
+            let cfg = workflow_cfg(&["planner", "worker"], &[("ok", "true")], stages);
+            let st = Store::open(":memory:").unwrap();
+            let driver = Stub::new();
+            let mut deps = stub_deps(&st, &driver, Vec::new());
+            deps.spawn_host.offered = offered.clone();
+            let ctx = RunCtx::for_test(&cfg, &deps);
+            let unread =
+                plan_protocol_text("worker", &["worker"], "(no enumerated acceptance criteria)");
+            assert_eq!(
+                ctx.plan_protocol(&plan_stage()),
+                unread.replace(HOST_MODELS_UNREAD, &stated),
+                "{offered:?}"
+            );
+        }
     }
 
     /// Whether the run stream carries an `unmatched-proposal` signal for `unit` -
@@ -28105,7 +28639,7 @@ mod tests {
             },
         );
 
-        // Each spawn reports the concrete model it ran as (what the host records on the
+        // Each spawn reports the concrete model it started on (what the host records on the
         // spawn's result); the adjudicator approves.
         let driver = Stub {
             output_by_agent: HashMap::from([
@@ -28138,7 +28672,7 @@ mod tests {
         };
 
         // The implementer spawn's green and verified events carry the worker's requested
-        // alias and the resolved id it ran as.
+        // alias and the resolved id it started on.
         for st in ["green", "verified"] {
             assert_eq!(
                 status_meta(st, META_MODEL_ALIAS).as_deref(),
@@ -28966,6 +29500,7 @@ stage "implement" adjudicator "adj" failed
             live_units: Mutex::new(HashMap::new()),
             compensations: Mutex::new(Vec::new()),
             compensation_feedback: Mutex::new(HashMap::new()),
+            rechosen: Mutex::new(HashMap::new()),
             compensation_attempts: Mutex::new(HashMap::new()),
             compensated_commits: Mutex::new(HashSet::new()),
             conflict_regenerate_pending: Mutex::new(HashMap::new()),
@@ -36674,7 +37209,8 @@ stage "implement" adjudicator "adj" failed
     }
 
     /// An infra rerun at the same attempt is a fresh review (F3): the operator lessons its
-    /// reject records are its own, never swallowed as replays of the earlier ordinal's.
+    /// reject records are its own, never swallowed as replays of the earlier ordinal's. Each
+    /// reject converges, so the choice it states is dropped.
     #[test]
     fn an_infra_rerun_records_its_own_operator_lessons() {
         let st = Store::open(":memory:").unwrap();
@@ -36690,13 +37226,14 @@ stage "implement" adjudicator "adj" failed
         };
         for (ordinal, finding) in [(0, "reword the doc comment"), (1, "rename the helper")] {
             let reject = format!(
-                r#"{{"verdict":"reject","required":[{{"finding":"{finding}","path":"feature.rs","correctness":false}}]}}"#
+                r#"{{"verdict":"reject","required":[{{"finding":"{finding}","path":"feature.rs","correctness":false}}],"run_at":{{"worker":{{"effort":"max"}}}}}}"#
             );
-            let (approved, _, _) = ctx
+            let (approved, _, _, run_at) = ctx
                 .split_reject("implement", 1, ordinal, Some(&round), reject)
                 .unwrap();
-            assert!(
-                approved,
+            assert_eq!(
+                (approved, run_at),
+                (true, RunAtMap::default()),
                 "ordinal {ordinal}'s wording-only reject converges"
             );
         }
@@ -37611,6 +38148,669 @@ stage "implement" adjudicator "adj" failed
             "sonnet",
             "the remediation attempt's stamp advanced exactly one rung"
         );
+    }
+
+    /// A stage's agent is its persona with the stage's choice for that agent id laid over it, and
+    /// the persona unchanged where the stage holds none, another agent's choice included. A
+    /// chosen model replaces the persona's model and its ladder, and the launch falls back to at
+    /// most three models: the later chosen ones, with a place kept for the model the persona runs
+    /// the attempt on, then that model, then the persona's own fallback where a place is left. A
+    /// chosen effort replaces the persona's. Each row compares the whole definition, so a field
+    /// no choice names stands. An id no agent defines is refused, naming the stage, the role and
+    /// the id.
+    #[test]
+    fn stage_agent_lays_the_stages_choice_over_the_persona() {
+        type Models = &'static [&'static str];
+        // The fields a choice can move: model, model ladder, fallback models, effort, chooser.
+        type Runs = (
+            &'static str,
+            Models,
+            &'static str,
+            &'static str,
+            &'static str,
+        );
+        const BY: &str = "plan/implementer#0: hard";
+        const OWN: Runs = ("own", &[], "spare", "low", "");
+        const ALONE: Runs = ("own", &[], "", "low", "");
+        const COMMA: Runs = ("own", &[], "x,y", "low", "");
+        const RUNGS: Runs = ("own", &["r0", "r1", "r2"], "spare", "low", "");
+        const BARE: Runs = ("", &[], "", "low", "");
+        const SPARE: Runs = ("", &[], "spare", "low", "");
+        let defined = |(model, ladder, fallback, effort, chooser): Runs| AgentDef {
+            model: model.into(),
+            model_ladder: ladder.iter().map(|rung| rung.to_string()).collect(),
+            fallback_model: fallback.into(),
+            effort: effort.into(),
+            chooser: chooser.into(),
+            tools: vec!["Read".into()],
+            max_wall_clock: Some(60),
+            ..agent_with_prompt("worker", "Build it.")
+        };
+        // What an agent chosen to run on `a` first, at no stated effort, runs at.
+        let on_a = |fallback| -> Runs { ("a", &[], fallback, "low", BY) };
+        // (persona, attempt, chosen models, chosen effort, what the chosen agent runs at)
+        let rows: [(Runs, u32, Models, &str, Runs); 18] = [
+            // Models only, effort only, with and without a ladder, then both.
+            (OWN, 0, &["a"], "", on_a("own,spare")),
+            (OWN, 0, &[], "high", ("own", &[], "spare", "high", BY)),
+            (
+                RUNGS,
+                1,
+                &[],
+                "high",
+                (RUNGS.0, RUNGS.1, RUNGS.2, "high", BY),
+            ),
+            (OWN, 0, &["a"], "high", ("a", &[], "own,spare", "high", BY)),
+            // A persona's place holds its ladder's rung for the attempt, then its last rung.
+            (RUNGS, 0, &["a"], "", on_a("r0,spare")),
+            (RUNGS, 1, &["a"], "", on_a("r1,spare")),
+            (RUNGS, 3, &["a"], "", on_a("r2,spare")),
+            // A persona with no fallback, with no model, and with only a fallback.
+            (ALONE, 0, &["a"], "", on_a("own")),
+            (BARE, 0, &["a"], "", on_a("")),
+            (SPARE, 0, &["a"], "", on_a("spare")),
+            // The persona's fallback takes a place left; its model's place is always kept.
+            (OWN, 0, &["a", "b"], "", on_a("b,own,spare")),
+            (OWN, 0, &["a", "b", "c"], "", on_a("b,c,own")),
+            (OWN, 0, &["a", "b", "c", "d"], "", on_a("b,c,own")),
+            // With no persona model, three chosen models fit.
+            (SPARE, 0, &["a", "b", "c"], "", on_a("b,c,spare")),
+            (SPARE, 0, &["a", "b", "c", "d", "e"], "", on_a("b,c,d")),
+            // An empty model takes no place, a repeated one does, and a comma splits none.
+            (OWN, 0, &["a", "", "b", "c"], "", on_a("b,c,own")),
+            (OWN, 0, &["a", "own", "a"], "", on_a("own,a,own")),
+            (COMMA, 0, &["a", "b"], "", on_a("b,own,x,y")),
+        ];
+        let (store, driver) = (Store::open(":memory:").unwrap(), Stub::new());
+        let deps = stub_deps(&store, &driver, Vec::new());
+        let stage = |run_at| Stage {
+            name: "s".into(),
+            run_at,
+            ..Default::default()
+        };
+        for (persona, attempt, models, effort, chosen) in rows {
+            let mut cfg = Config::default();
+            cfg.agents.insert("worker".into(), defined(persona));
+            let ctx = RunCtx::for_test(&cfg, &deps);
+            let choice = run_at(models, effort, "hard", "plan/implementer#0");
+            for (held, expected) in [
+                (run_at_map([("worker", choice.clone())]), chosen),
+                (run_at_map([("lens", choice)]), persona),
+                (run_at_map([]), persona),
+            ] {
+                let case = format!("{persona:?} at attempt {attempt}, holding {held:?}");
+                let found = ctx.stage_agent(&stage(held), "agent", "worker", attempt);
+                let expected = defined(expected);
+                assert_eq!(
+                    format!("{:#?}", found.unwrap()),
+                    format!("{expected:#?}"),
+                    "{case}"
+                );
+            }
+        }
+        let ghost = run_at(&["a"], "high", "hard", "plan/implementer#0");
+        let cfg = Config::default();
+        let found = RunCtx::for_test(&cfg, &deps).stage_agent(
+            &stage(run_at_map([("ghost", ghost)])),
+            "lens",
+            "ghost",
+            0,
+        );
+        assert_eq!(
+            found.map(|a| a.id).map_err(|e| e.0),
+            Err(r#"stage "s" references unknown lens "ghost""#.to_string())
+        );
+    }
+
+    /// Every unit spawn launches at the choice its own stage holds for its agent, at each place
+    /// that looks the agent up: the implementer, its test author, each reviewer, an attempt's
+    /// conflict resolver and every speculation lane, with each lane's test author and the
+    /// winner's reviewers. A spawn of a stage that holds no choice launches its persona, though
+    /// the unit's choices name the same agent: the planner, and the reviewers of the
+    /// plan-critique gate and of an authored review stage. Each persona declares a ladder, so the
+    /// rung among a launch's fallback models is the attempt its agent was looked up for. Every
+    /// recorded model alias is the model its spawn launched on.
+    #[test]
+    fn a_unit_spawn_launches_at_its_stages_choice_and_any_other_at_its_persona() {
+        const PLANNER: &str = "plan/implementer#0";
+        const IDS: [&str; 6] = ["planner", "worker", "author", "lens", "adversary", "judge"];
+        let choices = run_at_map(IDS.map(|id| {
+            let pick = format!("{id}-pick");
+            (id, run_at(&[&pick], "high", &format!("{id} fits"), PLANNER))
+        }));
+        let persona = |id: &str, attempt: u32| launched_at(id, attempt, &RunAtMap::default());
+        let chosen = |id: &str, attempt: u32| launched_at(id, attempt, &choices);
+        let with_personas = |mut cfg: Config| {
+            declare_test_author(&mut cfg, "author");
+            for id in IDS {
+                cfg.agents.insert(id.into(), laddered(id));
+            }
+            cfg.workflow.defaults.review =
+                crate::test_support::panel_of(&["lens"], "adversary", "judge");
+            cfg
+        };
+        // Each spawn of the run with what its agent launches as, then each recorded model alias
+        // with the key of the event it is stamped on.
+        let launches_of = |cfg: &Config, store: &Store, repo: &str, criteria, driver: &Stub| {
+            let deps = Deps {
+                run_branch: branch_of(repo),
+                repo: repo.into(),
+                ..stub_deps(store, driver, criteria)
+            };
+            run_isolated(cfg, &deps).unwrap();
+            let log = run_log(store);
+            let stamped = log.iter().filter_map(|e| {
+                let alias = e.meta.get(META_MODEL_ALIAS)?;
+                Some((e.meta[META_REPLAY_KEY].clone(), alias.clone()))
+            });
+            (snapshot(&driver.launched), stamped.collect::<Vec<_>>())
+        };
+        // `launches`, then for each `(event key, spawn)` of `stamps` the model that spawn
+        // launches on.
+        let expected = |launches: Vec<(&str, Launched)>, stamps: &[(&str, &str)]| {
+            let launches = launches.into_iter().map(|(id, l)| (id.to_string(), l));
+            let launches = launches.collect::<BTreeMap<_, _>>();
+            let stamps = stamps.iter();
+            let stamps = stamps.map(|(key, id)| (key.to_string(), launches[*id][0].clone()));
+            let stamps = stamps.collect::<Vec<_>>();
+            (launches, stamps)
+        };
+
+        // The planner's unit `u`, rejected once. During its second review the run branch takes
+        // `rival`, which adds `u`'s own file, so `u`'s merge conflicts at attempt 1.
+        let repo = temp_git_project_with_commit();
+        let repo_path = repo.path().to_str().unwrap().to_string();
+        run_git(&repo_path, &["checkout", "-q", "-b", "rival"]);
+        std::fs::write(repo.path().join("feature.rs"), "rival\n").unwrap();
+        run_git(&repo_path, &["add", "feature.rs"]);
+        run_git(&repo_path, &["commit", "-q", "-m", "rival"]);
+        run_git(&repo_path, &["checkout", "-q", "-"]);
+        let mut cfg = with_personas(critique_cfg());
+        cfg.workflow.stages.insert(
+            "review".into(),
+            Stage {
+                name: "review".into(),
+                needs: vec!["implement".into()],
+                agents: vec!["lens".into()],
+                adjudicator: "judge".into(),
+                ..Default::default()
+            },
+        );
+        let proposal = json!({
+            "id": "u",
+            "agent": "worker",
+            "criterion": WIDGET_CRITERION,
+            "needs": ["plan-critique"],
+            "gates": ["ok"],
+            "run_at": choices.0,
+        });
+        let take_rival = ["-C", &repo_path, "merge", "-q", "--ff-only", "rival"];
+        let resolve = ["commit", "-q", "-a", "-m", "resolve"];
+        let driver = Stub {
+            emits_by_agent: HashMap::from([(
+                "planner".into(),
+                vec![(TYPE_UNIT_PROPOSED.into(), proposal)],
+            )]),
+            write_files_by_spawn_id: HashMap::from([
+                ("u/implementer#0".into(), vec!["feature.rs".into()]),
+                ("u/implementer#1".into(), vec!["second.rs".into()]),
+                ("u/implementer#1~retry1".into(), vec!["feature.rs".into()]),
+            ]),
+            git_by_spawn_id: HashMap::from([
+                (
+                    "u/adjudicator#1".into(),
+                    vec![take_rival.map(String::from).to_vec()],
+                ),
+                (
+                    "u/implementer#1~retry1".into(),
+                    vec![resolve.map(String::from).to_vec()],
+                ),
+            ]),
+            output_by_spawn_id: HashMap::from([(
+                "u/adjudicator#0".into(),
+                r#"{"verdict":"reject","reason":"again"}"#.into(),
+            )]),
+            output: r#"{"verdict":"approve"}"#.into(),
+            ..Stub::new()
+        };
+        let store = Store::open(":memory:").unwrap();
+        let criteria = vec![WIDGET_CRITERION.to_string()];
+        assert_eq!(
+            launches_of(&cfg, &store, &repo_path, criteria, &driver),
+            expected(
+                vec![
+                    (PLANNER, persona("planner", 0)),
+                    ("plan-critique/adversary#0", persona("adversary", 0)),
+                    ("plan-critique/adjudicator#0", persona("judge", 0)),
+                    ("u/implementer#0", chosen("worker", 0)),
+                    ("u/sdet-author#0", chosen("author", 0)),
+                    ("u/lens:lens#0", chosen("lens", 0)),
+                    ("u/adversary#0", chosen("adversary", 0)),
+                    ("u/adjudicator#0", chosen("judge", 0)),
+                    ("u/implementer#1", chosen("worker", 1)),
+                    ("u/sdet-author#1", chosen("author", 1)),
+                    ("u/lens:lens#1", chosen("lens", 1)),
+                    ("u/adversary#1", chosen("adversary", 1)),
+                    ("u/adjudicator#1", chosen("judge", 1)),
+                    ("u/implementer#1~retry1", chosen("worker", 1)),
+                    ("review/lens:lens#0", persona("lens", 0)),
+                    ("review/adjudicator#0", persona("judge", 0)),
+                ],
+                &[
+                    ("plan/started", PLANNER),
+                    ("plan/green#0", PLANNER),
+                    ("plan-critique/started", "plan-critique/adjudicator#0"),
+                    ("plan-critique/reviewed#0", "plan-critique/adjudicator#0"),
+                    ("u/started", "u/implementer#0"),
+                    ("u/green#0", "u/implementer#0"),
+                    ("u/verified#0", "u/implementer#0"),
+                    ("u/green#1", "u/implementer#1"),
+                    ("u/verified#1", "u/implementer#1"),
+                    ("u/reviewed#1", "u/adjudicator#1"),
+                    ("review/reviewed#0", "review/adjudicator#0"),
+                ],
+            ),
+            "a planned run",
+        );
+
+        // A speculating unit whose first entry requested lanes 0 and 1 and escalated: re-entered,
+        // its two lanes run at attempts 2 and 3, and the first of them wins.
+        let repo = temp_git_project_with_commit();
+        let repo_path = repo.path().to_str().unwrap().to_string();
+        let store = Store::open(":memory:").unwrap();
+        an_escalated_and_resumed_group(&store, &repo_path);
+        let mut cfg = with_personas(spec_cfg(2));
+        cfg.workflow.stages.get_mut("s").unwrap().run_at = choices.clone();
+        let driver = approving_speculation_stub();
+        assert_eq!(
+            launches_of(&cfg, &store, &repo_path, Vec::new(), &driver),
+            expected(
+                vec![
+                    ("s/implementer#2", chosen("worker", 2)),
+                    ("s/sdet-author#2", chosen("author", 2)),
+                    ("s/implementer#3", chosen("worker", 3)),
+                    ("s/sdet-author#3", chosen("author", 3)),
+                    ("s/lens:lens#2", chosen("lens", 2)),
+                    ("s/adversary#2", chosen("adversary", 2)),
+                    ("s/adjudicator#2", chosen("judge", 2)),
+                ],
+                &[
+                    ("s/started", "s/implementer#2"),
+                    ("s/green#2", "s/implementer#2"),
+                    ("s/verified#2", "s/implementer#2"),
+                    ("s/reviewed#2", "s/adjudicator#2"),
+                ],
+            ),
+            "a re-entered speculation group",
+        );
+    }
+
+    /// What a reject's `run_at` states decides what every later spawn of its unit launches at
+    /// until a later reject restates it, agent by agent, in the process that read the verdict
+    /// and in one that resumes the unit from the log. A red gate, a reject that states none, a
+    /// compensation and a conflicting merge repeat the choice, an agent no reject named keeps
+    /// what the planner chose for it, and an infra-fault reject's `run_at` is not taken. A
+    /// compensation repeats it too in a process that starts with the unit integrated. The next
+    /// unit launches at its personas. Each adjudicator is told what its own attempt runs at, and
+    /// the ledger holds what the rejects chose.
+    #[test]
+    fn a_rejects_choice_is_what_its_units_later_spawns_launch_at_until_another_restates_it() {
+        /// What attempt 1 meets in place of a clean pass.
+        enum Meets {
+            Nothing,
+            RedGate,
+            Conflict,
+        }
+        const RESOLVER: &str = "u/implementer#1~retry1";
+        let none = RunAtMap::default();
+        let planned = run_at_map(["worker", "lens"].map(|id| {
+            let model = format!("{id}-planned");
+            (
+                id,
+                run_at(&[&model], "medium", "fits", "plan/implementer#0"),
+            )
+        }));
+        // What the rejects state, `by` whom: a verdict line names nobody.
+        let chosen = |by: &str| {
+            run_at_map(["worker", "judge"].map(|id| {
+                let model = format!("{id}-chosen");
+                (id, run_at(&[&model], "high", "harder", by))
+            }))
+        };
+        let restated = |by: &str| run_at_map([("worker", run_at(&[], "max", "still hard", by))]);
+        let laid =
+            |maps: [&RunAtMap; 2]| RunAtMap(maps.iter().flat_map(|map| map.0.clone()).collect());
+        let folded = chosen("adjudicator");
+        let refolded = laid([&folded, &restated("adjudicator")]);
+        let (rechosen, reworked) = (laid([&planned, &folded]), laid([&planned, &refolded]));
+
+        let silent = || REJECT_FEATURE.to_string();
+        let reject = |choice: RunAtMap| {
+            let mut line: Value = serde_json::from_str(REJECT_FEATURE).unwrap();
+            line["run_at"] = json!(choice.0);
+            line.to_string()
+        };
+        let infra_fault = json!({
+            "verdict": "reject", "cause": spawn::CAUSE_INFRA_FAULT, "run_at": chosen("").0
+        });
+        // An attempt's spawns, in order.
+        let round = |unit: &str, attempt: u32| {
+            [ROLE_IMPLEMENTER, &lens_role("lens"), ROLE_ADJUDICATOR]
+                .map(|role| spawn_id(unit, role, attempt))
+                .to_vec()
+        };
+        let only = |id: &str| vec![id.to_string()];
+        let first = || (round("u", 0), &planned);
+        let last = || (round("v", 0), &none);
+
+        // (what decides the choice, the verdicts that are no approval, what attempt 1 meets, the
+        // spawns a resumed run's first process parks at, one resumed run each, every spawn in
+        // order with the choices in force for it, what the rejects chose)
+        for (case, verdicts, meets, parked, rounds, held) in [
+            (
+                "a reject with a choice",
+                vec![("u/adjudicator#0", reject(chosen("")))],
+                Meets::Nothing,
+                vec!["u/implementer#1"],
+                vec![first(), (round("u", 1), &rechosen), last()],
+                &folded,
+            ),
+            (
+                "a red gate after it",
+                vec![("u/adjudicator#0", reject(chosen("")))],
+                Meets::RedGate,
+                vec!["u/implementer#2"],
+                vec![
+                    first(),
+                    (only("u/implementer#1"), &rechosen),
+                    (round("u", 2), &rechosen),
+                    last(),
+                ],
+                &folded,
+            ),
+            (
+                "a reject with none",
+                vec![
+                    ("u/adjudicator#0", reject(chosen(""))),
+                    ("u/adjudicator#1", silent()),
+                ],
+                Meets::Nothing,
+                vec!["u/implementer#2"],
+                vec![
+                    first(),
+                    (round("u", 1), &rechosen),
+                    (round("u", 2), &rechosen),
+                    last(),
+                ],
+                &folded,
+            ),
+            (
+                "a second reject restating one id",
+                vec![
+                    ("u/adjudicator#0", reject(chosen(""))),
+                    ("u/adjudicator#1", reject(restated(""))),
+                ],
+                Meets::Nothing,
+                vec!["u/implementer#2"],
+                vec![
+                    first(),
+                    (round("u", 1), &rechosen),
+                    (round("u", 2), &reworked),
+                    last(),
+                ],
+                &refolded,
+            ),
+            (
+                "an infra-fault reject naming a choice",
+                vec![
+                    ("u/adjudicator#0", infra_fault.to_string()),
+                    ("u/adjudicator#0~retry3", silent()),
+                ],
+                Meets::Nothing,
+                vec!["u/implementer#1"],
+                vec![
+                    first(),
+                    (
+                        vec![
+                            spawn_retry_id("u", &lens_role("lens"), 0, 3),
+                            spawn_retry_id("u", ROLE_ADJUDICATOR, 0, 3),
+                        ],
+                        &planned,
+                    ),
+                    (round("u", 1), &planned),
+                    last(),
+                ],
+                &none,
+            ),
+            (
+                "a compensation revert after a choice",
+                vec![
+                    ("u/adjudicator#0", reject(chosen(""))),
+                    (
+                        "v/adjudicator#0",
+                        r#"{"verdict":"approve","compensate":"u"}"#.to_string(),
+                    ),
+                ],
+                Meets::Nothing,
+                vec!["u/implementer#2", "v/implementer#0"],
+                vec![
+                    first(),
+                    (round("u", 1), &rechosen),
+                    last(),
+                    (round("u", 2), &rechosen),
+                ],
+                &folded,
+            ),
+            (
+                "a latest failure with no choice after one with a choice",
+                vec![
+                    ("u/adjudicator#0", reject(chosen(""))),
+                    ("u/adjudicator#2", silent()),
+                ],
+                Meets::RedGate,
+                vec!["u/implementer#3"],
+                vec![
+                    first(),
+                    (only("u/implementer#1"), &rechosen),
+                    (round("u", 2), &rechosen),
+                    (round("u", 3), &rechosen),
+                    last(),
+                ],
+                &folded,
+            ),
+            (
+                "an approved merge that conflicts",
+                vec![("u/adjudicator#0", reject(chosen("")))],
+                Meets::Conflict,
+                vec![RESOLVER],
+                vec![
+                    first(),
+                    (round("u", 1), &rechosen),
+                    (only(RESOLVER), &rechosen),
+                    last(),
+                ],
+                &folded,
+            ),
+        ] {
+            let spawns = rounds
+                .iter()
+                .flat_map(|(ids, choices)| ids.iter().map(move |id| (id.as_str(), *choices)));
+            let launches = spawns
+                .clone()
+                .map(|(id, choices)| {
+                    let agent = match spawn::spawn_role(id) {
+                        ROLE_IMPLEMENTER => "worker",
+                        ROLE_ADJUDICATOR => "judge",
+                        _ => "lens",
+                    };
+                    (id.to_string(), launched_at(agent, attempt_of(id), choices))
+                })
+                .collect::<Vec<_>>();
+            let told = spawns
+                .filter(|(id, _)| spawn::spawn_role(id) == ROLE_ADJUDICATOR)
+                .map(|(_, choices)| {
+                    next_attempt_text(
+                        "worker, lens, judge",
+                        &choices_text(choices),
+                        HOST_MODELS_STATED,
+                    )
+                })
+                .collect::<Vec<_>>();
+            let resumed = parked.iter().map(|&park| {
+                let cut = launches.iter().position(|(id, _)| id == park).unwrap();
+                (
+                    format!("resumed at {park}"),
+                    vec![(Some(park), &launches[..=cut]), (None, &launches[cut..])],
+                )
+            });
+            // Each process of the run: the spawn it parks at, and what it launches.
+            let live = ("live".to_string(), vec![(None, &launches[..])]);
+            for (leg, processes) in std::iter::once(live).chain(resumed) {
+                let repo = temp_git_project_with_commit();
+                let repo_path = repo.path().to_str().unwrap().to_string();
+                let mut writes =
+                    HashMap::from([(spawn_id("v", ROLE_IMPLEMENTER, 0), vec!["v.rs".to_string()])]);
+                for attempt in 0..4 {
+                    let file = format!("u-{attempt}.rs");
+                    writes.insert(spawn_id("u", ROLE_IMPLEMENTER, attempt), vec![file]);
+                }
+                let mut git = HashMap::new();
+                match meets {
+                    Meets::Nothing => {}
+                    // The gate is red while `red.rs` stands without attempt 2's file.
+                    Meets::RedGate => writes
+                        .get_mut("u/implementer#1")
+                        .unwrap()
+                        .push("red.rs".into()),
+                    // During attempt 1's review the run branch takes `rival`, which adds attempt
+                    // 0's file.
+                    Meets::Conflict => {
+                        run_git(&repo_path, &["checkout", "-q", "-b", "rival"]);
+                        std::fs::write(repo.path().join("u-0.rs"), "rival\n").unwrap();
+                        run_git(&repo_path, &["add", "u-0.rs"]);
+                        run_git(&repo_path, &["commit", "-q", "-m", "rival"]);
+                        run_git(&repo_path, &["checkout", "-q", "-"]);
+                        let take_rival = ["-C", &repo_path, "merge", "-q", "--ff-only", "rival"];
+                        let resolve = ["commit", "-q", "-a", "-m", "resolve"];
+                        for (id, args) in
+                            [("u/adjudicator#1", &take_rival[..]), (RESOLVER, &resolve)]
+                        {
+                            let args = args.iter().map(|arg| arg.to_string()).collect();
+                            git.insert(id.to_string(), vec![args]);
+                        }
+                        writes.insert(RESOLVER.to_string(), vec!["u-0.rs".into()]);
+                    }
+                }
+                let unit = |name: &str, needs: &[&str], run_at: &RunAtMap| Stage {
+                    run_at: run_at.clone(),
+                    ..fan_out_stage(name, needs, &["ok"])
+                };
+                let mut cfg = workflow_cfg(
+                    &[],
+                    &[("ok", "[ ! -e red.rs ] || [ -e u-2.rs ]")],
+                    vec![unit("u", &[], &planned), unit("v", &["u"], &none)],
+                );
+                for id in ["worker", "lens", "judge"] {
+                    cfg.agents.insert(id.into(), laddered(id));
+                }
+                cfg.workflow.defaults.review =
+                    crate::test_support::panel_of(&["lens"], "", "judge");
+                // One more than the failures of the case with the most.
+                cfg.workflow.defaults.max_retries = 4;
+                let store = Store::open(":memory:").unwrap();
+                let (mut prompts, mut units) = (Vec::new(), BTreeMap::new());
+                for (park, expected) in processes {
+                    let driver = Stub {
+                        park_spawn_ids: park.map(String::from).into_iter().collect(),
+                        write_files_by_spawn_id: writes.clone(),
+                        git_by_spawn_id: git.clone(),
+                        output_by_spawn_id: verdicts
+                            .iter()
+                            .map(|(id, verdict)| (id.to_string(), verdict.clone()))
+                            .collect(),
+                        output: r#"{"verdict":"approve"}"#.into(),
+                        ..Stub::new()
+                    };
+                    let mut deps = Deps {
+                        run_branch: branch_of(&repo_path),
+                        repo: repo_path.clone(),
+                        ..stub_deps(&store, &driver, Vec::new())
+                    };
+                    deps.spawn_host.offered = Some(host_models());
+                    units = run_isolated(&cfg, &deps).unwrap().units;
+                    let launched = snapshot(&driver.launched);
+                    assert_eq!(
+                        driver
+                            .spawn_ids()
+                            .into_iter()
+                            .map(|id| (id.clone(), launched[&id].clone()))
+                            .collect::<Vec<_>>(),
+                        expected,
+                        "{case}, {leg}"
+                    );
+                    prompts.extend(driver.prompts_for("judge"));
+                }
+                assert_eq!(
+                    ["u", "v"].map(|unit| (units[unit].status, &units[unit].run_at)),
+                    [
+                        (ledger::Status::Integrated, held),
+                        (ledger::Status::Integrated, &none)
+                    ],
+                    "{case}, {leg}"
+                );
+                assert_eq!(prompts.len(), told.len(), "{case}, {leg}");
+                for (prompt, text) in prompts.iter().zip(&told) {
+                    assert_eq!(
+                        (prompt.matches(text).count(), next_attempt_counts(prompt)),
+                        (1, [1; 3]),
+                        "{case}, {leg}: {text}\n{prompt}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// An adjudicator whose reject no later attempt runs at is told of no choice, though its
+    /// stage holds one and the host's models were read: a standalone review stage's, and a
+    /// speculation lane's.
+    #[test]
+    fn an_adjudicator_whose_choice_no_attempt_takes_is_told_of_none() {
+        let review = Stage {
+            name: "s".into(),
+            agents: vec!["lens".into()],
+            adjudicator: "adj".into(),
+            ..Default::default()
+        };
+        for (case, mut cfg) in [
+            (
+                "a standalone review stage",
+                workflow_cfg(&["lens", "adj"], &[], vec![review]),
+            ),
+            ("a speculation lane", spec_cfg(2)),
+        ] {
+            let stage = cfg.workflow.stages.get_mut("s").unwrap();
+            stage.run_at = run_at_map([("adj", run_at(&["m"], "high", "hard", "plan"))]);
+            let repo = temp_git_project_with_commit();
+            let repo_path = repo.path().to_str().unwrap().to_string();
+            let store = Store::open(":memory:").unwrap();
+            let driver = approving_speculation_stub();
+            let mut deps = Deps {
+                run_branch: branch_of(&repo_path),
+                repo: repo_path.clone(),
+                ..stub_deps(&store, &driver, Vec::new())
+            };
+            deps.spawn_host.offered = Some(host_models());
+            run_isolated(&cfg, &deps).unwrap();
+            assert_eq!(
+                driver
+                    .prompts_for("adj")
+                    .iter()
+                    .map(|prompt| next_attempt_counts(prompt))
+                    .collect::<Vec<_>>(),
+                [[0; 3]],
+                "{case}"
+            );
+        }
     }
 
     #[test]
@@ -38596,7 +39796,8 @@ stage "implement" adjudicator "adj" failed
     /// Assert the CANONICAL IDENTITY SURFACE of `review` (spec 120, criterion 6): the review
     /// spawns and the verdict [`review_identity`] reads equal `golden`, captured on the tree
     /// before the review panel ran as a sequence of steps, its prompt hashes re-taken over the
-    /// protocols spec 121 cut and the adjudicator's rows for its silent members.
+    /// protocols spec 121 cut, the adjudicator's rows for its silent members and the next
+    /// attempt's protocol, choice and models block spec 136 tells the adjudicator.
     fn assert_review_identity(review: crate::config::ReviewPanel, golden: &[&str]) {
         let (lines, prompts) = review_identity(review);
         assert_eq!(lines, golden, "the review task prompts:\n{prompts}");
@@ -38619,16 +39820,17 @@ stage "implement" adjudicator "adj" failed
     // The golden lines [`review_identity`] read on the tree before the review panel ran as a
     // sequence of steps (spec 120, criterion 6), each review prompt's hash re-taken once spec 121
     // cut the cadence and method clauses out of the decision and finding protocols, and each
-    // adjudicator's again once it was told each member of its roster that recorded no finding:
-    // each review spawn, then each status stamp.
+    // adjudicator's again once it was told each member of its roster that recorded no finding,
+    // and again once it was told the next attempt's protocol, its own attempt's choice and the
+    // host's models (spec 136): each review spawn, then each status stamp.
     const ARCHITECTURE_LENS_SPAWN: &str = r#"s/lens:architecture-reviewer#0 [] b7e40a3070fb1689"#;
     const SDET_LENS_SPAWN: &str = r#"s/lens:sdet#0 [] f30fefa68bbcc6e5"#;
     const ADVERSARY_SPAWN: &str =
         r#"s/adversary#0 ["lens:architecture-reviewer", "lens:sdet"] a184517608c490fb"#;
-    const ADJUDICATOR_AFTER_LENSES_AND_ADVERSARY_SPAWN: &str = r#"s/adjudicator#0 ["lens:architecture-reviewer", "lens:sdet", "adversary"] d3c6483d113965ba"#;
+    const ADJUDICATOR_AFTER_LENSES_AND_ADVERSARY_SPAWN: &str = r#"s/adjudicator#0 ["lens:architecture-reviewer", "lens:sdet", "adversary"] bf4f04733776e109"#;
     const ADJUDICATOR_AFTER_LENSES_SPAWN: &str =
-        r#"s/adjudicator#0 ["lens:architecture-reviewer", "lens:sdet"] 33454cdac45ebef8"#;
-    const ADJUDICATOR_AFTER_SDET_SPAWN: &str = r#"s/adjudicator#0 ["lens:sdet"] 58afb1ef02074b7a"#;
+        r#"s/adjudicator#0 ["lens:architecture-reviewer", "lens:sdet"] 875ef5b44c64f81e"#;
+    const ADJUDICATOR_AFTER_SDET_SPAWN: &str = r#"s/adjudicator#0 ["lens:sdet"] ffabce8091e7bd4f"#;
     const GREEN_STAMP: &str = r#""green" {"green":"implemented by worker"} Some("worker-model")"#;
     const VERIFIED_STAMP: &str = r#""verified" {} Some("worker-model")"#;
     const LIGHT_TIER_STAMP: &str = r#""review-tier" {"blast-radius":"1","empty-radius":"false","flapped":"false","high-risk-path":"","review-tier":"light","threshold":"5"} None"#;
@@ -38759,6 +39961,7 @@ stage "implement" adjudicator "adj" failed
             live_units: Mutex::new(HashMap::new()),
             compensations: Mutex::new(Vec::new()),
             compensation_feedback: Mutex::new(HashMap::new()),
+            rechosen: Mutex::new(HashMap::new()),
             compensation_attempts: Mutex::new(HashMap::new()),
             compensated_commits: Mutex::new(HashSet::new()),
             conflict_regenerate_pending: Mutex::new(HashMap::new()),
@@ -59135,6 +60338,141 @@ stage "implement" adjudicator "adj" failed
         (stages, radii)
     }
 
+    /// Each unit's row of the plan-critique prompt states the unit's choices through
+    /// `DAG_CHOICE`, one per agent id in id order with its values escaped, a part a choice leaves
+    /// unstated as `DAG_NO_CHOICE`, and a stage with no choice as `DAG_NO_CHOICE` alone.
+    #[test]
+    fn the_dag_critique_prompt_states_each_units_choices_or_that_it_has_none() {
+        const BY: &str = "plan/implementer#0";
+        // (a unit's choices, as its row states them)
+        for (choices, stated) in [
+            (vec![], "none stated"),
+            (
+                vec![("worker", run_at(&["m1", "m2"], "high", "hard", BY))],
+                r#"worker: m1, m2 at high ("hard")"#,
+            ),
+            (
+                vec![
+                    ("worker", run_at(&["m1"], "", "cheap", BY)),
+                    ("lens", run_at(&[], "low", "", BY)),
+                ],
+                r#"lens: none stated at low ("none stated"); worker: m1 at none stated ("cheap")"#,
+            ),
+            (
+                vec![(
+                    "a\"b",
+                    run_at(&["m\n1", "m\\2"], "h\"i", "{models} \"why\"\n- `u-c`:", BY),
+                )],
+                r#"a\"b: m\n1, m\\2 at h\"i ("{models} \"why\"\n- `u-c`:")"#,
+            ),
+        ] {
+            let (mut stages, radii) =
+                proposed_dag(&[("u-a", "A", &["u-b"], &["a.rs"]), ("u-b", "B", &[], &[])]);
+            stages.get_mut("u-a").unwrap().run_at = run_at_map(choices);
+            let overlap = DagOverlap::new(&stages, &radii);
+            assert_eq!(
+                build_dag_critique_prompt(&stages, &radii, &overlap, true, "", false),
+                dag_critique_prompt_stating(
+                    &[
+                        ["u-a", "A", "u-b", "1 file(s): a.rs", stated],
+                        ["u-b", "B", "none", "(none grounded)", NO_CHOICE_STATED],
+                    ],
+                    DAG_DISJOINT_OVERLAP
+                ),
+                "{stated}"
+            );
+        }
+    }
+
+    /// How many times `prompt` states each part of the [`next_attempt_text`]: the reject's
+    /// `run_at`, this attempt's choice and the host's models.
+    fn next_attempt_counts(prompt: &str) -> [usize; 3] {
+        [NEXT_ATTEMPT_CHOICE, THIS_ATTEMPT_CHOICE, host_models_lead()]
+            .map(|part| prompt.matches(part).count())
+    }
+
+    /// `adjudicator_contract` closes with `NEXT_PROTOCOL`, `CHOICE_THIS_ATTEMPT` and the facts
+    /// block when it is given a choice, and is the rest of the contract alone when it is not. A
+    /// choice's and a model's own text fills no slot.
+    #[test]
+    fn the_adjudicator_contract_states_the_next_attempts_choice_only_when_given_this_ones() {
+        let stated = run_at_map([
+            (
+                "judge",
+                run_at(&[], "low", "{models} \"why\"", "adjudicator"),
+            ),
+            (
+                "worker",
+                run_at(&["m1", "{agents}"], "high", "hard", "plan/implementer#0"),
+            ),
+        ]);
+        let slots = [host_model("{choice}", "{agents}", &["{models}"])];
+        let (none, models) = (RunAtMap::default(), host_models());
+        // (the choice the contract is given, what it states of it)
+        for (choice, told) in [
+            (None, String::new()),
+            (
+                Some((&none, &["worker"][..], None)),
+                next_attempt_text("worker", "none stated", HOST_MODELS_UNREAD),
+            ),
+            (
+                Some((&stated, &["worker", "{choice}"][..], Some(&models[..]))),
+                next_attempt_text(
+                    "worker, {choice}",
+                    "judge: none stated at low (\"{models} \\\"why\\\"\"); \
+                     worker: m1, {agents} at high (\"hard\")",
+                    HOST_MODELS_STATED,
+                ),
+            ),
+            (
+                Some((&none, &["worker"][..], Some(&slots[..]))),
+                next_attempt_text(
+                    "worker",
+                    "none stated",
+                    &format!(
+                        "{}- {{choice}}: \"{{agents}}\" (efforts: {{models}})\n",
+                        host_models_lead()
+                    ),
+                ),
+            ),
+        ] {
+            for carries_cache in [false, true] {
+                let ids: Option<Vec<String>> =
+                    choice.map(|(_, agents, _)| agents.iter().map(|id| id.to_string()).collect());
+                let given = choice
+                    .zip(ids.as_deref())
+                    .map(|((choices, _, offered), ids)| (choices, ids, offered));
+                assert_eq!(
+                    adjudicator_contract(carries_cache, given),
+                    format!(
+                        "{}{UPHELD_PROTOCOL}{UPHELD_NOTES}{REQUIRED_PROTOCOL}{told}",
+                        reviewer_discipline(carries_cache)
+                    ),
+                    "{choice:?}"
+                );
+            }
+        }
+    }
+
+    /// A planner's proposal and an adjudicator's reject state a choice in one shape and by one
+    /// replacement rule.
+    #[test]
+    fn a_proposal_and_a_reject_state_a_choice_in_one_shape_and_by_one_rule() {
+        let between = |text: &'static str, start: &str, end: &str| {
+            let from = &text[text.find(start).unwrap()..];
+            &from[..from.find(end).unwrap() + end.len()]
+        };
+        for (start, end) in [
+            ("\"run_at\":{", "in one sentence>\"}}"),
+            ("An entry replaces", "model and effort."),
+        ] {
+            assert_eq!(
+                between(crate::prompt_surface::NEXT_PROTOCOL, start, end),
+                between(crate::prompt_surface::PLAN_UNIT_PROPOSED, start, end)
+            );
+        }
+    }
+
     /// Rule 6's overlap block lists each pair of proposed units that share a file and run side
     /// by side, and no pair `needs` orders, directly or through other units. A file in the blast
     /// radius of more than half of the units, and of at least three, stands once in one common
@@ -59333,7 +60671,11 @@ stage "implement" adjudicator "adj" failed
         let driver = one_unit_critique();
         let planner = driver.planner_prompts.lock().unwrap()[0].clone();
         let id = criterion_stable_id(1, WIDGET_CRITERION);
-        let protocol = plan_protocol_text("worker", &format!("- [{id}] {WIDGET_CRITERION}"));
+        let protocol = plan_protocol_text(
+            "worker",
+            &["worker"],
+            &format!("- [{id}] {WIDGET_CRITERION}"),
+        );
         assert_eq!(
             planner
                 .rsplit_once(emit_protocol().as_str())
@@ -61280,6 +62622,13 @@ stage "implement" adjudicator "adj" failed
             re_plan_prompt.contains("use a NEW unit-id ONLY for a genuinely"),
             "the re-emit directive must reserve a NEW id for a genuinely new/split unit; got:\n{re_plan_prompt}"
         );
+        // ...and what each kind of re-emit does to the choices the unit holds.
+        for rule in REPLAN_CHOICE_RULES {
+            assert!(
+                re_plan_prompt.contains(rule),
+                "the re-emit directive must state {rule:?}; got:\n{re_plan_prompt}"
+            );
+        }
     }
 
     /// A driver that answers the PLANNER (emitting a shared-blast-radius split in the
@@ -61606,21 +62955,47 @@ stage "implement" adjudicator "adj" failed
         use crate::prompt_surface_fixtures::{assert_renders, GroupPicks};
         let picks = GroupPicks::new(crate::prompt_surface::prompt_groups());
         let plan = |names: &[&str]| picks.rendered("conductor::render_plan_protocol", names);
-        let plan_body = plan(&[
-            "PLAN_ROLE",
-            "PLAN_SPLIT_ID_ECHO",
-            "PLAN_PAIRING",
-            "PLAN_COPY_TEXT",
-            "PLAN_REAL_SPLIT",
-            "PLAN_UNIT_PROPOSED",
-            "PLAN_UNMATCHED",
-            "PLAN_CRITERIA_LEAD",
-        ]);
+        let plan_body = |told: &[&str]| {
+            plan(
+                &[
+                    &[
+                        "PLAN_ROLE",
+                        "PLAN_SPLIT_ID_ECHO",
+                        "PLAN_PAIRING",
+                        "PLAN_COPY_TEXT",
+                        "PLAN_REAL_SPLIT",
+                        "PLAN_UNIT_PROPOSED",
+                    ],
+                    told,
+                    &["PLAN_UNMATCHED", "PLAN_CRITERIA_LEAD"],
+                ]
+                .concat(),
+            )
+        };
+        let offered = |efforts: &[&str]| [host_model("{value}", "{description}", efforts)];
         let criterion = format!(
             "- [{}] {{criterion}}",
             criterion_stable_id(1, "{criterion}")
         );
         let adjudicator = |names: &[&str]| picks.rendered("conductor::adjudicator_contract", names);
+        let agents = ["{agents}".to_string()];
+        let choice = run_at_map([("{agent}", run_at(&["{models}"], "{effort}", "{why}", ""))]);
+        let chosen_for = |told: &[&str]| {
+            adjudicator(
+                &[
+                    &[
+                        "REVIEWER_DISCIPLINE",
+                        "UPHELD_PROTOCOL",
+                        "UPHELD_NOTES",
+                        "REQUIRED_PROTOCOL",
+                        "NEXT_PROTOCOL",
+                        "CHOICE_THIS_ATTEMPT",
+                    ],
+                    told,
+                ]
+                .concat(),
+            )
+        };
         let review = |names: &[&str]| picks.rendered("conductor::review_protocol", names);
         let notes = |names: &[&str]| picks.rendered("conductor::notes_block", names);
         let note = |id: &str, about: &[&str], summary: &str| RunNote {
@@ -61666,17 +63041,50 @@ stage "implement" adjudicator "adj" failed
             ),
             (
                 "the plan protocol with no criterion",
-                render_plan_protocol("{implementer}", &[]),
-                fill(&plan_body, &[("criteria", &plan(&["PLAN_NO_CRITERIA"]))]),
+                render_plan_protocol("{implementer}", &[], None, &[]),
+                fill(
+                    &plan_body(&["HOST_MODELS_UNKNOWN"]),
+                    &[("criteria", &plan(&["PLAN_NO_CRITERIA"]))],
+                ),
             ),
             (
                 "the plan protocol with a criterion",
-                render_plan_protocol("{implementer}", &["{criterion}".to_string()]),
-                fill(&plan_body, &[("criteria", &criterion)]),
+                render_plan_protocol("{implementer}", &[], None, &["{criterion}".to_string()]),
+                fill(
+                    &plan_body(&["HOST_MODELS_UNKNOWN"]),
+                    &[("criteria", &criterion)],
+                ),
+            ),
+            (
+                "the plan protocol with a unit's agent id",
+                render_plan_protocol("{implementer}", &["{agents}".to_string()], None, &[]),
+                fill(
+                    &plan_body(&["PLAN_UNIT_AGENTS", "HOST_MODELS_UNKNOWN"]),
+                    &[("criteria", &plan(&["PLAN_NO_CRITERIA"]))],
+                ),
+            ),
+            (
+                "the plan protocol with an offered model",
+                render_plan_protocol("{implementer}", &[], Some(&offered(&["{efforts}"])), &[]),
+                fill(
+                    &plan_body(&["HOST_MODELS_LEAD", "HOST_MODEL_ROW"]),
+                    &[("criteria", &plan(&["PLAN_NO_CRITERIA"]))],
+                ),
+            ),
+            (
+                "the plan protocol with an offered model that states no effort",
+                render_plan_protocol("{implementer}", &[], Some(&offered(&[])), &[]),
+                fill(
+                    &plan_body(&["HOST_MODELS_LEAD", "HOST_MODEL_ROW"]),
+                    &[
+                        ("efforts", &plan(&["HOST_MODEL_NO_EFFORTS"])),
+                        ("criteria", &plan(&["PLAN_NO_CRITERIA"])),
+                    ],
+                ),
             ),
             (
                 "the adjudicator contract of a spawn carrying a build cache",
-                adjudicator_contract(true),
+                adjudicator_contract(true, None),
                 adjudicator(&[
                     "REVIEWER_DISCIPLINE",
                     "REVIEWER_BUILD_CACHE",
@@ -61687,13 +63095,43 @@ stage "implement" adjudicator "adj" failed
             ),
             (
                 "the adjudicator contract of a spawn carrying none",
-                adjudicator_contract(false),
+                adjudicator_contract(false, None),
                 adjudicator(&[
                     "REVIEWER_DISCIPLINE",
                     "UPHELD_PROTOCOL",
                     "UPHELD_NOTES",
                     "REQUIRED_PROTOCOL",
                 ]),
+            ),
+            (
+                "the adjudicator contract of an attempt with no choice",
+                adjudicator_contract(false, Some((&RunAtMap::default(), &agents, None))),
+                fill(
+                    &chosen_for(&["HOST_MODELS_UNKNOWN"]),
+                    &[("choice", &adjudicator(&["DAG_NO_CHOICE"]))],
+                ),
+            ),
+            (
+                "the adjudicator contract of an attempt with a choice and an offered model",
+                adjudicator_contract(
+                    false,
+                    Some((&choice, &agents, Some(&offered(&["{efforts}"])))),
+                ),
+                fill(
+                    &chosen_for(&["HOST_MODELS_LEAD", "HOST_MODEL_ROW"]),
+                    &[("choice", &adjudicator(&["DAG_CHOICE"]))],
+                ),
+            ),
+            (
+                "the adjudicator contract with an offered model that states no effort",
+                adjudicator_contract(false, Some((&choice, &agents, Some(&offered(&[]))))),
+                fill(
+                    &chosen_for(&["HOST_MODELS_LEAD", "HOST_MODEL_ROW"]),
+                    &[
+                        ("choice", &adjudicator(&["DAG_CHOICE"])),
+                        ("efforts", &adjudicator(&["HOST_MODEL_NO_EFFORTS"])),
+                    ],
+                ),
             ),
             (
                 "the finding protocol of a spawn carrying a build cache",
@@ -62529,9 +63967,11 @@ stage "implement" adjudicator "adj" failed
 
     /// Spec 121, criterion 16: over the placeholder fixture the plan-critique prompt and the
     /// re-plan lead are their registry groups concatenated in registry order, on each branch: a
-    /// first plan under no cap whose one unit owns no criterion, needs and radius and overlaps
-    /// none, one whose criterion holds a quote and a backslash, filled trimmed and escaped, a
-    /// re-plan under a cap whose two units hold each and overlap under the partition rule, its
+    /// first plan under no cap whose one unit owns no criterion, needs, radius and choice and
+    /// overlaps none, one whose unit states a choice, its slots filled, one whose criterion
+    /// holds a quote and a backslash, filled trimmed and escaped, a
+    /// re-plan under a cap whose two units hold a criterion, needs and a radius, state no choice
+    /// and overlap under the partition rule, its
     /// rows' lists filled into their slots, a first plan whose overlap the rule does not
     /// serialize, one whose overlapping units `needs` orders, one whose common file stands in the
     /// common row and whose lists name fewer files than they count, followed by the lookup
@@ -62552,13 +63992,15 @@ stage "implement" adjudicator "adj" failed
                 &[("spec_ambiguity", spawn::CAUSE_SPEC_AMBIGUITY)],
             )
         };
+        // Each name's row, `slots` filled; a row whose `slots` hold no choice states none.
         let unit_rows = |names: &[&str], slots: &[(&str, &str)]| {
+            let no_choice = dag(&["DAG_NO_CHOICE"]);
             names
                 .iter()
                 .map(|name| {
                     fill(
                         &dag(&["DAG_UNIT_ROW"]),
-                        &[&[("name", *name)], slots].concat(),
+                        &[&[("name", *name)], slots, &[("choice", &no_choice)]].concat(),
                     )
                 })
                 .collect::<String>()
@@ -62609,6 +64051,28 @@ stage "implement" adjudicator "adj" failed
                     "{}{}{}{}",
                     dag(&["DAG_CRITIQUE_OPENER", "DAG_UNITS_HEADER"]),
                     unit_rows(&["{name}"], &bare),
+                    dag(&["DAG_OVERLAP_DISJOINT"]),
+                    contract()
+                ),
+            ),
+            (
+                "a first plan whose unit states a choice",
+                {
+                    let (mut stages, radii) = proposed_dag(&[("{name}", "  ", &[], &[])]);
+                    stages.get_mut("{name}").unwrap().run_at = run_at_map([(
+                        "{agent}",
+                        run_at(&["{models}"], "{effort}", "{why}", "{by}"),
+                    )]);
+                    let overlap = DagOverlap::new(&stages, &radii);
+                    build_dag_critique_prompt(&stages, &radii, &overlap, true, "", false)
+                },
+                format!(
+                    "{}{}{}{}",
+                    dag(&["DAG_CRITIQUE_OPENER", "DAG_UNITS_HEADER"]),
+                    unit_rows(
+                        &["{name}"],
+                        &[bare[0], bare[1], bare[2], ("choice", &dag(&["DAG_CHOICE"]))]
+                    ),
                     dag(&["DAG_OVERLAP_DISJOINT"]),
                     contract()
                 ),

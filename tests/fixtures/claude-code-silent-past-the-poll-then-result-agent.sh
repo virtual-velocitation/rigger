@@ -8,6 +8,7 @@
 self=$(readlink "$0") || self=$0
 . "$(dirname "$self")/launch-args.sh"
 answer_version "$@"
+answer_models "$@"
 sid=$(launched_session 99999999-9999-4999-8999-999999999999 "$@")
 IFS= read -r line
 echo '{"type":"system","subtype":"init","session_id":"'"$sid"'","model":"claude-haiku-4-5","mcp_servers":[{"name":"rigger","status":"connected"}]}'

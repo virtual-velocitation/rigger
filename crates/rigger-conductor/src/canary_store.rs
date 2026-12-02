@@ -168,10 +168,11 @@ pub type ModelPins = BTreeMap<String, String>;
 
 /// Apply `pins` to a CLONE of `cfg`: every agent of every [`ReviewPanel::steps`] step of a pinned
 /// tier's kind ([`ReviewKind::tier`]) gets its `model` forced to the pinned id and `model_ladder`
-/// CLEARED (so [`AgentDef::model_for_attempt`] cannot shadow the pin - canary always spawns at
-/// attempt 0, but clearing the ladder keeps the invariant obvious by construction rather than
-/// accidental-by-attempt-number). Every other tier's agent is untouched, and so is the ORIGINAL
-/// `cfg` (and the file it was loaded from) - the pin exists for THIS run only, never persisted.
+/// CLEARED ([`AgentDef::pin_model`], so [`AgentDef::model_for_attempt`] cannot shadow the pin -
+/// canary always spawns at attempt 0, but clearing the ladder keeps the invariant obvious by
+/// construction rather than accidental-by-attempt-number). Every other tier's agent is
+/// untouched, and so is the ORIGINAL `cfg` (and the file it was loaded from) - the pin exists
+/// for THIS run only, never persisted.
 /// An unrecognized tier key (arg parsing already rejects one before this is called) matches no
 /// step and is a no-op.
 pub fn apply_model_pins(cfg: &Config, panel: &ReviewPanel, pins: &ModelPins) -> Config {
@@ -181,8 +182,7 @@ pub fn apply_model_pins(cfg: &Config, panel: &ReviewPanel, pins: &ModelPins) -> 
         for step in steps.iter().filter(|step| step.kind().tier() == tier) {
             for id in step.agents() {
                 if let Some(agent) = pinned.agents.get_mut(id) {
-                    agent.model = model_id.clone();
-                    agent.model_ladder.clear();
+                    agent.pin_model(model_id.clone());
                 }
             }
         }

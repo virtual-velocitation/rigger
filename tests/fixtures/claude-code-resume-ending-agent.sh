@@ -29,6 +29,7 @@
 self=$(readlink "$0") || self=$0
 . "$(dirname "$self")/launch-args.sh"
 answer_version "$@"
+answer_models "$@"
 sid=$(launched_session 99999999-9999-4999-8999-999999999999 "$@")
 case " $* " in
 *" --resume "*) ending=${RIGGER_TEST_RESUME_ENDING:-answer} ;;

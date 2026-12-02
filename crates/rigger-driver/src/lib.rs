@@ -9,6 +9,10 @@
 /// reports.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod claude_auth;
+/// The one reader of the models the session host offers: the value, the description and the
+/// effort levels of each.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub mod claude_models;
 /// The one reader of `claude --version`: the session host's version and whether the installed
 /// hooks need a newer one.
 #[cfg(any(feature = "store", not(feature = "core")))]

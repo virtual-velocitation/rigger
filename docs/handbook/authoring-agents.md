@@ -22,7 +22,10 @@ change needs, commit. The workflow's gates run the full battery on the commit.
 | Field | Values | Meaning |
 |---|---|---|
 | `id` | string | The name stages and review panels use to reference this agent. Convention: lowercase, hyphenated, role-shaped (`planner`, `architecture-reviewer`). |
-| `model` | `opus` \| `sonnet` \| `haiku` | The capability tier. Always an alias, never a pinned model ID - the alias resolves to the current model of that tier at spawn time, so the fleet upgrades when the driver does. See "Model tiering" below. |
+| `model` | a model the host offers, as the host names it (`opus`, say) | The model this agent runs at by default. A unit's spawn runs at the models the planner or the adjudicator chose for it, with this one tried after them; every other spawn, and a unit's agent no choice names a model for, runs at this one, except where a `rigger canary --model` pin replaces it. Where `model_ladder` is declared, its rung for the attempt runs in this one's place. Omitted, the host's default model runs. See "Model tiering" below. |
+| `model_ladder` | list of models (or omit) | The models this agent runs at across a unit's attempts: the first on attempt 0, the next on each later attempt, the last once the list is spent. Declared, it takes `model`'s place. |
+| `fallback_model` | models joined by commas (or omit) | The models the host falls back to, in order, when the one a spawn runs at is unavailable, passed as `--fallback-model`. A unit's spawn whose choice states models carries the list built from that choice instead, and the canary passes none. |
+| `effort` | an effort the host accepts (`high`, say), or omit | The effort this agent runs at by default, passed to the host as `--effort` when a spawn launches. A unit's spawn runs at the effort the planner or the adjudicator chose for it, where one was chosen. Omitted, no flag is passed and the host's default effort applies. Rigger checks nothing about the value: a number or a boolean is passed as its printed text, and a list or a mapping reads as omitted. |
 | `tools` | list of tool names | The capability allowlist. The agent physically cannot call anything not listed - this is enforcement, not advice. See [tools-and-context.md](tools-and-context.md). |
 | `isolation` | `worktree` (or omit) | `worktree` gives the agent its own git worktree on its own branch; it cannot see or corrupt another agent's files. Mandatory for anything that writes code in a fan-out. |
 | `recurse` | `true` \| `false` | Whether the agent keeps the `Agent` tool and may dispatch subagents. `false` strips every spawn tool from the grant, whatever `tools` lists. Rigger's own personas are `recurse: true` so they can fan mechanical work out to the `lookup` and `verify` helpers (see "Fanning out" below); the built-in working discipline bounds that fan-out. |
@@ -30,17 +33,25 @@ change needs, commit. The workflow's gates run the full battery on the commit.
 
 The body below the frontmatter is the agent's entire system prompt. Everything the agent knows about its job comes from three places: this prompt, the per-task assignment the conductor sends it, and the context slice it retrieves through grounding.
 
-## Model tiering: judgment on opus, mechanics on the helpers
+## Model tiering: the planner and the adjudicator choose, the persona is the default
 
-Every persona runs on `opus`, reviewers included: planning, implementing, reviewing and adjudicating are all judgment, and a unit that lands right the first time costs less than a cheap attempt that is sent back. The cheap tiers do the mechanical work, as subagents the persona dispatches:
+A persona's `model:` and `effort:` are its default. The agent that reads a task chooses what each unit spawn runs at:
 
-| Tier | Use for | Rigger examples |
-|---|---|---|
-| `opus` | Every persona: planning, implementation, each review step, adjudication | `planner`, `rust-engineer`, `architecture-reviewer`, `sdet`, `adversary`, `adjudicator` |
-| `sonnet` | One mechanical run at a time: a build, the gate battery, a test run, a reproduction | the `verify` helper |
-| `haiku` | One knowledge-graph question per node, many in parallel | the `lookup` helper |
+- **The planner** states, in each unit it proposes, the models and effort each of the unit's agents runs at, with one sentence why: a `run_at` on the `UnitProposed`, keyed by agent id (the unit's own agents, its review panel and its test author). An entry replaces that agent's earlier entry whole, and an agent a later proposal leaves out keeps its entry.
+- **The adjudicator** of a unit's attempt may choose again when it rejects the attempt: its verdict line may carry a `run_at` of the same shape, keyed by the agent ids it is shown, which decides what the unit's later spawns run at and wins over the planner's entry for each agent it names. A speculation lane's adjudicator is not asked, and the `run_at` of an infra-fault reject, or of a later-round reject that converges to an approve, is not taken. When nobody says anything (a red gate, a crash, a reject with no `run_at`), the next attempt runs at the last choice.
 
-Never hardcode a model ID (`claude-sonnet-4-6`) in an agent file. The alias is the design: when the harness maps `opus` to a newer Opus, every agent upgrades for free, and nothing rots.
+Both choose from two sources, and neither binds:
+
+- **The guidance file**, `.rigger/instructions/choosing-a-model.md`, the operator file of advice on which model and effort suit which work (see "Injecting instructions" below). Your project owns its advice; this chapter does not repeat it.
+- **The host's list**: the models the session host offers, each with its effort levels, which `rigger run` asks the host for as it starts and states to the planner and to each adjudicator it asks to choose. A host that does not answer is stated as unknown, and the run goes on.
+
+Rigger checks no choice against either: each model and effort reaches the host as written.
+
+A unit spawn launches on its first chosen model and passes the later ones as `--fallback-model`, so the host tries each in order when the one before it is unavailable. The host keeps a fixed number of fallback places, which the guidance file states. Where the persona states a model, rigger keeps one of them for it, so that model is tried after the chosen ones; a chosen model past the places is not passed. When every model on the list is unavailable, the run holds, and its fix line asks you to fix the agent's configured model, restart `rigger run` with `--rebase-definition`, then run `rigger release`. Each headless spawn's parked request and launch record name the model, fallback list and effort it was given and who chose them (the chooser with its reason, `persona` or `host default`), and a launch that falls to a fallback model writes one progress line, however often it falls.
+
+The persona's `model:`, `effort:`, `model_ladder` and `fallback_model` run every spawn no planner chooses for: the plan-stage planner, a re-plan, the plan critique, a standalone review loop's tiers and `rigger critique`. The canary runs its tiers' personas the same way but passes no fallback models, and a `rigger canary --model` pin replaces a tier's model. They also run a unit's agent no choice names, and fill what a choice leaves out: a choice of effort alone keeps the persona's model, and a choice of models alone keeps its effort. Where neither states a value, the host's default applies. The `lookup` and `verify` helpers declare their own models in their files (see "Fanning out" below).
+
+In a persona's `model:`, prefer the host's alias (`opus`, say) to a pinned model ID: the alias resolves to the host's current model of its tier at spawn time, so the default upgrades when the host does.
 
 ## Fanning out: the lookup and verify helpers
 
@@ -91,7 +102,7 @@ persona  +  built-in instructions (communication among them)  +  operator instru
 
 Only an operator file named as an entry replaces or switches it off (see the operator layer below). Because the entries in force reach every spawn, a persona file carries only role-specific text: its role, its lane, its defect classes, its output contract and the project's anchors for a built-in rule (the hand-over's gate commands and test homes, say). A rule that applies to every role belongs in the instruction layer, never copied into each persona, where the copies drift the moment one is edited.
 
-**The operator layer** is every `*.md` file in `.rigger/instructions/`, appended in filename order after the built-ins, each under a `## <file stem>` heading, except a file whose stem equals a built-in entry's name byte for byte (`communication.md`, say): with a body that is not blank it replaces that built-in's body in the built-in's own place, and with an empty or whitespace-only body it switches that built-in off, so neither the built-in nor the file is injected; either way the file is not appended. A near name (`Communication.md`, or a stem with a trailing space) replaces nothing and appends. Use a numeric prefix (`10-house.md`, `20-team.md`) to control the order. `rigger init` scaffolds the directory with a `README.md` that explains it; the README itself is never injected. In a git repository the layer is the main checkout's: the reporters below read the nearest directory holding `.rigger/workflow.yml` at or above your position, so a project set up below the repository root reports its own layer, and a worktree reports the main checkout's. Put project-wide house rules here instead of into personas, and keep each persona about its role.
+**The operator layer** is every `*.md` file in `.rigger/instructions/`, appended in filename order after the built-ins, each under a `## <file stem>` heading, except a file whose stem equals a built-in entry's name byte for byte (`communication.md`, say): with a body that is not blank it replaces that built-in's body in the built-in's own place, and with an empty or whitespace-only body it switches that built-in off, so neither the built-in nor the file is injected; either way the file is not appended. A near name (`Communication.md`, or a stem with a trailing space) replaces nothing and appends. Use a numeric prefix (`10-house.md`, `20-team.md`) to control the order. `rigger init` scaffolds the directory with a `README.md` that explains it; the README itself is never injected. `rigger init` and `rigger setup` also write `choosing-a-model.md`, an operator file of advice on choosing an agent's model and effort, where it is absent; an existing one is kept, and your project may rewrite it. In a git repository the layer is the main checkout's: the reporters below read the nearest directory holding `.rigger/workflow.yml` at or above your position, so a project set up below the repository root reports its own layer, and a worktree reports the main checkout's. Put project-wide house rules here instead of into personas, and keep each persona about its role.
 
 **Reading the composed layers.** `rigger instructions` prints exactly what your agents are held to: the three built-in entries first, each labelled with its state - `(built-in)` with its shipped body, `(replaced by .rigger/instructions/<name>.md)` with that file's body, or `(switched off by .rigger/instructions/<name>.md)` with no body - then each operator file that shadows no built-in by name, or `(none)` when no such file remains. `rigger validate` prints a warning for each built-in an operator file replaces or switches off, and still succeeds. `rigger prime` opens every session with a one-line summary of the layers in force: the built-ins in force, a replaced one marked `(replaced)` and a switched-off one left out, then the count of the operator files that shadow no built-in, or no count when there is none.
 
@@ -102,7 +113,7 @@ Only an operator file named as an entry replaces or switches it off (see the ope
 You do not have to write a fleet from scratch. [agency-agents](https://github.com/msitarzewski/agency-agents) (MIT) is a collection of 200+ specialized agent definitions - engineering, testing, security, design, and a dozen other divisions - in the same Markdown-with-YAML-frontmatter shape Rigger reads. To adopt one:
 
 1. Copy the `.md` file into `.rigger/agents/` and rename its identity field to Rigger's `id:` (lowercase, hyphenated, role-shaped).
-2. Decide the five frontmatter fields deliberately for YOUR loop: pick the `model` tier by the judgment the role needs (see "Model tiering" above), narrow `tools` to the minimum the role requires (reviewers get read-only), add `isolation: worktree` to anything that writes code in a fan-out, and grant `Agent` with `recurse: true` so the agent can dispatch the helpers.
+2. Decide the frontmatter fields deliberately for YOUR loop: set the default `model` and `effort` by the judgment the role needs, which the planner and the adjudicator may replace for a unit's spawns (see "Model tiering" above), narrow `tools` to the minimum the role requires (reviewers get read-only), add `isolation: worktree` to anything that writes code in a fan-out, and grant `Agent` with `recurse: true` so the agent can dispatch the helpers.
 3. Keep the body's role and workflow; strip platform-specific instructions that assume a particular editor or chat UI, and any rule the built-in layer already carries.
 4. `rigger validate` confirms the fleet loads; a workflow stage can then reference the agent by `id`.
 
@@ -110,7 +121,7 @@ Treat imported prompts as first drafts: the checklist below applies to them the 
 
 ## Checklist for a new agent
 
-1. Write `.rigger/agents/<id>.md` with the five frontmatter fields decided deliberately (tier? tools? isolation? recursion?).
+1. Write `.rigger/agents/<id>.md` with its frontmatter fields decided deliberately (default model and effort? tools? isolation? recursion?).
 2. Prompt: role + lane + out-of-lane, success definition, evidence rule, defect classes, memory verbs, output contract, forbidden cheats.
 3. `rigger validate` - catches schema errors and dangling references.
 4. Reference the `id` from a workflow stage or review panel ([authoring-loops.md](authoring-loops.md)).

@@ -1,7 +1,8 @@
 //! Spec 120, THE CRITIQUE METHOD IS THE PERSONA'S, at the periphery: a project the real
 //! `rigger init` scaffolds, driven through its own plan-critique gate by a real `rigger run`, each
-//! spawn answered by the fake host: the planner records its proposal through `rigger emit --spawn`,
-//! and every other spawn's answer is its session's result.
+//! spawn answered by the fake host: the planner and its first re-plan each record a proposal through
+//! `rigger emit --spawn`, the second re-plan fails, and every other spawn's answer is its session's
+//! result.
 //!
 //! The conductor's and the binary's own tests pin the DAG critique prompt over a stub driver and
 //! the scaffold templates as text. What they cannot see is what this file pins: that `rigger init`
@@ -21,28 +22,44 @@
 //! run serves the plan's planner and its re-plan that planner composed, then a task closing with
 //! the protocol's framing and contract alone and stating none of the policy.
 //!
+//! Spec 136, THE PLANNER STATES EACH AGENT'S CHOICE, over the same gate: the conductor's tests fold
+//! proposals they append, render the critique prompt over stages they build and look for rules in
+//! the task a stub driver's re-plan receives. What this file adds is that a proposal's `run_at`
+//! reaches the log through the real record courier as the planner wrote it, that the re-plan's task
+//! opens with the reject and the whole re-emit contract, `run_at` included, that each round's
+//! adversary and adjudicator are served the choices the run took from the proposal and then from
+//! the refine the reject drives, and that a second `rigger run` over the same store, the hold the
+//! failed re-plan left released, serves the third round the choices the log holds.
+//!
 //! The critique rows are each round's adversary and adjudicator: the first round's for the prompt
-//! no reject precedes, the re-plan round's for the prompt that opens with the reject. Each task is
-//! compared as the headless host frames it ([`framed`]), and each system prompt with its trailing
-//! newlines trimmed, as the fake host reads its file. Every run is minted through
-//! `run_store::start_fresh` and adopted by `rigger run`. The driven workflow differs from what the
-//! verb wrote only in its pinned grounder.
+//! no reject precedes, the re-plan round's for the prompt that opens with the reject. Of the third
+//! round's tasks, only the adjudicator's is compared, from the gate's framing on, below the lines
+//! the reject opens it with. Each task is compared as the headless host frames it ([`framed`]), and
+//! each system prompt with its trailing newlines trimmed, as the fake host reads its file. Every run
+//! is minted through `run_store::start_fresh` and adopted by `rigger run`. The driven workflow
+//! differs from what the verb wrote only in its pinned grounder.
 
 use crate::common;
 
 use common::cli::{
-    emit_unit_proposed, loaded_config, rigger_file, run_on_arms, run_rigger_envs_ok, run_rigger_ok,
-    temp_repoless_project, widget_unit, with_run_store,
+    emit_unit_proposed, loaded_config, read_run_events, rigger_file, run_on_arms_beside,
+    run_rigger_envs_ok, run_rigger_ok, temp_repoless_project, widget_unit, with_run_store,
 };
 use common::fixtures::{
-    assert_holds_its_critique_method, composed_system_prompt, critique_method_by_persona,
-    critique_reject, dag_critique_prompt, markdown_section, plan_protocol_text, policy_counts,
-    read_text, served_task, stand_in_launches, DAG_DISJOINT_OVERLAP, DAG_PRIOR_REJECT_HEADER,
-    RECORD_EACH_LAUNCH, WHEN_YOU_CRITIQUE_HEADING, WIDGET_CRITERION, WIDGET_UNIT,
+    assert_holds_its_critique_method, critique_method_by_persona, critique_reject,
+    dag_critique_prompt_stating, markdown_section, payloads_of_type, persona, plan_protocol_text,
+    policy_counts, read_text, scaffolded_operator_layer, served_task, stand_in_launches,
+    DAG_DISJOINT_OVERLAP, DAG_PRIOR_REJECT_HEADER, NO_CHOICE_STATED, RECORD_EACH_LAUNCH,
+    REPLAN_CHOICE_RULES, WHEN_YOU_CRITIQUE_HEADING, WIDGET_CRITERION, WIDGET_UNIT,
 };
 use common::repo::repo_text;
+use rigger::conductor::TYPE_UNIT_PROPOSED;
 use rigger::driver::claude_code::framed;
+use rigger::run::HOLD_BY_OPERATOR;
+use rigger::run_store::{release_hold, start_fresh};
+use serde_json::{json, Value};
 use std::path::Path;
+use std::time::SystemTime;
 
 /// The agent the scaffolded workflow's implement template fans out to.
 const WORKER: &str = "implementer";
@@ -80,6 +97,13 @@ fn agent_text(root: &Path, file: &str) -> String {
     read_text(&rigger_file(root, &format!("agents/{file}")))
 }
 
+/// The system prompt a spawn of the agent defined by `agent_file` receives in a project `rigger
+/// init` scaffolded: the persona it parses to, composed with the built-in layer and the operator
+/// layer the verb wrote.
+fn scaffolded_system_prompt(agent_file: &str) -> String {
+    rigger::instructions::compose(&persona(agent_file), &scaffolded_operator_layer())
+}
+
 /// Rewrite the first `from` in `root`'s workflow as `to`; the workflow `rigger init` wrote holds
 /// `from`.
 fn rewrite_the_workflow(root: &Path, from: &str, to: &str) {
@@ -112,40 +136,42 @@ const GATE_SPAWNS: [&str; 4] = [
     "adjudicator#1",
 ];
 
-/// The arm answering every spawn of a gate that rejects twice on `reject`, each launch on record
-/// ([`RECORD_EACH_LAUNCH`]): the plan's planner and its first re-plan propose the widget unit, each
-/// adversary reviews, and each round's adjudicator answers `reject`. Any other spawn, the second
-/// re-plan first, fails, which ends the run there.
-fn gate_arm(reject: &str) -> String {
+/// The arm answering every spawn of a gate that rejects each round on `reject`, each launch on
+/// record ([`RECORD_EACH_LAUNCH`]): the planner spawn each of `proposals` names records its unit,
+/// each adversary reviews, and each round's adjudicator answers `reject`. Any other spawn, a
+/// planner's that `proposals` does not name among them, fails.
+fn gate_arm(proposals: &[(&str, &Value)], reject: &str) -> String {
+    let planners: String = proposals
+        .iter()
+        .map(|(spawn, unit)| {
+            let propose = emit_unit_proposed(unit);
+            format!("      {spawn})\n{propose}    echo \"proposed the DAG\" ;;\n")
+        })
+        .collect();
     format!(
         r#"  *)
 {RECORD_EACH_LAUNCH}    case "$RIGGER_SPAWN" in
-      plan/implementer#0|plan/replan#1)
-{propose}    echo "proposed the DAG" ;;
-      plan-critique/adversary#*) echo "{REVIEWED}" ;;
+{planners}      plan-critique/adversary#*) echo "{REVIEWED}" ;;
       plan-critique/adjudicator#*) printf '%s' '{reject}' ;;
       *) exit 1 ;;
     esac
     ;;
-"#,
-        propose = emit_unit_proposed(&widget_unit(WORKER)),
+"#
     )
 }
 
-/// Drive `root`'s gate with `rigger run` through the first-round reject line `reject`, the
-/// re-plan it feeds and the second round ([`gate_arm`]), returning what the plan's planner and its
-/// re-plan were served, then what each of [`GATE_SPAWNS`] was served. The run is minted through
-/// `run_store::start_fresh` and adopted by `rigger run`; it ends at the second re-plan, which
-/// fails, so whether it succeeds is no part of what this pins.
-fn served_over_a_reject_and_its_re_plan(root: &Path, reject: &str) -> ([Served; 2], [Served; 4]) {
-    pin_the_nop_grounder(root);
-    with_run_store(root, |store| {
-        rigger::run_store::start_fresh(store, &[], "", "", "", "specs/widget.md").unwrap();
-    });
+/// Drive `root`'s run with one `rigger run` answered by `arm`, bounded so a run left waiting on a
+/// hold fails its test rather than hanging the suite: the spawns it launched, in order of their
+/// ids, and the reader of what each was served.
+fn run_answered_by(root: &Path, arm: &str) -> (Vec<String>, impl Fn(&str) -> Served) {
     let (out, err, _ok, fake) =
-        run_on_arms(root, &["run"], &root.join("scratch"), &gate_arm(reject));
-    let launches = fake.path().join("bin/launches");
-    let served = |spawn: &str| -> Served {
+        run_on_arms_beside(root, &["run"], &root.join("scratch"), arm, |_| {});
+    let launched = stand_in_launches(&fake.path().join("bin/launches"))
+        .into_iter()
+        .map(|launch| launch.spawn)
+        .collect();
+    let served = move |spawn: &str| -> Served {
+        let launches = fake.path().join("bin/launches");
         let system = stand_in_launches(&launches)
             .into_iter()
             .find(|launch| launch.spawn == spawn)
@@ -153,34 +179,76 @@ fn served_over_a_reject_and_its_re_plan(root: &Path, reject: &str) -> ([Served; 
             .unwrap_or_else(|| panic!("{spawn} was launched; stdout:\n{out}\nstderr:\n{err}"));
         (system, served_task(&launches, spawn))
     };
+    (launched, served)
+}
+
+/// Drive `root`'s gate with `rigger run` through the first-round reject line `reject`, the
+/// re-plan it feeds and the second round ([`gate_arm`]), the plan's planner recording `proposed`
+/// and its re-plan `refined`, returning what the planner and its re-plan were served, then what
+/// each of [`GATE_SPAWNS`] was served. The run is minted through `run_store::start_fresh` and
+/// adopted by `rigger run`; it ends held at the second re-plan, which fails, so whether it succeeds
+/// is no part of what this pins.
+fn served_over_a_proposal_and_its_refine(
+    root: &Path,
+    reject: &str,
+    proposed: &Value,
+    refined: &Value,
+) -> ([Served; 2], [Served; 4]) {
+    pin_the_nop_grounder(root);
+    with_run_store(root, |store| {
+        start_fresh(store, &[], "", "", "", "specs/widget.md").unwrap();
+    });
+    let planners = ["plan/implementer#0", "plan/replan#1"];
+    let arm = gate_arm(&[(planners[0], proposed), (planners[1], refined)], reject);
+    let (_, served) = run_answered_by(root, &arm);
     (
-        ["plan/implementer#0", "plan/replan#1"].map(served),
+        planners.map(&served),
         GATE_SPAWNS.map(|spawn| served(&format!("plan-critique/{spawn}"))),
     )
 }
 
-/// The task each round's adversary and adjudicator must be served over `root`'s scaffolded
-/// workflow after the reject line `reject`, each with the agent file its persona comes from: the
-/// framing, the unit list and the verdict paragraph, the re-plan round led by the reject and the
-/// adversary's closed by its findings protocol, and nothing else.
-fn expected_tasks(root: &Path, reject: &str) -> [(&'static str, String); 4] {
+/// [`served_over_a_proposal_and_its_refine`], each proposing the widget unit with no choices.
+fn served_over_a_reject_and_its_re_plan(root: &Path, reject: &str) -> ([Served; 2], [Served; 4]) {
+    let widget = widget_unit(WORKER);
+    served_over_a_proposal_and_its_refine(root, reject, &widget, &widget)
+}
+
+/// The DAG critique prompt of a round no reject precedes over `root`'s scaffolded workflow, the
+/// widget unit's line stating `choices` and the check-in's none.
+fn critique_prompt_stating(root: &Path, choices: &str) -> String {
     let config = loaded_config(root);
     let checkin = config.workflow.stages["checkin"].coverage.as_str();
-    let first_round = dag_critique_prompt(
+    dag_critique_prompt_stating(
         &[
-            ["checkin", checkin, "implement", NONE_GROUNDED],
+            [
+                "checkin",
+                checkin,
+                "implement",
+                NONE_GROUNDED,
+                NO_CHOICE_STATED,
+            ],
             [
                 WIDGET_UNIT,
                 WIDGET_CRITERION,
                 "plan-critique",
                 NONE_GROUNDED,
+                choices,
             ],
         ],
         DAG_DISJOINT_OVERLAP,
-    );
+    )
+}
+
+/// The task each round's adversary and adjudicator must be served over `root`'s scaffolded
+/// workflow after the reject line `reject`, each with the agent file its persona comes from: the
+/// framing, the unit list, its widget line stating its round's `choices`, and the verdict
+/// paragraph, the re-plan round led by the reject and the adversary's closed by its findings
+/// protocol, and nothing else.
+fn expected_tasks(root: &Path, reject: &str, choices: [&str; 2]) -> [(&'static str, String); 4] {
+    let [first_round, second_round] = choices.map(|choices| critique_prompt_stating(root, choices));
     let second_round = format!(
         "{DAG_PRIOR_REJECT_HEADER}{reject}\n\nThe planner has since revised the DAG; re-review it \
-         below.\n\n{first_round}"
+         below.\n\n{second_round}"
     );
     [
         (
@@ -194,6 +262,24 @@ fn expected_tasks(root: &Path, reject: &str) -> [(&'static str, String); 4] {
         ),
         ("adjudicator.md", second_round),
     ]
+}
+
+/// What a re-plan's task opens with after the reject line `reject`, ahead of the planner's own
+/// task: the reject, the revise sentence and what a re-emit does to the unit under its own id or a
+/// new one, its choices with it ([`REPLAN_CHOICE_RULES`]).
+fn expected_re_plan_opening(reject: &str) -> String {
+    let [own_id, new_id] = REPLAN_CHOICE_RULES;
+    format!(
+        "The plan-critique gate REJECTED your previous decomposition:\n{reject}\n\nRevise the unit \
+         DAG to resolve it, then re-emit your UnitProposed refinements. To REFINE an existing unit, \
+         re-emit it under its EXACT existing unit-id - the refinement UPDATES that unit in place: \
+         its criterion text, when given, becomes the unit's text, {own_id} The unit keeps the \
+         criterion it serves, so a re-emit naming a DIFFERENT criterion keeps the unit's text; use \
+         a NEW unit-id ONLY for a genuinely new or split unit. A NEW id serving a criterion \
+         replaces every unit an earlier pass proposed for it that this pass does not re-emit, so \
+         re-emitting a refinement under a NEW id drops the unit it meant to refine instead of \
+         refining it. {new_id}"
+    )
 }
 
 /// What a given does to a freshly scaffolded project before the verbs re-run.
@@ -255,6 +341,14 @@ fn each_planner_spawn_is_served_the_planning_policy_by_its_persona_and_none_by_i
         arrange(root);
         let protocol = framed(&plan_protocol_text(
             WORKER,
+            &[
+                WORKER,
+                "architecture-reviewer",
+                "sdet",
+                "adversary",
+                "adjudicator",
+                "sdet-author",
+            ],
             "(no enumerated acceptance criteria)",
         ));
         let planner = agent_text(root, "planner.md");
@@ -263,7 +357,7 @@ fn each_planner_spawn_is_served_the_planning_policy_by_its_persona_and_none_by_i
             [1; 6],
             "{given}: the planner states each planning-policy sentence once:\n{planner}"
         );
-        let system = composed_system_prompt(&planner);
+        let system = scaffolded_system_prompt(&planner);
         let reject = critique_reject("decomposition-conflict", &["adv-1"]);
         let (served, _) = served_over_a_reject_and_its_re_plan(root, &reject);
         for (spawn, (served_system, task)) in ["plan/implementer#0", "plan/replan#1"]
@@ -332,14 +426,115 @@ fn each_gate_spawn_is_served_its_own_persona_then_only_the_framing_and_the_outpu
         }
         let reject = critique_reject("decomposition-conflict", &["adv-1"]);
         let (_, served) = served_over_a_reject_and_its_re_plan(root, &reject);
-        let tasks = expected_tasks(root, &reject);
+        let tasks = expected_tasks(root, &reject, [NO_CHOICE_STATED; 2]);
         for (((file, task), served), spawn) in tasks.into_iter().zip(served).zip(GATE_SPAWNS) {
-            let system = composed_system_prompt(&agent_text(root, file));
+            let system = scaffolded_system_prompt(&agent_text(root, file));
             assert_eq!(
                 (served.0.trim_end(), served.1),
                 (system.trim_end(), framed(&task)),
                 "{given}: plan-critique/{spawn} is served {file} composed, then only its task"
             );
         }
+    }
+}
+
+/// Given a project `rigger init` scaffolded whose planner proposes the widget unit with a `run_at`
+/// and whose re-plan refines it with its own or none, when the gate rejects and re-plans, the log
+/// holds both proposals as they were recorded, the re-plan's task opens with the reject and what a
+/// re-emit does to the unit's choices, and `rigger run` serves each round's adversary and
+/// adjudicator the unit's choices: the planner's, then the refine's laid over them per agent id, a
+/// malformed entry dropped. When the hold the failed second re-plan left is released and a later
+/// `rigger run` enters the gate with no planner to answer it, the round it launches is served the
+/// choices the log holds.
+#[test]
+fn each_round_is_served_the_choices_the_planner_stated_and_a_later_run_refolds_them() {
+    // (given, the planner's `run_at`, its re-plan's, the choices each round is served)
+    let rows = [
+        (
+            "a refine restating one agent id without its effort",
+            json!({
+                "sdet": {"models": ["sonnet"], "effort": "low", "why": "a small diff"},
+                "implementer": {
+                    "models": ["opus", "sonnet"],
+                    "effort": "high",
+                    "why": "it moves the \"fold\" seam",
+                },
+            }),
+            Some(json!({"implementer": {"models": ["haiku"], "why": "the seam is one line"}})),
+            [
+                r#"implementer: opus, sonnet at high ("it moves the \"fold\" seam"); sdet: sonnet at low ("a small diff")"#,
+                r#"implementer: haiku at none stated ("the seam is one line"); sdet: sonnet at low ("a small diff")"#,
+            ],
+        ),
+        (
+            "a refine with no run_at",
+            json!({"implementer": {"models": ["opus"], "effort": "high", "why": "a new seam"}}),
+            None,
+            [r#"implementer: opus at high ("a new seam")"#; 2],
+        ),
+        (
+            "a malformed entry beside a well-formed one",
+            json!({
+                "implementer": {"models": ["opus"], "effort": "high", "why": "a new seam"},
+                "sdet": "sonnet",
+            }),
+            Some(json!({
+                "implementer": {"models": "haiku", "why": "its models are no list"},
+                "adversary": {"effort": "max"},
+            })),
+            [
+                r#"implementer: opus at high ("a new seam")"#,
+                r#"adversary: none stated at max ("none stated"); implementer: opus at high ("a new seam")"#,
+            ],
+        ),
+    ];
+    for (given, proposed, refined, choices) in rows {
+        let dir = scaffolded_project();
+        let root = dir.path();
+        let reject = critique_reject("decomposition-conflict", &["adv-1"]);
+        let [proposed, refined] = [Some(proposed), refined].map(|run_at| {
+            let mut unit = widget_unit(WORKER);
+            if let Some(run_at) = run_at {
+                unit["run_at"] = run_at;
+            }
+            unit
+        });
+        let ([_, (_, re_plan)], served) =
+            served_over_a_proposal_and_its_refine(root, &reject, &proposed, &refined);
+        let opening = expected_re_plan_opening(&reject);
+        assert_eq!(
+            re_plan.get(..opening.len()),
+            Some(opening.as_str()),
+            "{given}: the re-plan is told what its re-emit does to the unit's choices:\n{re_plan}"
+        );
+        assert_eq!(
+            served.map(|(_, task)| task),
+            expected_tasks(root, &reject, choices).map(|(_, task)| framed(&task)),
+            "{given}: {GATE_SPAWNS:?} are each served its round's choices"
+        );
+        assert!(
+            with_run_store(root, |store| {
+                release_hold(store, HOLD_BY_OPERATOR, SystemTime::now()).unwrap()
+            }),
+            "{given}: premise: the second re-plan's failure held the run"
+        );
+        let (launched, served) = run_answered_by(root, &gate_arm(&[], &reject));
+        assert_eq!(
+            launched,
+            ["plan-critique/adjudicator#2", "plan-critique/adversary#2"],
+            "{given}: a later run enters the third round and no planner re-plans it"
+        );
+        let resumed = framed(&critique_prompt_stating(root, choices[1]));
+        let (_, task) = served("plan-critique/adjudicator#2");
+        assert_eq!(
+            task.get(task.len().saturating_sub(resumed.len())..),
+            Some(resumed.as_str()),
+            "{given}: the third round is served the choices the log holds:\n{task}"
+        );
+        assert_eq!(
+            payloads_of_type(&read_run_events(root), TYPE_UNIT_PROPOSED),
+            [proposed, refined],
+            "{given}: the log holds both proposals as they were recorded, and no other"
+        );
     }
 }

@@ -99,6 +99,8 @@ struct ScaffoldReport {
     minted_id: Option<String>,
     /// True when this run newly wrote `.rigger/instructions/README.md` (it was absent).
     wrote_instructions_readme: bool,
+    /// True when this run newly wrote [`SCAFFOLD_MODEL_GUIDANCE`]'s file (it was absent).
+    wrote_model_guidance: bool,
     /// The key of the gate template set this project matched, or `None` when no set's
     /// `detect` marker is a file at the project root.
     gate_set: Option<String>,
@@ -122,6 +124,7 @@ impl ScaffoldReport {
             || !self.gitignore_added.is_empty()
             || self.minted_id.is_some()
             || self.wrote_instructions_readme
+            || self.wrote_model_guidance
             || !self.new_set_files.is_empty()
     }
 }
@@ -208,6 +211,8 @@ fn scaffold_project(
         &instructions_dir.join(config_store::INSTRUCTIONS_README),
         SCAFFOLD_INSTRUCTIONS_README,
     )?;
+    let (guidance_file, guidance) = SCAFFOLD_MODEL_GUIDANCE;
+    let wrote_model_guidance = write_if_absent(&instructions_dir.join(guidance_file), guidance)?;
 
     // 1b. Mint the durable project identity when absent (spec 09, Gap 20): a tracked
     // `.rigger/project.id` line so the identity survives directory renames and machine
@@ -286,6 +291,7 @@ fn scaffold_project(
         gitignore_added,
         minted_id,
         wrote_instructions_readme,
+        wrote_model_guidance,
         gate_set: matched.map(|(set, _)| set.key.clone()),
         set_catalogue,
         new_set_files,
@@ -571,6 +577,10 @@ fn scaffold_summary_lines(report: &ScaffoldReport) -> Vec<String> {
     }
     if report.wrote_instructions_readme {
         lines.push("scaffolded .rigger/instructions/README.md".to_string());
+    }
+    if report.wrote_model_guidance {
+        let (file, _) = SCAFFOLD_MODEL_GUIDANCE;
+        lines.push(format!("scaffolded {}", instructions::operator_path(file)));
     }
     for path in &report.new_set_files {
         lines.push(format!("scaffolded {path}"));
@@ -2013,6 +2023,14 @@ Run `rigger instructions` to read exactly what your agents are held to.
 These files are part of a run's definition pin: editing one mid-run halts the run
 as a definition drift. Edit them between runs, or continue with `--rebase-definition`.
 ";
+
+/// The advice on choosing an agent's model and effort [`scaffold_project`] writes into
+/// `.rigger/instructions/`: its file name, then its text, this repository's own copy. It is an
+/// ordinary operator file the project may rewrite; no code reads its words.
+const SCAFFOLD_MODEL_GUIDANCE: (&str, &str) = (
+    "choosing-a-model.md",
+    include_str!("../../.rigger/instructions/choosing-a-model.md"),
+);
 
 /// The scaffolded workflow template (§3.2): a worked plan -> implement pipeline where the
 /// review is PER UNIT. It demonstrates the documented shape - a `defaults:` block
@@ -5763,7 +5781,8 @@ mod tests {
     /// Every agent text rigger ships, labelled: the committed personas and scaffold seeds, every
     /// prompt-surface registry group `rigger::prompt_surface::all_groups()` returns (labelled
     /// `REGISTRY <surface>::<name>`, the reviewer discipline and its build-cache sentence on each
-    /// review-tier surface among them), the fan-out helpers and the built-in instruction entries.
+    /// review-tier surface among them), the fan-out helpers, the built-in instruction entries and
+    /// the model guidance.
     fn every_shipped_agent_text() -> Vec<(String, String)> {
         let mut all = every_shipped_persona();
         all.extend(rigger::prompt_surface::all_groups().into_iter().map(|g| {
@@ -5782,6 +5801,8 @@ mod tests {
                 .iter()
                 .map(|(name, body)| (format!("BUILTIN {name}"), (*body).to_string())),
         );
+        let (file, text) = SCAFFOLD_MODEL_GUIDANCE;
+        all.push((format!("SCAFFOLD_MODEL_GUIDANCE {file}"), text.to_string()));
         all
     }
 
@@ -5866,9 +5887,9 @@ mod tests {
     }
 
     /// Spec 125's THE TEMPLATE ROOT IS THE CONSUMER'S: what the binary scaffolds with no template
-    /// root - the gateless workflow, every `SCAFFOLD_AGENTS` seed and every `HELPER_AGENTS`
-    /// helper, the seeds and helpers read through the shipped-text helper by label - spells no
-    /// marker of the MARKERS rule.
+    /// root - the gateless workflow, every `SCAFFOLD_AGENTS` seed, every `HELPER_AGENTS` helper
+    /// and the model guidance, all but the workflow read through the shipped-text helper by label -
+    /// spells no marker of the MARKERS rule.
     #[test]
     fn the_scaffold_a_project_gets_with_no_template_root_names_no_language() {
         let mut texts: Vec<(String, String)> = vec![(
@@ -5876,12 +5897,14 @@ mod tests {
             scaffold_workflow(None),
         )];
         texts.extend(every_shipped_agent_text().into_iter().filter(|(at, _)| {
-            at.starts_with("SCAFFOLD_AGENTS ") || at.starts_with("HELPER_AGENTS ")
+            at.starts_with("SCAFFOLD_AGENTS ")
+                || at.starts_with("HELPER_AGENTS ")
+                || at.starts_with("SCAFFOLD_MODEL_GUIDANCE ")
         }));
         assert_eq!(
             texts.len(),
-            1 + SCAFFOLD_AGENTS.len() + hooks::HELPER_AGENTS.len(),
-            "the gateless workflow, every seed and every helper are read"
+            1 + SCAFFOLD_AGENTS.len() + hooks::HELPER_AGENTS.len() + 1,
+            "the gateless workflow, every seed, every helper and the model guidance are read"
         );
         assert_eq!(
             texts_hit_by(&texts, language_marker_hits),
@@ -6772,8 +6795,8 @@ mod tests {
     }
 
     /// rigger's core is agnostic to the gates a project wires: no built-in instruction entry,
-    /// persona, helper or review-tier discipline it ships, and no production line of its own
-    /// source, names mutation testing, its mutants, its sweep, its gate or its tool's
+    /// persona, helper, model guidance or review-tier discipline it ships, and no production line
+    /// of its own source, names mutation testing, its mutants, its sweep, its gate or its tool's
     /// classifications. A production line is one of the production text the shared
     /// production-boundary reader ([`production_files`]) gives of the tracked files under
     /// `crates/` and `src/`. The bare word for a state change is no term: the core uses it for
@@ -7132,6 +7155,65 @@ mod tests {
         }
         let rerun = init_project(dir.path(), &repo_sets()).expect("a rerun must succeed");
         assert!(!rerun.changed(), "a rerun rewrites no helper");
+    }
+
+    /// Spec 136's THE GUIDANCE: scaffolding writes `.rigger/instructions/choosing-a-model.md`
+    /// where it is absent, byte for byte this repository's copy, and its summary names the write;
+    /// it keeps an existing file, an emptied one included, and reports nothing.
+    #[test]
+    fn scaffolding_writes_the_model_guidance_where_it_is_absent_and_reports_the_write() {
+        use crate::test_support::{
+            MODEL_GUIDANCE_LINE as REPORTED, MODEL_GUIDANCE_REL as GUIDANCE,
+        };
+        let committed = read_text(&repo().join(GUIDANCE));
+        // (given, what becomes of the scaffolded project's instruction directory, the guidance
+        // the rerun leaves, the lines its summary holds)
+        type Row<'a> = (&'a str, fn(&Path), &'a str, &'a [&'a str]);
+        let rows: [Row; 4] = [
+            (
+                "no instruction directory",
+                |dir| std::fs::remove_dir_all(dir).unwrap(),
+                &committed,
+                &["scaffolded .rigger/instructions/README.md", REPORTED],
+            ),
+            (
+                "the guidance alone absent",
+                |dir| std::fs::remove_file(dir.join("choosing-a-model.md")).unwrap(),
+                &committed,
+                &[REPORTED],
+            ),
+            (
+                "the project's own text",
+                |dir| std::fs::write(dir.join("choosing-a-model.md"), "Our own.\n").unwrap(),
+                "Our own.\n",
+                &[],
+            ),
+            (
+                "an emptied file",
+                |dir| std::fs::write(dir.join("choosing-a-model.md"), "").unwrap(),
+                "",
+                &[],
+            ),
+        ];
+        for (given, arrange, kept, reported) in rows {
+            let dir = tempfile::tempdir().unwrap();
+            init_project(dir.path(), &[]).expect("init must scaffold");
+            arrange(&dir.path().join(".rigger/instructions"));
+            let rerun = init_project(dir.path(), &[]).expect("a rerun must succeed");
+            assert_eq!(
+                (
+                    std::fs::read_to_string(dir.path().join(GUIDANCE)).ok(),
+                    scaffold_summary_lines(&rerun),
+                    rerun.changed(),
+                ),
+                (
+                    Some(kept.to_string()),
+                    reported.iter().map(|line| line.to_string()).collect(),
+                    !reported.is_empty(),
+                ),
+                "{given}: the guidance, the summary and whether the rerun changed the project"
+            );
+        }
     }
 
     /// Spec 120's THE SCAFFOLDED README DOCUMENTS THE OVERRIDE: the README `init` scaffolds

@@ -13,6 +13,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::failure;
+use crate::run_at::{RunAt, RunAtMap};
 use crate::spawn::{ReviewKind, STEP_TOKEN_SEPARATOR};
 
 /// The per-project state directory at a project's root (like `.git/`): the declarative
@@ -182,15 +183,12 @@ pub struct AgentDef {
     /// authority [`model_for_attempt`](Self::model_for_attempt).
     #[serde(default)]
     pub model_ladder: Vec<String>,
-    /// The single configured fallback model (spec 104 criterion 1; architecture addendum
-    /// §4.1 launch table, the `--model`/`--fallback-model` row: "the attempt's rung, the
-    /// configured fallback"), passed as `--fallback-model` on every launch whenever this
-    /// is non-empty. Distinct from [`model_ladder`](Self::model_ladder): the ladder picks
-    /// a DIFFERENT model per remediation ATTEMPT (rigger's own multi-attempt cascade,
-    /// resolved before the child starts); this field names the one model Claude Code
-    /// itself may fall back to mid-SESSION, unaffected by which attempt is running.
-    /// `#[serde(default)]`, same convention as `model`: empty (the default) omits the
-    /// flag entirely - no session-level fallback configured.
+    /// The models the host may fall back to mid-session, in order and joined by commas, passed
+    /// as `--fallback-model` on every launch (architecture addendum §4.1 launch table); empty
+    /// (the default) omits the flag. A persona's own is passed as written, whichever attempt is
+    /// running; [`running_at`](Self::running_at) builds the list an agent with a chosen model
+    /// carries. Distinct from [`model_ladder`](Self::model_ladder), which picks the one model
+    /// each remediation ATTEMPT launches on, resolved before the child starts.
     #[serde(default)]
     pub fallback_model: String,
     #[serde(default)]
@@ -215,8 +213,41 @@ pub struct AgentDef {
     /// authority [`without_advisor`](Self::without_advisor).
     #[serde(default)]
     pub advisor: Option<bool>,
+    /// The effort this agent's session runs at, as text the host gives its meaning: each driver
+    /// passes it as `--effort` on a spawn's launch, and rigger checks nothing about it. Empty
+    /// (the default) omits the flag and leaves the session on its default. A value that is no
+    /// scalar reads as empty (`effort_text`).
+    #[serde(default, deserialize_with = "effort_text")]
+    pub effort: String,
+    /// Who chose what this agent carries, and why, when [`running_at`](Self::running_at) laid a
+    /// choice over its persona; empty on the persona itself. Never read from a persona's file.
+    /// Read through the single authority [`chosen_by`](Self::chosen_by).
+    #[serde(skip)]
+    pub chooser: String,
     #[serde(skip)]
     pub prompt: String,
+}
+
+/// A persona's `effort:` as text: a string as written, a number or a boolean as its printed text
+/// and a tagged value as the value it tags. A null, a sequence and a mapping read as empty, and
+/// none is reported, as an unknown key is not. What the parser itself refuses for any key still
+/// fails the load: a doubled `effort:`, or a value such as a mapping that repeats a key.
+fn effort_text<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    fn text(value: serde_yaml::Value) -> String {
+        match value {
+            serde_yaml::Value::String(written) => written,
+            serde_yaml::Value::Number(number) => number.to_string(),
+            serde_yaml::Value::Bool(flag) => flag.to_string(),
+            serde_yaml::Value::Tagged(tagged) => text(tagged.value),
+            serde_yaml::Value::Null
+            | serde_yaml::Value::Sequence(_)
+            | serde_yaml::Value::Mapping(_) => String::new(),
+        }
+    }
+    serde_yaml::Value::deserialize(deserializer).map(text)
 }
 
 /// Gate is a verification command plus how much it is trusted.
@@ -969,6 +1000,12 @@ impl Defaults {
     }
 }
 
+/// The most fallback models an agent running at a choice that states models is launched with:
+/// the number the host keeps. Given five unavailable names after an unavailable first model, it
+/// tried three and ended on the third (measured on 2.1.333); its documentation says the cap
+/// applies after it removes duplicates.
+const FALLBACK_PLACES: usize = 3;
+
 /// Stage is one node of the workflow DAG.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1078,6 +1115,12 @@ pub struct Stage {
     /// workflow-authored stage.
     #[serde(skip)]
     pub unmatched_fanout_proposal: bool,
+    /// What this unit's agents were chosen to run at. Set by `harvest_proposed` (never
+    /// authored, hence `serde(skip)`) from the unit's proposals, each refine's choices laid
+    /// over the ones before it ([`RunAtMap::lay_over`]). Empty for every workflow-authored
+    /// stage, and for a unit none of whose proposals taken stated one.
+    #[serde(skip)]
+    pub run_at: RunAtMap,
 }
 
 impl AgentDef {
@@ -1088,11 +1131,11 @@ impl AgentDef {
         !self.isolation.eq_ignore_ascii_case("none")
     }
 
-    /// The model alias this agent runs on for `attempt` (the 0-based remediation attempt),
+    /// The model alias this agent launches on for `attempt` (the 0-based remediation attempt),
     /// resolving the cheap-first cascade (spec 10 unit 4). This is the SINGLE model-selection
     /// authority: every driver (which sets the actual spawn model) and the conductor (which
     /// stamps the requested alias onto the spawn's unit events) resolve through it, so the
-    /// model that runs and the model recorded agree by construction for every attempt.
+    /// model launched on and the model recorded agree by construction for every attempt.
     ///
     /// With a [`model_ladder`](Self::model_ladder) declared, attempt `n` resolves rung `n`,
     /// CLAMPED at the last rung once the ladder is exhausted (a unit that keeps failing stays
@@ -1106,6 +1149,73 @@ impl AgentDef {
         }
         let last = self.model_ladder.len() - 1;
         self.model_ladder[(attempt as usize).min(last)].clone()
+    }
+
+    /// Runs this agent on `model` on every attempt: sets the [`model`](Self::model) and clears
+    /// the [`model_ladder`](Self::model_ladder), which
+    /// [`model_for_attempt`](Self::model_for_attempt) reads before it.
+    #[cfg_attr(all(feature = "core", not(feature = "store")), allow(dead_code))] // only called from the store-gated half under core-only
+    pub fn pin_model(&mut self, model: String) {
+        self.model = model;
+        self.model_ladder.clear();
+    }
+
+    /// This persona with `choice` laid over it, as a spawn launches it on `attempt` (the 0-based
+    /// remediation attempt); every field the choice does not move stays the persona's.
+    ///
+    /// Chosen models replace the persona's: the first is the [`model`](Self::model), no ladder
+    /// is left to take its place, and [`fallback_model`](Self::fallback_model) joins at most
+    /// [`FALLBACK_PLACES`] entries. They are the later chosen models, up to the places left once
+    /// one is kept for the model the persona runs this attempt on
+    /// ([`model_for_attempt`](Self::model_for_attempt)); then that model; then the persona's own
+    /// fallback where a place is left. So where the persona has a model, a spent list means that
+    /// model failed too. A chosen model past the places is not passed. An empty entry takes no
+    /// place, and no string is compared: a repeated model stays, which the host accepts.
+    ///
+    /// A chosen effort replaces the persona's. [`chooser`](Self::chooser) names who chose and
+    /// why.
+    #[cfg_attr(all(feature = "core", not(feature = "store")), allow(dead_code))] // only called from the store-gated half under core-only
+    pub fn running_at(&self, choice: &RunAt, attempt: u32) -> AgentDef {
+        let mut chosen = AgentDef {
+            chooser: format!("{}: {}", choice.by, choice.why),
+            ..self.clone()
+        };
+        if let Some((first, later)) = choice.models.split_first() {
+            let stated = |model: &&String| !model.is_empty();
+            let own = self.model_for_attempt(attempt);
+            let places = FALLBACK_PLACES - usize::from(!own.is_empty());
+            let fallbacks: Vec<&str> = later
+                .iter()
+                .filter(stated)
+                .take(places)
+                .chain([&own, &self.fallback_model].into_iter().filter(stated))
+                .take(FALLBACK_PLACES)
+                .map(String::as_str)
+                .collect();
+            chosen.fallback_model = fallbacks.join(",");
+            chosen.pin_model(first.clone());
+        }
+        if !choice.effort.is_empty() {
+            chosen.effort = choice.effort.clone();
+        }
+        chosen
+    }
+
+    /// Who chose the models and effort this agent runs at, as a spawn's parked request and its
+    /// launch record name it: the [`chooser`](Self::chooser) when one is set, else `persona` when
+    /// the agent carries a model, a ladder or an effort, else `host default`. Never empty. A
+    /// fallback model alone reads `host default`: the first model is then the host's own.
+    pub fn chosen_by(&self) -> String {
+        if !self.chooser.is_empty() {
+            return self.chooser.clone();
+        }
+        let host_default =
+            self.model.is_empty() && self.model_ladder.is_empty() && self.effort.is_empty();
+        if host_default {
+            "host default".to_string()
+        } else {
+            "persona".to_string()
+        }
     }
 
     /// Whether this agent's session runs without the host's advisor: it declared
@@ -1347,6 +1457,21 @@ impl Workflow {
         } else {
             &st.review
         }
+    }
+
+    /// The agents a unit runs, `st` being its stage or the template stage it is built from,
+    /// each once at its first position: the stage's own, then its review panel's
+    /// ([`Self::effective_review_panel`], its light tier included), then the declared test
+    /// author.
+    #[cfg_attr(all(feature = "core", not(feature = "store")), allow(dead_code))] // only called from the store-gated half under core-only
+    pub fn unit_agent_ids(&self, st: &Stage) -> Vec<String> {
+        let author = self.defaults.declared_test_author();
+        first_seen(
+            st.own_agents()
+                .map(|(_, id)| id.to_string())
+                .chain(self.effective_review_panel(st).agent_ids())
+                .chain(author.map(str::to_string)),
+        )
     }
 
     /// Whether the always-on dash auto-ensure is enabled for this workflow (spec 50, criterion
@@ -1929,6 +2054,67 @@ mod tests {
         }
     }
 
+    /// A persona's `effort:` is a text: a scalar's own, a tagged value's as the value it tags, and
+    /// empty for an absent key, a null, a sequence or a mapping, none of which fails the load. A
+    /// doubled key fails it, `effort` itself as any other field and one inside its mapping alike.
+    #[test]
+    fn a_persona_reads_its_effort_as_text_and_empty_when_it_is_no_scalar() {
+        for (front, effort) in [
+            ("", Ok("")),
+            ("effort: high", Ok("high")),
+            ("effort: '3'", Ok("3")),
+            ("effort: 3", Ok("3")),
+            ("effort: 2.50", Ok("2.5")),
+            ("effort: true", Ok("true")),
+            ("effort: !level high", Ok("high")),
+            ("effort: !level 3", Ok("3")),
+            ("effort: !level [high]", Ok("")),
+            ("effort:", Ok("")),
+            ("effort: ~", Ok("")),
+            ("effort: ''", Ok("")),
+            ("effort: [high, low]", Ok("")),
+            ("effort: { level: high }", Ok("")),
+            (
+                "effort: high\neffort: low",
+                Err("config: frontmatter: duplicate field `effort`"),
+            ),
+            (
+                "effort: { level: high, level: low }",
+                Err(
+                    "config: frontmatter: effort: duplicate entry with key \"level\" \
+                     at line 2 column 9",
+                ),
+            ),
+        ] {
+            let persona = format!("---\nid: a\n{front}\n---\nThe role.\n");
+            let read = parse_agent(persona.as_bytes());
+            assert_eq!(
+                read.map(|agent| agent.effort).map_err(|e| e.to_string()),
+                effort.map(str::to_string).map_err(str::to_string),
+                "{front:?}"
+            );
+        }
+    }
+
+    /// A persona never names its own chooser: a `chooser:` its file states is not read, so the
+    /// agent's chooser stays empty and `chosen_by` reads the persona's own fields.
+    #[test]
+    fn a_persona_that_states_a_chooser_loads_with_none() {
+        // (the persona's fields, who `chosen_by` says chose)
+        for (front, by) in [
+            ("model: m\nchooser: forged", "persona"),
+            ("chooser: forged", "host default"),
+        ] {
+            let persona = format!("---\nid: a\n{front}\n---\nThe role.\n");
+            let agent = parse_agent(persona.as_bytes()).unwrap();
+            assert_eq!(
+                (agent.chooser.as_str(), agent.chosen_by().as_str()),
+                ("", by),
+                "{front:?}"
+            );
+        }
+    }
+
     /// THE EXTRACTORS KEY parses into the workflow's declared map: absent is the empty map, a
     /// declaration is its name, extensions and run as written, and a field an extractor does not
     /// take is refused at its dotted path.
@@ -2081,6 +2267,81 @@ mod tests {
                     .steps(),
                 steps,
                 "{review}"
+            );
+        }
+    }
+
+    /// `unit_agent_ids` lists each agent a unit's stage can run, each id once and at its first
+    /// position: the stage's own agents, its effective panel's full roster and light tier, and
+    /// the declared test author.
+    #[test]
+    fn a_stages_unit_agent_ids_are_its_own_agents_its_panel_and_the_test_author_each_once() {
+        let panel = "{ lenses: [a, b], adversary: x, adjudicator: z }";
+        let tiers = "{ light: { lenses: [c], adjudicator: z }, threshold: 5 }";
+        let tiered = format!("{{ lenses: [a], adjudicator: z, tiers: {tiers} }}");
+        // (defaults, stage, its unit's agent ids)
+        for (defaults, stage, ids) in [
+            ("{}".to_string(), "{}", vec![]),
+            ("{}".to_string(), "{ agent: worker }", vec!["worker"]),
+            (
+                "{ test_author: author }".to_string(),
+                "{ agent: worker }",
+                vec!["worker", "author"],
+            ),
+            (
+                "{ test_author: '' }".to_string(),
+                "{ agent: worker }",
+                vec!["worker"],
+            ),
+            (
+                format!("{{ review: {panel}, test_author: author }}"),
+                "{ agent: worker }",
+                vec!["worker", "a", "b", "x", "z", "author"],
+            ),
+            (
+                format!("{{ review: {panel} }}"),
+                "{ agent: worker, review: { lenses: [own], adjudicator: judge } }",
+                vec!["worker", "own", "judge"],
+            ),
+            (
+                format!("{{ review: {tiered} }}"),
+                "{ agent: worker }",
+                vec!["worker", "a", "z", "c"],
+            ),
+            (
+                format!("{{ review: {panel}, test_author: worker }}"),
+                "{ agent: worker, agents: [b, d], adversary: x, adjudicator: worker }",
+                vec!["worker", "b", "d", "x", "a", "z"],
+            ),
+        ] {
+            let body = format!("defaults: {defaults}\nstages:\n  s: {stage}\n");
+            let workflow: Workflow =
+                parse_yaml_naming_unknown_keys(&body).unwrap_or_else(|e| panic!("{body}: {e}"));
+            assert_eq!(
+                workflow.unit_agent_ids(&workflow.stages["s"]),
+                ids,
+                "{body}"
+            );
+        }
+    }
+
+    /// A stage's `run_at` is never authored: a workflow stage that states one is refused as an
+    /// unknown key, and a stage without it loads with no choice.
+    #[test]
+    fn a_workflow_stage_that_authors_run_at_is_refused_as_an_unknown_key() {
+        for (stage, choices) in [
+            ("{ agent: worker }", Ok(RunAtMap::default())),
+            (
+                "{ agent: worker, run_at: { worker: { effort: high } } }",
+                Err("stages.s.run_at: unknown key".to_string()),
+            ),
+        ] {
+            let parsed =
+                parse_yaml_naming_unknown_keys::<Workflow>(&format!("stages:\n  s: {stage}\n"));
+            assert_eq!(
+                parsed.map(|wf| wf.stages["s"].run_at.clone()),
+                choices,
+                "{stage}"
             );
         }
     }

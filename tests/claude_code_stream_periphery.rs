@@ -37,6 +37,11 @@
 //! an operator hold, a launch's close and the revision it read, an `is_error` result classed after
 //! the child exits, an earlier launch's `StopFailure`, and a third consecutive failed close.
 //!
+//! THE FALL table after them (spec 136) drives the same scripted child through the
+//! `system/model_fallback` lines a host prints when it moves down its model list: one progress line
+//! per launch, the last fallback on the recorded result and on a hold sighted behind it, and
+//! neither when nothing fell.
+//!
 //! THE RESUME FALLBACK tests after them (spec 105) add what only a real child can prove of a
 //! `--resume` launch: the ways it can yield no `system/init`, grounded on the literal refusal of
 //! Claude Code 2.1.314, each close it `interrupted` and land one fresh launch at the next ordinal
@@ -57,8 +62,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use common::fixtures::{
-    drop_the_log, fixture_script, host_hold, no_emit, payloads_of_type, test_spawn_host, types_of,
-    wait_until_for, CwdGuard, FailAppendContaining, LandsBehind, RETRIES_BY_ITSELF,
+    drop_the_log, fallback_line, fixture_script, host_hold, no_emit, payloads_of_type,
+    test_spawn_host, types_of, wait_until_for, CwdGuard, FailAppendContaining, LandsBehind,
+    RETRIES_BY_ITSELF,
 };
 use common::is_running;
 use common::repo::SILENT_PAST_THE_POLL;
@@ -2230,6 +2236,14 @@ fn login_hold() -> RunHeld {
     host_hold(cause, cause, "run claude auth login", true, "")
 }
 
+/// A hold of `model_not_found`, sighted at the end of a launch of the default model.
+fn model_hold() -> RunHeld {
+    let action =
+        "fix the agent's configured model, restart rigger run with --rebase-definition, then run \
+         rigger release";
+    host_hold("model_not_found", "", action, false, "")
+}
+
 /// The third-consecutive hold: no line sighted it and nobody needs to act.
 fn unstable_hold() -> RunHeld {
     host_hold("api-unstable", "", RETRIES_BY_ITSELF, false, "")
@@ -2360,10 +2374,6 @@ impl Default for HoldCase {
 fn hold_cases() -> Vec<HoldCase> {
     let login = "authentication_failed";
     let billing = "fix the account's billing";
-    let model_action =
-        "fix the agent's configured model, restart rigger run with --rebase-definition, then run \
-         rigger release";
-    let model_ending = host_hold("model_not_found", "", model_action, false, "");
     let wait_ending = host_hold("rate_limit", "", RETRIES_BY_ITSELF, false, "");
     vec![
         HoldCase {
@@ -2492,7 +2502,7 @@ fn hold_cases() -> Vec<HoldCase> {
                 assistant_error_line("model_not_found"),
                 result_line(true),
             ],
-            holds: vec![model_ending.clone()],
+            holds: vec![model_hold()],
             close: ("interrupted", Some("model_not_found")),
             stamp: Some(1),
             ..HoldCase::default()
@@ -2549,7 +2559,7 @@ fn hold_cases() -> Vec<HoldCase> {
                 result_line(true),
             ],
             stop_failure: Some("billing_error"),
-            holds: vec![model_ending],
+            holds: vec![model_hold()],
             close: ("interrupted", Some("model_not_found")),
             stamp: Some(1),
             ..HoldCase::default()
@@ -2904,6 +2914,190 @@ fn concurrent_closes_past_the_third_hold_the_run_once() {
     assert_eq!(fx.holds(), vec![unstable_hold()]);
 }
 
+// ---- THE FALL (spec 136): the model list's steps, through a real child ----
+
+/// The progress line [`init_line`] leaves.
+const SCRIPTED_INIT_LINE: &str =
+    r#"mcp servers: [Object {"name": String("rigger"), "status": String("connected")}]"#;
+
+/// One launch of a [`fall_cases`] row, on the model `model-a`: its wire, then what it leaves.
+struct FallCase {
+    name: &'static str,
+    /// The lines behind its `system/init`.
+    lines: Vec<String>,
+    /// Its progress lines behind [`SCRIPTED_INIT_LINE`], in order.
+    progress: Vec<&'static str>,
+    /// The `RunHeld`s it appends, in order.
+    holds: Vec<RunHeld>,
+    /// What each `SpawnResult` it records holds under `model_fell`, `None` for no such key.
+    results: Vec<Option<&'static str>>,
+    /// The class its failure carries, `None` for a launch that answers.
+    class: Option<AgentFailure>,
+}
+
+/// Every fall the table decides.
+fn fall_cases() -> Vec<FallCase> {
+    let a_to_b = "fell from model-a to model-b (model_not_found)";
+    let waiting = "waiting: authentication_failed (attempt 1, retrying in 1ms)";
+    let login_hold_on = |model: &str| RunHeld {
+        model: model.to_string(),
+        ..login_hold()
+    };
+    vec![
+        FallCase {
+            name: "no fall",
+            lines: vec![result_line(false)],
+            progress: vec![],
+            holds: vec![],
+            results: vec![None],
+            class: None,
+        },
+        FallCase {
+            name: "one fall",
+            lines: vec![fallback_line("model-a", "model-b"), result_line(false)],
+            progress: vec![a_to_b],
+            holds: vec![],
+            results: vec![Some("model-b")],
+            class: None,
+        },
+        FallCase {
+            name: "two falls",
+            lines: vec![
+                fallback_line("model-a", "model-b"),
+                fallback_line("model-b", "model-c"),
+                result_line(false),
+            ],
+            progress: vec![a_to_b],
+            holds: vec![],
+            results: vec![Some("model-c")],
+            class: None,
+        },
+        FallCase {
+            name: "a hold sighted after a fall",
+            lines: vec![
+                fallback_line("model-a", "model-b"),
+                retry_line("authentication_failed"),
+                result_line(false),
+            ],
+            progress: vec![a_to_b, waiting],
+            holds: vec![login_hold_on("model-b")],
+            results: vec![Some("model-b")],
+            class: None,
+        },
+        FallCase {
+            name: "a hold sighted after two falls",
+            lines: vec![
+                fallback_line("model-a", "model-b"),
+                fallback_line("model-b", "model-c"),
+                retry_line("authentication_failed"),
+                result_line(false),
+            ],
+            progress: vec![a_to_b, waiting],
+            holds: vec![login_hold_on("model-c")],
+            results: vec![Some("model-c")],
+            class: None,
+        },
+        FallCase {
+            name: "a spent list ending in model_not_found",
+            lines: vec![
+                fallback_line("model-a", "model-b"),
+                assistant_error_line("model_not_found"),
+                result_line(true),
+            ],
+            progress: vec![a_to_b],
+            holds: vec![RunHeld {
+                model: "model-b".to_string(),
+                ..model_hold()
+            }],
+            results: vec![],
+            class: Some(AgentFailure::ModelNotFound),
+        },
+        FallCase {
+            name: "a fall naming only its fallback model",
+            lines: vec![
+                r#"{"type":"system","subtype":"model_fallback","fallback_model":"model-b"}"#
+                    .to_string(),
+                result_line(false),
+            ],
+            progress: vec!["fell from unknown to model-b (unknown)"],
+            holds: vec![],
+            results: vec![Some("model-b")],
+            class: None,
+        },
+        FallCase {
+            name: "lines naming no fallback model are no fall",
+            lines: vec![
+                r#"{"type":"system","subtype":"model_fallback"}"#.to_string(),
+                r#"{"type":"system","subtype":"model_fallback","fallback_model":1}"#.to_string(),
+                fallback_line("model-a", ""),
+                retry_line("authentication_failed"),
+                result_line(false),
+            ],
+            progress: vec![waiting],
+            holds: vec![login_hold_on("model-a")],
+            results: vec![None],
+            class: None,
+        },
+    ]
+}
+
+/// A FALL through a real child: a launch's first fallback is its one progress line about a fall,
+/// its last is the `model_fell` of the result it records and the model a hold sighted behind it
+/// names, and a launch that announces none has neither. Every result keeps the model `system/init`
+/// named as its resolved one, and a spent list records no result. The rows are compared together,
+/// so one run reports every row that differs.
+#[cfg(unix)]
+#[test]
+fn a_fall_is_shown_once_and_its_last_fallback_is_recorded_and_held() {
+    let agent = AgentDef {
+        model: "model-a".to_string(),
+        ..wall_clock_bounded(SCRIPTED_WALL_CLOCK_S)
+    };
+    let (mut left, mut want) = (Vec::new(), Vec::new());
+    for case in fall_cases() {
+        let fx = Fixture::started(&[]);
+        let o = fx.scripted(
+            "u136-fall/implementer#0",
+            &[vec![init_line()], case.lines].concat(),
+        );
+
+        let outcome = fx
+            .held_driver(SCRIPTED_AGENT)
+            .spawn(&agent, "do the thing", &o, &no_emit);
+
+        let results: Vec<(String, Option<Value>)> = fx
+            .spawn_results()
+            .iter()
+            .map(|event| {
+                let res = spawn::SpawnResult::from_event(event).unwrap();
+                (
+                    res.meta_str(spawn::META_RESOLVED_MODEL),
+                    res.meta.get("model_fell").cloned(),
+                )
+            })
+            .collect();
+        let class = outcome
+            .err()
+            .map(|e| rigger_domain::agent::failure_class(&e));
+        left.push((case.name, fx.activities(), fx.holds(), results, class));
+        want.push((
+            case.name,
+            [vec![SCRIPTED_INIT_LINE], case.progress]
+                .concat()
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+            case.holds,
+            case.results
+                .into_iter()
+                .map(|fell| ("the-resolved-model".to_string(), fell.map(Value::from)))
+                .collect(),
+            case.class.map(Some),
+        ));
+    }
+    assert_eq!(left, want);
+}
+
 /// The fixture agent ending a `--resume` launch as `RIGGER_TEST_RESUME_ENDING` and any other
 /// launch as `RIGGER_TEST_FRESH_ENDING`.
 const RESUME_ENDING_AGENT: &str = "claude-code-resume-ending-agent.sh";
@@ -3105,7 +3299,8 @@ impl Fixture {
     }
 
     /// The open record of [`RESUMED_SPAWN`]'s launch `launch` as `session`, naming the
-    /// [`launch_dir`](Self::launch_dir) it ran in.
+    /// [`launch_dir`](Self::launch_dir) it ran in and, for an agent that states no model and no
+    /// effort, the host's default as what chose them.
     fn opened(&self, launch: u32, session: &str, resumed_from: Option<&str>) -> SpawnLaunched {
         SpawnLaunched {
             spawn: RESUMED_SPAWN.to_string(),
@@ -3113,6 +3308,7 @@ impl Fixture {
             session_id: session.to_string(),
             resumed_from: resumed_from.map(str::to_string),
             dir: self.launch_dir(),
+            chosen_by: "host default".to_string(),
             ..Default::default()
         }
     }

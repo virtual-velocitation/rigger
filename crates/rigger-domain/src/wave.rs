@@ -301,11 +301,11 @@ pub fn unit_slug(n: usize, criterion: &str) -> String {
 /// so a unit is run, gated, integrated, scheduled, reviewed, paused, raced and retried as its
 /// template declares whichever way it reached the DAG; a setting the template leaves unset
 /// stays unset on the unit, which then reads the run's `defaults`. Every other field starts at
-/// its default: the unit's own name, needs and coverage are set per unit, `strategy` and
-/// `produces` would make it a template or a producer, `agents`, `adversary` and `adjudicator`
-/// belong to a standalone review stage (a unit's panel is `review`), and the rest is the run's
-/// per-unit bookkeeping. The destructure names every field, so a field added to [`Stage`] does
-/// not compile here until it is classified.
+/// its default: the unit's own name, needs, coverage and `run_at` are set per unit, `strategy`
+/// and `produces` would make it a template or a producer, `agents`, `adversary` and
+/// `adjudicator` belong to a standalone review stage (a unit's panel is `review`), and the rest
+/// is the run's per-unit bookkeeping. The destructure names every field, so a field added to
+/// [`Stage`] does not compile here until it is classified.
 pub fn inherited_shape(template: &Stage) -> Stage {
     let Stage {
         agent,
@@ -328,6 +328,7 @@ pub fn inherited_shape(template: &Stage) -> Stage {
         criterion_id: _,
         episode: _,
         unmatched_fanout_proposal: _,
+        run_at: _,
     } = template.clone();
     Stage {
         agent,
@@ -561,6 +562,7 @@ mod tests {
     use crate::config::Workflow;
     use crate::critique_fixtures::pass_at;
     use crate::review::Critique;
+    use crate::test_support::{run_at, run_at_map};
 
     /// A workflow parsed from its YAML, as `workflow.yml` carries it.
     fn workflow(yaml: &str) -> Workflow {
@@ -888,6 +890,7 @@ mod tests {
             criterion_id,
             episode,
             unmatched_fanout_proposal,
+            run_at,
         } = stage;
         vec![
             ("name", format!("{name:?}")),
@@ -913,6 +916,7 @@ mod tests {
                 "unmatched_fanout_proposal",
                 format!("{unmatched_fanout_proposal:?}"),
             ),
+            ("run_at", format!("{run_at:?}")),
         ]
     }
 
@@ -931,9 +935,9 @@ mod tests {
     ];
 
     /// The fields a unit never takes from its template: its identity, dependencies and coverage,
-    /// which the baseline and the planner set per unit; the fields that make a stage a fan-out
-    /// template, a producer or a standalone review stage instead of a unit; and the run's own
-    /// bookkeeping the conductor stamps.
+    /// which the baseline and the planner set per unit; its `run_at`, which the planner sets per
+    /// unit; the fields that make a stage a fan-out template, a producer or a standalone review
+    /// stage instead of a unit; and the run's own bookkeeping the conductor stamps.
     const NOT_INHERITED: &[&str] = &[
         "name",
         "needs",
@@ -947,6 +951,7 @@ mod tests {
         "criterion_id",
         "episode",
         "unmatched_fanout_proposal",
+        "run_at",
     ];
 
     /// A unit's inherited shape carries each [`INHERITED`] field of a template that sets every
@@ -978,6 +983,7 @@ mod tests {
             criterion_id: "c1-0000000000000000".into(),
             episode: "plan#1".into(),
             unmatched_fanout_proposal: true,
+            run_at: run_at_map([("worker", run_at(&["m1"], "high", "w", "plan/implementer#0"))]),
         };
         let shape = inherited_shape(&template);
         let fields = stage_fields(&template)
