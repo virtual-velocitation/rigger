@@ -47,8 +47,8 @@ pub fn test_spawn_host() -> rigger_domain::agent::SpawnHost {
 }
 
 /// The choice `by` made, for `why`, that an agent runs at `models` and `effort`.
-pub fn run_at(models: &[&str], effort: &str, why: &str, by: &str) -> rigger_domain::config::RunAt {
-    rigger_domain::config::RunAt {
+pub fn run_at(models: &[&str], effort: &str, why: &str, by: &str) -> rigger_domain::run_at::RunAt {
+    rigger_domain::run_at::RunAt {
         models: models.iter().map(|model| model.to_string()).collect(),
         effort: effort.to_string(),
         why: why.to_string(),
@@ -58,9 +58,9 @@ pub fn run_at(models: &[&str], effort: &str, why: &str, by: &str) -> rigger_doma
 
 /// The choice map holding each `(agent id, choice)` of `choices`.
 pub fn run_at_map<'a>(
-    choices: impl IntoIterator<Item = (&'a str, rigger_domain::config::RunAt)>,
-) -> rigger_domain::config::RunAtMap {
-    rigger_domain::config::RunAtMap(
+    choices: impl IntoIterator<Item = (&'a str, rigger_domain::run_at::RunAt)>,
+) -> rigger_domain::run_at::RunAtMap {
+    rigger_domain::run_at::RunAtMap(
         choices
             .into_iter()
             .map(|(agent, choice)| (agent.to_string(), choice))

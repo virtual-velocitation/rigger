@@ -67,9 +67,10 @@ This spec makes the agent that reads the task choose:
 
 **THE CHOICE, decided here.**
 
-- `RunAt` (`config.rs`, beside `Stage`) is `{models: Vec<String>, effort: String, why: String,
-  by: String}`, with serde derives for the `UnitFailed` body. `RunAtMap` is a newtype over
-  `BTreeMap<String, RunAt>` keyed by agent id, so `lay_over` is its own method.
+- `RunAt` (`run_at.rs`, its own domain module, which `config.rs`, `spawn.rs` and `ledger.rs`
+  each import, so no two of them import each other) is `{models: Vec<String>, effort: String,
+  why: String, by: String}`, with serde derives for the `UnitFailed` body. `RunAtMap` is a
+  newtype over `BTreeMap<String, RunAt>` keyed by agent id, so `lay_over` is its own method.
 - `RunAt::read_map(value, by)` reads a JSON object of agent id to entry. It keeps an entry
   whose `models` is an array of strings, empties skipped, or whose `effort` is a non-empty
   string. It forces `by`, and drops any other shape without a refusal. The plan critique shows
