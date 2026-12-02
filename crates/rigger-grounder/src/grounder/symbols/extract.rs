@@ -423,7 +423,7 @@ enum Capture {
     /// (spec 117, CAPTURES).
     Class(Option<&'static str>),
     /// `@doc`: a doc comment or docstring of the match's definition, which gives it its doc span,
-    /// or of the file when the match tags nothing ([`CompiledTags::tags_in`]).
+    /// or of the file when the match tags nothing and its walks stand ([`CompiledTags::tags_in`]).
     Doc,
     /// `@qualifier.path` (true) or `@qualifier.member` (false): the node the match's reference is
     /// qualified by, a path or a member access, in place of the qualifier its name's text writes
@@ -858,7 +858,8 @@ impl CompiledTags {
 /// encloses even inside a function (spec 117, RUST TAGS IMPL HEADERS).
 ///
 /// Doc spans (spec 117, DOC FACTS): a definition's `@doc` capture gives it its span, and the
-/// first match that tags nothing and holds a capture gives the file its span, in every language;
+/// first match whose walks stand that tags nothing and holds a capture gives the file its span
+/// ([`CompiledTags::tags_in`]), in every language;
 /// in Rust, a definition with no capture takes its outer doc lines' ([`outer_doc`]) and a file
 /// with no such match its opening inner doc lines' ([`inner_doc`]). Every other definition and
 /// file has none.
@@ -1125,11 +1126,11 @@ pub fn extract(source: &str, lang: Lang, tags: &CompiledTags) -> Result<FileSymb
     } = recorded;
     // The root of the tree each definition came from, at its index.
     let def_roots: Vec<tree_sitter::Node> = def_reads.iter().map(|&at| reads[at].root).collect();
-    // Spec 117 (DOC FACTS): the file takes the span of the first match that tags nothing and holds
-    // a `@doc` capture ([`CompiledTags::tags_in`]). In Rust, a definition no `@doc` capture gave a
-    // span, an impl block's and a read-off's included, takes the one its outer doc lines give it
-    // ([`outer_doc`]), and a file no such match gave one takes the one its opening inner doc lines
-    // give it ([`inner_doc`]).
+    // Spec 117 (DOC FACTS): the file takes the span of the first match whose walks stand that tags
+    // nothing and holds a `@doc` capture ([`CompiledTags::tags_in`]). In Rust, a definition no
+    // `@doc` capture gave a span, an impl block's and a read-off's included, takes the one its
+    // outer doc lines give it ([`outer_doc`]), and a file no such match gave one takes the one its
+    // opening inner doc lines give it ([`inner_doc`]).
     let file_doc = file_doc.map(|doc| text.span(&doc));
     let doc = if lang == Lang::Rust {
         for ((d, (range, _, _)), &def_root) in defs.iter_mut().zip(&def_ranges).zip(&def_roots) {

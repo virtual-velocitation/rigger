@@ -236,8 +236,9 @@ pub struct FileSymbols {
     pub partial: bool,
     /// Spec 117 (DOC FACTS): the file's doc span, the 1-based inclusive lines from its first doc
     /// line to its last - the lines the `@doc` capture of the first query match that tags nothing
-    /// covers (a Python module docstring), else, in Rust, the inner doc lines the file opens with
-    /// ([`crate::grounder::symbols::extract::extract`] sets it); `None` when it has none.
+    /// and whose `#within?` walks stand covers (a Python module docstring), else, in Rust, the
+    /// inner doc lines the file opens with ([`crate::grounder::symbols::extract::extract`] sets
+    /// it); `None` when it has none.
     /// Serde-defaulted and omitted when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doc: Option<(u32, u32)>,
