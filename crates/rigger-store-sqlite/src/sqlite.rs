@@ -41,6 +41,16 @@ pub fn truncate_log(conn: &Connection) -> rusqlite::Result<bool> {
 const TRUNCATE_ATTEMPTS: u32 = 5;
 const TRUNCATE_BACKOFF: std::time::Duration = std::time::Duration::from_millis(50);
 
+/// The bound [`truncate_log`] holds a blocked checkpoint to, and the constants that hold it, as
+/// the line an operator reads names it once a reader outlasted it.
+pub fn truncate_bound() -> String {
+    format!(
+        "the checkpoint's {TRUNCATE_ATTEMPTS} asks {} ms apart, its bound (TRUNCATE_ATTEMPTS, \
+         TRUNCATE_BACKOFF)",
+        TRUNCATE_BACKOFF.as_millis()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
