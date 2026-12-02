@@ -261,8 +261,9 @@ struct Rank {
 }
 
 /// Sidecar is ONE read of the run's peer records (spec 101): the run's own events from its
-/// boundary and every run's carried-over decisions, lessons and findings, exactly as
-/// [`crate::run::read::read_run`] hands them back - never a replay of the whole log from position 0, so
+/// boundary and every run's carried-over decisions, lessons and findings, as
+/// [`crate::run::read::read_run`] hands them back less every obligation ([`Sidecar::read`]) - never
+/// a replay of the whole log from position 0, so
 /// a one-shot `rigger peers` or an MCP `rigger_peers` call costs the run and its carry-over, not
 /// the project's history. A caller that wants what peers recorded since reads again: each call
 /// sees every record committed before it.
