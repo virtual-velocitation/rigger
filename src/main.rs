@@ -273,9 +273,8 @@ rigger watch [--interval <s>] the driver-independent watchdog: polls the store,\
 [--once]                  process table, and status for the five rigger-watch-a-run\n                              \
 signals (escalated blockers, heartbeat staleness, dash\n                              \
 liveness, reject-recurrence trend, frontier progress) plus\n                              \
-store integrity, a red CI check on the run branch's tip\n                              \
-(read with gh; a CI gh cannot read is noted on stderr)\n                              \
-and each open obligation past the declared age bound,\n                              \
+store integrity and a red CI check on the run branch's tip\n                              \
+(read with gh; a CI gh cannot read is noted on stderr),\n                              \
 printing one line per anomaly naming signal, subject,\n                              \
 and response. --once prints standing\n                              \
 anomalies and exits (cron/CI); default streams (poll every\n                              \
@@ -306,7 +305,8 @@ rigger_peers)\n  \
 rigger owed                 print each open obligation on the log, oldest first,\n                              \
 or `nothing owed`, then the age bound that marks\n                              \
 one overdue (defaults.obligation_age_bound in\n                              \
-.rigger/workflow.yml)\n  \
+.rigger/workflow.yml); with no store, `nothing owed`\n                              \
+alone\n  \
 rigger reset --runs         drop every superseded / dead run's decisions and\n                              \
 findings from the context graph, keeping every lesson and\n                              \
 the active run's own decisions/findings. Sheds dead-run\n                              \
@@ -557,9 +557,11 @@ mod owed_is_on_the_command_surface {
     use super::{usage_entry, SUBCOMMANDS};
 
     /// `SUBCOMMANDS` lists `owed` right after `peers`, beside the other read of the log's
-    /// records, and `USAGE_TEXT` documents it in one entry, which `rigger help owed` prints.
+    /// records, and `USAGE_TEXT` documents it in one entry, which `rigger help owed` prints,
+    /// naming the line the command prints when nothing is owed as `NOTHING_OWED` spells it.
     #[test]
     fn subcommands_and_the_usage_text_list_owed() {
+        use rigger::prompt_surface::NOTHING_OWED;
         let after_peers = SUBCOMMANDS
             .iter()
             .position(|command| *command == "peers")
@@ -568,11 +570,16 @@ mod owed_is_on_the_command_surface {
             (after_peers.copied(), usage_entry("owed")),
             (
                 Some("owed"),
-                "  rigger owed                 print each open obligation on the log, oldest first,\n\
-                 \x20                             or `nothing owed`, then the age bound that marks\n\
-                 \x20                             one overdue (defaults.obligation_age_bound in\n\
-                 \x20                             .rigger/workflow.yml)\n"
-                    .to_string()
+                format!(
+                    "  rigger owed                 print each open obligation on the log, oldest \
+                     first,\n\
+                     \x20                             or `{NOTHING_OWED}`, then the age bound that \
+                     marks\n\
+                     \x20                             one overdue (defaults.obligation_age_bound in\n\
+                     \x20                             .rigger/workflow.yml); with no store, \
+                     `{NOTHING_OWED}`\n\
+                     \x20                             alone\n"
+                )
             ),
             "`owed` follows `peers` in SUBCOMMANDS and has its own usage entry"
         );
