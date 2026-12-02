@@ -32649,6 +32649,34 @@ fn prime_first_line_names_the_instructions_in_force_on_the_recent_decisions_path
     );
 }
 
+/// NOT A PEER DECISION (spec 138), operator-facing: given a log holding an obligation and a
+/// decision, both emitted from the operator's shell, when a spawn's session starts `rigger prime`
+/// (`SPAWN_ENV` set), then its decisions block lists the decision and not the obligation.
+#[test]
+fn prime_inside_a_run_lists_a_decision_and_not_an_obligation() {
+    let proj = temp_store_project();
+    let root = proj.path();
+    for body in [
+        common::fixtures::obligation("o-1", "an owed step"),
+        serde_json::json!({"id": "d-one", "summary": "a decision"}),
+    ] {
+        let (_out, err, ok) = run_rigger(root, &["emit", "DecisionMade", &body.to_string()]);
+        assert!(
+            ok,
+            "seeding {body} via `rigger emit` must succeed; stderr:\n{err}"
+        );
+    }
+    assert_eq!(
+        common::cli::run_rigger_envs_ok(root, &["prime"], &[(rigger::driver::SPAWN_ENV, "s-1")]),
+        format!(
+            "{}\n{}\n- d-one: a decision\n",
+            common::fixtures::BUILT_INS_ONLY_IN_FORCE_LINE,
+            rigger::prompt_surface::PRIME_DECISIONS_HEADER,
+        ),
+        "the decision is listed and the obligation is not"
+    );
+}
+
 /// Spec 120's EVERY BUILT-IN'S STATE IS REPORTED, operator-facing: given a project whose
 /// `.rigger/instructions/` holds the named-entry fixture - a file replacing the communication
 /// built-in, an empty one switching the working-discipline built-in off and one shadowing no

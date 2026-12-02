@@ -1,5 +1,6 @@
 //! Obligation fixtures (spec 138): the `owed` rows the emit guard judges and the text it answers
-//! each, the one table the emit core's own test and the `rigger emit` periphery share.
+//! each, the one table the emit core's own test and the `rigger emit` periphery share, and the
+//! payload of a well-shaped obligation the peer reads and `rigger prime` are seeded with.
 
 use rigger_domain::prompt_surface::{fill, OBLIGATION_REFUSED_EMPTY, OBLIGATION_REFUSED_SHAPE};
 use serde_json::{json, Value};
@@ -9,7 +10,22 @@ pub const OBLIGATION_ID: &str = "d-x";
 
 /// The `DecisionMade` payload an owed row emits: [`OBLIGATION_ID`], a summary, and `owed`.
 pub fn obligation_payload(owed: &Value) -> Value {
-    json!({"id": OBLIGATION_ID, "summary": "s", "owed": owed})
+    owing(OBLIGATION_ID, "s", owed)
+}
+
+/// A well-shaped obligation's `DecisionMade` payload: `id`, `summary`, and [`an_owed`].
+pub fn obligation(id: &str, summary: &str) -> Value {
+    owing(id, summary, &an_owed())
+}
+
+/// A `DecisionMade` payload of `id` and `summary` carrying `owed`.
+fn owing(id: &str, summary: &str, owed: &Value) -> Value {
+    json!({"id": id, "summary": summary, "owed": owed})
+}
+
+/// A well-shaped `owed`: an owner, a reason and what closes it.
+fn an_owed() -> Value {
+    json!({"owner": "operator", "reason": "r", "closes": "c"})
 }
 
 /// THE OWED ROWS, each (the case, the `owed`, the emit guard's answer): `Ok` for a row that lands,
@@ -21,11 +37,7 @@ pub fn owed_rows() -> Vec<(&'static str, Value, Result<(), String>)> {
     let shape = |why| refused(OBLIGATION_REFUSED_SHAPE, "why", why);
     let empty = |field| refused(OBLIGATION_REFUSED_EMPTY, "field", field);
     vec![
-        (
-            "an owed",
-            json!({"owner": "operator", "reason": "r", "closes": "c"}),
-            Ok(()),
-        ),
+        ("an owed", an_owed(), Ok(())),
         (
             "an owed with an unknown extra key",
             json!({"owner": "operator", "reason": "r", "closes": "c", "due": "friday"}),
