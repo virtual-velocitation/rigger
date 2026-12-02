@@ -505,14 +505,24 @@ pub fn table_declares_key(manifest: &str, header: &str, key: &str) -> bool {
 }
 
 /// Every production `.rs` file under `root`'s `src/` and each `crates/*/src/`, as
-/// `(repo-relative path, text)`.
+/// `(repo-relative path, text)`, [`without_test_files`].
 pub fn production_sources(root: &Path) -> Vec<(String, String)> {
-    with_text(
+    without_test_files(with_text(
         root,
         rs_files_under(root, &["src", "crates"])
             .into_iter()
             .filter(|rel| rel.starts_with("src/") || rel.split('/').nth(2) == Some("src")),
-    )
+    ))
+}
+
+/// `sources` without their test-only files ([`super::fixtures::test_only_files`]): a file its
+/// parent declares as `#[cfg(test)] mod <name>;` is test code, as an inline test module is.
+pub fn without_test_files(sources: Vec<(String, String)>) -> Vec<(String, String)> {
+    let test_only = super::fixtures::test_only_files(&sources);
+    sources
+        .into_iter()
+        .filter(|(rel, _)| !test_only.contains(rel))
+        .collect()
 }
 
 /// Every `.rs` file strictly under each of `root`'s `dirs` ([`rs_files_under`]), as

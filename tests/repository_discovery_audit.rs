@@ -157,7 +157,7 @@ fn scan_file(rel: &str, content: &str) -> Vec<Finding> {
 
 /// Every audited shape under `root`'s `src/` and `crates/`.
 fn scan_tree(root: &Path) -> Vec<Finding> {
-    common::repo::rs_sources_under(root, &["src", "crates"])
+    common::repo::without_test_files(common::repo::rs_sources_under(root, &["src", "crates"]))
         .iter()
         .flat_map(|(rel, content)| scan_file(rel, content))
         .collect()
