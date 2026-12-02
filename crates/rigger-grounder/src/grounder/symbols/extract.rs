@@ -5189,6 +5189,203 @@ fn product() {}
         );
     }
 
+    /// THE PREDICATE (spec 137): `compile` keeps each `#within?` of a pattern as a [`WithinWalk`]
+    /// of its capture's index and its kind, in the order the pattern writes them, under the
+    /// pattern's index in [`CompiledTags::within_walks`]; a pattern with none holds no walk.
+    #[test]
+    fn compile_keeps_each_within_as_a_walk_of_its_capture_and_kind() {
+        let language: tree_sitter::Language = tree_sitter_python::LANGUAGE.into();
+        let walk = |capture, kind| WithinWalk { capture, kind };
+        // (why, the query, each pattern's walks by pattern index)
+        let table: [(&str, &str, Vec<Vec<WithinWalk>>); 3] = [
+            (
+                "one: the second pattern's walk from @name, capture 1 after @reference.call",
+                "((identifier) @reference.call @name) \
+                 ((identifier) @reference.type @name (#within? @name \"type\"))",
+                vec![vec![], vec![walk(1, "type")]],
+            ),
+            (
+                "two on one pattern, from @name (capture 1) and @qualifier.member (capture 0)",
+                "((attribute object: (identifier) @qualifier.member attribute: (identifier) @name) \
+                 @reference.type (#within? @name \"type\") (#within? @qualifier.member \"module\"))",
+                vec![vec![walk(1, "type"), walk(0, "module")]],
+            ),
+            (
+                "none: a text predicate is no walk",
+                "((identifier) @name @reference.call) \
+                 ((identifier) @name @reference.type (#match? @name \"^[A-Z]\"))",
+                vec![vec![], vec![]],
+            ),
+        ];
+        for (why, query, walks) in table {
+            assert_eq!(compiled(&language, query).within_walks, walks, "{why}");
+        }
+    }
+
+    /// THE COMPILE CHECKS (spec 137): `compile` refuses, with its named error under the
+    /// tags-config prefix, an operator a tags query does not take (a misspelt one, `#set!`,
+    /// `#is?`, `#is-not?`), a `#within?` that is not a capture and a kind, one that walks from a
+    /// capture its pattern does not make exactly once, and one naming no named kind of the
+    /// grammar or a supertype; and compiles `#strip!`, `#select-adjacent!`, `#set-adjacent!` and a
+    /// well-formed `#within?`, `"ERROR"` included. Each refusal row holds one defect.
+    #[test]
+    fn compile_refuses_what_no_walk_can_mean() {
+        let language: tree_sitter::Language = tree_sitter_python::LANGUAGE.into();
+        const SHAPE: &str = "symbols: tags config: #within? takes a capture and a kind:";
+        const ONCE: &str = "symbols: tags config: #within? walks from @name, which its pattern \
+                            does not capture once";
+        let on_name =
+            |predicates: &str| format!("((identifier) @name @reference.call {predicates})");
+        let not_taken = |operator: &str| {
+            format!(
+                "symbols: tags config: the predicate #{operator} is not one a tags query takes: \
+                 #within?, #strip!, #select-adjacent!, #set-adjacent! or a text predicate"
+            )
+        };
+        let no_kind = |kind: &str| {
+            format!(
+                "symbols: tags config: #within? names `{kind}`, which is no named kind of the \
+                 grammar"
+            )
+        };
+        let in_arguments = |quantified: &str| {
+            format!(
+                "(call function: (identifier) @reference.call arguments: (argument_list \
+                 {quantified}) (#within? @name \"module\"))"
+            )
+        };
+        // (why, the query, the refusal or None when it compiles)
+        let table: [(&str, String, Option<String>); 27] = [
+            (
+                "a misspelt #match?",
+                on_name("(#mtach? @name \"^A\")"),
+                Some(not_taken("mtach?")),
+            ),
+            ("#set!", on_name("(#set! k)"), Some(not_taken("set!"))),
+            ("#is?", on_name("(#is? local)"), Some(not_taken("is?"))),
+            (
+                "#is-not?",
+                on_name("(#is-not? local)"),
+                Some(not_taken("is-not?")),
+            ),
+            (
+                "a first argument that is not a capture",
+                on_name("(#within? \"type\" \"type\")"),
+                Some(format!("{SHAPE} its first argument is not a capture")),
+            ),
+            (
+                "no argument at all",
+                on_name("(#within?)"),
+                Some(format!("{SHAPE} its first argument is not a capture")),
+            ),
+            (
+                "a missing second argument",
+                on_name("(#within? @name)"),
+                Some(format!("{SHAPE} it names no kind")),
+            ),
+            (
+                "a capture as the second argument",
+                on_name("(#within? @name @name)"),
+                Some(format!("{SHAPE} its kind is a capture")),
+            ),
+            (
+                "three arguments",
+                on_name("(#within? @name \"type\" \"module\")"),
+                Some(format!("{SHAPE} it takes no third argument")),
+            ),
+            (
+                "a kind the grammar lacks",
+                on_name("(#within? @name \"nope\")"),
+                Some(no_kind("nope")),
+            ),
+            (
+                "a prefix of ERROR",
+                on_name("(#within? @name \"ERR\")"),
+                Some(no_kind("ERR")),
+            ),
+            (
+                "the empty string",
+                on_name("(#within? @name \"\")"),
+                Some(no_kind("")),
+            ),
+            (
+                "a supertype kind",
+                on_name("(#within? @name \"expression\")"),
+                Some(
+                    "symbols: tags config: #within? names the supertype `expression`, which no \
+                     node is"
+                        .into(),
+                ),
+            ),
+            (
+                "a capture inside an optional group",
+                in_arguments("((identifier) @name)?"),
+                Some(ONCE.into()),
+            ),
+            (
+                "a capture repeated one or more times",
+                in_arguments("(identifier)+ @name"),
+                Some(ONCE.into()),
+            ),
+            (
+                "a capture repeated zero or more times",
+                in_arguments("(identifier)* @name"),
+                Some(ONCE.into()),
+            ),
+            (
+                "a capture only another pattern makes",
+                "((identifier) @name @reference.call) ((string) @doc (#within? @name \"module\"))"
+                    .into(),
+                Some(ONCE.into()),
+            ),
+            (
+                "a misspelt operator after a well-formed #within?",
+                on_name("(#within? @name \"type\") (#mtach? @name \"^A\")"),
+                Some(not_taken("mtach?")),
+            ),
+            (
+                "a malformed #within? after a well-formed one",
+                on_name("(#within? @name \"type\") (#within? @name)"),
+                Some(format!("{SHAPE} it names no kind")),
+            ),
+            ("#strip!", on_name("(#strip! @name \"^_\")"), None),
+            (
+                "#select-adjacent!",
+                on_name("(#select-adjacent! @name @reference.call)"),
+                None,
+            ),
+            (
+                "#set-adjacent!",
+                on_name("(#set-adjacent! @name @reference.call)"),
+                None,
+            ),
+            (
+                "a well-formed #within?",
+                on_name("(#within? @name \"type\")"),
+                None,
+            ),
+            (
+                "ERROR itself, a named kind",
+                on_name("(#within? @name \"ERROR\")"),
+                None,
+            ),
+            (
+                "two well-formed #within? on one pattern",
+                on_name("(#within? @name \"type\") (#within? @name \"module\")"),
+                None,
+            ),
+            ("a text predicate", on_name("(#match? @name \"^A\")"), None),
+            ("no predicate", on_name(""), None),
+        ];
+        for (why, query, refusal) in table {
+            assert_eq!(
+                CompiledTags::compile(&language, &query, &[], &[]).err(),
+                refusal,
+                "{why}"
+            );
+        }
+    }
+
     /// THE LEAF SPLIT (spec 117, CAPTURES): a C# base type the fixture query names whole is a
     /// reference to its last leaf, qualified by the text before that leaf's separator. The text
     /// of a type-argument kind is left out of a separator and kept in a qualifier
