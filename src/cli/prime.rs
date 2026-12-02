@@ -1,8 +1,8 @@
 //! `rigger prime`, what the SessionStart hook runs: outside a run, first the count of the
-//! obligations open on the project's log, or `nothing owed` (spec 138); then the instruction layers
-//! in force, then the project's recent decisions, rendered from `rigger::prompt_surface`'s
-//! `PRIME_*` texts and [`NOTHING_OWED`] after the domain's `INSTRUCTIONS_HEADING` (spec 121,
-//! criterion 16). Inside a run it prints no count line.
+//! obligations open on the project's log, [`PRIME_OBLIGATIONS`] or [`NOTHING_OWED`] (spec 138);
+//! then, after the domain's `INSTRUCTIONS_HEADING`, the instruction layers in force and the
+//! project's recent decisions, rendered from `rigger::prompt_surface`'s other `PRIME_*` texts
+//! (spec 121, criterion 16). Inside a run it prints no count line.
 
 use super::*;
 use rigger::prompt_surface::{
@@ -103,7 +103,7 @@ fn decisions_block(shown: Option<&[PeerDecision]>) -> String {
 /// its first line is [`owed_line`]: the obligations [`obligations::open`] folds over the same typed
 /// read of every decision, each judged overdue by [`obligations::overdue`] against the bound
 /// [`super::workflow_defaults`] reads, a workflow it cannot read counting as no bound; with no store
-/// it is [`NOTHING_OWED`]. Over a store it cannot resolve, open or read, it prints the in-force
+/// it is [`owed_line`] over none open, [`NOTHING_OWED`]. Over a store it cannot resolve, open or read, it prints the in-force
 /// line alone and returns the error.
 pub(crate) fn cmd_prime(args: &[String]) -> Res {
     let spec_path = args.first();
@@ -137,20 +137,17 @@ pub(crate) fn cmd_prime(args: &[String]) -> Res {
         }
     };
     if !super::relaunch::inside_a_run() {
-        let line = match &read {
-            None => NOTHING_OWED.to_string(),
-            Some((loc, decisions)) => {
-                let bound = obligations::bound(&super::workflow_defaults(loc).0);
-                let open = obligations::open(decisions, std::time::SystemTime::now());
-                let overdue = bound.map(|_| {
-                    open.iter()
-                        .filter(|o| obligations::overdue(o.age, bound))
-                        .count()
-                });
-                owed_line(open.len(), overdue)
-            }
-        };
-        println!("{line}");
+        let (open, overdue) = read.as_ref().map_or((0, None), |(loc, decisions)| {
+            let bound = obligations::bound(&super::workflow_defaults(loc).0);
+            let open = obligations::open(decisions, std::time::SystemTime::now());
+            let overdue = bound.map(|_| {
+                open.iter()
+                    .filter(|o| obligations::overdue(o.age, bound))
+                    .count()
+            });
+            (open.len(), overdue)
+        });
+        println!("{}", owed_line(open, overdue));
     }
     println!("{in_force}");
     let shown = read.map(|(_, decisions)| {
