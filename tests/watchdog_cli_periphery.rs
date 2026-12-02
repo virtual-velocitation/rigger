@@ -621,66 +621,14 @@ fn watch_streaming_re_alerts_a_reject_recurrence_churn_count_on_each_increment()
     let _ = child.wait();
 }
 
-/// WATCH RAISES AN OVERDUE OBLIGATION (spec 138), through the real binary: over a project whose log
-/// holds no `RunStarted`, `rigger watch --once` prints one `obligation overdue` line, naming its id,
-/// for an obligation seeded two hours back past a declared `defaults.obligation_age_bound` of an
-/// hour, and none for one a minute old within that bound or for one two hours old with the key
-/// absent. Other lines a log with no run prints are not this test's.
-#[test]
-fn watch_once_prints_an_obligation_overdue_line_only_past_a_declared_age_bound() {
-    // (the case, the workflow, the obligation's age, the subjects of the overdue lines)
-    let cases: [(&str, &str, u64, &[&str]); 3] = [
-        (
-            "an obligation past a declared bound",
-            "defaults:\n  obligation_age_bound: 3600\n",
-            7200,
-            &["o-1"],
-        ),
-        (
-            "an obligation within a declared bound",
-            "defaults:\n  obligation_age_bound: 3600\n",
-            60,
-            &[],
-        ),
-        (
-            "an obligation two hours old with the key absent",
-            "defaults:\n  max_retries: 3\n",
-            7200,
-            &[],
-        ),
-    ];
-    for (case, workflow, age, subjects) in cases {
-        let dir = temp_project();
-        let root = dir.path();
-        common::cli::init_event_log(root);
-        common::cli::seed_aged_obligation(
-            root,
-            "o-1",
-            "renew the certificate",
-            Duration::from_secs(age),
-        );
-        std::fs::write(
-            root.join(rigger::config::RIGGER_DIR)
-                .join(rigger::config::WORKFLOW_FILE),
-            workflow,
-        )
-        .unwrap();
-        let overdue: Vec<String> = watch_once(root, case)
-            .iter()
-            .filter_map(|l| l.strip_prefix("obligation overdue: "))
-            .map(|rest| rest.split(" - ").next().unwrap().to_string())
-            .collect();
-        assert_eq!(overdue, subjects, "{case}");
-    }
-}
-
 /// WATCH RAISES AN OVERDUE OBLIGATION (spec 138), each line whole, through the real binary:
 /// `rigger watch --once` prints `obligation overdue: <id> - <obligations::line> (respond: ...)` for
 /// each obligation seeded past a declared `defaults.obligation_age_bound` of an hour, ordered by
-/// id; its age is the whole seconds between the folds just before and just after the call. The
-/// poll folds the whole run read, so an obligation seeded before a later `RunStarted` is still
-/// raised, and over a bound the workflow states as no number it watches with no bound, prints no
-/// such line and exits 0.
+/// id; its age is the whole seconds between the folds just before and just after the call. It
+/// prints none for one a minute old within that bound or for one two hours old with the key
+/// absent. The poll folds the whole run read, so an obligation seeded before a later `RunStarted`
+/// is still raised, and over a bound the workflow states as no number it watches with no bound,
+/// prints no such line and exits 0.
 #[test]
 fn watch_once_prints_each_overdue_obligation_line_whole_across_a_later_run_and_none_unbounded() {
     let hour = Some(Duration::from_secs(3600));
@@ -695,7 +643,7 @@ fn watch_once_prints_each_overdue_obligation_line_whole_across_a_later_run_and_n
         Option<Duration>,
         &'a [&'a str],
     );
-    let cases: [Case; 3] = [
+    let cases: [Case; 5] = [
         (
             "two past a declared bound with no RunStarted, listed by id",
             &[("o-2", 7200), ("o-1", 5400)],
@@ -703,6 +651,22 @@ fn watch_once_prints_each_overdue_obligation_line_whole_across_a_later_run_and_n
             bounded,
             hour,
             &["o-1", "o-2"],
+        ),
+        (
+            "one a minute old within a declared bound",
+            &[("o-1", 60)],
+            false,
+            bounded,
+            hour,
+            &[],
+        ),
+        (
+            "one two hours old with the key absent",
+            &[("o-1", 7200)],
+            false,
+            "defaults:\n  max_retries: 3\n",
+            None,
+            &[],
         ),
         (
             "one past a declared bound before a later RunStarted",
