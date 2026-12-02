@@ -93,7 +93,7 @@ fn rigger_init_scaffolds_a_live_grounder_default() {
     // A real git repo mirrors how `rigger init` is actually used (stable project identity).
     let _ = run_git(root, &["init", "-q"]);
 
-    let out = Command::new(rigger_bin())
+    let out = common::outside_a_run(&mut Command::new(rigger_bin()))
         .arg("init")
         .current_dir(root)
         .output()

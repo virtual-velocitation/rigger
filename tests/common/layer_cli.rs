@@ -10,7 +10,7 @@ use std::process::{Command, Output};
 
 use crate::common::fixtures::{commit_tree, write_files};
 use crate::common::lens::not_a_grain;
-use crate::common::rigger_bin;
+use crate::common::{outside_a_run, rigger_bin};
 
 /// One grouping-report subcommand under test.
 pub struct LayerCli {
@@ -43,7 +43,7 @@ impl LayerCli {
     pub fn run(&self, root: &Path, args: &[&str]) -> Output {
         let mut argv = vec!["graph", self.subcommand];
         argv.extend_from_slice(args);
-        Command::new(rigger_bin())
+        outside_a_run(&mut Command::new(rigger_bin()))
             .args(&argv)
             .current_dir(root)
             .env("RIGGER_NO_DASH", "1")
