@@ -1,7 +1,7 @@
 //! Obligation fixtures (spec 138): the `owed` rows the emit guard judges and the text it answers
 //! each, the one table the emit core's own test and the `rigger emit` periphery share, and the
 //! well-shaped `owed` the open fold's periphery lands, the payload of a well-shaped obligation the
-//! peer reads and `rigger prime` are seeded with, and the one log the `rigger_peers` reply's own
+//! peer reads, `rigger prime` and `rigger owed` are seeded with, and the one log the `rigger_peers` reply's own
 //! test and the peer surfaces' periphery both read.
 
 use rigger_domain::prompt_surface::{fill, OBLIGATION_REFUSED_EMPTY, OBLIGATION_REFUSED_SHAPE};
