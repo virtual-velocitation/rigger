@@ -141,7 +141,10 @@ const ALLOW_LIST: &[Allowed] = &[
     (
         "crates/rigger-conductor/src/held.rs",
         OperatorMessage,
-        &["the API refused spawn {} of unit {}\na prompt of {} character"],
+        &[
+            "the API refused spawn {} of unit {}\na prompt of {} character",
+            "{}; spawn {id} has relaunched {RELAUNCH_BOUND} times with no",
+        ],
     ),
     (
         "crates/rigger-dash/src/mcpserver.rs",
@@ -220,6 +223,8 @@ const ALLOW_LIST: &[Allowed] = &[
             "spawn {spawn_id:?} stopped: its agent stream stayed silent f",
             "claude_code driver: {:?}: read agent stream: {e}",
             "claude_code driver: resolve the write root {}: {e}",
+            "{} no outcome line followed the session's last stop check be",
+            "stream: whether the session's last stop check went unanswere",
         ],
     ),
     (
@@ -306,9 +311,8 @@ const ALLOW_LIST: &[Allowed] = &[
             "rigger hook stop: {e}; the stop is allowed",
             "--spawn and --dir are required, with exactly one of --branch",
             "no work in {output} is left outside a commit",
-            "stop allowed: the check could not read: {e}",
-            "stop allowed with the refusal standing after {bound} holds: ",
-            "stop check: {} {asked}{continuing}; an outcome line follows,",
+            "{} with the refusal standing after {bound} holds: {first}",
+            "{} {} {asked}{continuing}; an outcome line follows, or the h",
         ],
     ),
     (
@@ -343,6 +347,15 @@ const ALLOW_LIST: &[Allowed] = &[
             "{STEP_BUSY_TOKEN} in this repo (lock {}). Refusing to run co",
             "rigger run: scratch sweep skipped (liveness unreadable): {e}",
             "rigger run: orphan sweep: kept {path:?} - {why}",
+            "rigger run: orphan sweep: removed {path:?}, and the branch g",
+            "rigger run: orphan sweep: kept branch {branch} - {why}",
+            "the run log's unit starts could not be read: {e}",
+            "no unit start in the run log records it, so whose it is cann",
+            "the run log does not say which run started it",
+            "whether {RUN_BRANCH} holds its tip {tip} could not be read: ",
+            "it holds commits {RUN_BRANCH} lacks (tip {tip}), and its run",
+            "rigger run: orphan sweep: deleted branch {branch} of earlier",
+            "rigger run: orphan sweep: deleted branch {branch} of abandon",
             "{cmd}: no reachable base for the run branch {RUN_BRANCH:?}:",
             "{cmd}: the spec's criteria reference {n} path(s) - e.g. {fir",
             "{cmd}: {n} spec-referenced path(s) are absent from the base",

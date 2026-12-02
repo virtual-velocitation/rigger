@@ -16883,8 +16883,8 @@ pub fn unit_worktree_dir(scratch_root: &str, unit_id: &str) -> String {
     )
 }
 
-/// A minimal, local decode shape for the ONE field [`prior_criterion_unit`] needs off a
-/// [`ledger::TYPE_UNIT_STARTED`] event - mirroring [`UnitProposed`]'s own local shape
+/// A minimal, local decode shape for the fields [`prior_criterion_unit`] and [`branch_start`]
+/// need off a [`ledger::TYPE_UNIT_STARTED`] event - mirroring [`UnitProposed`]'s own local shape
 /// rather than depending on `ledger`'s private fold struct. `#[serde(default)]` on
 /// `criterion_id` so a `UnitStarted` predating this feature (spec 88) decodes with an
 /// empty id rather than erroring, and an empty id never matches (guarded at the call
@@ -16894,18 +16894,24 @@ struct StartedCriterionProbe {
     id: String,
     #[serde(default)]
     criterion_id: String,
+    /// The branch the start recorded: empty on a start that recorded none, which [`branch_start`]
+    /// reads as its id's [`unit_branch`].
+    #[serde(default)]
+    branch: String,
 }
 
 /// This run's OWN owning spec identity (spec 88 round 3, factored out round 4 so
 /// [`RunCtx::adopt_prior_criterion_branch`]'s durable provenance record and
 /// [`prior_criterion_unit`]'s match use the exact SAME derivation - never two parallel
 /// ones that could drift apart): the LAST `RunStarted` in the whole stream, stemmed
-/// through [`ledger::spec_stem`] (the same authority [`pr_head_branch`] uses), since
-/// both callers always run live within the current, still-open run. Empty (never
+/// through [`ledger::spec_stem`] (the same authority [`pr_head_branch`] uses). Both conductor
+/// callers run live within the current, still-open run; the run-start orphan sweep reads it
+/// over every run's lifecycle after the start that run minted or adopted, so the last
+/// `RunStarted` is still the current run's. Empty (never
 /// `None`) on a store with no `RunStarted` at all (a legacy pre-spec-82 log, or a bare
 /// unit test), so every comparison against it degrades to "always equal" there rather
 /// than refusing every match.
-fn current_run_spec(events: &[Event]) -> String {
+pub fn current_run_spec(events: &[Event]) -> String {
     ledger::spec_stem(&crate::run::current_run_spec_path(events))
 }
 
@@ -17167,22 +17173,55 @@ fn on_run_branch(repo: &str, commits: &[String]) -> bool {
 /// with no recorded provenance at all, e.g. a pre-spec-88 legacy branch - never touched,
 /// exactly as before this feature existed).
 fn branch_owner(events: &[Event], unit_id: &str) -> Option<(String, String)> {
-    let mut current_spec = String::new();
-    let mut owner: Option<(String, String)> = None;
+    last_start(events, |u| u.id == unit_id).map(|start| (start.criterion_id, start.spec))
+}
+
+/// The run id and stemmed spec ([`ledger::spec_stem`]) of the last unit start in `events` that
+/// recorded `branch` (a start that recorded none counts as recording its id's [`unit_branch`]),
+/// or `None` when no start did. The run id is empty for a start no `RunStarted` precedes.
+pub fn branch_start(events: &[Event], branch: &str) -> Option<(String, String)> {
+    last_start(events, |u| match u.branch.as_str() {
+        "" => unit_branch(&u.id) == branch,
+        recorded => recorded == branch,
+    })
+    .map(|start| (start.run, start.spec))
+}
+
+/// A unit start as [`last_start`] reads it: the criterion it served, and the run id and stemmed
+/// spec of the `RunStarted` before it (both empty when none is).
+struct RecordedStart {
+    criterion_id: String,
+    run: String,
+    spec: String,
+}
+
+/// The last [`ledger::TYPE_UNIT_STARTED`] in `events` that `matches`, read with the run it
+/// started under: a plain forward fold, last write wins, so a unit started more than once
+/// resolves to its most recent start.
+fn last_start(
+    events: &[Event],
+    matches: impl Fn(&StartedCriterionProbe) -> bool,
+) -> Option<RecordedStart> {
+    let mut run = crate::run::RunStarted::default();
+    let mut found = None;
     for e in events {
         if e.type_ == crate::run::TYPE_RUN_STARTED {
             if let Ok(rs) = serde_json::from_slice::<crate::run::RunStarted>(&e.data) {
-                current_spec = ledger::spec_stem(&rs.spec);
+                run = rs;
             }
         } else if e.type_ == ledger::TYPE_UNIT_STARTED {
             if let Ok(u) = serde_json::from_slice::<StartedCriterionProbe>(&e.data) {
-                if u.id == unit_id {
-                    owner = Some((u.criterion_id, current_spec.clone()));
+                if matches(&u) {
+                    found = Some(RecordedStart {
+                        criterion_id: u.criterion_id,
+                        run: run.run.clone(),
+                        spec: ledger::spec_stem(&run.spec),
+                    });
                 }
             }
         }
     }
-    owner
+    found
 }
 
 /// Whether `owner` ([`branch_owner`]'s answer for the bare unit id about to reuse a

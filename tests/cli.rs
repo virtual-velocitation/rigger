@@ -17230,8 +17230,10 @@ const CONN_MISSING: &str = "(KURRENTDB_CONN unset), so rigger relaunched nothing
 const TOKEN_MISSING: &str = "(RIGGER_CLAUDE_CODE_OAUTH_TOKEN unset), so rigger relaunched nothing; relaunch it by hand from an environment that sets RIGGER_CLAUDE_CODE_OAUTH_TOKEN: rigger run";
 /// What the stderr line of an invocation whose earlier relaunch never took the step lock says.
 const NEVER_STARTED: &str = "never started";
-/// What the stderr line of an invocation that leaves a twice-dead driver stopped says.
-const DIED_AGAIN: &str = "lost its driver again";
+/// What the stderr line of an invocation that leaves a twice-dead driver stopped says: the bound a
+/// relaunched driver must outlive, and the constant that holds it.
+const DIED_AGAIN: &str =
+    "after rigger relaunched it, within the 600 s bound (BACKOFF) a relaunched driver must outlive";
 
 /// One rigger invocation over a step lock holding `record`: the `relaunch` lines it recorded,
 /// its stdout, its success, its stderr, and the record it left.

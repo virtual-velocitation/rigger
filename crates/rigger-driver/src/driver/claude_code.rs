@@ -1074,7 +1074,10 @@ impl Driver<'_> {
         let stderr_tail = self.join_pipes(opts, pipes);
 
         match (result, read_error) {
-            (Some(result), _) => Ok(StreamEnd::Result(result)),
+            (Some(result), _) => {
+                self.say_an_unanswered_stop_check(opts);
+                Ok(StreamEnd::Result(result))
+            }
             (None, Some(e)) => {
                 self.drain_lines(&line_rx, &mut stream_file, opts, id);
                 if self.run_held(opts) == HoldRead::Unheld {
@@ -1587,19 +1590,18 @@ impl Driver<'_> {
     /// bound, panicked or had no pipe. The session's input closes first ([`Pipes::close_input`]),
     /// so the writer returns, and a write that failed leaves a progress line naming its error.
     fn join_pipes(&self, opts: &SpawnOpts, mut pipes: Pipes) -> Vec<u8> {
-        let bound = ORDINARY_DRAIN_JOIN_BOUND;
         pipes.close_input();
         if let Some(Err(e)) = pipes
             .input
-            .and_then(|writer| self.join_within(opts, "stdin", writer, bound))
+            .and_then(|writer| self.join_within(opts, "stdin", writer))
         {
             self.record_progress(opts, &format!("stream (task write failed): {e}"));
         }
         let tail = pipes
             .stderr_drain
-            .and_then(|handle| self.join_within(opts, "stderr", handle, bound))
+            .and_then(|handle| self.join_within(opts, "stderr", handle))
             .unwrap_or_default();
-        self.join_within(opts, "stdout", pipes.stdout_reader, bound);
+        self.join_within(opts, "stdout", pipes.stdout_reader);
         tail
     }
 
@@ -1608,6 +1610,34 @@ impl Driver<'_> {
     /// this never fails the spawn the way [`Driver::launch`]'s `SpawnLaunched` write does.
     fn record_progress(&self, opts: &SpawnOpts, activity: &str) {
         let _ = progress_store::record(self.progress_store, &opts.run_id, &opts.id, activity);
+    }
+
+    /// Say, for a session that ended with a result, that its last stop check has no outcome line
+    /// after it ([`progress_store::stop_check_unanswered`]). The host cancels a stop hook at its
+    /// bound without telling the hook, so this line is where the operator reads that the check,
+    /// not the session, was cut short. Best-effort, as [`Driver::record_progress`] is.
+    fn say_an_unanswered_stop_check(&self, opts: &SpawnOpts) {
+        match progress_store::stop_check_unanswered(self.progress_store, &opts.run_id, &opts.id) {
+            Ok(true) => self.record_progress(
+                opts,
+                &format!(
+                    "{} no outcome line followed the session's last stop check before it ended \
+                     with a result: the host cancelled the check at its {} s bound \
+                     (STOP_HOOK_TIMEOUT_SECS), or the check failed before it could record one, \
+                     and the stop went ahead",
+                    progress::STOP_UNANSWERED_PREFIX,
+                    hooks::STOP_HOOK_TIMEOUT_SECS
+                ),
+            ),
+            Ok(false) => {}
+            Err(e) => self.record_progress(
+                opts,
+                &format!(
+                    "stream: whether the session's last stop check went unanswered could not be \
+                     read: {e}"
+                ),
+            ),
+        }
     }
 
     /// Best-effort [`ApiRetry`] of one `system/api_retry` message `v` (spec 105 LIVENESS), for
@@ -1628,8 +1658,8 @@ impl Driver<'_> {
         );
     }
 
-    /// Join `handle` (a stdout-reader or stderr-drain thread), but never past `bound`
-    /// (spec 104 criterion 6 round-4 fix, decision
+    /// Join `handle` (a stdout-reader or stderr-drain thread), but never past
+    /// [`ORDINARY_DRAIN_JOIN_BOUND`] (spec 104 criterion 6 round-4 fix, decision
     /// `op-104-stop-end-the-tree-and-bound-the-joins`): a process the driven child forked
     /// but never `exec`'d can inherit a copy of the stdout/stderr pipe's write end, and once
     /// that process runs on past the session's end - left by a watched tree whose main has
@@ -1642,24 +1672,23 @@ impl Driver<'_> {
     /// through, so a stop (and an ordinary stream end) both return on a bounded clock no
     /// matter who else holds the pipe.
     ///
-    /// `bound` is the caller's own concern, never this function's: every join passes the
-    /// dedicated, un-injected [`ORDINARY_DRAIN_JOIN_BOUND`], never `self.stop_grace`, the stop's
-    /// wait for a graceful exit (adj-u104stop-r4-verdict-reject REQUIRED FIX,
-    /// `op-104-stop-ordinary-path-drain-bound`: reusing `stop_grace` on the ordinary path
+    /// The bound is the dedicated, un-injected [`ORDINARY_DRAIN_JOIN_BOUND`], never
+    /// `self.stop_grace`, the stop's wait for a graceful exit (adj-u104stop-r4-verdict-reject
+    /// REQUIRED FIX, `op-104-stop-ordinary-path-drain-bound`: reusing `stop_grace` on the ordinary path
     /// stalled an already-captured successful result by up to 2x its value).
     ///
     /// `label` names which pipe this was, for the progress line recorded when `handle`
-    /// outruns the deadline - the caller's only visible trace of a stranger it can neither
-    /// identify nor touch. A handle that outruns the deadline is left to run: dropping a
-    /// `JoinHandle` detaches its thread rather than cancelling it, so it keeps draining
-    /// (harmlessly) until whatever still holds the pipe finally closes it or exits on its
-    /// own.
+    /// outruns the deadline, which names the bound and its constant - the caller's only visible
+    /// trace of a stranger it can neither identify nor touch. A handle that outruns the deadline
+    /// is left to run: dropping a `JoinHandle` detaches its thread rather than cancelling it, so
+    /// it keeps draining (harmlessly) until whatever still holds the pipe finally closes it or
+    /// exits on its own.
     ///
     /// Generic over the thread's own return type (FAILURE CLASS's stderr-drain thread
     /// returns its captured [`STDERR_TAIL_CAP`]-bounded `Vec<u8>`; the stdout-reader
     /// thread returns nothing) so both share this ONE bounded-join mechanism rather than
     /// a second copy reconciled after the fact. Returns `Some(value)` when `handle`
-    /// finished within `bound`, `None` on either a timeout or a join failure (the thread
+    /// finished within the bound, `None` on either a timeout or a join failure (the thread
     /// panicked) - a caller with a value to recover (the stderr tail) degrades that `None`
     /// to its own empty default; a caller with nothing to recover (the stdout reader)
     /// simply discards it.
@@ -1668,9 +1697,8 @@ impl Driver<'_> {
         opts: &SpawnOpts,
         label: &str,
         handle: std::thread::JoinHandle<T>,
-        bound: std::time::Duration,
     ) -> Option<T> {
-        let deadline = std::time::Instant::now() + bound;
+        let deadline = std::time::Instant::now() + ORDINARY_DRAIN_JOIN_BOUND;
         loop {
             if handle.is_finished() {
                 return handle.join().ok();
@@ -1680,7 +1708,9 @@ impl Driver<'_> {
                     opts,
                     &format!(
                         "stream: a process outside the child's tree still holds the {label} \
-                         pipe open - not waiting for it further"
+                         pipe open past the {} s bound (ORDINARY_DRAIN_JOIN_BOUND) - not waiting \
+                         for it further",
+                        ORDINARY_DRAIN_JOIN_BOUND.as_secs()
                     ),
                 );
                 return None;
@@ -3942,6 +3972,48 @@ mod tests {
             })
             .collect();
         assert_eq!(launches, vec![0, 1]);
+    }
+
+    /// A pipe thread still running at the drain's bound is left, and its progress line names the
+    /// bound and the constant that holds it.
+    #[test]
+    fn a_pipe_thread_past_the_drain_bound_is_left_naming_the_bound() {
+        let store = Store::open(":memory:").unwrap();
+        let driver = Driver {
+            progress_store: &store,
+            ..Driver::default()
+        };
+        let o = opts("u/implementer#0");
+        let (held, waits) = std::sync::mpsc::channel::<()>();
+        let reader = std::thread::spawn(move || {
+            let _ = waits.recv();
+        });
+
+        let joined = driver.join_within(&o, "stdout", reader);
+        drop(held);
+
+        let activities: Vec<String> = crate::progress::read_run(&store, &o.run_id)
+            .unwrap()
+            .iter()
+            .filter(|e| e.type_ == crate::progress::TYPE_AGENT_PROGRESS)
+            .map(|e| {
+                serde_json::from_slice::<crate::progress::AgentProgress>(&e.data)
+                    .unwrap()
+                    .activity
+            })
+            .collect();
+        assert_eq!(
+            (joined, activities),
+            (
+                None,
+                vec![
+                    "stream: a process outside the child's tree still holds the stdout pipe \
+                      open past the 2 s bound (ORDINARY_DRAIN_JOIN_BOUND) - not waiting for it \
+                      further"
+                        .to_string()
+                ]
+            )
+        );
     }
 
     /// A launch contained as `how` records `said` on its progress: a watch where a containment

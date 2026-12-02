@@ -840,8 +840,9 @@ fn hold_the_stop(
     // such a check leaves: it names the bound and where it is set.
     let bound = rigger::hooks::STOP_HOOK_TIMEOUT_SECS;
     record(format!(
-        "stop check: {} {asked}{continuing}; an outcome line follows, or the host cancelled the \
-         check at its {bound} s bound (STOP_HOOK_TIMEOUT_SECS) and allowed the stop",
+        "{} {} {asked}{continuing}; an outcome line follows, or the host cancelled the check at \
+         its {bound} s bound (STOP_HOOK_TIMEOUT_SECS) and allowed the stop",
+        progress::STOP_CHECK_PREFIX,
         check.dir
     ))?;
     let outcome = rigger::progress_store::stop_holds(&prog_store, &run_id, &check.spawn)
@@ -862,18 +863,22 @@ fn hold_the_stop(
     let (holds, refusals) = match outcome {
         Ok(read) => read,
         Err(e) => {
-            record(format!("stop allowed: the check could not read: {e}"))?;
+            record(format!(
+                "{}: the check could not read: {e}",
+                progress::STOP_ALLOWED_PREFIX
+            ))?;
             return Err(e.into());
         }
     };
     let Some(first) = refusals.first() else {
-        record(format!("stop allowed: {allowed}"))?;
+        record(format!("{}: {allowed}", progress::STOP_ALLOWED_PREFIX))?;
         return Ok(None);
     };
     let bound = progress::STOP_HOLD_BOUND;
     if holds >= bound {
         record(format!(
-            "stop allowed with the refusal standing after {bound} holds: {first}"
+            "{} with the refusal standing after {bound} holds: {first}",
+            progress::STOP_ALLOWED_PREFIX
         ))?;
         return Ok(None);
     }

@@ -632,10 +632,12 @@ fn revive(dir: &Path, check: &Check, launcher: &dyn Launcher) -> Option<String> 
     if let Some(at) = backoff {
         let _ = lock.replace("");
         return Some(format!(
-            "rigger: run {} lost its driver again {}s after rigger relaunched it, so rigger left \
-             it stopped; find why with `rigger status`, then relaunch it by hand: {}",
+            "rigger: run {} lost its driver again {}s after rigger relaunched it, within the {} s \
+             bound (BACKOFF) a relaunched driver must outlive, so rigger left it stopped; find why \
+             with `rigger status`, then relaunch it by hand: {}",
             record.run,
             since(at).as_secs(),
+            BACKOFF.as_secs(),
             record.by_hand()
         ));
     }

@@ -290,7 +290,9 @@ impl Worktree {
             // that makes EVERY add below hard-fail; prune the provably-corrupt entry first so
             // one crashed lifecycle can never permanently wedge the run. A healthy metadata dir
             // is a no-op, and a healthy registered worktree is never touched.
-            heal_corrupt_worktree_admin(repo);
+            heal_corrupt_worktree_admin(repo, &mut |line| {
+                rigger_process::whole_line::say(format_args!("{line}"))
+            });
             // Read fail-closed: both arms below may clear what sits at `dir`, so a read git
             // cannot answer stops here, never reads as "no branch", and a tree at `dir` is
             // adopted or cleared only on a plain answer of whether it is registered there
@@ -314,7 +316,7 @@ impl Worktree {
                 // other's admin entries - is now closed in-process by `repo_admin_lock` above
                 // (spec 103 criterion 4); it does not cover a second SEPARATE process adding
                 // worktrees against this same repository, which only the `locked`/grace-period
-                // guards in `worktree_admin_is_corrupt` defend against.
+                // guards in `admin_entry_state` defend against.
                 // [`Self::ensure_present`]'s OWN repeat calls on the SAME instance are a
                 // different shape - N threads that already share one `&Worktree` - and that one
                 // IS serialized, by `reassert_mu`.)
@@ -2934,7 +2936,7 @@ fn checked_out_elsewhere(branch: &str, at: &str, authorized_root: &str) -> Error
 ///   `dir` is never cleared on its account: with no entry naming `dir`, its error is the answer;
 /// - an entry at `dir` git marks `locked` (an add git has not finished, or a lock a person set) or
 ///   `prunable` (a tree git can no longer use, its dir still there): git's own prune and the heal
-///   ([`worktree_admin_is_corrupt`]) leave a locked entry untouched, and a prunable one at a dir
+///   ([`admin_entry_state`]) leave a locked entry untouched, and a prunable one at a dir
 ///   that is there still holds what is in it;
 /// - an entry git marks `locked` at a `dir` with nothing there, matched by `dir` as given or
 ///   resolved ([`git_mark_at`]): a clear removed the tree of an add git did not finish, or a
@@ -3006,17 +3008,36 @@ fn listed_at(repo: &str, dir: &str) -> Result<Option<Option<String>>, Error> {
             e.0,
         )
     })?;
-    let spelled = spellings(dir);
     let mut found = None;
-    for entry in
-        listed(&out).filter(|entry| spellings(entry.path).iter().any(|s| spelled.contains(s)))
-    {
+    for entry in listed_there(&out, dir) {
         if let Some(mark) = entry.mark {
             return Ok(Some(Some(mark.to_string())));
         }
         found = Some(None);
     }
     Ok(found)
+}
+
+/// The entries of `porcelain` ([`listed`]) whose path, as git lists it or resolved, is a spelling
+/// of `dir`, as given or resolved ([`spellings`]).
+fn listed_there<'a>(porcelain: &'a str, dir: &str) -> impl Iterator<Item = Listed<'a>> {
+    let spelled = spellings(dir);
+    listed(porcelain).filter(move |entry| spellings(entry.path).iter().any(|s| spelled.contains(s)))
+}
+
+/// The branch, short form, git lists checked out in the worktree at `dir` (matched as
+/// [`listed_at`] matches it), or `None` when git lists no tree there, its HEAD is detached or
+/// `repo` is empty (no repository, as [`kept_by_git`] reads it). A list git refuses is an error.
+pub fn registered_branch_at(repo: &str, dir: &str) -> Result<Option<String>, Error> {
+    if repo.is_empty() {
+        return Ok(None);
+    }
+    let out = git(repo, &["worktree", "list", "--porcelain"])
+        .map_err(|e| step_failed(format!("reading the branch git lists at {dir}"), e.0))?;
+    let branch = listed_there(&out, dir)
+        .find_map(|entry| entry.branch)
+        .map(str::to_string);
+    Ok(branch)
 }
 
 /// Whether git marks the worktree it lists at `dir` `prunable` ([`git_mark_at`]), and not
@@ -3491,7 +3512,7 @@ fn reap_dir_before_removal(dir: &str, authorized_root: &str) {
 /// reap-exempt (spec 79, criterion 2): the dir this removes is one worktree's admin
 /// METADATA entry under `<git-common-dir>/worktrees/<name>/` (a few marker files git itself
 /// reads), never a process's working directory - no process ever has its cwd inside a git
-/// admin dir - and it is removed only when [`worktree_admin_is_corrupt`] has already proven
+/// admin dir - and it is removed only when [`admin_entry_state`] has already proven
 /// the entry provably corrupt (a marker file missing or zero-length). Nothing hostable, so no
 /// reap is needed here.
 ///
@@ -3501,7 +3522,10 @@ fn reap_dir_before_removal(dir: &str, authorized_root: &str) {
 /// reentrant, and doing so would deadlock `Worktree::create` against itself. (Its unit tests
 /// below call it directly, bypassing `Worktree::create` and the lock entirely - that is fine,
 /// they exercise the heal predicate in isolation, not the concurrency guard.)
-pub fn heal_corrupt_worktree_admin(repo: &str) {
+///
+/// An entry whose marker is missing or empty but that is not proven older than
+/// [`HEAL_GRACE_PERIOD`] is left, and `log` is told so, naming the bound.
+pub fn heal_corrupt_worktree_admin(repo: &str, log: &mut dyn FnMut(&str)) {
     use crate::discover::{rev_parse, Location};
     // A heal that cannot find the common directory heals nothing, whether `repo` lies in no
     // repository or git refuses there: the `git worktree add` it precedes runs git in the same
@@ -3522,8 +3546,21 @@ pub fn heal_corrupt_worktree_admin(repo: &str) {
     };
     for entry in entries.flatten() {
         let admin = entry.path();
-        if admin.is_dir() && worktree_admin_is_corrupt(&admin) {
-            let _ = std::fs::remove_dir_all(&admin);
+        if !admin.is_dir() {
+            continue;
+        }
+        match admin_entry_state(&admin) {
+            AdminEntry::Corrupt => {
+                let _ = std::fs::remove_dir_all(&admin);
+            }
+            AdminEntry::Young => log(&format!(
+                "rigger: left worktree admin entry {} in place: its commondir or gitdir marker is \
+                 missing or empty, but it is not proven older than the {} s grace \
+                 (HEAL_GRACE_PERIOD) git may still be writing it in, so a later heal removes it",
+                admin.display(),
+                HEAL_GRACE_PERIOD.as_secs()
+            )),
+            AdminEntry::Leave => {}
         }
     }
 }
@@ -3591,7 +3628,19 @@ fn repo_admin_lock(repo: &str) -> std::sync::Arc<std::sync::Mutex<()>> {
 /// shape as a genuinely abandoned entry; only age tells the two apart.
 const HEAL_GRACE_PERIOD: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Whether a worktree admin-entry directory is PROVABLY corrupt AND SAFE TO HEAL RIGHT NOW:
+/// What the heal does with one admin entry ([`admin_entry_state`]).
+#[derive(Debug, PartialEq)]
+enum AdminEntry {
+    /// Provably corrupt and safe to heal now: removed.
+    Corrupt,
+    /// Corrupt-shaped, but not proven older than [`HEAL_GRACE_PERIOD`]: left, and said.
+    Young,
+    /// Healthy, locked, or a marker read that proves nothing: left.
+    Leave,
+}
+
+/// What the heal does with a worktree admin-entry directory: [`AdminEntry::Corrupt`] when it is
+/// PROVABLY corrupt AND SAFE TO HEAL RIGHT NOW, [`AdminEntry::Young`] when only its age keeps it:
 /// its `commondir` or `gitdir` marker file is MISSING or ZERO-LENGTH - the exact residue a
 /// killed `git worktree remove` leaves, and precisely what makes git's up-front admin-entry
 /// read fail - AND it carries neither of the two signs of a live, in-flight `git worktree
@@ -3614,7 +3663,7 @@ const HEAL_GRACE_PERIOD: std::time::Duration = std::time::Duration::from_secs(60
 /// says nothing is there: a marker read failing any other way (a permission, a link to itself)
 /// proves nothing, and the entry is left alone, as it is when the `locked` marker cannot be
 /// read.
-fn worktree_admin_is_corrupt(admin: &std::path::Path) -> bool {
+fn admin_entry_state(admin: &std::path::Path) -> AdminEntry {
     // A marker's length when it is there, `None` when nothing is, an error when the read fails.
     let read = |marker: &str| match std::fs::metadata(admin.join(marker)) {
         Ok(found) => Ok(Some(found.len())),
@@ -3622,19 +3671,24 @@ fn worktree_admin_is_corrupt(admin: &std::path::Path) -> bool {
         Err(e) => Err(e),
     };
     if !matches!(read("locked"), Ok(None)) {
-        return false;
+        return AdminEntry::Leave;
+    }
+    let marker_gone = ["commondir", "gitdir"]
+        .iter()
+        .any(|marker| matches!(read(marker), Ok(None | Some(0))));
+    if !marker_gone {
+        return AdminEntry::Leave;
     }
     let old_enough = std::fs::metadata(admin)
         .and_then(|m| m.modified())
         .ok()
         .and_then(|mtime| std::time::SystemTime::now().duration_since(mtime).ok())
         .is_some_and(|age| age >= HEAL_GRACE_PERIOD);
-    if !old_enough {
-        return false;
+    if old_enough {
+        AdminEntry::Corrupt
+    } else {
+        AdminEntry::Young
     }
-    ["commondir", "gitdir"]
-        .iter()
-        .any(|marker| matches!(read(marker), Ok(None | Some(0))))
 }
 
 /// Tear down any scratch worktree still CHECKED OUT on `branch`, then reclaim its sibling
@@ -13779,7 +13833,7 @@ mod tests {
     fn create_heals_a_zero_length_gitdir_marker_the_commondir_case_leaves_untested() {
         // PERIPHERY contract test for the PUBLIC `Worktree::create` self-heal boundary
         // (spec 51 criterion 4). The implementer's unit test proves the healing for ONE
-        // operand of `worktree_admin_is_corrupt` - a zero-length `commondir`. That helper
+        // operand of `admin_entry_state` - a zero-length `commondir`. That helper
         // deems an entry corrupt when EITHER marker (`commondir` OR `gitdir`) is missing or
         // zero-length, so the `gitdir` operand is a DISTINCT arm of `create`'s documented
         // contract that no unit test reaches: had the healing checked `commondir` alone, a
@@ -13811,7 +13865,7 @@ mod tests {
     fn create_heals_a_fully_missing_marker_not_just_a_truncated_one() {
         // PERIPHERY contract test for the PUBLIC `Worktree::create` self-heal boundary
         // (spec 51 criterion 4). The implementer's unit test corrupts a marker by
-        // TRUNCATING it to zero length; `worktree_admin_is_corrupt` also treats a marker
+        // TRUNCATING it to zero length; `admin_entry_state` also treats a marker
         // whose metadata read ERRORS - a fully ABSENT file - as corrupt (the
         // `map_or(true, ..)` arm). A `git worktree remove` killed after it has already
         // unlinked a marker leaves exactly this residue, so the missing-file branch is a
@@ -13857,7 +13911,7 @@ mod tests {
             "precondition: the entry carries git's own locked marker"
         );
 
-        heal_corrupt_worktree_admin(&repo_path);
+        heal_corrupt_worktree_admin(&repo_path, &mut |line| panic!("a line for a lock: {line}"));
 
         assert!(
             doomed_admin.is_dir(),
@@ -13879,13 +13933,24 @@ mod tests {
         std::fs::remove_file(doomed_admin.join("commondir")).unwrap();
         // Left exactly as `Worktree::create` just touched it - fresh, well inside the
         // grace period. No `backdate` call: that is the whole point of this scenario.
+        let mut said = Vec::new();
 
-        heal_corrupt_worktree_admin(&repo_path);
+        heal_corrupt_worktree_admin(&repo_path, &mut |line| said.push(line.to_string()));
 
         assert!(
             doomed_admin.is_dir(),
             "an admin entry younger than the grace period must survive the heal even \
              though its commondir marker is missing"
+        );
+        assert_eq!(
+            said,
+            [format!(
+                "rigger: left worktree admin entry {} in place: its commondir or gitdir marker \
+                 is missing or empty, but it is not proven older than the 60 s grace \
+                 (HEAL_GRACE_PERIOD) git may still be writing it in, so a later heal removes it",
+                doomed_admin.display()
+            )],
+            "the skip is said, naming the bound and its constant"
         );
     }
 
