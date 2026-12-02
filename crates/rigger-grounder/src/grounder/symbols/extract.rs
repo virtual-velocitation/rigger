@@ -5376,7 +5376,7 @@ fn product() {}
             )
         };
         // (why, the query, the refusal or None when it compiles)
-        let table: [(&str, String, Option<String>); 27] = [
+        let table: [(&str, String, Option<String>); 28] = [
             (
                 "a misspelt #match?",
                 on_name("(#mtach? @name \"^A\")"),
@@ -5418,6 +5418,11 @@ fn product() {}
                 "a kind the grammar lacks",
                 on_name("(#within? @name \"nope\")"),
                 Some(no_kind("nope")),
+            ),
+            (
+                "the end symbol, kind 0, which node_kind_for_id names",
+                on_name("(#within? @name \"end\")"),
+                Some(no_kind("end")),
             ),
             (
                 "a prefix of ERROR",
