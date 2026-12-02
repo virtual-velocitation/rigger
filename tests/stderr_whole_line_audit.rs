@@ -67,7 +67,7 @@ fn scan_file(rel: &str, content: &str) -> Vec<Finding> {
 
 /// Every piecewise stderr write in the audited files under `root`.
 fn scan_tree(root: &Path) -> Vec<Finding> {
-    common::repo::rs_sources_under(root, &["src", "crates"])
+    common::repo::without_test_files(common::repo::rs_sources_under(root, &["src", "crates"]))
         .iter()
         .filter(|(rel, _)| audited(rel))
         .flat_map(|(rel, content)| scan_file(rel, content))

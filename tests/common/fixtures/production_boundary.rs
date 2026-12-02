@@ -28,11 +28,34 @@ pub fn production_files(root: &Path, files: &[String]) -> Vec<(String, String)> 
 /// in their order, each with its text cut at its test module.
 pub fn production_boundary(sources: Vec<(String, String)>) -> Vec<(String, String)> {
     let scans: Vec<Scan> = sources.iter().map(|(_, text)| scan(text)).collect();
+    let test_only = test_only(&sources, &scans);
+    sources
+        .into_iter()
+        .zip(scans)
+        .filter(|((path, _), _)| {
+            !path.split('/').any(|part| part == "tests") && !test_only.contains(path)
+        })
+        .map(|((path, text), scan)| {
+            let cut = scan.cut.unwrap_or(text.len());
+            (path, text[..cut].to_string())
+        })
+        .collect()
+}
+
+/// The paths of `sources` that are test-only files: those a `mod <name>;` under a `cfg` that
+/// requires `test` declares, and those such a file declares in turn.
+pub fn test_only_files(sources: &[(String, String)]) -> BTreeSet<String> {
+    let scans: Vec<Scan> = sources.iter().map(|(_, text)| scan(text)).collect();
+    test_only(sources, &scans)
+}
+
+/// [`test_only_files`] over `sources` already scanned as `scans`.
+fn test_only(sources: &[(String, String)], scans: &[Scan]) -> BTreeSet<String> {
     let mut test_only = BTreeSet::new();
     loop {
         let more: Vec<String> = sources
             .iter()
-            .zip(&scans)
+            .zip(scans)
             .flat_map(|((path, _), scan)| {
                 let all = test_only.contains(path);
                 scan.declared
@@ -47,17 +70,7 @@ pub fn production_boundary(sources: Vec<(String, String)>) -> Vec<(String, Strin
         }
         test_only.extend(more);
     }
-    sources
-        .into_iter()
-        .zip(scans)
-        .filter(|((path, _), _)| {
-            !path.split('/').any(|part| part == "tests") && !test_only.contains(path)
-        })
-        .map(|((path, text), scan)| {
-            let cut = scan.cut.unwrap_or(text.len());
-            (path, text[..cut].to_string())
-        })
-        .collect()
+    test_only
 }
 
 /// What one file's text declares and where its production text ends.

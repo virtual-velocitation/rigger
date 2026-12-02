@@ -96,7 +96,6 @@
 //! and nothing else about Rust's grammar.
 
 use crate::common;
-use common::repo::collect_rs_files;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -616,19 +615,14 @@ fn remove_dir_all_shape(line: &str) -> Option<&'static str> {
 }
 
 /// Every `.rs` file under `root/src` and each member crate's `root/crates/<name>/src`,
-/// recursively, in sorted order: the operator-side runtime sources this audit walks.
+/// recursively, in sorted order, except a test-only file
+/// ([`common::repo::production_sources`]): the operator-side runtime sources this audit walks.
 fn collect_production_rs_files(root: &Path, files: &mut Vec<PathBuf>) {
-    collect_rs_files(&root.join("src"), files);
-    let mut crates: Vec<PathBuf> = fs::read_dir(root.join("crates"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .collect();
-    crates.sort();
-    for krate in crates {
-        collect_rs_files(&krate.join("src"), files);
-    }
+    files.extend(
+        common::repo::production_sources(root)
+            .into_iter()
+            .map(|(rel, _)| root.join(rel)),
+    );
 }
 
 /// Scan every production `.rs` file ([`collect_production_rs_files`]) for a bare-removal
