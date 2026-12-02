@@ -363,6 +363,26 @@ mod tests {
                 ],
             ),
             (
+                "a closer carrying owed closes the one it names and opens its own id",
+                vec![
+                    opened("o1", "s", "operator", 100),
+                    decision(
+                        json!({"id": "o2", "summary": "s2", "supersedes": "o1",
+                               "owed": owed_by("lead")}),
+                        200,
+                    ),
+                ],
+                vec![obligation("o2", "s2", "lead", 800)],
+            ),
+            (
+                "one whose id is empty stays open past a decision naming no supersedes",
+                vec![
+                    opened("", "s", "operator", 100),
+                    decision(json!({"id": "d1", "summary": "x"}), 200),
+                ],
+                vec![obligation("", "s", "operator", 900)],
+            ),
+            (
                 "one recorded one second before now is one second old",
                 vec![opened("o1", "s", "operator", NOW - 1)],
                 vec![obligation("o1", "s", "operator", 1)],
