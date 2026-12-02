@@ -151,6 +151,21 @@ pub const REQUIRED_PROTOCOL: &str = " On a reject, your verdict line also lists 
      repo-relative file it is in>\",\"correctness\":<true for a correctness defect, else \
      false>,\"pattern\":\"<the defect's shape when it recurs across sites, else empty>\"}].";
 
+/// CONTRACT: the `run_at` a reject may carry on its verdict line, the agent ids that key it, in
+/// the `{agents}` slot, and what an entry states, replaces and leaves.
+pub const NEXT_PROTOCOL: &str = " On a reject, your verdict line may also state what the unit's \
+     agents run at from its next attempt on, as \"run_at\":{\"<agent id>\":{\"models\":[\"<the \
+     model to run on>\",\"<the model to use when the one before it is unavailable>\"],\
+     \"effort\":\"<the effort to run at>\",\"why\":\"<why, in one sentence>\"}}, keyed by these \
+     agent ids: {agents}. Each entry states the models, the effort or both, and why. An entry \
+     replaces that agent's earlier entry for the unit whole, an agent id left out keeps its \
+     earlier entry, and an agent with no entry runs at its persona's own model and effort.";
+
+/// FRAMING: what the attempt under review ran at, its `{choice}` holding each agent's
+/// [`DAG_CHOICE`] joined by `; `, or [`DAG_NO_CHOICE`].
+pub const CHOICE_THIS_ATTEMPT: &str =
+    "\nWhat this attempt's agents were chosen to run at: {choice}\n";
+
 /// FRAMING: what the harness enforces of every review tier, a lens, the adversary and the
 /// adjudicator: the reviewed worktree stays as the reviewer found it.
 pub const REVIEWER_DISCIPLINE: &str = " Never write to this unit's own worktree - it is the tree \
@@ -460,8 +475,8 @@ pub const DAG_UNIT_ROW: &str = "- `{name}`: criterion=\"{criterion}\"; needs=[{n
 /// `{models}`, `{effort}` and `{why}`.
 pub const DAG_CHOICE: &str = "{agent}: {models} at {effort} (\"{why}\")";
 
-/// FRAMING: what fills a unit row's `{choice}` when the unit holds none, and each slot of a
-/// [`DAG_CHOICE`] its choice leaves unstated.
+/// FRAMING: what fills the `{choice}` of a unit row, and of [`CHOICE_THIS_ATTEMPT`], when the
+/// unit holds none, and each slot of a [`DAG_CHOICE`] its choice leaves unstated.
 pub const DAG_NO_CHOICE: &str = "none stated";
 
 /// FRAMING: what fills a unit row's `{criterion}` when the unit owns none.
@@ -610,6 +625,14 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
             UPHELD_PROTOCOL,
             UPHELD_NOTES,
             REQUIRED_PROTOCOL,
+            NEXT_PROTOCOL,
+            CHOICE_THIS_ATTEMPT,
+            DAG_CHOICE,
+            DAG_NO_CHOICE,
+            HOST_MODELS_LEAD,
+            HOST_MODEL_ROW,
+            HOST_MODEL_NO_EFFORTS,
+            HOST_MODELS_UNKNOWN,
         ],
         "conductor::review_protocol" => [
             REVIEW_FINDING_PROTOCOL,

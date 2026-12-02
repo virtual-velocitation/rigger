@@ -1016,7 +1016,6 @@ impl RunAt {
     /// skipped, and `effort` and `why` when each is a string. An entry that states no model and
     /// no effort is dropped, and so is any other shape, without refusing the rest. `by` is the
     /// caller's, never the value's.
-    #[cfg_attr(all(feature = "core", not(feature = "store")), allow(dead_code))] // only called from the store-gated half under core-only
     pub fn read_map(value: &serde_json::Value, by: &str) -> RunAtMap {
         use serde_json::Value;
         let text = |field: &Value| field.as_str().unwrap_or_default().to_string();
@@ -1050,12 +1049,11 @@ impl RunAt {
 const FALLBACK_PLACES: usize = 3;
 
 /// The choices in force for a unit, keyed by agent id.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct RunAtMap(pub BTreeMap<String, RunAt>);
 
 impl RunAtMap {
     /// Replace the entry of each id `later` holds, whole, and keep every other id's.
-    #[cfg_attr(all(feature = "core", not(feature = "store")), allow(dead_code))] // only called from the store-gated half under core-only
     pub fn lay_over(&mut self, later: RunAtMap) {
         self.0.extend(later.0);
     }
@@ -1506,9 +1504,10 @@ impl Workflow {
         }
     }
 
-    /// The agents a unit built from the template stage `st` runs, each once at its first
-    /// position: the stage's own, then its review panel's ([`Self::effective_review_panel`],
-    /// its light tier included), then the declared test author.
+    /// The agents a unit runs, `st` being its stage or the template stage it is built from,
+    /// each once at its first position: the stage's own, then its review panel's
+    /// ([`Self::effective_review_panel`], its light tier included), then the declared test
+    /// author.
     #[cfg_attr(all(feature = "core", not(feature = "store")), allow(dead_code))] // only called from the store-gated half under core-only
     pub fn unit_agent_ids(&self, st: &Stage) -> Vec<String> {
         let author = self.defaults.declared_test_author();

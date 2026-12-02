@@ -1745,11 +1745,14 @@ struct ReviewOutcome {
     /// A reject's REQUIRED list: the items the next attempt must fix and the next review
     /// round holds it to. Empty on an approve.
     required: Vec<RequiredItem>,
+    /// What a reject chooses the unit's agents to run at from the next attempt on. Empty on an
+    /// approve, a converged reject's included.
+    run_at: RunAtMap,
 }
 
 impl ReviewOutcome {
     /// The one constructor: a bare `approved` verdict carrying `reason`, with no rollback, no
-    /// adjudicator resolution, no round-start sha and no REQUIRED list.
+    /// adjudicator resolution, no round-start sha, no REQUIRED list and no choice.
     fn verdict(approved: bool, reason: String) -> Self {
         ReviewOutcome {
             approved,
@@ -1758,6 +1761,7 @@ impl ReviewOutcome {
             adj_resolved: String::new(),
             round_start_sha: String::new(),
             required: Vec::new(),
+            run_at: RunAtMap::default(),
         }
     }
     fn approved(reason: String) -> Self {
@@ -2459,7 +2463,8 @@ impl PriorFailure {
     /// re-enters the unit, and the bound rides on it so an operator surface holding only the
     /// log and the run's defaults shows the bound the unit escalates at, and the trees kept for
     /// it ride on it so its integration removes them ([`ledger::Unit::keeps`]). The one body
-    /// every `UnitFailed` writes, whichever path failed.
+    /// every `UnitFailed` writes, whichever path failed; [`RunCtx::charge_failed_attempt`] adds
+    /// the choice its reject stated.
     fn failed_body(&self, unit: &str, attempts: u32, max_retries: u32, cause: &str) -> Value {
         json!({
             "id": unit,
@@ -3829,6 +3834,13 @@ fn drive(
         .filter(|u| !u.keeps.is_empty())
         .map(|u| (u.id.clone(), u.keeps.clone()))
         .collect();
+    // What each unit's rejects chose from the SAME fold, so a unit this process re-enters runs
+    // at the choice the log recorded.
+    let rechosen: HashMap<String, RunAtMap> = prior
+        .units
+        .values()
+        .map(|u| (u.id.clone(), u.run_at.clone()))
+        .collect();
     let ctx = RunCtx {
         cfg,
         deps,
@@ -3852,6 +3864,7 @@ fn drive(
         live_units: Mutex::new(HashMap::new()),
         compensations: Mutex::new(pending_compensations),
         compensation_feedback: Mutex::new(compensation_feedback),
+        rechosen: Mutex::new(rechosen),
         compensation_attempts: Mutex::new(HashMap::new()),
         compensated_commits: Mutex::new(compensated_commits),
         conflict_regenerate_pending: Mutex::new(conflict_regenerate_pending),
@@ -4425,6 +4438,13 @@ struct RunCtx<'a> {
     /// re-entered unit's first-attempt prompt; an already-re-integrated (terminal) unit never
     /// reads it, so a stale entry is harmless.
     compensation_feedback: Mutex<HashMap<String, String>>,
+    /// What each unit's rejects chose its agents to run at: unit id -> the `run_at` of each of
+    /// its `UnitFailed`s laid over the ones before it ([`RunAtMap::lay_over`]). Seeded at run
+    /// start from [`ledger::Unit::run_at`] and laid over live by its one writer,
+    /// [`charge_failed_attempt`](RunCtx::charge_failed_attempt). Nothing clears an entry, a
+    /// compensation, a resume grant and an approval included, so a choice stands until a later
+    /// reject restates it; [`choice_in_force`](RunCtx::choice_in_force) is its one reader.
+    rechosen: Mutex<HashMap<String, RunAtMap>>,
     /// The attempt counter a compensated unit RE-ENTERS at (spec 12, unit 4): unit id -> the
     /// attempt its LAST compensation stamped. A compensation drain writes it (the same count
     /// its `UnitFailed` records) and `run_single_stage` reads it (via
@@ -4521,6 +4541,7 @@ impl<'a> RunCtx<'a> {
             live_units: Mutex::new(HashMap::new()),
             compensations: Mutex::new(Vec::new()),
             compensation_feedback: Mutex::new(HashMap::new()),
+            rechosen: Mutex::new(HashMap::new()),
             compensation_attempts: Mutex::new(HashMap::new()),
             compensated_commits: Mutex::new(HashSet::new()),
             conflict_regenerate_pending: Mutex::new(HashMap::new()),
@@ -5918,7 +5939,7 @@ impl RunCtx<'_> {
         // unit's kept ref, off its branch, and its tree goes as any escalated unit's does.
         let refused = matches!(&result, Err(e) if refused_unit_work(e));
         let result = match result {
-            Err(e) if refused => self.charge_refused_work(st, wt.as_ref(), &dir, &open, &e),
+            Err(e) if refused => self.charge_refused_work(st, wt.as_ref(), &open, &e),
             other => other,
         };
         let kept_for_retry = refused && result.is_err();
@@ -6078,9 +6099,21 @@ impl RunCtx<'_> {
         Ok(())
     }
 
+    /// The choice in force for the unit stage `st` runs: the stage's own with what the unit's
+    /// rejects chose (`rechosen`) laid over it, so a reject's entry for an agent beats the
+    /// planner's, one a later refine writes included. [`Self::stage_agent`] launches the unit's
+    /// spawns at it and [`Self::review_unit`] shows it to the adjudicator.
+    fn choice_in_force(&self, st: &Stage) -> RunAtMap {
+        let mut in_force = st.run_at.clone();
+        if let Some(rechosen) = self.rechosen.lock().unwrap().get(&st.name) {
+            in_force.lay_over(rechosen.clone());
+        }
+        in_force
+    }
+
     /// The agent `agent_id` as stage `st` spawns it as `role` on `attempt`: its persona with the
-    /// choice `st` holds for that id laid over it ([`AgentDef::running_at`]), or the persona
-    /// unchanged where `st` holds none. Every spawn of a unit reads its agent here, so one agent
+    /// [`Self::choice_in_force`] for that id laid over it ([`AgentDef::running_at`]), or the
+    /// persona unchanged where none is. Every spawn of a unit reads its agent here, so one agent
     /// id in two roles of a unit runs at one choice. The stage error names the stage, the role
     /// and the id when no agent defines it.
     fn stage_agent(
@@ -6096,7 +6129,7 @@ impl RunCtx<'_> {
                 st.name
             ))
         })?;
-        Ok(match st.run_at.0.get(agent_id) {
+        Ok(match self.choice_in_force(st).0.get(agent_id) {
             Some(choice) => persona.running_at(choice, attempt),
             None => persona.clone(),
         })
@@ -6498,9 +6531,10 @@ impl RunCtx<'_> {
     /// `prior_required` is the REQUIRED list this attempt's implementer was handed. On a LATER
     /// review round - one whose unit an earlier round of the same branch judged
     /// ([`Self::round_delta`]) - every step reviews the delta since that round against it
-    /// ([`ReviewRound`]); a reject's own REQUIRED list rides back on the outcome. A later round
-    /// whose tree is the one that earlier round approved reuses the approve and runs no step
-    /// ([`Self::reuse_approve`]).
+    /// ([`ReviewRound`]); a reject's own REQUIRED list and choice ride back on the outcome. A
+    /// later round whose tree is the one that earlier round approved reuses the approve and runs
+    /// no step ([`Self::reuse_approve`]). `defer_reviewed` is a speculation lane's review: its
+    /// adjudicator is told of no choice, since no attempt takes one a lane's reject states.
     // Each argument is a distinct, already-documented review input (stage, worktree dir,
     // attempt, the two routing/deferral flags, the blast-radius view, the caller's
     // any-parked out-param, the unit worktree object itself for the ensure-on-park
@@ -6608,6 +6642,10 @@ impl RunCtx<'_> {
                 .as_ref()
                 .is_none_or(|members| members.contains(token))
         };
+        let in_force = self.choice_in_force(st);
+        let unit_agents = self.cfg.workflow.unit_agent_ids(st);
+        let offered = self.deps.spawn_host.offered.as_deref();
+        let told = (!defer_reviewed).then_some((&in_force, unit_agents.as_slice(), offered));
         let mut verdict = None;
         for (index, step) in steps.iter().enumerate() {
             let k = step_ordinal(&steps, index);
@@ -6667,6 +6705,7 @@ impl RunCtx<'_> {
                         &roster,
                         round.as_ref(),
                         &packet,
+                        told,
                     )
                     .map(|judged| verdict = Some((id.as_str(), judged))),
             };
@@ -6692,8 +6731,8 @@ impl RunCtx<'_> {
         // unit as the real defect source, INDEPENDENTLY of whether it approves this unit.
         // Carried on the outcome so the run loop can roll that unit back after the wave.
         let compensate = verdict_compensates(&reason);
-        let (approved, reason, required) = if approved {
-            (true, reason, Vec::new())
+        let (approved, reason, required, run_at) = if approved {
+            (true, reason, Vec::new(), RunAtMap::default())
         } else {
             self.split_reject(&st.name, attempt, ordinal, round.as_ref(), reason)?
         };
@@ -6768,6 +6807,7 @@ impl RunCtx<'_> {
             let mut outcome = ReviewOutcome::rejected(reason);
             outcome.compensate = compensate;
             outcome.required = required;
+            outcome.run_at = run_at;
             Ok(outcome)
         }
     }
@@ -6777,10 +6817,11 @@ impl RunCtx<'_> {
     /// [`ReviewRound::blocks`] does not keep is recorded as a lesson for the operator about its
     /// file and leaves the verdict; a reject that leaves no item converges to an approve whose
     /// evidence is [`CONVERGED`] above the verdict text, so the notes that round upheld are
-    /// read from it like an approve's. Returns the verdict, its reason, and the REQUIRED list the
-    /// next round holds the unit to. A first round's reject keeps every item, and so does a
-    /// reject blaming infrastructure. `ordinal` is the stage run's infra retry ordinal, so an
-    /// infra rerun's review records its own lessons.
+    /// read from it like an approve's. Returns the verdict, its reason, the REQUIRED list the
+    /// next round holds the unit to, and the choice the reject states, none when it converges. A
+    /// first round's reject keeps every item, and so does a reject blaming infrastructure.
+    /// `ordinal` is the stage run's infra retry ordinal, so an infra rerun's review records its
+    /// own lessons.
     fn split_reject(
         &self,
         unit: &str,
@@ -6788,12 +6829,12 @@ impl RunCtx<'_> {
         ordinal: u32,
         round: Option<&ReviewRound>,
         reason: String,
-    ) -> Result<(bool, String, Vec<RequiredItem>), Error> {
+    ) -> Result<(bool, String, Vec<RequiredItem>, RunAtMap), Error> {
         let adjudication = spawn::Adjudication::parse(&reason).unwrap_or_default();
         // A reject blaming infrastructure judged no code (F3): it reaches the stage's failure
         // cause whole, so the stage reruns uncharged.
         let Some(round) = round.filter(|_| !adjudication.is_infra_fault()) else {
-            return Ok((false, reason, adjudication.required));
+            return Ok((false, reason, adjudication.required, adjudication.run_at));
         };
         let (kept, dropped): (Vec<_>, Vec<_>) = adjudication
             .required
@@ -6817,9 +6858,10 @@ impl RunCtx<'_> {
             )?;
         }
         if kept.is_empty() && !dropped.is_empty() {
-            return Ok((true, format!("{CONVERGED}\n{reason}"), kept));
+            let converged = format!("{CONVERGED}\n{reason}");
+            return Ok((true, converged, kept, RunAtMap::default()));
         }
-        Ok((false, reason, kept))
+        Ok((false, reason, kept, adjudication.run_at))
     }
 
     /// A REVIEW ROUND LEAVES THE TREE IT REVIEWED (spec 103, criterion 6): reviewers never
@@ -7481,7 +7523,14 @@ impl RunCtx<'_> {
                     gate_evidence: full.evidence,
                     ..Default::default()
                 };
-                self.charge_failed_attempt(st, wt, dir, attempts, &failure, &cause)?;
+                self.charge_failed_attempt(
+                    st,
+                    wt,
+                    attempts,
+                    &failure,
+                    &cause,
+                    RunAtMap::default(),
+                )?;
                 return Ok(false);
             }
             // The prior window approved the unit: a `reviewed` is emitted ONLY on an explicit
@@ -7514,10 +7563,10 @@ impl RunCtx<'_> {
                 self.charge_failed_attempt(
                     st,
                     wt,
-                    dir,
                     attempts,
                     &failure,
                     CAUSE_INTEGRATE_CONFLICT,
+                    RunAtMap::default(),
                 )?;
                 return Ok(false);
             }
@@ -7598,6 +7647,9 @@ impl RunCtx<'_> {
             // distinct causes - a plain gate failure and a post-merge conflict - both
             // populate identically for the retry-prompt evidence).
             let mut cause = String::new();
+            // What this attempt's reject chooses the next one to run at. Only the charge below
+            // takes it, so an infra rerun of this attempt leaves the choice in force as it was.
+            let mut run_at = RunAtMap::default();
             // The RESOLVED model id the implementer's driver reported for THIS attempt (the
             // host reads it off the session's stream and records it on the spawn's result,
             // which a replayed answer carries). Empty until the spawn's
@@ -8244,6 +8296,7 @@ impl RunCtx<'_> {
                                     // reject blaming infrastructure reruns the stage uncharged
                                     // instead (F3).
                                     cause = review_failure_cause(&review.reason);
+                                    run_at = review.run_at;
                                     next.review_reason = review.reason;
                                 }
                             }
@@ -8286,7 +8339,7 @@ impl RunCtx<'_> {
             // spec 69, criterion 3: `cause` was set above, at the branch that actually failed
             // this attempt (spawn crash / gate / merge-block / review reject) - never inferred
             // here from the shared evidence.
-            let rem = self.charge_failed_attempt(st, wt, dir, attempts, &next, &cause)?;
+            let rem = self.charge_failed_attempt(st, wt, attempts, &next, &cause, run_at)?;
             if rem.decision == safety::Decision::Escalate {
                 return Ok(false);
             }
@@ -8313,15 +8366,17 @@ impl RunCtx<'_> {
     /// the failure's specifics riding along (gap 61) so a later process re-entering the unit
     /// prompts it from the log, and, once the unit's retry bound is spent, its escalation
     /// lesson and `UnitEscalated`. Returns the remediation decided, whose `attempts` is the
-    /// count recorded.
+    /// count recorded. `run_at` is the choice the failure's reject stated, empty on every other
+    /// failure: unless it is empty it rides on that `UnitFailed`, and once that is recorded it is
+    /// laid over what the unit's earlier rejects chose ([`Self::choice_in_force`]).
     fn charge_failed_attempt(
         &self,
         st: &Stage,
         wt: Option<&Worktree>,
-        dir: &str,
         attempts: u32,
         failure: &PriorFailure,
         cause: &str,
+        run_at: RunAtMap,
     ) -> Result<safety::Remediation, Error> {
         let max_retries = self.max_retries_for(&st.name, st);
         let rem = self.remediation(st, attempts);
@@ -8329,7 +8384,7 @@ impl RunCtx<'_> {
         // ran last could have deleted the tree as its side effect after the last re-assert
         // and BEFORE this read - a review tier's own spawn (most reachably the adjudicator's,
         // on the reject arm), a resumed approve's exhaustive gate run, or its post-merge
-        // re-gate, which never re-touches `dir`. Re-assert immediately before it, mirroring the
+        // re-gate, which never re-touches the tree. Re-assert immediately before it, mirroring the
         // `verified` stamp's fix.
         if let Some(w) = wt {
             git_step(w.ensure_present())?;
@@ -8338,12 +8393,24 @@ impl RunCtx<'_> {
         // sha the tiers judged, so the flip-flop fold can pair it with a later approve on the
         // SAME sha. Harmless on any other failure (the fold only reads it for a detected review
         // reject); empty (omitted) on a repo-less unit.
-        let failed_sha = worktree::head_sha_of(dir);
+        let failed_sha = wt
+            .map(|w| worktree::head_sha_of(&w.dir))
+            .unwrap_or_default();
+        let mut body = failure.failed_body(&st.name, rem.attempts, max_retries, cause);
+        if !run_at.0.is_empty() {
+            body["run_at"] = json!(run_at.0);
+        }
         self.emit_meta(
             ledger::TYPE_UNIT_FAILED,
-            failure.failed_body(&st.name, rem.attempts, max_retries, cause),
+            body,
             &[(META_WORKTREE_SHA, &failed_sha)],
         )?;
+        self.rechosen
+            .lock()
+            .unwrap()
+            .entry(st.name.clone())
+            .or_default()
+            .lay_over(run_at);
         if rem.decision == safety::Decision::Escalate {
             // The escalation lesson carries the CONCRETE final failure. A spawn crash never
             // reaches here - it is infra (F3).
@@ -8382,7 +8449,6 @@ impl RunCtx<'_> {
         &self,
         st: &Stage,
         wt: Option<&Worktree>,
-        dir: &str,
         open: &OpenAttempt,
         e: &Error,
     ) -> Result<bool, Error> {
@@ -8393,8 +8459,14 @@ impl RunCtx<'_> {
             kept: self.kept_at_the_bound(st, wt, open.attempts, "which git refused")?,
             ..Default::default()
         };
-        let rem =
-            self.charge_failed_attempt(st, wt, dir, open.attempts, &failure, CAUSE_GIT_REFUSED)?;
+        let rem = self.charge_failed_attempt(
+            st,
+            wt,
+            open.attempts,
+            &failure,
+            CAUSE_GIT_REFUSED,
+            RunAtMap::default(),
+        )?;
         if rem.decision == safety::Decision::Escalate {
             return Ok(false);
         }
@@ -9464,6 +9536,7 @@ impl RunCtx<'_> {
                     &adjudicator_roster(&lenses, &st.adversary),
                     None,
                     "",
+                    None,
                 )?
             };
 
@@ -10222,13 +10295,14 @@ impl RunCtx<'_> {
     /// over the routed panel (light or full), [`step_roster`] or [`adjudicator_roster`] -
     /// stamped verbatim as this spawn's [`SpawnOpts::reviews`].
     /// Its prompt carries the [`adjudicator_contract`] - which findings its verdict line upholds
-    /// ([`UPHELD_PROTOCOL`]) and how a reject names its REQUIRED list ([`REQUIRED_PROTOCOL`]) -
-    /// and, on a later review round, ends with that round's block, where a reject naming no
-    /// REQUIRED item is degenerate ([`ReviewerOutput::RoundVerdict`]).
+    /// ([`UPHELD_PROTOCOL`]), how a reject names its REQUIRED list ([`REQUIRED_PROTOCOL`]) and,
+    /// when it is `told` of a choice, how a reject states the next attempt's
+    /// ([`NEXT_PROTOCOL`]) - and, on a later review round, ends with that round's block, where a
+    /// reject naming no REQUIRED item is degenerate ([`ReviewerOutput::RoundVerdict`]).
     // Each argument is a distinct, already-documented review input (stage, agent id, dir,
-    // attempt, the ensure-on-park worktree, the step's roster, the review round and its review
-    // packet) - the same primitive-argument shape `run_reviewer`/`reviewer_spawn_opts` already
-    // carry this allow for.
+    // attempt, the ensure-on-park worktree, the step's roster, the review round, its review
+    // packet and the choice it is told of) - the same primitive-argument shape
+    // `run_reviewer`/`reviewer_spawn_opts` already carry this allow for.
     #[allow(clippy::too_many_arguments)]
     fn run_adjudicator(
         &self,
@@ -10241,6 +10315,7 @@ impl RunCtx<'_> {
         roster: &[String],
         round: Option<&ReviewRound>,
         packet: &str,
+        told: Option<ChoiceTold<'_>>,
     ) -> Result<(bool, String, String), Error> {
         // Unlike the other tiers the adjudicator's result IS the verdict, so it is read
         // here (not discarded). `run_reviewer` guarantees it is non-degenerate before it
@@ -10258,7 +10333,7 @@ impl RunCtx<'_> {
         let prompt = format!(
             "{}{}{}",
             self.review_base_prompt(st, dir, packet)?,
-            adjudicator_contract(self.reviewer_has_build_cache(dir)?),
+            adjudicator_contract(self.reviewer_has_build_cache(dir)?, told),
             round.map(ReviewRound::block).unwrap_or_default()
         );
         let resume = round
@@ -15476,6 +15551,11 @@ fn reviewer_discipline(carries_cache: bool) -> String {
     format!("{REVIEWER_DISCIPLINE}{cache}")
 }
 
+/// What an adjudicator is told of its attempt's choice ([`adjudicator_contract`]): the choice
+/// in force for its unit, the agent ids a reject's `run_at` may key, and the models the host
+/// offers, `None` when they were not read.
+type ChoiceTold<'a> = (&'a RunAtMap, &'a [String], Option<&'a [HostModel]>);
+
 /// The contract every adjudicator's prompt carries after its review base
 /// ([`RunCtx::run_adjudicator`]): the [`reviewer_discipline`] of `carries_cache`, then what its
 /// verdict line names beside the verdict, approve or reject - the id of every finding it agrees
@@ -15483,10 +15563,25 @@ fn reviewer_discipline(carries_cache: bool) -> String {
 /// learns the notes it fixes ([`UPHELD_NOTES`], [`run_notes`]) - and, on a reject, its REQUIRED
 /// list ([`REQUIRED_PROTOCOL`], [`RequiredItem`]), which the next attempt is handed
 /// ([`PriorFailure::block`]) and the next review round holds it to ([`ReviewRound::block`]).
-fn adjudicator_contract(carries_cache: bool) -> String {
+/// When it is `told` the choice this attempt ran at, its unit's agent ids and the models the
+/// host offers, it closes with how a reject states what those ids run at from the next attempt
+/// on ([`NEXT_PROTOCOL`]), then the choice ([`CHOICE_THIS_ATTEMPT`], [`choices_text`]) and the
+/// models ([`host_models_block`]).
+fn adjudicator_contract(carries_cache: bool, told: Option<ChoiceTold<'_>>) -> String {
+    let next = told.map(|(choice, agents, offered)| {
+        fill(
+            &[NEXT_PROTOCOL, CHOICE_THIS_ATTEMPT, "{models}"].concat(),
+            &[
+                ("agents", &agents.join(", ")),
+                ("choice", &choices_text(choice)),
+                ("models", &host_models_block(offered)),
+            ],
+        )
+    });
     format!(
-        "{}{UPHELD_PROTOCOL}{UPHELD_NOTES}{REQUIRED_PROTOCOL}",
-        reviewer_discipline(carries_cache)
+        "{}{UPHELD_PROTOCOL}{UPHELD_NOTES}{REQUIRED_PROTOCOL}{}",
+        reviewer_discipline(carries_cache),
+        next.unwrap_or_default()
     )
 }
 
@@ -39697,7 +39792,8 @@ stage "implement" adjudicator "adj" failed
     /// Assert the CANONICAL IDENTITY SURFACE of `review` (spec 120, criterion 6): the review
     /// spawns and the verdict [`review_identity`] reads equal `golden`, captured on the tree
     /// before the review panel ran as a sequence of steps, its prompt hashes re-taken over the
-    /// protocols spec 121 cut and the adjudicator's rows for its silent members.
+    /// protocols spec 121 cut, the adjudicator's rows for its silent members and the next
+    /// attempt's protocol, choice and models block spec 136 tells the adjudicator.
     fn assert_review_identity(review: crate::config::ReviewPanel, golden: &[&str]) {
         let (lines, prompts) = review_identity(review);
         assert_eq!(lines, golden, "the review task prompts:\n{prompts}");
@@ -39720,16 +39816,17 @@ stage "implement" adjudicator "adj" failed
     // The golden lines [`review_identity`] read on the tree before the review panel ran as a
     // sequence of steps (spec 120, criterion 6), each review prompt's hash re-taken once spec 121
     // cut the cadence and method clauses out of the decision and finding protocols, and each
-    // adjudicator's again once it was told each member of its roster that recorded no finding:
-    // each review spawn, then each status stamp.
+    // adjudicator's again once it was told each member of its roster that recorded no finding,
+    // and again once it was told the next attempt's protocol, its own attempt's choice and the
+    // host's models (spec 136): each review spawn, then each status stamp.
     const ARCHITECTURE_LENS_SPAWN: &str = r#"s/lens:architecture-reviewer#0 [] b7e40a3070fb1689"#;
     const SDET_LENS_SPAWN: &str = r#"s/lens:sdet#0 [] f30fefa68bbcc6e5"#;
     const ADVERSARY_SPAWN: &str =
         r#"s/adversary#0 ["lens:architecture-reviewer", "lens:sdet"] a184517608c490fb"#;
-    const ADJUDICATOR_AFTER_LENSES_AND_ADVERSARY_SPAWN: &str = r#"s/adjudicator#0 ["lens:architecture-reviewer", "lens:sdet", "adversary"] d3c6483d113965ba"#;
+    const ADJUDICATOR_AFTER_LENSES_AND_ADVERSARY_SPAWN: &str = r#"s/adjudicator#0 ["lens:architecture-reviewer", "lens:sdet", "adversary"] bf4f04733776e109"#;
     const ADJUDICATOR_AFTER_LENSES_SPAWN: &str =
-        r#"s/adjudicator#0 ["lens:architecture-reviewer", "lens:sdet"] 33454cdac45ebef8"#;
-    const ADJUDICATOR_AFTER_SDET_SPAWN: &str = r#"s/adjudicator#0 ["lens:sdet"] 58afb1ef02074b7a"#;
+        r#"s/adjudicator#0 ["lens:architecture-reviewer", "lens:sdet"] 875ef5b44c64f81e"#;
+    const ADJUDICATOR_AFTER_SDET_SPAWN: &str = r#"s/adjudicator#0 ["lens:sdet"] ffabce8091e7bd4f"#;
     const GREEN_STAMP: &str = r#""green" {"green":"implemented by worker"} Some("worker-model")"#;
     const VERIFIED_STAMP: &str = r#""verified" {} Some("worker-model")"#;
     const LIGHT_TIER_STAMP: &str = r#""review-tier" {"blast-radius":"1","empty-radius":"false","flapped":"false","high-risk-path":"","review-tier":"light","threshold":"5"} None"#;

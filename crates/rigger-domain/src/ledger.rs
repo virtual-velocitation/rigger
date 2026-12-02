@@ -8,6 +8,7 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
+use crate::config::RunAtMap;
 use crate::eventstore::{Event, Revision};
 use crate::run::{
     RunHeld, RunReleased, HOLD_BY_CONDUCTOR, HOLD_BY_OPERATOR, TYPE_RUN_HELD, TYPE_RUN_RELEASED,
@@ -142,6 +143,12 @@ pub struct Unit {
     /// removes every keep the unit made, one since set aside included, by its commit. Empty on a
     /// unit that kept nothing, and on a record that predates the field (serde-defaulted).
     pub keeps: Vec<Kept>,
+    /// What this unit's rejects chose its agents to run at: each `UnitFailed`'s `run_at` laid
+    /// over the ones before it ([`RunAtMap::lay_over`]). Like `keeps` it outlives the failure
+    /// that recorded it: a later failure that states none leaves it, and so does every other
+    /// event. Empty while no reject stated a choice, and on a record that predates the field
+    /// (serde-defaulted).
+    pub run_at: RunAtMap,
 }
 
 impl Unit {
@@ -735,6 +742,10 @@ struct UnitFailed {
     /// serde-defaulted like `cause`.
     #[serde(default)]
     kept: Vec<Kept>,
+    /// The choice the failure's reject stated ([`Unit::run_at`]), additive and serde-defaulted
+    /// like `cause`.
+    #[serde(default)]
+    run_at: RunAtMap,
 }
 #[derive(Deserialize)]
 struct UnitEscalated {
@@ -824,6 +835,7 @@ impl RunState {
             resumed: None,
             escalation_reason: String::new(),
             keeps: Vec::new(),
+            run_at: RunAtMap::default(),
         })
     }
 
@@ -879,6 +891,7 @@ impl RunState {
                         u.keeps.push(kept);
                     }
                 }
+                u.run_at.lay_over(p.run_at);
             }
             TYPE_UNIT_ESCALATED => {
                 let p: UnitEscalated = serde_json::from_slice(&e.data)?;

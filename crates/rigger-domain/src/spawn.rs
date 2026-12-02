@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::config::{RunAt, RunAtMap};
 use crate::eventstore::Event;
 use crate::ledger::RequiredItem;
 
@@ -469,6 +470,10 @@ pub struct Adjudication {
     /// next attempt is handed and the next review round holds the unit to. Empty when the
     /// line names none, or names them in any other shape.
     pub required: Vec<RequiredItem>,
+    /// What a reject chooses its unit's agents to run at from the next attempt on (its `run_at`
+    /// object, read by [`RunAt::read_map`] with this role as the chooser). Empty when the line
+    /// states none, or states nothing that reader keeps.
+    pub run_at: RunAtMap,
 }
 
 /// The adjudicator's reject `cause` blaming a gate, tool or harness failure rather than the
@@ -484,8 +489,8 @@ pub const CAUSE_SPEC_AMBIGUITY: &str = "spec-ambiguity";
 
 impl Adjudication {
     /// Parse an adjudicator's raw `output` for its grown verdict line (spec 11): the LAST
-    /// JSON object line carrying a `verdict`, `upheld`, or `discarded` field yields the upheld
-    /// and discarded finding ids and the rejection cause. `None` when the output carries no
+    /// JSON object line carrying a `verdict`, `upheld`, or `discarded` field yields each field
+    /// of an [`Adjudication`], empty where the line states none. `None` when the output carries no
     /// verdict line (an old-contract adjudicator, or unparseable output). The single
     /// verdict-line parse every reader shares - [`SpawnResult::adjudication`] for a recorded
     /// result, the conductor for the verdict a review round just returned.
@@ -528,6 +533,7 @@ impl Adjudication {
                 cause,
                 verdict,
                 required,
+                run_at: RunAt::read_map(&v["run_at"], ROLE_ADJUDICATOR),
             });
         }
         None
