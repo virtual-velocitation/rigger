@@ -17,8 +17,9 @@
 //!    references of a test file, of a `#[cfg(test)]` module or under their own `#[cfg(test)]`
 //!    fold no edge and prove no definition, while their call proves one;
 //!  - through CAPTURES, a type that the Go, TypeScript, TSX, C# or Python tags query captures as a
-//!    reference outside a constructor folds no placeholder and no `CALLS` edge, landing instead as
-//!    one `REFERENCES` edge onto its one same-file definition, and nowhere when nothing defines it;
+//!    reference outside a constructor, a Python annotation's name at any depth in it included,
+//!    folds no placeholder and no `CALLS` edge, landing instead as one `REFERENCES` edge onto its
+//!    one same-file definition, and nowhere when nothing defines it;
 //!  - a constructor stays a call: a TypeScript, TSX, JavaScript or C# `new Square()` lands as
 //!    the call's `REFERENCES` and `CALLS` edges onto its one same-file class, no placeholder;
 //!  - a qualifier capture names the mention: a TypeScript, TSX or JavaScript `new Ns.Box()`,
@@ -369,10 +370,13 @@ const TS_TYPE_USER: &str =
 /// function `draw` and, in a function `paint`, calling `draw` and naming a `Kestrel` and a `Wren`,
 /// a type nothing defines, at a site its query captures: a parameter's type in Go, TypeScript and
 /// TSX, a parameter's annotation in Python, a local's in C#, where `draw` and `paint` are the
-/// methods `Draw` and `Paint` of a class `Shop` and the call is `this.Draw()`. Each row is `(file,
-/// source, the id paths of its definitions, sorted, paint's id path, draw's id path)`.
+/// methods `Draw` and `Paint` of a class `Shop` and the call is `this.Draw()`. A second Python
+/// file, `nested.py`, names `shapes.Kestrel` four levels inside the annotation,
+/// `typing.Optional[typing.List[shapes.Kestrel]]`, a type at any depth (spec 137, THE PYTHON
+/// TABLE). Each row is `(file, source, the id paths of its definitions, sorted, paint's id path,
+/// draw's id path)`.
 #[cfg(feature = "symbols")]
-const TYPE_USERS: [(&str, &str, &[&str], &str, &str); 5] = [
+const TYPE_USERS: [(&str, &str, &[&str], &str, &str); 6] = [
     (
         "f.go",
         "package p\n\ntype Kestrel struct{}\n\nfunc draw() {}\n\nfunc paint(k Kestrel, w Wren) { draw() }\n",
@@ -408,11 +412,19 @@ const TYPE_USERS: [(&str, &str, &[&str], &str, &str); 5] = [
         "paint",
         "draw",
     ),
+    (
+        "nested.py",
+        "class Kestrel:\n    pass\n\n\ndef draw():\n    pass\n\n\ndef paint(k: typing.Optional[typing.List[shapes.Kestrel]], w: Wren):\n    draw()\n",
+        &["Kestrel", "draw", "paint"],
+        "paint",
+        "draw",
+    ),
 ];
 
 /// GIVEN a project whose one file, in Go, TypeScript, TSX, C# or Python ([`TYPE_USERS`]), defines
 /// `Kestrel` and `draw` and, in `paint`, calls `draw` and names a `Kestrel` and an undefined `Wren`
-/// where its query captures a type (in C#, `Shop`'s methods `Draw` and `Paint`),
+/// where its query captures a type (in C#, `Shop`'s methods `Draw` and `Paint`; in Python, a
+/// `Kestrel` four levels inside the annotation too),
 /// WHEN the operator runs `rigger graph build`,
 /// THEN the graph's `REFERENCES` and `CALLS` edges are the call's two onto `draw` and one
 /// `REFERENCES` edge from `paint` onto `Kestrel`, each `extracted`: the type reference its query's
