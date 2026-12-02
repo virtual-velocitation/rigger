@@ -223,6 +223,8 @@ const ALLOW_LIST: &[Allowed] = &[
             "spawn {spawn_id:?} stopped: its agent stream stayed silent f",
             "claude_code driver: {:?}: read agent stream: {e}",
             "claude_code driver: resolve the write root {}: {e}",
+            "{} no outcome line followed the session's last stop check be",
+            "stream: whether the session's last stop check went unanswere",
         ],
     ),
     (
@@ -309,9 +311,8 @@ const ALLOW_LIST: &[Allowed] = &[
             "rigger hook stop: {e}; the stop is allowed",
             "--spawn and --dir are required, with exactly one of --branch",
             "no work in {output} is left outside a commit",
-            "stop allowed: the check could not read: {e}",
-            "stop allowed with the refusal standing after {bound} holds: ",
-            "stop check: {} {asked}{continuing}; an outcome line follows,",
+            "{} with the refusal standing after {bound} holds: {first}",
+            "{} {} {asked}{continuing}; an outcome line follows, or the h",
         ],
     ),
     (

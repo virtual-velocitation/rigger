@@ -1074,7 +1074,10 @@ impl Driver<'_> {
         let stderr_tail = self.join_pipes(opts, pipes);
 
         match (result, read_error) {
-            (Some(result), _) => Ok(StreamEnd::Result(result)),
+            (Some(result), _) => {
+                self.say_an_unanswered_stop_check(opts);
+                Ok(StreamEnd::Result(result))
+            }
             (None, Some(e)) => {
                 self.drain_lines(&line_rx, &mut stream_file, opts, id);
                 if self.run_held(opts) == HoldRead::Unheld {
@@ -1607,6 +1610,34 @@ impl Driver<'_> {
     /// this never fails the spawn the way [`Driver::launch`]'s `SpawnLaunched` write does.
     fn record_progress(&self, opts: &SpawnOpts, activity: &str) {
         let _ = progress_store::record(self.progress_store, &opts.run_id, &opts.id, activity);
+    }
+
+    /// Say, for a session that ended with a result, that its last stop check has no outcome line
+    /// after it ([`progress_store::stop_check_unanswered`]). The host cancels a stop hook at its
+    /// bound without telling the hook, so this line is where the operator reads that the check,
+    /// not the session, was cut short. Best-effort, as [`Driver::record_progress`] is.
+    fn say_an_unanswered_stop_check(&self, opts: &SpawnOpts) {
+        match progress_store::stop_check_unanswered(self.progress_store, &opts.run_id, &opts.id) {
+            Ok(true) => self.record_progress(
+                opts,
+                &format!(
+                    "{} no outcome line followed the session's last stop check before it ended \
+                     with a result: the host cancelled the check at its {} s bound \
+                     (STOP_HOOK_TIMEOUT_SECS), or the check failed before it could record one, \
+                     and the stop went ahead",
+                    progress::STOP_UNANSWERED_PREFIX,
+                    hooks::STOP_HOOK_TIMEOUT_SECS
+                ),
+            ),
+            Ok(false) => {}
+            Err(e) => self.record_progress(
+                opts,
+                &format!(
+                    "stream: whether the session's last stop check went unanswered could not be \
+                     read: {e}"
+                ),
+            ),
+        }
     }
 
     /// Best-effort [`ApiRetry`] of one `system/api_retry` message `v` (spec 105 LIVENESS), for

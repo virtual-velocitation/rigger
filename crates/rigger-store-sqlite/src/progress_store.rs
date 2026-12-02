@@ -12,9 +12,9 @@
 
 use crate::eventstore::{Error, EventStore, ExpectedRevision, Position, TypeSelection};
 use crate::progress::{
-    latest_launch_of, launch_records_of, next_launch_after, stop_holds_since_launch, stream_of,
-    AgentProgress, RunStamped, SpawnLaunched, StopFailure, TYPE_AGENT_PROGRESS,
-    TYPE_SPAWN_LAUNCHED,
+    latest_launch_of, launch_records_of, next_launch_after, stop_check_unanswered_since_launch,
+    stop_holds_since_launch, stream_of, AgentProgress, RunStamped, SpawnLaunched, StopFailure,
+    TYPE_AGENT_PROGRESS, TYPE_SPAWN_LAUNCHED,
 };
 
 /// Record one progress report to the progress `store`, stamped with `run_id`. Append-only
@@ -108,17 +108,43 @@ pub fn launch_records(
 }
 
 /// How many times `rigger hook stop` held the latest session of `spawn` in the run `run_id` from
-/// stopping: [`stop_holds_since_launch`] over the run's launch records and `spawn`'s own progress
-/// lines, merged in stream order. The lines are read by their record id (an [`AgentProgress`]'s
-/// `id` is its spawn), so a stop costs the run's launch records and this spawn's lines, never
-/// every spawn's lines of the run. A failed read is the caller's to surface.
+/// stopping: [`stop_holds_since_launch`] over [`launches_and_lines`]. A failed read is the
+/// caller's to surface.
 pub fn stop_holds(store: &dyn EventStore, run_id: &str, spawn: &str) -> Result<u32, Error> {
+    Ok(stop_holds_since_launch(
+        &launches_and_lines(store, run_id, spawn)?,
+        spawn,
+    ))
+}
+
+/// Whether the latest session of `spawn` in the run `run_id` has a stop check no outcome line
+/// followed: [`stop_check_unanswered_since_launch`] over [`launches_and_lines`]. A failed read is
+/// the caller's to surface.
+pub fn stop_check_unanswered(
+    store: &dyn EventStore,
+    run_id: &str,
+    spawn: &str,
+) -> Result<bool, Error> {
+    Ok(stop_check_unanswered_since_launch(
+        &launches_and_lines(store, run_id, spawn)?,
+        spawn,
+    ))
+}
+
+/// The run's launch records and `spawn`'s own progress lines, merged in stream order. The lines
+/// are read by their record id (an [`AgentProgress`]'s `id` is its spawn), so a read costs the
+/// run's launch records and this spawn's lines, never every spawn's lines of the run.
+fn launches_and_lines(
+    store: &dyn EventStore,
+    run_id: &str,
+    spawn: &str,
+) -> Result<Vec<crate::eventstore::Event>, Error> {
     let stream = stream_of(run_id);
     let mut recorded =
         store.read_stream_typed(&stream, 0, TypeSelection::Only(&[TYPE_SPAWN_LAUNCHED]))?;
     recorded.extend(store.read_by_record_id(&stream, &[TYPE_AGENT_PROGRESS], spawn)?);
     recorded.sort_by_key(|e| e.position);
-    Ok(stop_holds_since_launch(&recorded, spawn))
+    Ok(recorded)
 }
 
 /// Record one [`StopFailure`] hook firing to the progress `store`, stamped with `run_id`
