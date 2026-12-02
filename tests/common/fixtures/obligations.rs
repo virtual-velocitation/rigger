@@ -1,7 +1,8 @@
 //! Obligation fixtures (spec 138): the `owed` rows the emit guard judges and the text it answers
 //! each, the one table the emit core's own test and the `rigger emit` periphery share, and the
-//! payload of a well-shaped obligation the peer reads and `rigger prime` are seeded with, and the
-//! one log the `rigger_peers` reply's own test and the peer surfaces' periphery both read.
+//! well-shaped `owed` the open fold's periphery lands, the payload of a well-shaped obligation the
+//! peer reads and `rigger prime` are seeded with, and the one log the `rigger_peers` reply's own
+//! test and the peer surfaces' periphery both read.
 
 use rigger_domain::prompt_surface::{fill, OBLIGATION_REFUSED_EMPTY, OBLIGATION_REFUSED_SHAPE};
 use serde_json::{json, Value};
@@ -52,8 +53,8 @@ fn owing(id: &str, summary: &str, owed: &Value) -> Value {
     json!({"id": id, "summary": summary, "owed": owed})
 }
 
-/// A well-shaped `owed`: an owner, a reason and what closes it.
-fn an_owed() -> Value {
+/// A well-shaped `owed`: the operator owes it, for reason `r`, and `c` closes it.
+pub fn an_owed() -> Value {
     json!({"owner": "operator", "reason": "r", "closes": "c"})
 }
 
