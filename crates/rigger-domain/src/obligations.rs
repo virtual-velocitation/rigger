@@ -5,6 +5,8 @@
 //! emit guard's obligation step ([`refuse_emit`]), whose refusals are the domain registry's
 //! `obligations::refuse_emit` texts. It is pure and compiles in the `core` lane.
 
+use std::time::{Duration, SystemTime};
+
 use serde::Deserialize;
 
 use crate::contextgraph::TYPE_DECISION_MADE;
@@ -33,6 +35,22 @@ pub struct Decision {
     pub supersedes: String,
     #[serde(default)]
     pub owed: Option<Owed>,
+}
+
+/// An open obligation as [`open`] folds it: its id, the newest summary and `owed` its id was
+/// stated with, and its age, counted from the `recorded_at` of the id's first record carrying
+/// `owed`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Obligation {
+    pub id: String,
+    pub summary: String,
+    pub owed: Owed,
+    pub age: Duration,
+}
+
+/// THE OPEN FOLD.
+pub fn open(_events: &[Event], _now: SystemTime) -> Vec<Obligation> {
+    Vec::new()
 }
 
 /// Whether `event` is an obligation: a `DecisionMade` whose payload parses as a [`Decision`]
@@ -94,6 +112,8 @@ pub fn refuse_emit(event: &Event) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::run::TYPE_RUN_STARTED;
+    use crate::test_support::at;
     use serde_json::json;
 
     /// An event of `type_` whose payload is `data`.
@@ -153,6 +173,200 @@ mod tests {
             json!({"id": "l", "owed": "operator"}),
         );
         assert_eq!(refuse_emit(&lesson), Ok(()));
+    }
+
+    /// The `now` every fold test folds at, in seconds past the epoch.
+    const NOW: u64 = 1000;
+
+    /// An event of `type_` whose payload is `data`, recorded `secs` after the epoch.
+    fn recorded(type_: &str, data: serde_json::Value, secs: u64) -> Event {
+        let mut e = event(type_, data);
+        e.recorded_at = at(secs);
+        e
+    }
+
+    /// A `DecisionMade` whose payload is `data`, recorded `secs` after the epoch.
+    fn decision(data: serde_json::Value, secs: u64) -> Event {
+        recorded(TYPE_DECISION_MADE, data, secs)
+    }
+
+    /// An `owed` owed by `owner`.
+    fn owed_by(owner: &str) -> serde_json::Value {
+        json!({"owner": owner, "reason": "r", "closes": "c"})
+    }
+
+    /// A `DecisionMade` stating obligation `id` with `summary`, owed by `owner`, recorded `secs`
+    /// after the epoch.
+    fn opened(id: &str, summary: &str, owner: &str, secs: u64) -> Event {
+        decision(
+            json!({"id": id, "summary": summary, "owed": owed_by(owner)}),
+            secs,
+        )
+    }
+
+    /// A `DecisionMade` `id` that closes `closes` through its `supersedes`, recorded `secs`
+    /// after the epoch.
+    fn closer(id: &str, closes: &str, secs: u64) -> Event {
+        decision(
+            json!({"id": id, "summary": "done", "supersedes": closes}),
+            secs,
+        )
+    }
+
+    /// The open obligation `id` with `summary`, owed by `owner`, `age` seconds old.
+    fn obligation(id: &str, summary: &str, owner: &str, age: u64) -> Obligation {
+        Obligation {
+            id: id.to_string(),
+            summary: summary.to_string(),
+            owed: Owed {
+                owner: owner.to_string(),
+                reason: "r".to_string(),
+                closes: "c".to_string(),
+            },
+            age: Duration::from_secs(age),
+        }
+    }
+
+    /// THE OPEN FOLD over events in log order, folded at [`NOW`]: what stays open, with the
+    /// newest fields its id was stated with, aged from the id's first record carrying `owed`,
+    /// oldest first.
+    #[test]
+    fn the_open_fold_keeps_what_no_later_record_closes_oldest_first() {
+        let run_started = |secs| recorded(TYPE_RUN_STARTED, json!({"run": "r2"}), secs);
+        // (the case, the events in log order, the open obligations)
+        let cases = [
+            ("an empty log", vec![], vec![]),
+            (
+                "one opened before a later RunStarted is kept",
+                vec![opened("o1", "s", "operator", 100), run_started(200)],
+                vec![obligation("o1", "s", "operator", 900)],
+            ),
+            (
+                "one a later decision supersedes is dropped",
+                vec![opened("o1", "s", "operator", 100), closer("c1", "o1", 200)],
+                vec![],
+            ),
+            (
+                "one restated without owed is dropped",
+                vec![
+                    opened("o1", "s", "operator", 100),
+                    decision(json!({"id": "o1", "summary": "s2"}), 200),
+                ],
+                vec![],
+            ),
+            (
+                "one restated with owed takes the newest fields at its first record's age",
+                vec![
+                    opened("o1", "s", "operator", 100),
+                    opened("o1", "s2", "lead", 600),
+                ],
+                vec![obligation("o1", "s2", "lead", 900)],
+            ),
+            (
+                "one restated with owed after its close reopens, aged from its first owed record",
+                vec![
+                    opened("o1", "s", "operator", 100),
+                    closer("c1", "o1", 200),
+                    opened("o1", "s2", "lead", 600),
+                ],
+                vec![obligation("o1", "s2", "lead", 900)],
+            ),
+            (
+                "one whose id was first stated without owed is aged from its first owed record",
+                vec![
+                    decision(json!({"id": "o1", "summary": "s0"}), 50),
+                    opened("o1", "s", "operator", 100),
+                ],
+                vec![obligation("o1", "s", "operator", 900)],
+            ),
+            (
+                "a closer naming an id that is not open opens nothing",
+                vec![closer("c1", "o9", 100)],
+                vec![],
+            ),
+            (
+                "a decision that does not parse as Decision is skipped and closes nothing",
+                vec![
+                    opened("o1", "s", "operator", 100),
+                    decision(
+                        json!({"id": "o1", "summary": "s2", "supersedes": "o1", "owed": "lead"}),
+                        200,
+                    ),
+                ],
+                vec![obligation("o1", "s", "operator", 900)],
+            ),
+            (
+                "a decision with no owed and a non-decision event are passed over",
+                vec![
+                    decision(json!({"id": "d1", "summary": "x"}), 50),
+                    recorded(
+                        crate::contextgraph::TYPE_LESSON_LEARNED,
+                        json!({"id": "l1", "summary": "x", "owed": owed_by("operator")}),
+                        60,
+                    ),
+                    opened("o1", "s", "operator", 100),
+                ],
+                vec![obligation("o1", "s", "operator", 900)],
+            ),
+            (
+                "the rest are returned oldest first, by each id's first owed record",
+                vec![
+                    opened("b", "s", "operator", 100),
+                    opened("a", "s", "operator", 200),
+                    opened("c", "s", "operator", 300),
+                    opened("b", "s2", "lead", 400),
+                    opened("d", "s", "operator", 500),
+                    closer("c1", "d", 600),
+                ],
+                vec![
+                    obligation("b", "s2", "lead", 900),
+                    obligation("a", "s", "operator", 800),
+                    obligation("c", "s", "operator", 700),
+                ],
+            ),
+            (
+                "one recorded one second before now is one second old",
+                vec![opened("o1", "s", "operator", NOW - 1)],
+                vec![obligation("o1", "s", "operator", 1)],
+            ),
+            (
+                "one recorded at now is zero seconds old",
+                vec![opened("o1", "s", "operator", NOW)],
+                vec![obligation("o1", "s", "operator", 0)],
+            ),
+            (
+                "one recorded later than now is zero seconds old",
+                vec![opened("o1", "s", "operator", NOW + 1)],
+                vec![obligation("o1", "s", "operator", 0)],
+            ),
+        ];
+        for (case, events, expected) in cases {
+            assert_eq!(open(&events, at(NOW)), expected, "{case}");
+        }
+    }
+
+    /// The fold over [`crate::run::read::read_run`] keeps an obligation opened before the
+    /// latest `RunStarted`: the read carries every earlier run's decisions over, so a later run
+    /// or a `--fresh` start, each of which appends a `RunStarted`, leaves it open.
+    #[cfg(any(feature = "store", not(feature = "core")))]
+    #[test]
+    fn the_fold_over_the_run_read_keeps_one_opened_before_the_latest_run_started() {
+        let stream = "run";
+        let log = crate::test_support::HandBuiltLog::new(
+            stream,
+            vec![
+                recorded(TYPE_RUN_STARTED, json!({"run": "r1"}), 50),
+                opened("o1", "s", "operator", 100),
+                decision(json!({"id": "d1", "summary": "x"}), 150),
+                recorded(TYPE_RUN_STARTED, json!({"run": "r2"}), 200),
+                recorded("UnitStarted", json!({"id": "u1"}), 300),
+            ],
+        );
+        let read = crate::run::read::read_run(&log, stream).unwrap();
+        assert_eq!(
+            open(&read, at(NOW)),
+            vec![obligation("o1", "s", "operator", 900)]
+        );
     }
 
     /// With more than one field empty, the refusal names the first in owner, reason, closes
