@@ -126,8 +126,9 @@ use crate::spawn::{
 
 /// A unit's computed two-view blast radius, recorded as PURE AUDIT (spec 16 unit 3,
 /// architecture 5.5.9). It carries the unit, the `precise` seed view, the uncapped
-/// `safe`-superset view scheduling and tier-routing key on, and the grounder's `index_stamp`
-/// provenance - emitted on EVERY structural-grounding path
+/// `safe`-superset view scheduling and tier-routing key on, the grounder's `index_stamp`
+/// provenance, and `partitioned`, whether the unit's stage asks for a `by-blast-radius`
+/// partition (absent from logs recorded before it) - emitted on EVERY structural-grounding path
 /// including the empty-radius fail-safe, so "why the full panel?" is always answerable and the
 /// wave-level parallelism-retention metric (`metrics::project`) is reconstructable from the log.
 /// It adds no graph node/edge: the context-graph projector matches no fold arm for it and so
@@ -326,6 +327,11 @@ pub struct Metrics {
     /// criterion naming no code, which the partition runs alone, so it lowers the retention by
     /// construction.
     pub empty_radii: u64,
+    /// Whether a declared `by-blast-radius` partition held the grounded units apart, from the
+    /// radii's `partitioned` field: `Some(true)` when any recorded radius was taken under one,
+    /// `Some(false)` when radii record the field and none was, and `None` when no radius records
+    /// it (a log from before the field), which reports as before.
+    pub partitioned: Option<bool>,
     /// Per-agent wall-clock duration aggregates (spec 61, SPAWN TIMING), keyed by the spawn's
     /// ROLE token ([`spawn_role`], e.g. `"implementer"`, `"adversary"`, `"lens:sdet"`) - the SAME
     /// per-agent breakdown the review-tier cost fold uses, but covering EVERY recorded spawn
@@ -959,6 +965,10 @@ pub fn project(events: &[Event]) -> Metrics {
                 // an overlap keeps two units apart.
                 if let Some((id, safe)) = recorded_radius(e) {
                     blast_radii.insert(id, safe);
+                }
+                let value = serde_json::from_slice::<serde_json::Value>(&e.data).ok();
+                if let Some(p) = value.and_then(|v| v.get("partitioned")?.as_bool()) {
+                    metrics.partitioned = Some(metrics.partitioned == Some(true) || p);
                 }
             }
             // Unknown / foreign event types (DecisionMade, LessonLearned, ...) are
@@ -1629,6 +1639,30 @@ mod tests {
         assert_eq!(superseded.parallelism_retention, Some(1.0));
     }
 
+    /// Whether a declared `by-blast-radius` partition held the run's grounded units apart, read
+    /// from the radii's `partitioned` field: unknown on a log whose radii do not record it, declared
+    /// when any recorded radius was taken under one, not declared when every recorded one was not.
+    #[test]
+    fn project_reads_whether_a_partition_held_the_recorded_radii_apart() {
+        let radius = |id: &str, partitioned: Option<bool>| {
+            let field = partitioned.map_or(String::new(), |p| format!(r#","partitioned":{p}"#));
+            ev(
+                TYPE_BLAST_RADIUS_COMPUTED,
+                &format!(r#"{{"id":"{id}","safe":["{id}.rs"]{field}}}"#),
+            )
+        };
+        let rows = [
+            ([None, None], None),
+            ([Some(false), Some(false)], Some(false)),
+            ([Some(false), Some(true)], Some(true)),
+            ([None, Some(false)], Some(false)),
+        ];
+        for (recorded, partitioned) in rows {
+            let events = [radius("a", recorded[0]), radius("b", recorded[1])];
+            assert_eq!(project(&events).partitioned, partitioned, "{recorded:?}");
+        }
+    }
+
     #[test]
     fn diff_rows_labels_the_headline_metrics_baseline_then_candidate() {
         // The replay diff rows are `(label, baseline, candidate)`, order-stable, with the
@@ -1800,6 +1834,7 @@ mod tests {
             parallelism_retention: None,
             grounded_units: 0,
             empty_radii: 0,
+            partitioned: None,
             // No SpawnRequested/SpawnResult events in this slice, so the spec-61 spawn-timing
             // fold is empty too - the new fields never disturb the existing ones.
             spawn_timing: BTreeMap::new(),

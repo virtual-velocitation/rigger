@@ -119,6 +119,7 @@ const ALLOW_LIST: &[Allowed] = &[
             "gate: no gate {gate_id:?} is declared in the workflow; the d",
             "gate: {dir} has uncommitted changes; commit them, then run `",
             "{WORKTREE_CHANGED}, so its result addresses no commit; chang",
+            "the gate's changed paths could not be read ({e}), so its res",
             "on tracked changes that are unreadable ({e})",
             "the gate began {why}, so its result addresses no commit and ",
             "re-run: unverified recorded pass at log position {}",
@@ -307,6 +308,7 @@ const ALLOW_LIST: &[Allowed] = &[
             "no work in {output} is left outside a commit",
             "stop allowed: the check could not read: {e}",
             "stop allowed with the refusal standing after {bound} holds: ",
+            "stop check: {} {asked}{continuing}; an outcome line follows,",
         ],
     ),
     (
@@ -346,6 +348,7 @@ const ALLOW_LIST: &[Allowed] = &[
             "{cmd}: {n} spec-referenced path(s) are absent from the base",
             "# Rigger: no runs recorded yet (run `rigger run` to start a",
             "{:.1}% of grounded units stay co-schedulable (wave-paralleli",
+            "partition not declared: no stage asks for by-blast-radius, s",
             "; {} of {} grounded units name no code (an empty radius runs",
             "  first-pass yield   {:.1}% ({}/{} units clean on the first",
             "  escalation rate    {:.1}% ({}/{} units escalated to a huma",

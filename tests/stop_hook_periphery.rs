@@ -21,6 +21,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Output, Stdio};
 
+use rigger::hooks::STOP_HOOK_TIMEOUT_SECS;
 use rigger::progress::{AgentProgress, SpawnLaunched, STOP_HOLD_BOUND};
 
 const SPAWN: &str = "u/implementer#0";
@@ -114,6 +115,16 @@ fn spawn_lines(root: &Path) -> Vec<String> {
         .filter(|line| line.id == SPAWN)
         .map(|line| line.activity)
         .collect()
+}
+
+/// The `stop check` line the hook records for the tree at `dir` before it reads it, the duty
+/// `asked` of it: the one trace a check the host cancels leaves, so it names the host's bound
+/// ([`STOP_HOOK_TIMEOUT_SECS`]) and the constant that sets it.
+fn check_line(dir: &str, asked: &str) -> String {
+    format!(
+        "stop check: {dir} {asked}; an outcome line follows, or the host cancelled the check at \
+         its {STOP_HOOK_TIMEOUT_SECS} s bound (STOP_HOOK_TIMEOUT_SECS) and allowed the stop"
+    )
 }
 
 /// Asserts `lines` are as many as `starts` and each begins with its start.
@@ -213,7 +224,7 @@ fn each_refusal_holds_the_stop_with_gits_words_and_an_accepted_tree_allows_it() 
         } else {
             ""
         };
-        let check = format!("stop check: {dir} on {BRANCH}{continuing}");
+        let check = check_line(dir, &format!("on {BRANCH}{continuing}"));
         match (refused, reason) {
             (Some((refusal, status)), Some(reason)) => {
                 assert!(
@@ -319,7 +330,7 @@ fn a_producers_stop_is_held_while_its_tree_holds_work_of_its_output_outside_a_co
         );
         let reason = held(case, &out);
 
-        let check = format!("stop check: {dir} for its own commits");
+        let check = check_line(dir, "for its own commits");
         match (refused, reason) {
             (Some((words, status)), Some(reason)) => {
                 let refusal = format!("{dir} {words}");
@@ -414,7 +425,7 @@ fn a_producers_stop_is_held_on_the_output_its_hook_names() {
         let args = ["--spawn", SPAWN, "--dir", dir, "--own-commits", output];
         let reason = held(case, &stop_hook(project.path(), &args, false));
 
-        let check = format!("stop check: {dir} for its own commits");
+        let check = check_line(dir, "for its own commits");
         match (refusals.first(), reason) {
             (Some(first), Some(reason)) => {
                 for words in refusals {
@@ -453,7 +464,7 @@ fn the_holds_are_bounded_per_launch_and_the_stop_past_the_bound_records_the_refu
         } else {
             ""
         };
-        format!("stop check: {dir} on {BRANCH}{after}")
+        check_line(dir, &format!("on {BRANCH}{after}"))
     };
     let mut expected = Vec::new();
     for n in 1..=STOP_HOLD_BOUND {

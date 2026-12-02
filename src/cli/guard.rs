@@ -743,8 +743,8 @@ const STOP_ARGS_REQUIRED: &str = "--spawn and --dir are required, with exactly o
 /// fails its attempt. Every
 /// other way it can end allows the stop with exit 0: an argument it does not know,
 /// a store or tree it cannot read (each written to stderr, and to a progress line where the store
-/// opened). It writes a `stop check` line before it reads the tree, so a check that ran out of
-/// time is on record too.
+/// opened). It writes a `stop check` line before it reads the tree, naming the host's bound
+/// ([`rigger::hooks::STOP_HOOK_TIMEOUT_SECS`]), so a check that ran out of time is on record too.
 fn cmd_hook_stop(args: &[String]) -> Res {
     std::env::set_var("GIT_OPTIONAL_LOCKS", "0");
     let mut input = String::new();
@@ -836,7 +836,14 @@ fn hold_the_stop(
     } else {
         ""
     };
-    record(format!("stop check: {} {asked}{continuing}", check.dir))?;
+    // The host cancels a hook past its bound and the stop proceeds, so this line is the one trace
+    // such a check leaves: it names the bound and where it is set.
+    let bound = rigger::hooks::STOP_HOOK_TIMEOUT_SECS;
+    record(format!(
+        "stop check: {} {asked}{continuing}; an outcome line follows, or the host cancelled the \
+         check at its {bound} s bound (STOP_HOOK_TIMEOUT_SECS) and allowed the stop",
+        check.dir
+    ))?;
     let outcome = rigger::progress_store::stop_holds(&prog_store, &run_id, &check.spawn)
         .map_err(|e| e.to_string())
         .and_then(|holds| {

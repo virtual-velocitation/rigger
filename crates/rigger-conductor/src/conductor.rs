@@ -1158,13 +1158,21 @@ pub struct GateVerbRun {
 const WORKTREE_CHANGED: &str = "the worktree changed while the gate ran";
 
 /// Why a run of gate `gate_id` that changed the tree it gated addresses no commit:
-/// [`WORKTREE_CHANGED`], the `changed` paths ([`named_paths`]) or why they are unreadable, and how
-/// to gate it again. The one refusal the driver's gates ([`GateStart::refusal`]) and
-/// `rigger gate <id>` ([`worktree_changed`]) give.
+/// [`WORKTREE_CHANGED`], the `changed` paths ([`named_paths`]), and how to gate it again; when
+/// the paths cannot be read, that they could not be and why, with no advice to commit. The one
+/// refusal the driver's gates ([`GateStart::refusal`]) and `rigger gate <id>`
+/// ([`worktree_changed`]) give.
 fn changed_refusal(gate_id: &str, changed: Result<Vec<String>, String>) -> String {
-    let changed = changed
-        .map(|paths| named_paths(&paths))
-        .unwrap_or_else(|e| format!("the changed paths are unreadable ({e})"));
+    let changed = match changed {
+        Ok(paths) => named_paths(&paths),
+        Err(e) => {
+            return format!(
+                "the gate's changed paths could not be read ({e}), so its result addresses no \
+                 commit. To gate it: run `rigger gate {gate_id}` again once git can read the \
+                 worktree"
+            )
+        }
+    };
     format!(
         "{WORKTREE_CHANGED}, so its result addresses no commit; changed: {changed}. To \
          gate it: commit changes you made; add files the gate writes to .gitignore; then \
@@ -13492,6 +13500,7 @@ impl RunCtx<'_> {
                 "precise": seed,
                 "safe": radius.safe,
                 "index_stamp": stamp,
+                "partitioned": self.partitions_by_blast(st),
             }),
         )
     }
@@ -47817,6 +47826,19 @@ stage "implement" adjudicator "adj" failed
         }
     }
 
+    /// A gate run whose changed paths cannot be read says it could not read them and why, and
+    /// gives no advice to commit, since nothing says the caller changed anything.
+    #[test]
+    fn a_gate_refusal_whose_changed_paths_are_unreadable_names_the_read_failure() {
+        let refusal = changed_refusal("g", Err("git status failed".into()));
+        assert!(
+            refusal.contains("could not be read (git status failed)"),
+            "{refusal}"
+        );
+        assert!(!refusal.contains("commit changes you made"), "{refusal}");
+        assert!(refusal.contains("`rigger gate g` again"), "{refusal}");
+    }
+
     /// A gate the driver runs on a verb's request records its run's note before its evidence,
     /// in the reply and in the recorded verdict.
     #[test]
@@ -49879,6 +49901,62 @@ stage "implement" adjudicator "adj" failed
             v["index_stamp"], stamped.stamp,
             "the audit records the stamp of the read that grounded the radius"
         );
+    }
+
+    /// The radius audit records whether the unit's stage partitions by blast radius (its own
+    /// `partition`, else `defaults.partition`), so a run's report can tell a declared partition
+    /// from none. Under a real `Symbols` grounder, so it needs the `symbols` feature.
+    #[cfg(feature = "symbols")]
+    #[test]
+    fn the_audit_records_whether_the_stage_partitions_by_blast_radius() {
+        use crate::grounder::symbols::grounder::Symbols;
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("def.rs"), "fn target() {}\n").unwrap();
+        let symbols = Symbols::in_directory(dir.path().to_str().unwrap());
+        // (the stage's own partition, `defaults.partition`, the recorded `partitioned`)
+        let rows = [
+            ("", "", false),
+            ("", "by-blast-radius", true),
+            ("by-blast-radius", "", true),
+        ];
+        for (own, default, partitioned) in rows {
+            let st = Stage {
+                name: "u".into(),
+                coverage: "`target`".into(),
+                partition: own.into(),
+                ..Default::default()
+            };
+            let mut cfg = Config::default();
+            cfg.workflow.defaults.partition = default.into();
+            let store = Store::open(":memory:").unwrap();
+            let driver = Stub::new();
+            let deps = Deps {
+                store: &store,
+                driver: &driver,
+                gates: &ExecRunner,
+                run_branch: None,
+                repo: String::new(),
+                grounder: Some(&symbols),
+                graph: None,
+                criteria: Vec::new(),
+                log: &|_| {},
+                check_emit: &crate::contextgraph::check_emit,
+                spawn_host: test_spawn_host(),
+                code_store: None,
+                context: None,
+            };
+            let ctx = RunCtx::for_test(&cfg, &deps);
+            let stamped = ctx.grounded_blast_radius_stamped(&st, None);
+            ctx.record_blast_radius(&st, 0, &stamped).unwrap();
+            let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
+            let audit = events
+                .iter()
+                .find(|e| e.type_ == TYPE_BLAST_RADIUS_COMPUTED)
+                .expect("a BlastRadiusComputed audit is emitted under the symbols grounder");
+            let v: Value = serde_json::from_slice(&audit.data).unwrap();
+            assert_eq!(v["partitioned"], partitioned, "{own:?} over {default:?}");
+        }
     }
 
     /// A grounder whose prompt seed differs from its whole-text `ground` match, so a test shows
