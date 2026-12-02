@@ -19,7 +19,8 @@
 //!  - through CAPTURES, a type that the Go, TypeScript, TSX, C# or Python tags query captures as a
 //!    reference outside a constructor, a Python annotation's name at any depth in it included,
 //!    folds no placeholder and no `CALLS` edge, landing instead as one `REFERENCES` edge onto its
-//!    one same-file definition, and nowhere when nothing defines it;
+//!    one same-file definition, and nowhere when nothing defines it, while a call inside a Python
+//!    annotation stays a call;
 //!  - a constructor stays a call: a TypeScript, TSX, JavaScript or C# `new Square()` lands as
 //!    the call's `REFERENCES` and `CALLS` edges onto its one same-file class, no placeholder;
 //!  - a qualifier capture names the mention: a TypeScript, TSX or JavaScript `new Ns.Box()`,
@@ -370,13 +371,14 @@ const TS_TYPE_USER: &str =
 /// function `draw` and, in a function `paint`, calling `draw` and naming a `Kestrel` and a `Wren`,
 /// a type nothing defines, at a site its query captures: a parameter's type in Go, TypeScript and
 /// TSX, a parameter's annotation in Python, a local's in C#, where `draw` and `paint` are the
-/// methods `Draw` and `Paint` of a class `Shop` and the call is `this.Draw()`. A second Python
-/// file, `nested.py`, names `shapes.Kestrel` four levels inside the annotation,
-/// `typing.Optional[typing.List[shapes.Kestrel]]`, a type at any depth (spec 137, THE PYTHON
-/// TABLE). Each row is `(file, source, the id paths of its definitions, sorted, paint's id path,
-/// draw's id path)`.
+/// methods `Draw` and `Paint` of a class `Shop` and the call is `this.Draw()`. Two more Python
+/// files show a type at any depth (spec 137, THE PYTHON TABLE): `nested.py` names `Kestrel` five
+/// levels inside the annotation, `typing.Optional[typing.List[typing.Dict[str,
+/// typing.Set[Kestrel]]]]`, and `annotated.py` calls a function `Draw` inside it,
+/// `typing.Annotated[Kestrel, Draw()]`, a call the earlier call pattern still tags. Each row is
+/// `(file, source, the id paths of its definitions, sorted, paint's id path, draw's id path)`.
 #[cfg(feature = "symbols")]
-const TYPE_USERS: [(&str, &str, &[&str], &str, &str); 6] = [
+const TYPE_USERS: [(&str, &str, &[&str], &str, &str); 7] = [
     (
         "f.go",
         "package p\n\ntype Kestrel struct{}\n\nfunc draw() {}\n\nfunc paint(k Kestrel, w Wren) { draw() }\n",
@@ -414,22 +416,31 @@ const TYPE_USERS: [(&str, &str, &[&str], &str, &str); 6] = [
     ),
     (
         "nested.py",
-        "class Kestrel:\n    pass\n\n\ndef draw():\n    pass\n\n\ndef paint(k: typing.Optional[typing.List[shapes.Kestrel]], w: Wren):\n    draw()\n",
+        "class Kestrel:\n    pass\n\n\ndef draw():\n    pass\n\n\ndef paint(k: typing.Optional[typing.List[typing.Dict[str, typing.Set[Kestrel]]]], w: Wren):\n    draw()\n",
         &["Kestrel", "draw", "paint"],
         "paint",
         "draw",
+    ),
+    (
+        "annotated.py",
+        "class Kestrel:\n    pass\n\n\ndef Draw():\n    pass\n\n\ndef paint(k: typing.Annotated[Kestrel, Draw()], w: Wren):\n    pass\n",
+        &["Draw", "Kestrel", "paint"],
+        "paint",
+        "Draw",
     ),
 ];
 
 /// GIVEN a project whose one file, in Go, TypeScript, TSX, C# or Python ([`TYPE_USERS`]), defines
 /// `Kestrel` and `draw` and, in `paint`, calls `draw` and names a `Kestrel` and an undefined `Wren`
-/// where its query captures a type (in C#, `Shop`'s methods `Draw` and `Paint`; in Python, a
-/// `Kestrel` four levels inside the annotation too),
+/// where its query captures a type (in C#, `Shop`'s methods `Draw` and `Paint`; in Python, also a
+/// file naming `Kestrel` five levels inside the annotation and one calling a function `Draw`
+/// inside it),
 /// WHEN the operator runs `rigger graph build`,
 /// THEN the graph's `REFERENCES` and `CALLS` edges are the call's two onto `draw` and one
 /// `REFERENCES` edge from `paint` onto `Kestrel`, each `extracted`: the type reference its query's
-/// capture tags lands as a staged reference on its one same-file definition, never as a call, and
-/// its code entities are the definitions alone, no placeholder standing for `Kestrel` or `Wren`.
+/// capture tags lands as a staged reference on its one same-file definition, never as a call, a
+/// call inside a type stays a call, and its code entities are the definitions alone, no
+/// placeholder standing for `Kestrel` or `Wren`.
 #[cfg(feature = "symbols")]
 #[test]
 fn graph_build_lands_another_language_s_type_reference_as_a_staged_edge_never_a_call() {
