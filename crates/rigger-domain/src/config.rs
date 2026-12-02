@@ -937,6 +937,11 @@ pub struct Defaults {
     /// at [`load`] time so a parked spawn carries its resolved bound.
     #[serde(default)]
     pub max_wall_clock: u64,
+    /// The obligation age bound in SECONDS (spec 138): an open obligation older than this is
+    /// overdue. `0` (the default) means no bound, so nothing is marked overdue;
+    /// [`crate::obligations::bound`] reads it.
+    #[serde(default)]
+    pub obligation_age_bound: u64,
     /// The default partition strategy applied to every wave (§3.2, §8); a stage's
     /// own `partition` overrides it. `by-blast-radius` makes each wave's ready
     /// stages disjoint by blast-radius before they run; empty (the default) leaves

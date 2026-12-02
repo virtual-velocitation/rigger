@@ -1692,8 +1692,8 @@ impl StoreLocation {
 /// resolved by [`require_store_dir`]'s owning-root walk), plus [`cmd_dash`] and `cmd_replay` (round
 /// 3, each passing a `StoreLocation` built from ITS OWN pre-existing repo/cwd resolution -
 /// `cmd_dash`'s raw process cwd and `cmd_replay`'s [`git_repo`] - unchanged by this function;
-/// see each caller's own doc comment for why). Every caller reads via
-/// [`config_store::read_scratch_defaults`], NEVER [`config::load`]: `config::load` additionally
+/// see each caller's own doc comment for why). Its read is [`workflow_defaults`], the binary's one
+/// call of [`config_store::read_scratch_defaults`], NEVER [`config::load`]: `config::load` additionally
 /// requires a fully loadable `.rigger/agents/` fleet AND a passing [`config::Config::validate`]
 /// just to learn two string/int fields - a committed `.rigger/workflow.yml` may declare a gate
 /// whose `requires` names an executable, which `validate` rejects whenever it is off PATH,
@@ -1710,8 +1710,21 @@ impl StoreLocation {
 /// marker - so it reads [`config_store::read_scratch_workdir`] fail-closed instead
 /// ([`hygiene::ResetEnv`]).
 fn scratch_defaults(loc: &StoreLocation) -> (String, u32) {
-    let d = config_store::read_scratch_defaults(&loc.dir).unwrap_or_default();
+    let (d, _) = workflow_defaults(loc);
     (d.workdir, d.max_retries)
+}
+
+/// The binary's one fail-soft read of the `defaults:` block (spec 138): the one call of
+/// [`config_store::read_scratch_defaults`] over `loc.dir`'s `workflow.yml`, answering its
+/// `Defaults` and no error, or, over a workflow that read refuses, the default `Defaults` and
+/// that read's error, so a caller that only degrades takes the `Defaults` and one that reports
+/// takes the error too. An absent workflow reads as the default `Defaults` with no error.
+/// [`scratch_defaults`] reads through it.
+fn workflow_defaults(loc: &StoreLocation) -> (config::Defaults, Option<config::Error>) {
+    match config_store::read_scratch_defaults(&loc.dir) {
+        Ok(defaults) => (defaults, None),
+        Err(e) => (config::Defaults::default(), Some(e)),
+    }
 }
 
 /// The [`StoreLocation`] a SERVER-backed project resolves to, anchored at `site`. The server

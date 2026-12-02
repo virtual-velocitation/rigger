@@ -3,18 +3,23 @@
 //! module declares the record's shape once ([`Owed`]), the one view of a `DecisionMade` the spec
 //! reads ([`Decision`]), the test that marks an event an obligation ([`is_obligation`]), the
 //! emit guard's obligation step ([`refuse_emit`]), whose refusals are the domain registry's
-//! `obligations::refuse_emit` texts, and the one fold of what is open ([`open`], answering each
-//! [`Obligation`] with its age). It is pure, reads no clock, and compiles in the `core` lane.
+//! `obligations::refuse_emit` texts, the one fold of what is open ([`open`], answering each
+//! [`Obligation`] with its age), the age bound a workflow declares ([`bound`]), the one judgment
+//! of an obligation past it ([`overdue`]), and the one renderer of an open obligation ([`line`]),
+//! whose texts are the domain registry's `obligations::line` group. It is pure, reads no clock,
+//! and compiles in the `core` lane.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
 use serde::Deserialize;
 
+use crate::config::Defaults;
 use crate::contextgraph::TYPE_DECISION_MADE;
 use crate::eventstore::Event;
 use crate::prompt_surface::{
-    debug_escaped, fill, OBLIGATION_REFUSED_EMPTY, OBLIGATION_REFUSED_SHAPE,
+    debug_escaped, fill, OBLIGATION_LINE, OBLIGATION_OVERDUE, OBLIGATION_REFUSED_EMPTY,
+    OBLIGATION_REFUSED_SHAPE,
 };
 
 /// What an obligation owes: who owes it, why, and what closes it. Unknown keys are admitted and
@@ -92,6 +97,43 @@ pub fn open(events: &[Event], now: SystemTime) -> Vec<Obligation> {
             })
         })
         .collect()
+}
+
+/// THE AGE BOUND a workflow declares, `defaults.obligation_age_bound` in seconds: `None` when it
+/// is absent or 0, which is no bound.
+pub fn bound(defaults: &Defaults) -> Option<Duration> {
+    Some(defaults.obligation_age_bound)
+        .filter(|secs| *secs != 0)
+        .map(Duration::from_secs)
+}
+
+/// Whether an obligation of `age` is overdue: true when a bound is declared and `age` is greater
+/// than it, so one at the bound is not, and with no bound none is.
+pub fn overdue(age: Duration, bound: Option<Duration>) -> bool {
+    bound.is_some_and(|bound| age > bound)
+}
+
+/// The one renderer of an open obligation, through [`OBLIGATION_LINE`]: its age in whole
+/// seconds, the unit the bound is declared in, its id, [`OBLIGATION_OVERDUE`] exactly when
+/// [`overdue`] judges it past `bound`, then its owner, summary, reason and what closes it.
+pub fn line(obligation: &Obligation, bound: Option<Duration>) -> String {
+    let mark = if overdue(obligation.age, bound) {
+        OBLIGATION_OVERDUE
+    } else {
+        ""
+    };
+    fill(
+        OBLIGATION_LINE,
+        &[
+            ("age", &obligation.age.as_secs().to_string()),
+            ("id", &obligation.id),
+            ("overdue", mark),
+            ("owner", &obligation.owed.owner),
+            ("summary", &obligation.summary),
+            ("reason", &obligation.owed.reason),
+            ("closes", &obligation.owed.closes),
+        ],
+    )
 }
 
 /// Whether `event` is an obligation: a `DecisionMade` whose payload parses as a [`Decision`]

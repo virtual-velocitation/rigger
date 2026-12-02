@@ -23,9 +23,8 @@
 //! `src/config_store.rs`), so its dotted-path text is already proven by the first test above;
 //! its one CLI-propagating caller (`reset --build-cache`, via `read_scratch_workdir`) has no
 //! additional branching logic to diverge on, and its other production caller
-//! (`scratch_defaults` in `main.rs`) deliberately discards the error via `.unwrap_or_default()`
-//! (a pre-existing, documented contract this diff does not change), so no new behavior is
-//! observable there at all.
+//! (`workflow_defaults` in `src/cli/mod.rs`) answers the default `Defaults` beside the read's
+//! error unchanged, so no new behavior is observable there at all.
 //!
 //! The next two tests close a SEPARATE gap: the adjudicator rejected the first round
 //! on two adversary-found edge cases inside `dotted_unknown_key` itself (a real error
