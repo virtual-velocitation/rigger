@@ -1701,65 +1701,10 @@ mod tests {
     #[test]
     fn an_obligation_lands_through_the_emit_core_and_a_malformed_owed_is_refused() {
         use crate::contextgraph::sqlite::Projector;
-        use crate::test_support::RecordsRead;
-        use rigger_domain::prompt_surface::{
-            fill, OBLIGATION_REFUSED_EMPTY, OBLIGATION_REFUSED_SHAPE,
-        };
+        use crate::test_support::{obligation_payload, owed_rows, RecordsRead, OBLIGATION_ID};
 
-        let refused = |text: &str, slot: &str, value: &str| {
-            Err(format!(
-                "rigger_emit: {}",
-                fill(text, &[("id", "d-x"), (slot, value)])
-            ))
-        };
-        let shape = |why| refused(OBLIGATION_REFUSED_SHAPE, "why", why);
-        let empty = |field| refused(OBLIGATION_REFUSED_EMPTY, "field", field);
-        // A landed row's outcome: the fold it made and the decision nodes the graph then holds.
-        let landed = Ok((Fold::Folded, vec!["d-x".to_string()]));
-        // (the case, the `owed`, the outcome)
-        let cases = [
-            (
-                "an owed",
-                json!({"owner": "operator", "reason": "r", "closes": "c"}),
-                landed.clone(),
-            ),
-            (
-                "an owed with an unknown extra key",
-                json!({"owner": "operator", "reason": "r", "closes": "c", "due": "friday"}),
-                landed.clone(),
-            ),
-            ("an owed of null", Value::Null, landed),
-            (
-                "an owed that is not an object",
-                json!("operator"),
-                shape("invalid type: string \"operator\", expected struct Owed"),
-            ),
-            (
-                "an owed missing a field",
-                json!({"owner": "operator", "reason": "r"}),
-                shape("missing field `closes`"),
-            ),
-            (
-                "an owed with a non-string field",
-                json!({"owner": "operator", "reason": 7, "closes": "c"}),
-                shape("`reason`: invalid type: integer `7`, expected a string"),
-            ),
-            (
-                "an empty owner",
-                json!({"owner": "", "reason": "r", "closes": "c"}),
-                empty("owner"),
-            ),
-            (
-                "an empty reason",
-                json!({"owner": "operator", "reason": "", "closes": "c"}),
-                empty("reason"),
-            ),
-            (
-                "an empty closes",
-                json!({"owner": "operator", "reason": "r", "closes": ""}),
-                empty("closes"),
-            ),
-        ];
+        // (the case, the `owed`, the emit guard's answer)
+        let cases = owed_rows();
         let observed = cases
             .iter()
             .map(|(case, owed, _)| {
@@ -1767,7 +1712,7 @@ mod tests {
                 let graph = Projector::open(":memory:", "test").unwrap();
                 let args = json!({
                     "type": "DecisionMade",
-                    "data": {"id": "d-x", "summary": "s", "owed": owed},
+                    "data": obligation_payload(owed),
                 });
                 let outcome =
                     emit_event(&store, "run", || wired(Some(&graph)), &args).map(|emitted| {
@@ -1784,11 +1729,17 @@ mod tests {
         assert_eq!(
             observed,
             cases
-                .map(|(case, _, outcome)| {
+                .into_iter()
+                .map(|(case, _, answer)| {
+                    // A landed row's outcome is the fold it made and the decision nodes the graph
+                    // then holds; a refused row's is the guard's text under the tool's name.
+                    let outcome = answer
+                        .map(|()| (Fold::Folded, vec![OBLIGATION_ID.to_string()]))
+                        .map_err(|text| format!("rigger_emit: {text}"));
                     let appended = usize::from(outcome.is_ok());
                     (case, outcome, appended)
                 })
-                .to_vec(),
+                .collect::<Vec<_>>(),
             "each landed row appends one event folded as a decision node; each refused row \
              appends nothing"
         );
