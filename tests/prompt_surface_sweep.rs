@@ -206,6 +206,25 @@ const ALLOW_LIST: &[Allowed] = &[
         ],
     ),
     (
+        "crates/rigger-domain/src/watch.rs",
+        OperatorMessage,
+        &[
+            "docs/architecture.md, section 5.1.3: The store defends its o",
+            "its driver died and left its record in the step lock; `rigge",
+            "a person decides, then runs rigger release",
+            "hold the run with rigger hold --reason <text>, then stop the",
+            "read the failed logs with gh run view --log-failed and fix a",
+            "reject-recurrence #{streak} (cause: {cause})",
+            "{count} recorded results without the run advancing",
+            "store quiet an hour, no step or run holds the step lock, eve",
+            "{rows} row(s) where position order and revision order disagr",
+            "dash on port {port}{} did not answer within {window_ms}ms - ",
+            "dash on port {port}{} could not be probed: {error} - unknown",
+            "marker names dead pid {pid} on port {port}",
+            "recorded dash.url port {port} does not answer (no matching m",
+        ],
+    ),
+    (
         "crates/rigger-driver/src/driver/claude_code.rs",
         OperatorMessage,
         &[

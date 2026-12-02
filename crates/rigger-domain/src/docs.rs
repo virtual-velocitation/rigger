@@ -64,6 +64,10 @@ pub struct DocsContext {
     /// (`name()`/`response()`) by the composition root so `rigger-watch-a-run`'s
     /// render never imports `crate::watch` directly.
     pub watch_signals: [WatchSignalFact; 5],
+    /// The `rigger watch` signal an open obligation past the declared age bound raises (spec
+    /// 138), its name and response read from `crate::watch::Signal::ObligationOverdue` by the
+    /// composition root like [`Self::watch_signals`]'.
+    pub obligation_signal: WatchSignalFact,
     /// The default `rigger watch` poll interval in seconds
     /// (`crate::watch::DEFAULT_INTERVAL_SECS`).
     pub watch_poll_interval_secs: u64,
@@ -1228,8 +1232,9 @@ fn render_handle_an_escalation_skill(ctx: &DocsContext) -> String {
 
 /// Render the `rigger-watch-a-run` skill (spec 69, criterion 1): the manual-look monitoring
 /// protocol for a launched run. The FIVE SIGNAL NAMES and each one's RESPONSE text are
-/// interpolated from `ctx.watch_signals`, and the poll interval from
-/// `ctx.watch_poll_interval_secs` - both populated by the composition root straight from
+/// interpolated from `ctx.watch_signals`, the overdue-obligation signal's from
+/// `ctx.obligation_signal`, and the poll interval from `ctx.watch_poll_interval_secs` - all
+/// populated by the composition root straight from
 /// `crate::watch::Signal` (`name()`/`response()`) and `crate::watch::DEFAULT_INTERVAL_SECS`,
 /// the exact values `rigger watch` itself prints on an anomaly line (`src/watch.rs`) - so
 /// this skill's own headline claim ("names the five signals each mapped to its response
@@ -1288,10 +1293,14 @@ fn render_watch_a_run_skill(ctx: &DocsContext) -> String {
                  store-integrity check of its own, into one printed line per anomaly. It also \
                  prints a line for every open hold no probe will end, driver or no driver, naming \
                  who resolves it (you, the orchestrator, first; a person once your fix has not \
-                 held) and its response. The manual look \
+                 held) and its response. It also prints an `{}` line for every open obligation \
+                 older than the age bound `.rigger/workflow.yml` declares in \
+                 `defaults.obligation_age_bound`, and its response: {}. The manual look \
                  above is the FALLBACK for when nothing is armed, exercised at least once per \
                  remediation cycle even while `rigger watch` is running.\n",
-                ctx.watch_poll_interval_secs
+                ctx.watch_poll_interval_secs,
+                ctx.obligation_signal.name,
+                ctx.obligation_signal.response
             ),
         ],
         "Do not make polling `git log` or `ps` by hand the PRIMARY view - a shell only shows \

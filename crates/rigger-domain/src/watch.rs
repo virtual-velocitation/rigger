@@ -2,11 +2,12 @@
 //! FIVE SIGNALS `rigger-watch-a-run` names for a manual look - escalated blockers,
 //! heartbeat staleness vs live agent processes, dash liveness, reject-recurrence
 //! trend, and frontier progress - into one line per anomaly, naming signal, subject,
-//! and response, PLUS four checks the automated command runs beyond the skill's
+//! and response, PLUS five checks the automated command runs beyond the skill's
 //! five-point human skim: a gate stopped on a spec defect, a hold no probe ends, store
-//! integrity, and a red CI check on the run branch's tip.
+//! integrity, a red CI check on the run branch's tip, and an open obligation older than the
+//! declared age bound (spec 138).
 //! "Covers every signal the watch skill names" (spec 69, Done-when) is a superset
-//! relation, not equality - both are the automation's own additions, not look-signals a
+//! relation, not equality - each is the automation's own addition, not a look-signal a
 //! human is asked to check by hand.
 //!
 //! Everything here is PURE over already-gathered inputs ([`detect`] takes a
@@ -31,7 +32,7 @@ use serde::Deserialize;
 
 use crate::eventstore::{Event, Position, Revision, NO_STREAM};
 use crate::spawn::SpawnEvent;
-use crate::{blocker, hold_probe, ledger, spawn};
+use crate::{blocker, hold_probe, ledger, obligations, prompt_surface, spawn};
 
 /// The doc location a STORE INTEGRITY anomaly names for the documented repair
 /// procedure (spec 71: "repair stays a documented operator procedure, not a
@@ -144,8 +145,9 @@ pub const DEFAULT_INTERVAL_SECS: u64 = 180;
 
 /// The closed set of anomaly signals the watchdog reports. The five [`SKILL_SIGNAL_NAMES`]
 /// signals are named BY THE SAME STRING `rigger-watch-a-run` uses (see [`Signal::name`]);
-/// [`Signal::SpecDefect`], the two holds, [`Signal::StoreIntegrity`] and
-/// [`Signal::CiRed`] are the automation's own additions beyond the skill's five-signal human skim (module doc).
+/// [`Signal::SpecDefect`], the two holds, [`Signal::StoreIntegrity`], [`Signal::CiRed`] and
+/// [`Signal::ObligationOverdue`] are the automation's own additions beyond the skill's
+/// five-signal human skim (module doc).
 /// Declared in the spec's own listed order, a stopped gate directly after the escalated
 /// blockers as the attention wire ranks it, so a derived [`Ord`] sorts anomalies in that order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -168,6 +170,9 @@ pub enum Signal {
     FrontierStall,
     StoreIntegrity,
     CiRed,
+    /// An open obligation older than the age bound `defaults.obligation_age_bound` declares
+    /// (spec 138, [`obligations::overdue`]), one anomaly per obligation.
+    ObligationOverdue,
 }
 
 /// The five signal names, in Design order, verbatim against `rigger-watch-a-run`'s
@@ -197,6 +202,7 @@ impl Signal {
             Signal::FrontierStall => SKILL_SIGNAL_NAMES[4],
             Signal::StoreIntegrity => "store integrity",
             Signal::CiRed => "ci checks",
+            Signal::ObligationOverdue => prompt_surface::OBLIGATION_OVERDUE_SIGNAL,
         }
     }
 
@@ -208,7 +214,8 @@ impl Signal {
     /// spec defect names its Design's directive (spec 112, criterion 5), never the
     /// escalation skill; store integrity names the documented repair reference (spec 71),
     /// since it has no skill of its own; a red CI check names its directive, read the
-    /// failed logs and fix at root.
+    /// failed logs and fix at root; an overdue obligation names its directive, do what it
+    /// owes and supersede it (spec 138).
     pub fn response(&self) -> &'static str {
         match self {
             Signal::Escalated => "rigger-handle-an-escalation",
@@ -227,6 +234,7 @@ impl Signal {
                 "read the failed logs with gh run view --log-failed and fix at root before the \
                  next landing"
             }
+            Signal::ObligationOverdue => prompt_surface::OBLIGATION_OVERDUE_RESPONSE,
         }
     }
 }
@@ -333,15 +341,18 @@ pub enum CiProbe {
 }
 
 /// Everything [`detect`] needs, already gathered by the caller (store, process
-/// table, and status - never the driver). Every signal reads ONE event slice: this
-/// project's CURRENT RUN (mirroring `rigger status`'s own scope), so a poll costs the
-/// run's own events and never the project's history (spec 101). Store integrity is
+/// table, and status - never the driver). Every signal but [`Signal::ObligationOverdue`]
+/// reads ONE event slice: this project's CURRENT RUN (mirroring `rigger status`'s own scope),
+/// so a poll costs the run's own events and never the project's history (spec 101); that one
+/// reads the open obligations the caller folded over the same read of the run stream (spec
+/// 138), since an obligation outlives the run that opened it. Store integrity is
 /// therefore judged over the run too: a row a stale writer reissued INTO the run is
 /// reported, while a disorder anywhere else in the log is `rigger validate`'s
 /// whole-store order-signature detector's to report (spec 71), not a poll's.
 pub struct WatchInputs<'a> {
     /// This project's current run's event slice (`conductor::STREAM`, run-scoped), in
-    /// position order - every signal's input, store integrity included.
+    /// position order - the input of every signal but [`Signal::ObligationOverdue`], store
+    /// integrity included.
     pub run_events: &'a [Event],
     /// The moment the caller gathered these inputs.
     pub now: SystemTime,
@@ -412,6 +423,11 @@ pub struct WatchInputs<'a> {
     pub dash_attempted_this_run: bool,
     /// The run tip's CI reading, already classified by the caller.
     pub ci: CiProbe,
+    /// The open obligations [`obligations::open`] folds over the run stream at [`Self::now`].
+    pub obligations: &'a [obligations::Obligation],
+    /// The age bound `defaults.obligation_age_bound` declares ([`obligations::bound`]), or
+    /// `None` when none is declared or the workflow is unreadable: no obligation is overdue.
+    pub obligation_age_bound: Option<Duration>,
 }
 
 #[derive(Deserialize)]
@@ -676,6 +692,20 @@ pub fn detect(inputs: &WatchInputs) -> Vec<Anomaly> {
             magnitude: rows as u32,
             detail: format!("{rows} row(s) where position order and revision order disagree"),
         });
+    }
+
+    // Signal 8 (beyond the skill's five): each open obligation past the declared age bound,
+    // raised whether or not a run is live, since an obligation outlives its run (spec 138).
+    let bound = inputs.obligation_age_bound;
+    for o in inputs.obligations {
+        if obligations::overdue(o.age, bound) {
+            out.push(Anomaly {
+                signal: Signal::ObligationOverdue,
+                subject: o.id.clone(),
+                magnitude: 0,
+                detail: obligations::line(o, bound),
+            });
+        }
     }
 
     out.sort_by_key(|a| (a.signal, a.subject.clone()));
@@ -1267,6 +1297,8 @@ mod tests {
             dash_breadcrumb_written_at: None,
             dash_attempted_this_run: false,
             ci: CiProbe::NoRunTip,
+            obligations: &[],
+            obligation_age_bound: None,
         };
         assert!(detect(&inputs).is_empty());
     }
@@ -1337,6 +1369,8 @@ mod tests {
             dash_breadcrumb_written_at: None,
             dash_attempted_this_run: false,
             ci: CiProbe::NoRunTip,
+            obligations: &[],
+            obligation_age_bound: None,
         };
         assert!(detect(&inputs).is_empty());
     }
@@ -1440,6 +1474,8 @@ mod tests {
             dash_breadcrumb_written_at: None,
             dash_attempted_this_run: false,
             ci: CiProbe::NoRunTip,
+            obligations: &[],
+            obligation_age_bound: None,
         };
         assert!(detect(&inputs).is_empty());
     }
@@ -1626,6 +1662,8 @@ mod tests {
             dash_breadcrumb_written_at: None,
             dash_attempted_this_run: false,
             ci: CiProbe::NoRunTip,
+            obligations: &[],
+            obligation_age_bound: None,
         };
         assert!(detect(&inputs).is_empty());
     }
@@ -1662,6 +1700,8 @@ mod tests {
             dash_breadcrumb_written_at: Some(now - Duration::from_secs(60)),
             dash_attempted_this_run: false,
             ci: CiProbe::NoRunTip,
+            obligations: &[],
+            obligation_age_bound: None,
         };
         assert!(
             detect(&inputs).is_empty(),
@@ -1710,6 +1750,8 @@ mod tests {
                 dash_breadcrumb_written_at,
                 dash_attempted_this_run: false,
                 ci: CiProbe::NoRunTip,
+                obligations: &[],
+                obligation_age_bound: None,
             };
             assert_eq!(detect(&inputs).len(), 1, "{case}");
         }
@@ -1841,6 +1883,8 @@ mod tests {
             dash_breadcrumb_written_at: None,
             dash_attempted_this_run: false,
             ci: CiProbe::NoRunTip,
+            obligations: &[],
+            obligation_age_bound: None,
         };
         assert!(detect(&inputs).is_empty());
     }
@@ -1926,7 +1970,7 @@ mod tests {
         };
         let none = CiProbe::NoRunTip;
         // (the case, the open obligations, the bound, the CI reading, the anomalies raised)
-        let cases: [(&str, Vec<Obligation>, Option<Duration>, CiProbe, Vec<Anomaly>); 7] = [
+        let cases = [
             ("nothing open", vec![], hour, none.clone(), vec![]),
             (
                 "one a second past the bound",

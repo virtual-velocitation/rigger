@@ -8,8 +8,8 @@
 //! crate's list. This module holds the registry types, [`fill`] and [`debug_escaped`], and the
 //! domain's own texts: the spec critique prompt's, the composed system prompt's heading, the
 //! emit guard's obligation refusals, of a malformed `owed` and of a run's spawn writing the
-//! ledger, and an open obligation's line with its overdue mark. It is pure and compiles in the
-//! `core` lane.
+//! ledger, an open obligation's line with its overdue mark, and the watch's overdue-obligation
+//! signal name with its response. It is pure and compiles in the `core` lane.
 
 /// One sentence group of one class on one surface: `surface` names the renderer that prints it,
 /// `name` is its const's identifier and `text` is that const, whose `{slot}` placeholders
@@ -143,10 +143,19 @@ pub const OBLIGATION_LINE: &str =
 /// declared age bound (spec 138).
 pub const OBLIGATION_OVERDUE: &str = " OVERDUE";
 
+/// FRAMING: the name `rigger watch` prints an overdue obligation's anomaly under (spec 138), the
+/// watch skill naming it too.
+pub const OBLIGATION_OVERDUE_SIGNAL: &str = "obligation overdue";
+
+/// FRAMING: what the operator does about an overdue obligation (spec 138): the response
+/// `rigger watch` prints beside [`OBLIGATION_OVERDUE_SIGNAL`] and the watch skill names.
+pub const OBLIGATION_OVERDUE_RESPONSE: &str =
+    "do what it owes, then emit a `DecisionMade` whose `supersedes` names it";
+
 /// The domain's groups: the composed system prompt's heading, then the spec critique prompt's
 /// four in render order, then the emit guard's three obligation refusals, of a malformed `owed`
 /// and of a spawn's record writing the ledger, then an open obligation's line and its overdue
-/// mark.
+/// mark, then the watch's overdue-obligation signal name and its response.
 pub fn prompt_groups() -> &'static [Group] {
     crate::prompt_groups![
         "instructions::compose" => [INSTRUCTIONS_HEADING],
@@ -162,6 +171,7 @@ pub fn prompt_groups() -> &'static [Group] {
             OBLIGATION_REFUSED_SPAWN,
         ],
         "obligations::line" => [OBLIGATION_LINE, OBLIGATION_OVERDUE],
+        "watch::detect" => [OBLIGATION_OVERDUE_SIGNAL, OBLIGATION_OVERDUE_RESPONSE],
     ]
 }
 

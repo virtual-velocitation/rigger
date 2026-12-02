@@ -534,7 +534,7 @@ fn release_ready_lines(run_events: &[Event], run_branch: &str, base: &str) -> Ve
 /// in the very store it reads (a torn read racing a concurrent writer, a momentarily locked
 /// file) rather than itself becoming the thing that silently stops monitoring. Matches every
 /// other fallible read [`watch_poll`] already performs beyond the store (the shared
-/// `scratch_defaults` config probe, the step-lock probe, the liveness-marker stat, the
+/// `workflow_defaults` config probe, the step-lock probe, the liveness-marker stat, the
 /// dash-marker read) - all deliberately fail-soft; only the store reads used to be the
 /// exception.
 pub(crate) fn cmd_watch(args: &[String]) -> Res {

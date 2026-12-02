@@ -97,7 +97,7 @@ pub struct GroupHead {
 /// stamps `recorded_at`, `position`, and `revision` on append (and `stream` to the
 /// target stream). `valid_from` is the bi-temporal valid-time - when the fact
 /// became true - and defaults to the append time unless the caller sets it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Event {
     pub id: String,
     pub stream: String,

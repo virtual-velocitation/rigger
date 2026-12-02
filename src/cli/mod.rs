@@ -1687,7 +1687,8 @@ impl StoreLocation {
 }
 
 /// The shared `defaults.workdir`/`defaults.max_retries` resolver EVERY production reader of
-/// those two fields delegates to (spec 83 criterion 2): [`cmd_status`], [`watch_poll`],
+/// those two fields delegates to (spec 83 criterion 2), but for [`watch_poll`], which reads
+/// [`workflow_defaults`] itself for the obligation age bound too: [`cmd_status`],
 /// [`reclaim_spawn_scratch`] and `rigger mcp --spawn` ([`cmd_mcp`]) (round 2 + round 3's `loc`,
 /// resolved by [`require_store_dir`]'s owning-root walk), plus [`cmd_dash`] and `cmd_replay` (round
 /// 3, each passing a `StoreLocation` built from ITS OWN pre-existing repo/cwd resolution -
@@ -1699,7 +1700,7 @@ impl StoreLocation {
 /// whose `requires` names an executable, which `validate` rejects whenever it is off PATH,
 /// so ANY environment invoking one of these commands without it on PATH would silently lose a
 /// configured `defaults.workdir` (and `defaults.max_retries`) via a call site's own
-/// `.unwrap_or_default()` over `config::load`'s `Err`. Separately, for the FOUR `loc`-from-
+/// `.unwrap_or_default()` over `config::load`'s `Err`. Separately, for the THREE `loc`-from-
 /// `require_store_dir` callers, `loc.dir` is `<owning-root>/.rigger` - the SAME owning root
 /// [`StoreLocation::repo_root`] resolves the scratch root from, never a nested unit
 /// worktree's own cwd (round 1's original defect). [`config_store::read_scratch_defaults`] requires
@@ -1718,7 +1719,8 @@ fn scratch_defaults(loc: &StoreLocation) -> (String, u32) {
 /// [`config_store::read_scratch_defaults`] over `loc.dir`'s `workflow.yml`, answering its
 /// `Defaults` and no error, or, over a workflow that read refuses, the default `Defaults` and
 /// that read's error. An absent workflow reads as the default `Defaults` with no error.
-/// [`scratch_defaults`] reads through it and takes the `Defaults` alone, and `rigger owed`
+/// [`scratch_defaults`] reads through it and takes the `Defaults` alone, as `rigger watch`'s poll
+/// ([`watch_poll_over`]) does for its scratch workdir and obligation age bound, and `rigger owed`
 /// ([`cmd_owed`]) takes both, printing that error in its bound line.
 fn workflow_defaults(loc: &StoreLocation) -> (config::Defaults, Option<config::Error>) {
     match config_store::read_scratch_defaults(&loc.dir) {
@@ -3034,7 +3036,7 @@ pub(crate) fn cmd_replay(args: &[String]) -> Res {
 
     // 2. Materialize the candidate config at <rev> in a throwaway checkout. `workdir` is read
     //    via the SAME shared, validate-independent `scratch_defaults` resolver
-    //    `cmd_status`/`watch_poll`/`reclaim_spawn_scratch`/`cmd_dash` all use
+    //    `cmd_status`/`reclaim_spawn_scratch`/`cmd_dash` all use
     //    (spec 83 criterion 2, round 3) - never `config::load`, which additionally requires a
     //    fully loadable `.rigger/agents/` fleet AND a passing `Config::validate` just to learn
     //    this one string field; `adv-u83c3r2-cmd-replay-fourth-unmigrated-site` found this was
@@ -3501,8 +3503,9 @@ fn parse_watch_args(args: &[String]) -> Result<WatchArgs, Box<dyn std::error::Er
 /// One poll's worth of I/O for [`cmd_watch`]: reads the run's event slice (scoped
 /// exactly as `rigger status` scopes it), which is also the scope store integrity is
 /// judged over (`rigger validate` keeps the whole-store order-signature
-/// detector, spec 71), tries the step lock non-blocking (free = no `rigger run` holds it
-/// right now), gathers each currently-parked spawn's heartbeat-marker age
+/// detector, spec 71), folds the open obligations over the same read with the age bound
+/// `defaults.obligation_age_bound` declares, tries the step lock non-blocking (free = no
+/// `rigger run` holds it right now), gathers each currently-parked spawn's heartbeat-marker age
 /// exactly as `cmd_status` does, and probes the dash's liveness with a real serve check
 /// (the recorded marker's port when one exists, else the recorded `dash.url`'s own port;
 /// see the dash-probe comment inline below for why both breadcrumbs matter), then hands
@@ -3620,8 +3623,11 @@ fn ci_probe_from_check_runs(sha: &str, body: &str) -> watch::CiProbe {
 }
 
 /// [`watch_poll`] over an already-opened run store: every store input [`watch::detect`] needs
-/// comes from ONE read of the run ([`runscope::read::read_current_run`], spec 101), so a poll costs the run's
-/// own events plus the carried-over knowledge, never the project's history.
+/// comes from ONE read of the run stream ([`runscope::read::read_run`], spec 101), so a poll costs
+/// the run's own events plus the carried-over knowledge, never the project's history. The current
+/// run's slice ([`runscope::read::current_of`]) feeds every signal but the overdue obligation, and
+/// the open obligations ([`rigger::obligations::open`]) fold over the whole read at the poll's
+/// `now`, against the age bound [`workflow_defaults`] reads (none over an unreadable workflow).
 fn watch_poll_over(
     loc: &StoreLocation,
     run_store: &dyn EventStore,
@@ -3629,7 +3635,9 @@ fn watch_poll_over(
 ) -> Result<Vec<watch::Anomaly>, Box<dyn std::error::Error>> {
     let now = std::time::SystemTime::now();
 
-    let (run_events, run_id) = runscope::read::read_current_run(run_store, conductor::STREAM)?;
+    let read = runscope::read::read_run(run_store, conductor::STREAM)?;
+    let obligations = rigger::obligations::open(&read, now);
+    let (run_events, run_id) = runscope::read::current_of(&read);
     let last_event_at = run_events.last().map(|e| e.recorded_at);
     // When THIS run began - its own leading `RunStarted`'s `recorded_at` (`current_run`
     // always slices from that event onward), or `None` when no run has started yet in
@@ -3653,10 +3661,12 @@ fn watch_poll_over(
     // Each currently-parked spawn's heartbeat-marker age (spec 19a), through the builder
     // `cmd_status` calls but on wall clock, with no hold subtracted: `DeadDriver` needs every
     // age past `DEAD_DRIVER_HEARTBEAT_BOUND`, and an age with an open hold subtracted never
-    // gets there, so reading the run's holds here would lose a dead supervisor. `watch_poll`
-    // never reads `max_retries` (only `cmd_status`'s blocker-line rendering needs it), so the
-    // second half of the shared `scratch_defaults` pair is deliberately discarded here.
-    let (workdir, _max_retries) = scratch_defaults(loc);
+    // gets there, so reading the run's holds here would lose a dead supervisor. The one
+    // fail-soft `defaults:` read answers the scratch workdir and the obligation age bound; its
+    // error is dropped, so an unreadable workflow watches with no workdir and no bound.
+    let (defaults, _unreadable) = workflow_defaults(loc);
+    let obligation_age_bound = rigger::obligations::bound(&defaults);
+    let workdir = defaults.workdir;
     let wave = spawn::step_result(&run_events)?.wave;
     let wave_liveness_ages = liveness_ages_for_wave(
         &run_events,
@@ -3823,6 +3833,8 @@ fn watch_poll_over(
         dash_breadcrumb_written_at,
         dash_attempted_this_run,
         ci,
+        obligations: &obligations,
+        obligation_age_bound,
     };
     Ok(watch::detect(&inputs))
 }
@@ -5866,6 +5878,10 @@ fn docs_context() -> rigger::docs::DocsContext {
             name: signal.name().to_string(),
             response: signal.response().to_string(),
         }),
+        obligation_signal: rigger::docs::WatchSignalFact {
+            name: watch::Signal::ObligationOverdue.name().to_string(),
+            response: watch::Signal::ObligationOverdue.response().to_string(),
+        },
         watch_poll_interval_secs: watch::DEFAULT_INTERVAL_SECS,
         reject_recurrence_diagnose_threshold: blocker::REJECT_RECURRENCE_DIAGNOSE_THRESHOLD,
         // Spec 92, criterion 4 (IN EVERY SESSION'S HAND): the discipline docs' "Looking
@@ -13192,8 +13208,8 @@ mod tests {
     }
 
     /// Spec 83 criterion 2, ROUND 2 (the reject's own required fix - a half-applied fix left
-    /// standing): [`scratch_defaults`] - the shared resolver [`cmd_status`], [`watch_poll`],
-    /// and [`reclaim_spawn_scratch`] ALL now delegate to - must resolve `defaults.workdir`
+    /// standing): [`scratch_defaults`] - the shared resolver [`cmd_status`] and
+    /// [`reclaim_spawn_scratch`] ALL now delegate to - must resolve `defaults.workdir`
     /// AND `defaults.max_retries` from the store's OWNING root (`loc.dir`'s `workflow.yml`)
     /// and must succeed even when that owning root has NO loadable `.rigger/agents/` fleet
     /// at all (the exact shape `config::load` refuses outright, silently zeroing both fields

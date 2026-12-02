@@ -84,6 +84,7 @@ use rigger_domain::{code_facts, code_view, composed};
 #[path = "../../../tests/common/fixtures/graph.rs"]
 mod graph_fixtures;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
+#[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/obligations.rs"]
 mod obligation_fixtures;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]

@@ -94,17 +94,22 @@ pub fn read_run_at_head(
     Ok((run, head))
 }
 
-/// THE CURRENT RUN, READ ONCE: [`read_run`]'s slice of the current run
-/// ([`crate::run::current_run`]) and the run's id ([`crate::run::current_run_id`], empty when no
-/// run has started) - the one composition every one-shot command, the MCP tools and a step's
-/// run-scoped folds share.
+/// THE CURRENT RUN, READ ONCE: [`current_of`] over [`read_run`] - the one composition every
+/// one-shot command, the MCP tools and a step's run-scoped folds share.
 pub fn read_current_run(
     store: &dyn EventStore,
     stream: &str,
 ) -> Result<(Vec<Event>, String), Error> {
-    let read = read_run(store, stream)?;
-    let run_id = super::current_run_id(&read).unwrap_or_default();
-    Ok((super::current_run(&read).to_vec(), run_id))
+    Ok(current_of(&read_run(store, stream)?))
+}
+
+/// A run-stream read's slice of the current run ([`crate::run::current_run`]) and the run's id
+/// ([`crate::run::current_run_id`], empty when no run has started): what [`read_current_run`]
+/// answers, for a caller that folds the same read over more than the current run too, as
+/// `rigger watch`'s poll folds the open obligations over it.
+pub fn current_of(read: &[Event]) -> (Vec<Event>, String) {
+    let run_id = super::current_run_id(read).unwrap_or_default();
+    (super::current_run(read).to_vec(), run_id)
 }
 
 /// THE CURRENT RUN'S ID, READ ALONE: [`crate::run::current_run_id`] of the run's `RunStarted`,
