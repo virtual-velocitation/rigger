@@ -18087,10 +18087,11 @@ mod tests {
     };
     use crate::test_support::{
         critique_reject, dag_critique_prompt, dag_critique_verdict_paragraph, keyed_index,
-        keyed_payload, payloads_of_type, plan_protocol_text, policy_counts, run_log,
-        spec_defect_halt_text, stop_records, the_stop_records, wave_lessons, DAG_DISJOINT_OVERLAP,
-        DAG_PRIOR_REJECT_HEADER, HOST_MODELS_STATED, HOST_MODELS_UNREAD, REPLAN_CHOICE_RULES,
-        STOP_ESCALATED_KEY, STOP_LESSON_KEY, STOP_SPEC_DEFECT_KEY, WIDGET_CRITERION,
+        keyed_payload, next_attempt_text, payloads_of_type, plan_protocol_text, policy_counts,
+        run_log, spec_defect_halt_text, stop_records, the_stop_records, wave_lessons,
+        DAG_DISJOINT_OVERLAP, DAG_PRIOR_REJECT_HEADER, HOST_MODELS_STATED, HOST_MODELS_UNREAD,
+        REPLAN_CHOICE_RULES, STOP_ESCALATED_KEY, STOP_LESSON_KEY, STOP_SPEC_DEFECT_KEY,
+        WIDGET_CRITERION,
     };
     use crate::test_support::{
         critique_stage, fan_out_stage, plan_stage, review_stage_cfg, workflow_cfg,
@@ -60383,24 +60384,6 @@ stage "implement" adjudicator "adj" failed
                 ]
             );
         }
-    }
-
-    /// What an adjudicator told of a choice is told beside the rest of its contract: how its
-    /// reject states the next attempt's for the agent ids `agents`, that `choice` is this
-    /// attempt's, and `models`, what stands for the models the host offers.
-    fn next_attempt_text(agents: &str, choice: &str, models: &str) -> String {
-        format!(
-            " On a reject, your verdict line may also state what the unit's agents run at from \
-             its next attempt on, as \"run_at\":{{\"<agent id>\":{{\"models\":[\"<the model to \
-             run on>\",\"<the model to use when the one before it is unavailable>\"],\
-             \"effort\":\"<the effort to run at>\",\"why\":\"<why, in one sentence>\"}}}}, keyed \
-             by these agent ids: {agents}. Each entry states the models, the effort or both, and \
-             why. An entry replaces that agent's earlier entry for the unit whole, an agent id \
-             left out keeps its earlier entry, and an agent with no entry runs at its persona's \
-             own model and effort.\n\
-             What this attempt's agents were chosen to run at: {choice}\n\
-             {models}"
-        )
     }
 
     /// How many times `prompt` states each part of the [`next_attempt_text`]: the reject's

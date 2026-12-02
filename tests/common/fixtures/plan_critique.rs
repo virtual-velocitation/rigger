@@ -1,7 +1,8 @@
 //! Plan-critique fixtures: the widget unit a scripted planner proposes, the planning policy the
 //! planner persona states in place of the plan protocol, the plan protocol a planner's task closes
 //! with, what it states of the models the session host offers, what a re-plan's directive says of a
-//! unit's choices, the whole DAG critique prompt, the disjoint overlap text, the line a re-plan
+//! unit's choices, what an adjudicator is told of the choices a reject states, the whole DAG
+//! critique prompt, the disjoint overlap text, the line a re-plan
 //! round opens with, what a unit with no choice states and the verdict paragraph it is spelled
 //! from, the adjudicator's reject line and the records a spec-defect stop appends (spec 112,
 //! criterion 5).
@@ -111,6 +112,24 @@ pub const REPLAN_CHOICE_RULES: [&str; 2] = [
      keeps its earlier entry.",
     "A unit under a NEW id starts with only the `run_at` its own proposal states.\n\n",
 ];
+
+/// What an adjudicator told of a choice is told beside the rest of its contract: how its
+/// reject states the next attempt's for the agent ids `agents`, that `choice` is this
+/// attempt's, and `models`, what stands for the models the host offers.
+pub fn next_attempt_text(agents: &str, choice: &str, models: &str) -> String {
+    format!(
+        " On a reject, your verdict line may also state what the unit's agents run at from \
+         its next attempt on, as \"run_at\":{{\"<agent id>\":{{\"models\":[\"<the model to \
+         run on>\",\"<the model to use when the one before it is unavailable>\"],\
+         \"effort\":\"<the effort to run at>\",\"why\":\"<why, in one sentence>\"}}}}, keyed \
+         by these agent ids: {agents}. Each entry states the models, the effort or both, and \
+         why. An entry replaces that agent's earlier entry for the unit whole, an agent id \
+         left out keeps its earlier entry, and an agent with no entry runs at its persona's \
+         own model and effort.\n\
+         What this attempt's agents were chosen to run at: {choice}\n\
+         {models}"
+    )
+}
 
 /// The verdict paragraph every round of the DAG critique prompt closes with: its cause contract
 /// asks for `spec-ambiguity` - the cause the spec-defect stop reads, spelled here as the

@@ -9397,6 +9397,20 @@ fn assert_launched_at(root: &Path, fake: &Path, launched: &[(&str, LaunchedAt)],
     );
 }
 
+/// What a persona states when it states everything a choice can replace: a two-rung ladder, a
+/// fallback and an effort.
+#[cfg(unix)]
+const LADDER: &str =
+    "model: own\nmodel_ladder: [rung-0, rung-1]\nfallback_model: spare\neffort: low\n";
+
+/// `ISOLATED_WORKER` as the persona of `agent`, stating `states` in place of its model.
+#[cfg(unix)]
+fn persona_stating(agent: &str, states: &str) -> String {
+    ISOLATED_WORKER
+        .replace("id: worker\n", &format!("id: {agent}\n"))
+        .replace("model: sonnet\n", states)
+}
+
 /// Spec 136's EACH LAUNCH PASSES ITS MODELS AND EFFORT, through the headless host: given a worker
 /// whose persona states its models and effort, or only some of them, when `rigger run` drives its
 /// unit through a first launch and a resumed re-attempt, then each launch carries the model,
@@ -9512,10 +9526,6 @@ fn a_planned_units_agents_launch_at_their_planners_choices_and_the_rest_at_their
     use common::fixtures::{WIDGET_CRITERION, WIDGET_UNIT};
     use rigger::conductor::META_MODEL_ALIAS;
     use serde_json::{json, Value};
-
-    /// A persona that states everything a choice can replace.
-    const LADDER: &str =
-        "model: own\nmodel_ladder: [rung-0, rung-1]\nfallback_model: spare\neffort: low\n";
 
     // Each row, in launch order: the agent, its role in its spawn ids, what its persona states, the
     // choice its planner makes for it (null for none), then what each round's launch carries.
@@ -9639,12 +9649,7 @@ fn a_planned_units_agents_launch_at_their_planners_choices_and_the_rest_at_their
             rows.iter()
                 .map(|(agent, _, states, _, _)| (*agent, *states)),
         )
-        .map(|(agent, states)| {
-            let persona = ISOLATED_WORKER
-                .replace("id: worker\n", &format!("id: {agent}\n"))
-                .replace("model: sonnet\n", states);
-            (agent, persona)
-        })
+        .map(|(agent, states)| (agent, persona_stating(agent, states)))
         .collect();
     let agents: Vec<(&str, &str)> = personas
         .iter()
@@ -9735,6 +9740,180 @@ fn a_planned_units_agents_launch_at_their_planners_choices_and_the_rest_at_their
         ],
         "each of the unit's events that name a model, in order"
     );
+}
+
+/// Spec 136's THE JUDGE CHOOSES THE NEXT ATTEMPT, through the binary: given a reviewed unit whose
+/// agents' personas state everything a choice can replace, when its adjudicator's first verdict
+/// rejects it stating a `run_at` for the implementer's agent (models and an effort), for itself
+/// (an effort) and for the lens (a reason alone, which states nothing), its second rejects it
+/// stating none and its third approves, all in one `rigger run` or each in a later one, the
+/// reject having escalated the unit and `rigger resume-unit` granted it one more attempt, then
+/// every later attempt's launches of the two agents with a choice carry it laid over their
+/// personas and name the adjudicator and its reason as who chose it, and every other launch runs
+/// at its persona, in each process alike. The first failure's record holds the choice and the
+/// second's none. The first adjudicator, fresh, is told the unit's agent ids and that its attempt
+/// runs at no choice; each later one resumes its session, in its own process or a later one, and
+/// is told neither again.
+#[cfg(unix)]
+#[test]
+fn a_judges_reject_chooses_what_its_units_later_attempts_launch_at_live_and_in_later_processes() {
+    use common::cli::{run_payloads, run_rigger_within, write_scaffold};
+    use common::fixtures::{next_attempt_text, served_task, HOST_MODELS_UNREAD};
+    use serde_json::{json, Value};
+
+    const WORKER_WHY: &str = "the seam needs a stronger model";
+    const JUDGE_WHY: &str = "the verdict was close";
+    let mut reject: Value = serde_json::from_str(REQUIRED_REJECT).unwrap();
+    reject["run_at"] = json!({
+        "worker": {"models": ["w-0", "w-1"], "effort": "high", "why": WORKER_WHY},
+        "judge": {"effort": "max", "why": JUDGE_WHY},
+        "lens": {"why": "a reason alone states nothing"},
+    });
+    let arms = format!(
+        r#"  *"Do the unit."*)
+{RECORD_EACH_LAUNCH}    case "$RIGGER_SPAWN" in
+    */implementer#*) echo "pub fn work() {{}}" >> work.rs ;;
+    */adjudicator#0) echo '{reject}' ;;
+    */adjudicator#1) echo '{REQUIRED_REJECT}' ;;
+    */adjudicator#2) echo '{{"verdict":"approve"}}' ;;
+    *) echo done ;;
+    esac
+    ;;
+"#
+    );
+
+    let at = |model, fallback, effort, chosen_by: &str| -> LaunchedAt {
+        (
+            vec![
+                ("--model", model),
+                ("--fallback-model", fallback),
+                ("--effort", effort),
+            ],
+            json!({
+                "model": model,
+                "fallback_model": fallback,
+                "effort": effort,
+                "chosen_by": chosen_by,
+            }),
+        )
+    };
+    let persona = |rung| at(rung, "spare", "low", "persona");
+    let by = |why: &str| format!("adjudicator: {why}");
+    // Each of the unit's agents, in launch order: its role in its spawn ids, then what its launch
+    // carries on the first attempt and on each later one.
+    let rows: [(&str, LaunchedAt, LaunchedAt); 4] = [
+        (
+            "implementer",
+            persona("rung-0"),
+            at("w-0", "w-1,rung-1,spare", "high", &by(WORKER_WHY)),
+        ),
+        ("lens:lens", persona("rung-0"), persona("rung-1")),
+        ("adversary", persona("rung-0"), persona("rung-1")),
+        (
+            "adjudicator",
+            persona("rung-0"),
+            at("rung-1", "spare", "max", &by(JUDGE_WHY)),
+        ),
+    ];
+    let spawns: Vec<String> = (0..3)
+        .flat_map(|attempt| {
+            rows.iter()
+                .map(move |(role, ..)| format!("solo/{role}#{attempt}"))
+        })
+        .collect();
+    let launched: Vec<(&str, LaunchedAt)> = (0..3)
+        .flat_map(|attempt| {
+            rows.iter()
+                .map(move |(_, first, later)| if attempt == 0 { first } else { later }.clone())
+        })
+        .zip(&spawns)
+        .map(|(at, spawn)| (spawn.as_str(), at))
+        .collect();
+    let choice = json!({
+        "worker": {"models": ["w-0", "w-1"], "effort": "high", "why": WORKER_WHY, "by": "adjudicator"},
+        "judge": {"models": [], "effort": "max", "why": JUDGE_WHY, "by": "adjudicator"},
+    });
+    let told =
+        |choice: &str| next_attempt_text("worker, lens, adv, judge", choice, HOST_MODELS_UNREAD);
+    let chosen = format!(
+        "judge: none stated at max (\"{JUDGE_WHY}\"); worker: w-0, w-1 at high (\"{WORKER_WHY}\")"
+    );
+
+    let done = "done: every unit integrated";
+    let escalated = "incomplete: not every unit integrated";
+    // Each row: how the unit is driven, its `max_retries`, then how each of its `rigger run`s
+    // ends, a `rigger resume-unit` granting one more attempt between two of them.
+    for (case, retries, ends) in [
+        ("live", 3, vec![vec![done]]),
+        (
+            "in later processes",
+            1,
+            vec![vec![escalated], vec![escalated], vec![done]],
+        ),
+    ] {
+        let dir = temp_git_project_with_commit();
+        let root = dir.path();
+        let personas: Vec<(&str, String)> = ["worker", "lens", "adv", "judge"]
+            .map(|agent| (agent, persona_stating(agent, LADDER)))
+            .into();
+        let agents: Vec<(&str, &str)> = personas
+            .iter()
+            .map(|(agent, persona)| (*agent, persona.as_str()))
+            .collect();
+        let workflow = FULLY_REVIEWED_UNIT_WORKFLOW
+            .body
+            .replace("max_retries: 2", &format!("max_retries: {retries}"));
+        write_scaffold(root, &agents, &workflow);
+        let scratch = tempfile::tempdir().unwrap();
+        let (fake, path_env) = install_fake_claude(&arms);
+        let env = fake_claude_env(&path_env, scratch.path());
+        let mut ended: Vec<Vec<String>> = Vec::new();
+        for process in 0..ends.len() {
+            if process > 0 {
+                run_rigger_ok(root, &["resume-unit", "solo", "--attempts", "1"]);
+            }
+            let (out, err, ok) =
+                run_rigger_within(root, &["run"], &env, POLLS_BESIDE_A_RUN, |_| ())
+                    .expect("each run ends");
+            assert!(
+                ok,
+                "{case}: run {process} exits 0; stderr: {err}\nstdout: {out}"
+            );
+            ended.push(
+                how_the_run_ended(&out)
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect(),
+            );
+        }
+        assert_eq!(ended, ends, "{case}: how each run ended");
+
+        assert_launched_at(root, fake.path(), &launched, case);
+        let failed: Vec<Value> = run_payloads(root, rigger::ledger::TYPE_UNIT_FAILED)
+            .into_iter()
+            .map(|body| body["run_at"].clone())
+            .collect();
+        assert_eq!(
+            failed,
+            [choice.clone(), Value::Null],
+            "{case}: each failed attempt's record, the first holding the choice its reject \
+             stated and the second none"
+        );
+        let launches = fake.path().join("bin/launches");
+        let served: Vec<[usize; 2]> = (0..3)
+            .map(|attempt| {
+                let task = served_task(&launches, &format!("solo/adjudicator#{attempt}"));
+                [told("none stated"), told(&chosen)].map(|text| task.matches(&text).count())
+            })
+            .collect();
+        assert_eq!(
+            served,
+            [[1, 0], [0, 0], [0, 0]],
+            "{case}: how many times each adjudicator is told that its attempt runs at no \
+             choice, then at the one the first reject stated: the first once, fresh, and each \
+             later one, resumed, never"
+        );
+    }
 }
 
 /// Spec 105's resume fallback, end to end: given a unit whose re-attempt asks to resume a session
