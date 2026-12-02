@@ -1,10 +1,12 @@
 //! What is owed (spec 138): an obligation is a `DecisionMade` carrying `owed {owner, reason,
 //! closes}`, three non-empty strings saying who owes the step, why, and what closes it. This
 //! module declares the record's shape once ([`Owed`]), the one view of a `DecisionMade` the spec
-//! reads ([`Decision`]), the test that marks an event an obligation ([`is_obligation`]), and the
+//! reads ([`Decision`]), the test that marks an event an obligation ([`is_obligation`]), the
 //! emit guard's obligation step ([`refuse_emit`]), whose refusals are the domain registry's
-//! `obligations::refuse_emit` texts. It is pure and compiles in the `core` lane.
+//! `obligations::refuse_emit` texts, and the one fold of what is open ([`open`], answering each
+//! [`Obligation`] with its age). It is pure, reads no clock, and compiles in the `core` lane.
 
+use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
 use serde::Deserialize;
@@ -48,9 +50,45 @@ pub struct Obligation {
     pub age: Duration,
 }
 
-/// THE OPEN FOLD.
-pub fn open(_events: &[Event], _now: SystemTime) -> Vec<Obligation> {
-    Vec::new()
+/// THE OPEN FOLD, the one fold of what is owed: the obligations `events` leave open at `now`,
+/// oldest first by each id's first record carrying `owed`. `events` is any read holding every
+/// `DecisionMade` in log order, such as [`crate::run::read::read_run`]'s, so a `RunStarted` a
+/// later run or a `--fresh` start appends closes nothing. Each `DecisionMade` that parses as a
+/// [`Decision`] first closes the open id its `supersedes` names, then opens its own id, or
+/// restates it with the newest fields, when it carries `owed`, and closes it when it does not.
+/// One that does not parse opens, restates and closes nothing, and every other event is passed
+/// over. An age counts from the `recorded_at` of the id's first record carrying `owed`, across
+/// any close and reopen, and is zero for one recorded later than `now`.
+pub fn open(events: &[Event], now: SystemTime) -> Vec<Obligation> {
+    let mut first_owed: Vec<(String, SystemTime)> = Vec::new();
+    let mut open: BTreeMap<String, (String, Owed)> = BTreeMap::new();
+    for (event, decision) in events
+        .iter()
+        .filter(|e| e.type_ == TYPE_DECISION_MADE)
+        .filter_map(|e| Some((e, e.decode::<Decision>()?)))
+    {
+        open.remove(&decision.supersedes);
+        let Some(owed) = decision.owed else {
+            open.remove(&decision.id);
+            continue;
+        };
+        if !first_owed.iter().any(|(id, _)| *id == decision.id) {
+            first_owed.push((decision.id.clone(), event.recorded_at));
+        }
+        open.insert(decision.id, (decision.summary, owed));
+    }
+    first_owed
+        .into_iter()
+        .filter_map(|(id, since)| {
+            let (summary, owed) = open.remove(&id)?;
+            Some(Obligation {
+                id,
+                summary,
+                owed,
+                age: now.duration_since(since).unwrap_or_default(),
+            })
+        })
+        .collect()
 }
 
 /// Whether `event` is an obligation: a `DecisionMade` whose payload parses as a [`Decision`]
