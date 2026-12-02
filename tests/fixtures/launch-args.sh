@@ -21,17 +21,17 @@ answer_version() {
 # input, under the arguments the hold probe's canary shares. When the directory the fixture is
 # started from holds a `host-models` file, the arguments go on record beside it (`models-argv`,
 # one NUL-terminated field each) with the line as it was sent, its newline only when the request
-# ended it (`models-first`), and the file is the answer; with
-# no such file the read gets no answer and nothing goes on record. The fixture then exits once its
-# input closes, as the host does, so a read that leaves it open is seen to wait. When that
-# directory holds a `models-hang` file, the shell in it runs first, once the input has closed, in
-# the fixture's own shell, for a host that goes on running: text naming the directory as `$here`
-# needs a fixture that sets it, as `claude-code-arms-agent.sh` does. Any other launch
-# goes on as it would have: no session of a unit carries `--no-session-persistence`, so its input
-# is not touched, and the canary's one line, read to tell the two apart, is its input again, which
-# then ends, where the host's stays open until the canary's `result`. Every fixture a `rigger run`
-# finds as `claude` on PATH calls it right after `answer_version`, before it counts, records or
-# replays anything: `answer_models "$@"`.
+# ended it (`models-first`), and the file is the answer; with no such file the read gets no answer
+# and nothing goes on record. The fixture then exits once its input closes, as the host does, so a
+# read that leaves it open is seen to wait. When that directory holds a `models-hang` file, the
+# shell in it runs first, once the input has closed, in the fixture's own shell, for a host that
+# goes on running: text naming the directory as `$here` needs a fixture that sets it, as
+# `claude-code-arms-agent.sh` does. Any other launch goes on as it would have: no session of a
+# unit carries `--no-session-persistence`, so its input is not touched, and the canary's one line,
+# read to tell the two apart, is its input again, which then ends, where the host's stays open
+# until the canary's `result`. Every fixture a `rigger run` finds as `claude` on PATH calls it
+# right after `answer_version`, before it counts, records or replays anything:
+# `answer_models "$@"`.
 answer_models() {
     case " $* " in
         *" --no-session-persistence "*) ;;
