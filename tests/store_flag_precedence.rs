@@ -75,7 +75,7 @@ fn committed_project() -> TempDir {
 fn run_with_flags(root: &Path, extra: &[&str]) -> Output {
     let mut args = vec!["run", "--base", "HEAD"];
     args.extend_from_slice(extra);
-    Command::new(rigger_bin())
+    common::outside_a_run(&mut Command::new(rigger_bin()))
         .args(&args)
         .current_dir(root)
         // `rigger run` registers this instance in the machine-global registry under XDG_STATE_HOME
