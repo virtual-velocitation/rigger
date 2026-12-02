@@ -14,7 +14,8 @@ use std::time::Duration;
 use crate::common;
 
 use common::cli::{
-    open_graph, open_obligations_after, run_rigger, seed_run_events, temp_store_project,
+    obligation_recorded_at, open_graph, open_obligations_at, run_rigger, seed_run_events,
+    temp_store_project,
 };
 use common::fixtures::{an_owed, live_node_ids, obligation_payload, OBLIGATION_ID};
 use rigger::contextgraph::KIND_DECISION;
@@ -44,7 +45,8 @@ fn the_open_fold_over_the_run_read_keeps_one_opened_before_the_latest_run_across
         &[("RunStarted", r#"{"run":"r2","criteria":["crit"]}"#)],
     );
 
-    let fold = || open_obligations_after(root, Duration::from_secs(90));
+    let now = obligation_recorded_at(root) + Duration::from_secs(90);
+    let fold = || open_obligations_at(root, now);
     let decisions = || live_node_ids(&open_graph(root).whole().unwrap(), KIND_DECISION);
     let expected = vec![Obligation {
         id: OBLIGATION_ID.to_string(),

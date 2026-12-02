@@ -14,7 +14,9 @@ use std::time::Duration;
 
 use crate::common;
 
-use common::cli::{emit, open_obligations_after, seed_run_events, temp_store_project};
+use common::cli::{
+    emit, obligation_recorded_at, open_obligations_at, seed_run_events, temp_store_project,
+};
 use common::fixtures::{an_owed, obligation_payload};
 use rigger::config::{RIGGER_DIR, WORKFLOW_FILE};
 use rigger::config_store::read_scratch_defaults;
@@ -37,7 +39,8 @@ fn an_obligation_older_than_the_workflow_bound_renders_overdue() {
         "DecisionMade",
         &obligation_payload(&an_owed()).to_string(),
     );
-    let [aged] = <[_; 1]>::try_from(open_obligations_after(root, Duration::from_secs(90)))
+    let now = obligation_recorded_at(root) + Duration::from_secs(90);
+    let [aged] = <[_; 1]>::try_from(open_obligations_at(root, now))
         .expect("the one emitted obligation is open");
     let rigger_dir = root.join(RIGGER_DIR);
     let workflow = rigger_dir.join(WORKFLOW_FILE);
