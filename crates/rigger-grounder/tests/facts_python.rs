@@ -1,8 +1,9 @@
 //! PYTHON STAGES ITS ROW (spec 117, OTHER LANGUAGES): the facts the bundled Python grammar gives a
 //! file hold a `const` mention for a constant read, a `type` mention for a capitalised name at any
-//! depth in an annotation, an `impl` mention for a base class, a `field` mention for an attribute that is not
-//! called while a called one stays a call, a call named `Shape.area` for `Shape.area()`, and a
-//! docstring's doc span, a definition's and the module's, found as Python finds a docstring.
+//! depth in an annotation, an `impl` mention for a base class, a `field` mention for an attribute
+//! that is not called while a called one stays a call, a call named `Shape.area` for
+//! `Shape.area()`, and a docstring's doc span, a definition's and the module's, found as Python
+//! finds a docstring.
 
 #![cfg(all(feature = "symbols", any(feature = "store", not(feature = "core"))))]
 
@@ -28,11 +29,11 @@ type Case = (
 
 /// PYTHON STAGES ITS ROW: a read of a module constant is a `const` mention, an all-caps attribute
 /// of a lowercase object (`cfg.TIMEOUT`) included; a capitalised name at any depth in an annotation
-/// is a `type` mention, an all-caps one included; each base class, dotted or subscripted, is an `impl` mention
-/// and a keyword argument none; `x.f` read or assigned and not called is a `field` mention,
-/// qualified by an object that is exactly a capitalised identifier, `Shape.side` and the member
-/// constant `Config.MAX` alike, while a called `x.g()` is a call; `Shape.area()` is a call named
-/// `Shape.area` of the leaf `area`; a call of an all-caps name, `LOG()`, `Shape.MAX()` and
+/// is a `type` mention, an all-caps one included; each base class, dotted or subscripted, is an
+/// `impl` mention and a keyword argument none; `x.f` read or assigned and not called is a `field`
+/// mention, qualified by an object that is exactly a capitalised identifier, `Shape.side` and the
+/// member constant `Config.MAX` alike, while a called `x.g()` is a call; `Shape.area()` is a call
+/// named `Shape.area` of the leaf `area`; a call of an all-caps name, `LOG()`, `Shape.MAX()` and
 /// `cfg.RUN()`, is a call as any other is; and a docstring is that definition's or the file's doc
 /// span: the first statement of a body or of the module, comments before it aside, when it is a
 /// str literal alone, joined from parts or in parentheses, and never a bytes, formatted or
