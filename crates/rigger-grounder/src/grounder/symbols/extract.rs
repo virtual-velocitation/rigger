@@ -5549,6 +5549,12 @@ fn product() {}
         parser.set_language(&language).unwrap();
         let on_name = |predicates: &str| format!("((identifier) @name {predicates})");
         let in_list = on_name("(#within? @name \"list\")");
+        let in_call = |predicates: &str| {
+            format!(
+                "(call function: (identifier) @reference.call arguments: (argument_list \
+                 (identifier) @name) {predicates})"
+            )
+        };
         // `x` inside 199 lists inside one set inside 200 lists: the set is 200 levels above `x`,
         // and the descent from the root crosses 202 levels of no set to reach it.
         let deep = format!(
@@ -5598,11 +5604,33 @@ fn product() {}
             ),
             (
                 "a walk from the pattern's second capture, not its first",
-                "(call function: (identifier) @reference.call arguments: (argument_list \
-                 (identifier) @name) (#within? @name \"argument_list\"))"
-                    .into(),
+                in_call("(#within? @name \"argument_list\")"),
                 "f(x)\n",
                 vec![("f", true)],
+            ),
+            (
+                "a walk from capture index 1, the first capture of its match",
+                format!("((identifier) @reference.call) {in_list}"),
+                "[x]\n",
+                vec![("x", true), ("x", true)],
+            ),
+            (
+                "two walks from two captures, each deciding alone: @reference.call's first",
+                in_call("(#within? @reference.call \"list\") (#within? @name \"argument_list\")"),
+                "[f(x)]\nf(x)\n",
+                vec![("f", true), ("f", false)],
+            ),
+            (
+                "two walks from two captures, each deciding alone: @name's first",
+                in_call("(#within? @name \"argument_list\") (#within? @reference.call \"list\")"),
+                "[f(x)]\nf(x)\n",
+                vec![("f", true), ("f", false)],
+            ),
+            (
+                "a parent of the kind spanning exactly the captured node",
+                on_name("(#within? @name \"type\")"),
+                "x: Box\n",
+                vec![("x", false), ("Box", true)],
             ),
             (
                 "a captured node of the kind with none above it",
