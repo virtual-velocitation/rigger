@@ -54,7 +54,7 @@ pub struct Obligation {
 /// oldest first by each id's first record carrying `owed`. `events` is any read holding every
 /// `DecisionMade` in log order, such as [`crate::run::read::read_run`]'s, so a `RunStarted` a
 /// later run or a `--fresh` start appends closes nothing. Each `DecisionMade` that parses as a
-/// [`Decision`] first closes the open id its `supersedes` names, then opens its own id, or
+/// [`Decision`] first closes the open id a non-empty `supersedes` names, then opens its own id, or
 /// restates it with the newest fields, when it carries `owed`, and closes it when it does not.
 /// One that does not parse opens, restates and closes nothing, and every other event is passed
 /// over. An age counts from the `recorded_at` of the id's first record carrying `owed`, across
@@ -67,7 +67,10 @@ pub fn open(events: &[Event], now: SystemTime) -> Vec<Obligation> {
         .filter(|e| e.type_ == TYPE_DECISION_MADE)
         .filter_map(|e| Some((e, e.decode::<Decision>()?)))
     {
-        open.remove(&decision.supersedes);
+        // An absent `supersedes` reads as empty and names no id, not an obligation whose id is "".
+        if !decision.supersedes.is_empty() {
+            open.remove(&decision.supersedes);
+        }
         let Some(owed) = decision.owed else {
             open.remove(&decision.id);
             continue;
