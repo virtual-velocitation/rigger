@@ -177,8 +177,8 @@ mod tests {
     /// `rigger prime`'s hook form (no spec argument) is its groups concatenated in registry order
     /// on each branch: inside a run, no count line over no store, a store with no decision, and a
     /// store with two, each beside an operator file count of none or some; outside one, the count
-    /// line first over nothing open, two open with no age bound declared, and one open past a
-    /// declared bound. The render composes the seams `cmd_prime` prints, `owed_line` when outside a
+    /// line first over nothing open, two open with no age bound declared, one open within a declared
+    /// bound, and three open with one past it. The render composes the seams `cmd_prime` prints, `owed_line` when outside a
     /// run, then `in_force_line` then `decisions_block`, with no store read; the binary's whole
     /// stdout is pinned through the periphery. The built-ins in force and the decisions are
     /// `{slot}` values; the counts, numbers, take fixed ones. The heading is the domain's
@@ -220,7 +220,7 @@ mod tests {
                 &[("n", n), ("overdue", overdue)],
             )
         };
-        let rows: [Row; 6] = [
+        let rows: [Row; 7] = [
             (
                 "inside a run, no store, no operator file",
                 None,
@@ -272,6 +272,22 @@ mod tests {
                 format!(
                     "{}\n{}\n{}\n{}\n",
                     obligations("2", ""),
+                    in_force(""),
+                    pick(&["PRIME_DECISIONS_HEADER"]),
+                    pick(&["PRIME_NONE_YET"]),
+                ),
+            ),
+            (
+                "outside a run, one open, none past the declared bound",
+                Some((1, Some(0))),
+                0,
+                Some(&[]),
+                format!(
+                    "{}\n{}\n{}\n{}\n",
+                    obligations(
+                        "1",
+                        &fill(&pick(&["PRIME_OBLIGATIONS_OVERDUE"]), &[("k", "0")])
+                    ),
                     in_force(""),
                     pick(&["PRIME_DECISIONS_HEADER"]),
                     pick(&["PRIME_NONE_YET"]),
