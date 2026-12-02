@@ -5229,9 +5229,10 @@ fn declared_specs_location(root: &Path) -> Result<String, Box<dyn std::error::Er
     Ok(format!("{}/", parts.join("/")))
 }
 
-/// The host values every spawn of one command in the project at `root` carries
-/// ([`hooks::resolve_spawn_host`]), its producer output the project's
-/// [`declared_specs_location`]. Fails as either does.
+/// The host values every spawn of one command in the project at `root` carries, as
+/// [`hooks::resolve_spawn_host`] resolves them, leaving [`conductor::SpawnHost::offered`] for
+/// `rigger run` to set; its producer output the project's [`declared_specs_location`]. Fails as
+/// either does.
 fn spawn_host(
     defaults: &config::Defaults,
     root: &Path,

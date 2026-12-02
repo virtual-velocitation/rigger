@@ -707,7 +707,8 @@ pub const META_RESOLVED_MODEL: &str = "resolved_model";
 
 /// The [`SpawnResult::meta`] key the headless host records the last fallback model its session
 /// announced under (spec 136), absent when nothing fell. It covers only the launch that produced
-/// the result: an earlier launch of the spawn leaves no fall on it. No code reads it: it is kept
+/// the result: an earlier launch of the spawn leaves no fall on it, and the liveness fault a
+/// stopped launch records carries none, even when that launch fell. No code reads it: it is kept
 /// for an operator reading the run log.
 pub const META_MODEL_FELL: &str = "model_fell";
 

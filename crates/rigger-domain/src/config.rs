@@ -1000,10 +1000,10 @@ impl Defaults {
     }
 }
 
-/// How many fallback models an agent running at a choice is launched with: the number the host
-/// keeps. Given five unavailable names after an unavailable first model, it tried three and
-/// ended on the third (measured on 2.1.333); its documentation says the cap applies after it
-/// removes duplicates.
+/// The most fallback models an agent running at a choice that states models is launched with:
+/// the number the host keeps. Given five unavailable names after an unavailable first model, it
+/// tried three and ended on the third (measured on 2.1.333); its documentation says the cap
+/// applies after it removes duplicates.
 const FALLBACK_PLACES: usize = 3;
 
 /// Stage is one node of the workflow DAG.

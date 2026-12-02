@@ -642,8 +642,9 @@ impl Driver<'_> {
     /// FALL (spec 136): a `system/model_fallback` line naming a `fallback_model` is the host's step
     /// down its model list, and a line naming none is no fall. The first fall of the launch is one
     /// progress line ([`model_fallback_line`]). Each one sets the model a later sighting names
-    /// ([`Driver::sight`]), and a recorded result carries the last before it
-    /// ([`crate::spawn::META_MODEL_FELL`]). All of it is this launch's alone: a relaunch that
+    /// ([`Driver::sight`]), and the result read from its `result` line carries the last before it
+    /// ([`crate::spawn::META_MODEL_FELL`]); the liveness fault a stopped launch records carries
+    /// none ([`Driver::close_stopped`]). All of it is this launch's alone: a relaunch that
     /// falls shows and records its own. A spent list ends in an `is_error` `result` behind a
     /// `model_not_found`, which HOLD above answers.
     ///

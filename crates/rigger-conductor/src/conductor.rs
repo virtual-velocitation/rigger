@@ -3493,8 +3493,8 @@ pub struct Deps<'a> {
     /// its home, the graph adapter's `contextgraph::check_emit`, is a crate the conductor may not
     /// name (the dependency direction the boundary audit enforces): the composition root binds it.
     pub check_emit: &'a EmitGuard,
-    /// The host values every spawn of the run carries, resolved once by the command that built
-    /// these deps (`rigger_driver::hooks::resolve_spawn_host`) and only read here.
+    /// The host values every spawn of the run carries, filled by the command that built these
+    /// deps as [`SpawnHost`]'s doc states, and only read here.
     pub spawn_host: SpawnHost,
     /// The project's code store, advanced to the landed tip right after every landed merge;
     /// None advances nothing. Injected because the store is an adapter the conductor may not
@@ -14523,10 +14523,12 @@ impl RunCtx<'_> {
             //     `stages.insert` over a reserved stage.
             //   - `!integrated && !terminal`: a late refinement never changes a unit whose
             //     work is over, nor one a wave of this process ran. A unit an earlier process
-            //     started and did not end is in neither set, nor is one a compensation just
-            //     cleared, so the next harvest takes its refine and the unit reads it when it
-            //     is next entered. No harvest runs inside a wave, so none changes a unit while
-            //     it runs.
+            //     started and did not end is in neither set, so this process's first harvest,
+            //     run before any wave, takes its refine and the unit reads it when it is next
+            //     entered. A unit a compensation clears re-enters at the choice harvested
+            //     before the compensation: the next wave can admit it before any harvest runs,
+            //     and a later refine reaches it only at a harvest that finds it in neither
+            //     set. No harvest runs inside a wave, so none changes a unit while it runs.
             //
             // THE TEXT FOLD: the refine's text resolves exactly as a first proposal's does
             // ([`RunCtx::resolve_served_criterion`]; unmatched text stays raw, the add
