@@ -23367,8 +23367,9 @@ const WATCHING_DISCIPLINE_SKILL_NAMES: [&str; 3] = [
 /// this family, so a path-wiring bug specific to one of these three (`skill_source_rel`
 /// mapping a name to the wrong directory, or a registry entry silently dropped from the
 /// loop) would satisfy every existing binary-driving test and only show up here. This test
-/// also pins each skill's own runtime-interpolated content (the five signal names and the
-/// poll interval `rigger-watch-a-run` reads from `crate::watch`, the hung-holder/singleton
+/// also pins each skill's own runtime-interpolated content (the five signal names, the
+/// overdue-obligation signal with its response, and the poll interval `rigger-watch-a-run` reads
+/// from `crate::watch`, the hung-holder/singleton
 /// language `rigger-restore-the-dash` carries, and the finding-audit/infra-separation
 /// language `rigger-diagnose-churn` carries) all the way through the render-to-disk seam, not
 /// just the render function's own return value the unit tests already check in-process.
@@ -23396,6 +23397,15 @@ fn docs_renders_every_watching_discipline_skill_through_the_compiled_binary() {
     assert!(
         watch_a_run.contains("ARM") && watch_a_run.contains("rigger watch"),
         "rigger-watch-a-run on disk must tell the reader to ARM `rigger watch`; \
+         got:\n{watch_a_run}"
+    );
+    assert!(
+        watch_a_run.contains(
+            "It also prints an `obligation overdue` line for every open obligation older than the \
+             age bound `.rigger/workflow.yml` declares in `defaults.obligation_age_bound`, and its \
+             response: do what it owes, then emit a `DecisionMade` whose `supersedes` names it."
+        ),
+        "rigger-watch-a-run on disk must name the overdue-obligation signal and its response; \
          got:\n{watch_a_run}"
     );
 
