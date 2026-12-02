@@ -335,8 +335,6 @@ pub struct CompiledTags {
     type_arguments: &'static [&'static str],
     /// Each pattern's `#within?` walks, by pattern index, in the order the pattern writes them;
     /// a pattern with none never walks (spec 137, THE PREDICATE).
-    // Interim: no production reader until spec 137's A DROPPED MATCH LEAVES NO TRACE.
-    #[allow(dead_code)]
     within_walks: Vec<Vec<WithinWalk>>,
 }
 
@@ -355,12 +353,8 @@ const KNOWN_PREDICATES: [&str; 4] = [WITHIN, "strip!", "select-adjacent!", "set-
 #[derive(Debug, PartialEq)]
 struct WithinWalk {
     /// The index of the capture the walk starts from, as a match's captures carry it.
-    // Interim: no production reader until spec 137's A DROPPED MATCH LEAVES NO TRACE.
-    #[allow(dead_code)]
     capture: u32,
     /// The node kind an ancestor must be of, as the grammar names it.
-    // Interim: no production reader until spec 137's A DROPPED MATCH LEAVES NO TRACE.
-    #[allow(dead_code)]
     kind: &'static str,
 }
 
@@ -592,8 +586,6 @@ impl CompiledTags {
     /// Each walk is one descent from `root`, the root of the tree `found` matched in: a node of
     /// the kind stands it, the captured node drops it, and any other gives way to its child
     /// holding the captured node, so the root is tested and a captured root drops.
-    // Interim: no production reader until spec 137's A DROPPED MATCH LEAVES NO TRACE.
-    #[allow(dead_code)]
     fn walk_stands(&self, found: &tree_sitter::QueryMatch, root: tree_sitter::Node) -> bool {
         self.within_walks[found.pattern_index].iter().all(|walk| {
             found
@@ -696,7 +688,9 @@ impl CompiledTags {
     /// `@qualifier.member` capture, else by the qualifier the split reads off its name's text.
     /// A match that tags nothing, no definition and no reference captured, makes no tag: its
     /// `@doc` captures cover the file's doc, the first such match holding one giving it, which
-    /// the reading returns beside the tags (spec 117, DOC FACTS).
+    /// the reading returns beside the tags (spec 117, DOC FACTS). A match whose pattern's walks
+    /// do not stand ([`CompiledTags::walk_stands`], over `root`) is skipped before its captures
+    /// are read, so it makes no tag, gives no file doc and replaces no tag (spec 137, THE DROP).
     fn tags_in(
         &self,
         root: tree_sitter::Node,
@@ -725,6 +719,9 @@ impl CompiledTags {
             let Some(found) = matches.next() else {
                 break;
             };
+            if !self.walk_stands(found, root) {
+                continue;
+            }
             let mut name = None;
             let mut tagged = None;
             let mut doc = None;
