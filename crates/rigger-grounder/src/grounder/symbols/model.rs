@@ -295,7 +295,7 @@ macro_rules! go_tags_generation {
 
 macro_rules! python_tags_generation {
     () => {
-        "python-tags-v2"
+        "python-tags-v3"
     };
 }
 

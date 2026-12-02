@@ -628,8 +628,8 @@ macro_rules! python_docstring {
 /// the earliest makes its tag, so their order decides: a call on an object that is exactly a
 /// capitalised identifier is qualified by it, `Shape.area()` the call `Shape.area`, ahead of the
 /// upstream call; a base class, a name, an attribute's leaf or a subscript's value, is an
-/// `implementation`, a keyword argument none; a capitalised identifier a `type` node holds within
-/// three levels is a `type`, unqualified, an all-caps one included; an attribute's leaf read or
+/// `implementation`, a keyword argument none; a capitalised identifier a `type` node holds at any
+/// depth (`#within?`) is a `type`, unqualified, an all-caps one included; an attribute's leaf read or
 /// assigned and not called, on an object that is exactly a capitalised identifier, is a `field`
 /// qualified by that object, `Shape.side` and the member constant `Config.MAX` alike, since a
 /// class body's assignment is a field; any other all-caps name read, an attribute's leaf included
@@ -692,15 +692,9 @@ const PYTHON_TAGS: &str = concat!(
         ])
     ] @reference.implementation))
 
-((type (identifier) @name @reference.type) (#match? @name "#,
+((identifier) @name @reference.type (#match? @name "#,
     capitalised!(),
-    r#"))
-((type (_ (identifier) @name @reference.type)) (#match? @name "#,
-    capitalised!(),
-    r#"))
-((type (_ (_ (identifier) @name @reference.type))) (#match? @name "#,
-    capitalised!(),
-    r#"))
+    r#") (#within? @name "type"))
 
 ((attribute
   object: (identifier) @qualifier.member
@@ -1822,6 +1816,8 @@ def wrapped():
     (\"P.\")
 def raw():
     rb\"x\"
+def nest(k: typing.Optional[typing.List[Box]]):
+    return k
 ",
         ),
     ];
@@ -1995,7 +1991,7 @@ def raw():
             // Go
             ("go", "go-tags-v4", "5775409d3ffc32c0"),
             // Python
-            ("py", "python-tags-v2", "526d67033f741273"),
+            ("py", "python-tags-v3", "032fff30b4f8c20b"),
         ];
         assert_eq!(
             GRAMMAR_TAGS_VERSION,
