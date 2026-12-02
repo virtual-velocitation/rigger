@@ -14,9 +14,11 @@
 //! [`WatchInputs`] built from data the caller already read) so it is unit-testable
 //! without a store, a clock, or a process table, and so it can never reach for the
 //! driver - exactly the process that may be dead (spec 69: "it must work with the
-//! driver dead"). The composition root (`src/cli/observe.rs::cmd_watch`) does the I/O: reads
-//! the run's event stream and the whole log (for store integrity), tries the step
-//! lock, gathers liveness-marker ages, and probes the dash - then hands the resolved
+//! driver dead"). The composition root (`src/cli/observe.rs::cmd_watch`, through
+//! `watch_poll`) does the I/O: one read of the run stream, whose current run's slice feeds
+//! every store input but the open obligations (store integrity included) and whose whole read
+//! the open obligations fold over, the age bound the workflow's `defaults:` declares, the step
+//! lock, liveness-marker ages, the dash probe and the run tip's CI - then hands the resolved
 //! facts in here.
 //!
 //! The five signal NAMES below are pinned verbatim against `rigger-watch-a-run`
@@ -240,7 +242,8 @@ impl Signal {
 }
 
 /// One printed anomaly line's content: the [`Signal`], the SUBJECT it is about (a
-/// unit id, a spawn id, a stream name, or a fixed label for a run-level condition),
+/// unit id, a spawn id, a stream name, an obligation id, or a fixed label for a run-level
+/// condition),
 /// a numeric MAGNITUDE driving re-alert-on-increment dedup (a streak or result
 /// count; `0` for a signal with no natural magnitude), and human DETAIL folded into
 /// the line.

@@ -5845,6 +5845,10 @@ fn compose_precommit(existing: Option<&str>) -> String {
 /// this one pipeline; `global_constraints`, which only an overlay supplies, starts empty.
 fn docs_context() -> rigger::docs::DocsContext {
     use rigger::spec::ShapeRule;
+    let fact = |signal: watch::Signal| rigger::docs::WatchSignalFact {
+        name: signal.name().to_string(),
+        response: signal.response().to_string(),
+    };
     rigger::docs::DocsContext {
         base_ref: DEFAULT_BASE_REF.to_string(),
         dash_port: dash::DEFAULT_PORT,
@@ -5874,14 +5878,8 @@ fn docs_context() -> rigger::docs::DocsContext {
             watch::Signal::RejectRecurrence,
             watch::Signal::FrontierStall,
         ]
-        .map(|signal| rigger::docs::WatchSignalFact {
-            name: signal.name().to_string(),
-            response: signal.response().to_string(),
-        }),
-        obligation_signal: rigger::docs::WatchSignalFact {
-            name: watch::Signal::ObligationOverdue.name().to_string(),
-            response: watch::Signal::ObligationOverdue.response().to_string(),
-        },
+        .map(fact),
+        obligation_signal: fact(watch::Signal::ObligationOverdue),
         watch_poll_interval_secs: watch::DEFAULT_INTERVAL_SECS,
         reject_recurrence_diagnose_threshold: blocker::REJECT_RECURRENCE_DIAGNOSE_THRESHOLD,
         // Spec 92, criterion 4 (IN EVERY SESSION'S HAND): the discipline docs' "Looking

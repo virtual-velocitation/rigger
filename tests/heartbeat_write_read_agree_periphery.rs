@@ -499,8 +499,8 @@ fn exported_liveness_age(root: &Path) -> Option<u64> {
 /// doc comment names `watch_poll` as bugged the IDENTICAL way `cmd_status` was: both resolved
 /// `defaults.workdir` via `config_store::load(".")` off the process's raw cwd, and both would
 /// silently lose a configured workdir whenever the owning root had no loadable
-/// `.rigger/agents/` fleet - `scratch_defaults` is the ONE shared resolver fixing both call
-/// sites identically. `watch_poll` never renders a per-spawn heartbeat age directly (unlike
+/// `.rigger/agents/` fleet. Both now read the workdir through `workflow_defaults`, `cmd_status`
+/// by way of `scratch_defaults` and the watch poll directly. `watch_poll` never renders a per-spawn heartbeat age directly (unlike
 /// `cmd_status --json`'s `liveness_age_s`); the only user-visible channel a mis-resolved
 /// `workdir` reaches is `watch::detect`'s dead-driver conjunction (Signal 2): an ABSENT marker
 /// (because the read landed on the wrong scratch root) leaves `wave_liveness_ages` EMPTY for
