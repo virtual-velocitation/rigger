@@ -220,7 +220,7 @@ fn shadowed_by(layer: &BuiltInLayer) -> Option<String> {
 }
 
 /// `file` under the operator layer's directory, as the reports name it.
-fn operator_path(file: &str) -> String {
+pub fn operator_path(file: &str) -> String {
     format!("{RIGGER_DIR}/{INSTRUCTIONS_DIR}/{file}")
 }
 

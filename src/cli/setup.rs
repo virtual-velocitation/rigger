@@ -580,7 +580,7 @@ fn scaffold_summary_lines(report: &ScaffoldReport) -> Vec<String> {
     }
     if report.wrote_model_guidance {
         let (file, _) = SCAFFOLD_MODEL_GUIDANCE;
-        lines.push(format!("scaffolded {RIGGER_DIR}/{INSTRUCTIONS_DIR}/{file}"));
+        lines.push(format!("scaffolded {}", instructions::operator_path(file)));
     }
     for path in &report.new_set_files {
         lines.push(format!("scaffolded {path}"));
