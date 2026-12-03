@@ -42,7 +42,7 @@ units and their needs, each a real dependency:
 
 | Unit | Criteria | Needs | Why |
 |---|---|---|---|
-| U1 forgetting ends | 1, 2, 3, 13 | none | |
+| U1 forgetting ends | 1, 2, 3, 13, 14 | none | |
 | U2 history on evidence | 4, 5, 12 | none | |
 | U3 ship candidates | 9, 10 | none | |
 | U4 digests fold | 6 | U1, U3 | it moves `PROJECTION_VERSION` from U1's 8 to 9 and adds rule 9 beside U1's rule 8, and reads `distills` through U3's `lenient_strings` |
@@ -55,7 +55,7 @@ U6).
 **FORGETTING BY AGE ENDS.** Nothing removes a record from `graph.db`. `rigger reset --runs` keeps
 its steps up to and including `close_landed_units` (the stale-copy removal, the run store's
 identity migration, the one stream read, `open_graph`, `live_writer_facts`,
-`forget_driver_output`, `close_landed_units`) and drops what follows: the drop set
+`forget_driver_output`, `close_landed_units`) and drops its four prune steps: the drop set
 (`superseded_graph_nodes`), the edge boundary (`superseded_edge_boundary`), `graph.prune` and
 `graph.compact()`. Its closing line becomes the fixed text `reset --runs: the context graph keeps
 every record, so nothing is pruned from it; this deletes no event from the log. The one thing
@@ -87,14 +87,28 @@ restores them. `RECORDS_ONLY_RULE` stays 7 and `RECORD_FOLD_RULES` stays 5..7, s
 and `seeded_subgraph` (:371), the one seeded traversal every grounding render reads, read their
 subgraph through a new `ContextGraph::code_subgraph(seed, depth)`, which `Composed`
 answers with the one `composed::subgraph` walk (`crates/rigger-domain/src/composed.rs:1692`) under
-a flag: a decision, finding or lesson node the walk reaches is held but read for no edge, member
-or file, so it steps nowhere. `subgraph` passes the flag off, so every other reader keeps today's
-walk, and U1 gives every test double of the `ContextGraph` interface a `code_subgraph` answering
-as its `subgraph` does. No file enters the
-radius's subgraph through a record, so two files sharing a record never enter each other's radius
+a flag: a decision, finding or lesson node the walk reaches is held with its live edges among the
+ids the whole walk reaches, read once the walk ends, and the walk steps from it to nothing new.
+`subgraph` passes the flag off, and U1 gives every test double of the `ContextGraph` interface a
+`code_subgraph` answering as its `subgraph` does. `files_reachable` (`conductor.rs:10081`) crosses
+no edge with a decision, finding or lesson end, so no file enters the radius, its precise tier or
+its safe tier through a record, two files sharing a record never enter each other's radius
 however many records the graph holds, and the subgraph holds the same files as over the same
 graph without its records; a code edge still widens it. A record is not code a unit edits
 through, so the safe view's contract (context-management addendum section 2.4) holds.
+
+Every other reader keeps `subgraph`'s walk, which reaches every record about a reached file in
+one hop, so a reply listing a subgraph's records bounds them through one function beside
+`recency_by_own_edge` (`conductor.rs:9723`), `newest_records(g)`: the newest
+`AROUND_GOVERNANCE_CAP` (10, moving there from `src/cli/graph.rs:129`) decision and finding nodes
+by that recency, the id breaking a tie, and the count of the rest. `print_around_subgraph` prints
+its capped section through it; the MCP `rigger_graph` `around` reply (`mcpserver.rs:676`) keeps
+every other node, those records and the edges both of whose ends it keeps, and adds
+`"records_not_shown": <n>`; and the dash's run snapshot (`build_graph_view`, `dash.rs:1446`,
+read by `/api/state` and the export, whose events still carry the run's records) lists those
+records, `GraphView` gaining `records_not_shown`, which Decision history prints as `+<n> more
+decision(s)/finding(s) not shown`. The dash's `/api/graph` routes read the whole projection on
+request, never on the poll, and keep their reads.
 
 **ONE HOLDER PER ID.** With closed runs' records kept, a record id names one node across every run,
 so `run::kept_holder` returns the latest record holding the id from any run, a lesson included, and
@@ -115,7 +129,7 @@ LIVE otherwise:
 - (c) it was recorded before the read's latest `RunStarted` (so a read holding none labels
   nothing by this rule); it names at
   least one location whose `file_of(referenced_id(location))` is a relative tree path (no leading
-  `/`, no `\`, no `:` before its first `/`) that `in_scope` admits; and
+  `/`, no `\` and no `:` anywhere) that `in_scope` admits; and
   every such file is absent from the caller's tree; reason `its files are gone`. A record's
   locations are a decision's `governs` and a lesson's or finding's `about` and `file`
   (`Peer::SCOPE`, `about_and_file`).
@@ -132,13 +146,15 @@ plus its untracked ones (`Merged::files`, `crates/rigger-store/src/code/overlay.
 
 `Sidecar::ranked` takes `presence: &Presence` and `RankedPeer.live: Option<bool>` becomes
 `label: Label`, `Label::Live` or `Label::Historical(String)` holding the reason. `Provenance` holds
-the read's latest `RunStarted` index in place of the run attribution; `PeerDecision.live` is removed; the
-superseding ids, the restated ids and the `RunStarted` index are gathered in one pass over the
+the read's latest `RunStarted` position in place of the run attribution; `PeerDecision.live` is removed; the
+superseding ids, the restated ids and the `RunStarted` position are gathered in one pass over the
 run read before `Sidecar::read` (`sidecar.rs:279`) leaves obligations out, so a record an
 obligation supersedes or restates reads HISTORICAL as the graph fold retires it, while the
-obligation itself is in no peers list. `Rank.superseded` becomes `historical`, true for a HISTORICAL record, and `Rank` gains
+obligation itself is in no peers list. Every before and after in rules (a), (b) and (c) and in
+`Rank.earlier_run` compares `Event::position`, and the pass records positions, never indices into
+the read's vector, which obligations leave shorter. `Rank.superseded` becomes `historical`, true for a HISTORICAL record, and `Rank` gains
 `earlier_run` after it, true for a record before the read's latest `RunStarted`, so a sibling's
-fresh record outranks every earlier run's LIVE record inside one reply. `peer_line` prints
+fresh record outranks every other unit's earlier-run LIVE record inside one reply. `peer_line` prints
 `<kind> <id> | LIVE | ...` or `<kind> <id> | HISTORICAL: <reason> | ...` for every record.
 `peers_json(peers, files, caller, presence)` adds `"absence_unchecked": "<reason>"` to the reply
 under `Unchecked`, its reserve counting that key, and `cmd_peers` writes `absence unchecked:
@@ -184,7 +200,8 @@ undistilled records: every LIVE, non-ceremony record (`is_ceremony`, or a findin
 sign-off) whose locations name the file, that is not a digest and that no LIVE digest's `distills`
 names. A decision closing an obligation is an ordinary record, grouped and digested like any
 other, and an obligation is in no group. A location names a file through `file_of(referenced_id(location))` over the record's
-locations, rule (c)'s reading and the one the Goal's figures used; it is wider than `rigger peers
+locations when that passes rule (c)'s relative-tree-path test, rule (c)'s reading and the one the
+Goal's figures used; it is wider than `rigger peers
 <file>`'s scope (`Peer::SCOPE` by `referenced_id` alone), so the group is what is recorded about
 the file. A record naming several files sits in each of their groups and leaves all of them when
 a LIVE digest names it. A line costs what `peers_json` charges it (its JSON string plus a comma),
@@ -216,8 +233,9 @@ procedure:
    peers --undistilled <file>` for each listed file to
    `.rigger/tmp/consolidate/<unix-seconds>-<pid>/<path-slug>.txt`, `<path-slug>` being the file's
    position in the list from 1, a `-`, and the path with each `/` and `.` replaced by `-`, and dispatch one `lookup` helper per record id
-   those files list, in parallel, each returning that record's claim from `rigger_graph` `show
-   <id>` and its locations from `rigger_graph` `around <id>`, in the record's words. The helpers read and never judge.
+   those files list, in parallel with at most 16 in flight, each returning that record's claim from `rigger_graph` `show
+   <id>` and its locations from `rigger_graph` `around <id>` at depth 1, which reaches only the
+   record's own files and the records that name it, in the record's words. The helpers read and never judge.
 3. Dispatch the JUDGE section once per 100 records of a file's list, in list order, on the
    strongest model (`opus`) through the host's agent tool, with the helpers' returns for those
    records and, as the stated goals, the design-doc and spec nodes `rigger graph --around <file>`
@@ -226,9 +244,9 @@ procedure:
    every other file its sources name: `rigger emit DecisionMade
    '{"id":"digest-<path-slug>-<unix-seconds>-<pid>-<b>-<k>","summary":"<the understanding>","governs":["<file>"],"distills":[<source ids>]}'`.
    It may write one lesson for an understanding that holds beyond this project: `rigger emit
-   LessonLearned '{"id":"...","summary":"...","about":["<file>"],"generalizes":true}'`, and names
-   that lesson's id in the `distills` of that understanding's digest, so no lesson the pass writes
-   stays undistilled. It never
+   LessonLearned '{"id":"...","summary":"...","about":["<file>"],"generalizes":true}'`, emitted
+   before the digest of that understanding, which names that lesson's id in its `distills`, so the
+   fold links it and no lesson the pass writes stays undistilled. It never
    supersedes, restates, deletes or rewrites a source; a group of one record, or one not worth a
    digest, gets nothing.
 4. Dispatch the `verify` helper to rerun `rigger peers --undistilled` and report each listed
@@ -240,16 +258,16 @@ The skill body carries the step 3 DecisionMade payload in a fenced `json` block,
 its test emits. No `.claude/agents/` helper is added, because every spawn carries the helpers.
 
 **SHIP CANDIDATES.** A lesson's body may carry `generalizes: true`: an understanding that holds
-beyond this project. The LessonLearned DTO gains `#[serde(default, rename = "generalizes")]
-_generalizes: bool` and `playbooks::LessonEvent` gains `#[serde(default)] generalizes: bool`, both
-read through `contextgraph::lenient_bool`, a `deserialize_with` reader in
+beyond this project. `playbooks::LessonEvent` gains `#[serde(default)] id: String` and
+`#[serde(default)] generalizes: bool`, the latter read through `contextgraph::lenient_bool`, a `deserialize_with` reader in
 `crates/rigger-domain/src/contextgraph.rs` that takes any non-bool as false, so a lesson whose
 `generalizes` is not a bool still folds and distills, as no candidate. U3 adds it beside
 `lenient_strings`, which takes any value other than a list of strings as empty, and adds
 `refuse_a_mistyped_field` to the emit guard beside `refuse_a_record_naming_no_location`
 (`contextgraph/mod.rs:216`), refusing a non-bool `generalizes` and a `distills` that is not a list
-of strings. `Playbook` gains `candidate: bool`, true when the latest record
-of any lesson id `distill` folds into it generalizes. `rebuild` writes `ships: candidate` in a candidate's
+of strings, each read from the raw payload. `Playbook` gains `candidate: bool`, true when, for some
+id among the lessons `distill` folds into it, that id's latest lesson in the log is folded into this
+playbook and generalizes. `rebuild` writes `ships: candidate` in a candidate's
 frontmatter and no such key otherwise. `rigger playbooks --ship-candidates` resolves and reads the
 store as `--rebuild` does, writes no pool file, and prints `<id> | <summary>` per candidate in
 `distill`'s order, or `playbooks: no lesson is a ship candidate`. Moving a candidate into the
@@ -264,8 +282,10 @@ binary is the operator's act.
   backup replaces its content whole, the old cursor columns and `rebuild_run_closure` with it.
 - *Graph size:* keeping closed runs' records grows `graph.db` about tenfold, to about 25-30 MB at
   5d085690; the rebuild already folds every record into the shadow, so its time does not grow.
-- *Grounding:* the Full slice's decisions stay recency-capped (`write_capped_decisions`,
-  `crates/rigger-conductor/src/conductor.rs:10216`), so more held records lengthen no prompt.
+- *Grounding:* the grounding render holds each reached record with its edges among the reached
+  nodes, so `recency_by_own_edge` dates it and the Full slice's decisions stay recency-capped
+  (`write_capped_decisions`, `crates/rigger-conductor/src/conductor.rs:10216`): more held records
+  lengthen no prompt.
 - *Ids held by two seats:* 41 ids are held by two or more seats in the log; they stay as recorded,
   and only a new emit by another seat is refused.
 - *A record naming no file:* 496 decisions, 925 findings and 128 lessons name no file location;
@@ -290,8 +310,9 @@ binary is the operator's act.
 - *A digest source the fold never held:* an unfolded or rejected source gets no `DISTILLS` edge
   while `rigger peers` still counts it distilled from the log; accepted, since the graph holds no
   node for it to point at.
-- *A location that is no tree path:* an absolute, backslash or URL location names no file for rule
-  (c); a bare name such as `sqlite.rs` reads as a root-level path, so a record naming only it reads
+- *A location that is no tree path:* an absolute or backslash location, or one whose
+  `file_of(referenced_id(location))` still holds a `:` (a URL, `lib/x.rs:12:5`, `lib/x.rs:fn_name`,
+  `Cargo.toml:[deps]`), names no file for rule (c) or for the instrument's per-file grouping; a bare name such as `sqlite.rs` reads as a root-level path, so a record naming only it reads
   HISTORICAL when the root holds no such file; accepted, since `rigger peers` never scoped it to
   the nested file either.
 - *Opening the head:* `rigger peers` opens the head through `open_head` as `rigger graph` does,
@@ -302,7 +323,8 @@ binary is the operator's act.
   files are gone` until the file lands; accepted, since the reason names the absence.
 - *A digest naming an id recorded after it:* the fold links only ids it already holds, so the
   graph has no edge for it, while the sidecar reads `distills` from the log and ranks the source
-  at altitude 2; accepted, since the skill writes a digest only after reading its sources.
+  at altitude 2; accepted, since the skill writes a digest only after reading its sources and emits a lesson it
+  writes before the digest naming it.
 - *Argument limits:* a digest names at most 100 sources, about 4 KB of ids, under Windows' 32,767
   character command line and Linux's 128 KB argument, since the judge reads 100 records at a
   time; an understanding spanning more takes several digests.
@@ -313,9 +335,11 @@ binary is the operator's act.
   digest is a decision like any other.
 - *A restated digest dropping a source:* the fold keeps the earlier DISTILLS edge, as it keeps an
   earlier GOVERNS edge; the sidecar reads the latest record's `distills`.
-- *Cold start:* an empty log has no group; the instrument prints the no-overflow line.
+- *Cold start:* an empty log has no group; under `Listed` the instrument prints the no-overflow
+  line, and otherwise it exits 1 with the `Unchecked` reason.
 - *Cross-platform:* the presence read is the code store's own interface; the skill runs `rigger`
-  commands only.
+  commands and the host's own file and shell tools, `<pid>` being the shell's process id (`$$` in a
+  POSIX shell, `$PID` in PowerShell).
 
 **STATE PLACEMENT.** Every record, digest and DISTILLS link is a log event folded by the
 projection; supersession by `supersedes` stays the graph's `valid_to`; the HISTORICAL label is
@@ -351,9 +375,9 @@ by this spec, and U6 removes `specs/27-consolidation-distiller.md` (git keeps it
   This criterion OWNS the rebuild's swap, `REBUILD_STATE`, rule 8 and `rigger setup`'s rebuild lines; `reset --runs` is criterion 1's, NOT this one's.
 - [ ] a test in `crates/rigger-dash/src/mcpserver.rs` proves ONE HOLDER PER ID: an id an implement seat recorded in a closed run is refused to a review seat in the active run with today's message, the implement seat restating it is accepted, an unstamped emit of it is accepted, and an id whose latest record a review seat wrote after an implement seat's record of it is refused to the implement seat.
   This criterion OWNS `kept_holder`; the emit refusal's message is unchanged and NOT this one's.
-- [ ] a test in `crates/rigger-driver/src/sidecar.rs` proves HISTORY ON RECORDED EVIDENCE: under `Presence::Unchecked`, a decision a later `supersedes` names reads `HISTORICAL: superseded by <id>`, a decision whose `supersedes` names its own id reads LIVE while its earlier record reads `HISTORICAL: superseded by <id>`, a list-valued `supersedes` names nothing, an earlier record of a restated id reads `HISTORICAL: restated later`, a closed run's lesson and finding read LIVE, the HISTORICAL records rank below the LIVE ones, and a closed run's LIVE decision naming two of the files ranks below an active-run decision naming one.
+- [ ] a test in `crates/rigger-driver/src/sidecar.rs` proves HISTORY ON RECORDED EVIDENCE: over a log whose first two records are obligations, under `Presence::Unchecked`, a decision a later `supersedes` names reads `HISTORICAL: superseded by <id>`, a decision whose `supersedes` names its own id reads LIVE while its earlier record reads `HISTORICAL: superseded by <id>`, a list-valued `supersedes` names nothing, an earlier record of a restated id reads `HISTORICAL: restated later`, a closed run's lesson and finding read LIVE, the HISTORICAL records rank below the LIVE ones, and a closed run's LIVE decision naming two of the files ranks below an active-run decision naming one, recorded directly after the `RunStarted`.
   This criterion OWNS rules (a) and (b), `Label`, `Rank.historical`, `Rank.earlier_run`, `peer_line`'s label and the two prompt-surface contracts; rule (c) is criterion 5's, NOT this one's.
-- [ ] a test in `tests/cli.rs` proves HISTORY ON A GONE FILE, IN THE CALLER'S TREE: over a git fixture with `gone.rs` and `kept.rs` committed and `gone.rs` then deleted in the worktree, `rigger peers` and the MCP `rigger_peers` tool both label a decision governing `gone.rs:3` alone LIVE before any `RunStarted` and `HISTORICAL: its files are gone` once one is recorded, and LIVE a decision recorded before that `RunStarted` governing both files, one governing only `.hidden/x.rs`, one governing only `/abs/gone.rs` and an active-run decision governing `gone.rs`; after `gone.rs` is restored the first reads LIVE; and on a build without the `symbols` feature the first reads LIVE, the CLI writes `absence unchecked: the code view lists no file` to stderr and the tool's reply carries that reason under `absence_unchecked`.
+- [ ] a test in `tests/cli.rs` proves HISTORY ON A GONE FILE, IN THE CALLER'S TREE: over a git fixture with `gone.rs` and `kept.rs` committed and `gone.rs` then deleted in the worktree, and a log whose first two records are obligations, `rigger peers` and the MCP `rigger_peers` tool both label a decision governing `gone.rs:3` alone LIVE before any `RunStarted` and `HISTORICAL: its files are gone` once one is recorded, and LIVE a decision recorded before that `RunStarted` governing both files, one governing only `.hidden/x.rs`, one governing only `/abs/gone.rs`, one governing only `lib/x.rs:3:5` and an active-run decision governing `gone.rs` recorded directly after the `RunStarted`; after `gone.rs` is restored the first reads LIVE; and on a build without the `symbols` feature the first reads LIVE, the CLI writes `absence unchecked: the code view lists no file` to stderr and the tool's reply carries that reason under `absence_unchecked`.
   This criterion OWNS rule (c) and the two surfaces' presence wiring; `Presence::of` is criterion 12's, NOT this one's.
 - [ ] a test in `crates/rigger-graph-sqlite/src/contextgraph/sqlite.rs` proves A DIGEST FOLDS ITS DISTILLS EDGES: a DecisionMade whose `distills` names a held decision, a held finding, an unheld id, a governed file's path and its own id folds two `DISTILLS` edges and no node for the unheld id; a later DecisionMade superseding it retires its `DISTILLS` and `GOVERNS` edges; the file is at `PROJECTION_VERSION` 9; and `check_emit` refuses a `distills` that is not a list of strings.
   This criterion OWNS the DTO field, the fold edge, the supersede update's DISTILLS retirement, `REL_DISTILLS` and rule 9; the emit guard is criterion 9's, NOT this one's.
@@ -362,16 +386,18 @@ by this spec, and U6 removes `specs/27-consolidation-distiller.md` (git keeps it
 - [ ] a test in `tests/cli.rs` proves THE UNDISTILLED INSTRUMENT: over a git fixture holding no record, `rigger peers --undistilled` prints `no file's undistilled records overflow one peers reply`; after 120 records with 480-byte summaries about `big.rs` (one also naming `small.rs`), 90 about `mid.rs`, two more about `small.rs`, and about `big.rs` a ceremony record, a sign-off finding and a decision a later one naming no file supersedes, it prints `big.rs | 120 undistilled record(s) | <bytes> bytes` and then `mid.rs | 90 undistilled record(s) | <bytes> bytes`; with `big.rs` named it prints `file big.rs | 120 undistilled record(s)` and 120 record lines, with `small.rs` named `file small.rs | 3 undistilled record(s)`, and with `gone.rs` named `file gone.rs | not in the caller's tree`; after a digest naming 60 of the `big.rs` records, the shared one among them, it prints `file big.rs | 60 undistilled record(s)` and 60 record lines and `file small.rs | 2 undistilled record(s)`, and with no file it lists only `mid.rs`; and on a build without the `symbols` feature it exits 1 with `peers --undistilled: absence unchecked: the code view lists no file`.
   This criterion OWNS `undistilled_lines`, `peer_line_cost` and `src/main.rs`'s `peers` usage.
 - [ ] a test in `tests/cli.rs` proves A GENERALIZING LESSON IS MARKED: `rigger emit LessonLearned` with `"generalizes":"yes"` and `rigger emit DecisionMade` with `"distills":"d-1"` each exit non-zero and append nothing; after a lesson with `"generalizes":true`, a plain lesson, a plain lesson and a later generalizing one sharing a third summary, and a lesson appended straight to the log with `"generalizes":"yes"` are recorded, `rigger playbooks --rebuild` writes `ships: candidate` in the first's and the shared summary's pool files and no `ships` key in the plain one's or the appended one's, which still gets its pool file.
-  This criterion OWNS `LessonEvent.generalizes`, `Playbook.candidate`, the frontmatter key, the LessonLearned DTO field, `lenient_bool`, `lenient_strings` and `refuse_a_mistyped_field`.
+  This criterion OWNS `LessonEvent.id`, `LessonEvent.generalizes`, `Playbook.candidate`, the frontmatter key, `lenient_bool`, `lenient_strings` and `refuse_a_mistyped_field`.
 - [ ] a test in `tests/cli.rs` proves SHIP CANDIDATES ARE LISTED: `rigger playbooks --ship-candidates` prints `<id> | <summary>` for each of the two candidates, in summary order, in a store holding two generalizing lessons and a plain one, and writes no file under `.rigger/playbooks/`, and prints `playbooks: no lesson is a ship candidate` over a store holding neither.
   This criterion OWNS the flag in `cmd_playbooks` and `src/main.rs`'s `playbooks` usage.
 - [ ] a test in `tests/cli.rs` proves THE CONSOLIDATOR'S DIGEST EMPTIES ITS GROUP: the fenced `json` example in `rigger-consolidate-the-hive`'s registry body, with its placeholders filled for a fixture file's group of three records, emitted through `rigger emit DecisionMade`, folds three `DISTILLS` edges, and `rigger peers --undistilled <file>` then prints `0 undistilled record(s)` for that file; and the registry test in `docs.rs` lists 11 entries including `rigger-consolidate-the-hive`.
   This criterion OWNS the skill body, its registry entry and its committed render.
 - [ ] a table test in `crates/rigger-domain/src/code_view.rs` proves THE CALLER'S TREE IS LISTED OR NAMED UNCHECKED: `Presence::of` maps a head that did not open, an uncomparable worktree, a behind view, a view listing no file and a view listing files to `Unchecked` with the error, `the worktree cannot be compared with the code view`, the `behind` text and `the code view lists no file`, and to `Listed` with the view's paths.
   This criterion OWNS `Presence` and `Presence::of`; rule (c) is criterion 5's, NOT this one's.
-- [ ] a test in `crates/rigger-domain/src/composed.rs` proves A RECORD WIDENS NO BLAST RADIUS: over a graph where a decision governs `a.rs` and `x.rs`, a finding and a lesson are each about `a.rs` and `c.rs`, an `EXTRACTED` code edge joins `a.rs` to `d.rs`, and a member of `a.rs` calls `run` in `x.rs`, `code_subgraph` from `a.rs` at depth 2 holds the `a.rs` and `d.rs` file nodes and `run` and no `x.rs` or `c.rs` node, the same files as over that graph without its records, while `subgraph` from `a.rs` at depth 2 still holds `x.rs`.
-  This criterion OWNS `code_subgraph`, the walk's record flag and `graph_tiered`'s and `seeded_subgraph`'s reads.
-- [ ] `.rigger/gates/lanes.sh` runs green for both feature lanes on the finished tree, verified by `sh .rigger/gates/lanes.sh no-default` and `sh .rigger/gates/lanes.sh core` each exiting 0. This criterion OWNS only the lanes; every behaviour is criteria 1 to 13's, NOT this one's.
+- [ ] a test in `crates/rigger-domain/src/composed.rs` proves A RECORD WIDENS NO BLAST RADIUS: over a graph where a decision governs `a.rs` and `x.rs`, a finding and a lesson are each about `a.rs` and `c.rs`, an `EXTRACTED` code edge joins `a.rs` to `d.rs`, and a member of `a.rs` calls `run` in `x.rs`, `code_subgraph` from `a.rs` at depth 2 holds the `a.rs` and `d.rs` file nodes and `run` and no `x.rs` or `c.rs` node, the same files as over that graph without its records, and the decision's edge to `a.rs` and none to `x.rs`, while `subgraph` from `a.rs` at depth 2 still holds `x.rs`.
+  This criterion OWNS `code_subgraph`, the walk's record flag, `files_reachable`'s record rule, which its re-pinned tier test in TEST DISPOSITIONS proves, and `graph_tiered`'s and `seeded_subgraph`'s reads.
+- [ ] a test in `crates/rigger-dash/src/mcpserver.rs` proves A GRAPH REPLY BOUNDS ITS RECORDS: over a graph where 12 decisions govern `a.rs`, the `rigger_graph` `around a.rs` reply holds the `a.rs` node, the 10 newest decisions, no edge from the two oldest and `"records_not_shown": 2`, and `dash::build_state` over that graph lists the same 10 decisions with `records_not_shown` 2.
+  This criterion OWNS `newest_records`, the cap's move, the `around` reply's bound and the snapshot's bound; `print_around_subgraph`'s output is unchanged and NOT this one's.
+- [ ] `.rigger/gates/lanes.sh` runs green for both feature lanes on the finished tree, verified by `sh .rigger/gates/lanes.sh no-default` and `sh .rigger/gates/lanes.sh core` each exiting 0. This criterion OWNS only the lanes; every behaviour is criteria 1 to 14's, NOT this one's.
 
 ## Notes
 
@@ -380,13 +406,14 @@ by this spec, and U6 removes `specs/27-consolidation-distiller.md` (git keeps it
 "symbols"))]`; criterion 11 is symbols-lane only, its instrument refusing on the light lane by
 criterion 8. Every criterion 8 fixture record carries a 480-byte summary. Criterion 9's emitted
 lessons carry an `about`, so U3's `refuse_a_mistyped_field` refuses them, not
-`refuse_a_record_naming_no_location`.
+`refuse_a_record_naming_no_location`. Criterion 6's refusal leg cross-checks criterion 9's guard
+and is not a second home for it.
 
 **Units.**
 
 | Unit | Criteria | Needs | Estimated added lines |
 |---|---|---|---|
-| U1 forgetting ends | 1, 2, 3, 13 | none | 1100 |
+| U1 forgetting ends | 1, 2, 3, 13, 14 | none | 1100 |
 | U2 history on evidence | 4, 5, 12 | none | 950 |
 | U3 ship candidates | 9, 10 | none | 320 |
 | U4 digests fold | 6 | U1, U3 | 400 |
@@ -395,8 +422,8 @@ lessons carry an `about`, so U3's `refuse_a_mistyped_field` refuses them, not
 
 **Landing order.** U1 and U2 both edit `sidecar.rs` (U1 only `LOGGED_SITE_NOTE` at :39 and the `site_of` doc at :293-297 that
 cites the prune, which U2 leaves as it is; U2 :180-285 and :371-444), `tests/cli.rs` and `tests/compaction_generations_periphery.rs`, each in
-different tests but one; U1's edits in `mcpserver.rs` are the emit-refusal tests (:1571-1666) and U2's the
-peers tests and `peer_line`. The one test both re-pin,
+different tests but one; U1's edits in `mcpserver.rs` are the emit-refusal tests (:1571-1666), the
+`around` reply (:676-697) and criterion 14's test after criterion 3's, and U2's the peers tests and `peer_line`. The one test both re-pin,
 `a_log_that_never_started_a_run_is_rebuilt_and_reset_without_pruning_anything`
 (`tests/compaction_generations_periphery.rs:5492`), is split by line: U1 re-pins its rebuild,
 menu and reset expectations and keeps its name; U2 re-pins only its `decision_lines(&peers)`
@@ -421,9 +448,20 @@ states:
   (:1094) removed; `tests/common/cli.rs` `pruned_from_the_rebuilt_graph` (:1712)
   removed with its 13 uses; `tests/compaction_generations_periphery.rs` (:713, :4821, :4957,
   :5133, :5269, :5324, and :5492 as the landing order splits it); `hygiene.rs` `runs_menu_line_names_the_measured_counts_and_the_flag`
-  (:2023) removed; `run.rs` `the_run_closure_rule_reads_only_the_run_closure_types` removed;
-  `sqlite.rs`'s prune tests and `a_compaction_reports_only_the_bytes_the_file_lost_on_disk` (:3850)
-  removed; `mcpserver.rs` :1571, :1625, :1638
+  (:2023) removed; `run.rs` `the_run_closure_rule_reads_only_the_run_closure_types` and
+  `a_log_without_a_run_boundary_has_nothing_dead` (:979) removed; `sqlite.rs` :3973, :4058, :4124,
+  :5871 and `a_rebuild_interrupted_in_its_swap_resumes_its_unpruned_shadow_to_the_cold_graph`
+  (:5718) re-pinned to the unpruned `Rebuilt { log_held }`, :5718 dropping its prune oracle and its
+  `pruned` leg so its kept ids are the cold rebuild's whole record set, and
+  `a_rebuild_applies_the_run_closure_prune_before_its_swap_even_when_resumed` (:5598), the helper
+  `reset_runs_leaves` (:5677), :6099 and `a_compaction_reports_only_the_bytes_the_file_lost_on_disk`
+  (:3850) removed; `conductor/tests.rs`
+  `confidence_tier_radius_splits_the_one_edge_set_into_extracted_precise_and_structural_safe`
+  (:31019) pushes onto its own graph a decision node governing `combat.rs`, `physics.rs` and
+  `legacy.rs` through `TIER_EXTRACTED` edges, as the `DecisionMade` fold writes them, its precise
+  and safe sets unchanged, which a walk crossing the record widens to all three files, and
+  `decisions_prompt_injection_is_capped_under_budget_with_elision_note` (:7276) stays as it is, the
+  proof that the Full slice keeps the newest decisions through `code_subgraph`; `mcpserver.rs` :1571, :1625, :1638
   `only_a_live_holder_or_a_lesson_refuses_an_id`, :1660, and :3064-3111's note literal;
   `tests/reset_derived_compaction_periphery.rs` :940's note literal; `docs.rs`
   `discipline_carries_graph_hygiene_pre_run_reset` (:1724) and
@@ -462,7 +500,7 @@ states:
 section 6.1, :543-544 and :562-563; `docs/architecture-addendum-context-management.md` lines 28-31,
 53, 81, 89-95, 97-123 (the radius crosses no record), 170-179 and 484-485; `confidence_tier_radius`'s doc at `conductor.rs` :10019-10021 and `ContextGraph::subgraph`'s at
 `crates/rigger-domain/src/contextgraph.rs` :1094-1097 (the radius reads `code_subgraph`); the
-comments at `mcpserver.rs` :634-636 (`logged_site`'s, keeping its obligation clause) and `src/cli/graph.rs` :244-248; `docs.rs` :504-507 and its render
+comments at `mcpserver.rs` :634-636 (`logged_site`'s, keeping its obligation clause) and `src/cli/graph.rs` :244-248; `pay_owed_rebuild`'s doc at `src/cli/setup.rs` :1442-1444; `docs.rs` :504-507 and its render
 `skills/planning-a-spec/SKILL.md` :65; `docs/architecture-addendum-the-owned-store.md` :358; `LOGGED_SITE_NOTE` (`sidecar.rs:39`) becomes `read from the event log: the
 graph does not hold this record`. U2: `docs/architecture-addendum-pit-of-success.md` section 6.2 and
 `docs/architecture-addendum-grounding-as-tool.md` section 2.4. U4: `docs/architecture-addendum-the-code-store.md` :1251-1257 and its diagram at :1301-1312

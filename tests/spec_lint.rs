@@ -2026,7 +2026,7 @@ fn spec_lint_self_clean_over_the_committed_corpus() {
          or a regression in the heuristic"
     );
     assert_eq!(
-        shape_total, 226,
+        shape_total, 228,
         "F2 bundling / F6 copyability's corpus-wide total is pinned as a regression guard \
          (spot-checked legitimate by the round-5 adversary sweep), plus 8 hits added by \
          specs/80-criteria-survive-extraction.md, specs/81-deflake-held-port-contract.md and \
@@ -2044,9 +2044,9 @@ fn spec_lint_self_clean_over_the_committed_corpus() {
          specs/123-the-spec-critique-passes-to-exhaustion.md (0 F2, 4 F6: its four criteria \
          are over-long, advisory output on the spec's own text), plus 31 hits added by \
          specs/125-rigger-works-in-any-language-any-toolchain-on-any-os.md (15 F2, 16 F6: \
-         multi-clause and over-long criteria, advisory output on the spec's own text), plus 20 \
+         multi-clause and over-long criteria, advisory output on the spec's own text), plus 22 \
          hits added by the full text of specs/108-the-hive-consolidates-upward.md replacing its \
-         stub (6 F2, 14 F6: multi-clause and over-long criteria, advisory output on the spec's \
+         stub (7 F2, 15 F6: multi-clause and over-long criteria, advisory output on the spec's \
          own text); a changed total otherwise means \
          either a real spec edit (update this pin after reviewing the new/removed hits) or \
          a regression in the heuristic"
