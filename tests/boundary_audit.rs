@@ -731,6 +731,14 @@ const LEAF_REGIONS: &[(&str, &[&str])] = &[
             "resume_phase",
         ],
     ),
+    (
+        "crates/rigger-conductor/src/conductor/infra_retry.rs",
+        &[
+            "retry_infra_failure",
+            "integrate_under_infra_retry",
+            "emit_infra_mark",
+        ],
+    ),
 ];
 
 /// Every way the [`LEAF_REGIONS`]-shaped `regions` under `root` are not child modules of the
