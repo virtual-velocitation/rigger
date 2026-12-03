@@ -39,7 +39,7 @@ use common::cli::temp_project;
 /// Seed `<root>/.rigger/events.db` under `project` with TWO runs (`r1`, `r2`) on the
 /// conductor's run stream. `run1`/`run2` each list this run's `(alias, resolved)` pairs; a
 /// `None` resolved OMITS the resolved-model meta key entirely for that event - the shape a
-/// spawn with no structured-metadata channel actually leaves (`conductor/events.rs::emit_keyed_meta`
+/// spawn with no structured-metadata channel actually leaves (`conductor.rs::emit_keyed_meta`
 /// never writes an empty placeholder, per the existing write-side periphery coverage), never a
 /// present-but-empty value. `output_prose_r1`/`output_prose_r2`, when non-empty, are embedded
 /// in EVERY green event's own `data.output` field for that run - standing in for a spawn's raw
