@@ -857,64 +857,6 @@ impl GreenDigests {
     }
 }
 
-/// The build environment every gate and spawn of `cfg` carries: the workflow's declared
-/// `build.env`, checked by [`gate::BuildEnv::declared`], with `run_base` as
-/// [`crate::spawn::RUN_BASE_ENV`] (empty adds nothing). The one resolution [`RunCtx::build_env`]
-/// and [`GateInputs::resolve`] share, so every gate and every spawn of a run carries the same
-/// declaration and run base, and [`RunCtx::reviewer_has_build_cache`] reads with no run base;
-/// its `Err` is the declaration's refusal.
-fn build_env_of(cfg: &Config, run_base: &str) -> Result<gate::BuildEnv, Error> {
-    Ok(gate::BuildEnv::declared(&cfg.workflow.build)
-        .map_err(Error)?
-        .with_var(crate::spawn::RUN_BASE_ENV, run_base))
-}
-
-/// The machine-wide build budget of `cfg` (spec 65): `build.max_concurrent` slots in the OS-wide
-/// [`budget::default_slot_dir`]. The one resolution [`RunCtx::build_budget`] and [`gate_once`]
-/// share.
-fn build_budget_of(cfg: &Config) -> BuildBudget {
-    BuildBudget::new(
-        cfg.workflow.build.max_concurrent,
-        budget::default_slot_dir(),
-    )
-}
-
-/// The build environment a spawn at `dir` carries: `build_env` resolved at `dir`'s `cache`
-/// sibling ([`worktree::unit_sibling`]), or at no cache when `dir` has none - a review-only
-/// worktree, `re_plan`'s planner's empty dir, a canary's. The ONE derivation both
-/// [`RunCtx::spawn_env`] and [`reviewer_carries_build_cache`] read, so a reviewer's prompt names
-/// a build cache exactly when its environment carries one.
-fn spawn_site(build_env: &gate::BuildEnv, dir: &str, cache: &str) -> gate::SiteEnv {
-    build_env.at(&crate::worktree::unit_sibling(dir, cache).unwrap_or_default())
-}
-
-/// Whether a reviewer spawned at `dir` under `build_env` carries the unit's review cache in its
-/// environment ([`spawn_site`] over [`worktree::UNIT_REVIEW_CACHE_PREFIX`] answers a site
-/// cache), the condition under which its prompt carries [`REVIEWER_BUILD_CACHE`]
-/// ([`reviewer_discipline`]): the one predicate every review prompt's flag is read from, the
-/// live loop's and the canary's.
-pub(crate) fn reviewer_carries_build_cache(build_env: &gate::BuildEnv, dir: &str) -> bool {
-    !spawn_site(build_env, dir, crate::worktree::UNIT_REVIEW_CACHE_PREFIX)
-        .cache
-        .is_empty()
-}
-
-/// The shared gate build cache's DIR and guard-lock PATH for the project at `repo` (spec 77
-/// criterion 5), both derived from one `scratch_root_from_env(repo, workdir)` call. The one
-/// resolution [`RunCtx::shared_build_cache_paths`] and [`gate_once`] share.
-fn shared_build_cache_paths_of(cfg: &Config, repo: &str) -> (String, String) {
-    let scratch = crate::worktree::scratch_root_from_env(repo, &cfg.workflow.defaults.workdir);
-    let dir = format!("{scratch}/{}", crate::worktree::SHARED_BUILD_CACHE_NAME);
-    let guard = crate::worktree::shared_build_cache_guard_path(&scratch);
-    (dir, guard)
-}
-
-/// The run's `$RIGGER_RUN_BASE` over `events`, the current run's slice: the run branch's tip
-/// when the run started, or empty for a run that recorded none.
-fn run_base_of(events: &[Event]) -> String {
-    crate::run::current_run_base_tip(events).unwrap_or_default()
-}
-
 /// Everything a gate run at a worktree reads besides its command: the build cache, gate scratch
 /// root, shared-cache pair, store fence, build environment and budget it is handed. Resolved by
 /// [`GateInputs::resolve`], the one derivation the driver's
@@ -10600,129 +10542,6 @@ impl RunCtx<'_> {
         Ok(true)
     }
 
-    /// The build environment for this run (the ONE build-environment authority): the
-    /// workflow's declared `build.env` and `build.jobs` with the run's recorded base
-    /// ([`run_base_env`](Self::run_base_env), folded once from the store) - a single resolver,
-    /// called from every site that needs it, so a gate build
-    /// ([`run_gates`](Self::run_gates), [`run_deferred_gates`](Self::run_deferred_gates)) and an
-    /// agent-spawn build (every `SpawnOpts.env`) can never derive two disagreeing copies.
-    ///
-    /// A refused declaration is caught by `Config::validate` at run start for the ordinary CLI
-    /// entry points (`config::load` calls it before `self.cfg` can exist), but [`run`] is a
-    /// `pub` library entry point too: a caller that builds a `Config` by hand and passes it
-    /// straight to [`run`] never goes through `config::load`. This function therefore
-    /// PROPAGATES the refusal, so a library caller gets the identical loud failure a CLI caller
-    /// does.
-    fn build_env(&self) -> Result<gate::BuildEnv, Error> {
-        build_env_of(self.cfg, self.run_base_env())
-    }
-
-    /// Whether a reviewer spawned at `dir` carries the unit's review cache
-    /// ([`reviewer_carries_build_cache`]), read over the workflow's declaration with no run base:
-    /// a site's cache rests on a declared `{build_cache}` variable alone, never on the run base
-    /// [`build_env`](Self::build_env) layers on, so the flag reads no event stream and still
-    /// agrees with the cache the reviewer's spawn carries.
-    fn reviewer_has_build_cache(&self, dir: &str) -> Result<bool, Error> {
-        Ok(reviewer_carries_build_cache(
-            &build_env_of(self.cfg, "")?,
-            dir,
-        ))
-    }
-
-    /// The run's own `$RIGGER_RUN_BASE`: the SINGLE resolution the one build environment
-    /// ([`build_env`](Self::build_env), and through [`GateInputs::resolve`] every gate) carries
-    /// to every gate and every spawn - never a second, independently re-derived copy. Folded
-    /// once, when this context is built, from the run's own `RunStarted` by
-    /// [`crate::run::current_run_base_tip`]: the run branch's tip commit sha AT THE MOMENT this
-    /// run started, persisted once at mint (`RunStarted::base_tip`) and never re-resolved live -
-    /// so a unit that lands mid-run never shifts what a LATER gate diffs against, and the check-in
-    /// stage's gates always diff the whole spec's work against the recorded base, never a moving
-    /// target.
-    ///
-    /// Empty (so [`gate::BuildEnv::with_var`] injects nothing) when this run predates the
-    /// field - a legacy `RunStarted`; a gate script's own `test -n "$RIGGER_RUN_BASE"` guard then
-    /// refuses loud rather than diffing an empty range, the behavior a run with nothing to diff
-    /// against needs.
-    fn run_base_env(&self) -> &str {
-        &self.run_base
-    }
-
-    /// What a spawn's OWN process carries: `build_env` resolved at the spawn's site
-    /// ([`spawn_site`]) - the vars the workflow's `build.env` exports there, and the site cache a
-    /// `{build_cache}` variable rests on, which the spawn's request builds into - PLUS the gate
-    /// socket pair of a run serving a gate channel. The site is `dir`'s `cache` sibling
-    /// ([`worktree::unit_sibling`]), the SAME per-unit cache [`run_gates`](Self::run_gates)
-    /// points a gate's own build at for this `dir` when `cache` is the unit's own, so an agent's
-    /// own `cargo build` builds where the unit's gates do rather than inside its throwaway
-    /// worktree. A `dir` with no unit sibling (empty, or not a `rigger-wt-*` unit worktree - a
-    /// review-only worktree, `re_plan`'s planner) has no site cache, so a `{build_cache}`
-    /// variable is left out and every other declared variable is still exported.
-    ///
-    /// The SINGLE place every `SpawnOpts.env` is assembled from `build_env`, so every spawn
-    /// carries `$RIGGER_RUN_BASE` beside every gate: the five spawn call sites
-    /// ([`reviewer_spawn_opts`](Self::reviewer_spawn_opts) - and through it
-    /// [`spawn_sdet_author`](Self::spawn_sdet_author) - the single-lane implementer in
-    /// [`run_single_stage`](Self::run_single_stage), each lane in
-    /// [`run_speculation`](Self::run_speculation), [`re_plan`](Self::re_plan) and
-    /// [`spawn_conflict_resolution_implementer`](Self::spawn_conflict_resolution_implementer))
-    /// each pass their own `dir` through this ONE fn so none can ever derive a disagreeing
-    /// copy.
-    ///
-    /// `cache` names WHICH of the unit's caches the spawn builds into: the unit's own
-    /// [`worktree::UNIT_CACHE_PREFIX`] sibling for every spawn that builds the unit's tree (the
-    /// implementer, the sdet-author, the planner), or the unit's
-    /// [`worktree::UNIT_REVIEW_CACHE_PREFIX`] sibling for a review tier, whose reproductions run
-    /// in scratch worktrees at whatever sha they probe and must never swap a binary in the cache
-    /// the unit's gates use.
-    ///
-    /// A run serving a gate channel adds its address as [`GATE_SOCKET_ENV`], the
-    /// `SSH_AUTH_SOCK` convention, so `rigger gate` in the spawn asks this driver at the path it
-    /// bound, whatever temp directory the spawn's host hands its tools.
-    fn spawn_env(&self, build_env: &gate::BuildEnv, dir: &str, cache: &str) -> gate::SiteEnv {
-        let mut site = spawn_site(build_env, dir, cache);
-        site.vars.extend(
-            self.gate_address
-                .clone()
-                .map(|address| (GATE_SOCKET_ENV.to_string(), address)),
-        );
-        site
-    }
-
-    /// The resolved machine-wide build budget for this run (spec 65): re-derived from the
-    /// committed `build.max_concurrent` config each call, just like [`build_env`]
-    /// (Self::build_env) - a single resolver, called from every gate-build call site
-    /// ([`run_gates`](Self::run_gates), [`run_deferred_gates`](Self::run_deferred_gates)),
-    /// so no site ever derives its own disagreeing slot count or directory. The slot
-    /// directory itself is [`budget::default_slot_dir`] - the OS temp dir, shared by every
-    /// rigger process on the machine, never configurable per-project (the budget spans
-    /// every project checked out on the machine, so it cannot live under any one
-    /// project's own `.rigger/`).
-    fn build_budget(&self) -> BuildBudget {
-        build_budget_of(self.cfg)
-    }
-
-    /// The shared gate build cache's DIR and guard-lock PATH (spec 77 criterion 5, BOUNDED
-    /// SHARED CACHE) - the SAME pair `main.rs`'s `reset_build_cache`/`reclaim_shared_build_cache`
-    /// resolve ([`worktree::shared_build_cache_guard_path`] plus the shared
-    /// [`worktree::SHARED_BUILD_CACHE_NAME`] constant, the ONE naming authority for each), so a
-    /// gate build here and an operator's `rigger reset --build-cache` can never disagree about
-    /// which directory is "the shared cache" or which file guards it. Both derived from ONE
-    /// `scratch_root_from_env(repo, workdir)` call, just like [`build_env`] (Self::build_env)
-    /// and [`build_budget`](Self::build_budget) - never a second, independently-spelled copy.
-    /// Returned together (not as two separate methods) so a caller can never thread one
-    /// without the other and let them drift out of step.
-    ///
-    /// Threaded to every gate call whose OWN `target_dir` is empty (the shared/ambient-cache
-    /// case); a per-unit build's own `cargo-target-<slug>` cache is never at risk from that
-    /// command and passes an empty pair instead (mirroring `target_dir`'s own "empty means
-    /// off" convention). The DIR half is that gate's site cache ([`gate::gate_site_cache`]):
-    /// `gate::ExecRunner` resolves a declared variable's `{build_cache}` to it, so a workflow
-    /// declaring its build tool's target directory over `{build_cache}` builds into exactly the
-    /// path the guard protects, wherever RIGGER_TMPDIR or `defaults.workdir` puts it.
-    fn shared_build_cache_paths(&self) -> (String, String) {
-        shared_build_cache_paths_of(self.cfg, &self.deps.repo)
-    }
-
     /// The path `unit`'s OWN worktree occupies (the SAME `unit_worktree_dir` derivation
     /// `stage_worktree` creates it at) - the one coordinate the post-merge re-gate's throwaway
     /// worktree borrows its unit's cache and gate scratch root from (spec 113). Both the
@@ -17765,6 +17584,8 @@ fn validate_acyclic(stages: &BTreeMap<String, Stage>) -> Result<(), Error> {
 }
 
 mod attempts;
+mod build_env;
+pub(crate) use build_env::*;
 mod lessons;
 
 #[cfg(test)]
