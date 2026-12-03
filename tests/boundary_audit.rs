@@ -354,10 +354,27 @@ const CONDUCTOR_RS: &str = "crates/rigger-conductor/src/conductor.rs";
 
 /// Each leaf region of the conductor that is its own child module, `(module path, names)`: the
 /// region's free items and `RunCtx` methods, never a moved type's own methods.
-const LEAF_REGIONS: &[(&str, &[&str])] = &[(
-    "crates/rigger-conductor/src/conductor/lessons.rs",
-    &["emit_lesson", "record_lesson"],
-)];
+const LEAF_REGIONS: &[(&str, &[&str])] = &[
+    (
+        "crates/rigger-conductor/src/conductor/lessons.rs",
+        &["emit_lesson", "record_lesson"],
+    ),
+    (
+        "crates/rigger-conductor/src/conductor/attempts.rs",
+        &[
+            "effective_attempts",
+            "counted_attempts",
+            "logged_prior_failure",
+            "recorded_keeps",
+            "re_entry_failure",
+            "max_retries_for",
+            "remediation",
+            "charge_failed_attempt",
+            "charge_refused_work",
+            "kept_at_the_bound",
+        ],
+    ),
+];
 
 #[test]
 fn each_leaf_region_of_the_conductor_is_its_own_module() {

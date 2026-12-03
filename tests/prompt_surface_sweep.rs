@@ -699,12 +699,31 @@ const MODULE: &str = "crates/x/src/prompt_surface.rs";
 /// A swept file whose name only ends like a module's.
 const NAMED_LIKE: &str = "src/cli/my_prompt_surface.rs";
 
+/// `sources`, `(file, text)`, each file path owned as the sweep reads it.
+fn owned(sources: Vec<(&str, String)>) -> Vec<(String, String)> {
+    sources
+        .into_iter()
+        .map(|(file, text)| (file.to_string(), text))
+        .collect()
+}
+
+/// A source whose line 1 is `first`, holding `literals` one per line from line 2.
+fn holding(first: &str, literals: &[&str]) -> String {
+    literals
+        .iter()
+        .fold(format!("{first}\n"), |source, literal| {
+            format!("{source}const _: &str = \"{literal}\";\n")
+        })
+}
+
 /// A prompt-bearing source holding `literals` one per line from line 2.
 fn bearing(literals: &[&str]) -> String {
-    literals.iter().fold(
-        "use crate::spawn::SpawnOpts;\n".to_string(),
-        |source, literal| format!("{source}const _: &str = \"{literal}\";\n"),
-    )
+    holding("use crate::spawn::SpawnOpts;", literals)
+}
+
+/// A source spelling no token, holding `literals` one per line from line 2.
+fn plain(literals: &[&str]) -> String {
+    holding("fn f() {}", literals)
 }
 
 #[test]
@@ -756,10 +775,7 @@ fn the_sweep_reports_each_unregistered_literal_and_each_miscounted_entry() {
         ),
         (
             "a file spelling no token is not swept",
-            vec![(
-                OUTSIDE,
-                format!("fn f() {{}}\nconst _: &str = \"{OPERATOR_LINE}\";\n"),
-            )],
+            vec![(OUTSIDE, plain(&[OPERATOR_LINE]))],
             &[],
             vec![],
         ),
@@ -867,12 +883,60 @@ fn the_sweep_reports_each_unregistered_literal_and_each_miscounted_entry() {
         ),
     ];
     for (case, sources, allow_list, expected) in rows {
-        let sources: Vec<(String, String)> = sources
-            .into_iter()
-            .map(|(file, text)| (file.to_string(), text))
-            .collect();
         assert_eq!(
-            sweep(&sources, &[GROUP_TEXT], allow_list),
+            sweep(&owned(sources), &[GROUP_TEXT], allow_list),
+            expected,
+            "{case}"
+        );
+    }
+}
+
+/// A `<stem>/<name>.rs` spelling no token is swept beside a prompt-bearing `<stem>.rs` it was
+/// split from, and never beside a plain `<stem>.rs` or as a bearing crate root's or `mod.rs`'s
+/// own file.
+#[test]
+fn a_file_split_from_a_prompt_bearing_file_is_swept() {
+    const SPLIT: &str = "crates/x/src/stem/name.rs";
+    type Row = (&'static str, Vec<(&'static str, String)>, Vec<String>);
+    let rows: Vec<Row> = vec![
+        (
+            "beside a prompt-bearing <stem>.rs",
+            vec![
+                ("crates/x/src/stem.rs", bearing(&[])),
+                (SPLIT, plain(&[OPERATOR_LINE])),
+            ],
+            vec![format!(
+                "{SPLIT}:2: {OPERATOR_LINE:?} is in no registry group and no allow-list entry"
+            )],
+        ),
+        (
+            "beside a plain <stem>.rs",
+            vec![
+                ("crates/x/src/stem.rs", plain(&[])),
+                (SPLIT, plain(&[OPERATOR_LINE])),
+            ],
+            vec![],
+        ),
+        (
+            "beside a prompt-bearing lib.rs",
+            vec![
+                ("crates/x/src/lib.rs", bearing(&[])),
+                ("crates/x/src/name.rs", plain(&[OPERATOR_LINE])),
+            ],
+            vec![],
+        ),
+        (
+            "beside a prompt-bearing mod.rs",
+            vec![
+                ("crates/x/src/stem/mod.rs", bearing(&[])),
+                (SPLIT, plain(&[OPERATOR_LINE])),
+            ],
+            vec![],
+        ),
+    ];
+    for (case, sources, expected) in rows {
+        assert_eq!(
+            sweep(&owned(sources), &[GROUP_TEXT], &[]),
             expected,
             "{case}"
         );
