@@ -449,13 +449,15 @@ impl ReapedChild {
     /// [`crate::reap::END_BOUND`], while a process it would reach is a writer: one whose
     /// arguments, read while its pid still names it ([`os_process::arguments_of`]), `writer`
     /// accepts, as a hook or a tool server still writing the spawn's record is, so that write
-    /// finishes before the end. The bound holds whatever OS call a read of arguments waits in:
-    /// processes whose arguments were not read by then are no writers ([`ArgumentReads`]), and an
-    /// end that a read given up before its wait began held throughout it says so. A main that
-    /// still runs is ended at once with all it started, as a stop ends it. A watched tree whose
-    /// main has exited signals nothing, and answers what the main left running as never signalled
-    /// ([`crate::reap::end_watched`]). Answers what the end signalled and what it left
-    /// ([`ReapedChild::end`]).
+    /// finishes before the end. A process once read as a writer is waited for until it has exited
+    /// ([`crate::reap::running`]), though its arguments can no longer be read once its exit has
+    /// begun, so the end never names a writer that was still exiting. The bound holds whatever OS
+    /// call a read of arguments waits in: processes whose arguments were not read by then are no
+    /// writers ([`ArgumentReads`]), and an end that a read given up before its wait began held
+    /// throughout it says so. A main that still runs is ended at once with all it started, as a
+    /// stop ends it. A watched tree whose main has exited signals nothing, and answers what the
+    /// main left running as never signalled ([`crate::reap::end_watched`]). Answers what the end
+    /// signalled and what it left ([`ReapedChild::end`]).
     pub fn finish(self, writer: Option<&IsWriter<'_>>) -> EndReport {
         self.finish_with(writer, &ARGUMENTS, reap::END_BOUND)
     }
@@ -473,11 +475,20 @@ impl ReapedChild {
             if matches!(self.try_wait(), Ok(Some(_))) {
                 let began = Instant::now();
                 let deadline = began + bound;
+                let mut writers: Vec<Identity> = Vec::new();
                 reap::poll_until(deadline, || {
-                    match reads.of(self.hold.members(&mut self.child), deadline) {
+                    let members = self.hold.members(&mut self.child);
+                    match reads.of(members.clone(), deadline) {
                         Ok(arguments) => {
                             unread = None;
-                            !arguments.iter().flatten().any(|words| writer(words))
+                            writers.retain(reap::running);
+                            for (member, words) in members.iter().zip(&arguments) {
+                                if words.as_deref().is_some_and(writer) && !writers.contains(member)
+                                {
+                                    writers.push(*member);
+                                }
+                            }
+                            writers.is_empty()
                         }
                         Err(Unread::Held(since)) => {
                             unread = (since < began).then(|| ARGUMENTS_HELD.to_string());
@@ -755,6 +766,7 @@ mod tests {
     use super::*;
     use crate::test_support::{wait_until, Reading, Witness};
     use std::os::unix::process::ExitStatusExt;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// The fixture shell `body` (`Witness::script`), started under `witness` as a watched tree.
     fn watched(witness: &Witness, body: &str) -> ReapedChild {
@@ -906,15 +918,23 @@ mod tests {
     /// A hold that names `member` among its tree's processes, by a start time one later than its
     /// own where `reused`, as a hold that read the member before another process took its pid
     /// would name it, and whose end signals nothing: the end closes the member's input and waits
-    /// for it, so the member exits on its own while the end runs, and then reaps the main.
+    /// for it, so the member exits on its own while the end runs, and then reaps the main. One
+    /// that `closes_at` a look at its members closes the input at that look instead, so the member
+    /// exits on its own while a finish waits.
     struct EndsBySelf {
         member: Child,
         input: Option<ChildStdin>,
         reused: bool,
+        closes_at: Option<usize>,
+        looks: usize,
     }
 
     impl Hold for EndsBySelf {
         fn members(&mut self, _main: &mut Child) -> Vec<Identity> {
+            self.looks += 1;
+            if self.closes_at == Some(self.looks) {
+                drop(self.input.take());
+            }
             let pid = self.member.id();
             os_process::start_time(pid)
                 .map(|start| Identity {
@@ -949,6 +969,8 @@ mod tests {
                 member,
                 input,
                 reused: false,
+                closes_at: None,
+                looks: 0,
             }),
         );
 
@@ -974,6 +996,8 @@ mod tests {
                 member,
                 input,
                 reused: true,
+                closes_at: None,
+                looks: 0,
             }),
         );
         assert!(
@@ -990,6 +1014,81 @@ mod tests {
             (true, EndReport::default()),
             "the finish took {elapsed:?}"
         );
+    }
+
+    /// Answers a writer's arguments at the first read `reads` counts and none after, as the
+    /// arguments of a writer whose exit has begun can no longer be read.
+    fn fading(reads: &AtomicUsize) -> Option<Vec<String>> {
+        (reads.fetch_add(1, Ordering::SeqCst) == 0).then(|| vec!["a writer".to_string()])
+    }
+
+    /// Reads that fade ([`fading`]) for the row whose writer runs on; each row counts its own, so
+    /// no other row takes its first read.
+    static FADES_WHILE_IT_RUNS: ArgumentReads = ArgumentReads {
+        read: |_| {
+            static READS: AtomicUsize = AtomicUsize::new(0);
+            fading(&READS)
+        },
+        given_up: Mutex::new(Vec::new()),
+    };
+
+    /// Reads that fade ([`fading`]) for the row whose writer exits.
+    static FADES_AND_EXITS: ArgumentReads = ArgumentReads {
+        read: |_| {
+            static READS: AtomicUsize = AtomicUsize::new(0);
+            fading(&READS)
+        },
+        given_up: Mutex::new(Vec::new()),
+    };
+
+    /// A finish for any writer of a tree whose main has exited, held by an [`EndsBySelf`] whose
+    /// member reads through `reads` as a writer once and then as unreadable, and whose input it
+    /// closes at the look `closes_at` where given: the finish waits out its bound only where
+    /// `waited_out`, and its end names nothing.
+    fn finishes_a_fading_writer(
+        reads: &'static ArgumentReads,
+        closes_at: Option<usize>,
+        waited_out: bool,
+    ) {
+        let bound = Duration::from_secs(1);
+        let mut member = Command::new("cat")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn a member that exits at its input's end");
+        let input = member.stdin.take();
+        let main = Command::new("true").spawn().expect("spawn the main");
+        let mut tree = ReapedChild::holding(
+            main,
+            Box::new(EndsBySelf {
+                member,
+                input,
+                reused: false,
+                closes_at,
+                looks: 0,
+            }),
+        );
+        assert!(
+            wait_until(|| matches!(tree.try_wait(), Ok(Some(_)))),
+            "the main exits"
+        );
+        let started = Instant::now();
+
+        let report = tree.finish_with(Some(&|_: &[String]| true), reads, bound);
+
+        let elapsed = started.elapsed();
+        assert_eq!(
+            (elapsed >= bound, elapsed < bound * 3, report),
+            (waited_out, true, EndReport::default()),
+            "the finish took {elapsed:?}"
+        );
+    }
+
+    crate::test_cases! {
+        // The member never exits on its own, so the finish waits out its bound for it.
+        a_writer_whose_arguments_can_no_longer_be_read_is_waited_for_while_it_runs:
+            finishes_a_fading_writer(&FADES_WHILE_IT_RUNS, None, true);
+        a_writer_whose_arguments_can_no_longer_be_read_is_waited_for_until_it_exits:
+            finishes_a_fading_writer(&FADES_AND_EXITS, Some(3), false);
     }
 
     /// A gate a read of arguments waits at, as a read of a process stuck in the kernel waits on
