@@ -609,6 +609,29 @@ const LEAF_REGIONS: &[(&str, &[&str])] = &[
             "gate_failure_cause",
         ],
     ),
+    (
+        "crates/rigger-conductor/src/conductor/prompt_context.rs",
+        &[
+            "build_system_prompt",
+            "ground_query",
+            "implementer_agent",
+            "plan_protocol",
+            "grounded_blast_radius",
+            "grounded_blast_radius_stamped",
+            "grounded_blast_radius_at",
+            "graph_tiered",
+            "grounded_seed",
+            "record_blast_radius",
+            "build_prompt",
+            "build_review_prompt",
+            "review_base_prompt",
+            "review_gate_evidence",
+            "build_prompt_with_failure",
+            "seeded_subgraph",
+            "review_resume_task",
+            "graph_context",
+        ],
+    ),
 ];
 
 /// Every way the [`LEAF_REGIONS`]-shaped `regions` under `root` are not child modules of the
