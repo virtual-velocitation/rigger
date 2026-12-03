@@ -688,6 +688,23 @@ const LEAF_REGIONS: &[(&str, &[&str])] = &[
             "reusable_approve",
         ],
     ),
+    (
+        "crates/rigger-conductor/src/conductor/planning.rs",
+        &[
+            "spec_defect_lesson_key",
+            "spec_defect_key",
+            "PROPOSAL_CHOOSER",
+            "dag_unit_blast_radii",
+            "re_plan",
+            "re_plan_proposed",
+            "run_plan_critique_gate",
+            "plan_critique_loop",
+            "stopped_on_spec_defect",
+            "harvest_proposed",
+            "resolve_served_criterion",
+            "part_coverage",
+        ],
+    ),
 ];
 
 /// Every way the [`LEAF_REGIONS`]-shaped `regions` under `root` are not child modules of the
