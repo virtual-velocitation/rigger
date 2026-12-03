@@ -13,8 +13,9 @@
 //!     `UnitEscalated` clears `resumed` back to `None`.
 //!   - `blocker.rs`'s own `mod tests` proves `classify` renders the grant and that it
 //!     overrides the raw status kind, and that a re-escalation reads plain again.
-//!   - `conductor.rs`'s own `mod tests` proves the WIDENED BOUND itself (private
-//!     `RunCtx::max_retries_for`, unreachable outside the crate): a granted unit gets
+//!   - `conductor.rs`'s own `mod tests` proves the WIDENED BOUND itself
+//!     (`RunCtx::max_retries_for`, private to the `conductor` module in
+//!     `conductor/attempts.rs` and unreachable outside the crate): a granted unit gets
 //!     exactly its extra attempts, keyed per-unit, never lowering the plain bound.
 //!
 //! And `tests/cli.rs` ALREADY drives the compiled binary end to end for the command's own
@@ -55,7 +56,8 @@
 //! the public `rigger::dash::build_state` API, against real on-disk SQLite stores.
 //!
 //! NOT OWNED HERE: the widened-bound arithmetic itself (`max_retries_for`'s `max(...)`,
-//! private to `conductor.rs` and exhaustively covered by its own colocated tests), and the
+//! private to the `conductor` module in `conductor/attempts.rs` and exhaustively covered by
+//! the conductor's own tests), and the
 //! full real-git-worktree re-park lifecycle (`tests/cli.rs`'s own end-to-end happy path
 //! already drives that through a real escalation). This file only proves that whatever a
 //! `UnitResumed` fact says reaches an operator - on EITHER surface - correctly and safely,
