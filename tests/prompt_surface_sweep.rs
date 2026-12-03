@@ -3,18 +3,19 @@
 //! message or tool output, and every such literal of a crate's `prompt_surface` module is carried
 //! by a registry group.
 //!
-//! The swept files are every `.rs` file under `crates/` and `src/` the shared production-boundary
-//! reader keeps, each read through its cut. A file is prompt-bearing when a line of that
-//! production text whose first non-blank characters are not `//` spells `SpawnOpts`, `SpawnHost`
-//! or `prompt_surface`, so a new file touching the spawn surface or the registry is swept with no
-//! edit here. Beside that token rule, a file split from a prompt-bearing file is swept: a
-//! `<dir>/<stem>/<name>.rs` is swept when `<dir>/<stem>.rs` is prompt-bearing, so text moved into
-//! a child module keeps its sweep; a crate root's or a `mod.rs`'s own files never take that path
-//! form. A literal (escaped, raw or byte, line continuations joined) qualifies by shape alone, and
-//! it is registered when the text of a group `rigger::prompt_surface::all_groups()` returns
-//! contains it. Every other qualifying literal outside a `prompt_surface` module is in
-//! [`ALLOW_LIST`], one prefix entry per literal; a qualifying module literal no group carries fails
-//! whatever the list holds.
+//! The sweep reads every `.rs` file under `crates/` and `src/` the shared production-boundary
+//! reader keeps, each through its cut, and sweeps the prompt-bearing ones. A file is
+//! prompt-bearing by its tokens when a line of that production text whose first non-blank
+//! characters are not `//` spells `SpawnOpts`, `SpawnHost` or `prompt_surface`, so a new file
+//! touching the spawn surface or the registry is swept with no edit here. A file split from a file
+//! that is prompt-bearing by its tokens is prompt-bearing too: a child module file
+//! `<dir>/<stem>/<name>.rs` is when `<dir>/<stem>.rs` is prompt-bearing by its tokens, so text
+//! moved into it keeps its sweep; a child spelled `<dir>/<stem>/<name>/mod.rs` is not, and a crate
+//! root's or a `mod.rs`'s own files never take that path form. A literal (escaped, raw or byte,
+//! line continuations joined) qualifies by shape alone, and it is registered when the text of a
+//! group `rigger::prompt_surface::all_groups()` returns contains it. Every other qualifying literal
+//! outside a `prompt_surface` module is in [`ALLOW_LIST`], one prefix entry per literal; a
+//! qualifying module literal no group carries fails whatever the list holds.
 
 use crate::common::fixtures::production_files;
 use crate::common::repo::{repo_root, rs_files_under};
@@ -789,7 +790,7 @@ fn the_sweep_reports_each_unregistered_literal_and_each_miscounted_entry() {
             vec![],
         ),
         (
-            "a file spelling no token is not swept",
+            "a file spelling no token and split from no prompt-bearing file is not swept",
             vec![(OUTSIDE, plain(&[OPERATOR_LINE]))],
             &[],
             vec![],
@@ -960,7 +961,8 @@ fn a_file_split_from_a_prompt_bearing_file_is_swept() {
 
 // --- the sweep ---
 
-/// The tokens a prompt-bearing file's production text spells on a code line.
+/// The tokens whose spelling on a code line of a file's production text makes the file
+/// prompt-bearing by its tokens.
 const TOKENS: [&str; 3] = ["SpawnOpts", "SpawnHost", "prompt_surface"];
 
 /// The fewest characters a qualifying literal holds.
@@ -1071,8 +1073,8 @@ fn prompt_bearing(text: &str) -> bool {
         .any(|line| !is_comment_line(line) && TOKENS.iter().any(|token| line.contains(token)))
 }
 
-/// Whether `file`, a `<dir>/<stem>/<name>.rs`, was split from a prompt-bearing `<dir>/<stem>.rs`
-/// among `sources`.
+/// Whether `file`, a `<dir>/<stem>/<name>.rs`, was split from a `<dir>/<stem>.rs` among `sources`
+/// that is prompt-bearing by its tokens.
 fn split_from_prompt_bearing(file: &str, sources: &[(String, String)]) -> bool {
     file.rsplit_once('/').is_some_and(|(dir, _)| {
         let stem = format!("{dir}.rs");
