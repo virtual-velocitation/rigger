@@ -26350,7 +26350,7 @@ fn the_swap_to_front_prioritizes_a_genuine_error_at_a_non_zero_chunk_index() {
     // sdet-u1c1-r3-swap-index-independence-never-exercised (upheld by mutation:
     // adv2-u1c1-r4-swap-index-independence-upheld-by-mutation): round 3's whole point
     // was that `run_review_agents_concurrently`'s swap-to-front
-    // (conductor.rs:`chunk_results.swap(0, pos)`) prioritizes a genuine terminal error
+    // (review.rs:`chunk_results.swap(0, pos)`) prioritizes a genuine terminal error
     // over a parked sibling REGARDLESS OF INDEX - but every test up to
     // this point only ever exercised the trivial `pos == 0` case (the genuine error
     // already at the front, where the swap is a no-op). Neutralizing the swap entirely
@@ -42729,7 +42729,7 @@ fn a_downstream_stage_needing_the_fan_out_template_stays_unready_until_every_mem
     // ABSENT from this second fixture entirely - exactly the state
     // `harvest_proposed`'s `stages.remove(&owner)` supersede fold leaves - and a
     // differently-named "u1-new" owns "c1" instead, exactly as `harvest_proposed`
-    // stamps a superseding proposal with the SAME criterion_id (conductor.rs
+    // stamps a superseding proposal with the SAME criterion_id (planning.rs
     // `criterion_id: resolved_criterion_id`). The needs edge must track "c1"'s
     // CURRENT live owner, not any unit id `fanout_criteria` was ever built against
     // (it was never built against a unit id at all).

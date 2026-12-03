@@ -587,7 +587,7 @@ impl RunCtx<'_> {
             // PLAN-EPISODE IDENTITY, the authoritative source (spec 72 round-2 REJECT
             // fix: f-c1-episode-writeside-unwired / sdet-c1-episode-writeside-unwired-
             // test-blindspot / adv-u72c1-writeside-unwired-independently-confirmed).
-            // `render_plan_protocol` (below) never asks the planner to echo an `episode` value in
+            // `render_plan_protocol` never asks the planner to echo an `episode` value in
             // its UnitProposed JSON, so trusting `u.episode` from the DATA payload alone
             // left every REAL planner proposal's episode permanently empty - every real
             // proposal shared rank 0 and THE SUPERSEDE RULE could never fire in

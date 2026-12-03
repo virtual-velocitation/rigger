@@ -289,8 +289,8 @@ fn baseline_only_cfg(gate_run: &str, max_retries: u32, repo: &Path) -> Config {
 
 /// A `plan -> plan-critique -> implement` workflow (mirrors `tests/replan_episode_identity.
 /// rs`'s `two_episode_cfg`): the planner's `UnitProposed` is harvested by the REAL
-/// `harvest_proposed` (src/conductor.rs), which resolves its criterion via
-/// `resolve_served_criterion` (8650) and, on a match, supersedes the deterministic baseline
+/// `harvest_proposed` (src/conductor/planning.rs), which resolves its criterion via
+/// `resolve_served_criterion` and, on a match, supersedes the deterministic baseline
 /// `deps.criteria` would otherwise have synthesized for the same criterion - so the
 /// planner-proposed unit alone survives to run, carrying the SAME `criterion_stable_id` a
 /// completely separate call site computed.
