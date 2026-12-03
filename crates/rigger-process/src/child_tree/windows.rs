@@ -578,7 +578,7 @@ mod tests {
     // Experiment, not for merging: the test above, looped, counting the ends that named a process.
     #[test]
     fn jobbed_finish_loop() {
-        const RUNS: usize = 200;
+        const RUNS: usize = 1000;
         let mut non_empty = 0;
         for iteration in 0..RUNS {
             eprintln!("exp iteration {iteration}");
