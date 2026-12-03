@@ -338,11 +338,49 @@ const DOMAIN_SRC: &str = "crates/rigger-domain/src";
 
 /// Whether `text` declares an item named `item`.
 fn declares(text: &str, item: &str) -> bool {
-    regex::Regex::new(&format!(
-        r"\b(struct|enum|trait|type|fn|const|static|mod)\s+{item}\b"
-    ))
-    .unwrap()
-    .is_match(text)
+    declares_as(text, "struct|enum|trait|type|fn|const|static|mod", item)
+}
+
+/// Whether `text` declares an item named `item` as one of the `|`-separated `kinds`, under any
+/// prefix.
+fn declares_as(text: &str, kinds: &str, item: &str) -> bool {
+    regex::Regex::new(&format!(r"\b({kinds})\s+{item}\b"))
+        .unwrap()
+        .is_match(text)
+}
+
+/// The conductor's source, whose leaf regions [`LEAF_REGIONS`] lists.
+const CONDUCTOR_RS: &str = "crates/rigger-conductor/src/conductor.rs";
+
+/// Each leaf region of the conductor that is its own child module, `(module path, names)`: the
+/// region's free items and `RunCtx` methods, never a moved type's own methods.
+const LEAF_REGIONS: &[(&str, &[&str])] = &[(
+    "crates/rigger-conductor/src/conductor/lessons.rs",
+    &["emit_lesson", "record_lesson"],
+)];
+
+#[test]
+fn each_leaf_region_of_the_conductor_is_its_own_module() {
+    let root = repo_root();
+    let conductor = fs::read_to_string(root.join(CONDUCTOR_RS)).unwrap();
+    let mut misplaced = Vec::new();
+    for &(module, names) in LEAF_REGIONS {
+        let text = fs::read_to_string(root.join(module)).unwrap_or_default();
+        let stem = Path::new(module).file_stem().unwrap().to_str().unwrap();
+        for name in names {
+            if !declares(&text, name) {
+                misplaced.push(format!("{module} does not declare `{name}`"));
+            }
+            // `declares`'s kinds without `trait` and `mod`: `mod <m>;` names a module, not an item.
+            if declares_as(&conductor, "fn|const|static|struct|enum|type", name) {
+                misplaced.push(format!("{CONDUCTOR_RS} still declares `{name}`"));
+            }
+        }
+        if !conductor.lines().any(|line| line == format!("mod {stem};")) {
+            misplaced.push(format!("{CONDUCTOR_RS} does not hold `mod {stem};`"));
+        }
+    }
+    assert_eq!(misplaced, Vec::<String>::new());
 }
 
 /// Every [`DEFERRED_DOMAIN_ITEMS`]-shaped entry under `root` that no longer describes a deferred
