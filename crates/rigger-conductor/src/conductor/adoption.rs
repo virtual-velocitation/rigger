@@ -9,7 +9,7 @@ use super::*;
 /// ([`branch_is_foreign`]). Mirrors
 /// [`adoption_provenance_key`]'s identical scoping rationale: a planner slug carries no
 /// cross-run uniqueness guarantee, so the quarantine record must resolve by the content's
-/// real identity, never the bare id alone. The `quarantined:` infix carries no `/gate:`
+/// real identity, never the bare id alone. The `/quarantined` suffix carries no `/gate:`
 /// substring, so [`unit_of_gate_key`] never mis-parses it as a gate key.
 pub(super) fn quarantine_record_key(unit: &str, criterion_id: &str, spec: &str) -> String {
     format!("{unit}/{criterion_id}/{spec}/quarantined")
@@ -153,8 +153,9 @@ impl RunCtx<'_> {
     /// wholly unrelated (criterion, spec) can coincidentally reuse the same literal
     /// name. The `branch_exists` check below used to trust that unconditionally as "this
     /// unit's own prior work" - but `stage_worktree`'s own later `Worktree::create` call
-    /// (its own `branch_exists` fallback, src/worktree.rs) then checks out and reuses
-    /// whatever REAL content sits on that name, with no criterion/spec check of its own:
+    /// (its own `branch_exists` fallback, crates/rigger-worktree-git/src/worktree.rs) then
+    /// checks out and reuses whatever REAL content sits on that name, with no criterion/spec
+    /// check of its own:
     /// real cross-spec content contamination that never shows up as a wrong
     /// `adopted_from` (which correctly reads `Null` the whole time - this is not an
     /// adoption at all, sanctioned or otherwise). [`branch_owner`] answers WHOSE

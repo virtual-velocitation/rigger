@@ -473,7 +473,7 @@ fn compensation_queued_key(triggerer: &str, target: &str, attempt: u32) -> Strin
 /// forever (arch-u88c2-r4-recorded-adoption-bare-id-crosses-specs,
 /// adv-u88c2-r4-independently-live-reproduced-bare-id-collision). This mirrors the exact
 /// identity scheme [`prior_criterion_unit`] already uses for its own integrated-exclusion
-/// set. The `adopted-from:` infix carries no `/gate:` substring, so [`unit_of_gate_key`]
+/// set. The `/adopted-from` suffix carries no `/gate:` substring, so [`unit_of_gate_key`]
 /// never mis-parses it as a gate key.
 fn adoption_provenance_key(unit: &str, criterion_id: &str, spec: &str) -> String {
     format!("{unit}/{criterion_id}/{spec}/adopted-from")

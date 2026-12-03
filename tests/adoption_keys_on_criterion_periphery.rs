@@ -1,9 +1,10 @@
 //! Periphery (integration) tests for spec 88, criterion 2 (ADOPTION KEYS ON THE CRITERION):
-//! `RunCtx::adopt_prior_criterion_branch` (src/conductor.rs:8124) and `prior_criterion_unit`
-//! (src/conductor.rs:9814) - a fresh run's planner-proposed unit, naming a DIFFERENT slug
-//! than a prior run's, still continues that prior unit's un-integrated work because the two
-//! units' `criterion_id`s (`criterion_stable_id`, src/conductor.rs:8735 - a position plus a
-//! content hash of the criterion text) match.
+//! `RunCtx::adopt_prior_criterion_branch` (crates/rigger-conductor/src/conductor/adoption.rs)
+//! and `prior_criterion_unit` (crates/rigger-conductor/src/conductor.rs) - a fresh run's
+//! planner-proposed unit, naming a DIFFERENT slug than a prior run's, still continues that
+//! prior unit's un-integrated work because the two units' `criterion_id`s
+//! (`criterion_stable_id`, crates/rigger-domain/src/wave.rs - a position plus a content hash
+//! of the criterion text) match.
 //!
 //! WHAT THE INSIDE-OUT TESTS ARE STRUCTURALLY BLIND TO.
 //!
