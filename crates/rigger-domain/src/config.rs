@@ -17,8 +17,8 @@ use crate::run_at::{RunAt, RunAtMap};
 use crate::spawn::{ReviewKind, STEP_TOKEN_SEPARATOR};
 
 /// The per-project state directory at a project's root (like `.git/`): the declarative
-/// surface (`workflow.yml`, `agents/`, `instructions/`) and every store rigger keeps. The ONE
-/// spelling of that directory name; every path under it is built from this.
+/// surface (`workflow.yml`, `agents/`, `instructions/`, `seat/`) and every store rigger keeps.
+/// The ONE spelling of that directory name; every path under it is built from this.
 pub const RIGGER_DIR: &str = ".rigger";
 
 /// The workflow definition's file under [`RIGGER_DIR`], whose presence marks a directory as a
@@ -28,6 +28,9 @@ pub const WORKFLOW_FILE: &str = "workflow.yml";
 /// The operator instruction layer's directory under [`RIGGER_DIR`]. The ONE spelling of that
 /// directory name.
 pub const INSTRUCTIONS_DIR: &str = "instructions";
+
+/// The seat layer's directory under [`RIGGER_DIR`]. The ONE spelling of that directory name.
+pub const SEAT_DIR: &str = "seat";
 
 #[derive(Debug, thiserror::Error)]
 #[error("config: {0}")]

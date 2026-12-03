@@ -94,21 +94,27 @@ pub fn load_with_gate_requirements(dir: &str) -> Result<LoadedConfig, Error> {
     })
 }
 
-/// Read the operator instruction layer: every `<dir>/.rigger/instructions/*.md` in filename
-/// order, each named by its file stem. The directory's own `README.md` documents the layer and
-/// is not part of it. An absent directory is an empty layer; any other read failure is an
-/// error naming the path, never a silently thinner layer.
+/// Read the operator instruction layer: [`load_layer_dir`] over `<dir>/.rigger/instructions`.
+/// The seat (`.rigger/seat/`) is a separate layer this never reads.
 pub fn load_instructions(dir: &Path) -> Result<Vec<Instruction>, Error> {
-    let ins_dir = dir.join(RIGGER_DIR).join(INSTRUCTIONS_DIR);
-    let entries = match std::fs::read_dir(&ins_dir) {
+    load_layer_dir(&dir.join(RIGGER_DIR).join(INSTRUCTIONS_DIR))
+}
+
+/// Read one text layer's directory, the instruction layer's or the seat's: every
+/// `<layer_dir>/*.md` in filename order, each named by its file stem. The directory's own
+/// [`INSTRUCTIONS_README`] documents the layer and is not part of it, and a file that is not
+/// `.md` is not either. An absent directory is an empty layer; any other read failure is an
+/// error naming the path, never a silently thinner layer.
+pub fn load_layer_dir(layer_dir: &Path) -> Result<Vec<Instruction>, Error> {
+    let entries = match std::fs::read_dir(layer_dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(err(format!("read {}: {e}", ins_dir.display()))),
+        Err(e) => return Err(err(format!("read {}: {e}", layer_dir.display()))),
     };
     let mut files = Vec::new();
     for entry in entries {
         let path = entry
-            .map_err(|e| err(format!("read {}: {e}", ins_dir.display())))?
+            .map_err(|e| err(format!("read {}: {e}", layer_dir.display())))?
             .path();
         let is_md = path.extension().and_then(|x| x.to_str()) == Some("md");
         if is_md && path.file_name().and_then(|x| x.to_str()) != Some(INSTRUCTIONS_README) {
@@ -131,8 +137,8 @@ pub fn load_instructions(dir: &Path) -> Result<Vec<Instruction>, Error> {
         .collect()
 }
 
-/// The file that documents `.rigger/instructions/` (scaffolded by `rigger init`); it
-/// describes the operator layer and is never itself part of it.
+/// The file that documents a layer directory, `.rigger/instructions/` (scaffolded by
+/// `rigger init`) or `.rigger/seat/`; it describes its layer and is never itself part of it.
 pub const INSTRUCTIONS_README: &str = "README.md";
 
 /// Canonicalize definition text for hashing (spec 13, unit 1): normalize CRLF -> LF and
