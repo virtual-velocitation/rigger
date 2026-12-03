@@ -391,6 +391,23 @@ const LEAF_REGIONS: &[(&str, &[&str])] = &[
             "shared_build_cache_paths",
         ],
     ),
+    (
+        "crates/rigger-conductor/src/conductor/events.rs",
+        &[
+            "event_with_meta",
+            "emit",
+            "append_and_fold",
+            "append_and_fold_batch",
+            "stamped",
+            "emit_with_actor",
+            "emit_meta",
+            "emit_agent",
+            "emit_keyed",
+            "emit_keyed_meta",
+            "keyed_event",
+            "emit_keyed_together",
+        ],
+    ),
 ];
 
 #[test]
@@ -875,7 +892,7 @@ fn a_constructor_outside_the_root_is_reported_by_file_and_item() {
 /// `src/cli/dashboard.rs:852`, is reached through its graph open, `src/cli/dashboard.rs:cmd_mcp`
 /// in [`GRAPH_OPENS`]. Spec 124's THE APPENDER AUDIT names the store each one's call reaches.
 const PROJECT_STREAM_APPENDS: &[&str] = &[
-    "crates/rigger-conductor/src/conductor.rs:append_and_fold_batch",
+    "crates/rigger-conductor/src/conductor/events.rs:append_and_fold_batch",
     "crates/rigger-store-sqlite/src/run_store.rs:append_at_head",
     "crates/rigger-store-sqlite/src/run_store.rs:record_rebase",
     "crates/rigger-store-sqlite/src/run_store.rs:start_fresh",
