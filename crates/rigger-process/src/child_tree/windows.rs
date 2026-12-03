@@ -575,6 +575,42 @@ mod tests {
         assert!(ends(&lines), "nothing the tree started holds its output");
     }
 
+    // Experiment, not for merging: the test above, looped, counting the ends that named a process.
+    #[test]
+    fn jobbed_finish_loop() {
+        const RUNS: usize = 200;
+        let mut non_empty = 0;
+        for iteration in 0..RUNS {
+            eprintln!("exp iteration {iteration}");
+            let (mut tree, lines) = jobbed(
+                "start /b cmd /c \"ping -n 3 127.0.0.1 >NUL & echo written u-late-writer\" & echo up",
+            );
+            assert!(read_until(&lines, "up"), "the main is up");
+            let deadline = Instant::now() + BOUND;
+            while matches!(tree.try_wait(), Ok(None)) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(
+                matches!(tree.try_wait(), Ok(Some(_))),
+                "the main exits on its own"
+            );
+            let report = tree.finish(Some(&|arguments: &[String]| {
+                arguments.iter().any(|word| word.contains("u-late-writer"))
+            }));
+            if !report.sent.is_empty() {
+                non_empty += 1;
+            }
+            let written = read_until(&lines, "written");
+            let ended = ends(&lines);
+            eprintln!(
+                "exp iteration {iteration} done: non-empty {} written {written} ends {ended} \
+                 report {report:?}",
+                !report.sent.is_empty()
+            );
+        }
+        eprintln!("exp iterations {RUNS}, with a non-empty sent {non_empty}");
+    }
+
     // The background ping holds the main's output pipe for a minute, so the wait answers within
     // the bound only if the end of the tree ended it.
     #[test]
