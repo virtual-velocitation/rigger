@@ -80,9 +80,6 @@ const ALLOW_LIST: &[Allowed] = &[
             "the plan amendment conflicts with a concurrent {output} chan",
             "speculation winner {attempt} implemented by {}",
             "candidate {attempt} rejected by the adjudicator",
-            "plan-critique re-plan references unknown planner {:?}",
-            "the adjudicator did not approve the decomposition",
-            "plan-critique {gate:?} stopped the run: its {} reject at att",
             "rigger: branch-gc: removing branch {branch:?} - {}",
             "rigger: branch-gc: kept branch {branch:?} - {evidence}",
             "rigger: branch-gc: removed {name:?} - HEAD's history holds i",
@@ -94,7 +91,6 @@ const ALLOW_LIST: &[Allowed] = &[
             "rigger: regenerate conflicting artifacts for {unit}",
             "the code store was not advanced to the landed merge ({e}); t",
             "landing {unit:?} was refused: local content at {} would be o",
-            "same-id refine resolves to a criterion its unit does not ser",
             "conductor invariant violated: fan-out unit '{name}' has an e",
             "conductor invariant violated: fan-out unit '{name}' (an unma",
             "{}: the session ended without handing over (no {AUTHOR_HANDO",
@@ -115,8 +111,6 @@ const ALLOW_LIST: &[Allowed] = &[
             "on tracked changes that are unreadable ({e})",
             "the gate began {why}, so its result addresses no commit and ",
             "unit {:?} escalated: all {width} speculation candidates fail",
-            "plan-critique {gate_name:?} escalated after {attempts} attem",
-            "unmatched-proposal: proposed unit {} maps to no baseline cri",
         ],
     ),
     (
@@ -156,6 +150,24 @@ const ALLOW_LIST: &[Allowed] = &[
             "skipped: gate {gid:?} inputs {:?} do not intersect the unit'",
             "skipped: gate {gid:?} declares post_merge: false, so it judg",
             "{why_rerun}cache-hit: gate {gid:?} was proven green at log p",
+        ],
+    ),
+    (
+        "crates/rigger-conductor/src/conductor/planning.rs",
+        OperatorMessage,
+        &[
+            "plan-critique re-plan references unknown planner {:?}",
+            "the adjudicator did not approve the decomposition",
+            "plan-critique {gate:?} stopped the run: its {} reject at att",
+            "same-id refine resolves to a criterion its unit does not ser",
+        ],
+    ),
+    (
+        "crates/rigger-conductor/src/conductor/planning.rs",
+        ToolOutput,
+        &[
+            "plan-critique {gate_name:?} escalated after {attempts} attem",
+            "unmatched-proposal: proposed unit {} maps to no baseline cri",
         ],
     ),
     (

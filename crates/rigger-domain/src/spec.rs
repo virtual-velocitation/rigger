@@ -8,7 +8,7 @@
 /// (`criterion_block_boundary`) - continuation lines, including a nested sub-bullet, have
 /// their leading indentation stripped and are joined onto the first line with single spaces
 /// (spec 80's JOINING RULE). This is load-bearing: `resolve_served_criterion`
-/// (src/conductor.rs) canonicalizes every proposal's coverage to exactly this text, so a
+/// (src/conductor/planning.rs) canonicalizes every proposal's coverage to exactly this text, so a
 /// criterion's continuation lines - most commonly an OWNS/exclusion sentence, per this
 /// repo's own Done-when convention - must survive extraction whole or every downstream
 /// consumer (unit titles, the grounding query, `UnitStarted.spec_criterion`, plan-critique's
