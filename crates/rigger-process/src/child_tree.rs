@@ -449,13 +449,15 @@ impl ReapedChild {
     /// [`crate::reap::END_BOUND`], while a process it would reach is a writer: one whose
     /// arguments, read while its pid still names it ([`os_process::arguments_of`]), `writer`
     /// accepts, as a hook or a tool server still writing the spawn's record is, so that write
-    /// finishes before the end. The bound holds whatever OS call a read of arguments waits in:
-    /// processes whose arguments were not read by then are no writers ([`ArgumentReads`]), and an
-    /// end that a read given up before its wait began held throughout it says so. A main that
-    /// still runs is ended at once with all it started, as a stop ends it. A watched tree whose
-    /// main has exited signals nothing, and answers what the main left running as never signalled
-    /// ([`crate::reap::end_watched`]). Answers what the end signalled and what it left
-    /// ([`ReapedChild::end`]).
+    /// finishes before the end. A process once read as a writer is waited for until it has exited
+    /// ([`crate::reap::running`]), though its arguments can no longer be read once its exit has
+    /// begun, so the end never names a writer that was still exiting. The bound holds whatever OS
+    /// call a read of arguments waits in: processes whose arguments were not read by then are no
+    /// writers ([`ArgumentReads`]), and an end that a read given up before its wait began held
+    /// throughout it says so. A main that still runs is ended at once with all it started, as a
+    /// stop ends it. A watched tree whose main has exited signals nothing, and answers what the
+    /// main left running as never signalled ([`crate::reap::end_watched`]). Answers what the end
+    /// signalled and what it left ([`ReapedChild::end`]).
     pub fn finish(self, writer: Option<&IsWriter<'_>>) -> EndReport {
         self.finish_with(writer, &ARGUMENTS, reap::END_BOUND)
     }
@@ -473,11 +475,20 @@ impl ReapedChild {
             if matches!(self.try_wait(), Ok(Some(_))) {
                 let began = Instant::now();
                 let deadline = began + bound;
+                let mut writers: Vec<Identity> = Vec::new();
                 reap::poll_until(deadline, || {
-                    match reads.of(self.hold.members(&mut self.child), deadline) {
+                    let members = self.hold.members(&mut self.child);
+                    match reads.of(members.clone(), deadline) {
                         Ok(arguments) => {
                             unread = None;
-                            !arguments.iter().flatten().any(|words| writer(words))
+                            writers.retain(reap::running);
+                            for (member, words) in members.iter().zip(&arguments) {
+                                if words.as_deref().is_some_and(writer) && !writers.contains(member)
+                                {
+                                    writers.push(*member);
+                                }
+                            }
+                            writers.is_empty()
                         }
                         Err(Unread::Held(since)) => {
                             unread = (since < began).then(|| ARGUMENTS_HELD.to_string());
