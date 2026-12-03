@@ -698,10 +698,10 @@ impl Grounder for Symbols {
         if terms.is_empty() {
             return none;
         }
-        // Ranked by intent (spec 92 criterion 3): exact-name match first, then the rarest
-        // matching token, then definition-over-reference - NOT deduplicated by entity (that is
-        // `ground_ranked`'s page-shape concern), so this stays the SAME row-per-location
-        // contract `grounded_seed` (conductor.rs) relies on for prompt-seed file diversity.
+        // Ranked by intent (spec 92 criterion 3): exact-name match first, then the rarest matching
+        // token, then definition-over-reference - NOT deduplicated by entity (that is
+        // `ground_ranked`'s page-shape concern), so this stays the SAME row-per-location contract
+        // `grounded_seed` (conductor/prompt_context.rs) relies on for prompt-seed file diversity.
         let ((rows, tests_hidden, withheld), mut label) = self.read_labelled(|sight| {
             let hits = scored_hits(sight, &terms);
             let hidden = hidden_test_hits(&hits, tests);
