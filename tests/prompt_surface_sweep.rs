@@ -3,15 +3,19 @@
 //! message or tool output, and every such literal of a crate's `prompt_surface` module is carried
 //! by a registry group.
 //!
-//! The swept files are every `.rs` file under `crates/` and `src/` the shared production-boundary
-//! reader keeps, each read through its cut. A file is prompt-bearing when a line of that
-//! production text whose first non-blank characters are not `//` spells `SpawnOpts`, `SpawnHost`
-//! or `prompt_surface`, so a new file touching the spawn surface or the registry is swept with no
-//! edit here. A literal (escaped, raw or byte, line continuations joined) qualifies by shape
-//! alone, and it is registered when the text of a group `rigger::prompt_surface::all_groups()`
-//! returns contains it. Every other qualifying literal outside a `prompt_surface` module is in
-//! [`ALLOW_LIST`], one prefix entry per literal; a qualifying module literal no group carries fails
-//! whatever the list holds.
+//! The sweep reads every `.rs` file under `crates/` and `src/` the shared production-boundary
+//! reader keeps, each through its cut, and sweeps the prompt-bearing ones. A file is
+//! prompt-bearing by its tokens when a line of that production text whose first non-blank
+//! characters are not `//` spells `SpawnOpts`, `SpawnHost` or `prompt_surface`, so a new file
+//! touching the spawn surface or the registry is swept with no edit here. A file split from a file
+//! that is prompt-bearing by its tokens is prompt-bearing too: a child module file
+//! `<dir>/<stem>/<name>.rs` is when `<dir>/<stem>.rs` is prompt-bearing by its tokens, so text
+//! moved into it keeps its sweep; a child spelled `<dir>/<stem>/<name>/mod.rs` is not, and a crate
+//! root's or a `mod.rs`'s own files never take that path form. A literal (escaped, raw or byte,
+//! line continuations joined) qualifies by shape alone, and it is registered when the text of a
+//! group `rigger::prompt_surface::all_groups()` returns contains it. Every other qualifying literal
+//! outside a `prompt_surface` module is in [`ALLOW_LIST`], one prefix entry per literal; a
+//! qualifying module literal no group carries fails whatever the list holds.
 
 use crate::common::fixtures::production_files;
 use crate::common::repo::{repo_root, rs_files_under};
@@ -58,21 +62,14 @@ const ALLOW_LIST: &[Allowed] = &[
             "wip({}): tree of speculation lane {lane}, which git refused",
             "rigger: left speculation lane {lane} of {} in its worktree a",
             "rigger: kept the worktree at {} (branch {}): {}",
-            "{MISMATCH_MARKER}stage {stage:?} {tier} {agent:?} returned N",
             "{DEGENERATE_MARKER}stage {stage:?} {tier} {agent:?} returned",
             "Recover by re-driving the reviewer and recording a SUBSTANTI",
             "stage {stage:?} {tier} {agent:?}: the reviewer exited with n",
             "{MISMATCH_MARKER}stage {stage:?} {tier} {agent:?}: the revie",
             "Its spawn was {id:?}: recover by recording the reviewer's ve",
-            "{PLAN_LANDING_MARKER}unit {unit:?}: landing its plan-stage c",
-            "{INFRA_MARKER}infra: unit {unit:?} failed on infrastructure ",
-            "{INFRA_MARKER}infra: unit {unit:?}'s author session ended wi",
-            "It ended so {misses} {times}. Each infra-retry mark records ",
             "a critique gate is detected only when a producer exists",
             "rigger: the gate request channel failed: {e}",
             "amend the spec and relaunch: plan-critique found a spec defe",
-            "an append of this run's keyed events on {STREAM:?} recorded ",
-            "{lost} of the {handed} it was handed were not recorded",
             "{reason}; to continue, amend the spec or the workflow until ",
             "a running stage always reports before the wave ends",
             "stage {name:?} failed in its wave: {msg}",
@@ -100,7 +97,6 @@ const ALLOW_LIST: &[Allowed] = &[
             "rigger: regenerate conflicting artifacts for {unit}",
             "the code store was not advanced to the landed merge ({e}); t",
             "landing {unit:?} was refused: local content at {} would be o",
-            "{LAND_REFUSED_MARKER}unit {unit:?}: landing refused for loca",
             "same-id refine resolves to a criterion its unit does not ser",
             "approve reused from {key}: tree unchanged since {sha}",
             "conductor invariant violated: fan-out unit '{name}' has an e",
@@ -130,12 +126,32 @@ const ALLOW_LIST: &[Allowed] = &[
             "{why_rerun}cache-hit: gate {gid:?} was proven green at log p",
             "For the operator: review of unit {unit:?} at attempt {attemp",
             "a review round left unit {unit:?}'s worktree as residue afte",
-            "unit {:?} escalated after {attempts} attempts; {why}",
-            "unit {:?} attempt {} was refused: {refusal}",
             "unit {:?} escalated: all {width} speculation candidates fail",
             "review stage {:?} escalated after {attempts} attempts; {why}",
             "plan-critique {gate_name:?} escalated after {attempts} attem",
             "unmatched-proposal: proposed unit {} maps to no baseline cri",
+        ],
+    ),
+    (
+        "crates/rigger-conductor/src/conductor/attempts.rs",
+        ToolOutput,
+        &[
+            "unit {:?} escalated after {attempts} attempts; {why}",
+            "unit {:?} attempt {} was refused: {refusal}",
+        ],
+    ),
+    (
+        "crates/rigger-conductor/src/conductor/faults.rs",
+        OperatorMessage,
+        &[
+            "{MISMATCH_MARKER}stage {stage:?} {tier} {agent:?} returned N",
+            "{PLAN_LANDING_MARKER}unit {unit:?}: landing its plan-stage c",
+            "{INFRA_MARKER}infra: unit {unit:?} failed on infrastructure ",
+            "{INFRA_MARKER}infra: unit {unit:?}'s author session ended wi",
+            "It ended so {misses} {times}. Each infra-retry mark records ",
+            "an append of this run's keyed events on {STREAM:?} recorded ",
+            "{lost} of the {handed} it was handed were not recorded",
+            "{LAND_REFUSED_MARKER}unit {unit:?}: landing refused for loca",
         ],
     ),
     (
@@ -699,12 +715,31 @@ const MODULE: &str = "crates/x/src/prompt_surface.rs";
 /// A swept file whose name only ends like a module's.
 const NAMED_LIKE: &str = "src/cli/my_prompt_surface.rs";
 
+/// `sources`, `(file, text)`, each file path owned as the sweep reads it.
+fn owned(sources: Vec<(&str, String)>) -> Vec<(String, String)> {
+    sources
+        .into_iter()
+        .map(|(file, text)| (file.to_string(), text))
+        .collect()
+}
+
+/// A source whose line 1 is `first`, holding `literals` one per line from line 2.
+fn holding(first: &str, literals: &[&str]) -> String {
+    literals
+        .iter()
+        .fold(format!("{first}\n"), |source, literal| {
+            format!("{source}const _: &str = \"{literal}\";\n")
+        })
+}
+
 /// A prompt-bearing source holding `literals` one per line from line 2.
 fn bearing(literals: &[&str]) -> String {
-    literals.iter().fold(
-        "use crate::spawn::SpawnOpts;\n".to_string(),
-        |source, literal| format!("{source}const _: &str = \"{literal}\";\n"),
-    )
+    holding("use crate::spawn::SpawnOpts;", literals)
+}
+
+/// A source spelling no token, holding `literals` one per line from line 2.
+fn plain(literals: &[&str]) -> String {
+    holding("fn f() {}", literals)
 }
 
 #[test]
@@ -755,11 +790,8 @@ fn the_sweep_reports_each_unregistered_literal_and_each_miscounted_entry() {
             vec![],
         ),
         (
-            "a file spelling no token is not swept",
-            vec![(
-                OUTSIDE,
-                format!("fn f() {{}}\nconst _: &str = \"{OPERATOR_LINE}\";\n"),
-            )],
+            "a file spelling no token and split from no prompt-bearing file is not swept",
+            vec![(OUTSIDE, plain(&[OPERATOR_LINE]))],
             &[],
             vec![],
         ),
@@ -867,12 +899,60 @@ fn the_sweep_reports_each_unregistered_literal_and_each_miscounted_entry() {
         ),
     ];
     for (case, sources, allow_list, expected) in rows {
-        let sources: Vec<(String, String)> = sources
-            .into_iter()
-            .map(|(file, text)| (file.to_string(), text))
-            .collect();
         assert_eq!(
-            sweep(&sources, &[GROUP_TEXT], allow_list),
+            sweep(&owned(sources), &[GROUP_TEXT], allow_list),
+            expected,
+            "{case}"
+        );
+    }
+}
+
+/// A `<stem>/<name>.rs` spelling no token is swept beside a prompt-bearing `<stem>.rs` it was
+/// split from, and never beside a plain `<stem>.rs` or as a bearing crate root's or `mod.rs`'s
+/// own file.
+#[test]
+fn a_file_split_from_a_prompt_bearing_file_is_swept() {
+    const SPLIT: &str = "crates/x/src/stem/name.rs";
+    type Row = (&'static str, Vec<(&'static str, String)>, Vec<String>);
+    let rows: Vec<Row> = vec![
+        (
+            "beside a prompt-bearing <stem>.rs",
+            vec![
+                ("crates/x/src/stem.rs", bearing(&[])),
+                (SPLIT, plain(&[OPERATOR_LINE])),
+            ],
+            vec![format!(
+                "{SPLIT}:2: {OPERATOR_LINE:?} is in no registry group and no allow-list entry"
+            )],
+        ),
+        (
+            "beside a plain <stem>.rs",
+            vec![
+                ("crates/x/src/stem.rs", plain(&[])),
+                (SPLIT, plain(&[OPERATOR_LINE])),
+            ],
+            vec![],
+        ),
+        (
+            "beside a prompt-bearing lib.rs",
+            vec![
+                ("crates/x/src/lib.rs", bearing(&[])),
+                ("crates/x/src/name.rs", plain(&[OPERATOR_LINE])),
+            ],
+            vec![],
+        ),
+        (
+            "beside a prompt-bearing mod.rs",
+            vec![
+                ("crates/x/src/stem/mod.rs", bearing(&[])),
+                (SPLIT, plain(&[OPERATOR_LINE])),
+            ],
+            vec![],
+        ),
+    ];
+    for (case, sources, expected) in rows {
+        assert_eq!(
+            sweep(&owned(sources), &[GROUP_TEXT], &[]),
             expected,
             "{case}"
         );
@@ -881,7 +961,8 @@ fn the_sweep_reports_each_unregistered_literal_and_each_miscounted_entry() {
 
 // --- the sweep ---
 
-/// The tokens a prompt-bearing file's production text spells on a code line.
+/// The tokens whose spelling on a code line of a file's production text makes the file
+/// prompt-bearing by its tokens.
 const TOKENS: [&str; 3] = ["SpawnOpts", "SpawnHost", "prompt_surface"];
 
 /// The fewest characters a qualifying literal holds.
@@ -898,7 +979,10 @@ type Literal = (usize, String);
 fn sweep(sources: &[(String, String)], texts: &[&str], allow_list: &[Allowed]) -> Vec<String> {
     let mut violations = Vec::new();
     let mut unregistered: BTreeMap<&str, Vec<Literal>> = BTreeMap::new();
-    for (file, text) in sources.iter().filter(|(_, text)| prompt_bearing(text)) {
+    let swept = sources
+        .iter()
+        .filter(|(file, text)| prompt_bearing(text) || split_from_prompt_bearing(file, sources));
+    for (file, text) in swept {
         for (line, value) in qualifying_literals(text) {
             if texts.iter().any(|group| group.contains(value.as_str())) {
                 continue;
@@ -987,6 +1071,17 @@ fn in_module(file: &str) -> bool {
 fn prompt_bearing(text: &str) -> bool {
     text.lines()
         .any(|line| !is_comment_line(line) && TOKENS.iter().any(|token| line.contains(token)))
+}
+
+/// Whether `file`, a `<dir>/<stem>/<name>.rs`, was split from a `<dir>/<stem>.rs` among `sources`
+/// that is prompt-bearing by its tokens.
+fn split_from_prompt_bearing(file: &str, sources: &[(String, String)]) -> bool {
+    file.rsplit_once('/').is_some_and(|(dir, _)| {
+        let stem = format!("{dir}.rs");
+        sources
+            .iter()
+            .any(|(other, text)| *other == stem && prompt_bearing(text))
+    })
 }
 
 /// Each string literal of `text` of at least [`MIN_CHARS`] characters holding a space, as the

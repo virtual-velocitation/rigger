@@ -338,11 +338,15 @@ const DOMAIN_SRC: &str = "crates/rigger-domain/src";
 
 /// Whether `text` declares an item named `item`.
 fn declares(text: &str, item: &str) -> bool {
-    regex::Regex::new(&format!(
-        r"\b(struct|enum|trait|type|fn|const|static|mod)\s+{item}\b"
-    ))
-    .unwrap()
-    .is_match(text)
+    declares_as(text, "struct|enum|trait|type|fn|const|static|mod", item)
+}
+
+/// Whether `text` declares an item named `item` as one of the `|`-separated `kinds`, under any
+/// prefix.
+fn declares_as(text: &str, kinds: &str, item: &str) -> bool {
+    regex::Regex::new(&format!(r"\b({kinds})\s+{item}\b"))
+        .unwrap()
+        .is_match(text)
 }
 
 /// Every [`DEFERRED_DOMAIN_ITEMS`]-shaped entry under `root` that no longer describes a deferred
@@ -482,6 +486,236 @@ fn a_domain_allowlist_entry_that_moved_or_vanished_is_reported() {
     assert_eq!(stale.len(), 2, "{stale:#?}");
     assert!(stale[0].contains("`gone` is no longer declared"));
     assert!(stale[1].contains("is not in crates/rigger-domain/src"));
+}
+
+// ---------------------------------------------------------------------------------------------
+// The conductor's layout: each leaf region is its own child module
+// ---------------------------------------------------------------------------------------------
+
+/// The conductor's source, whose leaf regions [`LEAF_REGIONS`] lists.
+const CONDUCTOR_RS: &str = "crates/rigger-conductor/src/conductor.rs";
+
+/// Each leaf region of the conductor that is its own child module, `(module path, names)`: the
+/// region's free items and `RunCtx` methods, never a moved type's own methods.
+const LEAF_REGIONS: &[(&str, &[&str])] = &[
+    (
+        "crates/rigger-conductor/src/conductor/lessons.rs",
+        &["emit_lesson", "record_lesson"],
+    ),
+    (
+        "crates/rigger-conductor/src/conductor/attempts.rs",
+        &[
+            "effective_attempts",
+            "counted_attempts",
+            "logged_prior_failure",
+            "recorded_keeps",
+            "re_entry_failure",
+            "max_retries_for",
+            "remediation",
+            "charge_failed_attempt",
+            "charge_refused_work",
+            "kept_at_the_bound",
+        ],
+    ),
+    (
+        "crates/rigger-conductor/src/conductor/build_env.rs",
+        &[
+            "build_env_of",
+            "build_budget_of",
+            "spawn_site",
+            "reviewer_carries_build_cache",
+            "shared_build_cache_paths_of",
+            "run_base_of",
+            "build_env",
+            "reviewer_has_build_cache",
+            "run_base_env",
+            "spawn_env",
+            "build_budget",
+            "shared_build_cache_paths",
+        ],
+    ),
+    (
+        "crates/rigger-conductor/src/conductor/events.rs",
+        &[
+            "event_with_meta",
+            "emit",
+            "append_and_fold",
+            "append_and_fold_batch",
+            "stamped",
+            "emit_with_actor",
+            "emit_meta",
+            "emit_agent",
+            "emit_keyed",
+            "emit_keyed_meta",
+            "keyed_event",
+            "emit_keyed_together",
+        ],
+    ),
+    (
+        "crates/rigger-conductor/src/conductor/faults.rs",
+        &[
+            "is_parked",
+            "is_interrupted",
+            "is_store_fault",
+            "carries_marker",
+            "marked",
+            "RefusedRecord",
+            "rerun_once_on_refusal",
+            "SpawnHalt",
+            "spawn_halt",
+            "is_parked_or_refused",
+            "MISMATCH_MARKER",
+            "PLAN_LANDING_MARKER",
+            "plan_landing_failed",
+            "LAND_REFUSED_MARKER",
+            "landing_refused",
+            "PROBE_FAULT_MARKER",
+            "probe_fault_halt",
+            "GIT_STEP_MARKER",
+            "git_step",
+            "checkout_branch",
+            "CONTENT_REFUSAL_MARKER",
+            "UNIT_RETRY_MARKER",
+            "without_refusal_markers",
+            "on_regenerable_paths",
+            "refused_unit_work",
+            "refusal_text",
+            "HALT_MARKERS",
+            "without_halt_markers",
+            "INFRA_MARKER",
+            "infra_fault",
+            "keyed_events_lost",
+            "SPAWN_CRASH_MARKER",
+            "spawn_crash",
+            "spawn_failed",
+            "spawn_crash_of",
+            "infra_crash",
+            "STATUS_INFRA_RETRY",
+            "STATUS_INFRA_HALT",
+            "infra_mark_key",
+            "infra_halt",
+            "handover_halt",
+            "InfraRetries",
+            "CAUSE_REJECT",
+            "CAUSE_INTEGRATE_CONFLICT",
+            "CAUSE_INFRA_SPAWN",
+            "CAUSE_INFRA_GATE",
+            "CAUSE_INFRA_REVIEW",
+            "CAUSE_INFRA_HANDOVER",
+            "CAUSE_GIT_REFUSED",
+            "HANDOVER_LAST_LINE_CHARS",
+            "is_infra_cause",
+            "review_failure_cause",
+            "gate_failure_cause",
+        ],
+    ),
+];
+
+/// Every way the [`LEAF_REGIONS`]-shaped `regions` under `root` are not child modules of the
+/// `conductor` source, in row and name order: a name its module does not declare, a name
+/// `conductor` still declares, then a module whose `mod <stem>;` line `conductor` does not hold.
+fn misplaced_leaf_items(root: &Path, conductor: &str, regions: &[(&str, &[&str])]) -> Vec<String> {
+    let parent = fs::read_to_string(root.join(conductor)).unwrap();
+    let mut misplaced = Vec::new();
+    for &(module, names) in regions {
+        let text = fs::read_to_string(root.join(module)).unwrap_or_default();
+        let stem = Path::new(module).file_stem().unwrap().to_str().unwrap();
+        for name in names {
+            if !declares(&text, name) {
+                misplaced.push(format!("{module} does not declare `{name}`"));
+            }
+            // `declares`'s kinds without `trait` and `mod`: `mod <m>;` names a module, not an item.
+            if declares_as(&parent, "fn|const|static|struct|enum|type", name) {
+                misplaced.push(format!("{conductor} still declares `{name}`"));
+            }
+        }
+        if !parent.lines().any(|line| line == format!("mod {stem};")) {
+            misplaced.push(format!("{conductor} does not hold `mod {stem};`"));
+        }
+    }
+    misplaced
+}
+
+#[test]
+fn each_leaf_region_of_the_conductor_is_its_own_module() {
+    assert_eq!(
+        misplaced_leaf_items(&repo_root(), CONDUCTOR_RS, LEAF_REGIONS),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_leaf_region_outside_its_own_module_is_reported() {
+    const PARENT: &str = "crates/x/src/parent.rs";
+    const LEAF: &str = "crates/x/src/parent/leaf.rs";
+    // (case, parent text, module text or no module file, names, the misplaced lines)
+    type Row = (
+        &'static str,
+        &'static str,
+        Option<&'static str>,
+        &'static [&'static str],
+        &'static [&'static str],
+    );
+    let rows: &[Row] = &[
+        (
+            "a region moved whole into its module",
+            "mod leaf;\npub use leaf::*;\n",
+            Some("pub(super) fn moved() {}\n"),
+            &["moved"],
+            &[],
+        ),
+        (
+            "an item the parent still declares",
+            "mod leaf;\nfn moved() {}\n",
+            Some("fn moved() {}\n"),
+            &["moved"],
+            &["crates/x/src/parent.rs still declares `moved`"],
+        ),
+        (
+            "an item a missing module file does not declare",
+            "mod leaf;\n",
+            None,
+            &["moved"],
+            &["crates/x/src/parent/leaf.rs does not declare `moved`"],
+        ),
+        (
+            "a parent without the module's mod line",
+            "fn other() {}\n",
+            Some("fn moved() {}\n"),
+            &["moved"],
+            &["crates/x/src/parent.rs does not hold `mod leaf;`"],
+        ),
+        (
+            "an item named as its module is not read from the parent's mod line",
+            "mod leaf;\n",
+            Some("fn leaf() {}\n"),
+            &["leaf"],
+            &[],
+        ),
+        (
+            "each miss in name order, the mod line last",
+            "fn moved() {}\n",
+            Some("fn moved() {}\n"),
+            &["kept", "moved"],
+            &[
+                "crates/x/src/parent/leaf.rs does not declare `kept`",
+                "crates/x/src/parent.rs still declares `moved`",
+                "crates/x/src/parent.rs does not hold `mod leaf;`",
+            ],
+        ),
+    ];
+    for &(case, parent, module, names, expected) in rows {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(dir.path(), PARENT, parent);
+        if let Some(module) = module {
+            write_file(dir.path(), LEAF, module);
+        }
+        assert_eq!(
+            misplaced_leaf_items(dir.path(), PARENT, &[(LEAF, names)]),
+            expected,
+            "{case}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -803,7 +1037,7 @@ fn a_constructor_outside_the_root_is_reported_by_file_and_item() {
 /// `src/cli/dashboard.rs:852`, is reached through its graph open, `src/cli/dashboard.rs:cmd_mcp`
 /// in [`GRAPH_OPENS`]. Spec 124's THE APPENDER AUDIT names the store each one's call reaches.
 const PROJECT_STREAM_APPENDS: &[&str] = &[
-    "crates/rigger-conductor/src/conductor.rs:append_and_fold_batch",
+    "crates/rigger-conductor/src/conductor/events.rs:append_and_fold_batch",
     "crates/rigger-store-sqlite/src/run_store.rs:append_at_head",
     "crates/rigger-store-sqlite/src/run_store.rs:record_rebase",
     "crates/rigger-store-sqlite/src/run_store.rs:start_fresh",
@@ -1557,7 +1791,7 @@ fn the_real_core_tree_with_injected_gate_names_reports_exactly_the_banned_lines(
         listed.insert(top, rels);
     }
 
-    let conductor = "crates/rigger-conductor/src/conductor.rs";
+    let conductor = CONDUCTOR_RS;
     let text = fs::read_to_string(root.join(conductor)).unwrap();
     let mut lines: Vec<&str> = text.split_inclusive('\n').collect();
     let continues = |at: usize| {

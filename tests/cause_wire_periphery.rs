@@ -34,11 +34,12 @@
 //! `cause` field (spec 69, criterion 3's back-compat contract).
 //!
 //! NOT OWNED HERE: `gate_failure_cause`'s `"{gate}: {evidence}"` parsing, and which of the seven
-//! conductor emit sites picks which cause - both are private to `conductor.rs` and exhaustively
-//! covered by the implementer's own colocated tests cited above. This file only proves that
-//! WHATEVER cause a `UnitFailed` carries reaches an operator's terminal correctly, exactly as
-//! `blocker.rs`'s own tests already assume by hand-typing the JSON `cause` field directly - this
-//! file does that same seeding through a real store and the real binary instead.
+//! conductor emit sites picks which cause - both are private to the `conductor` module
+//! (`gate_failure_cause` in `conductor/faults.rs`) and exhaustively covered by the implementer's
+//! own colocated tests cited above. This file only proves that WHATEVER cause a `UnitFailed`
+//! carries reaches an operator's terminal correctly, exactly as `blocker.rs`'s own tests already
+//! assume by hand-typing the JSON `cause` field directly - this file does that same seeding
+//! through a real store and the real binary instead.
 
 use crate::common;
 

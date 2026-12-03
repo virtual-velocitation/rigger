@@ -37,8 +37,10 @@
 //!      is real.
 //!
 //! NOT OWNED HERE: the pure `ready_stages`/`wave_ready`/`max_retries_for`/`need_satisfied`
-//! arithmetic itself (private to `conductor.rs`, covered by its own tests above), including the
-//! window in which one split sibling has integrated while its partner is still open.
+//! arithmetic itself (`max_retries_for` private to the `conductor` module in
+//! `conductor/attempts.rs`, the other three in `rigger-domain`'s `wave.rs`, each covered by its
+//! own tests above), including the window in which one split sibling has integrated while its
+//! partner is still open.
 
 use crate::common;
 

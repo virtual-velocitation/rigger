@@ -1,7 +1,7 @@
 //! Periphery (contract / API / integration) tests for spec 77 criterion 1: ONE BUILD
 //! LOCATION - the per-unit `CARGO_TARGET_DIR` a workflow declaring
 //! `build.env: {CARGO_TARGET_DIR: "{build_cache}"}` has `RunCtx::spawn_env`
-//! (crates/rigger-conductor/src/conductor.rs) export into a spawned agent's own process
+//! (crates/rigger-conductor/src/conductor/build_env.rs) export into a spawned agent's own process
 //! environment, and its real-world consequence: a real `cargo build` run BY that agent,
 //! inside its worktree, must land in the per-unit cache instead of embedding a `target/`
 //! dir in the worktree itself.
