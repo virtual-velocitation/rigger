@@ -374,6 +374,23 @@ const LEAF_REGIONS: &[(&str, &[&str])] = &[
             "kept_at_the_bound",
         ],
     ),
+    (
+        "crates/rigger-conductor/src/conductor/build_env.rs",
+        &[
+            "build_env_of",
+            "build_budget_of",
+            "spawn_site",
+            "reviewer_carries_build_cache",
+            "shared_build_cache_paths_of",
+            "run_base_of",
+            "build_env",
+            "reviewer_has_build_cache",
+            "run_base_env",
+            "spawn_env",
+            "build_budget",
+            "shared_build_cache_paths",
+        ],
+    ),
 ];
 
 #[test]
