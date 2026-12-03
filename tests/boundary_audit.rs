@@ -705,6 +705,21 @@ const LEAF_REGIONS: &[(&str, &[&str])] = &[
             "part_coverage",
         ],
     ),
+    (
+        "crates/rigger-conductor/src/conductor/speculation.rs",
+        &[
+            "lane_refused",
+            "remove_lane",
+            "effective_speculation_width",
+            "speculates",
+            "lane_error",
+            "speculation_lane_worktree",
+            "record_lane_breaks",
+            "emit_speculation_winner_status",
+            "record_speculation_reject",
+            "cancel_speculation_candidates",
+        ],
+    ),
 ];
 
 /// Every way the [`LEAF_REGIONS`]-shaped `regions` under `root` are not child modules of the
