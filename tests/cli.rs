@@ -32444,6 +32444,27 @@ fn instructions_prints_a_built_in_layer_that_names_no_language() {
     );
 }
 
+/// Spec 144's THE SEAT IS READ FROM ITS OWN DIRECTORY, operator-facing: given a project whose
+/// `.rigger/seat/` holds `seat.md` and `10-a.md` and which has no operator instruction file, when
+/// the operator runs `rigger instructions`, then the binary prints exactly the layers rendered
+/// over no operator file: the seat directory is never read as the instruction layer.
+#[test]
+fn instructions_over_a_project_with_seat_files_prints_no_seat_file() {
+    let proj = temp_project();
+    let seat = proj
+        .path()
+        .join(rigger::config::RIGGER_DIR)
+        .join(rigger::config::SEAT_DIR);
+    std::fs::create_dir_all(&seat).unwrap();
+    std::fs::write(seat.join("seat.md"), "Seat brief.\n").unwrap();
+    std::fs::write(seat.join("10-a.md"), "Lanes.\n").unwrap();
+    assert_eq!(
+        run_rigger_ok(proj.path(), &["instructions"]),
+        rigger::instructions::render(&[]),
+        "seat files are not instruction files"
+    );
+}
+
 /// Spec 125's THE IMPLEMENTER LEAVES THE GATES TO THE GATES, operator-facing: given a fresh
 /// project, when the operator runs `rigger instructions`, then the built-in layer it prints,
 /// whitespace-normalized, carries the working discipline's table-driven-tests check once and never
