@@ -13,8 +13,8 @@
 //! and their checked-in sources, each entry's body by name, a near name that shadows no
 //! built-in, the non-empty bodies that still switch a built-in off, two operator files that shadow
 //! nothing, the layers `rigger instructions` prints, the persona an agent definition parses to,
-//! the system prompt a spawn with no operator layer is composed to, and the composed prompt
-//! spelled section by section; an operator instruction file by name and body; where a project
+//! the system prompt a spawn with no operator layer is composed to, the composed prompt and the
+//! sections alone spelled section by section; an operator instruction file by name and body; where a project
 //! keeps the model guidance, the line that reports its write and the operator layer of a project
 //! `rigger init` or `rigger setup` scaffolded; and the named-entry operator layer the
 //! instruction reporters are read over, with what `rigger instructions`, `rigger validate` and
@@ -384,14 +384,20 @@ pub fn composed_system_prompt(agent_file: &str) -> String {
 /// persona, the bare heading, then each named section in order, its body with trailing
 /// whitespace trimmed.
 pub fn expected_composed_prompt(persona: &str, sections: &[(&str, &str)]) -> String {
-    let mut out = format!(
-        "{persona}\n\n{}\n",
-        rigger_domain::prompt_surface::INSTRUCTIONS_HEADING
-    );
-    for (name, body) in sections {
-        out.push_str(&format!("\n## {name}\n{}\n", body.trim_end()));
-    }
-    out
+    format!(
+        "{persona}\n\n{}\n{}",
+        rigger_domain::prompt_surface::INSTRUCTIONS_HEADING,
+        expected_sections(sections)
+    )
+}
+
+/// The text `sections` must return, spelled without calling it: each named section in order,
+/// `\n## <name>\n` then its body with trailing whitespace trimmed and a newline.
+pub fn expected_sections(sections: &[(&str, &str)]) -> String {
+    sections
+        .iter()
+        .map(|(name, body)| format!("\n## {name}\n{}\n", body.trim_end()))
+        .collect()
 }
 
 /// The line that opens the operator layer `rigger instructions` prints, with the blank line before
