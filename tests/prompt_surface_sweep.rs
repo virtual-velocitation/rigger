@@ -7,9 +7,12 @@
 //! reader keeps, each read through its cut. A file is prompt-bearing when a line of that
 //! production text whose first non-blank characters are not `//` spells `SpawnOpts`, `SpawnHost`
 //! or `prompt_surface`, so a new file touching the spawn surface or the registry is swept with no
-//! edit here. A literal (escaped, raw or byte, line continuations joined) qualifies by shape
-//! alone, and it is registered when the text of a group `rigger::prompt_surface::all_groups()`
-//! returns contains it. Every other qualifying literal outside a `prompt_surface` module is in
+//! edit here. Beside that token rule, a file split from a prompt-bearing file is swept: a
+//! `<dir>/<stem>/<name>.rs` is swept when `<dir>/<stem>.rs` is prompt-bearing, so text moved into
+//! a child module keeps its sweep; a crate root's or a `mod.rs`'s own files never take that path
+//! form. A literal (escaped, raw or byte, line continuations joined) qualifies by shape alone, and
+//! it is registered when the text of a group `rigger::prompt_surface::all_groups()` returns
+//! contains it. Every other qualifying literal outside a `prompt_surface` module is in
 //! [`ALLOW_LIST`], one prefix entry per literal; a qualifying module literal no group carries fails
 //! whatever the list holds.
 
@@ -130,12 +133,18 @@ const ALLOW_LIST: &[Allowed] = &[
             "{why_rerun}cache-hit: gate {gid:?} was proven green at log p",
             "For the operator: review of unit {unit:?} at attempt {attemp",
             "a review round left unit {unit:?}'s worktree as residue afte",
-            "unit {:?} escalated after {attempts} attempts; {why}",
-            "unit {:?} attempt {} was refused: {refusal}",
             "unit {:?} escalated: all {width} speculation candidates fail",
             "review stage {:?} escalated after {attempts} attempts; {why}",
             "plan-critique {gate_name:?} escalated after {attempts} attem",
             "unmatched-proposal: proposed unit {} maps to no baseline cri",
+        ],
+    ),
+    (
+        "crates/rigger-conductor/src/conductor/attempts.rs",
+        ToolOutput,
+        &[
+            "unit {:?} escalated after {attempts} attempts; {why}",
+            "unit {:?} attempt {} was refused: {refusal}",
         ],
     ),
     (
@@ -962,7 +971,10 @@ type Literal = (usize, String);
 fn sweep(sources: &[(String, String)], texts: &[&str], allow_list: &[Allowed]) -> Vec<String> {
     let mut violations = Vec::new();
     let mut unregistered: BTreeMap<&str, Vec<Literal>> = BTreeMap::new();
-    for (file, text) in sources.iter().filter(|(_, text)| prompt_bearing(text)) {
+    let swept = sources
+        .iter()
+        .filter(|(file, text)| prompt_bearing(text) || split_from_prompt_bearing(file, sources));
+    for (file, text) in swept {
         for (line, value) in qualifying_literals(text) {
             if texts.iter().any(|group| group.contains(value.as_str())) {
                 continue;
@@ -1051,6 +1063,17 @@ fn in_module(file: &str) -> bool {
 fn prompt_bearing(text: &str) -> bool {
     text.lines()
         .any(|line| !is_comment_line(line) && TOKENS.iter().any(|token| line.contains(token)))
+}
+
+/// Whether `file`, a `<dir>/<stem>/<name>.rs`, was split from a prompt-bearing `<dir>/<stem>.rs`
+/// among `sources`.
+fn split_from_prompt_bearing(file: &str, sources: &[(String, String)]) -> bool {
+    file.rsplit_once('/').is_some_and(|(dir, _)| {
+        let stem = format!("{dir}.rs");
+        sources
+            .iter()
+            .any(|(other, text)| *other == stem && prompt_bearing(text))
+    })
 }
 
 /// Each string literal of `text` of at least [`MIN_CHARS`] characters holding a space, as the
