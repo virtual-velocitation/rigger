@@ -18,6 +18,10 @@
 //! its state - in force, replaced or switched off - ([`render`]) so an operator can read exactly
 //! what their agents are held to; `rigger validate` warns of each shadowed built-in
 //! ([`shadow_advisories`]).
+//!
+//! The resolver takes its built-in list ([`resolve_layers_over`]) and [`sections`] prints the
+//! sections of any resolution, so the module also holds the seat's list ([`SEAT_BUILTIN`]),
+//! resolved by the same shadowing rule; the seat reaches no spawn.
 
 use crate::config::{INSTRUCTIONS_DIR, RIGGER_DIR};
 use crate::prompt_surface::INSTRUCTIONS_HEADING;
@@ -57,6 +61,11 @@ pub const BUILTIN: &[(&str, &str)] = &[
     ),
 ];
 
+/// The seat's built-in list (spec 144): one entry, `seat`, the job of the operator's session,
+/// which a same-named seat file replaces or switches off ([`resolve_layers_over`]). It reaches
+/// no spawn.
+pub const SEAT_BUILTIN: &[(&str, &str)] = &[("seat", include_str!("seat.md"))];
+
 /// What the operator layer made of one built-in entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LayerState<'a> {
@@ -91,30 +100,40 @@ impl<'a> LayerState<'a> {
     }
 }
 
-/// One built-in entry, in [`BUILTIN`] order, with the state the operator layer left it in.
+/// One built-in entry, in the order of the list resolved over, with the state the operator layer
+/// left it in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BuiltInLayer<'a> {
     pub name: &'static str,
     pub state: LayerState<'a>,
 }
 
-/// The resolved layers: every built-in entry with its state, then the operator files that
-/// shadow no built-in, in the order given.
+/// The resolved layers: every entry of the built-in list resolved over, with its state, then the
+/// operator files that shadow no entry of it, in the order given.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Layers<'a> {
     pub builtins: Vec<BuiltInLayer<'a>>,
     pub operator: Vec<&'a Instruction>,
 }
 
-/// Resolve every built-in's state against `operator`, the one authority for shadowing. An
-/// operator file whose `name` equals a built-in's name byte for byte (case-sensitive, never
-/// trimmed) shadows that built-in and leaves the operator layer: a body that is not blank -
+/// Resolve the instruction layer: [`resolve_layers_over`] over [`BUILTIN`].
+pub fn resolve_layers(operator: &[Instruction]) -> Layers<'_> {
+    resolve_layers_over(BUILTIN, operator)
+}
+
+/// Resolve every entry of `builtin` against `operator`, the one authority for shadowing. An
+/// operator file whose `name` equals an entry's name byte for byte (case-sensitive, never
+/// trimmed) shadows that entry and leaves the operator layer: a body that is not blank -
 /// empty once one leading U+FEFF is stripped and Unicode White_Space trimmed - replaces it
 /// ([`LayerState::Replaced`]), a blank one switches it off ([`LayerState::SwitchedOff`]).
-/// Every other file, a near name included, stays in the operator layer in the order given.
-pub fn resolve_layers(operator: &[Instruction]) -> Layers<'_> {
+/// Every other file, a near name or an entry of another list included, stays in the operator
+/// layer in the order given.
+pub fn resolve_layers_over<'a>(
+    builtin: &[(&'static str, &'static str)],
+    operator: &'a [Instruction],
+) -> Layers<'a> {
     let shadows = |ins: &Instruction, name: &str| ins.name == name;
-    let builtins = BUILTIN
+    let builtins = builtin
         .iter()
         .map(|&(name, body)| BuiltInLayer {
             name,
@@ -129,7 +148,7 @@ pub fn resolve_layers(operator: &[Instruction]) -> Layers<'_> {
         .collect();
     let operator = operator
         .iter()
-        .filter(|ins| !BUILTIN.iter().any(|&(name, _)| shadows(ins, name)))
+        .filter(|ins| !builtin.iter().any(|&(name, _)| shadows(ins, name)))
         .collect();
     Layers { builtins, operator }
 }
@@ -139,25 +158,32 @@ fn without_bom(body: &str) -> &str {
     body.strip_prefix('\u{feff}').unwrap_or(body)
 }
 
-/// Compose `persona` followed by the built-in layer and then `operator`, each section under
-/// its own `## <name>` heading beneath [`INSTRUCTIONS_HEADING`]: a built-in in force or replaced
-/// prints its section, a switched-off one prints none, and [`INSTRUCTIONS_HEADING`] is printed
-/// even when no section follows it. An empty persona still receives every built-in not switched
-/// off; an empty operator layer adds nothing after the built-ins. It is the one authority for
-/// every spawn's system prompt: the conductor, the canary runner and the spec critic all thread
-/// its output, appending nothing after it.
+/// Compose `persona` followed by the built-in layer and then `operator`, as [`sections`] prints
+/// them over [`resolve_layers`], beneath [`INSTRUCTIONS_HEADING`], which is printed even when no
+/// section follows it. An empty persona still receives every built-in not switched off; an empty
+/// operator layer adds nothing after the built-ins. It is the one authority for every spawn's
+/// system prompt: the conductor, the canary runner and the spec critic all thread its output,
+/// appending nothing after it.
 pub fn compose(persona: &str, operator: &[Instruction]) -> String {
-    let layers = resolve_layers(operator);
     let mut out = String::from(persona);
     out.push_str("\n\n");
     out.push_str(INSTRUCTIONS_HEADING);
     out.push('\n');
+    out.push_str(&sections(&resolve_layers(operator)));
+    out
+}
+
+/// The sections of `layers`, each under its own `## <name>` heading after a blank line, its body
+/// with trailing whitespace trimmed: every built-in entry in force or replaced in list order (a
+/// switched-off one prints none), then every operator file in order. Nothing for no section.
+pub fn sections(layers: &Layers) -> String {
+    let mut out = String::new();
     for layer in &layers.builtins {
         if let Some(body) = layer.state.in_force() {
             push_section(&mut out, layer.name, body);
         }
     }
-    for ins in layers.operator {
+    for ins in &layers.operator {
         push_section(&mut out, &ins.name, &ins.body);
     }
     out

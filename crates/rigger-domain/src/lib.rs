@@ -45,7 +45,8 @@ pub mod ingest;
 /// Instruction injection: the built-in engineering law, working discipline and communication
 /// discipline, each unless a same-named operator file replaces or switches it off, and every
 /// other `.rigger/instructions/*.md` file, layered into every spawned agent's system prompt; a
-/// same-named file is never layered itself.
+/// same-named file is never layered itself. It also holds the seat's built-in list, resolved by
+/// the same rule, which reaches no spawn.
 pub mod instructions;
 pub mod ledger;
 /// The combined lookup interface: the `Lookup` trait one call answers graph, text and prose through.
