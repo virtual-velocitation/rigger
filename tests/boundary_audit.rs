@@ -720,6 +720,25 @@ const LEAF_REGIONS: &[(&str, &[&str])] = &[
             "cancel_speculation_candidates",
         ],
     ),
+    (
+        "crates/rigger-conductor/src/conductor/adoption.rs",
+        &[
+            "quarantine_record_key",
+            "agent_isolated",
+            "read_lifecycle",
+            "land_if_landed",
+            "adopt_prior_criterion_branch",
+            "resume_phase",
+        ],
+    ),
+    (
+        "crates/rigger-conductor/src/conductor/infra_retry.rs",
+        &[
+            "retry_infra_failure",
+            "integrate_under_infra_retry",
+            "emit_infra_mark",
+        ],
+    ),
 ];
 
 /// Every way the [`LEAF_REGIONS`]-shaped `regions` under `root` are not child modules of the
