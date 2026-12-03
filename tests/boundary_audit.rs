@@ -496,7 +496,8 @@ fn a_domain_allowlist_entry_that_moved_or_vanished_is_reported() {
 const CONDUCTOR_RS: &str = "crates/rigger-conductor/src/conductor.rs";
 
 /// Each leaf region of the conductor that is its own child module, `(module path, names)`: the
-/// region's free items and `RunCtx` methods, never a moved type's own methods.
+/// region's free items and `RunCtx` methods, never a moved type's own methods. A method is left
+/// out when a kept conductor.rs item declares the same name.
 const LEAF_REGIONS: &[(&str, &[&str])] = &[
     (
         "crates/rigger-conductor/src/conductor/lessons.rs",
@@ -630,6 +631,32 @@ const LEAF_REGIONS: &[(&str, &[&str])] = &[
             "seeded_subgraph",
             "review_resume_task",
             "graph_context",
+        ],
+    ),
+    (
+        "crates/rigger-conductor/src/conductor/gates.rs",
+        &[
+            "GATE_VERB_INFIX",
+            "gate_verb_key",
+            "reverify_key",
+            "deferred_gate_failed_key",
+            "canonical_dir",
+            "gate_verdict_high_water",
+            "attempt_gates_started",
+            "emit_gate_skip",
+            "emit_gate_verdict",
+            "record_gate_verdict",
+            "recorded_verdict",
+            "settle_battery",
+            "live_unit",
+            "answer_gate_request",
+            "gate_request",
+            "run_gates",
+            "run_gates_at",
+            // `classify_gate_failure` is left out: conductor.rs keeps a free fn of that name.
+            "run_deferred_gates",
+            "surface_deferred_failure",
+            "record_gate",
         ],
     ),
 ];
