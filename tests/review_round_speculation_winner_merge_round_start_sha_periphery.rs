@@ -1,8 +1,8 @@
 //! Periphery (real public API, real git, cross-module) test for spec 103 criterion 6's
 //! ROUND 4 fix (diff base `db13597`, commit `0d8d43b`,
 //! `adv-u103c6-r4-speculation-winner-sha-not-round-start`): `emit_speculation_winner_status`
-//! (`src/conductor.rs`) stamps the speculation winner's DEFERRED `reviewed#{lane}` event
-//! with `review.round_start_sha` - `review_unit`'s own log-derived round-start sha, carried
+//! (`src/conductor/speculation.rs`) stamps the speculation winner's DEFERRED `reviewed#{lane}`
+//! event with `review.round_start_sha` - `review_unit`'s own log-derived round-start sha, carried
 //! on `ReviewOutcome` - in place of a live `worktree::head_sha_of(dir)` read taken AFTER the
 //! caller's exhaustive gate run and, on this (`on_pass: merge`) arm, AFTER
 //! `integrate_and_emit` too (whose own `catch_up_owed_regeneration` can itself add a real

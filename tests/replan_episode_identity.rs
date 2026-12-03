@@ -755,7 +755,7 @@ rigger::test_cases! {
     /// split of one criterion into two units); this test instead gives the sibling criterion
     /// text that matches NONE of the run's acceptance criteria, so it resolves to no criterion
     /// at all - the genuinely-new / empty-criterion-id sub-unit path (spec 18 §3.3). THE
-    /// SUPERSEDE RULE's prior-owners scan (`conductor.rs`'s `harvest_proposed`) runs only
+    /// SUPERSEDE RULE's prior-owners scan (`conductor/planning.rs`'s `harvest_proposed`) runs only
     /// inside the resolved-criterion branch, so an unmatched proposal can neither sweep, nor be
     /// swept as, a prior owner - proven here alongside a same-episode refine so both code paths
     /// (the same-id fold branch's episode restamp, and the unmatched-add branch) run together in

@@ -1,7 +1,7 @@
 //! Periphery (real public API, real git, cross-module) test for spec 103 criterion 6's
 //! ROUND 3 fix (diff base `db13597`, commit `f6d52d0`): `RunCtx::review_round_start_sha`
-//! (`crates/rigger-conductor/src/conductor.rs`) - the LOG-DERIVED round-start sha that replaced
-//! a live `worktree::head_sha_of` re-read, closing
+//! (`crates/rigger-conductor/src/conductor/review.rs`) - the LOG-DERIVED round-start sha that
+//! replaced a live `worktree::head_sha_of` re-read, closing
 //! `sdet-u103c6-r3-round-start-sha-live-not-log-derived-across-a-park`.
 //!
 //! WHAT THE IMPLEMENTER'S OWN THREE NEW TESTS ALREADY COVER (not re-proven here). All three

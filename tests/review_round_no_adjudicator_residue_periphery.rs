@@ -1,6 +1,6 @@
 //! Periphery (real public API, real git, cross-module) test for spec 103 criterion 6's own
 //! diff (base `db13597`): `RunCtx::guard_review_round_tree`
-//! (`crates/rigger-conductor/src/conductor.rs`) and `Worktree::restore_reviewed_sha`
+//! (`crates/rigger-conductor/src/conductor/review.rs`) and `Worktree::restore_reviewed_sha`
 //! (`crates/rigger-worktree-git/src/worktree.rs`).
 //!
 //! WHAT THE IMPLEMENTER'S OWN TESTS ALREADY COVER (not re-proven here).
