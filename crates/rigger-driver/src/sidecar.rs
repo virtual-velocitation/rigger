@@ -4,15 +4,15 @@
 //! decisions.
 
 use std::cmp::Reverse;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
 use crate::contextgraph;
 use crate::contextgraph::query::referenced_id;
-use crate::eventstore::{self, Event, EventStore};
-use crate::run::{self, RunOf};
+use crate::eventstore::{self, Event, EventStore, Position};
+use crate::run;
 use crate::spawn::{review_step_of, spawn_role, unit_of, META_SPAWN};
 use rigger_domain::obligations;
 
@@ -24,15 +24,6 @@ pub struct PeerDecision {
     pub summary: String,
     #[serde(default)]
     pub governs: Vec<String>,
-    /// LIVE when this decision belongs to the ACTIVE run, HISTORICAL (a superseded run,
-    /// or pre-boundary) otherwise (spec 21, unit 3). A DERIVED VIEW, not part of the
-    /// event body: the side-car sets it from the single c1 run attribution
-    /// ([`run::run_attribution`] + [`run::current_run_id`] over the side-car's read)
-    /// so provenance is legible without scoping grounding to the active run. `#[serde(skip)]`
-    /// keeps it out of (de)serialization and defaults it to `false` - the conservative
-    /// HISTORICAL default - when a decision is decoded from an event body.
-    #[serde(skip)]
-    pub live: bool,
 }
 
 /// The note a show surface gives beside a record it read from the log ([`Sidecar::site_of`]).
@@ -123,27 +114,6 @@ impl Peer for PeerDecision {
     const SCOPE: fn(&Self) -> &[String] = |d| &d.governs;
     const ID: fn(&Self) -> &str = |d| &d.id;
     const SUMMARY: fn(&Self) -> &str = |d| &d.summary;
-
-    /// Each decision carries a LIVE/HISTORICAL provenance label (spec 21, unit 3),
-    /// derived from the SINGLE c1 run attribution - [`run::run_attribution`] keyed by
-    /// event index plus [`run::current_run_id`] - over the WHOLE `seen` stream. The same
-    /// slice feeds both the attribution and the active-run id, and `.enumerate()` maps a
-    /// decision's index back onto that same slice, so the index contract holds (a
-    /// filtered/partial slice would misalign the keys). Grounding is NOT scoped here: the
-    /// label only makes provenance legible; `graph_context` still surfaces cross-run
-    /// decisions unchanged.
-    fn collect(seen: &[Event]) -> Vec<Self> {
-        let provenance = Provenance::over(seen);
-        seen.iter()
-            .enumerate()
-            .filter(|(_, e)| e.type_ == Self::EVENT_TYPE)
-            .filter_map(|(i, e)| {
-                let mut d: PeerDecision = serde_json::from_slice(&e.data).ok()?;
-                d.live = provenance.live(i) == Some(true);
-                Some(d)
-            })
-            .collect()
-    }
 }
 
 impl Peer for PeerFinding {
@@ -174,30 +144,69 @@ fn about_and_file<'a>(about: &'a [String], file: &'a Option<String>) -> Vec<&'a 
     about.iter().chain(file).map(String::as_str).collect()
 }
 
-/// The single c1 run attribution ([`run::run_attribution`] keyed by event index, plus
-/// [`run::current_run_id`]) over ONE read, so every record's provenance comes from the same
-/// slice its index points into.
-struct Provenance {
-    attribution: std::collections::BTreeMap<usize, RunOf>,
-    active: Option<String>,
+/// What a peer record reads as (spec 145): LIVE, or HISTORICAL with the reason the log's
+/// recorded evidence gives, whichever run recorded the record. The reason is `superseded by <id>`:
+/// a DecisionMade recorded after the record, obligation or not, names its id in a string
+/// `supersedes`, and `<id>` is the earliest such decision's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Label {
+    Live,
+    Historical(String),
 }
 
-impl Provenance {
-    fn over(seen: &[Event]) -> Self {
-        Provenance {
-            attribution: run::run_attribution(seen),
-            active: run::current_run_id(seen),
+/// The evidence one read holds against its records, gathered over the whole read before
+/// obligations leave it ([`Sidecar::read`]): for each id, every DecisionMade whose `supersedes`
+/// names it, as that decision's [`Event::position`] and own id.
+#[derive(Default)]
+struct Evidence {
+    superseders: HashMap<String, Vec<(Position, String)>>,
+}
+
+impl Evidence {
+    /// The evidence `read` holds. A DecisionMade counts only when it decodes as a
+    /// [`PeerDecision`] and its own id is not empty; its `supersedes` names an id only when it is
+    /// a string [`contextgraph::superseded`] admits, and any other value names nothing.
+    fn gather(read: &[Event]) -> Self {
+        let mut superseders: HashMap<String, Vec<(Position, String)>> = HashMap::new();
+        for e in read {
+            if e.type_ != contextgraph::TYPE_DECISION_MADE {
+                continue;
+            }
+            let Ok(decision) = serde_json::from_slice::<PeerDecision>(&e.data) else {
+                continue;
+            };
+            if decision.id.is_empty() {
+                continue;
+            }
+            let payload: serde_json::Value = serde_json::from_slice(&e.data).unwrap_or_default();
+            let Some(named) = payload
+                .get("supersedes")
+                .and_then(serde_json::Value::as_str)
+                .and_then(contextgraph::superseded)
+            else {
+                continue;
+            };
+            superseders
+                .entry(named.to_string())
+                .or_default()
+                .push((e.position, decision.id));
         }
+        Evidence { superseders }
     }
 
-    /// Whether the record at index `i` belongs to the active run (`Some(true)`) or to a
-    /// superseded run or the pre-boundary stretch (`Some(false)`), or `None` for a record the
-    /// attribution exempts from any run (a lesson) or does not attribute.
-    fn live(&self, i: usize) -> Option<bool> {
-        match self.attribution.get(&i)? {
-            RunOf::Lesson => None,
-            run_of => Some(run_of.is_live(self.active.as_deref())),
-        }
+    /// The [`Label`] of the record of `id` at `position`: HISTORICAL when a decision recorded
+    /// after it supersedes its id, naming the earliest, so a decision naming its own id supersedes
+    /// only its earlier records; LIVE otherwise.
+    fn label(&self, id: &str, position: Position) -> Label {
+        self.superseders
+            .get(id)
+            .into_iter()
+            .flatten()
+            .filter(|(at, _)| *at > position)
+            .min_by_key(|(at, _)| *at)
+            .map_or(Label::Live, |(_, by)| {
+                Label::Historical(format!("superseded by {by}"))
+            })
     }
 }
 
@@ -236,10 +245,8 @@ pub struct RankedPeer {
     /// The reviewer it names as its author, empty for a kind that names none.
     pub by: String,
     pub summary: String,
-    /// LIVE (`Some(true)`) when it belongs to the active run, HISTORICAL (`Some(false)`) when
-    /// it belongs to a superseded run or the pre-boundary stretch, `None` for a lesson, which
-    /// no run owns.
-    pub live: Option<bool>,
+    /// What it reads as on the read's evidence ([`Label`]).
+    pub label: Label,
 }
 
 /// Where a record ranks in [`Sidecar::ranked`], best first: the derived order compares the
@@ -251,8 +258,7 @@ struct Rank {
     ceremony: bool,
     /// The calling unit's own records rank first.
     other_unit: bool,
-    /// A superseded run's records rank below the active run's (the calling unit's spec) and
-    /// below lessons, which no run supersedes.
+    /// A HISTORICAL record ([`Label::Historical`]) ranks below every LIVE one.
     superseded: bool,
     /// A record naming more of the passed files ranks higher.
     files_named: Reverse<usize>,
@@ -269,17 +275,21 @@ struct Rank {
 /// sees every record committed before it.
 pub struct Sidecar {
     seen: Vec<Event>,
+    evidence: Evidence,
 }
 
 impl Sidecar {
     /// Read the peer records of the current run on `stream`, leaving out every obligation
     /// ([`obligations::is_obligation`], spec 138): what is owed is the operator's ledger, never a
-    /// peer's decision. No run boundary is dropped, so the provenance labels over this read
-    /// stay aligned.
+    /// peer's decision. One pass first gathers the evidence each record's [`Label`] reads over the
+    /// whole read, obligations included, so an obligation's `supersedes` is evidence; every
+    /// before and after it compares is an [`Event::position`], never an index into the read,
+    /// which leaving obligations out makes shorter.
     pub fn read(store: &dyn EventStore, stream: &str) -> Result<Self, eventstore::Error> {
         let mut seen = run::read::read_run(store, stream)?;
+        let evidence = Evidence::gather(&seen);
         seen.retain(|e| !obligations::is_obligation(e));
-        Ok(Sidecar { seen })
+        Ok(Sidecar { seen, evidence })
     }
 
     /// Every peer record of kind `T` this read holds ([`Peer::collect`] over the whole read):
@@ -314,7 +324,11 @@ impl Sidecar {
         id: &str,
     ) -> Result<Option<contextgraph::EntitySite>, eventstore::Error> {
         let seen = store.read_by_record_id(stream, &run::read::CARRY_OVER_TYPES, id)?;
-        Ok(Sidecar { seen }.site_of(id))
+        Ok(Sidecar {
+            seen,
+            evidence: Evidence::default(),
+        }
+        .site_of(id))
     }
 
     /// [`Self::site_of`] over the records of kind `T`.
@@ -365,13 +379,13 @@ impl Sidecar {
 
     /// Every decision, lesson and finding scoped to `files` as [`Self::peers_for`] scopes them,
     /// ranked best first for the spawn `caller` (`None` when the caller is no spawn): ceremony
-    /// last ([`is_ceremony`], and every finding marked as a sign-off), then the caller's own unit's records first, then the active run's
-    /// records and lessons before a superseded run's, then those naming more of `files`, then
-    /// the newest. A reader that keeps a prefix of this list keeps the most relevant records.
+    /// last ([`is_ceremony`], and every finding marked as a sign-off), then the caller's own unit's
+    /// records first, then LIVE records before HISTORICAL ones ([`Label`]), then those naming more
+    /// of `files`, then the newest. A reader that keeps a prefix of this list keeps the most
+    /// relevant records.
     pub fn ranked(&self, files: &[String], caller: Option<&str>) -> Vec<RankedPeer> {
         let scope: HashSet<&str> = files.iter().map(|f| referenced_id(f)).collect();
         let context = RankContext {
-            provenance: Provenance::over(&self.seen),
             scope,
             unit: caller.and_then(unit_of),
         };
@@ -397,13 +411,13 @@ impl Sidecar {
             if !context.scope.is_empty() && named == 0 {
                 continue;
             }
-            let live = context.provenance.live(at);
+            let label = self.evidence.label((T::ID)(&record), e.position);
             let own = context.unit.is_some()
                 && e.meta.get(META_SPAWN).and_then(|s| unit_of(s)) == context.unit;
             let rank = Rank {
                 ceremony: is_ceremony(e) || (T::SIGN_OFF)(&record),
                 other_unit: !own,
-                superseded: live == Some(false),
+                superseded: matches!(label, Label::Historical(_)),
                 files_named: Reverse(named),
                 at: Reverse(at),
             };
@@ -412,17 +426,16 @@ impl Sidecar {
                 id: (T::ID)(&record).to_string(),
                 by: (T::BY)(&record).to_string(),
                 summary: (T::SUMMARY)(&record).to_string(),
-                live,
+                label,
             };
             ranked.push((rank, peer));
         }
     }
 }
 
-/// What [`Sidecar::ranked`] ranks every record against: the read's run attribution, the passed
-/// files, and the calling spawn's unit.
+/// What [`Sidecar::ranked`] ranks every record against: the passed files and the calling
+/// spawn's unit.
 struct RankContext<'a> {
-    provenance: Provenance,
     scope: HashSet<&'a str>,
     unit: Option<&'a str>,
 }
@@ -437,7 +450,8 @@ mod tests {
     /// THE SIDECAR BEHIND `rigger peers` READS FROM THE BOUNDARY (spec 101): over a log holding
     /// 200,000 ledger entries and two superseded runs before the boundary, one read costs exactly
     /// the run's events plus the typed carry-over, and still surfaces every run's decisions,
-    /// lessons and findings - the current run's decision LIVE, a superseded run's HISTORICAL.
+    /// lessons and findings, each decision and lesson LIVE whichever run recorded it, as no record
+    /// supersedes another.
     #[test]
     fn the_sidecar_reads_the_run_from_its_boundary_and_the_carry_over_by_type() {
         let inner = Store::open(":memory:").unwrap();
@@ -447,15 +461,12 @@ mod tests {
         assert_eq!(store.reads(), fixture.read("run"));
         assert_eq!(store.materialized(), fixture.cost());
 
-        let decisions: Vec<(String, bool)> = sidecar
+        let decisions: Vec<String> = sidecar
             .peers::<PeerDecision>()
             .into_iter()
-            .map(|d| (d.id, d.live))
+            .map(|d| d.id)
             .collect();
-        assert_eq!(
-            decisions,
-            [("d-a".to_string(), false), ("d-c".to_string(), true)]
-        );
+        assert_eq!(decisions, ["d-a", "d-c"]);
         let lessons: Vec<String> = sidecar
             .peers::<PeerLesson>()
             .into_iter()
@@ -749,8 +760,8 @@ mod tests {
     /// lens sign-off, marked `sign_off`; `f-review-complete`, u2's lens finding whose id and summary
     /// read as a sign-off but which carries no mark; `d-both`, u2's ruling
     /// on a.rs and a line of b.rs; `d-peer`, u2's ruling on a.rs; `l-a`, a lesson about a.rs; and
-    /// `d-off`, a ruling on c.rs alone. Ranked for `caller` over `files`, as `(id, live)` pairs.
-    fn ranked_ids(files: &[&str], caller: Option<&str>) -> Vec<(String, Option<bool>)> {
+    /// `d-off`, a ruling on c.rs alone. Ranked for `caller` over `files`, as `(id, label)` pairs.
+    fn ranked_ids(files: &[&str], caller: Option<&str>) -> Vec<(String, Label)> {
         use serde_json::json;
         let decision = |id: &str, governs: &[&str], meta: &[(&str, &str)]| {
             stamped(
@@ -802,31 +813,26 @@ mod tests {
             .unwrap()
             .ranked(&files, caller)
             .into_iter()
-            .map(|p| (p.id, p.live))
+            .map(|p| (p.id, p.label))
             .collect()
     }
 
-    /// Asserts [`ranked_ids`] over `files` for `caller` is `expected`, each id's `live` label
-    /// being HISTORICAL for `d-prior`, none for the lesson `l-a`, and LIVE for the rest.
+    /// Asserts [`ranked_ids`] over `files` for `caller` is `expected`, every id LIVE, `d-prior` and
+    /// the lesson `l-a` included, as no record supersedes another.
     fn assert_ranked(files: &[&str], caller: Option<&str>, expected: &[&str]) {
-        let live = |id: &str| match id {
-            "d-prior" => Some(false),
-            "l-a" => None,
-            _ => Some(true),
-        };
-        let expected: Vec<(String, Option<bool>)> = expected
+        let expected: Vec<(String, Label)> = expected
             .iter()
-            .map(|id| (id.to_string(), live(id)))
+            .map(|id| (id.to_string(), Label::Live))
             .collect();
         assert_eq!(ranked_ids(files, caller), expected);
     }
 
     crate::test_cases! {
-        /// For a spawn of unit u1: u1's own records first (live before its prior run's), then the
-        /// rest by the files they name and then by age, the lesson ranking with the live records,
-        /// and every judging seat's verdict, marked sign-off and definition re-pin last, u1's own
-        /// first among them; a finding whose text reads as a sign-off but carries no mark ranks as
-        /// a finding; the c.rs ruling is out of scope.
+        /// For a spawn of unit u1: u1's own records first, newest first, then the rest by the files
+        /// they name and then by age, the lesson ranking with the other records, and every judging
+        /// seat's verdict, marked sign-off and definition re-pin last, u1's own first among them;
+        /// a finding whose text reads as a sign-off but carries no mark ranks as a finding; the
+        /// c.rs ruling is out of scope.
         ranked_puts_the_callers_own_unit_first_and_ceremony_last: assert_ranked(
             &["a.rs", "b.rs"],
             Some("u1/implementer#1"),
@@ -836,8 +842,8 @@ mod tests {
             ],
         );
         /// With no calling spawn, no unit is raised: the record naming both files leads, then
-        /// the live records and the lesson newest first, the prior run's ruling after them and
-        /// the ceremony last, newest first.
+        /// the other records and the lesson newest first, the prior run's ruling the oldest of
+        /// them, and the ceremony last, newest first.
         ranked_without_a_caller_orders_by_files_named_then_age: assert_ranked(
             &["a.rs", "b.rs"],
             None,

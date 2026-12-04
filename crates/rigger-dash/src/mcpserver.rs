@@ -17,7 +17,7 @@ use crate::contextgraph::{
 use crate::eventstore::{Event, EventStore, ExpectedRevision};
 use crate::grounder::Grounder;
 use crate::prompt_surface;
-use crate::sidecar::{Peer, PeerDecision, PeerFinding, PeerLesson, RankedPeer, Sidecar};
+use crate::sidecar::{Label, Peer, PeerDecision, PeerFinding, PeerLesson, RankedPeer, Sidecar};
 use rigger_domain::code_view::{Tests, ViewFilter};
 use rigger_domain::lookup::Lookup;
 
@@ -903,14 +903,14 @@ pub const PEER_SUMMARY_BYTES: usize = 480;
 
 /// The shared core of `rigger_peers` (the MCP tool) and `rigger peers` (the CLI): the peers'
 /// decisions, lessons AND review findings scoped to `files` (empty = all), ranked for the spawn
-/// `caller` ([`Sidecar::ranked`]: ceremony last, the caller's own unit first, then the active
-/// run's, then those naming more of `files`, then the newest), EXACTLY as the MCP tool returns
-/// them - `{"records": [...]}`, one [`peer_line`] each, best first. Both paths call this so the
-/// CLI and the MCP surface stay identical. The records kept are the best-ranked prefix under ONE
-/// budget for the whole reply, [`PEERS_REPLY_BUDGET_BYTES`], taken through the conductor's one
-/// [`within_budget`](crate::conductor::within_budget) rule. When records are left out, a
-/// `left_out` object counts them per kind and carries the one-line `note` naming how to narrow
-/// the call or read a left-out record by id ([`RECORD_RECOVERY`](rigger_conductor::prompt_surface::RECORD_RECOVERY)),
+/// `caller` ([`Sidecar::ranked`]: ceremony last, the caller's own unit first, then LIVE records
+/// before HISTORICAL ones, then those naming more of `files`, then the newest), EXACTLY as the
+/// MCP tool returns them - `{"records": [...]}`, one [`peer_line`] each, best first. Both paths
+/// call this so the CLI and the MCP surface stay identical. The records kept are the best-ranked
+/// prefix under ONE budget for the whole reply, [`PEERS_REPLY_BUDGET_BYTES`], taken through the
+/// conductor's one [`within_budget`](crate::conductor::within_budget) rule. When records are left
+/// out, a `left_out` object counts them per kind and carries the one-line `note` naming how to
+/// narrow the call or read a left-out record by id ([`RECORD_RECOVERY`](rigger_conductor::prompt_surface::RECORD_RECOVERY)),
 /// and the budget holds with that object in the reply.
 pub fn peers_json(peers: &Sidecar, files: &[String], caller: Option<&str>) -> Value {
     let ranked = peers.ranked(files, caller);
@@ -976,13 +976,16 @@ fn peers_reply(records: Vec<String>, out: [(&str, usize); 3]) -> Value {
 }
 
 /// One peer record on ONE line: `<kind> <id> | LIVE|HISTORICAL | [by <reviewer> | ]<summary>`,
-/// the provenance column absent for a lesson (no run owns one), the summary's whitespace runs
-/// collapsed to single spaces and clipped at [`PEER_SUMMARY_BYTES`] with `...`. The id is the
-/// one `rigger graph --show <id>` resolves to the whole record.
+/// its [`Label`] on the read's evidence, the label column absent for a lesson, the summary's
+/// whitespace runs collapsed to single spaces and clipped at [`PEER_SUMMARY_BYTES`] with `...`.
+/// The id is the one `rigger graph --show <id>` resolves to the whole record.
 pub fn peer_line(p: &RankedPeer) -> String {
     let mut line = format!("{} {} | ", p.noun, p.id);
-    if let Some(live) = p.live {
-        line.push_str(if live { "LIVE | " } else { "HISTORICAL | " });
+    if p.noun != PeerLesson::NOUN {
+        line.push_str(match p.label {
+            Label::Live => "LIVE | ",
+            Label::Historical(_) => "HISTORICAL | ",
+        });
     }
     if !p.by.is_empty() {
         line.push_str(&format!("by {} | ", p.by));
@@ -1246,15 +1249,16 @@ mod tests {
         let server = Server::new(&store, "run");
 
         let peers = call(&server, &tools_call("rigger_peers", json!({})));
-        // The current run's records and the lesson newest first, then the superseded runs'.
+        // No record supersedes another, so every record reads LIVE, whichever run recorded it,
+        // and they rank newest first.
         assert_eq!(
             peers["result"]["structuredContent"]["records"],
             json!([
                 "finding f-c | LIVE | by lens | found c",
                 "decision d-c | LIVE | chose d-c",
+                "finding f-b | LIVE | by lens | found b",
                 "lesson l-a | learned a",
-                "finding f-b | HISTORICAL | by lens | found b",
-                "decision d-a | HISTORICAL | chose d-a",
+                "decision d-a | LIVE | chose d-a",
             ])
         );
         assert_eq!(store.reads(), fixture.reads("run", 1));
@@ -1631,9 +1635,10 @@ mod tests {
         assert_eq!(records_on_run(&store), 1, "a refused emit appends nothing");
     }
 
-    /// LIVE is the run attribution's rule: a decision or finding only a superseded run recorded
-    /// is history and refuses nothing, while the active run's own records do; a lesson is never
-    /// attributed away, so a lesson an earlier run recorded still holds its id.
+    /// A live holder is the run attribution's rule, separate from the `rigger peers` label, which
+    /// reads evidence: a decision or finding only a superseded run recorded is history and refuses
+    /// nothing, while the active run's own records do; a lesson is never attributed away, so a
+    /// lesson an earlier run recorded still holds its id.
     #[test]
     fn only_a_live_holder_or_a_lesson_refuses_an_id() {
         let store = Store::open(":memory:").unwrap();
@@ -1898,9 +1903,9 @@ mod tests {
     /// NOT A PEER DECISION (spec 138): over a log holding obligation `o-1` and a decision before
     /// the run's boundary, then a closer of `o-1` carrying no `owed`, obligation `o-2`, a closer
     /// of `o-2` carrying `owed`, and a second decision, the `rigger_peers` reply lists the closer
-    /// carrying no `owed` and the two decisions, newest first with the decision recorded before
-    /// the run's boundary HISTORICAL and the rest LIVE, and no record carrying `owed`; the by-id read still resolves
-    /// `o-1`.
+    /// carrying no `owed` and the two decisions, newest first and each LIVE, the decision recorded
+    /// before the run's boundary included, as nothing supersedes it, and no record carrying `owed`;
+    /// the by-id read still resolves `o-1`.
     #[test]
     fn the_peers_reply_leaves_out_every_obligation_and_the_by_id_read_keeps_one() {
         use crate::test_support::{peer_log, PEER_LOG_LINES};
@@ -2185,36 +2190,41 @@ mod tests {
         );
     }
 
-    /// The record a [`peer_line`] test renders: `noun` `id` by `by`, `live`, saying `summary`.
-    fn peer(noun: &'static str, by: &str, summary: &str, live: Option<bool>) -> RankedPeer {
+    /// The record a [`peer_line`] test renders: `noun` `id` by `by`, `label`, saying `summary`.
+    fn peer(noun: &'static str, by: &str, summary: &str, label: Label) -> RankedPeer {
         RankedPeer {
             noun,
             id: format!("{}1", &noun[..1]),
             by: by.to_string(),
             summary: summary.to_string(),
-            live,
+            label,
         }
     }
 
     crate::test_cases! {
-        /// A live decision: its provenance, and its summary's whitespace runs collapsed.
+        /// A live decision: its label, and its summary's whitespace runs collapsed.
         peer_line_collapses_a_summary_onto_one_line: assert_eq!(
-            peer_line(&peer("decision", "", "chose\n  X\tnow ", Some(true))),
+            peer_line(&peer("decision", "", "chose\n  X\tnow ", Label::Live)),
             "decision d1 | LIVE | chose X now"
         );
-        /// A historical finding names its reviewer after its provenance.
+        /// A historical finding names its reviewer after its label.
         peer_line_names_a_findings_reviewer: assert_eq!(
-            peer_line(&peer("finding", "lens:sdet", "found y", Some(false))),
+            peer_line(&peer(
+                "finding",
+                "lens:sdet",
+                "found y",
+                Label::Historical("superseded by d2".to_string())
+            )),
             "finding f1 | HISTORICAL | by lens:sdet | found y"
         );
-        /// A lesson belongs to no run, so its line carries no provenance.
+        /// A lesson's line carries no label column.
         peer_line_gives_a_lesson_no_provenance: assert_eq!(
-            peer_line(&peer("lesson", "", "learned z", None)),
+            peer_line(&peer("lesson", "", "learned z", Label::Live)),
             "lesson l1 | learned z"
         );
         /// A summary past the cap is clipped on a character boundary and marked.
         peer_line_clips_a_long_summary_on_a_character_boundary: assert_eq!(
-            peer_line(&peer("lesson", "", &"\u{e9}".repeat(PEER_SUMMARY_BYTES), None)),
+            peer_line(&peer("lesson", "", &"\u{e9}".repeat(PEER_SUMMARY_BYTES), Label::Live)),
             format!("lesson l1 | {}...", "\u{e9}".repeat((PEER_SUMMARY_BYTES - 3) / 2))
         );
     }

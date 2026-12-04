@@ -254,7 +254,6 @@ mod tests {
             id: id.to_string(),
             summary: summary.to_string(),
             governs: Vec::new(),
-            live: true,
         };
         let two = [
             decision("{id1}", "{summary1}"),

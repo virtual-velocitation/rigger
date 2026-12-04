@@ -419,14 +419,14 @@ fn the_one_shot_commands_answer_from_the_run_without_materializing_a_derived_or_
         "both superseded runs' RunStarted, UnitStarted and notes are poisoned"
     );
 
-    // `rigger peers`: every run's decisions, lessons and findings, the current run's LIVE and
-    // first, newest first within each.
+    // `rigger peers`: every run's decisions, lessons and findings, each LIVE whichever run
+    // recorded it as no record supersedes another, newest first.
     let every = [
         "finding f-c | LIVE | by lens | found c",
         "decision d-c | LIVE | chose d-c",
+        "finding f-b | LIVE | by lens | found b",
         "lesson l-a | learned a",
-        "finding f-b | HISTORICAL | by lens | found b",
-        "decision d-a | HISTORICAL | chose d-a",
+        "decision d-a | LIVE | chose d-a",
     ];
     assert_eq!(
         rigger_ok(root, &["peers"]),
@@ -1291,11 +1291,12 @@ fn the_binary_answers_from_a_started_run_without_materializing_a_ledger_entry() 
     assert_eq!(
         rigger_ok(root, &["peers"]),
         "decision d-1 | LIVE | chose d-1\n\
-         decision d-0 | HISTORICAL | chose d-0\n"
+         decision d-0 | LIVE | chose d-0\n",
+        "nothing supersedes either decision, so the one before the run's boundary reads LIVE too"
     );
     assert_eq!(
         mcp_peers(root),
-        json!({"records": ["decision d-1 | LIVE | chose d-1", "decision d-0 | HISTORICAL | chose d-0"]})
+        json!({"records": ["decision d-1 | LIVE | chose d-1", "decision d-0 | LIVE | chose d-0"]})
     );
     assert_eq!(
         rigger_ok(root, &["prime"])
@@ -1345,7 +1346,7 @@ fn the_binary_answers_from_an_unstarted_stream_without_materializing_a_ledger_en
         rigger_ok(root, &["peers"]),
         "decision d-1 | LIVE | chose d-1\n\
          decision d-0 | LIVE | chose d-0\n",
-        "with no run started the whole stream is the run, so both decisions are its own"
+        "nothing supersedes either decision, so both read LIVE"
     );
     assert_eq!(
         rigger_ok(root, &["status"]).lines().next(),
@@ -1365,8 +1366,8 @@ fn the_binary_answers_from_an_unstarted_stream_without_materializing_a_ledger_en
     );
     assert_eq!(
         rigger_ok(root, &["peers"]),
-        "decision d-1 | HISTORICAL | chose d-1\n\
-         decision d-0 | HISTORICAL | chose d-0\n",
-        "the run `rigger run` started is after both decisions"
+        "decision d-1 | LIVE | chose d-1\n\
+         decision d-0 | LIVE | chose d-0\n",
+        "a run started after both decisions supersedes neither, so both still read LIVE"
     );
 }

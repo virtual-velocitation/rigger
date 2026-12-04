@@ -512,15 +512,18 @@ _Code:_ a new reset path (`src/cli/hygiene.rs`); `Projector` and the graph store
 
 ### 6.2 `rigger peers` provenance
 
-**Problem.** `rigger peers` presents live and historical decisions identically, so a
-stale finding from a superseded run reads as authoritative.
+**Problem.** A label by run is wrong both ways: it reads a standing ruling **historical**
+once a new run starts, though nothing replaced it, and it reads a superseded one **live**
+inside the run that superseded it.
 
-**Fix.** Each decision in `rigger peers` output is labelled **live** (from the active
-run) or **historical** (from a superseded run), using the same `RunStarted`-boundary
-attribution as §6.1. Grounding still includes cross-run decisions by default (§2.2); the
-label makes their provenance legible instead of alarming.
+**Fix.** Each record in `rigger peers` output is labelled on the log's evidence, whichever
+run recorded it. A record reads **historical** when a later decision's `supersedes` names
+its id, with the reason `superseded by <id>` naming the earliest such decision, and
+**live** otherwise. A lesson is labelled on the same evidence as a decision or a finding.
+Grounding still includes cross-run decisions by default (§2.2); the label makes their
+standing legible instead of alarming.
 
-_Code:_ the peers path (`src/cli/observe.rs`); run-boundary attribution shared with §6.1.
+_Code:_ the label and the evidence it reads (`crates/rigger-driver/src/sidecar.rs`).
 
 ---
 
@@ -540,8 +543,8 @@ the loop is the build mechanism (§2.4), and TDD is intrinsic to it.
 - The self-documenting pipeline (§5) consumes the code facts the other workstreams
   define (the refusal messages, the new flags), so it lands after the CLI surface it
   documents is stable; the drift check lands with it.
-- Provenance attribution (§6.1) and its consumer (§6.2) share one attribution mechanism;
-  §6.1 precedes §6.2.
+- Run attribution (§6.1) prunes by run; the peers label (§6.2) labels on evidence and
+  shares no attribution with §6.1.
 
 ## 8. Acceptance — the pit-of-success test
 
@@ -559,8 +562,8 @@ message that names the fix** — never a silent loop:
 - a multi-behavior criterion → an advisory lint at author time (§3.2);
 - a paraphrased planner proposal → matched by id, or run-and-flagged, never a silent
   duplicate (§3.3);
-- a stale decision from a dead run → labelled historical, prunable with
-  `rigger reset --runs` (§6).
+- a superseded decision → labelled historical (§6.2), and a dead run's records stay
+  prunable with `rigger reset --runs` (§6.1).
 
 A canary spec + persona set that deliberately trips each guard proves the tool errors
 loudly (or steers the operator away) instead of hanging.

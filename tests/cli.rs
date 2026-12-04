@@ -163,8 +163,8 @@ const SIX_HOT_FILES: [&str; 6] = [
 /// How many decisions, lessons and findings [`seed_hot_files`] records about each hot file.
 const HOT_RECORDS_PER_FILE: usize = 40;
 
-/// Seed `root`'s run: one decision about `src/old.rs` before the run's boundary (HISTORICAL once
-/// the run starts), the run's `RunStarted`, then [`HOT_RECORDS_PER_FILE`] decisions, lessons and
+/// Seed `root`'s run: one decision about `src/old.rs` before the run's boundary, the run's
+/// `RunStarted`, then [`HOT_RECORDS_PER_FILE`] decisions, lessons and
 /// findings about each of [`SIX_HOT_FILES`], oldest first, each `{kind}-{n:03}` id numbered in
 /// that order and each summary over 2 KiB of text that a JSON rendering escapes (quotes, a
 /// backslash, line breaks) and that spans multibyte characters - many times the reply's budget.
@@ -212,7 +212,7 @@ fn seed_hot_files(root: &Path) {
 /// nor a live `rigger mcp` session prints the whole history and the tool's text stays under the
 /// host's reply limit; both keep the same records, and the reply's tail counts what was left out
 /// per kind and says how to reach it. A prior run's decision still answers its own file, labeled
-/// HISTORICAL, with no tail.
+/// LIVE as nothing supersedes it, with no tail.
 #[test]
 fn peers_of_six_hot_files_keeps_the_newest_under_the_shared_budget_through_the_cli_and_the_tool() {
     use rigger::mcpserver::PEERS_REPLY_BUDGET_BYTES as BUDGET;
@@ -300,8 +300,8 @@ fn peers_of_six_hot_files_keeps_the_newest_under_the_shared_budget_through_the_c
 
     assert_eq!(
         run_rigger_ok(root, &["peers", "src/old.rs"]),
-        "decision d-old | HISTORICAL | the prior run's ruling\n",
-        "a prior run's decision still answers its own file, labeled, with no tail"
+        "decision d-old | LIVE | the prior run's ruling\n",
+        "a prior run's decision nothing supersedes still answers its own file, LIVE, with no tail"
     );
 }
 
@@ -33136,7 +33136,7 @@ fn prime_inside_a_run_lists_the_decisions_and_never_an_obligation() {
 /// closer of `o-1` carrying no `owed`, obligation `o-2`, a closer of `o-2` carrying `owed` and
 /// decision `d-new`, when the operator runs `rigger peers` and an agent calls `rigger_peers` in a
 /// live `rigger mcp` session, then both list the closer carrying no `owed` and the two decisions,
-/// `d-old` HISTORICAL and the rest LIVE, and no record carrying `owed`.
+/// each LIVE, `d-old` included as nothing supersedes it, and no record carrying `owed`.
 #[test]
 fn both_peer_surfaces_leave_out_every_obligation_and_keep_its_plain_closer() {
     use common::fixtures::{peer_log, PEER_LOG_LINES};

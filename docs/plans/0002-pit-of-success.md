@@ -102,8 +102,8 @@ steers the operator away) instead of hanging:
 - a paraphrased planner proposal -> matched by id or run-and-flagged, never a silent
   duplicate (spec 18);
 - a hand-edited `using-rigger` skill -> `rigger validate` drift failure (spec 20);
-- a stale decision from a dead run -> labelled historical, prunable with `rigger reset
-  --runs` (spec 21).
+- a superseded decision -> labelled historical (spec 145), and a dead run's records stay
+  prunable with `rigger reset --runs` (spec 21).
 
 The canary lives under `canaries/` (the repo's existing canary home) and is itself a
 spec/persona fixture, not production code.

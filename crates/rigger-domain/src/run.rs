@@ -313,8 +313,8 @@ pub fn current_run_base_tip(events: &[Event]) -> Option<String> {
 /// decision or finding must be traced to the run whose `[RunStarted, next RunStarted)`
 /// window contains the event that produced it - that provenance is what tells a live
 /// decision from dead-run noise. This is the SINGLE authority for run attribution:
-/// `rigger reset --runs` and `rigger peers` both derive their disposition from this one
-/// window rule, never a second inline boundary scan.
+/// `rigger reset --runs` derives its disposition from this one window rule, never a second
+/// inline boundary scan.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunOf {
     /// A decision or finding that falls inside a run's window: it belongs to this run id.
@@ -322,7 +322,7 @@ pub enum RunOf {
     /// A decision or finding recorded BEFORE the first [`TYPE_RUN_STARTED`]. It belongs to
     /// no run (pre-boundary): while no run has started there is no closed run and it is live,
     /// and once a run has started it is neither the active run nor a lesson, so it is dead-run
-    /// noise that `reset --runs` drops and `rigger peers` labels historical ([`RunOf::is_live`]).
+    /// noise that `reset --runs` drops ([`RunOf::is_live`]).
     PreBoundary,
     /// A [`TYPE_LESSON_LEARNED`]: durable cross-run value, EXEMPT from attribution. A lesson
     /// is never placed in a run and so is never pruned as dead-run noise, regardless of its
@@ -334,9 +334,8 @@ pub enum RunOf {
 impl RunOf {
     /// Whether this node is live against the ACTIVE run `active` (the id from
     /// [`current_run_id`], `None` while no run has started). This is the single
-    /// `not-live => historical` rule both read paths reuse: `rigger peers` labels a decision LIVE
-    /// when this holds and HISTORICAL otherwise, and `reset --runs` keeps a node when this holds
-    /// OR it is a lesson - one rule, one answer. A run's node is live while its run is the active
+    /// `not-live => historical` rule: `reset --runs` keeps a node when this holds OR it is a
+    /// lesson - one rule, one answer. A run's node is live while its run is the active
     /// one; a [`RunOf::PreBoundary`] node is live exactly while no run has started (a log with no
     /// `RunStarted` has no closed run, so nothing in it is dead - spec 101) and historical once one
     /// has; a [`RunOf::Lesson`] is deliberately NOT "live" (it is exempt, kept by a different rule).
@@ -350,7 +349,7 @@ impl RunOf {
 }
 
 /// Attribute every provenance-bearing event in the ordered stream to its run (spec 21,
-/// unit 1) - the single authority the prune and the peers labels both reuse.
+/// unit 1) - the single authority the run-closure prune reuses.
 ///
 /// Returns a map from an event's index in `events` to its [`RunOf`], with an entry ONLY
 /// for the three provenance types ([`TYPE_DECISION_MADE`], [`TYPE_REVIEW_FINDING`],
@@ -865,8 +864,8 @@ mod tests {
             "every decision/finding/lesson event, and only those"
         );
 
-        // The shared not-active => historical rule (c2 and c3 reuse it): with r2 the active
-        // run, r2's decision is LIVE and r1's is HISTORICAL; a lesson is never "live" (kept
+        // The not-active => historical rule the prune reuses: with r2 the active run, r2's
+        // decision is live and r1's is historical; a lesson is never "live" (kept
         // by its own exempt rule) and a pre-boundary node never matches the active run.
         let active = current_run_id(&events);
         assert_eq!(active.as_deref(), Some("r2"));
@@ -995,10 +994,11 @@ mod tests {
         );
     }
 
-    /// The no-run rule lives in the one attribution every consumer shares: with no active run a
-    /// pre-boundary decision or finding is live - there is no closed run for it to belong to -
-    /// and once a run is active it is historical; a run's own node is live only while that run is
-    /// the active one, and a lesson is never live, whatever runs.
+    /// The no-run rule lives in the one run attribution its consumers share, the run-closure prune
+    /// ([`superseded_graph_nodes`]) and the kept holder of a node id ([`kept_holder`]): with no
+    /// active run a pre-boundary decision or finding is live - there is no closed run for it to
+    /// belong to - and once a run is active it is historical; a run's own node is live only while
+    /// that run is the active one, and a lesson is never live, whatever runs.
     #[test]
     fn a_pre_boundary_node_is_live_exactly_while_no_run_is_active() {
         let run = RunOf::Run("r1".to_string());

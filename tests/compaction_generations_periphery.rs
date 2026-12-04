@@ -5362,12 +5362,13 @@ fn reset_runs_on_a_graph_that_owes_its_rebuild_removes_a_stale_pruned_copy_befor
 
 /// Given a project that recorded a decision with `rigger emit` before any run started, when an
 /// agent asks `rigger_peers` in a live `rigger mcp` session and the operator runs `rigger peers`,
-/// then both label it LIVE - with no run there is no closed run for it to belong to; when another
-/// writer of the log then starts a run and that run records a decision, then the same session's
-/// next `rigger_peers` and `rigger peers` both label the earlier decision HISTORICAL and the run's
-/// own LIVE: one rule, one answer on both surfaces.
+/// then both label it LIVE; when another writer of the log then starts a run and that run records
+/// a decision, then the same session's next `rigger_peers` and `rigger peers` both label the
+/// earlier decision LIVE still, as nothing supersedes it, beside the run's own LIVE one: one rule,
+/// one answer on both surfaces.
 #[test]
-fn a_decision_recorded_before_any_run_is_live_on_both_peers_surfaces_until_a_run_starts() {
+fn a_decision_recorded_before_any_run_is_live_on_both_peers_surfaces_before_and_after_a_run_starts()
+{
     let dir = temp_store_project();
     let root = dir.path();
     setup_ok(root, &[]);
@@ -5405,17 +5406,17 @@ fn a_decision_recorded_before_any_run_is_live_on_both_peers_surfaces_until_a_run
             (
                 vec![
                     "decision d-run | LIVE | s".to_string(),
-                    "decision d-early | HISTORICAL | s".to_string(),
+                    "decision d-early | LIVE | s".to_string(),
                 ],
                 vec![
                     "decision d-run | LIVE | s".to_string(),
-                    "decision d-early | HISTORICAL | s".to_string(),
+                    "decision d-early | LIVE | s".to_string(),
                 ],
             ),
             true,
         ),
-        "both surfaces label a decision recorded before any run live, and historical once a run \
-         started"
+        "both surfaces label a decision recorded before any run live, and still live once a run \
+         started, as nothing supersedes it"
     );
 }
 
@@ -5486,8 +5487,9 @@ fn a_sqlite_subscription_whose_log_fails_reports_the_databases_own_error() {
 /// ever started a run, when its `graph.db` is lost and `rigger setup` rebuilds it, then setup
 /// reports it pruned nothing and the rebuilt graph is the live one, every node and edge; and
 /// `rigger reset --runs` over that log prunes nothing either, as the bare `rigger reset` menu
-/// previews it over the live graph that holds every one of those nodes; and `rigger peers` labels
-/// each of those decisions live, the one answer the prune gives.
+/// previews it over the live graph that holds every one of those nodes. Those are the prune's
+/// answers; `rigger peers` gives its own, on the log's evidence: `d-new` LIVE, and `d-old`
+/// HISTORICAL and last, as `d-new` supersedes it.
 #[test]
 fn a_log_that_never_started_a_run_is_rebuilt_and_reset_without_pruning_anything() {
     let dir = temp_store_project();
@@ -5552,10 +5554,10 @@ fn a_log_that_never_started_a_run_is_rebuilt_and_reset_without_pruning_anything(
             ),
             live,
             true,
-            vec!["decision d-new | LIVE | s", "decision d-old | LIVE | s",],
+            vec!["decision d-new | LIVE | s", "decision d-old | HISTORICAL | s",],
         ),
-        "nothing is dead before a run starts; setup stdout: {out} stderr: {err}; reset stderr: \
-         {reset_err}; peers stderr: {peers_err}"
+        "nothing is dead before a run starts, and peers labels d-old superseded on evidence; setup \
+         stdout: {out} stderr: {err}; reset stderr: {reset_err}; peers stderr: {peers_err}"
     );
 }
 
