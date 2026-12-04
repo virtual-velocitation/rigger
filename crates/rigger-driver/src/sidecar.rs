@@ -857,6 +857,96 @@ mod tests {
         );
     }
 
+    /// SUPERSEDED BY A LATER DECISION (spec 145, rule (a)): over a log whose first two records are
+    /// obligations, a record reads `HISTORICAL: superseded by <id>` when a DecisionMade recorded
+    /// after it, obligation or not, names its id in a string `supersedes`, the reason naming the
+    /// earliest such decision, and LIVE otherwise. Its rows, oldest first: `d-twice`, which `s-2`
+    /// and then `s-1` supersede; `f-sup` and `l-sup`, a finding and a lesson `s-f` and `s-l`
+    /// supersede; `d-self`, whose later record's `supersedes` names its own id, so that record
+    /// reads LIVE; `d-list`, the first empty-id decision and `d-gov`, which a list-valued
+    /// `supersedes`, an empty one and a decision whose string `governs` does not decode name, so
+    /// nothing supersedes them; `d-anon`, which a decision with an empty id names, so nothing
+    /// supersedes it either; `r-x`, superseded by `s-r` and recorded again directly after it, so
+    /// its later record reads LIVE; and `d-owed`, which the obligation `o-3` supersedes. No
+    /// obligation and no undecodable decision is listed.
+    #[test]
+    fn a_record_a_later_decision_supersedes_reads_historical_naming_the_earliest() {
+        use serde_json::json;
+        let owed = json!({"owner": "op", "reason": "r", "closes": "c"});
+        let decision =
+            |body: serde_json::Value| stamped(contextgraph::TYPE_DECISION_MADE, body, &[]);
+        let events = [
+            decision(json!({"id": "o-1", "summary": "s", "owed": owed})),
+            decision(json!({"id": "o-2", "summary": "s", "owed": owed})),
+            decision(json!({"id": "d-twice", "summary": "s"})),
+            stamped(
+                contextgraph::TYPE_REVIEW_FINDING,
+                json!({"id": "f-sup", "by": "lens", "summary": "s"}),
+                &[],
+            ),
+            stamped(
+                contextgraph::TYPE_LESSON_LEARNED,
+                json!({"id": "l-sup", "summary": "s"}),
+                &[],
+            ),
+            decision(json!({"id": "d-self", "summary": "s"})),
+            decision(json!({"id": "d-list", "summary": "s"})),
+            decision(json!({"id": "", "summary": "s"})),
+            decision(json!({"id": "d-owed", "summary": "s"})),
+            decision(json!({"id": "d-gov", "summary": "s"})),
+            decision(json!({"id": "d-anon", "summary": "s"})),
+            decision(json!({"id": "s-2", "summary": "s", "supersedes": "d-twice"})),
+            decision(json!({"id": "s-1", "summary": "s", "supersedes": "d-twice"})),
+            decision(json!({"id": "s-f", "summary": "s", "supersedes": "f-sup"})),
+            decision(json!({"id": "s-l", "summary": "s", "supersedes": "l-sup"})),
+            decision(json!({"id": "d-self", "summary": "s", "supersedes": "d-self"})),
+            decision(json!({"id": "s-list", "summary": "s", "supersedes": ["d-list"]})),
+            decision(json!({"id": "s-blank", "summary": "s", "supersedes": ""})),
+            decision(json!({"id": "s-gov", "summary": "s", "governs": "a.rs",
+                            "supersedes": "d-gov"})),
+            decision(json!({"id": "", "summary": "s", "supersedes": "d-anon"})),
+            decision(json!({"id": "r-x", "summary": "s"})),
+            decision(json!({"id": "s-r", "summary": "s", "supersedes": "r-x"})),
+            decision(json!({"id": "r-x", "summary": "s"})),
+            decision(json!({"id": "o-3", "summary": "s", "owed": owed, "supersedes": "d-owed"})),
+        ];
+        let store = Store::open(":memory:").unwrap();
+        store.append("run", ExpectedRevision::Any, &events).unwrap();
+        let labelled: Vec<(&str, String, Label)> = Sidecar::read(&store, "run")
+            .unwrap()
+            .ranked(&[], None)
+            .into_iter()
+            .map(|p| (p.noun, p.id, p.label))
+            .collect();
+        let historical = |by: &str| Label::Historical(format!("superseded by {by}"));
+        let expected: Vec<(&str, String, Label)> = [
+            ("decision", "r-x", Label::Live),
+            ("decision", "s-r", Label::Live),
+            ("decision", "", Label::Live),
+            ("decision", "s-blank", Label::Live),
+            ("decision", "s-list", Label::Live),
+            ("decision", "d-self", Label::Live),
+            ("decision", "s-l", Label::Live),
+            ("decision", "s-f", Label::Live),
+            ("decision", "s-1", Label::Live),
+            ("decision", "s-2", Label::Live),
+            ("decision", "d-anon", Label::Live),
+            ("decision", "d-gov", Label::Live),
+            ("decision", "", Label::Live),
+            ("decision", "d-list", Label::Live),
+            ("decision", "r-x", historical("s-r")),
+            ("decision", "d-owed", historical("o-3")),
+            ("decision", "d-self", historical("d-self")),
+            ("lesson", "l-sup", historical("s-l")),
+            ("finding", "f-sup", historical("s-f")),
+            ("decision", "d-twice", historical("s-2")),
+        ]
+        .into_iter()
+        .map(|(noun, id, label)| (noun, id.to_string(), label))
+        .collect();
+        assert_eq!(labelled, expected);
+    }
+
     crate::test_cases! {
         /// One decision governs a.rs, another governs b.rs: scoped to a.rs, only the a.rs
         /// decision comes back.
