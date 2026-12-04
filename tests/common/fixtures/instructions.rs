@@ -14,11 +14,11 @@
 //! built-in, the non-empty bodies that still switch a built-in off, two operator files that shadow
 //! nothing, the layers `rigger instructions` prints, the persona an agent definition parses to,
 //! the system prompt a spawn with no operator layer is composed to, the composed prompt and the
-//! sections alone spelled section by section; an operator instruction file by name and body; where a project
-//! keeps the model guidance, the line that reports its write and the operator layer of a project
-//! `rigger init` or `rigger setup` scaffolded; and the named-entry operator layer the
-//! instruction reporters are read over, with what `rigger instructions`, `rigger validate` and
-//! `rigger prime` report on it.
+//! sections alone spelled section by section; an operator instruction file by name and body;
+//! where a project keeps the model guidance, the line that reports its write and the operator
+//! layer of a project `rigger init` or `rigger setup` scaffolded; and the named-entry operator
+//! layer the instruction reporters are read over, with what `rigger instructions`, `rigger
+//! validate` and `rigger prime` report on it.
 
 /// The working-discipline body's opening section heading.
 pub const ONE_PASS_HEADING: &str = "## One pass, by excellence";
