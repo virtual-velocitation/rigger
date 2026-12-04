@@ -32884,10 +32884,7 @@ fn prime_outside_a_run_prints_the_seat_after_the_instructions_in_force() {
     let dir = temp_project();
     let root = dir.path();
     let seat = root.join(RIGGER_DIR).join(SEAT_DIR);
-    let write_seat = |name: &str, body: &str| {
-        std::fs::create_dir_all(&seat).unwrap();
-        std::fs::write(seat.join(name), body).unwrap();
-    };
+    let write_seat = |name: &str, body: &str| common::cli::write_seat_file(root, name, body);
     let one_more = "# Rigger instructions in force: engineering-principles, working-discipline, \
                     communication (+1 operator files) - see rigger instructions";
     let replaced = "# Rigger seat in force: seat (replaced)\n\n## seat\nThe house seat.\n";
@@ -33064,6 +33061,48 @@ fn prime_outside_a_run_prints_the_seat_after_the_instructions_in_force() {
             (out, ok, stderr_as_expected),
             (stdout, exits_0, true),
             "{case}; stderr:\n{err}"
+        );
+    }
+}
+
+/// Spec 144's seat is read under the instruction layer's root, operator-facing: given a committed
+/// git project whose main checkout holds a `seat.md`, uncommitted, and no store, when the
+/// operator's session starts `rigger prime` in a subdirectory, a nested linked worktree or a
+/// relocated one, each holding a `seat.md` of its own, then prime prints the main checkout's seat,
+/// never the one beside the session, and exits 0 with nothing on stderr.
+#[test]
+fn prime_from_a_subdirectory_or_a_worktree_prints_the_main_checkout_s_seat() {
+    use common::cli::write_seat_file;
+    use common::fixtures::{
+        subdirectory_of, temp_git_project_with_commit, BUILT_INS_ONLY_IN_FORCE_LINE,
+    };
+    use common::git::{nested_worktree, relocated_worktree};
+    // (where the session starts, and the directory that placement makes in the project)
+    type Placement = (&'static str, fn(&Path) -> PathBuf);
+    let placements: [Placement; 3] = [
+        ("a subdirectory", subdirectory_of),
+        ("a nested worktree", |root| {
+            nested_worktree(root, "rigger-wt-seat")
+        }),
+        ("a relocated worktree", |root| {
+            relocated_worktree(root, "rigger-wt-seat")
+        }),
+    ];
+    let expected = format!(
+        "nothing owed\n{BUILT_INS_ONLY_IN_FORCE_LINE}\n# Rigger seat in force: seat (replaced)\n\n\
+         ## seat\nThe main checkout's seat.\n# Rigger: no decisions recorded yet (run `rigger run` \
+         to start).\n"
+    );
+    for (placement, place) in placements {
+        let repo = temp_git_project_with_commit();
+        write_seat_file(repo.path(), "seat.md", "The main checkout's seat.\n");
+        let cwd = place(repo.path());
+        write_seat_file(&cwd, "seat.md", "The seat beside the session.\n");
+        let (out, err, ok) = common::cli::run_rigger_envs(&cwd, &["prime"], &[]);
+        assert_eq!(
+            (out.as_str(), err.as_str(), ok),
+            (expected.as_str(), "", true),
+            "`rigger prime` from {placement}"
         );
     }
 }

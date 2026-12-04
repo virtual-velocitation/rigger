@@ -243,6 +243,15 @@ pub fn write_operator_layer(root: &Path, layer: &[rigger::instructions::Instruct
     }
 }
 
+/// Write `body` as the file `name` into `root`'s seat directory, `.rigger/seat/`, created.
+pub fn write_seat_file(root: &Path, name: &str, body: &str) {
+    let seat = super::fixtures::created_dir(
+        root.join(rigger::config::RIGGER_DIR)
+            .join(rigger::config::SEAT_DIR),
+    );
+    std::fs::write(seat.join(name), body).unwrap();
+}
+
 /// Run `rigger validate` in `root` and assert it succeeds and that the lines of its stderr warning
 /// of a built-in instruction an operator file shadows are `advisories`, in order.
 pub fn assert_validate_names_the_shadowed_built_ins(root: &Path, advisories: &[&str]) {
