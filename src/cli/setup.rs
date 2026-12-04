@@ -5782,8 +5782,8 @@ mod tests {
     /// Every agent text rigger ships, labelled: the committed personas and scaffold seeds, every
     /// prompt-surface registry group `rigger::prompt_surface::all_groups()` returns (labelled
     /// `REGISTRY <surface>::<name>`, the reviewer discipline and its build-cache sentence on each
-    /// review-tier surface among them), the fan-out helpers, the built-in instruction entries and
-    /// the model guidance.
+    /// review-tier surface among them), the fan-out helpers, the built-in instruction entries, the
+    /// seat's built-in text (labelled `SEAT_BUILTIN <name>`) and the model guidance.
     fn every_shipped_agent_text() -> Vec<(String, String)> {
         let mut all = every_shipped_persona();
         all.extend(rigger::prompt_surface::all_groups().into_iter().map(|g| {
@@ -5801,6 +5801,11 @@ mod tests {
             instructions::BUILTIN
                 .iter()
                 .map(|(name, body)| (format!("BUILTIN {name}"), (*body).to_string())),
+        );
+        all.extend(
+            instructions::SEAT_BUILTIN
+                .iter()
+                .map(|(name, body)| (format!("SEAT_BUILTIN {name}"), (*body).to_string())),
         );
         let (file, text) = SCAFFOLD_MODEL_GUIDANCE;
         all.push((format!("SCAFFOLD_MODEL_GUIDANCE {file}"), text.to_string()));
