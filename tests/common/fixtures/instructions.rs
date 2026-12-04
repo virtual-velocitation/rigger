@@ -563,6 +563,22 @@ pub const SHADOWING_LAYER_ADVISORIES: [&str; 2] = [
 pub const BUILT_INS_ONLY_IN_FORCE_LINE: &str = "# Rigger instructions in force: \
      engineering-principles, working-discipline, communication - see rigger instructions";
 
+/// The seat block `rigger prime` prints outside a run when no seat file is read (spec 144): its
+/// heading with the built-in in force and no operator file count, then the built-in `seat` section,
+/// spelled here as the spec gives the shipped text.
+pub const BUILT_IN_SEAT_BLOCK: &str = "# Rigger seat in force: seat\n\
+\n\
+## seat\n\
+You hold this project's seat: the operator's session, which keeps the project's declared work\n\
+moving until it is done.\n\
+\n\
+- What is owed comes first. `rigger owed` lists the open obligations. Close each with a decision\n\
+\x20 that supersedes it and says what was done. For a step you leave for later, open one that names\n\
+\x20 its owner, its reason and what closes it.\n\
+- Report a state only after you read it at its source in this session. A summary or an earlier\n\
+\x20 report is a lead, not a state.\n\
+- A session started from a brief follows that brief, not this seat.\n";
+
 /// The in-force line `rigger prime` prints over [`shadowing_operator_layer`].
 pub const SHADOWING_LAYER_IN_FORCE_LINE: &str = "# Rigger instructions in force: \
      engineering-principles, communication (replaced) (+1 operator files) - see rigger \

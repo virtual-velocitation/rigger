@@ -170,17 +170,21 @@ pub(crate) fn cmd_prime(args: &[String]) -> Res {
 mod tests {
     use super::*;
     use crate::prompt_surface_fixtures::{assert_renders, GroupPicks};
+    use crate::test_support::{op, BUILT_IN_SEAT_BLOCK};
 
     /// `rigger prime`'s hook form (no spec argument) is its groups concatenated in registry order
-    /// on each branch: inside a run, no count line over no store, a store with no decision, and a
-    /// store with two, each beside an operator file count of none or some; outside one, the count
-    /// line first over nothing open, two open with no age bound declared, one open within a declared
-    /// bound, and three open with one past it. The render composes the seams `cmd_prime` prints, `owed_line` when outside a
-    /// run, then `in_force_line` then `decisions_block`, with no store read; the binary's whole
-    /// stdout is pinned through the periphery. The built-ins in force and the decisions are
-    /// `{slot}` values; the counts, numbers, take fixed ones. The heading is the domain's
-    /// `instructions::compose` group, and the line breaks and the decision line's skeleton are
-    /// the test's.
+    /// on each branch: inside a run, no count line and no seat block over no store, a store with
+    /// no decision, and a store with two, each beside an operator file count of none or some;
+    /// outside one, the count line first over nothing open, two open with no age bound declared,
+    /// one open within a declared bound, and three open with one past it, each with the built-in
+    /// seat block after the in-force line, then a seat replaced beside one more seat file, and a
+    /// seat that cannot be read. The render composes the seams `cmd_prime` prints, `owed_line`
+    /// when outside a run, then `in_force_line`, then `seat_block` when outside a run, then
+    /// `decisions_block`, with no store or seat read; the binary's whole stdout is pinned through
+    /// the periphery. The built-ins in force, the seat files, the seat's error and the decisions
+    /// are `{slot}` values; the counts, numbers, take fixed ones. The heading is the domain's
+    /// `instructions::compose` group, the built-in seat block is the shared fixture's, and the
+    /// line breaks, the section skeleton and the decision line's skeleton are the test's.
     #[test]
     fn the_prime_output_is_its_groups_on_each_branch() {
         let picks = GroupPicks::new(rigger::prompt_surface::prompt_groups());
@@ -204,9 +208,11 @@ mod tests {
             decision("{id1}", "{summary1}"),
             decision("{id2}", "{summary2}"),
         ];
+        type Seat<'a> = Option<Result<Vec<instructions::Instruction>, &'a str>>;
         type Row<'a> = (
             &'a str,
             Option<(usize, Option<usize>)>,
+            Seat<'a>,
             usize,
             Option<&'a [PeerDecision]>,
             String,
@@ -217,9 +223,11 @@ mod tests {
                 &[("n", n), ("overdue", overdue)],
             )
         };
-        let rows: [Row; 7] = [
+        let built_in_seat = || Some(Ok(Vec::new()));
+        let rows: [Row; 9] = [
             (
                 "inside a run, no store, no operator file",
+                None,
                 None,
                 0,
                 None,
@@ -227,6 +235,7 @@ mod tests {
             ),
             (
                 "inside a run, a store with no decision, three operator files",
+                None,
                 None,
                 3,
                 Some(&[]),
@@ -240,6 +249,7 @@ mod tests {
             (
                 "inside a run, a store with two decisions, one operator file",
                 None,
+                None,
                 1,
                 Some(&two),
                 format!(
@@ -251,10 +261,11 @@ mod tests {
             (
                 "outside a run, nothing open under a declared bound",
                 Some((0, Some(0))),
+                built_in_seat(),
                 0,
                 Some(&[]),
                 format!(
-                    "{}\n{}\n{}\n{}\n",
+                    "{}\n{}\n{BUILT_IN_SEAT_BLOCK}{}\n{}\n",
                     pick(&["NOTHING_OWED"]),
                     in_force(""),
                     pick(&["PRIME_DECISIONS_HEADER"]),
@@ -264,10 +275,11 @@ mod tests {
             (
                 "outside a run, two open and no bound declared",
                 Some((2, None)),
+                built_in_seat(),
                 0,
                 Some(&[]),
                 format!(
-                    "{}\n{}\n{}\n{}\n",
+                    "{}\n{}\n{BUILT_IN_SEAT_BLOCK}{}\n{}\n",
                     obligations("2", ""),
                     in_force(""),
                     pick(&["PRIME_DECISIONS_HEADER"]),
@@ -277,10 +289,11 @@ mod tests {
             (
                 "outside a run, one open, none past the declared bound",
                 Some((1, Some(0))),
+                built_in_seat(),
                 0,
                 Some(&[]),
                 format!(
-                    "{}\n{}\n{}\n{}\n",
+                    "{}\n{}\n{BUILT_IN_SEAT_BLOCK}{}\n{}\n",
                     obligations(
                         "1",
                         &fill(&pick(&["PRIME_OBLIGATIONS_OVERDUE"]), &[("k", "0")])
@@ -293,10 +306,11 @@ mod tests {
             (
                 "outside a run, three open, one past the declared bound",
                 Some((3, Some(1))),
+                built_in_seat(),
                 0,
                 Some(&[]),
                 format!(
-                    "{}\n{}\n{}\n{}\n",
+                    "{}\n{}\n{BUILT_IN_SEAT_BLOCK}{}\n{}\n",
                     obligations(
                         "3",
                         &fill(&pick(&["PRIME_OBLIGATIONS_OVERDUE"]), &[("k", "1")])
@@ -306,14 +320,51 @@ mod tests {
                     pick(&["PRIME_NONE_YET"]),
                 ),
             ),
+            (
+                "outside a run, the seat replaced beside one more seat file",
+                Some((0, None)),
+                Some(Ok(vec![op("seat", "{seat}"), op("{name}", "{body}")])),
+                0,
+                Some(&[]),
+                format!(
+                    "{}\n{}\n{}\n\n## seat\n{{seat}}\n\n## {{name}}\n{{body}}\n{}\n{}\n",
+                    pick(&["NOTHING_OWED"]),
+                    in_force(""),
+                    fill(
+                        &pick(&["PRIME_SEAT_IN_FORCE"]),
+                        &[
+                            ("builtin", "seat (replaced)"),
+                            ("extra", &operator_files("1"))
+                        ]
+                    ),
+                    pick(&["PRIME_DECISIONS_HEADER"]),
+                    pick(&["PRIME_NONE_YET"]),
+                ),
+            ),
+            (
+                "outside a run, a seat that cannot be read",
+                Some((0, None)),
+                Some(Err("{error}")),
+                0,
+                Some(&[]),
+                format!(
+                    "{}\n{}\n{}\n{}\n{}\n",
+                    pick(&["NOTHING_OWED"]),
+                    in_force(""),
+                    pick(&["PRIME_SEAT_UNREADABLE"]),
+                    pick(&["PRIME_DECISIONS_HEADER"]),
+                    pick(&["PRIME_NONE_YET"]),
+                ),
+            ),
         ];
-        for (case, owed, operator, shown, expected) in rows {
+        for (case, owed, seat, operator, shown, expected) in rows {
             let count = owed.map_or_else(String::new, |(open, overdue)| {
                 format!("{}\n", owed_line(open, overdue))
             });
             let render = format!(
-                "{count}{}\n{}",
+                "{count}{}\n{}{}",
                 in_force_line("{builtin}", operator),
+                seat.map_or_else(String::new, seat_block),
                 decisions_block(shown)
             );
             assert_renders(case, &render, &expected);
@@ -342,7 +393,6 @@ mod tests {
     /// With every built-in switched off, `rigger prime`'s in-force line says none is in force.
     #[test]
     fn the_in_force_line_says_none_when_every_built_in_is_switched_off() {
-        use crate::test_support::op;
         let off = |name| op(name, Default::default());
         assert_eq!(
             instructions_in_force_line(&[
