@@ -1,8 +1,8 @@
 //! The binary crate's prompt texts (spec 121, criterion 16), each one `pub const` whose doc
 //! comment opens with its class: `rigger grep-guard`'s deny reason, `rigger guard-write`'s deny
 //! reason and the stderr texts of its exit-2 refusals, `rigger prime`'s fixed texts, its count of
-//! the open obligations and its seat lines among them, and `rigger owed`'s fixed lines: what it prints with nothing
-//! owed, which prime's count prints too, and its age bound line. The
+//! the open obligations and its seat lines among them, and `rigger owed`'s fixed lines: what it
+//! prints with nothing owed, which prime's count prints too, and its age bound line. The
 //! renderers in `src/cli` format from these through `fill` wherever a const carries a `{slot}`.
 //! [`all_groups`] is the one enumeration of every crate's registry groups. The registry types
 //! and `fill` are `rigger_domain::prompt_surface`'s. The consts and this crate's own groups are
@@ -148,7 +148,8 @@ pub const OWED_BOUND_UNREADABLE: &str =
 /// exit-2 prefix and refusals, `rigger hook stop`'s reason, `rigger prime`'s fixed texts, its
 /// count line ([`PRIME_OBLIGATIONS`] with the slot-filling [`PRIME_OBLIGATIONS_OVERDUE`], or
 /// [`NOTHING_OWED`]) ahead of its in-force line, the slot-filling [`PRIME_OPERATOR_FILES`]
-/// included, its seat line after it ([`PRIME_SEAT_IN_FORCE`] or [`PRIME_SEAT_UNREADABLE`]), and `rigger owed`'s [`NOTHING_OWED`] and its three bound lines.
+/// included, its seat line after it ([`PRIME_SEAT_IN_FORCE`] or [`PRIME_SEAT_UNREADABLE`]), and
+/// `rigger owed`'s [`NOTHING_OWED`] and its three bound lines.
 pub fn prompt_groups() -> &'static [Group] {
     rigger_domain::prompt_groups![
         "cli::docs_context" => [GREP_GUARD_MESSAGE],

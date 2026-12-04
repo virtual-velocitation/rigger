@@ -30,8 +30,9 @@ pub struct Error(pub String);
 
 /// The command the SessionStart hook runs, as the program the host spawns and its arguments:
 /// `rigger prime`, which primes the session with the instructions in force, outside a run the
-/// seat, and the project's recent decisions. The hook is exec form, like every hook rigger installs ([`push_hook_block`]),
-/// so the host finds `rigger` on `PATH` and spawns it with no shell on every OS.
+/// seat, and the project's recent decisions. The hook is exec form, like every hook rigger
+/// installs ([`push_hook_block`]), so the host finds `rigger` on `PATH` and spawns it with no
+/// shell on every OS.
 pub const PRIME_COMMAND: (&str, &[&str]) = ("rigger", &["prime"]);
 
 /// The matcher and command the graph-first lookup hook installs under `PreToolUse` (spec 92,

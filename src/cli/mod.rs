@@ -1333,9 +1333,10 @@ fn project_instruction_layer(
     Ok((root, layer))
 }
 
-/// The directory whose instruction layer governs `site`: its project under the main checkout
-/// ([`project_under`] [`Site::project_root`]). So a project set up below the repository root
-/// reports the layer `rigger validate` reports there, from that directory and from below it; a
+/// The directory whose instruction layer, and whose seat for `rigger prime`, govern `site`: its
+/// project under the main checkout ([`project_under`] [`Site::project_root`]). So a project set up
+/// below the repository root reports the layer `rigger validate` reports there, from that
+/// directory and from below it; a
 /// subdirectory holding no workflow definition reports the project's layer, never its own; and a
 /// linked or nested worktree reports the main checkout's layer, since the walk never reads the
 /// worktree's own files. Outside git it is the site's directory; git refusing inside a repository
