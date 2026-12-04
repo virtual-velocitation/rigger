@@ -532,10 +532,8 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::SEAT_DIR;
     use crate::test_support::agent as agent_def;
     use crate::test_support::agent_with_prompt;
-    use crate::test_support::instructions_dir;
     use crate::test_support::{
         adversary_first_steps, cfg_for, declaring, lenses, light_of, panel_rule_refusals,
         repeated_kind_lists, repo_review_steps, separator_refusal, PanelRead, ADVERSARY_FIRST_LIST,
@@ -546,6 +544,7 @@ mod tests {
         build_block_declaring, build_declaring, wall_clock_advisory_naming, DECLARED_BJL,
         REFUSED_DECLARATIONS, RETIRED_BUILD_KEYS,
     };
+    use crate::test_support::{instructions_dir, seat_dir};
 
     // ---- instruction injection: the operator layer loader ----
 
@@ -609,16 +608,13 @@ mod tests {
 
     // ---- the seat layer: its own directory, outside the definition pin ----
 
-    /// `<root>/.rigger/seat`, the directory the seat layer is read from.
-    fn seat_dir(root: &Path) -> std::path::PathBuf {
-        root.join(RIGGER_DIR).join(SEAT_DIR)
-    }
-
     #[test]
-    fn load_layer_dir_reads_a_layer_directory_or_errors_naming_it() {
+    fn load_layer_dir_reads_a_layer_directory_or_errors_naming_what_it_could_not_read() {
         type Setup = fn(&Path);
-        type Layer = Result<Vec<(&'static str, &'static str)>, ()>;
-        let rows: [(&str, Setup, Layer); 3] = [
+        // The files read, or the entry of the seat directory the error names (`None` for the
+        // directory itself).
+        type Layer = Result<Vec<(&'static str, &'static str)>, Option<&'static str>>;
+        let rows: [(&str, Setup, Layer); 4] = [
             (
                 "seat.md, 10-a.md, README.md and notes.txt: the md files but README, by filename",
                 |seat| {
@@ -637,13 +633,34 @@ mod tests {
                     crate::test_support::created_dir(seat.parent().unwrap().to_path_buf());
                     std::fs::write(seat, "a file").unwrap();
                 },
-                Err(()),
+                Err(None),
+            ),
+            (
+                "x.md a directory beside a readable 10-a.md: an error holding x.md's path",
+                |seat| {
+                    let seat = crate::test_support::created_dir(seat.to_path_buf());
+                    std::fs::write(seat.join("10-a.md"), "Lanes.\n").unwrap();
+                    crate::test_support::created_dir(seat.join("x.md"));
+                },
+                Err(Some("x.md")),
             ),
         ];
         for (why, setup, want) in rows {
             let tmp = tempfile::tempdir().expect("tempdir");
             let seat = seat_dir(tmp.path());
             setup(&seat);
+            // An error is pinned up to the path as the OS displays it; the OS's own words follow.
+            let want = want
+                .map(|files| {
+                    files
+                        .into_iter()
+                        .map(|(name, body)| (name.to_string(), body.to_string()))
+                        .collect::<Vec<_>>()
+                })
+                .map_err(|entry| {
+                    let named = entry.map_or(seat.clone(), |entry| seat.join(entry));
+                    format!("config: read {}: ", named.display())
+                });
             let got = load_layer_dir(&seat)
                 .map(|layer| {
                     layer
@@ -651,20 +668,10 @@ mod tests {
                         .map(|i| (i.name, i.body))
                         .collect::<Vec<_>>()
                 })
-                .map_err(|e| {
-                    let msg = e.to_string();
-                    let prefix = format!("config: read {}: ", seat.display());
-                    assert!(
-                        msg.starts_with(&prefix),
-                        "{why}: the error must hold the path as the OS displays it; got: {msg}"
-                    );
+                .map_err(|e| match (e.to_string(), &want) {
+                    (msg, Err(prefix)) if msg.starts_with(prefix.as_str()) => prefix.clone(),
+                    (msg, _) => msg,
                 });
-            let want = want.map(|files| {
-                files
-                    .into_iter()
-                    .map(|(name, body)| (name.to_string(), body.to_string()))
-                    .collect::<Vec<_>>()
-            });
             assert_eq!(got, want, "{why}");
         }
     }

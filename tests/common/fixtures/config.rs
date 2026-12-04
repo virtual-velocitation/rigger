@@ -1,7 +1,7 @@
 //! Workflow-configuration fixtures: agents, review panels and gates, the scopes a panel is
 //! declared in with the refusals its rules give there, the project directories a test
-//! creates, the operator instruction directory among them, and the agent files `rigger init`
-//! scaffolds.
+//! creates, the operator instruction directory among them, the seat directory's path, and the
+//! agent files `rigger init` scaffolds.
 
 use rigger::config::{AgentDef, Config, Gate, ReviewPanel, ReviewStep, Stage, Workflow};
 use std::path::{Path, PathBuf};
@@ -79,6 +79,12 @@ pub fn subdirectory_of(root: &Path) -> PathBuf {
 /// `root`'s operator instruction directory, `.rigger/instructions`, created.
 pub fn instructions_dir(root: &Path) -> PathBuf {
     created_dir(root.join(rigger::config::RIGGER_DIR).join("instructions"))
+}
+
+/// `root`'s seat directory, `.rigger/seat`, the path alone: a test leaves it absent, creates it
+/// or writes a file there.
+pub fn seat_dir(root: &Path) -> PathBuf {
+    root.join(rigger::config::RIGGER_DIR).join("seat")
 }
 
 /// An agent definition carrying only its `id`.

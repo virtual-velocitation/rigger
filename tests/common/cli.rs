@@ -245,10 +245,7 @@ pub fn write_operator_layer(root: &Path, layer: &[rigger::instructions::Instruct
 
 /// Write `body` as the file `name` into `root`'s seat directory, `.rigger/seat/`, created.
 pub fn write_seat_file(root: &Path, name: &str, body: &str) {
-    let seat = super::fixtures::created_dir(
-        root.join(rigger::config::RIGGER_DIR)
-            .join(rigger::config::SEAT_DIR),
-    );
+    let seat = super::fixtures::created_dir(super::fixtures::seat_dir(root));
     std::fs::write(seat.join(name), body).unwrap();
 }
 
@@ -299,6 +296,54 @@ pub fn prime_in_force_line(cwd: &Path, envs: &[(&str, &str)]) -> Option<String> 
         );
     }
     lines.next().map(str::to_string)
+}
+
+/// The environment of a run's spawn: `rigger::driver::SPAWN_ENV` set.
+pub const INSIDE_A_SPAWN: &[(&str, &str)] = &[(rigger::driver::SPAWN_ENV, "s-1")];
+
+/// The environment beside a gate's channel: `rigger::gate_channel::GATE_SOCKET_ENV` set to a
+/// socket nothing serves.
+pub const BESIDE_A_GATE_CHANNEL: &[(&str, &str)] =
+    &[(rigger::gate_channel::GATE_SOCKET_ENV, "/nowhere/gate.sock")];
+
+/// Overwrite `root`'s `.rigger/events.db` with bytes that are not a database.
+pub fn corrupt_the_store(root: &Path) {
+    std::fs::write(
+        rigger_file(root, "events.db"),
+        b"not a database, deliberately corrupted",
+    )
+    .unwrap();
+}
+
+/// One step of a `rigger prime` table over one project: the case, the step taken before the
+/// call, the environment prime runs in, its whole stdout and whether it exits 0.
+pub type PrimeStep<'a> = (
+    &'a str,
+    Box<dyn Fn() + 'a>,
+    &'a [(&'a str, &'a str)],
+    String,
+    bool,
+);
+
+/// Take each of `steps` in order over the project at `root`, running `rigger prime` there after
+/// each, and assert its whole stdout and its exit: a call that exits 0 writes nothing to stderr,
+/// and one that fails names SQLite's `file is not a database`
+/// ([`NOT_A_DATABASE`](super::fixtures::NOT_A_DATABASE)).
+pub fn assert_prime_steps<'a>(root: &Path, steps: impl IntoIterator<Item = PrimeStep<'a>>) {
+    for (case, step, envs, stdout, exits_0) in steps {
+        step();
+        let (out, err, ok) = run_rigger_envs(root, &["prime"], envs);
+        let stderr_as_expected = if ok {
+            err.is_empty()
+        } else {
+            err.contains(super::fixtures::NOT_A_DATABASE)
+        };
+        assert_eq!(
+            (out, ok, stderr_as_expected),
+            (stdout, exits_0, true),
+            "{case}; stderr:\n{err}"
+        );
+    }
 }
 
 /// A reporter assertion: it runs one instruction reporter (`rigger prime`, `rigger instructions`)

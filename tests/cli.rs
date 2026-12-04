@@ -32423,46 +32423,39 @@ fn instructions_prints_an_operator_file_after_the_built_in_law() {
     );
 }
 
-/// Spec 120's THE BUILT-IN LAYER NAMES NO LANGUAGE, operator-facing: given a fresh project, when
-/// the operator runs `rigger instructions`, then the binary prints the layers exactly as rendered,
-/// and the built-in layer it prints, before the operator layer opens, spells no marker of the
-/// MARKERS rule.
+/// Spec 120's THE BUILT-IN LAYER NAMES NO LANGUAGE and spec 144's THE SEAT IS READ FROM ITS OWN
+/// DIRECTORY, operator-facing: given a project with no operator instruction file, fresh, then with
+/// `seat.md` and `10-a.md` written into its `.rigger/seat/`, when the operator runs `rigger
+/// instructions` after each step, then the binary prints the layers exactly as rendered over no
+/// operator file, so the seat directory is never read as the instruction layer, and the built-in
+/// layer it prints, before the operator layer opens, spells no marker of the MARKERS rule.
 #[test]
 fn instructions_prints_a_built_in_layer_that_names_no_language() {
     let proj = temp_project();
-    let out = run_rigger_ok(proj.path(), &["instructions"]);
-    assert_eq!(
-        out,
-        rigger::instructions::render(&[]),
-        "with no operator file the binary prints every layer as rendered"
-    );
-    let built_in = common::fixtures::printed_built_in_layer(&out);
-    assert_eq!(
-        common::fixtures::language_marker_hits(built_in),
-        Vec::<&str>::new(),
-        "the built-in layer the binary prints names no language"
-    );
-}
-
-/// Spec 144's THE SEAT IS READ FROM ITS OWN DIRECTORY, operator-facing: given a project whose
-/// `.rigger/seat/` holds `seat.md` and `10-a.md` and which has no operator instruction file, when
-/// the operator runs `rigger instructions`, then the binary prints exactly the layers rendered
-/// over no operator file: the seat directory is never read as the instruction layer.
-#[test]
-fn instructions_over_a_project_with_seat_files_prints_no_seat_file() {
-    let proj = temp_project();
-    let seat = proj
-        .path()
-        .join(rigger::config::RIGGER_DIR)
-        .join(rigger::config::SEAT_DIR);
-    std::fs::create_dir_all(&seat).unwrap();
-    std::fs::write(seat.join("seat.md"), "Seat brief.\n").unwrap();
-    std::fs::write(seat.join("10-a.md"), "Lanes.\n").unwrap();
-    assert_eq!(
-        run_rigger_ok(proj.path(), &["instructions"]),
-        rigger::instructions::render(&[]),
-        "seat files are not instruction files"
-    );
+    let write_seat_files = || {
+        common::cli::write_seat_file(proj.path(), "seat.md", "Seat brief.\n");
+        common::cli::write_seat_file(proj.path(), "10-a.md", "Lanes.\n");
+    };
+    // (the case, the step taken before the call)
+    let cases: [(&str, &dyn Fn()); 2] = [
+        ("a fresh project", &|| {}),
+        ("seat.md and 10-a.md in .rigger/seat/", &write_seat_files),
+    ];
+    for (case, step) in cases {
+        step();
+        let out = run_rigger_ok(proj.path(), &["instructions"]);
+        assert_eq!(
+            out,
+            rigger::instructions::render(&[]),
+            "{case}: with no operator file the binary prints every layer as rendered"
+        );
+        let built_in = common::fixtures::printed_built_in_layer(&out);
+        assert_eq!(
+            common::fixtures::language_marker_hits(built_in),
+            Vec::<&str>::new(),
+            "{case}: the built-in layer the binary prints names no language"
+        );
+    }
 }
 
 /// Spec 125's THE IMPLEMENTER LEAVES THE GATES TO THE GATES, operator-facing: given a fresh
@@ -32695,12 +32688,14 @@ fn prime_names_the_instructions_in_force_after_what_is_owed_on_the_recent_decisi
 /// (`SPAWN_ENV`, or a gate's channel) over the log holding no obligation, its stdout is the
 /// in-force line then the decisions block, as before spec 138. Over the store's `events.db` then
 /// overwritten with bytes that are not a database, its stdout is the in-force line alone, and it
-/// exits non-zero with stderr carrying SQLite's `file is not a database`.
+/// exits non-zero with stderr carrying SQLite's `file is not a database`. Every call that exits 0
+/// writes nothing to stderr.
 #[test]
 fn prime_outside_a_run_opens_with_what_is_owed_then_the_instructions_in_force() {
-    use common::fixtures::{
-        obligation, BUILT_INS_ONLY_IN_FORCE_LINE, BUILT_IN_SEAT_BLOCK, NOT_A_DATABASE,
+    use common::cli::{
+        assert_prime_steps, corrupt_the_store, PrimeStep, BESIDE_A_GATE_CHANNEL, INSIDE_A_SPAWN,
     };
+    use common::fixtures::{obligation, BUILT_INS_ONLY_IN_FORCE_LINE, BUILT_IN_SEAT_BLOCK};
     let dir = temp_project();
     let root = dir.path();
     let workflow = root
@@ -32718,16 +32713,7 @@ fn prime_outside_a_run_opens_with_what_is_owed_then_the_instructions_in_force() 
     };
     let inside =
         format!("{BUILT_INS_ONLY_IN_FORCE_LINE}\n# Rigger: recent decisions\n- d-1: chose one\n");
-    let spawn = [(rigger::driver::SPAWN_ENV, "s-1")];
-    let channel = [(rigger::gate_channel::GATE_SOCKET_ENV, "/nowhere/gate.sock")];
-    // (the case, the step taken before the call, the environment prime runs in, its stdout)
-    type Case<'a> = (
-        &'a str,
-        Box<dyn Fn() + 'a>,
-        &'a [(&'a str, &'a str)],
-        String,
-    );
-    let cases: [Case; 11] = [
+    let steps: [PrimeStep; 12] = [
         (
             "no store",
             Box::new(|| {}),
@@ -32736,6 +32722,7 @@ fn prime_outside_a_run_opens_with_what_is_owed_then_the_instructions_in_force() 
                 "nothing owed\n{BUILT_INS_ONLY_IN_FORCE_LINE}\n{BUILT_IN_SEAT_BLOCK}# Rigger: no \
                  decisions recorded yet (run `rigger run` to start).\n"
             ),
+            true,
         ),
         (
             "a store holding a decision and no obligation",
@@ -32745,18 +32732,21 @@ fn prime_outside_a_run_opens_with_what_is_owed_then_the_instructions_in_force() 
             }),
             &[],
             opened("nothing owed", "- d-1: chose one\n"),
+            true,
         ),
         (
             "the same log inside a run's spawn",
             Box::new(|| {}),
-            &spawn,
+            INSIDE_A_SPAWN,
             inside.clone(),
+            true,
         ),
         (
             "the same log beside a gate's channel",
             Box::new(|| {}),
-            &channel,
+            BESIDE_A_GATE_CHANNEL,
             inside.clone(),
+            true,
         ),
         (
             "one obligation open and no bound",
@@ -32766,6 +32756,7 @@ fn prime_outside_a_run_opens_with_what_is_owed_then_the_instructions_in_force() 
                 "open obligations: 1 - rigger owed lists them",
                 "- d-1: chose one\n",
             ),
+            true,
         ),
         (
             "that obligation closed",
@@ -32779,6 +32770,7 @@ fn prime_outside_a_run_opens_with_what_is_owed_then_the_instructions_in_force() 
                 "nothing owed",
                 "- o-1-done: rotated the key\n- d-1: chose one\n",
             ),
+            true,
         ),
         (
             "a bound of 3600 and one fresh obligation",
@@ -32791,6 +32783,7 @@ fn prime_outside_a_run_opens_with_what_is_owed_then_the_instructions_in_force() 
                 "open obligations: 1 (0 overdue) - rigger owed lists them",
                 "- o-1-done: rotated the key\n- d-1: chose one\n",
             ),
+            true,
         ),
         (
             "a second obligation seeded two hours back",
@@ -32802,6 +32795,7 @@ fn prime_outside_a_run_opens_with_what_is_owed_then_the_instructions_in_force() 
                 "open obligations: 2 (1 overdue) - rigger owed lists them",
                 "- o-1-done: rotated the key\n- d-1: chose one\n",
             ),
+            true,
         ),
         (
             "the fresh obligation closed",
@@ -32815,6 +32809,7 @@ fn prime_outside_a_run_opens_with_what_is_owed_then_the_instructions_in_force() 
                 "open obligations: 1 (1 overdue) - rigger owed lists them",
                 closed_three,
             ),
+            true,
         ),
         (
             "a later run started and an obligation seeded two hours back in it",
@@ -32830,6 +32825,7 @@ fn prime_outside_a_run_opens_with_what_is_owed_then_the_instructions_in_force() 
                 "open obligations: 2 (2 overdue) - rigger owed lists them",
                 closed_three,
             ),
+            true,
         ),
         (
             "a workflow whose bound is not a number",
@@ -32838,28 +32834,17 @@ fn prime_outside_a_run_opens_with_what_is_owed_then_the_instructions_in_force() 
             }),
             &[],
             opened("open obligations: 2 - rigger owed lists them", closed_three),
+            true,
+        ),
+        (
+            "a store that is not a database: the in-force line alone, then the error",
+            Box::new(|| corrupt_the_store(root)),
+            &[],
+            format!("{BUILT_INS_ONLY_IN_FORCE_LINE}\n"),
+            false,
         ),
     ];
-    for (case, step, envs, expected) in cases {
-        step();
-        assert_eq!(
-            common::cli::run_rigger_envs_ok(root, &["prime"], envs),
-            expected,
-            "{case}"
-        );
-    }
-
-    std::fs::write(
-        common::cli::rigger_file(root, "events.db"),
-        b"not a database, deliberately corrupted",
-    )
-    .unwrap();
-    let (out, err, ok) = run_rigger(root, &["prime"]);
-    assert_eq!(
-        (out, ok, err.contains(NOT_A_DATABASE)),
-        (format!("{BUILT_INS_ONLY_IN_FORCE_LINE}\n"), false, true),
-        "a store that is not a database: the in-force line alone, then the error; stderr:\n{err}"
-    );
+    assert_prime_steps(root, steps);
 }
 
 /// PRIME OPENS AN OPERATOR SESSION ON THE SEAT (spec 144), operator-facing: given one project
@@ -32871,19 +32856,25 @@ fn prime_outside_a_run_opens_with_what_is_owed_then_the_instructions_in_force() 
 /// in-force line unchanged, once `communication.md` is added; the seat block unchanged and the
 /// in-force line counting one more operator file once `.rigger/instructions/seat.md` is added;
 /// `none` and no `## seat` section once `seat.md` is blank, and the same after a run has started
-/// with no run variable set. With `.rigger/seat` a file, the seat block is one line naming that
-/// path with the OS's error, and prime exits 0. Inside a run (`SPAWN_ENV`, then a gate's channel)
-/// prime prints spec 138's bytes with no seat line. Over `events.db` overwritten with bytes that
-/// are not a database, it prints the in-force line alone and exits non-zero with SQLite's error.
+/// with no run variable set. Under the gate store fence (`STORE_FENCE_ENV`, a scratch store
+/// outside the project) with that seat in place, prime prints the in-force line and the fenced
+/// store's empty decisions block, with no seat line. With `.rigger/seat` a file, the seat block is
+/// one line naming that path with the OS's error, and prime exits 0. Inside a run (`SPAWN_ENV`,
+/// then a gate's channel) prime prints spec 138's bytes with no seat line. Over `events.db`
+/// overwritten with bytes that are not a database, it prints the in-force line alone and exits
+/// non-zero with SQLite's error. Every call that exits 0 writes nothing to stderr.
 #[test]
 fn prime_outside_a_run_prints_the_seat_after_the_instructions_in_force() {
-    use common::fixtures::{
-        instructions_dir, BUILT_INS_ONLY_IN_FORCE_LINE, BUILT_IN_SEAT_BLOCK, NOT_A_DATABASE,
+    use common::cli::{
+        assert_prime_steps, corrupt_the_store, scratch_store_fence, PrimeStep,
+        BESIDE_A_GATE_CHANNEL, INSIDE_A_SPAWN,
     };
-    use rigger::config::{RIGGER_DIR, SEAT_DIR};
+    use common::fixtures::{
+        instructions_dir, seat_dir, BUILT_INS_ONLY_IN_FORCE_LINE, BUILT_IN_SEAT_BLOCK,
+    };
     let dir = temp_project();
     let root = dir.path();
-    let seat = root.join(RIGGER_DIR).join(SEAT_DIR);
+    let seat = seat_dir(root);
     let write_seat = |name: &str, body: &str| common::cli::write_seat_file(root, name, body);
     let one_more = "# Rigger instructions in force: engineering-principles, working-discipline, \
                     communication (+1 operator files) - see rigger instructions";
@@ -32903,26 +32894,15 @@ fn prime_outside_a_run_prints_the_seat_after_the_instructions_in_force() {
     let inside = format!("{one_more}\n# Rigger: recent decisions\n- d-1: chose one\n");
     // The OS's words for a directory read of a file, read over the project's own `.git/HEAD`.
     let os_error = std::fs::read_dir(root.join(".git").join("HEAD")).unwrap_err();
-    let seat_shown = std::fs::canonicalize(root)
-        .unwrap()
-        .join(RIGGER_DIR)
-        .join(SEAT_DIR);
+    let seat_shown = seat_dir(&std::fs::canonicalize(root).unwrap());
     let unreadable = format!(
         "# Rigger seat unreadable: config: read {}: {os_error}\n",
         seat_shown.display()
     );
-    let spawn = [(rigger::driver::SPAWN_ENV, "s-1")];
-    let channel = [(rigger::gate_channel::GATE_SOCKET_ENV, "/nowhere/gate.sock")];
-    // (the case, the step taken before the call, the environment prime runs in, its stdout, and
-    // whether it exits 0)
-    type Case<'a> = (
-        &'a str,
-        Box<dyn Fn() + 'a>,
-        &'a [(&'a str, &'a str)],
-        String,
-        bool,
-    );
-    let cases: [Case; 12] = [
+    // The fenced store lives in this scratch directory, which outlives every call.
+    let (_scratch, fence) = scratch_store_fence();
+    let fenced = [(rigger::gate::STORE_FENCE_ENV, fence.as_str())];
+    let steps: [PrimeStep; 13] = [
         (
             "no store and no .rigger/seat/",
             Box::new(|| {}),
@@ -33011,6 +32991,13 @@ fn prime_outside_a_run_prints_the_seat_after_the_instructions_in_force() {
             true,
         ),
         (
+            "that seat in place, under the gate store fence",
+            Box::new(|| {}),
+            &fenced,
+            format!("{one_more}\n# Rigger: recent decisions\n(none yet)\n"),
+            true,
+        ),
+        (
             ".rigger/seat replaced by a file",
             Box::new(|| {
                 std::fs::remove_dir_all(&seat).unwrap();
@@ -33023,46 +33010,26 @@ fn prime_outside_a_run_prints_the_seat_after_the_instructions_in_force() {
         (
             "that file in place, inside a run's spawn",
             Box::new(|| {}),
-            &spawn,
+            INSIDE_A_SPAWN,
             inside.clone(),
             true,
         ),
         (
             "that file in place, beside a gate's channel",
             Box::new(|| {}),
-            &channel,
+            BESIDE_A_GATE_CHANNEL,
             inside.clone(),
             true,
         ),
         (
             "events.db overwritten with bytes that are not a database",
-            Box::new(|| {
-                std::fs::write(
-                    common::cli::rigger_file(root, "events.db"),
-                    b"not a database, deliberately corrupted",
-                )
-                .unwrap()
-            }),
+            Box::new(|| corrupt_the_store(root)),
             &[],
             format!("{one_more}\n"),
             false,
         ),
     ];
-    for (case, step, envs, stdout, exits_0) in cases {
-        step();
-        let (out, err, ok) = common::cli::run_rigger_envs(root, &["prime"], envs);
-        // A call that exits 0 writes nothing to stderr; one that fails names SQLite's error.
-        let stderr_as_expected = if ok {
-            err.is_empty()
-        } else {
-            err.contains(NOT_A_DATABASE)
-        };
-        assert_eq!(
-            (out, ok, stderr_as_expected),
-            (stdout, exits_0, true),
-            "{case}; stderr:\n{err}"
-        );
-    }
+    assert_prime_steps(root, steps);
 }
 
 /// Spec 144's seat is read under the instruction layer's root, operator-facing: given a committed
