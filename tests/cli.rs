@@ -33152,11 +33152,8 @@ fn both_peer_surfaces_leave_out_every_obligation_and_keep_its_plain_closer() {
     seed_run_events(root, &[("RunStarted", r#"{"run":"r1","spec":"s.md"}"#)]);
     emit_each(after);
 
-    let mut mcp = McpSession::start(root);
-    let tool = mcp.peers()["result"]["structuredContent"].clone();
-    mcp.finish_cleanly();
     assert_eq!(
-        (run_rigger_ok(root, &["peers"]), tool),
+        common::mcp::peer_surfaces(root),
         (
             format!("{}\n", PEER_LOG_LINES.join("\n")),
             serde_json::json!({"records": PEER_LOG_LINES})
@@ -33206,12 +33203,8 @@ fn both_peer_surfaces_label_a_record_a_later_decision_supersedes_historical() {
         "finding f-sup | HISTORICAL | by lens | s",
         "decision d-twice | HISTORICAL | s",
     ];
-
-    let mut mcp = McpSession::start(root);
-    let tool = mcp.peers()["result"]["structuredContent"].clone();
-    mcp.finish_cleanly();
     assert_eq!(
-        (run_rigger_ok(root, &["peers"]), tool),
+        common::mcp::peer_surfaces(root),
         (
             format!("{}\n", lines.join("\n")),
             serde_json::json!({ "records": lines })

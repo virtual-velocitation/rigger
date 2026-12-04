@@ -190,3 +190,12 @@ impl McpSession {
         );
     }
 }
+
+/// Both peer surfaces over `root`: the stdout of `rigger peers`, and the structured content of one
+/// `rigger_peers` call in a live [`McpSession`] that then exits cleanly, read first.
+pub fn peer_surfaces(root: &Path) -> (String, serde_json::Value) {
+    let mut mcp = McpSession::start(root);
+    let tool = mcp.peers()["result"]["structuredContent"].clone();
+    mcp.finish_cleanly();
+    (super::cli::run_rigger_ok(root, &["peers"]), tool)
+}
