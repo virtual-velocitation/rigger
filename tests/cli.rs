@@ -33166,6 +33166,61 @@ fn both_peer_surfaces_leave_out_every_obligation_and_keep_its_plain_closer() {
     );
 }
 
+/// SUPERSEDED BY A LATER DECISION (spec 145, rule (a)), at both peer surfaces of the built binary:
+/// given a project whose log is the [`superseding_log`](common::fixtures::superseding_log), with no
+/// run started, when the operator runs `rigger peers` and an agent calls `rigger_peers` in a live
+/// `rigger mcp` session, then both list every LIVE record newest first and then every HISTORICAL
+/// one newest first: `d-twice`, `f-sup`, `l-sup`, `d-owed`, the earlier `d-self` and the earlier
+/// `r-x` below the rest, the lesson's line carrying no label column; the later `d-self` and `r-x`,
+/// and `d-list`, `d-gov` and `d-anon`, which nothing supersedes, LIVE; and no obligation and no
+/// decision whose `governs` does not decode.
+#[test]
+fn both_peer_surfaces_label_a_record_a_later_decision_supersedes_historical() {
+    let dir = temp_store_project();
+    let root = dir.path();
+    let bodies: Vec<(&str, String)> = common::fixtures::superseding_log()
+        .into_iter()
+        .map(|(ty, body)| (ty, body.to_string()))
+        .collect();
+    let rows: Vec<(&str, &str)> = bodies.iter().map(|(ty, b)| (*ty, b.as_str())).collect();
+    seed_run_events(root, &rows);
+    let lines = [
+        "decision r-x | LIVE | s",
+        "decision s-r | LIVE | s",
+        "decision  | LIVE | s",
+        "decision s-blank | LIVE | s",
+        "decision s-list | LIVE | s",
+        "decision d-self | LIVE | s",
+        "decision s-l | LIVE | s",
+        "decision s-f | LIVE | s",
+        "decision s-1 | LIVE | s",
+        "decision s-2 | LIVE | s",
+        "decision d-anon | LIVE | s",
+        "decision d-gov | LIVE | s",
+        "decision  | LIVE | s",
+        "decision d-list | LIVE | s",
+        "decision r-x | HISTORICAL | s",
+        "decision d-owed | HISTORICAL | s",
+        "decision d-self | HISTORICAL | s",
+        "lesson l-sup | s",
+        "finding f-sup | HISTORICAL | by lens | s",
+        "decision d-twice | HISTORICAL | s",
+    ];
+
+    let mut mcp = McpSession::start(root);
+    let tool = mcp.peers()["result"]["structuredContent"].clone();
+    mcp.finish_cleanly();
+    assert_eq!(
+        (run_rigger_ok(root, &["peers"]), tool),
+        (
+            format!("{}\n", lines.join("\n")),
+            serde_json::json!({ "records": lines })
+        ),
+        "`rigger peers` and `rigger_peers` rank each record a later decision supersedes HISTORICAL \
+         below every LIVE one, an obligation's supersedes included, and list no obligation"
+    );
+}
+
 /// Spec 120's EVERY BUILT-IN'S STATE IS REPORTED, operator-facing: given a project whose
 /// `.rigger/instructions/` holds the named-entry fixture - a file replacing the communication
 /// built-in, an empty one switching the working-discipline built-in off and one shadowing no

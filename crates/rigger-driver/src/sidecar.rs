@@ -874,48 +874,14 @@ mod tests {
     /// nothing supersedes them; `d-anon`, which a decision with an empty id names, so nothing
     /// supersedes it either; `r-x`, superseded by `s-r` and recorded again directly after it, so
     /// its later record reads LIVE; and `d-owed`, which the obligation `o-3` supersedes. No
-    /// obligation and no undecodable decision is listed.
+    /// obligation and no undecodable decision is listed. The log is the shared
+    /// [`superseding_log`](crate::test_support::superseding_log).
     #[test]
     fn a_record_a_later_decision_supersedes_reads_historical_naming_the_earliest() {
-        use serde_json::json;
-        let owed = json!({"owner": "op", "reason": "r", "closes": "c"});
-        let decision =
-            |body: serde_json::Value| stamped(contextgraph::TYPE_DECISION_MADE, body, &[]);
-        let events = [
-            decision(json!({"id": "o-1", "summary": "s", "owed": owed})),
-            decision(json!({"id": "o-2", "summary": "s", "owed": owed})),
-            decision(json!({"id": "d-twice", "summary": "s"})),
-            stamped(
-                contextgraph::TYPE_REVIEW_FINDING,
-                json!({"id": "f-sup", "by": "lens", "summary": "s"}),
-                &[],
-            ),
-            stamped(
-                contextgraph::TYPE_LESSON_LEARNED,
-                json!({"id": "l-sup", "summary": "s"}),
-                &[],
-            ),
-            decision(json!({"id": "d-self", "summary": "s"})),
-            decision(json!({"id": "d-list", "summary": "s"})),
-            decision(json!({"id": "", "summary": "s"})),
-            decision(json!({"id": "d-owed", "summary": "s"})),
-            decision(json!({"id": "d-gov", "summary": "s"})),
-            decision(json!({"id": "d-anon", "summary": "s"})),
-            decision(json!({"id": "s-2", "summary": "s", "supersedes": "d-twice"})),
-            decision(json!({"id": "s-1", "summary": "s", "supersedes": "d-twice"})),
-            decision(json!({"id": "s-f", "summary": "s", "supersedes": "f-sup"})),
-            decision(json!({"id": "s-l", "summary": "s", "supersedes": "l-sup"})),
-            decision(json!({"id": "d-self", "summary": "s", "supersedes": "d-self"})),
-            decision(json!({"id": "s-list", "summary": "s", "supersedes": ["d-list"]})),
-            decision(json!({"id": "s-blank", "summary": "s", "supersedes": ""})),
-            decision(json!({"id": "s-gov", "summary": "s", "governs": "a.rs",
-                            "supersedes": "d-gov"})),
-            decision(json!({"id": "", "summary": "s", "supersedes": "d-anon"})),
-            decision(json!({"id": "r-x", "summary": "s"})),
-            decision(json!({"id": "s-r", "summary": "s", "supersedes": "r-x"})),
-            decision(json!({"id": "r-x", "summary": "s"})),
-            decision(json!({"id": "o-3", "summary": "s", "owed": owed, "supersedes": "d-owed"})),
-        ];
+        let events: Vec<Event> = crate::test_support::superseding_log()
+            .into_iter()
+            .map(|(type_, body)| stamped(type_, body, &[]))
+            .collect();
         let store = Store::open(":memory:").unwrap();
         store.append("run", ExpectedRevision::Any, &events).unwrap();
         let labelled: Vec<(&str, String, Label)> = Sidecar::read(&store, "run")

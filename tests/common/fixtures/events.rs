@@ -33,6 +33,51 @@ pub fn numbered_decision_line(i: usize) -> String {
     format!("- d-{i:02}: chose {i:02}")
 }
 
+/// THE SUPERSEDING LOG (spec 145, rule (a)), as `(type, payload)` rows oldest first, holding no
+/// `RunStarted`: obligations `o-1` and `o-2`; `d-twice`, which `s-2` and then `s-1` supersede;
+/// `f-sup` and `l-sup`, a finding and a lesson `s-f` and `s-l` supersede; `d-self`, whose later
+/// record's `supersedes` names its own id; `d-list`, an empty-id decision and `d-gov`, which a
+/// list-valued `supersedes`, an empty one and a decision whose string `governs` does not decode
+/// name; `d-anon`, which a decision with an empty id names; `r-x`, superseded by `s-r` and recorded
+/// again directly after it; and `d-owed`, which the obligation `o-3` supersedes. The sidecar's own
+/// test reads its labels and the peer surfaces' periphery reads its lines.
+pub fn superseding_log() -> Vec<(&'static str, serde_json::Value)> {
+    use rigger::contextgraph::{TYPE_DECISION_MADE, TYPE_LESSON_LEARNED, TYPE_REVIEW_FINDING};
+    use serde_json::json;
+    let owed = json!({"owner": "op", "reason": "r", "closes": "c"});
+    let decision = |body: serde_json::Value| (TYPE_DECISION_MADE, body);
+    vec![
+        decision(json!({"id": "o-1", "summary": "s", "owed": owed})),
+        decision(json!({"id": "o-2", "summary": "s", "owed": owed})),
+        decision(json!({"id": "d-twice", "summary": "s"})),
+        (
+            TYPE_REVIEW_FINDING,
+            json!({"id": "f-sup", "by": "lens", "summary": "s"}),
+        ),
+        (TYPE_LESSON_LEARNED, json!({"id": "l-sup", "summary": "s"})),
+        decision(json!({"id": "d-self", "summary": "s"})),
+        decision(json!({"id": "d-list", "summary": "s"})),
+        decision(json!({"id": "", "summary": "s"})),
+        decision(json!({"id": "d-owed", "summary": "s"})),
+        decision(json!({"id": "d-gov", "summary": "s"})),
+        decision(json!({"id": "d-anon", "summary": "s"})),
+        decision(json!({"id": "s-2", "summary": "s", "supersedes": "d-twice"})),
+        decision(json!({"id": "s-1", "summary": "s", "supersedes": "d-twice"})),
+        decision(json!({"id": "s-f", "summary": "s", "supersedes": "f-sup"})),
+        decision(json!({"id": "s-l", "summary": "s", "supersedes": "l-sup"})),
+        decision(json!({"id": "d-self", "summary": "s", "supersedes": "d-self"})),
+        decision(json!({"id": "s-list", "summary": "s", "supersedes": ["d-list"]})),
+        decision(json!({"id": "s-blank", "summary": "s", "supersedes": ""})),
+        decision(json!({"id": "s-gov", "summary": "s", "governs": "a.rs",
+                        "supersedes": "d-gov"})),
+        decision(json!({"id": "", "summary": "s", "supersedes": "d-anon"})),
+        decision(json!({"id": "r-x", "summary": "s"})),
+        decision(json!({"id": "s-r", "summary": "s", "supersedes": "r-x"})),
+        decision(json!({"id": "r-x", "summary": "s"})),
+        decision(json!({"id": "o-3", "summary": "s", "owed": owed, "supersedes": "d-owed"})),
+    ]
+}
+
 /// An event of type `type_` whose payload is the UTF-8 bytes of `json`.
 pub fn ev(type_: &str, json: &str) -> Event {
     Event::new(type_, json.as_bytes().to_vec())
