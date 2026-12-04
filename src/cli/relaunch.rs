@@ -514,7 +514,8 @@ pub(crate) fn check_point(args: &[String]) -> CheckPoint {
 
 /// Whether this invocation runs inside a run: any of a run's spawn (`SPAWN_ENV`), a gate's store
 /// fence (`STORE_FENCE_ENV`) or a gate's channel (`GATE_SOCKET_ENV`) is set. A relaunch checks
-/// nothing there, and `rigger prime` prints no count of what is owed.
+/// nothing there, and `rigger prime` prints no count of what is owed and neither reads nor prints
+/// the seat.
 pub(crate) fn inside_a_run() -> bool {
     [
         rigger::driver::SPAWN_ENV,

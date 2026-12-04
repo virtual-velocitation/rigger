@@ -1056,7 +1056,7 @@ fn docs_drift_failure(root: &Path) -> Option<String> {
 /// files in the governing project's `.rigger/instructions/`, read at that project even from a
 /// subdirectory, a nested worktree or a gate's store fence ([`project_instruction_layer`]).
 pub(crate) fn cmd_instructions(_args: &[String]) -> Res {
-    let ops = project_instruction_layer()?;
+    let (_, ops) = project_instruction_layer()?;
     print!("{}", instructions::render(&ops));
     Ok(())
 }

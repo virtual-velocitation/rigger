@@ -94,21 +94,27 @@ pub fn load_with_gate_requirements(dir: &str) -> Result<LoadedConfig, Error> {
     })
 }
 
-/// Read the operator instruction layer: every `<dir>/.rigger/instructions/*.md` in filename
-/// order, each named by its file stem. The directory's own `README.md` documents the layer and
-/// is not part of it. An absent directory is an empty layer; any other read failure is an
-/// error naming the path, never a silently thinner layer.
+/// Read the operator instruction layer: [`load_layer_dir`] over `<dir>/.rigger/instructions`.
+/// The seat (`.rigger/seat/`) is a separate layer this never reads.
 pub fn load_instructions(dir: &Path) -> Result<Vec<Instruction>, Error> {
-    let ins_dir = dir.join(RIGGER_DIR).join(INSTRUCTIONS_DIR);
-    let entries = match std::fs::read_dir(&ins_dir) {
+    load_layer_dir(&dir.join(RIGGER_DIR).join(INSTRUCTIONS_DIR))
+}
+
+/// Read one text layer's directory, the instruction layer's or the seat's: every
+/// `<layer_dir>/*.md` in filename order, each named by its file stem. The directory's own
+/// [`INSTRUCTIONS_README`] documents the layer and is not part of it, and a file that is not
+/// `.md` is not either. An absent directory is an empty layer; any other read failure is an
+/// error naming the path, never a silently thinner layer.
+pub fn load_layer_dir(layer_dir: &Path) -> Result<Vec<Instruction>, Error> {
+    let entries = match std::fs::read_dir(layer_dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(err(format!("read {}: {e}", ins_dir.display()))),
+        Err(e) => return Err(err(format!("read {}: {e}", layer_dir.display()))),
     };
     let mut files = Vec::new();
     for entry in entries {
         let path = entry
-            .map_err(|e| err(format!("read {}: {e}", ins_dir.display())))?
+            .map_err(|e| err(format!("read {}: {e}", layer_dir.display())))?
             .path();
         let is_md = path.extension().and_then(|x| x.to_str()) == Some("md");
         if is_md && path.file_name().and_then(|x| x.to_str()) != Some(INSTRUCTIONS_README) {
@@ -131,8 +137,8 @@ pub fn load_instructions(dir: &Path) -> Result<Vec<Instruction>, Error> {
         .collect()
 }
 
-/// The file that documents `.rigger/instructions/` (scaffolded by `rigger init`); it
-/// describes the operator layer and is never itself part of it.
+/// The file that documents a layer directory, `.rigger/instructions/` (scaffolded by
+/// `rigger init`) or `.rigger/seat/`; it describes its layer and is never itself part of it.
 pub const INSTRUCTIONS_README: &str = "README.md";
 
 /// Canonicalize definition text for hashing (spec 13, unit 1): normalize CRLF -> LF and
@@ -528,7 +534,6 @@ mod tests {
     use super::*;
     use crate::test_support::agent as agent_def;
     use crate::test_support::agent_with_prompt;
-    use crate::test_support::instructions_dir;
     use crate::test_support::{
         adversary_first_steps, cfg_for, declaring, lenses, light_of, panel_rule_refusals,
         repeated_kind_lists, repo_review_steps, separator_refusal, PanelRead, ADVERSARY_FIRST_LIST,
@@ -539,6 +544,7 @@ mod tests {
         build_block_declaring, build_declaring, wall_clock_advisory_naming, DECLARED_BJL,
         REFUSED_DECLARATIONS, RETIRED_BUILD_KEYS,
     };
+    use crate::test_support::{instructions_dir, seat_dir};
 
     // ---- instruction injection: the operator layer loader ----
 
@@ -597,6 +603,107 @@ mod tests {
         assert!(
             msg.contains("instructions"),
             "the error must name the path it could not read; got: {msg}"
+        );
+    }
+
+    // ---- the seat layer: its own directory, outside the definition pin ----
+
+    #[test]
+    fn load_layer_dir_reads_a_layer_directory_or_errors_naming_what_it_could_not_read() {
+        type Setup = fn(&Path);
+        // The files read, or the entry of the seat directory the error names (`None` for the
+        // directory itself).
+        type Layer = Result<Vec<(&'static str, &'static str)>, Option<&'static str>>;
+        let rows: [(&str, Setup, Layer); 4] = [
+            (
+                "seat.md, 10-a.md, README.md and notes.txt: the md files but README, by filename",
+                |seat| {
+                    let seat = crate::test_support::created_dir(seat.to_path_buf());
+                    std::fs::write(seat.join("seat.md"), "Seat brief.\n").unwrap();
+                    std::fs::write(seat.join("10-a.md"), "Lanes.\n").unwrap();
+                    std::fs::write(seat.join("README.md"), "what this directory is").unwrap();
+                    std::fs::write(seat.join("notes.txt"), "not seat text").unwrap();
+                },
+                Ok(vec![("10-a", "Lanes.\n"), ("seat", "Seat brief.\n")]),
+            ),
+            ("no directory: an empty list", |_| {}, Ok(Vec::new())),
+            (
+                ".rigger/seat written as a file: an error holding that path",
+                |seat| {
+                    crate::test_support::created_dir(seat.parent().unwrap().to_path_buf());
+                    std::fs::write(seat, "a file").unwrap();
+                },
+                Err(None),
+            ),
+            (
+                "x.md a directory beside a readable 10-a.md: an error holding x.md's path",
+                |seat| {
+                    let seat = crate::test_support::created_dir(seat.to_path_buf());
+                    std::fs::write(seat.join("10-a.md"), "Lanes.\n").unwrap();
+                    crate::test_support::created_dir(seat.join("x.md"));
+                },
+                Err(Some("x.md")),
+            ),
+        ];
+        for (why, setup, want) in rows {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let seat = seat_dir(tmp.path());
+            setup(&seat);
+            // An error is pinned up to the path as the OS displays it; the OS's own words follow.
+            let want = want
+                .map(|files| {
+                    files
+                        .into_iter()
+                        .map(|(name, body)| (name.to_string(), body.to_string()))
+                        .collect::<Vec<_>>()
+                })
+                .map_err(|entry| {
+                    let named = entry.map_or(seat.clone(), |entry| seat.join(entry));
+                    format!("config: read {}: ", named.display())
+                });
+            let got = load_layer_dir(&seat)
+                .map(|layer| {
+                    layer
+                        .into_iter()
+                        .map(|i| (i.name, i.body))
+                        .collect::<Vec<_>>()
+                })
+                .map_err(|e| match (e.to_string(), &want) {
+                    (msg, Err(prefix)) if msg.starts_with(prefix.as_str()) => prefix.clone(),
+                    (msg, _) => msg,
+                });
+            assert_eq!(got, want, "{why}");
+        }
+    }
+
+    #[test]
+    fn seat_files_stay_outside_the_definition_pin_and_an_instruction_named_seat_is_read() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let rigger = crate::test_support::created_dir(tmp.path().join(RIGGER_DIR));
+        crate::test_support::created_dir(rigger.join("agents"));
+        std::fs::write(rigger.join(WORKFLOW_FILE), "dash: on\n").unwrap();
+        let dir = tmp.path().to_str().unwrap();
+        let before = definition_hash(dir, &[]).expect("hash before the seat files");
+        let seat = crate::test_support::created_dir(seat_dir(tmp.path()));
+        std::fs::write(seat.join("seat.md"), "Seat brief.\n").unwrap();
+        std::fs::write(seat.join("10-a.md"), "Lanes.\n").unwrap();
+        assert_eq!(
+            definition_hash(dir, &[]).expect("hash after the seat files"),
+            before,
+            "seat files are outside the definition pin"
+        );
+        std::fs::write(
+            instructions_dir(tmp.path()).join("seat.md"),
+            "An instruction named seat.\n",
+        )
+        .unwrap();
+        assert_eq!(
+            load_instructions(tmp.path()).expect("load"),
+            vec![Instruction {
+                name: "seat".into(),
+                body: "An instruction named seat.\n".into()
+            }],
+            "instructions/seat.md is an ordinary instruction, and the seat directory is not read"
         );
     }
 

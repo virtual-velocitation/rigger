@@ -1320,21 +1320,23 @@ fn if_any<T>(
     }
 }
 
-/// The operator instruction layer the instruction reporters (`rigger prime`, `rigger
-/// instructions`) report, read at the project governing the cwd ([`instruction_layer_root`]). A
-/// cwd that cannot be read ([`Site::of`]) holds no layer, so the reporters report the built-ins
-/// alone. The resolved store is never consulted: under the gate store fence it is a scratch store
-/// whose parent is no project.
-fn project_instruction_layer() -> Result<Vec<instructions::Instruction>, Box<dyn std::error::Error>>
-{
-    Ok(config_store::load_instructions(&instruction_layer_root(
-        &Site::here(),
-    )?)?)
+/// The project governing the cwd ([`instruction_layer_root`]) and the operator instruction layer
+/// the instruction reporters (`rigger prime`, `rigger instructions`) report, read there; `rigger
+/// prime` reads the seat (`.rigger/seat/`) under the same project. A cwd that cannot be read
+/// ([`Site::of`]) holds no layer, so the reporters report the built-ins alone. The resolved store
+/// is never consulted: under the gate store fence it is a scratch store whose parent is no
+/// project.
+fn project_instruction_layer(
+) -> Result<(PathBuf, Vec<instructions::Instruction>), Box<dyn std::error::Error>> {
+    let root = instruction_layer_root(&Site::here())?;
+    let layer = config_store::load_instructions(&root)?;
+    Ok((root, layer))
 }
 
-/// The directory whose instruction layer governs `site`: its project under the main checkout
-/// ([`project_under`] [`Site::project_root`]). So a project set up below the repository root
-/// reports the layer `rigger validate` reports there, from that directory and from below it; a
+/// The directory whose instruction layer, and whose seat for `rigger prime`, govern `site`: its
+/// project under the main checkout ([`project_under`] [`Site::project_root`]). So a project set up
+/// below the repository root reports the layer `rigger validate` reports there, from that
+/// directory and from below it; a
 /// subdirectory holding no workflow definition reports the project's layer, never its own; and a
 /// linked or nested worktree reports the main checkout's layer, since the walk never reads the
 /// worktree's own files. Outside git it is the site's directory; git refusing inside a repository

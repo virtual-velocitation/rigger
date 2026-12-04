@@ -18,6 +18,10 @@
 //! its state - in force, replaced or switched off - ([`render`]) so an operator can read exactly
 //! what their agents are held to; `rigger validate` warns of each shadowed built-in
 //! ([`shadow_advisories`]).
+//!
+//! The resolver takes its built-in list ([`resolve_layers_over`]) and [`sections`] prints the
+//! sections of any resolution, so the module also holds the seat's list ([`SEAT_BUILTIN`]),
+//! resolved by the same shadowing rule; the seat reaches no spawn.
 
 use crate::config::{INSTRUCTIONS_DIR, RIGGER_DIR};
 use crate::prompt_surface::INSTRUCTIONS_HEADING;
@@ -57,6 +61,11 @@ pub const BUILTIN: &[(&str, &str)] = &[
     ),
 ];
 
+/// The seat's built-in list (spec 144): one entry, `seat`, the job of the operator's session,
+/// which a same-named seat file replaces or switches off ([`resolve_layers_over`]). It reaches
+/// no spawn.
+pub const SEAT_BUILTIN: &[(&str, &str)] = &[("seat", include_str!("seat.md"))];
+
 /// What the operator layer made of one built-in entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LayerState<'a> {
@@ -91,30 +100,40 @@ impl<'a> LayerState<'a> {
     }
 }
 
-/// One built-in entry, in [`BUILTIN`] order, with the state the operator layer left it in.
+/// One built-in entry, in the order of the list resolved over, with the state the operator layer
+/// left it in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BuiltInLayer<'a> {
     pub name: &'static str,
     pub state: LayerState<'a>,
 }
 
-/// The resolved layers: every built-in entry with its state, then the operator files that
-/// shadow no built-in, in the order given.
+/// The resolved layers: every entry of the built-in list resolved over, with its state, then the
+/// operator files that shadow no entry of it, in the order given.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Layers<'a> {
     pub builtins: Vec<BuiltInLayer<'a>>,
     pub operator: Vec<&'a Instruction>,
 }
 
-/// Resolve every built-in's state against `operator`, the one authority for shadowing. An
-/// operator file whose `name` equals a built-in's name byte for byte (case-sensitive, never
-/// trimmed) shadows that built-in and leaves the operator layer: a body that is not blank -
+/// Resolve the instruction layer: [`resolve_layers_over`] over [`BUILTIN`].
+pub fn resolve_layers(operator: &[Instruction]) -> Layers<'_> {
+    resolve_layers_over(BUILTIN, operator)
+}
+
+/// Resolve every entry of `builtin` against `operator`, the one authority for shadowing. An
+/// operator file whose `name` equals an entry's name byte for byte (case-sensitive, never
+/// trimmed) shadows that entry and leaves the operator layer: a body that is not blank -
 /// empty once one leading U+FEFF is stripped and Unicode White_Space trimmed - replaces it
 /// ([`LayerState::Replaced`]), a blank one switches it off ([`LayerState::SwitchedOff`]).
-/// Every other file, a near name included, stays in the operator layer in the order given.
-pub fn resolve_layers(operator: &[Instruction]) -> Layers<'_> {
+/// Every other file, a near name or an entry of another list included, stays in the operator
+/// layer in the order given.
+pub fn resolve_layers_over<'a>(
+    builtin: &[(&'static str, &'static str)],
+    operator: &'a [Instruction],
+) -> Layers<'a> {
     let shadows = |ins: &Instruction, name: &str| ins.name == name;
-    let builtins = BUILTIN
+    let builtins = builtin
         .iter()
         .map(|&(name, body)| BuiltInLayer {
             name,
@@ -129,7 +148,7 @@ pub fn resolve_layers(operator: &[Instruction]) -> Layers<'_> {
         .collect();
     let operator = operator
         .iter()
-        .filter(|ins| !BUILTIN.iter().any(|&(name, _)| shadows(ins, name)))
+        .filter(|ins| !builtin.iter().any(|&(name, _)| shadows(ins, name)))
         .collect();
     Layers { builtins, operator }
 }
@@ -139,25 +158,32 @@ fn without_bom(body: &str) -> &str {
     body.strip_prefix('\u{feff}').unwrap_or(body)
 }
 
-/// Compose `persona` followed by the built-in layer and then `operator`, each section under
-/// its own `## <name>` heading beneath [`INSTRUCTIONS_HEADING`]: a built-in in force or replaced
-/// prints its section, a switched-off one prints none, and [`INSTRUCTIONS_HEADING`] is printed
-/// even when no section follows it. An empty persona still receives every built-in not switched
-/// off; an empty operator layer adds nothing after the built-ins. It is the one authority for
-/// every spawn's system prompt: the conductor, the canary runner and the spec critic all thread
-/// its output, appending nothing after it.
+/// Compose `persona` followed by the built-in layer and then `operator`, as [`sections`] prints
+/// them over [`resolve_layers`], beneath [`INSTRUCTIONS_HEADING`], which is printed even when no
+/// section follows it. An empty persona still receives every built-in not switched off; an empty
+/// operator layer adds nothing after the built-ins. It is the one authority for every spawn's
+/// system prompt: the conductor, the canary runner and the spec critic all thread its output,
+/// appending nothing after it.
 pub fn compose(persona: &str, operator: &[Instruction]) -> String {
-    let layers = resolve_layers(operator);
     let mut out = String::from(persona);
     out.push_str("\n\n");
     out.push_str(INSTRUCTIONS_HEADING);
     out.push('\n');
+    out.push_str(&sections(&resolve_layers(operator)));
+    out
+}
+
+/// The sections of `layers`, each under its own `## <name>` heading after a blank line, its body
+/// with trailing whitespace trimmed: every built-in entry in force or replaced in list order (a
+/// switched-off one prints none), then every operator file in order. Nothing for no section.
+pub fn sections(layers: &Layers) -> String {
+    let mut out = String::new();
     for layer in &layers.builtins {
         if let Some(body) = layer.state.in_force() {
             push_section(&mut out, layer.name, body);
         }
     }
-    for ins in layers.operator {
+    for ins in &layers.operator {
         push_section(&mut out, &ins.name, &ins.body);
     }
     out
@@ -241,7 +267,7 @@ fn push_heading(out: &mut String, name: &str) {
 mod tests {
     use super::*;
     use crate::test_support::{
-        assert_carries_the_review_method, builtin_body, builtin_section,
+        assert_carries_the_review_method, builtin_body, builtin_section, expected_sections,
         house_and_team_operator_layer, op, rendered_every_file_shadowing_layer,
         rendered_shadowing_layer, shadowing_operator_layer, CHECK_THE_PEERS,
         COMMUNICATION_NEAR_NAME, NON_EMPTY_BLANK_BODIES, PROGRESS_CADENCE, RECORD_EACH_DECISION,
@@ -869,6 +895,163 @@ mod tests {
                 shadow_advisories(&layer),
                 Vec::<String>::new(),
                 "a layer that shadows no built-in advises nothing: {layer:?}"
+            );
+        }
+    }
+
+    /// What a resolution holds, by name: each built-in entry's name and state in list order,
+    /// then the names of the appended operator files in order.
+    fn resolved<'a>(layers: &Layers<'a>) -> (Vec<(&'static str, LayerState<'a>)>, Vec<&'a str>) {
+        (
+            layers.builtins.iter().map(|l| (l.name, l.state)).collect(),
+            layers
+                .operator
+                .iter()
+                .map(|ins| ins.name.as_str())
+                .collect(),
+        )
+    }
+
+    /// One seat row: its label, the files `.rigger/seat/` holds in filename order, the state
+    /// `resolve_layers_over(SEAT_BUILTIN, ..)` leaves the `seat` entry in, the names of the files
+    /// it appends in order, and the `(name, body)` sections `sections` prints over that.
+    type SeatRow = (
+        String,
+        Vec<Instruction>,
+        LayerState<'static>,
+        Vec<&'static str>,
+        Vec<(&'static str, &'static str)>,
+    );
+
+    /// The seat rows: no file; a `seat.md` with a body; a blank `seat.md`, the empty body then
+    /// each of [`NON_EMPTY_BLANK_BODIES`]; a `communication.md`, which the seat's list does not
+    /// hold; a near name `Seat.md`; and two other files in filename order.
+    fn seat_rows() -> Vec<SeatRow> {
+        let seat = SEAT_BUILTIN[0].1;
+        let replacing = "Keep every lane moving.\n";
+        let mut rows: Vec<SeatRow> = vec![
+            (
+                "no file".into(),
+                Vec::new(),
+                LayerState::BuiltIn(seat),
+                Vec::new(),
+                vec![("seat", seat)],
+            ),
+            (
+                "seat.md with a body".into(),
+                vec![op("seat", replacing)],
+                LayerState::Replaced(replacing),
+                Vec::new(),
+                vec![("seat", replacing)],
+            ),
+        ];
+        rows.extend(
+            std::iter::once("")
+                .chain(NON_EMPTY_BLANK_BODIES)
+                .map(|blank| -> SeatRow {
+                    (
+                        format!("seat.md with the blank body {blank:?}"),
+                        vec![op("seat", blank)],
+                        LayerState::SwitchedOff,
+                        Vec::new(),
+                        Vec::new(),
+                    )
+                }),
+        );
+        rows.extend([
+            (
+                "communication.md".into(),
+                vec![op("communication", "Post in the channel.")],
+                LayerState::BuiltIn(seat),
+                vec!["communication"],
+                vec![("seat", seat), ("communication", "Post in the channel.")],
+            ),
+            (
+                "Seat.md".into(),
+                vec![op("Seat", "Case rule.")],
+                LayerState::BuiltIn(seat),
+                vec!["Seat"],
+                vec![("seat", seat), ("Seat", "Case rule.")],
+            ),
+            (
+                "10-a.md and 20-b.md".into(),
+                vec![op("10-a", "A rule."), op("20-b", "B rule.")],
+                LayerState::BuiltIn(seat),
+                vec!["10-a", "20-b"],
+                vec![("seat", seat), ("10-a", "A rule."), ("20-b", "B rule.")],
+            ),
+        ]);
+        rows
+    }
+
+    /// Spec 144: the resolver takes its built-in list, so over [`SEAT_BUILTIN`] a `seat.md`
+    /// replaces or switches off the `seat` entry by the instruction layer's rule, and every other
+    /// file - one named as an instruction built-in, or a near name - is appended in order.
+    #[test]
+    fn resolve_layers_over_the_seat_list_shadows_seat_alone_and_appends_every_other_file() {
+        for (label, files, seat, appended, _) in seat_rows() {
+            assert_eq!(
+                resolved(&resolve_layers_over(SEAT_BUILTIN, &files)),
+                (vec![("seat", seat)], appended),
+                "{label}: the seat entry's state and the appended files, in order"
+            );
+        }
+    }
+
+    /// Spec 144: `resolve_layers` is the resolver over [`BUILTIN`], so both resolve an operator
+    /// layer to the same built-in states and the same appended files; and `sections` prints the
+    /// seat entry in force, then each appended file, and nothing for a switched-off `seat`.
+    #[test]
+    fn resolve_layers_is_the_resolver_over_builtin_and_sections_prints_each_section_in_force() {
+        let principles = builtin_body("engineering-principles");
+        for (label, layer, builtins, appended) in [
+            (
+                "house_and_team_operator_layer",
+                house_and_team_operator_layer(),
+                vec![
+                    ("engineering-principles", LayerState::BuiltIn(principles)),
+                    (
+                        "working-discipline",
+                        LayerState::BuiltIn(working_discipline()),
+                    ),
+                    (
+                        "communication",
+                        LayerState::BuiltIn(builtin_body("communication")),
+                    ),
+                ],
+                vec!["10-house", "20-team"],
+            ),
+            (
+                "shadowing_operator_layer",
+                shadowing_operator_layer(),
+                vec![
+                    ("engineering-principles", LayerState::BuiltIn(principles)),
+                    ("working-discipline", LayerState::SwitchedOff),
+                    (
+                        "communication",
+                        LayerState::Replaced(REPLACING_COMMUNICATION_BODY),
+                    ),
+                ],
+                vec!["30-style"],
+            ),
+        ] {
+            let expected = (builtins, appended);
+            assert_eq!(
+                resolved(&resolve_layers(&layer)),
+                expected,
+                "resolve_layers over {label}"
+            );
+            assert_eq!(
+                resolved(&resolve_layers_over(BUILTIN, &layer)),
+                expected,
+                "resolve_layers_over(BUILTIN, ..) over {label}"
+            );
+        }
+        for (label, files, _, _, printed) in seat_rows() {
+            assert_eq!(
+                sections(&resolve_layers_over(SEAT_BUILTIN, &files)),
+                expected_sections(&printed),
+                "{label}: the sections in force, in order"
             );
         }
     }

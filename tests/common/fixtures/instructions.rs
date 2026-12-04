@@ -13,12 +13,12 @@
 //! and their checked-in sources, each entry's body by name, a near name that shadows no
 //! built-in, the non-empty bodies that still switch a built-in off, two operator files that shadow
 //! nothing, the layers `rigger instructions` prints, the persona an agent definition parses to,
-//! the system prompt a spawn with no operator layer is composed to, and the composed prompt
-//! spelled section by section; an operator instruction file by name and body; where a project
-//! keeps the model guidance, the line that reports its write and the operator layer of a project
-//! `rigger init` or `rigger setup` scaffolded; and the named-entry operator layer the
-//! instruction reporters are read over, with what `rigger instructions`, `rigger validate` and
-//! `rigger prime` report on it.
+//! the system prompt a spawn with no operator layer is composed to, the composed prompt and the
+//! sections alone spelled section by section; an operator instruction file by name and body;
+//! where a project keeps the model guidance, the line that reports its write and the operator
+//! layer of a project `rigger init` or `rigger setup` scaffolded; and the named-entry operator
+//! layer the instruction reporters are read over, with what `rigger instructions`, `rigger
+//! validate` and `rigger prime` report on it.
 
 /// The working-discipline body's opening section heading.
 pub const ONE_PASS_HEADING: &str = "## One pass, by excellence";
@@ -384,14 +384,20 @@ pub fn composed_system_prompt(agent_file: &str) -> String {
 /// persona, the bare heading, then each named section in order, its body with trailing
 /// whitespace trimmed.
 pub fn expected_composed_prompt(persona: &str, sections: &[(&str, &str)]) -> String {
-    let mut out = format!(
-        "{persona}\n\n{}\n",
-        rigger_domain::prompt_surface::INSTRUCTIONS_HEADING
-    );
-    for (name, body) in sections {
-        out.push_str(&format!("\n## {name}\n{}\n", body.trim_end()));
-    }
-    out
+    format!(
+        "{persona}\n\n{}\n{}",
+        rigger_domain::prompt_surface::INSTRUCTIONS_HEADING,
+        expected_sections(sections)
+    )
+}
+
+/// The text `sections` must return, spelled without calling it: each named section in order,
+/// `\n## <name>\n` then its body with trailing whitespace trimmed and a newline.
+pub fn expected_sections(sections: &[(&str, &str)]) -> String {
+    sections
+        .iter()
+        .map(|(name, body)| format!("\n## {name}\n{}\n", body.trim_end()))
+        .collect()
 }
 
 /// The line that opens the operator layer `rigger instructions` prints, with the blank line before
@@ -556,6 +562,22 @@ pub const SHADOWING_LAYER_ADVISORIES: [&str; 2] = [
 /// and no operator file count.
 pub const BUILT_INS_ONLY_IN_FORCE_LINE: &str = "# Rigger instructions in force: \
      engineering-principles, working-discipline, communication - see rigger instructions";
+
+/// The seat block `rigger prime` prints outside a run when no seat file is read (spec 144): its
+/// heading with the built-in in force and no operator file count, then the built-in `seat` section,
+/// spelled here as the spec gives the shipped text.
+pub const BUILT_IN_SEAT_BLOCK: &str = "# Rigger seat in force: seat\n\
+\n\
+## seat\n\
+You hold this project's seat: the operator's session, which keeps the project's declared work\n\
+moving until it is done.\n\
+\n\
+- What is owed comes first. `rigger owed` lists the open obligations. Close each with a decision\n\
+\x20 that supersedes it and says what was done. For a step you leave for later, open one that names\n\
+\x20 its owner, its reason and what closes it.\n\
+- Report a state only after you read it at its source in this session. A summary or an earlier\n\
+\x20 report is a lead, not a state.\n\
+- A session started from a brief follows that brief, not this seat.\n";
 
 /// The in-force line `rigger prime` prints over [`shadowing_operator_layer`].
 pub const SHADOWING_LAYER_IN_FORCE_LINE: &str = "# Rigger instructions in force: \

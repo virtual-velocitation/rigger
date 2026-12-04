@@ -1,6 +1,7 @@
 //! Installs Rigger's Claude Code integration: merges a SessionStart hook into
 //! .claude/settings.json - preserving every other setting - so a session opened
-//! in a Rigger repository starts primed with the project's recent decisions.
+//! in a Rigger repository starts primed with the project's recent decisions and, outside a run,
+//! the operator's seat.
 //!
 //! This is also the one home of WHAT a rigger session carries: the hook and status-line
 //! commands, the MCP server name and the fan-out helper agents. `rigger setup` writes them into
@@ -28,9 +29,10 @@ use crate::claude_version::HostVersion;
 pub struct Error(pub String);
 
 /// The command the SessionStart hook runs, as the program the host spawns and its arguments:
-/// `rigger prime`, which primes the session with the instructions in force and the project's
-/// recent decisions. The hook is exec form, like every hook rigger installs ([`push_hook_block`]),
-/// so the host finds `rigger` on `PATH` and spawns it with no shell on every OS.
+/// `rigger prime`, which primes the session with the instructions in force, outside a run the
+/// seat, and the project's recent decisions. The hook is exec form, like every hook rigger
+/// installs ([`push_hook_block`]), so the host finds `rigger` on `PATH` and spawns it with no
+/// shell on every OS.
 pub const PRIME_COMMAND: (&str, &[&str]) = ("rigger", &["prime"]);
 
 /// The matcher and command the graph-first lookup hook installs under `PreToolUse` (spec 92,
