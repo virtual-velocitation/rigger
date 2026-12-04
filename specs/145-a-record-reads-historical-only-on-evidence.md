@@ -67,8 +67,8 @@ otherwise:
   exactly as it reads a decision's or a finding's. A decision naming its own id supersedes only its
   earlier records, never itself.
 - (b) a later record of any kind carries its id; reason `restated later`.
-- (c) the record is a finding recorded before the read's `RunStarted`; reason `an earlier run's
-  finding`. A read holding no `RunStarted` labels nothing by this rule.
+- (c) the record is a finding recorded before the read's `RunStarted`; reason `recorded before
+  this run`. A read holding no `RunStarted` labels nothing by this rule.
 
 A record carries an id when its own `id` field equals it; no other field is read for (b). A later
 record counts only when it decodes as its kind's peer type, the decode `Peer::collect` uses. An
