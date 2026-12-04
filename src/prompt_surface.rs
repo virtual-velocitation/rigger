@@ -1,7 +1,7 @@
 //! The binary crate's prompt texts (spec 121, criterion 16), each one `pub const` whose doc
 //! comment opens with its class: `rigger grep-guard`'s deny reason, `rigger guard-write`'s deny
 //! reason and the stderr texts of its exit-2 refusals, `rigger prime`'s fixed texts, its count of
-//! the open obligations among them, and `rigger owed`'s fixed lines: what it prints with nothing
+//! the open obligations and its seat lines among them, and `rigger owed`'s fixed lines: what it prints with nothing
 //! owed, which prime's count prints too, and its age bound line. The
 //! renderers in `src/cli` format from these through `fill` wherever a const carries a `{slot}`.
 //! [`all_groups`] is the one enumeration of every crate's registry groups. The registry types
@@ -94,8 +94,18 @@ pub const STOP_HOOK_UNCOMMITTED: &str = "This session cannot end yet. Once it en
 /// ([`PRIME_OPERATOR_FILES`]) when an operator file is in force.
 pub const PRIME_IN_FORCE: &str = " in force: {builtin}{extra} - see rigger instructions";
 
-/// FRAMING: the `{extra}` of [`PRIME_IN_FORCE`], the count of operator files in `{operator}`.
+/// FRAMING: the `{extra}` of [`PRIME_IN_FORCE`] and of [`PRIME_SEAT_IN_FORCE`], the count of
+/// operator files in `{operator}`.
 pub const PRIME_OPERATOR_FILES: &str = " (+{operator} operator files)";
+
+/// FRAMING: the seat's in-force line `rigger prime` prints outside a run (spec 144): the seat's
+/// built-in in `{builtin}` (`seat`, `seat (replaced)` or `none`), and in `{extra}` the count of the
+/// other seat files ([`PRIME_OPERATOR_FILES`]) when one is in force.
+pub const PRIME_SEAT_IN_FORCE: &str = "# Rigger seat in force: {builtin}{extra}";
+
+/// FRAMING: the line `rigger prime` prints in place of the seat outside a run when its directory
+/// cannot be read (spec 144), the read's error in `{error}`.
+pub const PRIME_SEAT_UNREADABLE: &str = "# Rigger seat unreadable: {error}";
 
 /// FRAMING: the decisions line of a project with no store.
 pub const PRIME_NO_STORE: &str = "# Rigger: no decisions recorded yet (run `rigger run` to start).";
@@ -138,7 +148,7 @@ pub const OWED_BOUND_UNREADABLE: &str =
 /// exit-2 prefix and refusals, `rigger hook stop`'s reason, `rigger prime`'s fixed texts, its
 /// count line ([`PRIME_OBLIGATIONS`] with the slot-filling [`PRIME_OBLIGATIONS_OVERDUE`], or
 /// [`NOTHING_OWED`]) ahead of its in-force line, the slot-filling [`PRIME_OPERATOR_FILES`]
-/// included, and `rigger owed`'s [`NOTHING_OWED`] and its three bound lines.
+/// included, its seat line after it ([`PRIME_SEAT_IN_FORCE`] or [`PRIME_SEAT_UNREADABLE`]), and `rigger owed`'s [`NOTHING_OWED`] and its three bound lines.
 pub fn prompt_groups() -> &'static [Group] {
     rigger_domain::prompt_groups![
         "cli::docs_context" => [GREP_GUARD_MESSAGE],
@@ -160,6 +170,8 @@ pub fn prompt_groups() -> &'static [Group] {
             NOTHING_OWED,
             PRIME_IN_FORCE,
             PRIME_OPERATOR_FILES,
+            PRIME_SEAT_IN_FORCE,
+            PRIME_SEAT_UNREADABLE,
             PRIME_NO_STORE,
             PRIME_DECISIONS_HEADER,
             PRIME_NONE_YET,

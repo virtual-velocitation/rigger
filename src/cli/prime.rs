@@ -1,13 +1,17 @@
 //! `rigger prime`, what the SessionStart hook runs: outside a run, first the count of the
 //! obligations open on the project's log, [`PRIME_OBLIGATIONS`] or [`NOTHING_OWED`] (spec 138);
-//! then, after the domain's `INSTRUCTIONS_HEADING`, the instruction layers in force and the
-//! project's recent decisions, rendered from `rigger::prompt_surface`'s other `PRIME_*` texts
-//! (spec 121, criterion 16). Inside a run it prints no count line.
+//! then, after the domain's `INSTRUCTIONS_HEADING`, the instruction layers in force; outside a run
+//! next the seat, the operator session's own layer `.rigger/seat/` resolves over the built-in
+//! seat (spec 144), as its in-force line and sections; then the project's recent decisions,
+//! rendered from `rigger::prompt_surface`'s other `PRIME_*` texts (spec 121, criterion 16).
+//! Inside a run it prints no count line and neither reads nor prints the seat.
 
 use super::*;
+use rigger::config::SEAT_DIR;
 use rigger::prompt_surface::{
     NOTHING_OWED, PRIME_DECISIONS_HEADER, PRIME_IN_FORCE, PRIME_NONE_YET, PRIME_NO_STORE,
-    PRIME_OBLIGATIONS, PRIME_OBLIGATIONS_OVERDUE, PRIME_OPERATOR_FILES,
+    PRIME_OBLIGATIONS, PRIME_OBLIGATIONS_OVERDUE, PRIME_OPERATOR_FILES, PRIME_SEAT_IN_FORCE,
+    PRIME_SEAT_UNREADABLE,
 };
 use rigger_domain::obligations;
 use rigger_domain::prompt_surface::{fill, INSTRUCTIONS_HEADING};
@@ -30,12 +34,17 @@ fn owed_line(open: usize, overdue: Option<usize>) -> String {
 
 /// The line `rigger prime` prints after its count line, its first inside a run: the instruction
 /// layers in force for this project, read from `instructions::resolve_layers` over its `operator`
-/// files, so a session starts knowing
-/// which law its agents are held to. It lists the built-ins in force in `BUILTIN` order, a
-/// replaced one as `<name> (replaced)` and a switched-off one not at all (`none` when no built-in
-/// is in force), and counts only the operator files that shadow no built-in.
+/// files ([`in_force_listing`]), so a session starts knowing which law its agents are held to.
 fn instructions_in_force_line(operator: &[instructions::Instruction]) -> String {
-    let layers = instructions::resolve_layers(operator);
+    let (builtin, operator_files) = in_force_listing(&instructions::resolve_layers(operator));
+    in_force_line(&builtin, operator_files)
+}
+
+/// The `{builtin}` listing and the operator file count of an in-force line over `layers`, shared
+/// by the instructions' line and the seat's: the built-ins in force in their built-in order, a
+/// replaced one as `<name> (replaced)` and a switched-off one not at all (`none` when no built-in
+/// is in force), and the count of the operator files that shadow no built-in.
+fn in_force_listing(layers: &instructions::Layers) -> (String, usize) {
     let in_force = layers
         .builtins
         .iter()
@@ -54,21 +63,49 @@ fn instructions_in_force_line(operator: &[instructions::Instruction]) -> String 
     } else {
         in_force.join(", ")
     };
-    in_force_line(&builtin, layers.operator.len())
+    (builtin, layers.operator.len())
 }
 
-/// The instructions-in-force line over `builtin`, the built-ins in force, and the count of
-/// `operator_files`: the domain's [`INSTRUCTIONS_HEADING`], then [`PRIME_IN_FORCE`], whose
-/// `{extra}` is [`PRIME_OPERATOR_FILES`] only when an operator file is in force.
-fn in_force_line(builtin: &str, operator_files: usize) -> String {
+/// `template`, an in-force line, filled with `builtin`, the built-ins in force, and in its
+/// `{extra}` [`PRIME_OPERATOR_FILES`] over `operator_files` only when an operator file is in force.
+fn in_force(template: &str, builtin: &str, operator_files: usize) -> String {
     let extra = match operator_files {
         0 => String::new(),
         operator => fill(PRIME_OPERATOR_FILES, &[("operator", &operator.to_string())]),
     };
+    fill(template, &[("builtin", builtin), ("extra", &extra)])
+}
+
+/// The instructions-in-force line over `builtin`, the built-ins in force, and the count of
+/// `operator_files`: the domain's [`INSTRUCTIONS_HEADING`], then [`PRIME_IN_FORCE`] ([`in_force`]).
+fn in_force_line(builtin: &str, operator_files: usize) -> String {
     format!(
         "{INSTRUCTIONS_HEADING}{}",
-        fill(PRIME_IN_FORCE, &[("builtin", builtin), ("extra", &extra)])
+        in_force(PRIME_IN_FORCE, builtin, operator_files)
     )
+}
+
+/// The seat block `rigger prime` prints outside a run after its in-force line, ending in a newline
+/// (spec 144), over the seat files `loaded` from `.rigger/seat/`: [`PRIME_SEAT_IN_FORCE`] over
+/// the layers `instructions::resolve_layers_over` resolves from them over the built-in seat
+/// ([`in_force_listing`]), then those layers' sections (`instructions::sections`); or, when the
+/// directory could not be read, [`PRIME_SEAT_UNREADABLE`] over the read's error alone.
+fn seat_block<E: std::fmt::Display>(loaded: Result<Vec<instructions::Instruction>, E>) -> String {
+    match loaded {
+        Ok(files) => {
+            let layers = instructions::resolve_layers_over(instructions::SEAT_BUILTIN, &files);
+            let (builtin, operator_files) = in_force_listing(&layers);
+            format!(
+                "{}\n{}",
+                in_force(PRIME_SEAT_IN_FORCE, &builtin, operator_files),
+                instructions::sections(&layers)
+            )
+        }
+        Err(error) => format!(
+            "{}\n",
+            fill(PRIME_SEAT_UNREADABLE, &[("error", &error.to_string())])
+        ),
+    }
 }
 
 /// The decisions lines `rigger prime` prints after its in-force line, each ending in a newline:
@@ -104,7 +141,9 @@ fn decisions_block(shown: Option<&[PeerDecision]>) -> String {
 /// read of every decision, each judged overdue by [`obligations::overdue`] against the bound
 /// [`super::workflow_defaults`] reads, a workflow it cannot read counting as no bound; with no store
 /// it is [`owed_line`] over none open, [`NOTHING_OWED`]. Over a store it cannot resolve, open or read, it prints the in-force
-/// line alone and returns the error.
+/// line alone and returns the error. Outside a run the [`seat_block`] follows the in-force line,
+/// read from `.rigger/seat/` under the project whose instruction layer it reports; a seat it
+/// cannot read prints its error line and prime goes on.
 pub(crate) fn cmd_prime(args: &[String]) -> Res {
     let spec_path = args.first();
     // A session started in a subdirectory or a unit worktree of a git repository reads the
@@ -112,7 +151,8 @@ pub(crate) fn cmd_prime(args: &[String]) -> Res {
     // worktree's own, and outside git the layer at the cwd, with or without a store and inside a
     // gate's store fence alike ([`project_instruction_layer`]); its store and identity come from
     // the one store-location authority every courier resolves through.
-    let in_force = instructions_in_force_line(&project_instruction_layer()?);
+    let (root, layer) = project_instruction_layer()?;
+    let in_force = instructions_in_force_line(&layer);
     let read = store_if_any().and_then(|store| {
         let Some((loc, selection)) = store else {
             return Ok(None);
@@ -136,7 +176,8 @@ pub(crate) fn cmd_prime(args: &[String]) -> Res {
             return Err(error);
         }
     };
-    if !super::relaunch::inside_a_run() {
+    let outside_a_run = !super::relaunch::inside_a_run();
+    if outside_a_run {
         let (open, overdue) = read.as_ref().map_or((0, None), |(loc, decisions)| {
             let bound = obligations::bound(&super::workflow_defaults(loc).0);
             let open = obligations::open(decisions, std::time::SystemTime::now());
@@ -150,6 +191,14 @@ pub(crate) fn cmd_prime(args: &[String]) -> Res {
         println!("{}", owed_line(open, overdue));
     }
     println!("{in_force}");
+    if outside_a_run {
+        print!(
+            "{}",
+            seat_block(config_store::load_layer_dir(
+                &root.join(RIGGER_DIR).join(SEAT_DIR)
+            ))
+        );
+    }
     let shown = read.map(|(_, decisions)| {
         decisions
             .iter()

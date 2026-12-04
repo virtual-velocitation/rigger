@@ -389,7 +389,8 @@ writing nothing: prints `fresh <path>` or `drifted <path>`\n                    
 per output on disk; exits 1 when any drifted\n  \
 rigger prime [<spec>]       print what the hook runs: outside a run, first the count\n                              \
 of the open obligations, and of the overdue ones when an\n                              \
-age bound is declared; then the instructions in force and\n                              \
+age bound is declared; then the instructions in force,\n                              \
+outside a run the seat .rigger/seat/ resolves to, and\n                              \
 the recent decisions. Given a spec path, also names\n                              \
 `rigger validate <spec>` (the pre-launch spec lint) as a\n                              \
 next step\n  \
@@ -536,6 +537,8 @@ mod prompt_surface_registry {
         ("PRIME_OBLIGATIONS_OVERDUE", "FRAMING"),
         ("PRIME_IN_FORCE", "FRAMING"),
         ("PRIME_OPERATOR_FILES", "FRAMING"),
+        ("PRIME_SEAT_IN_FORCE", "FRAMING"),
+        ("PRIME_SEAT_UNREADABLE", "FRAMING"),
         ("PRIME_NO_STORE", "FRAMING"),
         ("PRIME_DECISIONS_HEADER", "FRAMING"),
         ("PRIME_NONE_YET", "FRAMING"),
