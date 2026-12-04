@@ -103,8 +103,8 @@ pub const PRIME_OPERATOR_FILES: &str = " (+{operator} operator files)";
 /// other seat files ([`PRIME_OPERATOR_FILES`]) when one is in force.
 pub const PRIME_SEAT_IN_FORCE: &str = "# Rigger seat in force: {builtin}{extra}";
 
-/// FRAMING: the line `rigger prime` prints in place of the seat outside a run when its directory
-/// cannot be read (spec 144), the read's error in `{error}`.
+/// FRAMING: the line `rigger prime` prints in place of the seat outside a run when the seat
+/// directory or a seat file cannot be read (spec 144), the read's error in `{error}`.
 pub const PRIME_SEAT_UNREADABLE: &str = "# Rigger seat unreadable: {error}";
 
 /// FRAMING: the decisions line of a project with no store.

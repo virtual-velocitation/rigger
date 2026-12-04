@@ -89,7 +89,8 @@ fn in_force_line(builtin: &str, operator_files: usize) -> String {
 /// (spec 144), over the seat files `loaded` from `.rigger/seat/`: [`PRIME_SEAT_IN_FORCE`] over
 /// the layers `instructions::resolve_layers_over` resolves from them over the built-in seat
 /// ([`in_force_listing`]), then those layers' sections (`instructions::sections`); or, when the
-/// directory could not be read, [`PRIME_SEAT_UNREADABLE`] over the read's error alone.
+/// seat directory or a seat file could not be read, [`PRIME_SEAT_UNREADABLE`] over the read's
+/// error alone.
 fn seat_block<E: std::fmt::Display>(loaded: Result<Vec<instructions::Instruction>, E>) -> String {
     match loaded {
         Ok(files) => {
@@ -136,14 +137,16 @@ fn decisions_block(shown: Option<&[PeerDecision]>) -> String {
 /// exactly as it was - no lint mention. The decisions shown are the ten newest that are not
 /// obligations (spec 138), newest first.
 ///
-/// It reads the store before it prints (spec 138). Outside a run ([`super::relaunch::inside_a_run`])
-/// its first line is [`owed_line`]: the obligations [`obligations::open`] folds over the same typed
-/// read of every decision, each judged overdue by [`obligations::overdue`] against the bound
-/// [`super::workflow_defaults`] reads, a workflow it cannot read counting as no bound; with no store
-/// it is [`owed_line`] over none open, [`NOTHING_OWED`]. Over a store it cannot resolve, open or read, it prints the in-force
-/// line alone and returns the error. Outside a run the [`seat_block`] follows the in-force line,
-/// read from `.rigger/seat/` under the project whose instruction layer it reports; a seat it
-/// cannot read prints its error line and prime goes on.
+/// It reads the store before it prints (spec 138). Over a store it cannot resolve, open or read,
+/// it prints the in-force line alone and returns the error. Outside a run
+/// ([`super::relaunch::inside_a_run`]) it then reads the seat from `.rigger/seat/` under the
+/// project whose instruction layer it reports and builds the [`seat_block`] before it prints;
+/// a seat directory or a seat file it cannot read prints its error line and prime goes on. Its
+/// first line there is [`owed_line`]: the obligations [`obligations::open`] folds over the same
+/// typed read of every decision, each judged overdue by [`obligations::overdue`] against the
+/// bound [`super::workflow_defaults`] reads, a workflow it cannot read counting as no bound; with
+/// no store it is [`owed_line`] over none open, [`NOTHING_OWED`]. The seat block follows the
+/// in-force line.
 pub(crate) fn cmd_prime(args: &[String]) -> Res {
     let spec_path = args.first();
     // A session started in a subdirectory or a unit worktree of a git repository reads the
@@ -177,6 +180,11 @@ pub(crate) fn cmd_prime(args: &[String]) -> Res {
         }
     };
     let outside_a_run = !super::relaunch::inside_a_run();
+    let seat = outside_a_run.then(|| {
+        seat_block(config_store::load_layer_dir(
+            &root.join(RIGGER_DIR).join(SEAT_DIR),
+        ))
+    });
     if outside_a_run {
         let (open, overdue) = read.as_ref().map_or((0, None), |(loc, decisions)| {
             let bound = obligations::bound(&super::workflow_defaults(loc).0);
@@ -191,13 +199,8 @@ pub(crate) fn cmd_prime(args: &[String]) -> Res {
         println!("{}", owed_line(open, overdue));
     }
     println!("{in_force}");
-    if outside_a_run {
-        print!(
-            "{}",
-            seat_block(config_store::load_layer_dir(
-                &root.join(RIGGER_DIR).join(SEAT_DIR)
-            ))
-        );
+    if let Some(seat) = &seat {
+        print!("{seat}");
     }
     let shown = read.map(|(_, decisions)| {
         decisions
