@@ -976,18 +976,16 @@ fn peers_reply(records: Vec<String>, out: [(&str, usize); 3]) -> Value {
     reply
 }
 
-/// One peer record on ONE line: `<kind> <id> | LIVE|HISTORICAL | [by <reviewer> | ]<summary>`,
-/// its [`Label`] on the read's evidence, the label column absent for a lesson, the summary's
-/// whitespace runs collapsed to single spaces and clipped at [`PEER_SUMMARY_BYTES`] with `...`.
-/// The id is the one `rigger graph --show <id>` resolves to the whole record.
+/// One peer record on ONE line: `<kind> <id> | LIVE | [by <reviewer> | ]<summary>` or
+/// `<kind> <id> | HISTORICAL: <reason> | [by <reviewer> | ]<summary>`, its [`Label`] on the
+/// read's evidence for every kind, a lesson's included, the summary's whitespace runs collapsed
+/// to single spaces and clipped at [`PEER_SUMMARY_BYTES`] with `...`. The id is the one
+/// `rigger graph --show <id>` resolves to the whole record.
 pub fn peer_line(p: &RankedPeer) -> String {
-    let mut line = format!("{} {} | ", p.noun, p.id);
-    if p.noun != PeerLesson::NOUN {
-        line.push_str(match p.label {
-            Label::Live => "LIVE | ",
-            Label::Historical(_) => "HISTORICAL | ",
-        });
-    }
+    let mut line = match &p.label {
+        Label::Live => format!("{} {} | LIVE | ", p.noun, p.id),
+        Label::Historical(reason) => format!("{} {} | HISTORICAL: {reason} | ", p.noun, p.id),
+    };
     if !p.by.is_empty() {
         line.push_str(&format!("by {} | ", p.by));
     }
@@ -1258,9 +1256,9 @@ mod tests {
             json!([
                 "finding f-c | LIVE | by lens | found c",
                 "decision d-c | LIVE | chose d-c",
-                "lesson l-a | learned a",
+                "lesson l-a | LIVE | learned a",
                 "decision d-a | LIVE | chose d-a",
-                "finding f-b | HISTORICAL | by lens | found b",
+                "finding f-b | HISTORICAL: recorded before this run | by lens | found b",
             ])
         );
         assert_eq!(store.reads(), fixture.reads("run", 1));
@@ -1898,7 +1896,7 @@ mod tests {
         // first, so `rigger peers a.rs` returns the lessons a capped prompt elided.
         assert_eq!(
             core,
-            json!({"records": ["lesson la | y", "decision da | LIVE | x"]})
+            json!({"records": ["lesson la | LIVE | y", "decision da | LIVE | x"]})
         );
     }
 

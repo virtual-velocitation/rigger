@@ -425,9 +425,9 @@ fn the_one_shot_commands_answer_from_the_run_without_materializing_a_derived_or_
     let every = [
         "finding f-c | LIVE | by lens | found c",
         "decision d-c | LIVE | chose d-c",
-        "lesson l-a | learned a",
+        "lesson l-a | LIVE | learned a",
         "decision d-a | LIVE | chose d-a",
-        "finding f-b | HISTORICAL | by lens | found b",
+        "finding f-b | HISTORICAL: recorded before this run | by lens | found b",
     ];
     assert_eq!(
         rigger_ok(root, &["peers"]),

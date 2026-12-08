@@ -5554,7 +5554,7 @@ fn a_log_that_never_started_a_run_is_rebuilt_and_reset_without_pruning_anything(
             ),
             live,
             true,
-            vec!["decision d-new | LIVE | s", "decision d-old | HISTORICAL | s",],
+            vec!["decision d-new | LIVE | s", "decision d-old | HISTORICAL: superseded by d-new | s",],
         ),
         "nothing is dead before a run starts, and peers labels d-old superseded on evidence; setup \
          stdout: {out} stderr: {err}; reset stderr: {reset_err}; peers stderr: {peers_err}"

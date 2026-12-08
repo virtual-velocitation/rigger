@@ -438,7 +438,7 @@ fn a_record_citing_lines_of_a_file_is_about_that_file_in_peers_and_the_graph() {
             "finding",
         ),
         ("decision d1 | LIVE | retry twice", "decision"),
-        ("lesson l1 | never sleep in a test", "lesson"),
+        ("lesson l1 | LIVE | never sleep in a test", "lesson"),
     ] {
         assert!(
             out.contains(line),
@@ -33165,7 +33165,7 @@ fn both_peer_surfaces_leave_out_every_obligation_and_keep_its_plain_closer() {
 /// run started, when the operator runs `rigger peers` and an agent calls `rigger_peers` in a live
 /// `rigger mcp` session, then both list every LIVE record newest first and then every HISTORICAL
 /// one newest first: `d-twice`, `f-sup`, `l-sup`, `d-owed`, the earlier `d-self` and the earlier
-/// `r-x` below the rest, the lesson's line carrying no label column; the later `d-self` and `r-x`,
+/// `r-x` below the rest, each line naming its superseder; the later `d-self` and `r-x`,
 /// and `d-list`, `d-gov` and `d-anon`, which nothing supersedes, LIVE; and no obligation and no
 /// decision whose `governs` does not decode.
 #[test]
@@ -33193,12 +33193,12 @@ fn both_peer_surfaces_label_a_record_a_later_decision_supersedes_historical() {
         "decision d-gov | LIVE | s",
         "decision  | LIVE | s",
         "decision d-list | LIVE | s",
-        "decision r-x | HISTORICAL | s",
-        "decision d-owed | HISTORICAL | s",
-        "decision d-self | HISTORICAL | s",
-        "lesson l-sup | s",
-        "finding f-sup | HISTORICAL | by lens | s",
-        "decision d-twice | HISTORICAL | s",
+        "decision r-x | HISTORICAL: superseded by s-r | s",
+        "decision d-owed | HISTORICAL: superseded by o-3 | s",
+        "decision d-self | HISTORICAL: superseded by d-self | s",
+        "lesson l-sup | HISTORICAL: superseded by s-l | s",
+        "finding f-sup | HISTORICAL: superseded by s-f | by lens | s",
+        "decision d-twice | HISTORICAL: superseded by s-2 | s",
     ];
     assert_eq!(
         common::mcp::peer_surfaces(root, &[]),
@@ -33214,7 +33214,7 @@ fn both_peer_surfaces_label_a_record_a_later_decision_supersedes_historical() {
 /// and an agent calls `rigger_peers` in a live `rigger mcp` session, then with the run started both
 /// rank the earlier finding `f-early` and the superseded `f-sup` HISTORICAL below every LIVE
 /// record, the finding recorded directly after the `RunStarted`, the earlier decision and the
-/// earlier lesson among the LIVE ones, the lesson's line carrying no label column; with no run
+/// earlier lesson among the LIVE ones, the lesson's line labelled as a decision's is; with no run
 /// started `f-early` is LIVE too and `f-sup` alone is HISTORICAL; and neither lists an obligation.
 #[test]
 fn both_peer_surfaces_label_an_earlier_runs_finding_historical_once_a_run_starts() {
@@ -33226,10 +33226,10 @@ fn both_peer_surfaces_label_an_earlier_runs_finding_historical_once_a_run_starts
             [
                 "decision s-f | LIVE | s",
                 "finding f-run | LIVE | by lens | s",
-                "lesson l-early | s",
+                "lesson l-early | LIVE | s",
                 "decision d-early | LIVE | s",
-                "finding f-sup | HISTORICAL | by lens | s",
-                "finding f-early | HISTORICAL | by lens | s",
+                "finding f-sup | HISTORICAL: superseded by s-f | by lens | s",
+                "finding f-early | HISTORICAL: recorded before this run | by lens | s",
             ],
         ),
         (
@@ -33239,9 +33239,9 @@ fn both_peer_surfaces_label_an_earlier_runs_finding_historical_once_a_run_starts
                 "decision s-f | LIVE | s",
                 "finding f-run | LIVE | by lens | s",
                 "finding f-early | LIVE | by lens | s",
-                "lesson l-early | s",
+                "lesson l-early | LIVE | s",
                 "decision d-early | LIVE | s",
-                "finding f-sup | HISTORICAL | by lens | s",
+                "finding f-sup | HISTORICAL: superseded by s-f | by lens | s",
             ],
         ),
     ];
@@ -33277,12 +33277,12 @@ fn peer_surfaces_over(
 #[test]
 fn both_peer_surfaces_rank_the_run_boundary_below_the_label() {
     let lines = [
-        "lesson l-two | s",
+        "lesson l-two | LIVE | s",
         "decision s-late | LIVE | s",
         "decision d-one | LIVE | s",
         "decision d-two | LIVE | s",
-        "decision h-late | HISTORICAL | s",
-        "finding f-old | HISTORICAL | by lens | s",
+        "decision h-late | HISTORICAL: superseded by s-late | s",
+        "finding f-old | HISTORICAL: recorded before this run | by lens | s",
     ];
     assert_eq!(
         peer_surfaces_over(common::fixtures::run_boundary_log(), &["a.rs", "b.rs"]),
@@ -33296,7 +33296,7 @@ fn both_peer_surfaces_rank_the_run_boundary_below_the_label() {
 /// given a project whose log is the [`restating_log`](common::fixtures::restating_log), when the
 /// operator runs `rigger peers` and an agent calls `rigger_peers` in a live `rigger mcp` session,
 /// then both rank below every LIVE record the decision a later lesson restates, the lesson a later
-/// decision restates (its line carrying no label column) and the decision a later obligation
+/// decision restates (its line labelled as a decision's is) and the decision a later obligation
 /// restates, beside the superseded `d-both` and the earlier `f-x`; the later records, the decision
 /// whose id only an undecodable one carries, the decision a lesson's `about` names and both
 /// empty-id decisions are LIVE; and neither the obligation nor the undecodable decision is listed.
@@ -33307,17 +33307,17 @@ fn both_peer_surfaces_label_a_record_a_later_record_restates_historical() {
         "decision d-both | LIVE | s",
         "decision s-both | LIVE | s",
         "decision  | LIVE | s",
-        "lesson l-about | s",
+        "lesson l-about | LIVE | s",
         "decision l-by-decision | LIVE | s",
-        "lesson d-by-lesson | s",
+        "lesson d-by-lesson | LIVE | s",
         "decision  | LIVE | s",
         "decision d-about | LIVE | s",
         "decision d-gov | LIVE | s",
-        "lesson l-by-decision | s",
-        "finding f-x | HISTORICAL | by lens | s",
-        "decision d-both | HISTORICAL | s",
-        "decision d-by-owed | HISTORICAL | s",
-        "decision d-by-lesson | HISTORICAL | s",
+        "lesson l-by-decision | HISTORICAL: restated later | s",
+        "finding f-x | HISTORICAL: restated later | by lens | s",
+        "decision d-both | HISTORICAL: superseded by s-both | s",
+        "decision d-by-owed | HISTORICAL: restated later | s",
+        "decision d-by-lesson | HISTORICAL: restated later | s",
     ];
     assert_eq!(
         peer_surfaces_over(common::fixtures::restating_log(), &[]),
