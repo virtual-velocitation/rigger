@@ -1050,8 +1050,9 @@ mod tests {
     /// an empty-id decision; `d-both`, which `s-both` supersedes and a later record restates, so it
     /// reads `superseded by s-both`, rule (a) checked before (b); and finding `f-x`, which a later
     /// finding restates, so it reads `restated later` and not `recorded before this run`, rule (b)
-    /// checked before (c). After the `RunStarted` come the restating records, each LIVE, a second
-    /// empty-id decision LIVE beside the first, and no obligation and no undecodable decision.
+    /// checked before (c). After the `RunStarted` come those later records, `s-both` and a second
+    /// empty-id decision; each listed one reads LIVE, the second empty-id decision beside the
+    /// first, and neither the obligation nor the undecodable decision is listed.
     #[test]
     fn a_record_a_later_record_restates_reads_historical_restated_later() {
         use serde_json::json;
