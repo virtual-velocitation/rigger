@@ -442,8 +442,8 @@ impl Sidecar {
     /// last ([`is_ceremony`], and every finding marked as a sign-off), then the caller's own unit's
     /// records first, then LIVE records before HISTORICAL ones ([`Label`]), then this run's records
     /// and every lesson before a decision or finding recorded before the read's `RunStarted`,
-    /// then those naming more of `files`, then the newest. A reader that keeps a prefix of this list keeps the most
-    /// relevant records.
+    /// then those naming more of `files`, then the newest. A reader that keeps a prefix of this
+    /// list keeps the most relevant records.
     pub fn ranked(&self, files: &[String], caller: Option<&str>) -> Vec<RankedPeer> {
         let scope: HashSet<&str> = files.iter().map(|f| referenced_id(f)).collect();
         let context = RankContext {
