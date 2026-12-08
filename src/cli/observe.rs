@@ -522,8 +522,8 @@ fn release_ready_lines(run_events: &[Event], run_branch: &str, base: &str) -> Ve
 /// failure here (no store, a genuinely unreadable one, a bad flag upstream) propagates and
 /// exits non-zero, exactly like every other one-shot courier command.
 ///
-/// Without it, this STREAMS: poll, print only what is new or has worsened since the last poll
-/// (in-process [`watch::Dedup`] - spec 69 Design: "dedup state lives in process memory
+/// Without it, this STREAMS: poll, print only what is new, or whose magnitude changed, since the
+/// last poll (in-process [`watch::Dedup`] - spec 69 Design: "dedup state lives in process memory
 /// only"), sleep `--interval` seconds (default [`watch::DEFAULT_INTERVAL_SECS`]), and repeat
 /// forever - the harness's background monitor is the intended host for this loop. A poll
 /// failure while streaming is FAIL-SOFT, not fatal: reported on stderr and retried on the
@@ -534,9 +534,9 @@ fn release_ready_lines(run_events: &[Event], run_branch: &str, base: &str) -> Ve
 /// in the very store it reads (a torn read racing a concurrent writer, a momentarily locked
 /// file) rather than itself becoming the thing that silently stops monitoring. Matches every
 /// other fallible read [`watch_poll`] already performs beyond the store (the shared
-/// `workflow_defaults` config probe, the step-lock probe, the liveness-marker stat, the
-/// dash-marker read) - all deliberately fail-soft; only the store reads used to be the
-/// exception.
+/// `workflow_defaults` config probe, the step-lock probe, the relaunched driver's output stat,
+/// the liveness-marker stat, the dash marker, url and attempt reads) - all deliberately
+/// fail-soft; only the store reads used to be the exception.
 pub(crate) fn cmd_watch(args: &[String]) -> Res {
     let WatchArgs {
         once,

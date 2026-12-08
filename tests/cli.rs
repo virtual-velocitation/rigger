@@ -17217,6 +17217,89 @@ fn a_relaunch_inside_its_grace_reads_as_a_live_driver() {
     }
 }
 
+/// WATCH READS THE OUTPUT INSIDE ITS ONE TAKE: over a free, empty step lock, `rigger watch --once`
+/// raises the dead-driver line holding the very line `rigger status` prints of a relaunched driver
+/// that ended, while `driver.out` holds something, one byte included; an empty `driver.out` raises
+/// nothing, since the run is minutes old and the quiet hour cannot fire, and neither does a step
+/// lock a driver holds or a run with every unit it started integrated, the state a relaunched
+/// driver that drove its run to its end leaves.
+#[test]
+fn watch_names_a_relaunched_driver_that_ended_with_the_line_status_prints() {
+    let said = "a relaunched driver's last line\n";
+    // Each row: the case, what `driver.out` holds, whether the test holds the step lock, whether
+    // the run is done, and how many lines of `rigger status` name the stopped relaunch.
+    for (case, said, held, done, stopped) in [
+        ("driver.out holding a line", said, false, false, 1),
+        ("driver.out empty", "", false, false, 0),
+        ("driver.out holding one byte", "\n", false, false, 1),
+        (
+            "driver.out holding a line under a held step lock",
+            said,
+            true,
+            false,
+            0,
+        ),
+        (
+            "driver.out holding a line over a done run",
+            said,
+            false,
+            true,
+            0,
+        ),
+    ] {
+        let (dir, _record, _run) = a_project_whose_driver_died();
+        let root = dir.path();
+        if done {
+            for started in common::cli::run_payloads(root, rigger::ledger::TYPE_UNIT_STARTED) {
+                let integrated = serde_json::json!({"id": started["id"], "commit": "c"});
+                common::cli::seed_on_the_run(
+                    root,
+                    rigger::eventstore::Event::new(
+                        rigger::ledger::TYPE_UNIT_INTEGRATED,
+                        integrated.to_string().into_bytes(),
+                    ),
+                );
+            }
+        }
+        std::fs::write(common::cli::rigger_file(root, "driver.out"), said).unwrap();
+        let _holder = held.then(|| common::cli::hold_step_lock(root));
+        let status = invoke_over_record(root, "", &["status"], &[]);
+        let watched = invoke_over_record(root, "", &["watch", "--once"], &[]);
+        let status_lines: Vec<&str> = status
+            .out
+            .lines()
+            .filter(|line| line.contains(STOPPED_RELAUNCH))
+            .collect();
+        assert_eq!(
+            status_lines.len(),
+            stopped,
+            "{case}: status's stopped lines; status: {}",
+            status.out
+        );
+        let expected: Vec<String> = status_lines
+            .iter()
+            .map(|line| format!("heartbeat staleness: run - {line} (respond: rigger-resume-a-run)"))
+            .collect();
+        let printed = format!("{}\n{}", watched.out, watched.err);
+        let lines_with = |needle: &str| -> Vec<String> {
+            printed
+                .lines()
+                .filter(|line| line.contains(needle))
+                .map(str::to_owned)
+                .collect()
+        };
+        assert_eq!(
+            (
+                lines_with("heartbeat staleness"),
+                lines_with(STOPPED_RELAUNCH)
+            ),
+            (expected.clone(), expected),
+            "{case}: watch's dead-driver lines and its lines naming the stopped relaunch; \
+             watch: {printed}"
+        );
+    }
+}
+
 /// What the stderr line of an invocation that relaunched a dead driver says.
 const RELAUNCHED: &str = "relaunched it in the background";
 /// The variable an operator gives spawned agents their login token in.

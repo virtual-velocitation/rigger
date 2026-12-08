@@ -1046,7 +1046,8 @@ fn render_build_graph_skill(_ctx: &DocsContext) -> String {
 
 /// Render the `rigger-resume-a-run` skill (spec 68, criterion 2): continuing a run after
 /// its driver died mid-flight. `ctx` is accepted only to match the registry's uniform
-/// signature; nothing here is drift-prone enough to interpolate from it.
+/// signature; the code facts it states, the driver stop rule and the name `rigger watch` prints
+/// for the dash's liveness, are read from their own homes, not from `ctx`.
 fn render_resume_a_run_skill(_ctx: &DocsContext) -> String {
     render_operation_skill(
         "rigger-resume-a-run",
@@ -1070,10 +1071,19 @@ fn render_resume_a_run_skill(_ctx: &DocsContext) -> String {
                  the dead driver resolved and finding its tools on the search path (`PATH`) it \
                  had, and says so in one line on stderr, naming its \
                  pid and the file its output goes to (`.rigger/driver.out`, which `rigger status` \
-                 names while it holds what a relaunched driver said before it ended, and a driver \
-                 started by hand removes). `rigger \
-                 watch` relaunches nothing: it names the dead driver and `rigger status` as what \
-                 brings it back, and it reports every open hold no probe ends, an operator hold, \
+                 and `rigger watch` name while it holds what a relaunched driver said before it \
+                 ended, and a driver started by hand removes). `rigger watch` relaunches nothing: \
+                 for a driver that left its record it names `rigger status` as what brings it \
+                 back, for a store quiet an hour it names the dead driver, and for a relaunched \
+                 driver that ended before its run did it names the file holding what that driver \
+                 said, which nothing relaunches by itself: read that file whole and act on what it \
+                 names (a refusal names its own remedy, as definition drift names \
+                 `--rebase-definition`; a stop the run made for a person, an escalated unit, a \
+                 manual review or a failed deferred gate, is answered first, and a spec defect as \
+                 the paragraph on spec defects says), then relaunch the driver as the next \
+                 paragraph says, without `--fresh`, and a `{dash}` line beside it ends once \
+                 a live driver serves the dash again. `rigger watch` also reports every open hold \
+                 no probe ends, an operator hold, \
                  the conductor's fault hold or a `model_not_found` hold, driver or no driver, naming who resolves it and \
                  how. A driver that returned is never relaunched, save one that ended with its \
                  run held for the orchestrator or a person, which `rigger release` relaunches: \
@@ -1106,7 +1116,8 @@ fn render_resume_a_run_skill(_ctx: &DocsContext) -> String {
                  with its path and the error and left while the rest are swept, and a directory \
                  they cannot list is named the same way and none is swept, failing neither, and \
                  a host with no login-start facility leaves `rigger setup` silent.\n",
-                stop = DRIVER_STOP_RULE
+                stop = DRIVER_STOP_RULE,
+                dash = crate::watch::SKILL_SIGNAL_NAMES[2],
             ),
             "When that line says the run was left stopped, or a driver was stopped on purpose, \
              relaunch the same driver on the same spec WITHOUT `--fresh` - `rigger run <spec> \
@@ -2215,9 +2226,7 @@ mod tests {
             "rigger-resume-a-run",
             "rigger-handle-an-escalation",
         ] {
-            let registry = skill_registry();
-            let entry = registry.iter().find(|e| e.name == name).unwrap();
-            let out = entry.body.render(&ctx);
+            let out = skill_body(name, &ctx);
             assert_eq!(
                 out.matches("## Procedure").count(),
                 1,
@@ -2250,10 +2259,8 @@ mod tests {
             "rigger-resume-a-run",
             "rigger-handle-an-escalation",
         ];
-        let registry = skill_registry();
         for name in family {
-            let entry = registry.iter().find(|e| e.name == name).unwrap();
-            let out = entry.body.render(&ctx);
+            let out = skill_body(name, &ctx);
             let mentions_a_sibling = family
                 .iter()
                 .filter(|other| **other != name)
@@ -2272,11 +2279,6 @@ mod tests {
     #[test]
     fn the_skills_route_a_run_stopped_on_a_spec_defect_through_critique_then_relaunch() {
         let ctx = sentinel_ctx();
-        let registry = skill_registry();
-        let body = |name: &str| {
-            let entry = registry.iter().find(|e| e.name == name).unwrap();
-            crate::wave::normalize_ws(&entry.body.render(&ctx))
-        };
         for (name, wanted) in [
             (
                 "rigger-resume-a-run",
@@ -2298,7 +2300,45 @@ mod tests {
             ),
         ] {
             let wanted = crate::wave::normalize_ws(wanted);
-            assert!(body(name).contains(&wanted), "{name} must say {wanted:?}");
+            let body = crate::wave::normalize_ws(&skill_body(name, &ctx));
+            assert!(body.contains(&wanted), "{name} must say {wanted:?}");
+        }
+    }
+
+    /// Spec 148: `rigger-resume-a-run` says what `rigger watch` names for each kind of dead
+    /// driver, what to do about a relaunched driver that ended before its run did and when the
+    /// dash-liveness line beside it ends, and no longer says `rigger watch` names `rigger status`
+    /// as what brings back every dead driver.
+    #[test]
+    fn the_resume_skill_says_what_watch_names_of_a_dead_driver() {
+        let name = "rigger-resume-a-run";
+        let body = crate::wave::normalize_ws(&skill_body(name, &sentinel_ctx()));
+        let dash_line = format!(
+            "a `{}` line beside it ends once a live driver serves the dash again",
+            crate::watch::SKILL_SIGNAL_NAMES[2]
+        );
+        for (text, held) in [
+            (
+                "for a driver that left its record it names `rigger status` as what brings it back",
+                true,
+            ),
+            ("for a store quiet an hour it names the dead driver", true),
+            (dash_line.as_str(), true),
+            ("relaunched driver that ended before its run did", true),
+            ("read that file whole and act on what it names", true),
+            ("a refusal names its own remedy", true),
+            ("a spec defect as the paragraph on spec defects says", true),
+            (
+                "relaunch the driver as the next paragraph says, without `--fresh`",
+                true,
+            ),
+            ("which `rigger status` and `rigger watch` name", true),
+            (
+                "it names the dead driver and `rigger status` as what brings it back",
+                false,
+            ),
+        ] {
+            assert_eq!(body.contains(text), held, "{name} holds {text:?}");
         }
     }
 
