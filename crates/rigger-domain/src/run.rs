@@ -260,6 +260,14 @@ pub fn current_run(events: &[Event]) -> &[Event] {
     }
 }
 
+/// The current run's boundary: the LAST [`TYPE_RUN_STARTED`] in `events`, the first event of
+/// [`current_run`]'s slice, or `None` when no run has started.
+pub fn current_run_start(events: &[Event]) -> Option<&Event> {
+    current_run(events)
+        .first()
+        .filter(|e| e.type_ == TYPE_RUN_STARTED)
+}
+
 /// The id of the current (latest) run, or `None` when no run has started.
 pub fn current_run_id(events: &[Event]) -> Option<String> {
     latest(events).map(|r| r.run)
@@ -471,19 +479,16 @@ pub const RUN_CLOSURE_TYPES: [&str; 3] =
 /// are both untouched.
 ///
 /// Pure over the whole forward stream, reusing the SINGLE run-boundary authority
-/// ([`current_run`]) - never a second inline boundary scan. The cutoff is the graph's own
+/// ([`current_run_start`]) - never a second inline boundary scan. The cutoff is the graph's own
 /// `to_nanos` time base (nanoseconds since the Unix epoch), so it compares directly to an edge's
 /// stored `valid_to`.
 pub fn superseded_edge_boundary(events: &[Event]) -> Option<i64> {
-    current_run(events)
-        .first()
-        .filter(|e| e.type_ == TYPE_RUN_STARTED)
-        .map(|e| {
-            e.valid_from
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos() as i64)
-                .unwrap_or(0)
-        })
+    current_run_start(events).map(|e| {
+        e.valid_from
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as i64)
+            .unwrap_or(0)
+    })
 }
 
 /// The decision and finding graph-node ids `rigger reset --runs` drops (spec 21, unit 2):

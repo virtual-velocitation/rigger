@@ -31,9 +31,9 @@ pub const LOGGED_SITE_NOTE: &str = "read from the event log: the graph no longer
 
 /// A peer reviewer's finding, as the side-car surfaces it to a concurrent reviewer.
 /// This is how concurrent lenses see each other's findings LIVE: a lens emits a
-/// ReviewFinding, the side-car's catch-up subscription picks it up, and a fellow
-/// lens re-checking `rigger_peers` scoped to its files reads it back - the same
-/// channel that surfaces peer decisions, scoped on the files the finding's `about` names.
+/// ReviewFinding, and a fellow lens re-checking `rigger_peers` scoped to its files reads it
+/// back on its next read, which sees every record committed before it - the same channel
+/// that surfaces peer decisions, scoped on the files the finding's `about` names.
 #[derive(Clone, Debug, Deserialize)]
 pub struct PeerFinding {
     pub id: String,
@@ -97,14 +97,24 @@ pub trait Peer: DeserializeOwned {
     /// The attrs the fold gives a record of this kind's node: its summary unless the kind
     /// carries more.
     const ATTRS: fn(&Self) -> Vec<(&'static str, &str)> = |r| vec![("summary", (Self::SUMMARY)(r))];
+    /// Whether a record of this kind supersedes the id its string `supersedes` names, the
+    /// evidence of [`Label`]'s first rule; false for a kind whose `supersedes` names nothing.
+    const SUPERSEDES: bool = false;
+    /// Whether a record of this kind recorded before the read's `RunStarted` reads HISTORICAL,
+    /// [`Label`]'s third rule; false for a kind that takes no label by its run.
+    const LABELLED_BY_RUN: bool = false;
+    /// Whether a record of this kind recorded before the read's `RunStarted` ranks below this
+    /// run's records ([`Rank`]'s `earlier_run`); true unless the kind ranks as this run's record
+    /// does whichever run recorded it.
+    const RANKED_BY_RUN: bool = true;
 
-    /// The record of this kind `e` holds: its body decoded when it is of [`Self::EVENT_TYPE`],
-    /// `None` for an event of another type or a body that does not decode.
+    /// The record of this kind `e` holds: its body decoded ([`Event::decode`]) when it is of
+    /// [`Self::EVENT_TYPE`], `None` for an event of another type or a body that does not decode.
     fn decode(e: &Event) -> Option<Self> {
         if e.type_ != Self::EVENT_TYPE {
             return None;
         }
-        serde_json::from_slice(&e.data).ok()
+        e.decode()
     }
 
     /// Every record of this kind in `seen`, in stream order - each matching event's body
@@ -120,6 +130,7 @@ impl Peer for PeerDecision {
     const SCOPE: fn(&Self) -> &[String] = |d| &d.governs;
     const ID: fn(&Self) -> &str = |d| &d.id;
     const SUMMARY: fn(&Self) -> &str = |d| &d.summary;
+    const SUPERSEDES: bool = true;
 }
 
 impl Peer for PeerFinding {
@@ -133,6 +144,7 @@ impl Peer for PeerFinding {
     const LOCATIONS: fn(&Self) -> Vec<&str> = |f| about_and_file(&f.about, &f.file);
     const ATTRS: fn(&Self) -> Vec<(&'static str, &str)> =
         |f| vec![("summary", &f.summary), ("by", &f.by), ("unit", &f.unit)];
+    const LABELLED_BY_RUN: bool = true;
 }
 
 impl Peer for PeerLesson {
@@ -142,7 +154,33 @@ impl Peer for PeerLesson {
     const ID: fn(&Self) -> &str = |l| &l.id;
     const SUMMARY: fn(&Self) -> &str = |l| &l.summary;
     const LOCATIONS: fn(&Self) -> Vec<&str> = |l| about_and_file(&l.about, &l.file);
+    const RANKED_BY_RUN: bool = false;
 }
+
+/// One peer kind's passes over a record, each the generic one instantiated at that kind, so every
+/// pass over all the kinds reads the one list [`KINDS`].
+struct PeerKind {
+    gather: fn(&mut Evidence, &Event),
+    site: fn(&Event, &str) -> Option<contextgraph::EntitySite>,
+    rank_into: fn(&Sidecar, &RankContext<'_>, &mut Vec<(Rank, RankedPeer)>),
+}
+
+impl PeerKind {
+    const fn of<T: Peer>() -> Self {
+        PeerKind {
+            gather: Evidence::gather_kind::<T>,
+            site: record_site::<T>,
+            rank_into: Sidecar::rank_into::<T>,
+        }
+    }
+}
+
+/// Every peer kind the side-car reads.
+const KINDS: [PeerKind; 3] = [
+    PeerKind::of::<PeerDecision>(),
+    PeerKind::of::<PeerLesson>(),
+    PeerKind::of::<PeerFinding>(),
+];
 
 /// A lesson's or finding's locations as the fold reads them: each `about` reference, then its
 /// `file`.
@@ -167,9 +205,10 @@ pub enum Label {
 
 /// The evidence one read holds against its records, gathered over the whole read before
 /// obligations leave it ([`Sidecar::read`]): for each id, every DecisionMade whose `supersedes`
-/// names it, as that decision's [`Event::position`] and own id; for each id, the position of the
-/// latest record carrying it in its own `id` field; and the position of the read's `RunStarted`,
-/// the latest one, the boundary [`run::current_run`] folds to, `None` when the read holds none.
+/// names it ([`Peer::SUPERSEDES`]), as that decision's [`Event::position`] and own id; for each
+/// id, the position of the latest record carrying it in its own `id` field; and the position of
+/// the read's `RunStarted`, the latest one ([`run::current_run_start`]), `None` when the read
+/// holds none.
 #[derive(Default)]
 struct Evidence {
     superseders: HashMap<String, Vec<(Position, String)>>,
@@ -178,57 +217,59 @@ struct Evidence {
 }
 
 impl Evidence {
-    /// The evidence `read`, in position order, holds. A record counts only when it decodes as its
-    /// kind's peer type ([`Peer::decode`]) and its own id is not empty; a DecisionMade's
-    /// `supersedes` names an id only when it is a string [`contextgraph::superseded`] admits, and
-    /// any other value names nothing.
+    /// The evidence `read`, in position order, holds: each event read as every peer kind of
+    /// [`KINDS`] ([`Self::gather_kind`]).
     fn gather(read: &[Event]) -> Self {
-        let run_started = run::current_run(read)
-            .first()
-            .filter(|e| e.type_ == run::TYPE_RUN_STARTED)
-            .map(|e| e.position);
-        let mut superseders: HashMap<String, Vec<(Position, String)>> = HashMap::new();
-        let mut carriers = HashMap::new();
+        let mut evidence = Evidence {
+            run_started: run::current_run_start(read).map(|e| e.position),
+            ..Evidence::default()
+        };
         for e in read {
-            let Some(id) = carried_id::<PeerDecision>(e)
-                .or_else(|| carried_id::<PeerLesson>(e))
-                .or_else(|| carried_id::<PeerFinding>(e))
-            else {
-                continue;
-            };
-            if id.is_empty() {
-                continue;
+            for kind in &KINDS {
+                (kind.gather)(&mut evidence, e);
             }
-            carriers.insert(id.clone(), e.position);
-            if e.type_ != PeerDecision::EVENT_TYPE {
-                continue;
-            }
-            let payload: serde_json::Value = serde_json::from_slice(&e.data).unwrap_or_default();
-            let Some(named) = payload
-                .get("supersedes")
-                .and_then(serde_json::Value::as_str)
-                .and_then(contextgraph::superseded)
-            else {
-                continue;
-            };
-            superseders
-                .entry(named.to_string())
-                .or_default()
-                .push((e.position, id));
         }
-        Evidence {
-            superseders,
-            carriers,
-            run_started,
-        }
+        evidence
     }
 
-    /// The [`Label`] of the record of `id` that `record` holds, by [`Label`]'s rules in their
-    /// order: HISTORICAL when a decision recorded after it supersedes its id, naming the earliest,
-    /// so a decision naming its own id supersedes only its earlier records; else HISTORICAL when
-    /// a record recorded after it carries its id; else HISTORICAL when it is a finding whose
-    /// position is before the read's `RunStarted`; LIVE otherwise.
-    fn label(&self, id: &str, record: &Event) -> Label {
+    /// Gather the evidence `e` holds as a record of kind `T`. It counts only when it decodes as
+    /// that kind's peer type ([`Peer::decode`]) and its own id is not empty: its position is then
+    /// its id's latest carrier, and, for a kind that supersedes ([`Peer::SUPERSEDES`]), it
+    /// supersedes the id its `supersedes` names when that is a string [`contextgraph::superseded`]
+    /// admits; any other value names nothing.
+    fn gather_kind<T: Peer>(&mut self, e: &Event) {
+        let Some(record) = T::decode(e) else {
+            return;
+        };
+        let id = (T::ID)(&record);
+        if id.is_empty() {
+            return;
+        }
+        self.carriers.insert(id.to_string(), e.position);
+        if !T::SUPERSEDES {
+            return;
+        }
+        let payload: Option<serde_json::Value> = e.decode();
+        let Some(named) = payload.as_ref().and_then(|p| {
+            p.get("supersedes")?
+                .as_str()
+                .and_then(contextgraph::superseded)
+        }) else {
+            return;
+        };
+        self.superseders
+            .entry(named.to_string())
+            .or_default()
+            .push((e.position, id.to_string()));
+    }
+
+    /// The [`Label`] of the record of kind `T` and id `id` that `record` holds, by [`Label`]'s
+    /// rules in their order: HISTORICAL when a decision recorded after it supersedes its id,
+    /// naming the earliest, so a decision naming its own id supersedes only its earlier records;
+    /// else HISTORICAL when a record recorded after it carries its id; else HISTORICAL when its
+    /// kind is labelled by its run ([`Peer::LABELLED_BY_RUN`], a finding) and its position is
+    /// before the read's `RunStarted`; LIVE otherwise.
+    fn label<T: Peer>(&self, id: &str, record: &Event) -> Label {
         let superseder = self
             .superseders
             .get(id)
@@ -246,7 +287,7 @@ impl Evidence {
         {
             return Label::Historical("restated later".to_string());
         }
-        if record.type_ == PeerFinding::EVENT_TYPE && self.before_this_run(record) {
+        if T::LABELLED_BY_RUN && self.before_this_run(record) {
             return Label::Historical("recorded before this run".to_string());
         }
         Label::Live
@@ -257,11 +298,6 @@ impl Evidence {
     fn before_this_run(&self, record: &Event) -> bool {
         self.run_started.is_some_and(|at| record.position < at)
     }
-}
-
-/// The id `e` carries in its own `id` field when it decodes as a record of kind `T`.
-fn carried_id<T: Peer>(e: &Event) -> Option<String> {
-    T::decode(e).map(|r| (T::ID)(&r).to_string())
 }
 
 /// Whether `e` is ceremony: a decision recorded as review bookkeeping rather than as a ruling
@@ -364,11 +400,12 @@ impl Sidecar {
     /// prints a graph node, for an id the graph no longer holds (a `rigger reset --runs` prune
     /// deletes no event): its kind, the distinct locations it names ([`Peer::LOCATIONS`]) as its
     /// degree, and the fold's attrs ([`Peer::ATTRS`]), with no doc and no referrer; a restated id
-    /// reads as its latest record.
+    /// reads as its latest record, whatever its kind, the record [`Label`]'s rules read LIVE.
     pub fn site_of(&self, id: &str) -> Option<contextgraph::EntitySite> {
-        self.site_of_kind::<PeerDecision>(id)
-            .or_else(|| self.site_of_kind::<PeerLesson>(id))
-            .or_else(|| self.site_of_kind::<PeerFinding>(id))
+        self.seen
+            .iter()
+            .rev()
+            .find_map(|e| KINDS.iter().find_map(|kind| (kind.site)(e, id)))
     }
 
     /// [`Self::site_of`] of `id` over `stream`'s log, read for that id alone
@@ -389,34 +426,6 @@ impl Sidecar {
             evidence: Evidence::default(),
         }
         .site_of(id))
-    }
-
-    /// [`Self::site_of`] over the records of kind `T`.
-    fn site_of_kind<T: Peer>(&self, id: &str) -> Option<contextgraph::EntitySite> {
-        let record = T::collect(&self.seen)
-            .into_iter()
-            .rfind(|r| (T::ID)(r) == id)?;
-        let attrs = (T::ATTRS)(&record)
-            .into_iter()
-            .filter(|(_, value)| !value.is_empty())
-            .map(|(key, value)| (key.to_string(), value.to_string()))
-            .collect();
-        let degree = (T::LOCATIONS)(&record)
-            .into_iter()
-            .map(referenced_id)
-            .collect::<HashSet<_>>()
-            .len();
-        Some(contextgraph::EntitySite {
-            id: id.to_string(),
-            kind: T::NOUN.to_string(),
-            file: None,
-            line: 0,
-            degree,
-            attrs,
-            unresolved: Vec::new(),
-            doc_comment: None,
-            referrers: Vec::new(),
-        })
     }
 
     /// The peer records of kind `T` scoped to an agent's blast-radius (§5.3): a peer record is
@@ -451,16 +460,16 @@ impl Sidecar {
             unit: caller.and_then(unit_of),
         };
         let mut ranked: Vec<(Rank, RankedPeer)> = Vec::new();
-        self.rank_into::<PeerDecision>(&context, &mut ranked);
-        self.rank_into::<PeerLesson>(&context, &mut ranked);
-        self.rank_into::<PeerFinding>(&context, &mut ranked);
+        for kind in &KINDS {
+            (kind.rank_into)(self, &context, &mut ranked);
+        }
         ranked.sort_by(|a, b| a.0.cmp(&b.0));
         ranked.into_iter().map(|(_, peer)| peer).collect()
     }
 
     /// Push every record of kind `T` that `context`'s scope admits onto `ranked`, each beside
     /// its [`Rank`].
-    fn rank_into<T: Peer>(&self, context: &RankContext, ranked: &mut Vec<(Rank, RankedPeer)>) {
+    fn rank_into<T: Peer>(&self, context: &RankContext<'_>, ranked: &mut Vec<(Rank, RankedPeer)>) {
         for (at, e) in self.seen.iter().enumerate() {
             let Some(record) = T::decode(e) else {
                 continue;
@@ -469,15 +478,14 @@ impl Sidecar {
             if !context.scope.is_empty() && named == 0 {
                 continue;
             }
-            let label = self.evidence.label((T::ID)(&record), e);
+            let label = self.evidence.label::<T>((T::ID)(&record), e);
             let own = context.unit.is_some()
                 && e.meta.get(META_SPAWN).and_then(|s| unit_of(s)) == context.unit;
             let rank = Rank {
                 ceremony: is_ceremony(e) || (T::SIGN_OFF)(&record),
                 other_unit: !own,
                 historical: matches!(label, Label::Historical(_)),
-                earlier_run: T::EVENT_TYPE != PeerLesson::EVENT_TYPE
-                    && self.evidence.before_this_run(e),
+                earlier_run: T::RANKED_BY_RUN && self.evidence.before_this_run(e),
                 files_named: Reverse(named),
                 at: Reverse(at),
             };
@@ -491,6 +499,33 @@ impl Sidecar {
             ranked.push((rank, peer));
         }
     }
+}
+
+/// The site [`Sidecar::site_of`] reads from `e` when it holds a record of kind `T` whose id is
+/// `id`.
+fn record_site<T: Peer>(e: &Event, id: &str) -> Option<contextgraph::EntitySite> {
+    let record = T::decode(e).filter(|r| (T::ID)(r) == id)?;
+    let attrs = (T::ATTRS)(&record)
+        .into_iter()
+        .filter(|(_, value)| !value.is_empty())
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect();
+    let degree = (T::LOCATIONS)(&record)
+        .into_iter()
+        .map(referenced_id)
+        .collect::<HashSet<_>>()
+        .len();
+    Some(contextgraph::EntitySite {
+        id: id.to_string(),
+        kind: T::NOUN.to_string(),
+        file: None,
+        line: 0,
+        degree,
+        attrs,
+        unresolved: Vec::new(),
+        doc_comment: None,
+        referrers: Vec::new(),
+    })
 }
 
 /// What [`Sidecar::ranked`] ranks every record against: the passed files and the calling

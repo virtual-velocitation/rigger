@@ -905,12 +905,12 @@ pub const PEER_SUMMARY_BYTES: usize = 480;
 /// decisions, lessons AND review findings scoped to `files` (empty = all), ranked for the spawn
 /// `caller` ([`Sidecar::ranked`]: ceremony last, the caller's own unit first, then LIVE records
 /// before HISTORICAL ones, then this run's records and every lesson, then those naming more of
-/// `files`, then the newest), EXACTLY as the
-/// MCP tool returns them - `{"records": [...]}`, one [`peer_line`] each, best first. Both paths
-/// call this so the CLI and the MCP surface stay identical. The records kept are the best-ranked
-/// prefix under ONE budget for the whole reply, [`PEERS_REPLY_BUDGET_BYTES`], taken through the
-/// conductor's one [`within_budget`](crate::conductor::within_budget) rule. When records are left
-/// out, a `left_out` object counts them per kind and carries the one-line `note` naming how to
+/// `files`, then the newest), EXACTLY as the MCP tool returns them - `{"records": [...]}`, one
+/// [`peer_line`] each, best first. Both paths call this so the CLI and the MCP surface stay
+/// identical. The records kept are the best-ranked prefix under ONE budget for the whole reply,
+/// [`PEERS_REPLY_BUDGET_BYTES`], taken through the conductor's one
+/// [`within_budget`](crate::conductor::within_budget) rule. When records are left out, a
+/// `left_out` object counts them per kind and carries the one-line `note` naming how to
 /// narrow the call or read a left-out record by id ([`RECORD_RECOVERY`](rigger_conductor::prompt_surface::RECORD_RECOVERY)),
 /// and the budget holds with that object in the reply.
 pub fn peers_json(peers: &Sidecar, files: &[String], caller: Option<&str>) -> Value {
@@ -982,10 +982,11 @@ fn peers_reply(records: Vec<String>, out: [(&str, usize); 3]) -> Value {
 /// to single spaces and clipped at [`PEER_SUMMARY_BYTES`] with `...`. The id is the one
 /// `rigger graph --show <id>` resolves to the whole record.
 pub fn peer_line(p: &RankedPeer) -> String {
-    let mut line = match &p.label {
-        Label::Live => format!("{} {} | LIVE | ", p.noun, p.id),
-        Label::Historical(reason) => format!("{} {} | HISTORICAL: {reason} | ", p.noun, p.id),
+    let label = match &p.label {
+        Label::Live => "LIVE".to_string(),
+        Label::Historical(reason) => format!("HISTORICAL: {reason}"),
     };
+    let mut line = format!("{} {} | {label} | ", p.noun, p.id);
     if !p.by.is_empty() {
         line.push_str(&format!("by {} | ", p.by));
     }
