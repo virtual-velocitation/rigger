@@ -30214,7 +30214,7 @@ fn assert_mcp_serves_its_three_tools(
         "the lookup surface must be exactly the three tools, whatever the grounder"
     );
 
-    let peers = mcp.peers();
+    let peers = mcp.peers(&[]);
     assert_eq!(
         peers["result"]["structuredContent"]["records"][0], "decision d1 | LIVE | x",
         "rigger_peers must reflect the real store; got:\n{peers}"

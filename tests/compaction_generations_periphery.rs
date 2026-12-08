@@ -5377,7 +5377,7 @@ fn a_decision_recorded_before_any_run_is_live_on_both_peers_surfaces_before_and_
     let mut mcp = common::mcp::McpSession::start(root);
     // The decision lines of a `rigger_peers` reply and of a `rigger peers` read, in order.
     let mut both_surfaces = || {
-        let reply = mcp.peers();
+        let reply = mcp.peers(&[]);
         let tool: Vec<String> = reply["result"]["structuredContent"]["records"]
             .as_array()
             .unwrap_or_else(|| panic!("a records array: {reply}"))
