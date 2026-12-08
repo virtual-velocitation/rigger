@@ -17223,9 +17223,6 @@ fn a_relaunch_inside_its_grace_reads_as_a_live_driver() {
 /// run is minutes old and the quiet hour cannot fire, and neither does a step lock a driver holds.
 #[test]
 fn watch_names_a_relaunched_driver_that_ended_with_the_line_status_prints() {
-    let (dir, _record, _run) = a_project_whose_driver_died();
-    let root = dir.path();
-    let output = common::cli::rigger_file(root, "driver.out");
     for (case, said, held, stopped) in [
         (
             "driver.out holding a line",
@@ -17241,7 +17238,9 @@ fn watch_names_a_relaunched_driver_that_ended_with_the_line_status_prints() {
             0,
         ),
     ] {
-        std::fs::write(&output, said).unwrap();
+        let (dir, _record, _run) = a_project_whose_driver_died();
+        let root = dir.path();
+        std::fs::write(common::cli::rigger_file(root, "driver.out"), said).unwrap();
         let _holder = held.then(|| common::cli::hold_step_lock(root));
         let status = invoke_over_record(root, "", &["status"], &[]);
         let watched = invoke_over_record(root, "", &["watch", "--once"], &[]);
