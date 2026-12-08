@@ -33247,7 +33247,7 @@ fn both_peer_surfaces_label_an_earlier_runs_finding_historical_once_a_run_starts
     ];
     for (case, started, lines) in cases {
         assert_eq!(
-            peer_surfaces_over(&common::fixtures::earlier_run_log(started)),
+            peer_surfaces_over(common::fixtures::earlier_run_log(started)),
             common::mcp::peer_listing(&lines),
             "{case}"
         );
@@ -33255,14 +33255,11 @@ fn both_peer_surfaces_label_an_earlier_runs_finding_historical_once_a_run_starts
 }
 
 /// [`peer_surfaces`](common::mcp::peer_surfaces) over a fresh project whose run stream holds `log`.
-fn peer_surfaces_over(log: &[rigger::eventstore::Event]) -> (String, serde_json::Value) {
-    use rigger::eventstore::ExpectedRevision;
+fn peer_surfaces_over(log: Vec<rigger::eventstore::Event>) -> (String, serde_json::Value) {
     let dir = temp_store_project();
-    common::cli::with_run_store(dir.path(), |store| {
-        store
-            .append(rigger::conductor::STREAM, ExpectedRevision::Any, log)
-            .unwrap()
-    });
+    for event in log {
+        common::cli::seed_on_the_run(dir.path(), event);
+    }
     common::mcp::peer_surfaces(dir.path())
 }
 
@@ -33294,7 +33291,7 @@ fn both_peer_surfaces_label_a_record_a_later_record_restates_historical() {
         "decision d-by-lesson | HISTORICAL | s",
     ];
     assert_eq!(
-        peer_surfaces_over(&common::fixtures::restating_log()),
+        peer_surfaces_over(common::fixtures::restating_log()),
         common::mcp::peer_listing(&lines),
         "`rigger peers` and `rigger_peers` rank each record a later record restates HISTORICAL \
          below every LIVE one, an obligation's id included"
