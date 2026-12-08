@@ -267,6 +267,7 @@ const ALLOW_LIST: &[Allowed] = &[
         &[
             "docs/architecture.md, section 5.1.3: The store defends its o",
             "its driver died and left its record in the step lock; `rigge",
+            "relaunched driver: ended before its run did; what it said is",
             "a person decides, then runs rigger release",
             "hold the run with rigger hold --reason <text>, then stop the",
             "read the failed logs with gh run view --log-failed and fix a",

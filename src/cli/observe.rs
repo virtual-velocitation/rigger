@@ -522,7 +522,7 @@ fn release_ready_lines(run_events: &[Event], run_branch: &str, base: &str) -> Ve
 /// failure here (no store, a genuinely unreadable one, a bad flag upstream) propagates and
 /// exits non-zero, exactly like every other one-shot courier command.
 ///
-/// Without it, this STREAMS: poll, print only what is new or has worsened since the last poll
+/// Without it, this STREAMS: poll, print only what is new or has changed since the last poll
 /// (in-process [`watch::Dedup`] - spec 69 Design: "dedup state lives in process memory
 /// only"), sleep `--interval` seconds (default [`watch::DEFAULT_INTERVAL_SECS`]), and repeat
 /// forever - the harness's background monitor is the intended host for this loop. A poll

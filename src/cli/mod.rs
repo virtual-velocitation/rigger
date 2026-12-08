@@ -3829,6 +3829,7 @@ fn watch_poll_over(
         last_event_at,
         step_lock_free,
         driver_record_left,
+        relaunched_driver_output: None,
         wave_liveness_ages: &wave_liveness_ages,
         dash,
         run_started_at,
