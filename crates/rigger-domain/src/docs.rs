@@ -1070,10 +1070,19 @@ fn render_resume_a_run_skill(_ctx: &DocsContext) -> String {
                  the dead driver resolved and finding its tools on the search path (`PATH`) it \
                  had, and says so in one line on stderr, naming its \
                  pid and the file its output goes to (`.rigger/driver.out`, which `rigger status` \
-                 names while it holds what a relaunched driver said before it ended, and a driver \
-                 started by hand removes). `rigger \
-                 watch` relaunches nothing: it names the dead driver and `rigger status` as what \
-                 brings it back, and it reports every open hold no probe ends, an operator hold, \
+                 and `rigger watch` name while it holds what a relaunched driver said before it \
+                 ended, and a driver started by hand removes). `rigger watch` relaunches nothing: \
+                 for a driver that left its record it names `rigger status` as what brings it \
+                 back, for a store quiet an hour it names the dead driver, and for a relaunched \
+                 driver that ended before its run did it names the file holding what that driver \
+                 said, which nothing relaunches by itself: read that file whole and act on what it \
+                 names (a refusal names its own remedy, as definition drift names \
+                 `--rebase-definition`; a stop the run made for a person, an escalated unit, a \
+                 manual review or a failed deferred gate, is answered first, and a spec defect as \
+                 the paragraph on spec defects says), then relaunch the driver as the next \
+                 paragraph says, without `--fresh`, and a `dash liveness` line beside it ends once \
+                 a live driver serves the dash again. `rigger watch` also reports every open hold \
+                 no probe ends, an operator hold, \
                  the conductor's fault hold or a `model_not_found` hold, driver or no driver, naming who resolves it and \
                  how. A driver that returned is never relaunched, save one that ended with its \
                  run held for the orchestrator or a person, which `rigger release` relaunches: \
