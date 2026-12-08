@@ -5397,9 +5397,8 @@ fn a_decision_recorded_before_any_run_is_live_on_both_peers_surfaces_before_and_
     let (out, err, ok) = emit_decision(root, "d-run");
     assert!(ok, "the emit appends; stdout: {out} stderr: {err}");
     let once_a_run_started = both_surfaces();
-    let superseding =
-        r#"{"id":"d-late","summary":"s","governs":["src/f.rs"],"supersedes":"d-early"}"#;
-    let (out, err, ok) = run_rigger(root, &["emit", "DecisionMade", superseding]);
+    let superseding = decision_json("d-late", "s", &["src/f.rs"], "d-early").to_string();
+    let (out, err, ok) = run_rigger(root, &["emit", "DecisionMade", &superseding]);
     assert!(ok, "the emit appends; stdout: {out} stderr: {err}");
     let once_superseded = both_surfaces();
     let exit = mcp.finish();

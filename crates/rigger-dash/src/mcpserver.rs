@@ -2222,6 +2222,16 @@ mod tests {
             peer_line(&peer("lesson", "", "learned z", Label::Live)),
             "lesson l1 | LIVE | learned z"
         );
+        /// A historical lesson's line carries its label and the label's reason.
+        peer_line_labels_a_historical_lesson_with_its_reason: assert_eq!(
+            peer_line(&peer(
+                "lesson",
+                "",
+                "learned z",
+                Label::Historical("restated later".to_string())
+            )),
+            "lesson l1 | HISTORICAL: restated later | learned z"
+        );
         /// A summary past the cap is clipped on a character boundary and marked, after the label.
         peer_line_clips_a_long_summary_on_a_character_boundary: assert_eq!(
             peer_line(&peer("lesson", "", &"\u{e9}".repeat(PEER_SUMMARY_BYTES), Label::Live)),

@@ -655,8 +655,9 @@ mod tests {
     /// A record a superseded run left in the log reads back by its id as the show surfaces print
     /// a graph node: its kind, the distinct locations it names (a lesson's or finding's `about`
     /// and `file`, a decision's `governs`) as its degree, and the attrs the fold gives it, with no
-    /// doc and no referrer; a restated id reads as its latest record, and an id no record holds
-    /// reads as none.
+    /// doc and no referrer; a restated id reads as its latest record, whatever its kind, so the
+    /// decision `d-old` restated as a lesson reads as that lesson, and an id no record holds reads
+    /// as none.
     #[test]
     fn site_of_reads_a_record_by_id_from_the_log() {
         let store = Store::open(":memory:").unwrap();
@@ -691,9 +692,9 @@ mod tests {
                 ),
                 site(
                     "d-old",
-                    contextgraph::KIND_DECISION,
-                    1,
-                    &[("summary", "chose X")]
+                    contextgraph::KIND_LESSON,
+                    2,
+                    &[("summary", "restated as a lesson")]
                 ),
                 site(
                     "f-file",
@@ -717,8 +718,9 @@ mod tests {
     }
 
     /// The records [`site_of_reads_a_record_by_id_from_the_log`] reads by id, oldest first: a
-    /// superseded run's finding `f-old` and its restatement, decision `d-old`, finding `f-file`
-    /// naming a file alone and lesson `l-old`, then the next run's boundary.
+    /// superseded run's finding `f-old` and its restatement, decision `d-old` and its restatement
+    /// as a lesson, finding `f-file` naming a file alone and lesson `l-old`, then the next run's
+    /// boundary.
     fn logged_records() -> Vec<Event> {
         use serde_json::json;
         vec![
@@ -738,6 +740,12 @@ mod tests {
             stamped(
                 contextgraph::TYPE_DECISION_MADE,
                 json!({"id": "d-old", "summary": "chose X", "governs": ["a.rs"]}),
+                &[],
+            ),
+            stamped(
+                contextgraph::TYPE_LESSON_LEARNED,
+                json!({"id": "d-old", "summary": "restated as a lesson",
+                       "about": ["a.rs", "b.rs"]}),
                 &[],
             ),
             stamped(
@@ -772,7 +780,7 @@ mod tests {
         ));
         inner.append("run", ExpectedRevision::Any, &events).unwrap();
         let whole = Sidecar::read(&inner, "run").unwrap();
-        for (id, records) in [("f-old", 2), ("d-old", 1), ("l-old", 1), ("nope", 0)] {
+        for (id, records) in [("f-old", 2), ("d-old", 2), ("l-old", 1), ("nope", 0)] {
             let store = ReadCountingStore::new(&inner);
             let site = Sidecar::logged_site(&store, "run", id).unwrap();
             assert_eq!(
@@ -819,8 +827,9 @@ mod tests {
     /// definition re-pin; `d-own` and `f-own`, u1's ruling and lens finding; `f-signoff`, u1's
     /// lens sign-off, marked `sign_off`; `f-review-complete`, u2's lens finding whose id and summary
     /// read as a sign-off but which carries no mark; `d-both`, u2's ruling
-    /// on a.rs and a line of b.rs; `d-peer`, u2's ruling on a.rs; `l-a`, a lesson about a.rs; and
-    /// `d-off`, a ruling on c.rs alone. Ranked for `caller` over `files`, as `(id, label)` pairs.
+    /// on a.rs and a line of b.rs; `d-peer`, u2's ruling on a.rs; `l-a`, a lesson about a.rs;
+    /// `d-off`, a ruling on c.rs alone; `d-sup`, u1's ruling on a.rs; and `s-new`, u2's ruling on
+    /// a.rs, which supersedes `d-sup`. Ranked for `caller` over `files`, as `(id, label)` pairs.
     fn ranked_ids(files: &[&str], caller: Option<&str>) -> Vec<(String, Label)> {
         use serde_json::json;
         let decision = |id: &str, governs: &[&str], meta: &[(&str, &str)]| {
@@ -865,6 +874,13 @@ mod tests {
                 &[],
             ),
             decision("d-off", &["c.rs"], &[]),
+            decision("d-sup", &["a.rs"], &[(META_SPAWN, "u1/implementer#0")]),
+            stamped(
+                contextgraph::TYPE_DECISION_MADE,
+                json!({"id": "s-new", "summary": "s-new", "governs": ["a.rs"],
+                       "supersedes": "d-sup"}),
+                &[(META_SPAWN, "u2/implementer#0")],
+            ),
         ];
         let store = Store::open(":memory:").unwrap();
         store.append("run", ExpectedRevision::Any, &events).unwrap();
@@ -877,40 +893,48 @@ mod tests {
             .collect()
     }
 
-    /// Asserts [`ranked_ids`] over `files` for `caller` is `expected`, every id LIVE, `d-prior` and
-    /// the lesson `l-a` included, as no record supersedes or restates another and every finding
-    /// follows the run's `RunStarted`.
+    /// Asserts [`ranked_ids`] over `files` for `caller` is `expected`, `d-sup` reading
+    /// `HISTORICAL: superseded by s-new` and every other id LIVE, `d-prior` and the lesson `l-a`
+    /// included, as no other record supersedes or restates another and every finding follows the
+    /// run's `RunStarted`.
     fn assert_ranked(files: &[&str], caller: Option<&str>, expected: &[&str]) {
         let expected: Vec<(String, Label)> = expected
             .iter()
-            .map(|id| (id.to_string(), Label::Live))
+            .map(|id| match *id {
+                "d-sup" => (
+                    id.to_string(),
+                    Label::Historical("superseded by s-new".into()),
+                ),
+                _ => (id.to_string(), Label::Live),
+            })
             .collect();
         assert_eq!(ranked_ids(files, caller), expected);
     }
 
     crate::test_cases! {
-        /// For a spawn of unit u1: u1's own records first, newest first, then the rest by the files
-        /// they name and then by age, the lesson ranking with the other records, and every judging
-        /// seat's verdict, marked sign-off and definition re-pin last, u1's own first among them;
-        /// a finding whose text reads as a sign-off but carries no mark ranks as a finding; the
-        /// c.rs ruling is out of scope.
+        /// For a spawn of unit u1: u1's own records first, the LIVE ones newest first, the prior
+        /// run's ruling below them and u1's HISTORICAL `d-sup` below that but above every other
+        /// unit's LIVE record, then the rest by the files they name and then by age, the lesson
+        /// ranking with the other records, and every judging seat's verdict, marked sign-off and
+        /// definition re-pin last, u1's own first among them; a finding whose text reads as a
+        /// sign-off but carries no mark ranks as a finding; the c.rs ruling is out of scope.
         ranked_puts_the_callers_own_unit_first_and_ceremony_last: assert_ranked(
             &["a.rs", "b.rs"],
             Some("u1/implementer#1"),
             &[
-                "f-own", "d-own", "d-prior", "d-both", "l-a", "d-peer", "f-review-complete",
-                "f-signoff", "d-verdict", "d-rebase",
+                "f-own", "d-own", "d-prior", "d-sup", "d-both", "s-new", "l-a", "d-peer",
+                "f-review-complete", "f-signoff", "d-verdict", "d-rebase",
             ],
         );
         /// With no calling spawn, no unit is raised: the record naming both files leads, then
-        /// the other records and the lesson newest first, the prior run's ruling the oldest of
-        /// them, and the ceremony last, newest first.
+        /// the other LIVE records and the lesson newest first, the prior run's ruling the oldest of
+        /// them, then the HISTORICAL `d-sup`, and the ceremony last, newest first, below it.
         ranked_without_a_caller_orders_by_files_named_then_age: assert_ranked(
             &["a.rs", "b.rs"],
             None,
             &[
-                "d-both", "l-a", "d-peer", "f-review-complete", "f-own", "d-own", "d-prior",
-                "f-signoff", "d-rebase", "d-verdict",
+                "d-both", "s-new", "l-a", "d-peer", "f-review-complete", "f-own", "d-own",
+                "d-prior", "d-sup", "f-signoff", "d-rebase", "d-verdict",
             ],
         );
         /// Unscoped, every record is in and none names a passed file, so age orders each tier.
@@ -918,8 +942,8 @@ mod tests {
             &[],
             None,
             &[
-                "d-off", "l-a", "d-peer", "d-both", "f-review-complete", "f-own", "d-own",
-                "d-prior", "f-signoff", "d-rebase", "d-verdict",
+                "s-new", "d-off", "l-a", "d-peer", "d-both", "f-review-complete", "f-own",
+                "d-own", "d-prior", "d-sup", "f-signoff", "d-rebase", "d-verdict",
             ],
         );
     }
@@ -934,25 +958,17 @@ mod tests {
     /// `supersedes`, an empty one and a decision whose string `governs` does not decode name, so
     /// nothing supersedes them; `d-anon`, which a decision with an empty id names, so nothing
     /// supersedes it either; `r-x`, superseded by `s-r` and recorded again directly after it, so
-    /// its later record reads LIVE; and `d-owed`, which the obligation `o-3` supersedes. No
-    /// obligation and no undecodable decision is listed. The log is the shared
-    /// [`superseding_log`](crate::test_support::superseding_log).
+    /// its later record reads LIVE; `d-owed`, which the obligation `o-3` supersedes; and `d-kept`,
+    /// which a later finding `f-says` and a later lesson `l-says` name in their own `supersedes`, so
+    /// it reads LIVE, as only a decision supersedes. No obligation and no undecodable decision is
+    /// listed. The log is the shared [`superseding_log`](crate::test_support::superseding_log).
     #[test]
     fn a_record_a_later_decision_supersedes_reads_historical_naming_the_earliest() {
-        let events: Vec<Event> = crate::test_support::superseding_log()
-            .into_iter()
-            .map(|(type_, body)| stamped(type_, body, &[]))
-            .collect();
-        let store = Store::open(":memory:").unwrap();
-        store.append("run", ExpectedRevision::Any, &events).unwrap();
-        let labelled: Vec<(&str, String, Label)> = Sidecar::read(&store, "run")
-            .unwrap()
-            .ranked(&[], None)
-            .into_iter()
-            .map(|p| (p.noun, p.id, p.label))
-            .collect();
         let historical = |by: &str| Label::Historical(format!("superseded by {by}"));
         let expected: Vec<(&str, String, Label)> = [
+            ("lesson", "l-says", Label::Live),
+            ("finding", "f-says", Label::Live),
+            ("decision", "d-kept", Label::Live),
             ("decision", "r-x", Label::Live),
             ("decision", "s-r", Label::Live),
             ("decision", "", Label::Live),
@@ -977,7 +993,10 @@ mod tests {
         .into_iter()
         .map(|(noun, id, label)| (noun, id.to_string(), label))
         .collect();
-        assert_eq!(labelled, expected);
+        assert_eq!(
+            labelled(&crate::test_support::superseding_log(), &[]),
+            expected
+        );
     }
 
     /// AN EARLIER RUN'S FINDING READS HISTORICAL (spec 145, rule (c)): over a log whose first two
@@ -1021,31 +1040,69 @@ mod tests {
             ),
         ];
         for (case, started, expected) in cases {
-            let events = crate::test_support::earlier_run_log(started);
-            let store = Store::open(":memory:").unwrap();
-            store.append("run", ExpectedRevision::Any, &events).unwrap();
-            let labelled: Vec<(&str, String, Label)> = Sidecar::read(&store, "run")
-                .unwrap()
-                .ranked(&[], None)
-                .into_iter()
-                .map(|p| (p.noun, p.id, p.label))
-                .collect();
             let expected: Vec<(&str, String, Label)> = expected
                 .into_iter()
                 .map(|(noun, id, label)| (noun, id.to_string(), label))
                 .collect();
-            assert_eq!(labelled, expected, "{case}");
+            assert_eq!(
+                labelled(&crate::test_support::earlier_run_log(started), &[]),
+                expected,
+                "{case}"
+            );
         }
     }
 
+    /// TWO RUNSTARTED IN ONE READ (spec 145, rule (c)): over a read of finding `f-1`, run `r1`'s
+    /// `RunStarted`, finding `f-2`, run `r2`'s `RunStarted` and finding `f-3`, at positions 1 to 5,
+    /// the later `RunStarted` is the boundary, so `f-2` reads `recorded before this run` as `f-1`
+    /// does and a boundary at the first fails; and it is compared as a position, so a boundary
+    /// taken as its index in the read, one below its position here, reads `f-2` LIVE and fails.
+    /// The read is built by hand, as a store's run read starts at its last `RunStarted`.
+    #[test]
+    fn a_read_holding_two_run_started_takes_the_latest_as_its_boundary() {
+        use crate::test_support::{ev_at, run_started};
+        let finding = |pos, id: &str| {
+            let body = serde_json::json!({"id": id, "by": "lens", "summary": "s"});
+            ev_at(pos, contextgraph::TYPE_REVIEW_FINDING, body)
+        };
+        let started = |pos, run: &str| {
+            let mut e = run_started(run, &[]);
+            e.position = pos;
+            e
+        };
+        let read = vec![
+            finding(1, "f-1"),
+            started(2, "r1"),
+            finding(3, "f-2"),
+            started(4, "r2"),
+            finding(5, "f-3"),
+        ];
+        let before_this_run = || Label::Historical("recorded before this run".to_string());
+        let sidecar = Sidecar {
+            evidence: Evidence::gather(&read),
+            seen: read,
+        };
+        assert_eq!(
+            triples(sidecar.ranked(&[], None)),
+            [
+                ("finding", "f-3".to_string(), Label::Live),
+                ("finding", "f-2".to_string(), before_this_run()),
+                ("finding", "f-1".to_string(), before_this_run()),
+            ]
+        );
+    }
+
     /// `events` appended to a fresh store, read back and ranked over `files` with no caller, as
-    /// `(noun, id, label)` triples.
+    /// [`triples`].
     fn labelled(events: &[Event], files: &[String]) -> Vec<(&'static str, String, Label)> {
         let store = Store::open(":memory:").unwrap();
         store.append("run", ExpectedRevision::Any, events).unwrap();
-        Sidecar::read(&store, "run")
-            .unwrap()
-            .ranked(files, None)
+        triples(Sidecar::read(&store, "run").unwrap().ranked(files, None))
+    }
+
+    /// Each of `ranked` as its `(noun, id, label)` triple, in order.
+    fn triples(ranked: Vec<RankedPeer>) -> Vec<(&'static str, String, Label)> {
+        ranked
             .into_iter()
             .map(|p| (p.noun, p.id, p.label))
             .collect()
@@ -1096,6 +1153,42 @@ mod tests {
             labelled(&crate::test_support::restating_log(), &[]),
             expected
         );
+    }
+
+    /// RESTATED INSIDE ONE RUN (spec 145, rule (b)): decision `d-run` recorded twice in a row
+    /// reads `HISTORICAL: restated later` at its first record and LIVE at its second, after a
+    /// `RunStarted` and in a read holding none alike, so a rule (b) held to records before the run
+    /// fails; and the carrier is compared as a position, so one taken as its index in the read, one
+    /// below its position here, reads the first record LIVE and fails.
+    #[test]
+    fn a_record_restated_inside_one_run_reads_historical_restated_later() {
+        let d_run = || {
+            stamped(
+                contextgraph::TYPE_DECISION_MADE,
+                serde_json::json!({"id": "d-run", "summary": "s"}),
+                &[],
+            )
+        };
+        let expected = [
+            ("decision", "d-run".to_string(), Label::Live),
+            (
+                "decision",
+                "d-run".to_string(),
+                Label::Historical("restated later".to_string()),
+            ),
+        ];
+        // (the case, what the read holds before the pair)
+        let cases = [
+            (
+                "a RunStarted",
+                vec![crate::test_support::run_started("r1", &[])],
+            ),
+            ("no RunStarted", vec![]),
+        ];
+        for (case, mut log) in cases {
+            log.extend([d_run(), d_run()]);
+            assert_eq!(labelled(&log, &[]), expected, "{case}");
+        }
     }
 
     /// THE RUN BOUNDARY RANKS BELOW THE LABEL (spec 145): over a read with no ceremony and no

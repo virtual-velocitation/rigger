@@ -264,7 +264,7 @@ fn peers_of_six_hot_files_keeps_the_newest_under_the_shared_budget_through_the_c
     );
 
     let mut mcp = McpSession::start(root);
-    let reply = mcp.tool_call("rigger_peers", serde_json::json!({"files": SIX_HOT_FILES}));
+    let reply = mcp.peers(&SIX_HOT_FILES);
     mcp.finish_cleanly();
     let structured = &reply["result"]["structuredContent"];
     let text = reply["result"]["content"][0]["text"].as_str().unwrap();
@@ -33166,19 +33166,15 @@ fn both_peer_surfaces_leave_out_every_obligation_and_keep_its_plain_closer() {
 /// `rigger mcp` session, then both list every LIVE record newest first and then every HISTORICAL
 /// one newest first: `d-twice`, `f-sup`, `l-sup`, `d-owed`, the earlier `d-self` and the earlier
 /// `r-x` below the rest, each line naming its superseder; the later `d-self` and `r-x`,
-/// and `d-list`, `d-gov` and `d-anon`, which nothing supersedes, LIVE; and no obligation and no
+/// and `d-list`, `d-gov` and `d-anon`, which nothing supersedes, LIVE; `d-kept`, which only a
+/// later finding and a later lesson name in their `supersedes`, LIVE; and no obligation and no
 /// decision whose `governs` does not decode.
 #[test]
 fn both_peer_surfaces_label_a_record_a_later_decision_supersedes_historical() {
-    let dir = temp_store_project();
-    let root = dir.path();
-    let bodies: Vec<(&str, String)> = common::fixtures::superseding_log()
-        .into_iter()
-        .map(|(ty, body)| (ty, body.to_string()))
-        .collect();
-    let rows: Vec<(&str, &str)> = bodies.iter().map(|(ty, b)| (*ty, b.as_str())).collect();
-    seed_run_events(root, &rows);
     let lines = [
+        "lesson l-says | LIVE | s",
+        "finding f-says | LIVE | by lens | s",
+        "decision d-kept | LIVE | s",
         "decision r-x | LIVE | s",
         "decision s-r | LIVE | s",
         "decision  | LIVE | s",
@@ -33201,7 +33197,7 @@ fn both_peer_surfaces_label_a_record_a_later_decision_supersedes_historical() {
         "decision d-twice | HISTORICAL: superseded by s-2 | s",
     ];
     assert_eq!(
-        common::mcp::peer_surfaces(root, &[]),
+        peer_surfaces_over(common::fixtures::superseding_log(), &[]),
         common::mcp::peer_listing(&lines),
         "`rigger peers` and `rigger_peers` rank each record a later decision supersedes HISTORICAL \
          below every LIVE one, an obligation's supersedes included, and list no obligation"
