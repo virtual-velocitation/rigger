@@ -919,6 +919,95 @@ mod tests {
         assert_eq!(labelled, expected);
     }
 
+    /// AN EARLIER RUN'S FINDING READS HISTORICAL (spec 145, rule (c)): over a log whose first two
+    /// records are the obligations `o-1` and `o-2`, then decision `d-early`, lesson `l-early` and
+    /// findings `f-early` and `f-sup`, then a `RunStarted`, then finding `f-run` and decision
+    /// `s-f`, which supersedes `f-sup`: `f-early` reads `HISTORICAL: recorded before this run`,
+    /// `f-sup` reads `superseded by s-f`, `d-early` and `l-early` read LIVE, as no rule by run
+    /// labels a decision or a lesson, and `f-run` reads LIVE, as its position is past the
+    /// `RunStarted`'s though its index in the read, which leaving the obligations out shortens, is
+    /// not. Over the same records with no `RunStarted`, `f-early` reads LIVE too.
+    #[test]
+    fn an_earlier_runs_finding_reads_historical_and_its_decision_and_lesson_live() {
+        use serde_json::json;
+        let owed = json!({"owner": "op", "reason": "r", "closes": "c"});
+        let decision =
+            |body: serde_json::Value| stamped(contextgraph::TYPE_DECISION_MADE, body, &[]);
+        let finding = |id: &str| {
+            stamped(
+                contextgraph::TYPE_REVIEW_FINDING,
+                json!({"id": id, "by": "lens", "summary": "s"}),
+                &[],
+            )
+        };
+        let earlier = [
+            decision(json!({"id": "o-1", "summary": "s", "owed": owed})),
+            decision(json!({"id": "o-2", "summary": "s", "owed": owed})),
+            decision(json!({"id": "d-early", "summary": "s"})),
+            stamped(
+                contextgraph::TYPE_LESSON_LEARNED,
+                json!({"id": "l-early", "summary": "s"}),
+                &[],
+            ),
+            finding("f-early"),
+            finding("f-sup"),
+        ];
+        let later = [
+            finding("f-run"),
+            decision(json!({"id": "s-f", "summary": "s", "supersedes": "f-sup"})),
+        ];
+        let before_this_run = Label::Historical("recorded before this run".to_string());
+        let superseded = Label::Historical("superseded by s-f".to_string());
+        // (the case, the boundary between the earlier and the later records, the labelled list)
+        let cases = [
+            (
+                "a RunStarted",
+                vec![crate::test_support::run_started("r1", &[])],
+                vec![
+                    ("decision", "s-f", Label::Live),
+                    ("finding", "f-run", Label::Live),
+                    ("lesson", "l-early", Label::Live),
+                    ("decision", "d-early", Label::Live),
+                    ("finding", "f-sup", superseded.clone()),
+                    ("finding", "f-early", before_this_run),
+                ],
+            ),
+            (
+                "no RunStarted",
+                vec![],
+                vec![
+                    ("decision", "s-f", Label::Live),
+                    ("finding", "f-run", Label::Live),
+                    ("finding", "f-early", Label::Live),
+                    ("lesson", "l-early", Label::Live),
+                    ("decision", "d-early", Label::Live),
+                    ("finding", "f-sup", superseded),
+                ],
+            ),
+        ];
+        for (case, boundary, expected) in cases {
+            let events: Vec<Event> = earlier
+                .iter()
+                .chain(&boundary)
+                .chain(&later)
+                .cloned()
+                .collect();
+            let store = Store::open(":memory:").unwrap();
+            store.append("run", ExpectedRevision::Any, &events).unwrap();
+            let labelled: Vec<(&str, String, Label)> = Sidecar::read(&store, "run")
+                .unwrap()
+                .ranked(&[], None)
+                .into_iter()
+                .map(|p| (p.noun, p.id, p.label))
+                .collect();
+            let expected: Vec<(&str, String, Label)> = expected
+                .into_iter()
+                .map(|(noun, id, label)| (noun, id.to_string(), label))
+                .collect();
+            assert_eq!(labelled, expected, "{case}");
+        }
+    }
+
     crate::test_cases! {
         /// One decision governs a.rs, another governs b.rs: scoped to a.rs, only the a.rs
         /// decision comes back.
