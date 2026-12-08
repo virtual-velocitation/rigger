@@ -840,7 +840,8 @@ mod tests {
     }
 
     /// Asserts [`ranked_ids`] over `files` for `caller` is `expected`, every id LIVE, `d-prior` and
-    /// the lesson `l-a` included, as no record supersedes another.
+    /// the lesson `l-a` included, as no record supersedes another and every finding follows the
+    /// run's `RunStarted`.
     fn assert_ranked(files: &[&str], caller: Option<&str>, expected: &[&str]) {
         let expected: Vec<(String, Label)> = expected
             .iter()
