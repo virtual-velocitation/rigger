@@ -33,14 +33,169 @@ pub fn numbered_decision_line(i: usize) -> String {
     format!("- d-{i:02}: chose {i:02}")
 }
 
+/// THE SUPERSEDING LOG (spec 145, rule (a)), oldest first, holding no `RunStarted`: obligations
+/// `o-1` and `o-2`; `d-twice`, which `s-2` and then `s-1` supersede; `f-sup` and `l-sup`, a finding
+/// and a lesson `s-f` and `s-l` supersede; `d-self`, whose later record's `supersedes` names its
+/// own id; `d-list`, an empty-id decision and `d-gov`, which a list-valued `supersedes`, an empty
+/// one and a decision whose string `governs` does not decode name; `d-anon`, which a decision with
+/// an empty id names; `r-x`, superseded by `s-r` and recorded again directly after it; `d-owed`,
+/// which the obligation `o-3` supersedes; and `d-kept`, which a later finding `f-says` and a later
+/// lesson `l-says` name in their own `supersedes`. The sidecar's own test reads its labels and the
+/// peer surfaces' periphery reads its lines.
+pub fn superseding_log() -> Vec<Event> {
+    use rigger::contextgraph::{TYPE_LESSON_LEARNED, TYPE_REVIEW_FINDING};
+    use serde_json::json;
+    vec![
+        decision(json!({"id": "o-1", "summary": "s", "owed": owed()})),
+        decision(json!({"id": "o-2", "summary": "s", "owed": owed()})),
+        decision(json!({"id": "d-twice", "summary": "s"})),
+        lens_finding("f-sup"),
+        lesson(json!({"id": "l-sup", "summary": "s"})),
+        decision(json!({"id": "d-self", "summary": "s"})),
+        decision(json!({"id": "d-list", "summary": "s"})),
+        decision(json!({"id": "", "summary": "s"})),
+        decision(json!({"id": "d-owed", "summary": "s"})),
+        decision(json!({"id": "d-gov", "summary": "s"})),
+        decision(json!({"id": "d-anon", "summary": "s"})),
+        decision(json!({"id": "s-2", "summary": "s", "supersedes": "d-twice"})),
+        decision(json!({"id": "s-1", "summary": "s", "supersedes": "d-twice"})),
+        decision(json!({"id": "s-f", "summary": "s", "supersedes": "f-sup"})),
+        decision(json!({"id": "s-l", "summary": "s", "supersedes": "l-sup"})),
+        decision(json!({"id": "d-self", "summary": "s", "supersedes": "d-self"})),
+        decision(json!({"id": "s-list", "summary": "s", "supersedes": ["d-list"]})),
+        decision(json!({"id": "s-blank", "summary": "s", "supersedes": ""})),
+        decision(json!({"id": "s-gov", "summary": "s", "governs": "a.rs",
+                        "supersedes": "d-gov"})),
+        decision(json!({"id": "", "summary": "s", "supersedes": "d-anon"})),
+        decision(json!({"id": "r-x", "summary": "s"})),
+        decision(json!({"id": "s-r", "summary": "s", "supersedes": "r-x"})),
+        decision(json!({"id": "r-x", "summary": "s"})),
+        decision(json!({"id": "o-3", "summary": "s", "owed": owed(), "supersedes": "d-owed"})),
+        decision(json!({"id": "d-kept", "summary": "s"})),
+        ev_value(
+            TYPE_REVIEW_FINDING,
+            json!({"id": "f-says", "by": "lens", "summary": "s", "supersedes": "d-kept"}),
+        ),
+        ev_value(
+            TYPE_LESSON_LEARNED,
+            json!({"id": "l-says", "summary": "s", "supersedes": "d-kept"}),
+        ),
+    ]
+}
+
+/// THE EARLIER-RUN LOG (spec 145, rule (c)), oldest first: obligations `o-1` and `o-2`; decision
+/// `d-early`, lesson `l-early` and findings `f-early` and `f-sup`; with `started`, run `r1`'s
+/// [`run_started`]; then finding `f-run` and decision `s-f`, which supersedes `f-sup`. The
+/// sidecar's own test reads its labels and the peer surfaces' periphery reads its lines.
+pub fn earlier_run_log(started: bool) -> Vec<Event> {
+    use serde_json::json;
+    let mut log = vec![
+        decision(json!({"id": "o-1", "summary": "s", "owed": owed()})),
+        decision(json!({"id": "o-2", "summary": "s", "owed": owed()})),
+        decision(json!({"id": "d-early", "summary": "s"})),
+        lesson(json!({"id": "l-early", "summary": "s"})),
+        lens_finding("f-early"),
+        lens_finding("f-sup"),
+    ];
+    log.extend(started.then(|| run_started("r1", &[])));
+    log.push(lens_finding("f-run"));
+    log.push(decision(
+        json!({"id": "s-f", "summary": "s", "supersedes": "f-sup"}),
+    ));
+    log
+}
+
+/// THE RESTATING LOG (spec 145, rule (b)), oldest first: decision `d-by-lesson`, lesson
+/// `l-by-decision`, decisions `d-by-owed`, `d-gov`, `d-about`, an empty-id one and `d-both`, and
+/// finding `f-x`; run `r1`'s [`run_started`]; then lesson `d-by-lesson`, decision
+/// `l-by-decision`, obligation `d-by-owed`, a `d-gov` decision whose string `governs` does not
+/// decode, lesson `l-about` whose `about` names `d-about`, a second empty-id decision, `s-both`,
+/// which supersedes `d-both`, and `d-both` and `f-x` again. The sidecar's own test reads its
+/// labels and the peer surfaces' periphery reads its lines.
+pub fn restating_log() -> Vec<Event> {
+    use serde_json::json;
+    vec![
+        decision(json!({"id": "d-by-lesson", "summary": "s"})),
+        lesson(json!({"id": "l-by-decision", "summary": "s"})),
+        decision(json!({"id": "d-by-owed", "summary": "s"})),
+        decision(json!({"id": "d-gov", "summary": "s"})),
+        decision(json!({"id": "d-about", "summary": "s"})),
+        decision(json!({"id": "", "summary": "s"})),
+        decision(json!({"id": "d-both", "summary": "s"})),
+        lens_finding("f-x"),
+        run_started("r1", &[]),
+        lesson(json!({"id": "d-by-lesson", "summary": "s"})),
+        decision(json!({"id": "l-by-decision", "summary": "s"})),
+        decision(json!({"id": "d-by-owed", "summary": "s", "owed": owed()})),
+        decision(json!({"id": "d-gov", "summary": "s", "governs": "a.rs"})),
+        lesson(json!({"id": "l-about", "summary": "s", "about": ["d-about"]})),
+        decision(json!({"id": "", "summary": "s"})),
+        decision(json!({"id": "s-both", "summary": "s", "supersedes": "d-both"})),
+        decision(json!({"id": "d-both", "summary": "s"})),
+        lens_finding("f-x"),
+    ]
+}
+
+/// THE RUN-BOUNDARY LOG (spec 145, the rank), oldest first: lesson `l-two` and decision `d-two`,
+/// each naming a.rs and b.rs, and finding `f-old` on a.rs; run `r1`'s [`run_started`]; then
+/// decision `d-one` on a.rs, decision `h-late` naming both files, and `s-late` on a.rs, which
+/// supersedes `h-late`. The sidecar's own test reads its order and the peer surfaces' periphery
+/// reads its lines.
+pub fn run_boundary_log() -> Vec<Event> {
+    use rigger::contextgraph::TYPE_REVIEW_FINDING;
+    use serde_json::json;
+    vec![
+        lesson(json!({"id": "l-two", "summary": "s", "about": ["a.rs", "b.rs"]})),
+        decision(json!({"id": "d-two", "summary": "s", "governs": ["a.rs", "b.rs"]})),
+        ev_value(
+            TYPE_REVIEW_FINDING,
+            json!({"id": "f-old", "by": "lens", "summary": "s", "about": ["a.rs"]}),
+        ),
+        run_started("r1", &[]),
+        decision(json!({"id": "d-one", "summary": "s", "governs": ["a.rs"]})),
+        decision(json!({"id": "h-late", "summary": "s", "governs": ["a.rs", "b.rs"]})),
+        decision(
+            json!({"id": "s-late", "summary": "s", "governs": ["a.rs"], "supersedes": "h-late"}),
+        ),
+    ]
+}
+
+/// The well-shaped `owed` value an obligation of the spec-145 logs carries.
+fn owed() -> serde_json::Value {
+    serde_json::json!({"owner": "op", "reason": "r", "closes": "c"})
+}
+
+/// A `DecisionMade` carrying `body`.
+pub fn decision(body: serde_json::Value) -> Event {
+    ev_value(rigger::contextgraph::TYPE_DECISION_MADE, body)
+}
+
+/// A `LessonLearned` carrying `body`.
+fn lesson(body: serde_json::Value) -> Event {
+    ev_value(rigger::contextgraph::TYPE_LESSON_LEARNED, body)
+}
+
+/// Lens `lens`'s `ReviewFinding` `id`, summarized `s` and about no file.
+pub fn lens_finding(id: &str) -> Event {
+    ev_value(
+        rigger::contextgraph::TYPE_REVIEW_FINDING,
+        serde_json::json!({"id": id, "by": "lens", "summary": "s"}),
+    )
+}
+
 /// An event of type `type_` whose payload is the UTF-8 bytes of `json`.
 pub fn ev(type_: &str, json: &str) -> Event {
     Event::new(type_, json.as_bytes().to_vec())
 }
 
-/// An event of type `type_` carrying `payload` serialized, stamped at log position `pos`.
+/// An event of type `type_` carrying `payload` serialized.
+pub fn ev_value(type_: &str, payload: serde_json::Value) -> Event {
+    Event::new(type_, serde_json::to_vec(&payload).unwrap())
+}
+
+/// [`ev_value`] stamped at log position `pos`.
 pub fn ev_at(pos: u64, type_: &str, payload: serde_json::Value) -> Event {
-    let mut e = Event::new(type_, serde_json::to_vec(&payload).unwrap());
+    let mut e = ev_value(type_, payload);
     e.position = pos;
     e
 }

@@ -7464,17 +7464,13 @@ fn a_superseded_decision_never_outranks_a_current_one() {
 }
 
 #[test]
-fn grounding_still_surfaces_a_prior_run_decision_that_peers_labels_historical() {
-    // spec 21, unit 3 (d21-peers-label-preserves-grounding): `rigger peers` labels a
-    // superseded run's decision HISTORICAL, but grounding MUST still surface it - the
-    // cross-run grounding default is PRESERVED (the load-bearing decision is never
-    // scoped away; provenance and the label are what change, not what grounds). This
-    // regression pins BOTH halves over ONE decision: (a) `graph_context`'s decisions
-    // section still renders the prior-run decision, and (b) the SAME c1 run attribution
-    // labels it historical because it is not the active run.
+fn grounding_surfaces_a_prior_run_decision() {
+    // spec 21, unit 3 (d21-peers-label-preserves-grounding): grounding surfaces a decision
+    // an earlier run recorded - the cross-run grounding default is PRESERVED (the
+    // load-bearing decision is never scoped away). The context graph spans runs by design
+    // (it has no run column), so `graph_context`'s decisions section renders it.
     let seed = vec!["modifier.rs".to_string()];
-
-    let decision = Event::new(
+    let mut decision = Event::new(
         contextgraph::TYPE_DECISION_MADE,
         serde_json::to_vec(&json!({
             "id": "d_prior",
@@ -7483,39 +7479,16 @@ fn grounding_still_surfaces_a_prior_run_decision_that_peers_labels_historical() 
         }))
         .unwrap(),
     );
-    let run_started = |run: &str| {
-        Event::new(
-            crate::run::TYPE_RUN_STARTED,
-            serde_json::to_vec(&json!({ "run": run })).unwrap(),
-        )
-    };
-
-    // (a) Grounding: the context graph spans runs by design (it has no run column), so
-    // `graph_context`'s decisions section surfaces the first run's decision. The graph
-    // folds only provenance nodes - the run boundaries live in the event stream, not
-    // the graph - so this path is UNCHANGED by the peers labels.
+    decision.position = 1;
     let graph = crate::contextgraph::sqlite::Projector::open(":memory:", "test").unwrap();
-    let mut node = decision.clone();
-    node.position = 1;
-    crate::test_support::folds(&graph, std::slice::from_ref(&node));
+    crate::test_support::folds(&graph, std::slice::from_ref(&decision));
     let g = graph.subgraph(&seed, 2).unwrap();
     let mut rendered = String::new();
     write_capped_decisions(&mut rendered, &g, &seed);
     assert!(
         rendered.contains("d_prior"),
-        "grounding must STILL surface the prior-run decision (the cross-run default is \
+        "grounding must surface the prior-run decision (the cross-run default is \
          preserved); rendered was:\n{rendered}"
-    );
-
-    // (b) The SAME decision is HISTORICAL under the one c1 attribution: it falls in run
-    // r1's [RunStarted, next) window while r2 is the active run.
-    let events = vec![run_started("r1"), decision, run_started("r2")];
-    let attribution = crate::run::run_attribution(&events);
-    let active = crate::run::current_run_id(&events);
-    assert_eq!(active.as_deref(), Some("r2"), "r2 is the active run");
-    assert!(
-        !attribution[&1].is_live(active.as_deref()),
-        "the prior-run decision (index 1, run r1) must be HISTORICAL, not live"
     );
 }
 

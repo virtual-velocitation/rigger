@@ -89,10 +89,11 @@ impl McpSession {
             .collect()
     }
 
-    /// `rigger_peers`: each call reads the store afresh from the run's boundary (spec 101), so
-    /// the first call already sees every decision recorded before it that is not an obligation.
-    pub fn peers(&mut self) -> serde_json::Value {
-        self.tool_call("rigger_peers", serde_json::json!({}))
+    /// `rigger_peers` over `files` (empty = all): each call reads the store afresh from the run's
+    /// boundary (spec 101), so the first call already sees every decision recorded before it that is
+    /// not an obligation.
+    pub fn peers(&mut self, files: &[&str]) -> serde_json::Value {
+        self.tool_call("rigger_peers", serde_json::json!({ "files": files }))
     }
 
     /// One `tools/call` of tool `name` with `arguments`: the whole JSON-RPC response.
@@ -189,4 +190,23 @@ impl McpSession {
             String::from_utf8_lossy(&out.stderr)
         );
     }
+}
+
+/// What [`peer_surfaces`] returns when both surfaces list exactly `lines`.
+pub fn peer_listing(lines: &[&str]) -> (String, serde_json::Value) {
+    (
+        format!("{}\n", lines.join("\n")),
+        serde_json::json!({ "records": lines }),
+    )
+}
+
+/// Both peer surfaces over `root`, scoped to `files` (empty = all): the stdout of `rigger peers`,
+/// and the structured content of one `rigger_peers` call in a live [`McpSession`] that then exits
+/// cleanly, read first.
+pub fn peer_surfaces(root: &Path, files: &[&str]) -> (String, serde_json::Value) {
+    let mut mcp = McpSession::start(root);
+    let tool = mcp.peers(files)["result"]["structuredContent"].clone();
+    mcp.finish_cleanly();
+    let args = [&["peers"], files].concat();
+    (super::cli::run_rigger_ok(root, &args), tool)
 }

@@ -79,7 +79,7 @@ Run in this order (ROI-first, then dependency-forced):
    stitch; confidence-tier filters replace the `BlastRadius` struct; retires the seed-vs-precise
    workaround. Depends on 29a AND 29b (the nodes must exist to traverse).
 8. **Spec 30 - KG in the dash (§7) - LAST.** The read-only visualization + grounding-provenance
-   panel. Depends on 29c (unified graph + tiers), spec 21 (LIVE/HISTORICAL run labels), and
+   panel. Depends on 29c (unified graph + tiers), spec 21 (the run attribution of graph nodes), and
    spec 19b (the always-on dash).
 
 Rationale for splitting §6 into 29a/29b/29c: the unified KG is as large as the monolithic spec

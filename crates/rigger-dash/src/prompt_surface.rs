@@ -22,14 +22,14 @@ pub const SPAWN_BOUND_RIGGER_EMIT_VALID_FROM: &str =
     "When the fact became true: unix nanoseconds (integer) or an RFC3339 timestamp string.";
 
 /// CONTRACT: the spawn-bound surface's `rigger_peers` description: the bound spawn's own
-/// unit's records rank first.
+/// unit's records rank first, then LIVE ones.
 pub const SPAWN_BOUND_RIGGER_PEERS: &str =
-    "List the decisions, lessons, AND review findings recorded so far, this run's and earlier runs', so you do not work blind to them. Each record is one line, `<kind> <id> | LIVE|HISTORICAL | [by <reviewer> | ]<summary>`, best first: your own unit's records, then this run's, then those naming more of `files`, then the newest, with reviewer verdicts last. The reply stays under one size budget; when records are left out, `left_out` counts them and says how to read one by id (`rigger_graph` `show` <id> returns a whole record). Pass `files` to scope the result to decisions, lessons, and findings that touch those files; omit it for every file.";
+    "List the decisions, lessons, AND review findings recorded so far, this run's and earlier runs', so you do not work blind to them. Each record is one line, `<kind> <id> | LIVE|HISTORICAL: <reason> | [by <reviewer> | ]<summary>`, best first: your own unit's records, then LIVE before HISTORICAL, then this run's records and every lesson, then those naming more of `files`, then the newest, with reviewer verdicts last. The reply stays under one size budget; when records are left out, `left_out` counts them and says how to read one by id (`rigger_graph` `show` <id> returns a whole record). Pass `files` to scope the result to decisions, lessons, and findings that touch those files; omit it for every file.";
 
-/// CONTRACT: the lookup surface's `rigger_peers` description: with no spawn bound, this run's
+/// CONTRACT: the lookup surface's `rigger_peers` description: with no spawn bound, LIVE
 /// records rank first.
 pub const LOOKUP_RIGGER_PEERS: &str =
-    "List the decisions, lessons, AND review findings recorded so far, this run's and earlier runs', so you do not work blind to them. Each record is one line, `<kind> <id> | LIVE|HISTORICAL | [by <reviewer> | ]<summary>`, best first: this run's records, then those naming more of `files`, then the newest, with reviewer verdicts last. The reply stays under one size budget; when records are left out, `left_out` counts them and says how to read one by id (`rigger_graph` `show` <id> returns a whole record). Pass `files` to scope the result to decisions, lessons, and findings that touch those files; omit it for every file.";
+    "List the decisions, lessons, AND review findings recorded so far, this run's and earlier runs', so you do not work blind to them. Each record is one line, `<kind> <id> | LIVE|HISTORICAL: <reason> | [by <reviewer> | ]<summary>`, best first: LIVE before HISTORICAL, then this run's records and every lesson, then those naming more of `files`, then the newest, with reviewer verdicts last. The reply stays under one size budget; when records are left out, `left_out` counts them and says how to read one by id (`rigger_graph` `show` <id> returns a whole record). Pass `files` to scope the result to decisions, lessons, and findings that touch those files; omit it for every file.";
 
 /// CONTRACT: the `rigger_ground` description the spawn-bound and lookup surfaces share.
 pub const RIGGER_GROUND: &str =

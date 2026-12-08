@@ -28,7 +28,7 @@ pub fn obligation(id: &str, summary: &str) -> Value {
 /// The log the peer reads are judged over, as `DecisionMade` payloads: those recorded before
 /// the run's boundary (obligation `o-1`, decision `d-old`), then those recorded in the run (a
 /// closer of `o-1` carrying no `owed`, obligation `o-2`, a closer of `o-2` carrying `owed`,
-/// decision `d-new`).
+/// decision `d-new`). Each closer supersedes an obligation alone, so no decision is superseded.
 pub fn peer_log() -> (Vec<Value>, Vec<Value>) {
     let decision = |id: &str| json!({"id": id, "summary": id});
     let mut closer_carrying_owed = obligation("o-2-done", "o-2-done");
@@ -45,12 +45,12 @@ pub fn peer_log() -> (Vec<Value>, Vec<Value>) {
 }
 
 /// The record lines a peer read of [`peer_log`] lists, best first: the closer carrying no `owed`
-/// and the two decisions, the one recorded before the run's boundary HISTORICAL and the rest LIVE,
-/// and no record carrying `owed`.
+/// and the two decisions, newest first and each LIVE, the one recorded before the run's boundary
+/// included, as nothing supersedes it, and no record carrying `owed`.
 pub const PEER_LOG_LINES: [&str; 3] = [
     "decision d-new | LIVE | d-new",
     "decision o-1-done | LIVE | o-1-done",
-    "decision d-old | HISTORICAL | d-old",
+    "decision d-old | LIVE | d-old",
 ];
 
 /// The log the operator wrote that the writer rule is judged over, as `DecisionMade` payloads:
