@@ -78,6 +78,36 @@ pub fn superseding_log() -> Vec<(&'static str, serde_json::Value)> {
     ]
 }
 
+/// THE EARLIER-RUN LOG (spec 145, rule (c)), oldest first: obligations `o-1` and `o-2`; decision
+/// `d-early`, lesson `l-early` and findings `f-early` and `f-sup`; with `started`, run `r1`'s
+/// [`run_started`]; then finding `f-run` and decision `s-f`, which supersedes `f-sup`. The
+/// sidecar's own test reads its labels and the peer surfaces' periphery reads its lines.
+pub fn earlier_run_log(started: bool) -> Vec<Event> {
+    use rigger::contextgraph::{TYPE_DECISION_MADE, TYPE_LESSON_LEARNED, TYPE_REVIEW_FINDING};
+    use serde_json::json;
+    let owed = json!({"owner": "op", "reason": "r", "closes": "c"});
+    let decision = |body: serde_json::Value| ev(TYPE_DECISION_MADE, &body.to_string());
+    let finding = |id: &str| {
+        let body = json!({"id": id, "by": "lens", "summary": "s"});
+        ev(TYPE_REVIEW_FINDING, &body.to_string())
+    };
+    let lesson = json!({"id": "l-early", "summary": "s"});
+    let mut log = vec![
+        decision(json!({"id": "o-1", "summary": "s", "owed": owed})),
+        decision(json!({"id": "o-2", "summary": "s", "owed": owed})),
+        decision(json!({"id": "d-early", "summary": "s"})),
+        ev(TYPE_LESSON_LEARNED, &lesson.to_string()),
+        finding("f-early"),
+        finding("f-sup"),
+    ];
+    log.extend(started.then(|| run_started("r1", &[])));
+    log.push(finding("f-run"));
+    log.push(decision(
+        json!({"id": "s-f", "summary": "s", "supersedes": "f-sup"}),
+    ));
+    log
+}
+
 /// An event of type `type_` whose payload is the UTF-8 bytes of `json`.
 pub fn ev(type_: &str, json: &str) -> Event {
     Event::new(type_, json.as_bytes().to_vec())

@@ -949,43 +949,17 @@ mod tests {
     /// `f-sup` reads `superseded by s-f`, `d-early` and `l-early` read LIVE, as no rule by run
     /// labels a decision or a lesson, and `f-run` reads LIVE, as its position is past the
     /// `RunStarted`'s though its index in the read, which leaving the obligations out shortens, is
-    /// not. Over the same records with no `RunStarted`, `f-early` reads LIVE too.
+    /// not. Over the same records with no `RunStarted`, `f-early` reads LIVE too. The log is the
+    /// shared [`earlier_run_log`](crate::test_support::earlier_run_log).
     #[test]
     fn an_earlier_runs_finding_reads_historical_and_its_decision_and_lesson_live() {
-        use serde_json::json;
-        let owed = json!({"owner": "op", "reason": "r", "closes": "c"});
-        let decision =
-            |body: serde_json::Value| stamped(contextgraph::TYPE_DECISION_MADE, body, &[]);
-        let finding = |id: &str| {
-            stamped(
-                contextgraph::TYPE_REVIEW_FINDING,
-                json!({"id": id, "by": "lens", "summary": "s"}),
-                &[],
-            )
-        };
-        let earlier = [
-            decision(json!({"id": "o-1", "summary": "s", "owed": owed})),
-            decision(json!({"id": "o-2", "summary": "s", "owed": owed})),
-            decision(json!({"id": "d-early", "summary": "s"})),
-            stamped(
-                contextgraph::TYPE_LESSON_LEARNED,
-                json!({"id": "l-early", "summary": "s"}),
-                &[],
-            ),
-            finding("f-early"),
-            finding("f-sup"),
-        ];
-        let later = [
-            finding("f-run"),
-            decision(json!({"id": "s-f", "summary": "s", "supersedes": "f-sup"})),
-        ];
         let before_this_run = Label::Historical("recorded before this run".to_string());
         let superseded = Label::Historical("superseded by s-f".to_string());
-        // (the case, the boundary between the earlier and the later records, the labelled list)
+        // (the case, whether the log holds the `RunStarted`, the labelled list)
         let cases = [
             (
                 "a RunStarted",
-                vec![crate::test_support::run_started("r1", &[])],
+                true,
                 vec![
                     ("decision", "s-f", Label::Live),
                     ("finding", "f-run", Label::Live),
@@ -997,7 +971,7 @@ mod tests {
             ),
             (
                 "no RunStarted",
-                vec![],
+                false,
                 vec![
                     ("decision", "s-f", Label::Live),
                     ("finding", "f-run", Label::Live),
@@ -1008,13 +982,8 @@ mod tests {
                 ],
             ),
         ];
-        for (case, boundary, expected) in cases {
-            let events: Vec<Event> = earlier
-                .iter()
-                .chain(&boundary)
-                .chain(&later)
-                .cloned()
-                .collect();
+        for (case, started, expected) in cases {
+            let events = crate::test_support::earlier_run_log(started);
             let store = Store::open(":memory:").unwrap();
             store.append("run", ExpectedRevision::Any, &events).unwrap();
             let labelled: Vec<(&str, String, Label)> = Sidecar::read(&store, "run")

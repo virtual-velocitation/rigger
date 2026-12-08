@@ -191,6 +191,14 @@ impl McpSession {
     }
 }
 
+/// What [`peer_surfaces`] returns when both surfaces list exactly `lines`.
+pub fn peer_listing(lines: &[&str]) -> (String, serde_json::Value) {
+    (
+        format!("{}\n", lines.join("\n")),
+        serde_json::json!({ "records": lines }),
+    )
+}
+
 /// Both peer surfaces over `root`: the stdout of `rigger peers`, and the structured content of one
 /// `rigger_peers` call in a live [`McpSession`] that then exits cleanly, read first.
 pub fn peer_surfaces(root: &Path) -> (String, serde_json::Value) {

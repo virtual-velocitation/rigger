@@ -33154,10 +33154,7 @@ fn both_peer_surfaces_leave_out_every_obligation_and_keep_its_plain_closer() {
 
     assert_eq!(
         common::mcp::peer_surfaces(root),
-        (
-            format!("{}\n", PEER_LOG_LINES.join("\n")),
-            serde_json::json!({"records": PEER_LOG_LINES})
-        ),
+        common::mcp::peer_listing(&PEER_LOG_LINES),
         "`rigger peers` and `rigger_peers` list the plain closer and the two decisions, labelled \
          as without the drop, and no record carrying owed"
     );
@@ -33205,13 +33202,65 @@ fn both_peer_surfaces_label_a_record_a_later_decision_supersedes_historical() {
     ];
     assert_eq!(
         common::mcp::peer_surfaces(root),
-        (
-            format!("{}\n", lines.join("\n")),
-            serde_json::json!({ "records": lines })
-        ),
+        common::mcp::peer_listing(&lines),
         "`rigger peers` and `rigger_peers` rank each record a later decision supersedes HISTORICAL \
          below every LIVE one, an obligation's supersedes included, and list no obligation"
     );
+}
+
+/// AN EARLIER RUN'S FINDING READS HISTORICAL (spec 145, rule (c)), at both peer surfaces of the
+/// built binary: given a project whose log is the
+/// [`earlier_run_log`](common::fixtures::earlier_run_log), when the operator runs `rigger peers`
+/// and an agent calls `rigger_peers` in a live `rigger mcp` session, then with the run started both
+/// rank the earlier finding `f-early` and the superseded `f-sup` HISTORICAL below every LIVE
+/// record, the finding recorded directly after the `RunStarted`, the earlier decision and the
+/// earlier lesson among the LIVE ones, the lesson's line carrying no label column; with no run
+/// started `f-early` is LIVE too and `f-sup` alone is HISTORICAL; and neither lists an obligation.
+#[test]
+fn both_peer_surfaces_label_an_earlier_runs_finding_historical_once_a_run_starts() {
+    use rigger::eventstore::ExpectedRevision;
+    // (the case, whether the log holds the `RunStarted`, the lines both surfaces list)
+    let cases = [
+        (
+            "a RunStarted",
+            true,
+            [
+                "decision s-f | LIVE | s",
+                "finding f-run | LIVE | by lens | s",
+                "lesson l-early | s",
+                "decision d-early | LIVE | s",
+                "finding f-sup | HISTORICAL | by lens | s",
+                "finding f-early | HISTORICAL | by lens | s",
+            ],
+        ),
+        (
+            "no RunStarted",
+            false,
+            [
+                "decision s-f | LIVE | s",
+                "finding f-run | LIVE | by lens | s",
+                "finding f-early | LIVE | by lens | s",
+                "lesson l-early | s",
+                "decision d-early | LIVE | s",
+                "finding f-sup | HISTORICAL | by lens | s",
+            ],
+        ),
+    ];
+    for (case, started, lines) in cases {
+        let dir = temp_store_project();
+        let root = dir.path();
+        let log = common::fixtures::earlier_run_log(started);
+        common::cli::with_run_store(root, |store| {
+            store
+                .append(rigger::conductor::STREAM, ExpectedRevision::Any, &log)
+                .unwrap()
+        });
+        assert_eq!(
+            common::mcp::peer_surfaces(root),
+            common::mcp::peer_listing(&lines),
+            "{case}"
+        );
+    }
 }
 
 /// Spec 120's EVERY BUILT-IN'S STATE IS REPORTED, operator-facing: given a project whose
