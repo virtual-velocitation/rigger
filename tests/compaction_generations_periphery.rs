@@ -5364,8 +5364,10 @@ fn reset_runs_on_a_graph_that_owes_its_rebuild_removes_a_stale_pruned_copy_befor
 /// agent asks `rigger_peers` in a live `rigger mcp` session and the operator runs `rigger peers`,
 /// then both label it LIVE; when another writer of the log then starts a run and that run records
 /// a decision, then the same session's next `rigger_peers` and `rigger peers` both label the
-/// earlier decision LIVE still, as nothing supersedes it, beside the run's own LIVE one: one rule,
-/// one answer on both surfaces.
+/// earlier decision LIVE still, as nothing supersedes it, beside the run's own LIVE one; when a
+/// later decision governing the same file then names the earlier one in `supersedes`, then both
+/// read the earlier decision HISTORICAL, superseded by the later one, and last: one rule, one
+/// answer on both surfaces.
 #[test]
 fn a_decision_recorded_before_any_run_is_live_on_both_peers_surfaces_before_and_after_a_run_starts()
 {
@@ -5395,9 +5397,19 @@ fn a_decision_recorded_before_any_run_is_live_on_both_peers_surfaces_before_and_
     let (out, err, ok) = emit_decision(root, "d-run");
     assert!(ok, "the emit appends; stdout: {out} stderr: {err}");
     let once_a_run_started = both_surfaces();
+    let superseding =
+        r#"{"id":"d-late","summary":"s","governs":["src/f.rs"],"supersedes":"d-early"}"#;
+    let (out, err, ok) = run_rigger(root, &["emit", "DecisionMade", superseding]);
+    assert!(ok, "the emit appends; stdout: {out} stderr: {err}");
+    let once_superseded = both_surfaces();
     let exit = mcp.finish();
     assert_eq!(
-        (before_any_run, once_a_run_started, exit.status.success()),
+        (
+            before_any_run,
+            once_a_run_started,
+            once_superseded,
+            exit.status.success(),
+        ),
         (
             (
                 vec!["decision d-early | LIVE | s".to_string()],
@@ -5413,10 +5425,22 @@ fn a_decision_recorded_before_any_run_is_live_on_both_peers_surfaces_before_and_
                     "decision d-early | LIVE | s".to_string(),
                 ],
             ),
+            (
+                vec![
+                    "decision d-late | LIVE | s".to_string(),
+                    "decision d-run | LIVE | s".to_string(),
+                    "decision d-early | HISTORICAL: superseded by d-late | s".to_string(),
+                ],
+                vec![
+                    "decision d-late | LIVE | s".to_string(),
+                    "decision d-run | LIVE | s".to_string(),
+                    "decision d-early | HISTORICAL: superseded by d-late | s".to_string(),
+                ],
+            ),
             true,
         ),
-        "both surfaces label a decision recorded before any run live, and still live once a run \
-         started, as nothing supersedes it"
+        "both surfaces label a decision recorded before any run live, still live once a run \
+         started, and historical only once a later decision supersedes it"
     );
 }
 
