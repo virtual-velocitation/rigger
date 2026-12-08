@@ -2209,7 +2209,7 @@ mod tests {
             peer_line(&peer("decision", "", "chose\n  X\tnow ", Label::Live)),
             "decision d1 | LIVE | chose X now"
         );
-        /// A historical finding names its reviewer after its label.
+        /// A historical finding names its reviewer after its label and the label's reason.
         peer_line_names_a_findings_reviewer: assert_eq!(
             peer_line(&peer(
                 "finding",
@@ -2217,18 +2217,46 @@ mod tests {
                 "found y",
                 Label::Historical("superseded by d2".to_string())
             )),
-            "finding f1 | HISTORICAL | by lens:sdet | found y"
+            "finding f1 | HISTORICAL: superseded by d2 | by lens:sdet | found y"
         );
-        /// A lesson's line carries no label column.
-        peer_line_gives_a_lesson_no_provenance: assert_eq!(
+        /// A lesson's line carries its label as a decision's does.
+        peer_line_labels_a_lesson: assert_eq!(
             peer_line(&peer("lesson", "", "learned z", Label::Live)),
-            "lesson l1 | learned z"
+            "lesson l1 | LIVE | learned z"
         );
-        /// A summary past the cap is clipped on a character boundary and marked.
+        /// A summary past the cap is clipped on a character boundary and marked, after the label.
         peer_line_clips_a_long_summary_on_a_character_boundary: assert_eq!(
             peer_line(&peer("lesson", "", &"\u{e9}".repeat(PEER_SUMMARY_BYTES), Label::Live)),
-            format!("lesson l1 | {}...", "\u{e9}".repeat((PEER_SUMMARY_BYTES - 3) / 2))
+            format!("lesson l1 | LIVE | {}...", "\u{e9}".repeat((PEER_SUMMARY_BYTES - 3) / 2))
         );
+    }
+
+    /// THE LINE CARRIES ITS LABEL (spec 145): each `rigger_peers` contract states the line
+    /// [`peer_line`] prints and, directly after it, the rank [`Sidecar::ranked`] gives, LIVE before
+    /// HISTORICAL ahead of this run's records. Its rows: (the contract, its rank text).
+    #[test]
+    fn each_peers_contract_states_the_line_and_its_rank() {
+        let line = "`<kind> <id> | LIVE|HISTORICAL: <reason> | [by <reviewer> | ]<summary>`";
+        let rows = [
+            (
+                prompt_surface::SPAWN_BOUND_RIGGER_PEERS,
+                "your own unit's records, then LIVE before HISTORICAL, then this run's records and \
+                 every lesson, then those naming more of `files`, then the newest, with reviewer \
+                 verdicts last",
+            ),
+            (
+                prompt_surface::LOOKUP_RIGGER_PEERS,
+                "LIVE before HISTORICAL, then this run's records and every lesson, then those \
+                 naming more of `files`, then the newest, with reviewer verdicts last",
+            ),
+        ];
+        for (contract, rank) in rows {
+            let stated = format!("Each record is one line, {line}, best first: {rank}. ");
+            assert!(
+                contract.contains(&stated),
+                "the contract must state `{stated}`; it reads `{contract}`"
+            );
+        }
     }
 
     #[test]
