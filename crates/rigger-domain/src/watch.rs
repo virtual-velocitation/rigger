@@ -807,6 +807,7 @@ mod tests {
             last_event_at: None,
             step_lock_free: true,
             driver_record_left: false,
+            relaunched_driver_output: None,
             wave_liveness_ages: ages,
             dash: DashProbe::NotRecorded,
             run_started_at: None,
@@ -1180,15 +1181,14 @@ mod tests {
     fn a_quiet_store_with_the_step_lock_free_and_every_heartbeat_stale_is_a_dead_driver() {
         let events = positioned(vec![ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"u"}"#)]);
         let now = SystemTime::now();
-        let ages: BTreeMap<String, u64> = [("u/implementer#0".to_string(), 3600u64)]
-            .into_iter()
-            .collect();
+        let ages = every_heartbeat_stale();
         let inputs = WatchInputs {
             run_events: &events,
             now,
             last_event_at: Some(now - Duration::from_secs(4000)),
             step_lock_free: true,
             driver_record_left: false,
+            relaunched_driver_output: None,
             wave_liveness_ages: &ages,
             dash: DashProbe::NotRecorded,
             run_started_at: None,
@@ -1202,69 +1202,127 @@ mod tests {
         assert_eq!(anomalies.len(), 1);
         assert_eq!(anomalies[0].signal, Signal::DeadDriver);
         assert_eq!(anomalies[0].subject, "run");
-        assert_eq!(
-            anomalies[0].detail,
-            "store quiet an hour, no step or run holds the step lock, every heartbeat stale past 30m"
-        );
+        assert_eq!(anomalies[0].detail, QUIET_HOUR);
+    }
+
+    /// One parked heartbeat an hour old: every heartbeat past 30 m.
+    fn every_heartbeat_stale() -> BTreeMap<String, u64> {
+        [("u/implementer#0".to_string(), 3600u64)]
+            .into_iter()
+            .collect()
+    }
+
+    /// The quiet-hour line of the dead-driver conjunction.
+    const QUIET_HOUR: &str =
+        "store quiet an hour, no step or run holds the step lock, every heartbeat stale past 30m";
+
+    /// The `DeadDriver` anomaly of the run that `detect` raises with `detail` at `magnitude`.
+    fn dead_driver(detail: &str, magnitude: u32) -> Anomaly {
+        Anomaly {
+            signal: Signal::DeadDriver,
+            subject: "run".to_string(),
+            magnitude,
+            detail: detail.to_string(),
+        }
     }
 
     /// A driver's record left in the step lock is a dead driver at once, whatever the store's
     /// quiet, while no driver holds the lock and the run is not done: `watch` names what brings it
-    /// back. A held lock is a live driver, and a done run has nothing to bring back. Under an
-    /// operator hold, one no probe ends, the hold is reported in place of a dead driver, the
-    /// record and the hour's quiet included, and with a live driver too: `rigger release`
-    /// relaunches the run it stops.
+    /// back. With no record left, a relaunched driver's output standing in a free lock is a dead
+    /// driver too, at magnitude 1, named by the file holding what it said, ahead of the quiet
+    /// hour and whatever stops the log records; an empty lock with no output is not. A held lock
+    /// is a live driver, and a done run has nothing to bring back. Under an operator hold, one no
+    /// probe ends, the hold is reported in place of a dead driver, the record, the output and the
+    /// hour's quiet included, and with a live driver too: `rigger release` relaunches the run it
+    /// stops.
     #[test]
     fn a_driver_record_left_in_a_free_step_lock_is_a_dead_driver_at_once() {
         let started = || ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"u"}"#);
         let open = positioned(vec![started()]);
         let held = positioned(vec![started(), operator_hold("moving quota")]);
-        let ages = BTreeMap::new();
+        let stopped = positioned(vec![
+            ev(ledger::TYPE_DAG_RECORDED, r#"{"units":["a","b"]}"#),
+            ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"a"}"#),
+            ev(ledger::TYPE_UNIT_ESCALATED, r#"{"id":"a"}"#),
+        ]);
+        let ages = every_heartbeat_stale();
         let now = SystemTime::now();
         let hour_quiet = now - Duration::from_secs(4000);
-        const HELD: &str = "operator - moving quota";
-        // Each row: whether the lock is free, whether a record is left, whether an operator hold
-        // stands, when the run last wrote, and the signal and detail raised.
+        let out = Some(Path::new("/p/.rigger/driver.out"));
+        let held_signal = Anomaly {
+            signal: Signal::PersonHold,
+            subject: "run".to_string(),
+            magnitude: 1,
+            detail: "operator - moving quota".to_string(),
+        };
+        let left_line = dead_driver(DRIVER_RECORD_LEFT, 0);
+        let stopped_line = dead_driver(&stopped_relaunch(Path::new("/p/.rigger/driver.out")), 1);
+        // Each row: whether the lock is free, whether a record is left, the relaunched driver's
+        // output, the run's events, when the run last wrote, and the dead-driver and held
+        // anomalies raised.
         let rows = [
-            (
-                true,
-                true,
-                false,
-                now,
-                Some((Signal::DeadDriver, DRIVER_RECORD_LEFT)),
-            ),
-            (false, true, false, now, None),
-            (true, false, false, now, None),
-            (true, true, true, now, Some((Signal::PersonHold, HELD))),
+            (true, true, None, &open, now, vec![left_line.clone()]),
+            (false, true, None, &open, now, vec![]),
+            (true, false, None, &open, now, vec![]),
+            (true, true, None, &held, now, vec![held_signal.clone()]),
             (
                 true,
                 false,
-                true,
+                None,
+                &held,
                 hour_quiet,
-                Some((Signal::PersonHold, HELD)),
+                vec![held_signal.clone()],
             ),
-            (false, true, true, now, Some((Signal::PersonHold, HELD))),
+            (false, true, None, &held, now, vec![held_signal.clone()]),
+            (true, false, out, &open, now, vec![stopped_line.clone()]),
+            (
+                true,
+                false,
+                out,
+                &open,
+                now,
+                vec![dead_driver(
+                    "relaunched driver: ended before its run did; what it said is in \
+                     /p/.rigger/driver.out",
+                    1,
+                )],
+            ),
+            (true, true, out, &open, now, vec![left_line.clone()]),
+            (false, false, out, &open, now, vec![]),
+            (true, false, out, &held, now, vec![held_signal.clone()]),
+            (
+                true,
+                false,
+                out,
+                &open,
+                hour_quiet,
+                vec![stopped_line.clone()],
+            ),
+            (true, false, out, &stopped, now, vec![stopped_line.clone()]),
+            (
+                true,
+                false,
+                None,
+                &open,
+                hour_quiet,
+                vec![dead_driver(QUIET_HOUR, 0)],
+            ),
         ];
-        for (free, left, is_held, last, raised) in rows {
-            let events = if is_held { &held } else { &open };
+        for (row, (free, left, output, events, last, raised)) in rows.into_iter().enumerate() {
             let inputs = WatchInputs {
                 last_event_at: Some(last),
                 step_lock_free: free,
                 driver_record_left: left,
+                relaunched_driver_output: output,
                 ..empty_inputs(events, &ages)
             };
-            let detail: Vec<(Signal, String)> = detect(&inputs)
+            let dead_or_held: Vec<Anomaly> = detect(&inputs)
                 .into_iter()
                 .filter(|a| matches!(a.signal, Signal::DeadDriver | Signal::PersonHold))
-                .map(|a| (a.signal, a.detail))
                 .collect();
             assert_eq!(
-                detail,
-                raised
-                    .map(|(signal, detail)| (signal, detail.to_string()))
-                    .into_iter()
-                    .collect::<Vec<_>>(),
-                "lock free {free}, record left {left}, operator hold {is_held}"
+                dead_or_held, raised,
+                "row {row}: lock free {free}, record left {left}, output {output:?}"
             );
         }
         let done = positioned(vec![
@@ -1273,6 +1331,7 @@ mod tests {
         ]);
         let inputs = WatchInputs {
             driver_record_left: true,
+            relaunched_driver_output: out,
             ..empty_inputs(&done, &ages)
         };
         assert!(
@@ -1294,6 +1353,7 @@ mod tests {
             // A step or a run holds the lock - not dead, just slow.
             step_lock_free: false,
             driver_record_left: false,
+            relaunched_driver_output: None,
             wave_liveness_ages: &BTreeMap::new(),
             dash: DashProbe::NotRecorded,
             run_started_at: None,
@@ -1366,6 +1426,7 @@ mod tests {
             last_event_at: Some(now - Duration::from_secs(999_999)),
             step_lock_free: true,
             driver_record_left: false,
+            relaunched_driver_output: None,
             wave_liveness_ages: &BTreeMap::new(),
             dash: DashProbe::NotRecorded,
             run_started_at: None,
@@ -1467,6 +1528,7 @@ mod tests {
             last_event_at: None,
             step_lock_free: true,
             driver_record_left: false,
+            relaunched_driver_output: None,
             wave_liveness_ages: &BTreeMap::new(),
             dash: DashProbe::NotServing {
                 pid: None,
@@ -1659,6 +1721,7 @@ mod tests {
             last_event_at: None,
             step_lock_free: true,
             driver_record_left: false,
+            relaunched_driver_output: None,
             wave_liveness_ages: &BTreeMap::new(),
             dash,
             run_started_at: None,
@@ -1692,6 +1755,7 @@ mod tests {
             last_event_at: None,
             step_lock_free: true,
             driver_record_left: false,
+            relaunched_driver_output: None,
             wave_liveness_ages: &BTreeMap::new(),
             dash: DashProbe::NotServing {
                 pid: Some(424_242),
@@ -1744,6 +1808,7 @@ mod tests {
                 last_event_at: None,
                 step_lock_free: true,
                 driver_record_left: false,
+                relaunched_driver_output: None,
                 wave_liveness_ages: &ages,
                 dash: DashProbe::NotServing {
                     pid: Some(424_242),
@@ -1845,6 +1910,7 @@ mod tests {
             last_event_at: None,
             step_lock_free: true,
             driver_record_left: false,
+            relaunched_driver_output: None,
             wave_liveness_ages: &BTreeMap::new(),
             dash: DashProbe::NotRecorded,
             run_started_at: None,
@@ -1880,6 +1946,7 @@ mod tests {
             last_event_at: None,
             step_lock_free: true,
             driver_record_left: false,
+            relaunched_driver_output: None,
             wave_liveness_ages: &BTreeMap::new(),
             dash: DashProbe::NotRecorded,
             run_started_at: None,
@@ -2104,6 +2171,7 @@ mod tests {
             last_event_at: run_events.last().map(|e| e.recorded_at),
             step_lock_free: true,
             driver_record_left: false,
+            relaunched_driver_output: None,
             wave_liveness_ages: &BTreeMap::new(),
             dash: DashProbe::NotRecorded,
             run_started_at: None,
@@ -2145,5 +2213,41 @@ mod tests {
         // The churn count climbed: re-alert.
         assert_eq!(d.step(vec![at(4)]), vec![at(4)]);
         assert!(d.step(vec![at(4)]).is_empty());
+    }
+
+    /// One streaming `Dedup` fed what `detect` raises at each poll prints each dead-driver line
+    /// the first poll it appears, though all three share one signal and subject: the stopped
+    /// line's magnitude 1 differs from the record left's 0, and the quiet hour's 0 differs from
+    /// the stopped line's 1, so a switch either way prints. An unchanged stopped line does not.
+    #[test]
+    fn dedup_prints_each_dead_driver_line_the_first_poll_it_appears() {
+        let events = positioned(vec![ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"u"}"#)]);
+        let ages = every_heartbeat_stale();
+        let now = SystemTime::now();
+        let hour_quiet = now - Duration::from_secs(4000);
+        let output = Path::new("/p/.rigger/driver.out");
+        // Each step: whether a record is left, the relaunched driver's output, when the run last
+        // wrote, and what the dedup prints.
+        let steps = [
+            (true, None, now, vec![dead_driver(DRIVER_RECORD_LEFT, 0)]),
+            (
+                false,
+                Some(output),
+                now,
+                vec![dead_driver(&stopped_relaunch(output), 1)],
+            ),
+            (false, Some(output), now, vec![]),
+            (false, None, hour_quiet, vec![dead_driver(QUIET_HOUR, 0)]),
+        ];
+        let mut dedup = Dedup::new();
+        for (step, (left, relaunched, last, printed)) in steps.into_iter().enumerate() {
+            let inputs = WatchInputs {
+                last_event_at: Some(last),
+                driver_record_left: left,
+                relaunched_driver_output: relaunched,
+                ..empty_inputs(&events, &ages)
+            };
+            assert_eq!(dedup.step(detect(&inputs)), printed, "step {step}");
+        }
     }
 }
