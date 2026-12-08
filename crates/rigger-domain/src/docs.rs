@@ -2272,11 +2272,6 @@ mod tests {
     #[test]
     fn the_skills_route_a_run_stopped_on_a_spec_defect_through_critique_then_relaunch() {
         let ctx = sentinel_ctx();
-        let registry = skill_registry();
-        let body = |name: &str| {
-            let entry = registry.iter().find(|e| e.name == name).unwrap();
-            crate::wave::normalize_ws(&entry.body.render(&ctx))
-        };
         for (name, wanted) in [
             (
                 "rigger-resume-a-run",
@@ -2298,7 +2293,34 @@ mod tests {
             ),
         ] {
             let wanted = crate::wave::normalize_ws(wanted);
-            assert!(body(name).contains(&wanted), "{name} must say {wanted:?}");
+            let body = crate::wave::normalize_ws(&skill_body(name, &ctx));
+            assert!(body.contains(&wanted), "{name} must say {wanted:?}");
+        }
+    }
+
+    /// Spec 148: `rigger-resume-a-run` says what `rigger watch` names for each kind of dead
+    /// driver, what to do about a relaunched driver that ended before its run did, and no longer
+    /// says every dead driver is brought back by `rigger status`.
+    #[test]
+    fn the_resume_skill_says_what_watch_names_of_a_dead_driver() {
+        let name = "rigger-resume-a-run";
+        let body = crate::wave::normalize_ws(&skill_body(name, &sentinel_ctx()));
+        for (text, held) in [
+            ("relaunched driver that ended before its run did", true),
+            ("read that file whole and act on what it names", true),
+            ("a refusal names its own remedy", true),
+            ("a spec defect as the paragraph on spec defects says", true),
+            (
+                "relaunch the driver as the next paragraph says, without `--fresh`",
+                true,
+            ),
+            ("which `rigger status` and `rigger watch` name", true),
+            (
+                "it names the dead driver and `rigger status` as what brings it back",
+                false,
+            ),
+        ] {
+            assert_eq!(body.contains(text), held, "{name} holds {text:?}");
         }
     }
 
