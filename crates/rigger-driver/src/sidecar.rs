@@ -98,13 +98,19 @@ pub trait Peer: DeserializeOwned {
     /// carries more.
     const ATTRS: fn(&Self) -> Vec<(&'static str, &str)> = |r| vec![("summary", (Self::SUMMARY)(r))];
 
+    /// The record of this kind `e` holds: its body decoded when it is of [`Self::EVENT_TYPE`],
+    /// `None` for an event of another type or a body that does not decode.
+    fn decode(e: &Event) -> Option<Self> {
+        if e.type_ != Self::EVENT_TYPE {
+            return None;
+        }
+        serde_json::from_slice(&e.data).ok()
+    }
+
     /// Every record of this kind in `seen`, in stream order - each matching event's body
-    /// decoded, an undecodable one skipped.
+    /// decoded ([`Self::decode`]), an undecodable one skipped.
     fn collect(seen: &[Event]) -> Vec<Self> {
-        seen.iter()
-            .filter(|e| e.type_ == Self::EVENT_TYPE)
-            .filter_map(|e| serde_json::from_slice(&e.data).ok())
-            .collect()
+        seen.iter().filter_map(Self::decode).collect()
     }
 }
 
@@ -147,10 +153,12 @@ fn about_and_file<'a>(about: &'a [String], file: &'a Option<String>) -> Vec<&'a 
 /// What a peer record reads as (spec 145): LIVE, or HISTORICAL with the reason the log's
 /// recorded evidence gives, the rules checked in this order. The reason is `superseded by <id>`
 /// when a DecisionMade recorded after the record, obligation or not, names its id in a string
-/// `supersedes`, `<id>` being the earliest such decision's, whichever run recorded the record. It
-/// is `recorded before this run` when the record is a finding recorded before the read's
-/// `RunStarted`; a decision or a lesson takes no label by its run, and a read holding no
-/// `RunStarted` labels nothing by this rule.
+/// `supersedes`, `<id>` being the earliest such decision's, whichever run recorded the record.
+/// Failing that, it is `restated later` when a decision, lesson or finding recorded after the
+/// record, obligation or not, carries its id in its own `id` field. Failing both, it is `recorded
+/// before this run` when the record is a finding recorded before the read's `RunStarted`; a
+/// decision or a lesson takes no label by its run, and a read holding no `RunStarted` labels
+/// nothing by this rule. An empty id is never evidence.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Label {
     Live,
@@ -159,33 +167,40 @@ pub enum Label {
 
 /// The evidence one read holds against its records, gathered over the whole read before
 /// obligations leave it ([`Sidecar::read`]): for each id, every DecisionMade whose `supersedes`
-/// names it, as that decision's [`Event::position`] and own id; and the position of the read's
-/// `RunStarted`, the latest one, the boundary [`run::current_run`] folds to, `None` when the read
-/// holds none.
+/// names it, as that decision's [`Event::position`] and own id; for each id, the position of the
+/// latest record carrying it in its own `id` field; and the position of the read's `RunStarted`,
+/// the latest one, the boundary [`run::current_run`] folds to, `None` when the read holds none.
 #[derive(Default)]
 struct Evidence {
     superseders: HashMap<String, Vec<(Position, String)>>,
+    carriers: HashMap<String, Position>,
     run_started: Option<Position>,
 }
 
 impl Evidence {
-    /// The evidence `read`, in position order, holds. A DecisionMade counts only when it decodes
-    /// as a [`PeerDecision`] and its own id is not empty; its `supersedes` names an id only when it
-    /// is a string [`contextgraph::superseded`] admits, and any other value names nothing.
+    /// The evidence `read`, in position order, holds. A record counts only when it decodes as its
+    /// kind's peer type ([`Peer::decode`]) and its own id is not empty; a DecisionMade's
+    /// `supersedes` names an id only when it is a string [`contextgraph::superseded`] admits, and
+    /// any other value names nothing.
     fn gather(read: &[Event]) -> Self {
         let run_started = run::current_run(read)
             .first()
             .filter(|e| e.type_ == run::TYPE_RUN_STARTED)
             .map(|e| e.position);
         let mut superseders: HashMap<String, Vec<(Position, String)>> = HashMap::new();
+        let mut carriers = HashMap::new();
         for e in read {
-            if e.type_ != contextgraph::TYPE_DECISION_MADE {
-                continue;
-            }
-            let Ok(decision) = serde_json::from_slice::<PeerDecision>(&e.data) else {
+            let Some(id) = carried_id::<PeerDecision>(e)
+                .or_else(|| carried_id::<PeerLesson>(e))
+                .or_else(|| carried_id::<PeerFinding>(e))
+            else {
                 continue;
             };
-            if decision.id.is_empty() {
+            if id.is_empty() {
+                continue;
+            }
+            carriers.insert(id.clone(), e.position);
+            if e.type_ != PeerDecision::EVENT_TYPE {
                 continue;
             }
             let payload: serde_json::Value = serde_json::from_slice(&e.data).unwrap_or_default();
@@ -199,18 +214,20 @@ impl Evidence {
             superseders
                 .entry(named.to_string())
                 .or_default()
-                .push((e.position, decision.id));
+                .push((e.position, id));
         }
         Evidence {
             superseders,
+            carriers,
             run_started,
         }
     }
 
-    /// The [`Label`] of the record of `id` that `record` holds: HISTORICAL when a decision
-    /// recorded after it supersedes its id, naming the earliest, so a decision naming its own id
-    /// supersedes only its earlier records; else HISTORICAL when it is a finding whose position is
-    /// before the read's `RunStarted`; LIVE otherwise.
+    /// The [`Label`] of the record of `id` that `record` holds, by [`Label`]'s rules in their
+    /// order: HISTORICAL when a decision recorded after it supersedes its id, naming the earliest,
+    /// so a decision naming its own id supersedes only its earlier records; else HISTORICAL when
+    /// a record recorded after it carries its id; else HISTORICAL when it is a finding whose
+    /// position is before the read's `RunStarted`; LIVE otherwise.
     fn label(&self, id: &str, record: &Event) -> Label {
         let superseder = self
             .superseders
@@ -222,6 +239,13 @@ impl Evidence {
         if let Some((_, by)) = superseder {
             return Label::Historical(format!("superseded by {by}"));
         }
+        if self
+            .carriers
+            .get(id)
+            .is_some_and(|at| *at > record.position)
+        {
+            return Label::Historical("restated later".to_string());
+        }
         if record.type_ == PeerFinding::EVENT_TYPE
             && self.run_started.is_some_and(|at| record.position < at)
         {
@@ -229,6 +253,11 @@ impl Evidence {
         }
         Label::Live
     }
+}
+
+/// The id `e` carries in its own `id` field when it decodes as a record of kind `T`.
+fn carried_id<T: Peer>(e: &Event) -> Option<String> {
+    T::decode(e).map(|r| (T::ID)(&r).to_string())
 }
 
 /// Whether `e` is ceremony: a decision recorded as review bookkeeping rather than as a ruling
@@ -303,8 +332,9 @@ impl Sidecar {
     /// Read the peer records of the current run on `stream`, leaving out every obligation
     /// ([`obligations::is_obligation`], spec 138): what is owed is the operator's ledger, never a
     /// peer's decision. One pass first gathers the evidence each record's [`Label`] reads over the
-    /// whole read, obligations included, so an obligation's `supersedes` is evidence, together with
-    /// the position of the read's latest `RunStarted`; every before and after it compares is an
+    /// whole read, obligations included, so an obligation's `supersedes` and its id are evidence:
+    /// the superseding decisions' positions, the latest position of each id's carrier, and the
+    /// position of the read's latest `RunStarted`; every before and after it compares is an
     /// [`Event::position`], never an index into the read, which leaving obligations out makes
     /// shorter.
     pub fn read(store: &dyn EventStore, stream: &str) -> Result<Self, eventstore::Error> {
@@ -423,10 +453,7 @@ impl Sidecar {
     /// its [`Rank`].
     fn rank_into<T: Peer>(&self, context: &RankContext, ranked: &mut Vec<(Rank, RankedPeer)>) {
         for (at, e) in self.seen.iter().enumerate() {
-            if e.type_ != T::EVENT_TYPE {
-                continue;
-            }
-            let Ok(record) = serde_json::from_slice::<T>(&e.data) else {
+            let Some(record) = T::decode(e) else {
                 continue;
             };
             let named = files_named(&context.scope, (T::SCOPE)(&record));
@@ -473,7 +500,7 @@ mod tests {
     /// 200,000 ledger entries and two superseded runs before the boundary, one read costs exactly
     /// the run's events plus the typed carry-over, and still surfaces every run's decisions,
     /// lessons and findings, each decision and lesson LIVE whichever run recorded it, as no record
-    /// supersedes another.
+    /// supersedes or restates another.
     #[test]
     fn the_sidecar_reads_the_run_from_its_boundary_and_the_carry_over_by_type() {
         let inner = Store::open(":memory:").unwrap();
@@ -840,8 +867,8 @@ mod tests {
     }
 
     /// Asserts [`ranked_ids`] over `files` for `caller` is `expected`, every id LIVE, `d-prior` and
-    /// the lesson `l-a` included, as no record supersedes another and every finding follows the
-    /// run's `RunStarted`.
+    /// the lesson `l-a` included, as no record supersedes or restates another and every finding
+    /// follows the run's `RunStarted`.
     fn assert_ranked(files: &[&str], caller: Option<&str>, expected: &[&str]) {
         let expected: Vec<(String, Label)> = expected
             .iter()

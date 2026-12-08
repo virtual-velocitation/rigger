@@ -518,12 +518,15 @@ inside the run that superseded it.
 
 **Fix.** Each record in `rigger peers` output is labelled on the log's evidence. A record
 reads **historical** when a later decision's `supersedes` names its id, with the reason
-`superseded by <id>` naming the earliest such decision. Failing that, a finding, the
-review of one run's diff, reads **historical** when it was recorded before the read's
-`RunStarted`, with the reason `recorded before this run`. Every other record reads
-**live**. A lesson is labelled on the same evidence as a decision or a finding, and
-neither a decision nor a lesson takes a label by its run. Grounding still includes cross-run decisions by default (§2.2); the label makes their
-standing legible instead of alarming.
+`superseded by <id>` naming the earliest such decision. Failing that, it reads
+**historical** when a later decision, lesson or finding carries its id in its own `id`
+field, with the reason `restated later`. Failing both, a finding, the review of one run's
+diff, reads **historical** when it was recorded before the read's `RunStarted`, with the
+reason `recorded before this run`. The rules are checked in that order, and every other
+record reads **live**. A lesson is labelled on the same evidence as a decision, and
+neither a decision nor a lesson takes a label by its run. Grounding still includes
+cross-run decisions by default (§2.2); the label makes their standing legible instead of
+alarming.
 
 _Code:_ the label and the evidence it reads (`crates/rigger-driver/src/sidecar.rs`).
 
