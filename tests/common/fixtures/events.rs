@@ -166,7 +166,7 @@ fn owed() -> serde_json::Value {
 }
 
 /// A `DecisionMade` carrying `body`.
-fn decision(body: serde_json::Value) -> Event {
+pub fn decision(body: serde_json::Value) -> Event {
     ev_value(rigger::contextgraph::TYPE_DECISION_MADE, body)
 }
 
@@ -176,7 +176,7 @@ fn lesson(body: serde_json::Value) -> Event {
 }
 
 /// Lens `lens`'s `ReviewFinding` `id`, summarized `s` and about no file.
-fn lens_finding(id: &str) -> Event {
+pub fn lens_finding(id: &str) -> Event {
     ev_value(
         rigger::contextgraph::TYPE_REVIEW_FINDING,
         serde_json::json!({"id": id, "by": "lens", "summary": "s"}),

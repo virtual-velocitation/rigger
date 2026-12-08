@@ -1095,23 +1095,14 @@ mod tests {
     /// The read is built by hand, as a store's run read starts at its last `RunStarted`.
     #[test]
     fn a_read_holding_two_run_started_takes_the_latest_as_its_boundary() {
-        use crate::test_support::{ev_at, run_started};
-        let finding = |pos, id: &str| {
-            let body = serde_json::json!({"id": id, "by": "lens", "summary": "s"});
-            ev_at(pos, contextgraph::TYPE_REVIEW_FINDING, body)
-        };
-        let started = |pos, run: &str| {
-            let mut e = run_started(run, &[]);
-            e.position = pos;
-            e
-        };
-        let read = vec![
-            finding(1, "f-1"),
-            started(2, "r1"),
-            finding(3, "f-2"),
-            started(4, "r2"),
-            finding(5, "f-3"),
-        ];
+        use crate::test_support::{lens_finding, positioned, run_started};
+        let read = positioned(vec![
+            lens_finding("f-1"),
+            run_started("r1", &[]),
+            lens_finding("f-2"),
+            run_started("r2", &[]),
+            lens_finding("f-3"),
+        ]);
         let before_this_run = || Label::Historical("recorded before this run".to_string());
         let sidecar = Sidecar {
             evidence: Evidence::gather(&read),
@@ -1197,13 +1188,8 @@ mod tests {
     /// below its position here, reads the first record LIVE and fails.
     #[test]
     fn a_record_restated_inside_one_run_reads_historical_restated_later() {
-        let d_run = || {
-            stamped(
-                contextgraph::TYPE_DECISION_MADE,
-                serde_json::json!({"id": "d-run", "summary": "s"}),
-                &[],
-            )
-        };
+        let d_run =
+            || crate::test_support::decision(serde_json::json!({"id": "d-run", "summary": "s"}));
         let expected = [
             ("decision", "d-run".to_string(), Label::Live),
             (
