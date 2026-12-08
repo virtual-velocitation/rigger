@@ -17219,8 +17219,9 @@ fn a_relaunch_inside_its_grace_reads_as_a_live_driver() {
 
 /// WATCH READS THE OUTPUT INSIDE ITS ONE TAKE: over a free, empty step lock, `rigger watch --once`
 /// raises the dead-driver line holding the very line `rigger status` prints of a relaunched driver
-/// that ended, while `driver.out` holds something; an empty `driver.out` raises nothing, since the
-/// run is minutes old and the quiet hour cannot fire, and neither does a step lock a driver holds.
+/// that ended, while `driver.out` holds something, one byte included; an empty `driver.out` raises
+/// nothing, since the run is minutes old and the quiet hour cannot fire, and neither does a step
+/// lock a driver holds.
 #[test]
 fn watch_names_a_relaunched_driver_that_ended_with_the_line_status_prints() {
     for (case, said, held, stopped) in [
@@ -17231,6 +17232,7 @@ fn watch_names_a_relaunched_driver_that_ended_with_the_line_status_prints() {
             1,
         ),
         ("driver.out empty", "", false, 0),
+        ("driver.out holding one byte", "\n", false, 1),
         (
             "driver.out holding a line under a held step lock",
             "a relaunched driver's last line\n",
