@@ -904,7 +904,8 @@ pub const PEER_SUMMARY_BYTES: usize = 480;
 /// The shared core of `rigger_peers` (the MCP tool) and `rigger peers` (the CLI): the peers'
 /// decisions, lessons AND review findings scoped to `files` (empty = all), ranked for the spawn
 /// `caller` ([`Sidecar::ranked`]: ceremony last, the caller's own unit first, then LIVE records
-/// before HISTORICAL ones, then those naming more of `files`, then the newest), EXACTLY as the
+/// before HISTORICAL ones, then this run's records and every lesson, then those naming more of
+/// `files`, then the newest), EXACTLY as the
 /// MCP tool returns them - `{"records": [...]}`, one [`peer_line`] each, best first. Both paths
 /// call this so the CLI and the MCP surface stay identical. The records kept are the best-ranked
 /// prefix under ONE budget for the whole reply, [`PEERS_REPLY_BUDGET_BYTES`], taken through the

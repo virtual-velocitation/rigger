@@ -33284,10 +33284,10 @@ fn both_peer_surfaces_label_a_record_a_later_record_restates_historical() {
         "decision  | LIVE | s",
         "decision d-about | LIVE | s",
         "decision d-gov | LIVE | s",
+        "lesson l-by-decision | s",
         "finding f-x | HISTORICAL | by lens | s",
         "decision d-both | HISTORICAL | s",
         "decision d-by-owed | HISTORICAL | s",
-        "lesson l-by-decision | s",
         "decision d-by-lesson | HISTORICAL | s",
     ];
     assert_eq!(

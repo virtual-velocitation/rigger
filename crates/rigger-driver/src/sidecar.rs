@@ -246,12 +246,16 @@ impl Evidence {
         {
             return Label::Historical("restated later".to_string());
         }
-        if record.type_ == PeerFinding::EVENT_TYPE
-            && self.run_started.is_some_and(|at| record.position < at)
-        {
+        if record.type_ == PeerFinding::EVENT_TYPE && self.before_this_run(record) {
             return Label::Historical("recorded before this run".to_string());
         }
         Label::Live
+    }
+
+    /// Whether `record`'s position is before the read's `RunStarted`; false when the read holds
+    /// none.
+    fn before_this_run(&self, record: &Event) -> bool {
+        self.run_started.is_some_and(|at| record.position < at)
     }
 }
 
@@ -309,7 +313,11 @@ struct Rank {
     /// The calling unit's own records rank first.
     other_unit: bool,
     /// A HISTORICAL record ([`Label::Historical`]) ranks below every LIVE one.
-    superseded: bool,
+    historical: bool,
+    /// A decision or finding recorded before the read's `RunStarted` ranks below this run's
+    /// records; a lesson ranks as this run's record does, whichever run recorded it, and a read
+    /// holding no `RunStarted` ranks no record here.
+    earlier_run: bool,
     /// A record naming more of the passed files ranks higher.
     files_named: Reverse<usize>,
     /// The newer record ranks higher.
@@ -432,8 +440,9 @@ impl Sidecar {
     /// Every decision, lesson and finding scoped to `files` as [`Self::peers_for`] scopes them,
     /// ranked best first for the spawn `caller` (`None` when the caller is no spawn): ceremony
     /// last ([`is_ceremony`], and every finding marked as a sign-off), then the caller's own unit's
-    /// records first, then LIVE records before HISTORICAL ones ([`Label`]), then those naming more
-    /// of `files`, then the newest. A reader that keeps a prefix of this list keeps the most
+    /// records first, then LIVE records before HISTORICAL ones ([`Label`]), then this run's records
+    /// and every lesson before a decision or finding recorded before the read's `RunStarted`,
+    /// then those naming more of `files`, then the newest. A reader that keeps a prefix of this list keeps the most
     /// relevant records.
     pub fn ranked(&self, files: &[String], caller: Option<&str>) -> Vec<RankedPeer> {
         let scope: HashSet<&str> = files.iter().map(|f| referenced_id(f)).collect();
@@ -466,7 +475,9 @@ impl Sidecar {
             let rank = Rank {
                 ceremony: is_ceremony(e) || (T::SIGN_OFF)(&record),
                 other_unit: !own,
-                superseded: matches!(label, Label::Historical(_)),
+                historical: matches!(label, Label::Historical(_)),
+                earlier_run: T::EVENT_TYPE != PeerLesson::EVENT_TYPE
+                    && self.evidence.before_this_run(e),
                 files_named: Reverse(named),
                 at: Reverse(at),
             };
@@ -1068,6 +1079,7 @@ mod tests {
             ("decision", "", Label::Live),
             ("decision", "d-about", Label::Live),
             ("decision", "d-gov", Label::Live),
+            ("lesson", "l-by-decision", restated()),
             ("finding", "f-x", restated()),
             (
                 "decision",
@@ -1075,7 +1087,6 @@ mod tests {
                 Label::Historical("superseded by s-both".to_string()),
             ),
             ("decision", "d-by-owed", restated()),
-            ("lesson", "l-by-decision", restated()),
             ("decision", "d-by-lesson", restated()),
         ]
         .into_iter()
