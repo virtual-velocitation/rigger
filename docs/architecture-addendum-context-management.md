@@ -420,7 +420,8 @@ force-graph / community-detection — maps onto rigger's grounding provenance.
   from a graph node back to the log fact that created it.
 - **Filters: tier · time · run · project.** Toggle `EXTRACTED`/`INFERRED`/`AMBIGUOUS`; show or
   hide superseded edges to TIME-TRAVEL (§6.4 — "what did the graph know at run A"); filter by
-  run (live vs historical, spec 21 u3); and — the invariant — always one project (§2.2).
+  run (the run each node is attributed to, the attribution `rigger reset --runs` prunes by,
+  spec 21 u2); and — the invariant — always one project (§2.2).
 - **Grounding overlay.** For an in-flight unit, overlay the subgraph that actually seeded its
   prompt beside the current-blocker line (spec 19a) — so an operator sees WHAT an agent was
   grounded on next to WHY it is stuck.
@@ -453,7 +454,7 @@ Mockup — a new panel in the existing dash:
 
 _Code:_ `crates/rigger-dash/src/dash.rs` + `crates/rigger-dash/src/dash.html` (a new KG panel + a read-only
 `/api/graph?seed=&depth=&tier=` endpoint over the projection), reusing the `subgraph` traversal
-and confidence tiers from §6 and the live/historical labels from spec 21.
+and confidence tiers from §6 and the run attribution from spec 21 (`run::run_attribution`).
 
 ---
 
