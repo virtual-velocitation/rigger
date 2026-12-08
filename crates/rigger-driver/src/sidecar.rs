@@ -1027,14 +1027,14 @@ mod tests {
         }
     }
 
-    /// `events` appended to a fresh store, read back and ranked with no files and no caller, as
+    /// `events` appended to a fresh store, read back and ranked over `files` with no caller, as
     /// `(noun, id, label)` triples.
-    fn labelled(events: &[Event]) -> Vec<(&'static str, String, Label)> {
+    fn labelled(events: &[Event], files: &[String]) -> Vec<(&'static str, String, Label)> {
         let store = Store::open(":memory:").unwrap();
         store.append("run", ExpectedRevision::Any, events).unwrap();
         Sidecar::read(&store, "run")
             .unwrap()
-            .ranked(&[], None)
+            .ranked(files, None)
             .into_iter()
             .map(|p| (p.noun, p.id, p.label))
             .collect()
@@ -1081,7 +1081,66 @@ mod tests {
         .into_iter()
         .map(|(noun, id, label)| (noun, id.to_string(), label))
         .collect();
-        assert_eq!(labelled(&crate::test_support::restating_log()), expected);
+        assert_eq!(
+            labelled(&crate::test_support::restating_log(), &[]),
+            expected
+        );
+    }
+
+    /// THE RUN BOUNDARY RANKS BELOW THE LABEL (spec 145): over a read with no ceremony and no
+    /// calling unit, ranked over a.rs and b.rs. Before the run's `RunStarted`: lesson `l-two` and
+    /// decision `d-two`, each naming both files, and finding `f-old` on a.rs, which rule (c)
+    /// labels; after it: decision `d-one` on a.rs, directly after the `RunStarted`, decision
+    /// `h-late` naming both files, and `s-late` on a.rs, which supersedes `h-late`. Every
+    /// HISTORICAL record ranks below every LIVE one, `h-late`, recorded after the `RunStarted`,
+    /// included, so a rank ordering by run before the label fails; the earlier-run LIVE `d-two`
+    /// ranks below `d-one`, though it names more of the files, so a rank blind to the run fails;
+    /// and the earlier-run lesson `l-two` ranks above `d-one`, so a rank counting a lesson's run
+    /// fails.
+    #[test]
+    fn the_run_boundary_ranks_below_the_label() {
+        use serde_json::json;
+        let decision =
+            |body: serde_json::Value| stamped(contextgraph::TYPE_DECISION_MADE, body, &[]);
+        let events = [
+            stamped(
+                contextgraph::TYPE_LESSON_LEARNED,
+                json!({"id": "l-two", "summary": "s", "about": ["a.rs", "b.rs"]}),
+                &[],
+            ),
+            decision(json!({"id": "d-two", "summary": "s", "governs": ["a.rs", "b.rs"]})),
+            stamped(
+                contextgraph::TYPE_REVIEW_FINDING,
+                json!({"id": "f-old", "by": "lens", "summary": "s", "about": ["a.rs"]}),
+                &[],
+            ),
+            crate::test_support::run_started("r1", &[]),
+            decision(json!({"id": "d-one", "summary": "s", "governs": ["a.rs"]})),
+            decision(json!({"id": "h-late", "summary": "s", "governs": ["a.rs", "b.rs"]})),
+            decision(json!({"id": "s-late", "summary": "s", "governs": ["a.rs"],
+                            "supersedes": "h-late"})),
+        ];
+        let expected: Vec<(&str, String, Label)> = [
+            ("lesson", "l-two", Label::Live),
+            ("decision", "s-late", Label::Live),
+            ("decision", "d-one", Label::Live),
+            ("decision", "d-two", Label::Live),
+            (
+                "decision",
+                "h-late",
+                Label::Historical("superseded by s-late".to_string()),
+            ),
+            (
+                "finding",
+                "f-old",
+                Label::Historical("recorded before this run".to_string()),
+            ),
+        ]
+        .into_iter()
+        .map(|(noun, id, label)| (noun, id.to_string(), label))
+        .collect();
+        let files = ["a.rs".to_string(), "b.rs".to_string()];
+        assert_eq!(labelled(&events, &files), expected);
     }
 
     crate::test_cases! {
