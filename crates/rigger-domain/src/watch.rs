@@ -18,8 +18,9 @@
 //! `watch_poll`) does the I/O: one read of the run stream, whose current run's slice feeds
 //! every store input but the open obligations (store integrity included) and whose whole read
 //! the open obligations fold over, the age bound the workflow's `defaults:` declares, the step
-//! lock, liveness-marker ages, the dash probe and the run tip's CI - then hands the resolved
-//! facts in here.
+//! lock and, inside its one take, the driver's record left in it and the relaunched driver's
+//! output file, liveness-marker ages, the dash probe and the run tip's CI - then hands the
+//! resolved facts in here.
 //!
 //! The five signal NAMES below are pinned verbatim against `rigger-watch-a-run`
 //! (spec 69, criterion 1's own headline test, `watch_a_run_names_all_five_signals_

@@ -317,8 +317,8 @@ impl KeptRecord {
     /// Record this driver: started in `cwd` against the store at `dir` with `parsed`, driving
     /// `run`. A driver a relaunch of the same run started carries when that relaunch was made; a
     /// driver started by hand removes what an earlier relaunched driver said, so `rigger status`
-    /// stops saying a relaunched driver ended once that driver is gone. A record that cannot be
-    /// written is said on stderr; the run drives on, unrelaunchable.
+    /// and `rigger watch` stop saying a relaunched driver ended once that driver is gone. A
+    /// record that cannot be written is said on stderr; the run drives on, unrelaunchable.
     pub(super) fn keep(&self, parsed: &RunArgs, cwd: &Path, dir: &Path, run: &str) {
         let started_by_hand = self
             .prior
@@ -724,24 +724,33 @@ fn unrelaunched_release(path: &Path) -> Option<String> {
     ))
 }
 
-/// What `rigger status` says of a relaunched driver that ended before its run did: the file its
-/// output went to, while that file holds something, no driver holds the step lock under
-/// `rigger_dir`, no relaunch is still starting ([`a_relaunch_is_starting`]) and the run is not
-/// `done`; `None` otherwise.
-pub(crate) fn stopped_relaunch_line(rigger_dir: &Path, done: bool) -> Option<String> {
+/// The file under `rigger_dir` a relaunched driver's output went to, while it holds something;
+/// `None` while it is missing, empty or unreadable. `rigger status` ([`stopped_relaunch_line`])
+/// and `rigger watch` read a driver as ended from it only once their take of the step lock has
+/// succeeded, so a driver that holds the lock is never read as ended.
+pub(crate) fn relaunched_driver_output(rigger_dir: &Path) -> Option<PathBuf> {
     let output = rigger_dir.join(DRIVER_OUTPUT_FILE);
-    if done || std::fs::metadata(&output).map_or(true, |m| m.len() == 0) {
+    std::fs::metadata(&output)
+        .is_ok_and(|m| m.len() > 0)
+        .then_some(output)
+}
+
+/// What `rigger status` says of a relaunched driver that ended before its run did
+/// ([`watch::stopped_relaunch`], the line `rigger watch` raises too): the file its output went
+/// to, while the run is not `done`, that file holds something ([`relaunched_driver_output`]), no
+/// driver holds the step lock under `rigger_dir` and no relaunch is still starting
+/// ([`a_relaunch_is_starting`]); `None` otherwise.
+pub(crate) fn stopped_relaunch_line(rigger_dir: &Path, done: bool) -> Option<String> {
+    if done {
         return None;
     }
+    let output = relaunched_driver_output(rigger_dir)?;
     let lock = HeldLock::try_take(&rigger_dir.join("step.lock")).ok()??;
     if a_relaunch_is_starting(rigger_dir) {
         return None;
     }
     drop(lock);
-    Some(format!(
-        "relaunched driver: ended before its run did; what it said is in {}",
-        output.display()
-    ))
+    Some(watch::stopped_relaunch(&output))
 }
 
 /// Remove the relaunched driver's output under `rigger_dir`, `rigger reset --runs`'s reap of
