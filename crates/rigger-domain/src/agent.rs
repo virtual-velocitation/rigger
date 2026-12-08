@@ -721,8 +721,8 @@ pub fn classify_failure(
         .unwrap_or(AgentFailure::Unknown)
 }
 
-/// Sentinel embedding an [`AgentFailure`] class into a driver [`Error`] message so "the
-/// port returns the class as data" (Design, FAILURE CLASS) without widening
+/// Sentinel embedding an [`AgentFailure`] class into a driver [`Error`] message so the
+/// interface returns the class as data (spec 104 Design, FAILURE CLASS) without widening
 /// `AgentDriver::spawn`'s `Result<AgentResult, Error>` signature - the SAME control-
 /// character-sentinel idiom [`PARKED_MARKER`] already establishes, reused rather than a
 /// second, parallel convention. `\u{2}` (STX) never appears in ordinary error prose.

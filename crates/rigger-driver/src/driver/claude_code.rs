@@ -1176,8 +1176,8 @@ impl Driver<'_> {
     }
 
     /// End a launch as a FAULT (spec 104 THE LAUNCH: "at exit it closes the record with
-    /// `ended: ... fault ...` and the class"; FAILURE CLASS: "the port returns the class as
-    /// data"): close the launch record `fault` under `class`, and return the classed `Error`
+    /// `ended: ... fault ...` and the class"; FAILURE CLASS: the interface returns the class
+    /// as data): close the launch record `fault` under `class`, and return the classed `Error`
     /// through the interface. The ONE ending both fault shapes share - a session that ended with no
     /// result ([`Driver::classify_no_result`]) and a session whose `rigger` MCP server did not
     /// connect ([`Driver::stop_for_launch_fault`]).

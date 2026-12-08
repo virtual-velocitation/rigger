@@ -55,7 +55,7 @@ use source_audit::{
 /// crates whose ring is less than or equal to its own.
 const RINGS: &[(&str, u8)] = &[
     ("rigger-domain", 1),
-    ("rigger-ports", 1),
+    ("rigger-interfaces", 1),
     ("rigger-conductor", 2),
     ("rigger-store-sqlite", 3),
     ("rigger-graph-sqlite", 3),

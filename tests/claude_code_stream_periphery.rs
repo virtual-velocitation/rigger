@@ -3106,7 +3106,7 @@ const RESUME_ENDING_AGENT: &str = "claude-code-resume-ending-agent.sh";
 const RESUMED_SPAWN: &str = "u105-resume/implementer#1";
 
 /// What the host's failure text for [`RESUMED_SPAWN`] opens with.
-const PORT_PREFIX: &str = "claude_code driver: \"u105-resume/implementer#1\": ";
+const INTERFACE_PREFIX: &str = "claude_code driver: \"u105-resume/implementer#1\": ";
 
 /// The interface's failure for [`RESUMED_SPAWN`] when a session ended with no result and nothing on
 /// stderr.
@@ -3331,7 +3331,7 @@ fn fresh_answer_on_record() -> Vec<(String, String, bool)> {
 
 /// The liveness fault THE STOP leaves on the run log for a launch silent past [`SILENCE_BOUND`].
 fn liveness_fault_on_record() -> Vec<(String, String, bool)> {
-    let message = SILENCE_FAILURE.strip_prefix(PORT_PREFIX).unwrap();
+    let message = SILENCE_FAILURE.strip_prefix(INTERFACE_PREFIX).unwrap();
     vec![(String::new(), message.to_string(), true)]
 }
 
@@ -3956,7 +3956,7 @@ fn a_hold_read_that_fails_launches_nothing_fresh_and_masks_no_failure() {
     let uncounted = "failed closes not counted: event store: the run read failed";
     let stopping = format!(
         "stream: {}",
-        SILENCE_FAILURE.strip_prefix(PORT_PREFIX).unwrap()
+        SILENCE_FAILURE.strip_prefix(INTERFACE_PREFIX).unwrap()
     );
     let rows = [
         Row {
