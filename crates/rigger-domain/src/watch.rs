@@ -1356,17 +1356,25 @@ mod tests {
             ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"u"}"#),
             ev(ledger::TYPE_UNIT_INTEGRATED, r#"{"id":"u","commit":"c"}"#),
         ]);
-        let inputs = WatchInputs {
-            driver_record_left: true,
-            relaunched_driver_output: out,
-            ..empty_inputs(&done, &ages)
-        };
-        assert!(
-            detect(&inputs)
-                .iter()
-                .all(|a| a.signal != Signal::DeadDriver),
-            "a run with nothing left to drive raises no dead driver"
-        );
+        // A run with nothing left to drive raises no dead driver, by a record left in the free
+        // lock or by a relaunched driver's output standing there. Each row: whether a record is
+        // left, and the relaunched driver's output.
+        for (left, output) in [(true, None), (true, out), (false, out)] {
+            let inputs = WatchInputs {
+                driver_record_left: left,
+                relaunched_driver_output: output,
+                ..empty_inputs(&done, &ages)
+            };
+            let dead: Vec<Anomaly> = detect(&inputs)
+                .into_iter()
+                .filter(|a| a.signal == Signal::DeadDriver)
+                .collect();
+            assert_eq!(
+                dead,
+                vec![],
+                "done run: record left {left}, output {output:?}"
+            );
+        }
     }
 
     #[test]
