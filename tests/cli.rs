@@ -17217,6 +17217,69 @@ fn a_relaunch_inside_its_grace_reads_as_a_live_driver() {
     }
 }
 
+/// WATCH READS THE OUTPUT INSIDE ITS ONE TAKE: over a free, empty step lock, `rigger watch --once`
+/// raises the dead-driver line holding the very line `rigger status` prints of a relaunched driver
+/// that ended, while `driver.out` holds something; an empty `driver.out` raises nothing, since the
+/// run is minutes old and the quiet hour cannot fire, and neither does a step lock a driver holds.
+#[test]
+fn watch_names_a_relaunched_driver_that_ended_with_the_line_status_prints() {
+    let (dir, _record, _run) = a_project_whose_driver_died();
+    let root = dir.path();
+    let output = common::cli::rigger_file(root, "driver.out");
+    for (case, said, held, stopped) in [
+        (
+            "driver.out holding a line",
+            "a relaunched driver's last line\n",
+            false,
+            1,
+        ),
+        ("driver.out empty", "", false, 0),
+        (
+            "driver.out holding a line under a held step lock",
+            "a relaunched driver's last line\n",
+            true,
+            0,
+        ),
+    ] {
+        std::fs::write(&output, said).unwrap();
+        let _holder = held.then(|| common::cli::hold_step_lock(root));
+        let status = invoke_over_record(root, "", &["status"], &[]);
+        let watched = invoke_over_record(root, "", &["watch", "--once"], &[]);
+        let status_lines: Vec<&str> = status
+            .out
+            .lines()
+            .filter(|line| line.contains(STOPPED_RELAUNCH))
+            .collect();
+        assert_eq!(
+            status_lines.len(),
+            stopped,
+            "{case}: status's stopped lines; status: {}",
+            status.out
+        );
+        let expected: Vec<String> = status_lines
+            .iter()
+            .map(|line| format!("heartbeat staleness: run - {line} (respond: rigger-resume-a-run)"))
+            .collect();
+        let printed = format!("{}\n{}", watched.out, watched.err);
+        let lines_with = |needle: &str| -> Vec<String> {
+            printed
+                .lines()
+                .filter(|line| line.contains(needle))
+                .map(str::to_owned)
+                .collect()
+        };
+        assert_eq!(
+            (
+                lines_with("heartbeat staleness"),
+                lines_with(STOPPED_RELAUNCH)
+            ),
+            (expected.clone(), expected),
+            "{case}: watch's dead-driver lines and its lines naming the stopped relaunch; \
+             watch: {printed}"
+        );
+    }
+}
+
 /// What the stderr line of an invocation that relaunched a dead driver says.
 const RELAUNCHED: &str = "relaunched it in the background";
 /// The variable an operator gives spawned agents their login token in.
