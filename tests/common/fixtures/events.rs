@@ -147,6 +147,44 @@ pub fn restating_log() -> Vec<Event> {
     ]
 }
 
+/// THE RUN-BOUNDARY LOG (spec 145, the rank), oldest first: lesson `l-two` and decision `d-two`,
+/// each naming a.rs and b.rs, and finding `f-old` on a.rs; run `r1`'s [`run_started`]; then
+/// decision `d-one` on a.rs, decision `h-late` naming both files, and `s-late` on a.rs, which
+/// supersedes `h-late`. The sidecar's own test reads its order and the peer surfaces' periphery
+/// reads its lines.
+pub fn run_boundary_log() -> Vec<Event> {
+    use rigger::contextgraph::{TYPE_DECISION_MADE, TYPE_LESSON_LEARNED, TYPE_REVIEW_FINDING};
+    use serde_json::json;
+    let row = |type_: &str, body: serde_json::Value| ev(type_, &body.to_string());
+    vec![
+        row(
+            TYPE_LESSON_LEARNED,
+            json!({"id": "l-two", "summary": "s", "about": ["a.rs", "b.rs"]}),
+        ),
+        row(
+            TYPE_DECISION_MADE,
+            json!({"id": "d-two", "summary": "s", "governs": ["a.rs", "b.rs"]}),
+        ),
+        row(
+            TYPE_REVIEW_FINDING,
+            json!({"id": "f-old", "by": "lens", "summary": "s", "about": ["a.rs"]}),
+        ),
+        run_started("r1", &[]),
+        row(
+            TYPE_DECISION_MADE,
+            json!({"id": "d-one", "summary": "s", "governs": ["a.rs"]}),
+        ),
+        row(
+            TYPE_DECISION_MADE,
+            json!({"id": "h-late", "summary": "s", "governs": ["a.rs", "b.rs"]}),
+        ),
+        row(
+            TYPE_DECISION_MADE,
+            json!({"id": "s-late", "summary": "s", "governs": ["a.rs"], "supersedes": "h-late"}),
+        ),
+    ]
+}
+
 /// An event of type `type_` whose payload is the UTF-8 bytes of `json`.
 pub fn ev(type_: &str, json: &str) -> Event {
     Event::new(type_, json.as_bytes().to_vec())

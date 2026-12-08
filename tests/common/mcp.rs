@@ -199,11 +199,14 @@ pub fn peer_listing(lines: &[&str]) -> (String, serde_json::Value) {
     )
 }
 
-/// Both peer surfaces over `root`: the stdout of `rigger peers`, and the structured content of one
-/// `rigger_peers` call in a live [`McpSession`] that then exits cleanly, read first.
-pub fn peer_surfaces(root: &Path) -> (String, serde_json::Value) {
+/// Both peer surfaces over `root`, scoped to `files` (empty = all): the stdout of `rigger peers`,
+/// and the structured content of one `rigger_peers` call in a live [`McpSession`] that then exits
+/// cleanly, read first.
+pub fn peer_surfaces(root: &Path, files: &[&str]) -> (String, serde_json::Value) {
     let mut mcp = McpSession::start(root);
-    let tool = mcp.peers()["result"]["structuredContent"].clone();
+    let reply = mcp.tool_call("rigger_peers", serde_json::json!({ "files": files }));
+    let tool = reply["result"]["structuredContent"].clone();
     mcp.finish_cleanly();
-    (super::cli::run_rigger_ok(root, &["peers"]), tool)
+    let args = [&["peers"], files].concat();
+    (super::cli::run_rigger_ok(root, &args), tool)
 }

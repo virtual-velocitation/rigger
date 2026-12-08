@@ -33153,7 +33153,7 @@ fn both_peer_surfaces_leave_out_every_obligation_and_keep_its_plain_closer() {
     emit_each(after);
 
     assert_eq!(
-        common::mcp::peer_surfaces(root),
+        common::mcp::peer_surfaces(root, &[]),
         common::mcp::peer_listing(&PEER_LOG_LINES),
         "`rigger peers` and `rigger_peers` list the plain closer and the two decisions, labelled \
          as without the drop, and no record carrying owed"
@@ -33201,7 +33201,7 @@ fn both_peer_surfaces_label_a_record_a_later_decision_supersedes_historical() {
         "decision d-twice | HISTORICAL | s",
     ];
     assert_eq!(
-        common::mcp::peer_surfaces(root),
+        common::mcp::peer_surfaces(root, &[]),
         common::mcp::peer_listing(&lines),
         "`rigger peers` and `rigger_peers` rank each record a later decision supersedes HISTORICAL \
          below every LIVE one, an obligation's supersedes included, and list no obligation"
@@ -33247,20 +33247,49 @@ fn both_peer_surfaces_label_an_earlier_runs_finding_historical_once_a_run_starts
     ];
     for (case, started, lines) in cases {
         assert_eq!(
-            peer_surfaces_over(common::fixtures::earlier_run_log(started)),
+            peer_surfaces_over(common::fixtures::earlier_run_log(started), &[]),
             common::mcp::peer_listing(&lines),
             "{case}"
         );
     }
 }
 
-/// [`peer_surfaces`](common::mcp::peer_surfaces) over a fresh project whose run stream holds `log`.
-fn peer_surfaces_over(log: Vec<rigger::eventstore::Event>) -> (String, serde_json::Value) {
+/// [`peer_surfaces`](common::mcp::peer_surfaces), scoped to `files`, over a fresh project whose run
+/// stream holds `log`.
+fn peer_surfaces_over(
+    log: Vec<rigger::eventstore::Event>,
+    files: &[&str],
+) -> (String, serde_json::Value) {
     let dir = temp_store_project();
     for event in log {
         common::cli::seed_on_the_run(dir.path(), event);
     }
-    common::mcp::peer_surfaces(dir.path())
+    common::mcp::peer_surfaces(dir.path(), files)
+}
+
+/// THE RUN BOUNDARY RANKS BELOW THE LABEL (spec 145), at both peer surfaces of the built binary:
+/// given a project whose log is the [`run_boundary_log`](common::fixtures::run_boundary_log), when
+/// the operator runs `rigger peers a.rs b.rs` and an agent calls `rigger_peers` on the same files in
+/// a live `rigger mcp` session, then both list the earlier-run lesson `l-two` first, then this run's
+/// `s-late` and `d-one`, then the earlier-run decision `d-two`, which names more of the files, and
+/// last the HISTORICAL records, `h-late`, recorded after the `RunStarted`, above the earlier-run
+/// finding `f-old`.
+#[test]
+fn both_peer_surfaces_rank_the_run_boundary_below_the_label() {
+    let lines = [
+        "lesson l-two | s",
+        "decision s-late | LIVE | s",
+        "decision d-one | LIVE | s",
+        "decision d-two | LIVE | s",
+        "decision h-late | HISTORICAL | s",
+        "finding f-old | HISTORICAL | by lens | s",
+    ];
+    assert_eq!(
+        peer_surfaces_over(common::fixtures::run_boundary_log(), &["a.rs", "b.rs"]),
+        common::mcp::peer_listing(&lines),
+        "`rigger peers` and `rigger_peers` rank every HISTORICAL record below every LIVE one, and \
+         an earlier run's decision, but no lesson, below this run's records"
+    );
 }
 
 /// RESTATED BY A LATER RECORD (spec 145, rule (b)), at both peer surfaces of the built binary:
@@ -33291,7 +33320,7 @@ fn both_peer_surfaces_label_a_record_a_later_record_restates_historical() {
         "decision d-by-lesson | HISTORICAL | s",
     ];
     assert_eq!(
-        peer_surfaces_over(common::fixtures::restating_log()),
+        peer_surfaces_over(common::fixtures::restating_log(), &[]),
         common::mcp::peer_listing(&lines),
         "`rigger peers` and `rigger_peers` rank each record a later record restates HISTORICAL \
          below every LIVE one, an obligation's id included"
