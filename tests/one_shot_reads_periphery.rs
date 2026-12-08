@@ -419,14 +419,15 @@ fn the_one_shot_commands_answer_from_the_run_without_materializing_a_derived_or_
         "both superseded runs' RunStarted, UnitStarted and notes are poisoned"
     );
 
-    // `rigger peers`: every run's decisions, lessons and findings, each LIVE whichever run
-    // recorded it as no record supersedes another, newest first.
+    // `rigger peers`: every run's decisions, lessons and findings, newest first. `f-b` is an
+    // earlier run's finding, so it reads HISTORICAL and ranks last; every other record reads LIVE
+    // whichever run recorded it, as no record supersedes another.
     let every = [
         "finding f-c | LIVE | by lens | found c",
         "decision d-c | LIVE | chose d-c",
-        "finding f-b | LIVE | by lens | found b",
         "lesson l-a | learned a",
         "decision d-a | LIVE | chose d-a",
+        "finding f-b | HISTORICAL | by lens | found b",
     ];
     assert_eq!(
         rigger_ok(root, &["peers"]),

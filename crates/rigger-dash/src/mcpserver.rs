@@ -1249,16 +1249,17 @@ mod tests {
         let server = Server::new(&store, "run");
 
         let peers = call(&server, &tools_call("rigger_peers", json!({})));
-        // No record supersedes another, so every record reads LIVE, whichever run recorded it,
-        // and they rank newest first.
+        // `f-b` is an earlier run's finding, so it reads HISTORICAL and ranks last; no record
+        // supersedes another, so every other record reads LIVE, whichever run recorded it, and
+        // they rank newest first.
         assert_eq!(
             peers["result"]["structuredContent"]["records"],
             json!([
                 "finding f-c | LIVE | by lens | found c",
                 "decision d-c | LIVE | chose d-c",
-                "finding f-b | LIVE | by lens | found b",
                 "lesson l-a | learned a",
                 "decision d-a | LIVE | chose d-a",
+                "finding f-b | HISTORICAL | by lens | found b",
             ])
         );
         assert_eq!(store.reads(), fixture.reads("run", 1));

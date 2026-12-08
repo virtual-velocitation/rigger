@@ -516,11 +516,13 @@ _Code:_ a new reset path (`src/cli/hygiene.rs`); `Projector` and the graph store
 once a new run starts, though nothing replaced it, and it reads a superseded one **live**
 inside the run that superseded it.
 
-**Fix.** Each record in `rigger peers` output is labelled on the log's evidence, whichever
-run recorded it. A record reads **historical** when a later decision's `supersedes` names
-its id, with the reason `superseded by <id>` naming the earliest such decision, and
-**live** otherwise. A lesson is labelled on the same evidence as a decision or a finding.
-Grounding still includes cross-run decisions by default (§2.2); the label makes their
+**Fix.** Each record in `rigger peers` output is labelled on the log's evidence. A record
+reads **historical** when a later decision's `supersedes` names its id, with the reason
+`superseded by <id>` naming the earliest such decision. Failing that, a finding, the
+review of one run's diff, reads **historical** when it was recorded before the read's
+`RunStarted`, with the reason `recorded before this run`. Every other record reads
+**live**. A lesson is labelled on the same evidence as a decision or a finding, and
+neither a decision nor a lesson takes a label by its run. Grounding still includes cross-run decisions by default (§2.2); the label makes their
 standing legible instead of alarming.
 
 _Code:_ the label and the evidence it reads (`crates/rigger-driver/src/sidecar.rs`).
