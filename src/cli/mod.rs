@@ -3632,6 +3632,8 @@ fn ci_probe_from_check_runs(sha: &str, body: &str) -> watch::CiProbe {
 /// run's slice ([`runscope::read::current_of`]) feeds every signal but the overdue obligation, and
 /// the open obligations ([`rigger::obligations::open`]) fold over the whole read at the poll's
 /// `now`, against the age bound [`workflow_defaults`] reads (none over an unreadable workflow).
+/// Its one take of the step lock reads the driver's record left in the lock and the relaunched
+/// driver's output file ([`relaunch::relaunched_driver_output`]) before it drops.
 fn watch_poll_over(
     loc: &StoreLocation,
     run_store: &dyn EventStore,
