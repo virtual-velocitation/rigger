@@ -198,11 +198,7 @@ pub struct RunReleased {
 
 /// The latest [`RunStarted`] in `events`, decoded, or `None` when no run has started.
 fn latest(events: &[Event]) -> Option<RunStarted> {
-    events
-        .iter()
-        .rev()
-        .find(|e| e.type_ == TYPE_RUN_STARTED)
-        .and_then(Event::decode::<RunStarted>)
+    current_run_start(events).and_then(Event::decode::<RunStarted>)
 }
 
 /// The run-stream event types [`adopted_run`] reads: the run starts, and the escalations and
@@ -290,10 +286,7 @@ pub fn current_run_spec_path(events: &[Event]) -> String {
 /// to the live env/default resolution ([`crate::resolve_run_base`] in `main`) only when this
 /// returns `None`, preserving legacy behavior for a run that never persisted its base.
 pub fn current_run_base(events: &[Event]) -> Option<String> {
-    events
-        .iter()
-        .rev()
-        .find(|e| e.type_ == TYPE_RUN_STARTED)
+    current_run_start(events)
         .and_then(|e| e.meta.get(META_BASE))
         .filter(|b| !b.is_empty())
         .cloned()
