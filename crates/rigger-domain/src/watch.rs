@@ -18,8 +18,8 @@
 //! `watch_poll`) does the I/O: one read of the run stream, whose current run's slice feeds
 //! every store input but the open obligations (store integrity included) and whose whole read
 //! the open obligations fold over, the age bound the workflow's `defaults:` declares, the step
-//! lock and, inside its one take, the driver's record left in it and the relaunched driver's
-//! output file, liveness-marker ages, the dash probe and the run tip's CI - then hands the
+//! lock and, inside its one take, the driver's record left in it and the size of the relaunched
+//! driver's output file, liveness-marker ages, the dash probe and the run tip's CI - then hands the
 //! resolved facts in here.
 //!
 //! The five signal NAMES below are pinned verbatim against `rigger-watch-a-run`
@@ -257,8 +257,8 @@ impl Signal {
 /// condition),
 /// a numeric MAGNITUDE driving dedup, where a changed magnitude prints again (a streak or result
 /// count; `0` for a signal with no natural magnitude, and one signal's lines may carry different
-/// magnitudes, as the dead driver's do, so a switch between them prints), and human DETAIL folded
-/// into the line.
+/// magnitudes, as the dead driver's do, so a switch between two lines of different magnitudes
+/// prints), and human DETAIL folded into the line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Anomaly {
     pub signal: Signal,
@@ -605,11 +605,11 @@ pub fn detect(inputs: &WatchInputs) -> Vec<Anomaly> {
     // free, a driver is dead by the first of: a record left in the lock; a relaunched driver's
     // output standing, which names the file holding what that driver said; the store quiet an
     // hour with every heartbeat stale. So a poll raises at most one. The stopped line carries
-    // magnitude 1 and the other two 0, so streaming dedup prints a switch between them either
-    // way. Every open hold no probe ends is reported in its place, whoever resolves it, with or
-    // without a driver: nothing retries by itself into it, so its line is the push that tells
-    // the orchestrator, and it stands in for a dead driver, `rigger release` relaunching the run
-    // it stops.
+    // magnitude 1 and the other two 0, so streaming dedup prints a switch between the stopped
+    // line and either other, both ways. Every open hold no probe ends is reported in its place,
+    // whoever resolves it, with or without a driver: nothing retries by itself into it, so its
+    // line is the push that tells the orchestrator, and it stands in for a dead driver, `rigger
+    // release` relaunching the run it stops.
     if !run.done() {
         let quiet = inputs
             .last_event_at
@@ -793,8 +793,8 @@ impl Dedup {
     /// churn count is itself new information, so it re-alerts under the same
     /// signal+subject key rather than being suppressed as a repeat (spec 69
     /// Done-when: "re-alerts a churn count on each increment"), and one signal's lines may
-    /// carry different magnitudes, so a switch from one to another under the same key prints
-    /// whichever way the magnitude moved. An anomaly no longer
+    /// carry different magnitudes, so a switch under the same key between two lines whose
+    /// magnitudes differ prints, whichever way the magnitude moved. An anomaly no longer
     /// present is dropped from memory, so if it recurs LATER it re-alerts fresh
     /// ("dedupes a persisting anomaly UNTIL IT CLEARS").
     pub fn step(&mut self, current: Vec<Anomaly>) -> Vec<Anomaly> {

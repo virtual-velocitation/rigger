@@ -1046,7 +1046,8 @@ fn render_build_graph_skill(_ctx: &DocsContext) -> String {
 
 /// Render the `rigger-resume-a-run` skill (spec 68, criterion 2): continuing a run after
 /// its driver died mid-flight. `ctx` is accepted only to match the registry's uniform
-/// signature; nothing here is drift-prone enough to interpolate from it.
+/// signature; the code facts it states, the driver stop rule and the name `rigger watch` prints
+/// for the dash's liveness, are read from their own homes, not from `ctx`.
 fn render_resume_a_run_skill(_ctx: &DocsContext) -> String {
     render_operation_skill(
         "rigger-resume-a-run",
@@ -1080,7 +1081,7 @@ fn render_resume_a_run_skill(_ctx: &DocsContext) -> String {
                  `--rebase-definition`; a stop the run made for a person, an escalated unit, a \
                  manual review or a failed deferred gate, is answered first, and a spec defect as \
                  the paragraph on spec defects says), then relaunch the driver as the next \
-                 paragraph says, without `--fresh`, and a `dash liveness` line beside it ends once \
+                 paragraph says, without `--fresh`, and a `{dash}` line beside it ends once \
                  a live driver serves the dash again. `rigger watch` also reports every open hold \
                  no probe ends, an operator hold, \
                  the conductor's fault hold or a `model_not_found` hold, driver or no driver, naming who resolves it and \
@@ -1115,7 +1116,8 @@ fn render_resume_a_run_skill(_ctx: &DocsContext) -> String {
                  with its path and the error and left while the rest are swept, and a directory \
                  they cannot list is named the same way and none is swept, failing neither, and \
                  a host with no login-start facility leaves `rigger setup` silent.\n",
-                stop = DRIVER_STOP_RULE
+                stop = DRIVER_STOP_RULE,
+                dash = crate::watch::SKILL_SIGNAL_NAMES[2],
             ),
             "When that line says the run was left stopped, or a driver was stopped on purpose, \
              relaunch the same driver on the same spec WITHOUT `--fresh` - `rigger run <spec> \

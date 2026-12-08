@@ -725,9 +725,9 @@ fn unrelaunched_release(path: &Path) -> Option<String> {
 }
 
 /// The file under `rigger_dir` a relaunched driver's output went to, while it holds something;
-/// `None` while it is missing, empty or unreadable. `rigger status` ([`stopped_relaunch_line`])
-/// and `rigger watch` read a driver as ended from it only once their take of the step lock has
-/// succeeded, so a driver that holds the lock is never read as ended.
+/// `None` while it is missing, empty, or its metadata cannot be read. `rigger status`
+/// ([`stopped_relaunch_line`]) and `rigger watch` read a driver as ended from it only once their
+/// take of the step lock has succeeded, so a driver that holds the lock is never read as ended.
 pub(crate) fn relaunched_driver_output(rigger_dir: &Path) -> Option<PathBuf> {
     let output = rigger_dir.join(DRIVER_OUTPUT_FILE);
     std::fs::metadata(&output)

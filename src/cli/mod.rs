@@ -3508,11 +3508,11 @@ fn parse_watch_args(args: &[String]) -> Result<WatchArgs, Box<dyn std::error::Er
 /// detector, spec 71), folds the open obligations over the same read with the age bound
 /// `defaults.obligation_age_bound` declares, tries the step lock non-blocking (free = no
 /// `rigger run` holds it right now) and, inside that one take, reads the driver's record left in
-/// it and the relaunched driver's output file while that file holds something
+/// it and stats the relaunched driver's output file for whether it holds something
 /// ([`relaunch::relaunched_driver_output`]), gathers each currently-parked spawn's
-/// heartbeat-marker age exactly as `cmd_status` does, and probes the dash's liveness with a real serve check
-/// (the recorded marker's port when one exists, else the recorded `dash.url`'s own port;
-/// see the dash-probe comment inline below for why both breadcrumbs matter), then hands
+/// heartbeat-marker age exactly as `cmd_status` does, and probes the dash's liveness with a
+/// real serve check (the recorded marker's port when one exists, else the recorded `dash.url`'s
+/// own port; see the dash-probe comment inline below for why both breadcrumbs matter), then hands
 /// all of it to [`watch::detect`], the pure core. Never talks to the driver: every input
 /// here is store, process-table, or status truth.
 ///
@@ -3632,8 +3632,8 @@ fn ci_probe_from_check_runs(sha: &str, body: &str) -> watch::CiProbe {
 /// run's slice ([`runscope::read::current_of`]) feeds every signal but the overdue obligation, and
 /// the open obligations ([`rigger::obligations::open`]) fold over the whole read at the poll's
 /// `now`, against the age bound [`workflow_defaults`] reads (none over an unreadable workflow).
-/// Its one take of the step lock reads the driver's record left in the lock and the relaunched
-/// driver's output file ([`relaunch::relaunched_driver_output`]) before it drops.
+/// Its one take of the step lock reads the driver's record left in the lock and stats the
+/// relaunched driver's output file ([`relaunch::relaunched_driver_output`]) before it drops.
 fn watch_poll_over(
     loc: &StoreLocation,
     run_store: &dyn EventStore,
@@ -3658,8 +3658,8 @@ fn watch_poll_over(
     // No `rigger run` holds the step lock right now: a non-blocking try-lock that succeeds
     // means free. Dropped once both reads below are made, so this probe never holds the lock
     // past them. Inside that one take, a driver's record left in the free lock is read through
-    // the held probe, and so is the relaunched driver's output while it holds something: read
-    // only under the take, a driver that holds the lock is never read as ended.
+    // the held probe, and the relaunched driver's output file is stat'd for whether it holds
+    // something: checked only under the take, a driver that holds the lock is never read as ended.
     let step_lock = acquire_step_lock(&loc.dir).ok();
     let step_lock_free = step_lock.is_some();
     let driver_record_left = step_lock
