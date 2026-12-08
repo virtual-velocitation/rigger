@@ -108,6 +108,45 @@ pub fn earlier_run_log(started: bool) -> Vec<Event> {
     log
 }
 
+/// THE RESTATING LOG (spec 145, rule (b)), oldest first: decision `d-by-lesson`, lesson
+/// `l-by-decision`, decisions `d-by-owed`, `d-gov`, `d-about`, an empty-id one and `d-both`, and
+/// finding `f-x`; run `r1`'s [`run_started`]; then lesson `d-by-lesson`, decision
+/// `l-by-decision`, obligation `d-by-owed`, a `d-gov` decision whose string `governs` does not
+/// decode, lesson `l-about` whose `about` names `d-about`, a second empty-id decision, `s-both`,
+/// which supersedes `d-both`, and `d-both` and `f-x` again. The sidecar's own test reads its
+/// labels and the peer surfaces' periphery reads its lines.
+pub fn restating_log() -> Vec<Event> {
+    use rigger::contextgraph::{TYPE_DECISION_MADE, TYPE_LESSON_LEARNED, TYPE_REVIEW_FINDING};
+    use serde_json::json;
+    let owed = json!({"owner": "op", "reason": "r", "closes": "c"});
+    let decision = |body: serde_json::Value| ev(TYPE_DECISION_MADE, &body.to_string());
+    let lesson = |body: serde_json::Value| ev(TYPE_LESSON_LEARNED, &body.to_string());
+    let finding = |id: &str| {
+        let body = json!({"id": id, "by": "lens", "summary": "s"});
+        ev(TYPE_REVIEW_FINDING, &body.to_string())
+    };
+    vec![
+        decision(json!({"id": "d-by-lesson", "summary": "s"})),
+        lesson(json!({"id": "l-by-decision", "summary": "s"})),
+        decision(json!({"id": "d-by-owed", "summary": "s"})),
+        decision(json!({"id": "d-gov", "summary": "s"})),
+        decision(json!({"id": "d-about", "summary": "s"})),
+        decision(json!({"id": "", "summary": "s"})),
+        decision(json!({"id": "d-both", "summary": "s"})),
+        finding("f-x"),
+        run_started("r1", &[]),
+        lesson(json!({"id": "d-by-lesson", "summary": "s"})),
+        decision(json!({"id": "l-by-decision", "summary": "s"})),
+        decision(json!({"id": "d-by-owed", "summary": "s", "owed": owed})),
+        decision(json!({"id": "d-gov", "summary": "s", "governs": "a.rs"})),
+        lesson(json!({"id": "l-about", "summary": "s", "about": ["d-about"]})),
+        decision(json!({"id": "", "summary": "s"})),
+        decision(json!({"id": "s-both", "summary": "s", "supersedes": "d-both"})),
+        decision(json!({"id": "d-both", "summary": "s"})),
+        finding("f-x"),
+    ]
+}
+
 /// An event of type `type_` whose payload is the UTF-8 bytes of `json`.
 pub fn ev(type_: &str, json: &str) -> Event {
     Event::new(type_, json.as_bytes().to_vec())

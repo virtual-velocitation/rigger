@@ -33218,7 +33218,6 @@ fn both_peer_surfaces_label_a_record_a_later_decision_supersedes_historical() {
 /// started `f-early` is LIVE too and `f-sup` alone is HISTORICAL; and neither lists an obligation.
 #[test]
 fn both_peer_surfaces_label_an_earlier_runs_finding_historical_once_a_run_starts() {
-    use rigger::eventstore::ExpectedRevision;
     // (the case, whether the log holds the `RunStarted`, the lines both surfaces list)
     let cases = [
         (
@@ -33247,20 +33246,59 @@ fn both_peer_surfaces_label_an_earlier_runs_finding_historical_once_a_run_starts
         ),
     ];
     for (case, started, lines) in cases {
-        let dir = temp_store_project();
-        let root = dir.path();
-        let log = common::fixtures::earlier_run_log(started);
-        common::cli::with_run_store(root, |store| {
-            store
-                .append(rigger::conductor::STREAM, ExpectedRevision::Any, &log)
-                .unwrap()
-        });
         assert_eq!(
-            common::mcp::peer_surfaces(root),
+            peer_surfaces_over(&common::fixtures::earlier_run_log(started)),
             common::mcp::peer_listing(&lines),
             "{case}"
         );
     }
+}
+
+/// [`peer_surfaces`](common::mcp::peer_surfaces) over a fresh project whose run stream holds `log`.
+fn peer_surfaces_over(log: &[rigger::eventstore::Event]) -> (String, serde_json::Value) {
+    use rigger::eventstore::ExpectedRevision;
+    let dir = temp_store_project();
+    common::cli::with_run_store(dir.path(), |store| {
+        store
+            .append(rigger::conductor::STREAM, ExpectedRevision::Any, log)
+            .unwrap()
+    });
+    common::mcp::peer_surfaces(dir.path())
+}
+
+/// RESTATED BY A LATER RECORD (spec 145, rule (b)), at both peer surfaces of the built binary:
+/// given a project whose log is the [`restating_log`](common::fixtures::restating_log), when the
+/// operator runs `rigger peers` and an agent calls `rigger_peers` in a live `rigger mcp` session,
+/// then both rank below every LIVE record the decision a later lesson restates, the lesson a later
+/// decision restates (its line carrying no label column) and the decision a later obligation
+/// restates, beside the superseded `d-both` and the earlier `f-x`; the later records, the decision
+/// whose id only an undecodable one carries, the decision a lesson's `about` names and both
+/// empty-id decisions are LIVE; and neither the obligation nor the undecodable decision is listed.
+#[test]
+fn both_peer_surfaces_label_a_record_a_later_record_restates_historical() {
+    let lines = [
+        "finding f-x | LIVE | by lens | s",
+        "decision d-both | LIVE | s",
+        "decision s-both | LIVE | s",
+        "decision  | LIVE | s",
+        "lesson l-about | s",
+        "decision l-by-decision | LIVE | s",
+        "lesson d-by-lesson | s",
+        "decision  | LIVE | s",
+        "decision d-about | LIVE | s",
+        "decision d-gov | LIVE | s",
+        "finding f-x | HISTORICAL | by lens | s",
+        "decision d-both | HISTORICAL | s",
+        "decision d-by-owed | HISTORICAL | s",
+        "lesson l-by-decision | s",
+        "decision d-by-lesson | HISTORICAL | s",
+    ];
+    assert_eq!(
+        peer_surfaces_over(&common::fixtures::restating_log()),
+        common::mcp::peer_listing(&lines),
+        "`rigger peers` and `rigger_peers` rank each record a later record restates HISTORICAL \
+         below every LIVE one, an obligation's id included"
+    );
 }
 
 /// Spec 120's EVERY BUILT-IN'S STATE IS REPORTED, operator-facing: given a project whose

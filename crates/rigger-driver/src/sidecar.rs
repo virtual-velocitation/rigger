@@ -1052,42 +1052,10 @@ mod tests {
     /// finding restates, so it reads `restated later` and not `recorded before this run`, rule (b)
     /// checked before (c). After the `RunStarted` come those later records, `s-both` and a second
     /// empty-id decision; each listed one reads LIVE, the second empty-id decision beside the
-    /// first, and neither the obligation nor the undecodable decision is listed.
+    /// first, and neither the obligation nor the undecodable decision is listed. The log is the
+    /// shared [`restating_log`](crate::test_support::restating_log).
     #[test]
     fn a_record_a_later_record_restates_reads_historical_restated_later() {
-        use serde_json::json;
-        let decision =
-            |body: serde_json::Value| stamped(contextgraph::TYPE_DECISION_MADE, body, &[]);
-        let lesson =
-            |body: serde_json::Value| stamped(contextgraph::TYPE_LESSON_LEARNED, body, &[]);
-        let finding = |id: &str| {
-            stamped(
-                contextgraph::TYPE_REVIEW_FINDING,
-                json!({"id": id, "by": "lens", "summary": "s"}),
-                &[],
-            )
-        };
-        let owed = json!({"owner": "op", "reason": "r", "closes": "c"});
-        let events = [
-            decision(json!({"id": "d-by-lesson", "summary": "s"})),
-            lesson(json!({"id": "l-by-decision", "summary": "s"})),
-            decision(json!({"id": "d-by-owed", "summary": "s"})),
-            decision(json!({"id": "d-gov", "summary": "s"})),
-            decision(json!({"id": "d-about", "summary": "s"})),
-            decision(json!({"id": "", "summary": "s"})),
-            decision(json!({"id": "d-both", "summary": "s"})),
-            finding("f-x"),
-            crate::test_support::run_started("r1", &[]),
-            lesson(json!({"id": "d-by-lesson", "summary": "s"})),
-            decision(json!({"id": "l-by-decision", "summary": "s"})),
-            decision(json!({"id": "d-by-owed", "summary": "s", "owed": owed})),
-            decision(json!({"id": "d-gov", "summary": "s", "governs": "a.rs"})),
-            lesson(json!({"id": "l-about", "summary": "s", "about": ["d-about"]})),
-            decision(json!({"id": "", "summary": "s"})),
-            decision(json!({"id": "s-both", "summary": "s", "supersedes": "d-both"})),
-            decision(json!({"id": "d-both", "summary": "s"})),
-            finding("f-x"),
-        ];
         let restated = || Label::Historical("restated later".to_string());
         let expected: Vec<(&str, String, Label)> = [
             ("finding", "f-x", Label::Live),
@@ -1113,7 +1081,7 @@ mod tests {
         .into_iter()
         .map(|(noun, id, label)| (noun, id.to_string(), label))
         .collect();
-        assert_eq!(labelled(&events), expected);
+        assert_eq!(labelled(&crate::test_support::restating_log()), expected);
     }
 
     crate::test_cases! {
