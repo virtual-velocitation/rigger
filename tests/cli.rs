@@ -17221,27 +17221,46 @@ fn a_relaunch_inside_its_grace_reads_as_a_live_driver() {
 /// raises the dead-driver line holding the very line `rigger status` prints of a relaunched driver
 /// that ended, while `driver.out` holds something, one byte included; an empty `driver.out` raises
 /// nothing, since the run is minutes old and the quiet hour cannot fire, and neither does a step
-/// lock a driver holds.
+/// lock a driver holds or a run with every unit it started integrated, the state a relaunched
+/// driver that drove its run to its end leaves.
 #[test]
 fn watch_names_a_relaunched_driver_that_ended_with_the_line_status_prints() {
-    for (case, said, held, stopped) in [
-        (
-            "driver.out holding a line",
-            "a relaunched driver's last line\n",
-            false,
-            1,
-        ),
-        ("driver.out empty", "", false, 0),
-        ("driver.out holding one byte", "\n", false, 1),
+    let said = "a relaunched driver's last line\n";
+    // Each row: the case, what `driver.out` holds, whether the test holds the step lock, whether
+    // the run is done, and how many lines of `rigger status` name the stopped relaunch.
+    for (case, said, held, done, stopped) in [
+        ("driver.out holding a line", said, false, false, 1),
+        ("driver.out empty", "", false, false, 0),
+        ("driver.out holding one byte", "\n", false, false, 1),
         (
             "driver.out holding a line under a held step lock",
-            "a relaunched driver's last line\n",
+            said,
+            true,
+            false,
+            0,
+        ),
+        (
+            "driver.out holding a line over a done run",
+            said,
+            false,
             true,
             0,
         ),
     ] {
         let (dir, _record, _run) = a_project_whose_driver_died();
         let root = dir.path();
+        if done {
+            for started in common::cli::run_payloads(root, rigger::ledger::TYPE_UNIT_STARTED) {
+                let integrated = serde_json::json!({"id": started["id"], "commit": "c"});
+                common::cli::seed_on_the_run(
+                    root,
+                    rigger::eventstore::Event::new(
+                        rigger::ledger::TYPE_UNIT_INTEGRATED,
+                        integrated.to_string().into_bytes(),
+                    ),
+                );
+            }
+        }
         std::fs::write(common::cli::rigger_file(root, "driver.out"), said).unwrap();
         let _holder = held.then(|| common::cli::hold_step_lock(root));
         let status = invoke_over_record(root, "", &["status"], &[]);

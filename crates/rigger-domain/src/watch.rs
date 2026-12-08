@@ -1346,7 +1346,12 @@ mod tests {
             };
             let dead_or_held: Vec<Anomaly> = detect(&inputs)
                 .into_iter()
-                .filter(|a| matches!(a.signal, Signal::DeadDriver | Signal::PersonHold))
+                .filter(|a| {
+                    matches!(
+                        a.signal,
+                        Signal::DeadDriver | Signal::OrchestratorHold | Signal::PersonHold
+                    )
+                })
                 .collect();
             assert_eq!(
                 dead_or_held, raised,

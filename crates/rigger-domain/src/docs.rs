@@ -2224,9 +2224,7 @@ mod tests {
             "rigger-resume-a-run",
             "rigger-handle-an-escalation",
         ] {
-            let registry = skill_registry();
-            let entry = registry.iter().find(|e| e.name == name).unwrap();
-            let out = entry.body.render(&ctx);
+            let out = skill_body(name, &ctx);
             assert_eq!(
                 out.matches("## Procedure").count(),
                 1,
@@ -2259,10 +2257,8 @@ mod tests {
             "rigger-resume-a-run",
             "rigger-handle-an-escalation",
         ];
-        let registry = skill_registry();
         for name in family {
-            let entry = registry.iter().find(|e| e.name == name).unwrap();
-            let out = entry.body.render(&ctx);
+            let out = skill_body(name, &ctx);
             let mentions_a_sibling = family
                 .iter()
                 .filter(|other| **other != name)
@@ -2308,13 +2304,24 @@ mod tests {
     }
 
     /// Spec 148: `rigger-resume-a-run` says what `rigger watch` names for each kind of dead
-    /// driver, what to do about a relaunched driver that ended before its run did, and no longer
-    /// says every dead driver is brought back by `rigger status`.
+    /// driver, what to do about a relaunched driver that ended before its run did and when the
+    /// dash-liveness line beside it ends, and no longer says `rigger watch` names `rigger status`
+    /// as what brings back every dead driver.
     #[test]
     fn the_resume_skill_says_what_watch_names_of_a_dead_driver() {
         let name = "rigger-resume-a-run";
         let body = crate::wave::normalize_ws(&skill_body(name, &sentinel_ctx()));
+        let dash_line = format!(
+            "a `{}` line beside it ends once a live driver serves the dash again",
+            crate::watch::SKILL_SIGNAL_NAMES[2]
+        );
         for (text, held) in [
+            (
+                "for a driver that left its record it names `rigger status` as what brings it back",
+                true,
+            ),
+            ("for a store quiet an hour it names the dead driver", true),
+            (dash_line.as_str(), true),
             ("relaunched driver that ended before its run did", true),
             ("read that file whole and act on what it names", true),
             ("a refusal names its own remedy", true),
