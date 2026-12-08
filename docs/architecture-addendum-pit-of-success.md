@@ -526,11 +526,11 @@ reason `recorded before this run`. The rules are checked in that order, and ever
 record reads **live**. A lesson is labelled on the same evidence as a decision, and
 neither a decision nor a lesson takes a label by its run. The run boundary stays in the
 rank, below the label. Ceremony ranks last and the caller's own unit's records first;
-inside each of those tiers every **live** record ranks above every **historical** one, and
-within each label a decision or finding recorded before the read's `RunStarted` ranks
-below this run's records and every lesson, so inside one tier a fresh **live** record
-outranks an earlier run's **live** decision. Grounding still includes cross-run decisions
-by default (§2.2); the label makes their standing legible instead of alarming.
+inside each of those tiers every **live** record ranks above every **historical** one,
+and within each label a decision or finding recorded before the read's `RunStarted`
+ranks below this run's records and every lesson, so inside one tier a fresh **live**
+record outranks an earlier run's **live** decision. Grounding still includes cross-run
+decisions by default (§2.2); the label makes their standing legible instead of alarming.
 
 _Code:_ the label, the evidence it reads and the rank
 (`crates/rigger-driver/src/sidecar.rs`).

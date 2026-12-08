@@ -400,7 +400,7 @@ impl Sidecar {
     /// prints a graph node, for an id the graph no longer holds (a `rigger reset --runs` prune
     /// deletes no event): its kind, the distinct locations it names ([`Peer::LOCATIONS`]) as its
     /// degree, and the fold's attrs ([`Peer::ATTRS`]), with no doc and no referrer; a restated id
-    /// reads as its latest record, whatever its kind, the record [`Label`]'s rules read LIVE.
+    /// reads as its latest record, whatever its kind.
     pub fn site_of(&self, id: &str) -> Option<contextgraph::EntitySite> {
         self.seen
             .iter()
