@@ -1000,6 +1000,94 @@ mod tests {
         }
     }
 
+    /// `events` appended to a fresh store, read back and ranked with no files and no caller, as
+    /// `(noun, id, label)` triples.
+    fn labelled(events: &[Event]) -> Vec<(&'static str, String, Label)> {
+        let store = Store::open(":memory:").unwrap();
+        store.append("run", ExpectedRevision::Any, events).unwrap();
+        Sidecar::read(&store, "run")
+            .unwrap()
+            .ranked(&[], None)
+            .into_iter()
+            .map(|p| (p.noun, p.id, p.label))
+            .collect()
+    }
+
+    /// RESTATED BY A LATER RECORD (spec 145, rule (b)): a record reads `HISTORICAL: restated later`
+    /// when a record of any kind recorded after it, obligation or not, carries its id in its own
+    /// `id` field and decodes as its kind's peer type, and an empty id is never evidence. Its rows,
+    /// oldest first, before the run's `RunStarted`: decision `d-by-lesson`, which a later lesson
+    /// restates; lesson `l-by-decision`, which a later decision restates; decision `d-by-owed`,
+    /// which a later obligation restates; `d-gov`, whose id a later decision with a string
+    /// `governs`, which does not decode, carries; `d-about`, which a later lesson's `about` names;
+    /// an empty-id decision; `d-both`, which `s-both` supersedes and a later record restates, so it
+    /// reads `superseded by s-both`, rule (a) checked before (b); and finding `f-x`, which a later
+    /// finding restates, so it reads `restated later` and not `recorded before this run`, rule (b)
+    /// checked before (c). After the `RunStarted` come the restating records, each LIVE, a second
+    /// empty-id decision LIVE beside the first, and no obligation and no undecodable decision.
+    #[test]
+    fn a_record_a_later_record_restates_reads_historical_restated_later() {
+        use serde_json::json;
+        let decision =
+            |body: serde_json::Value| stamped(contextgraph::TYPE_DECISION_MADE, body, &[]);
+        let lesson =
+            |body: serde_json::Value| stamped(contextgraph::TYPE_LESSON_LEARNED, body, &[]);
+        let finding = |id: &str| {
+            stamped(
+                contextgraph::TYPE_REVIEW_FINDING,
+                json!({"id": id, "by": "lens", "summary": "s"}),
+                &[],
+            )
+        };
+        let owed = json!({"owner": "op", "reason": "r", "closes": "c"});
+        let events = [
+            decision(json!({"id": "d-by-lesson", "summary": "s"})),
+            lesson(json!({"id": "l-by-decision", "summary": "s"})),
+            decision(json!({"id": "d-by-owed", "summary": "s"})),
+            decision(json!({"id": "d-gov", "summary": "s"})),
+            decision(json!({"id": "d-about", "summary": "s"})),
+            decision(json!({"id": "", "summary": "s"})),
+            decision(json!({"id": "d-both", "summary": "s"})),
+            finding("f-x"),
+            crate::test_support::run_started("r1", &[]),
+            lesson(json!({"id": "d-by-lesson", "summary": "s"})),
+            decision(json!({"id": "l-by-decision", "summary": "s"})),
+            decision(json!({"id": "d-by-owed", "summary": "s", "owed": owed})),
+            decision(json!({"id": "d-gov", "summary": "s", "governs": "a.rs"})),
+            lesson(json!({"id": "l-about", "summary": "s", "about": ["d-about"]})),
+            decision(json!({"id": "", "summary": "s"})),
+            decision(json!({"id": "s-both", "summary": "s", "supersedes": "d-both"})),
+            decision(json!({"id": "d-both", "summary": "s"})),
+            finding("f-x"),
+        ];
+        let restated = || Label::Historical("restated later".to_string());
+        let expected: Vec<(&str, String, Label)> = [
+            ("finding", "f-x", Label::Live),
+            ("decision", "d-both", Label::Live),
+            ("decision", "s-both", Label::Live),
+            ("decision", "", Label::Live),
+            ("lesson", "l-about", Label::Live),
+            ("decision", "l-by-decision", Label::Live),
+            ("lesson", "d-by-lesson", Label::Live),
+            ("decision", "", Label::Live),
+            ("decision", "d-about", Label::Live),
+            ("decision", "d-gov", Label::Live),
+            ("finding", "f-x", restated()),
+            (
+                "decision",
+                "d-both",
+                Label::Historical("superseded by s-both".to_string()),
+            ),
+            ("decision", "d-by-owed", restated()),
+            ("lesson", "l-by-decision", restated()),
+            ("decision", "d-by-lesson", restated()),
+        ]
+        .into_iter()
+        .map(|(noun, id, label)| (noun, id.to_string(), label))
+        .collect();
+        assert_eq!(labelled(&events), expected);
+    }
+
     crate::test_cases! {
         /// One decision governs a.rs, another governs b.rs: scoped to a.rs, only the a.rs
         /// decision comes back.
