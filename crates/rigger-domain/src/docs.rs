@@ -2320,7 +2320,23 @@ mod tests {
         for (text, held) in [
             (
                 "for a driver that left its record it names `rigger status` as what brings it back",
+                false,
+            ),
+            (
+                "for a record left in the step lock while no driver holds it, it names `rigger status` from the main checkout as what decides whether to relaunch the run",
                 true,
+            ),
+            (
+                "A driver that dies again within ten minutes of its relaunch, or one whose recorded binary no longer exists, is left stopped, and the line names the command that relaunches it by hand.",
+                true,
+            ),
+            (
+                "The line that says a relaunch stamped in the step lock is past the grace a relaunch is given to take that lock, and that no driver has recorded itself in it since or holds it now, says rigger relaunched nothing and names the file rigger sends a relaunch's output to and the command to relaunch the run by hand.",
+                true,
+            ),
+            (
+                "A driver that dies again within ten minutes of its relaunch, a relaunch that never started, or one whose recorded binary no longer exists is left stopped, and the line names the command that relaunches it by hand.",
+                false,
             ),
             ("for a store quiet an hour it names the dead driver", true),
             (dash_line.as_str(), true),
