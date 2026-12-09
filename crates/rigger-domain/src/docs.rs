@@ -1046,8 +1046,9 @@ fn render_build_graph_skill(_ctx: &DocsContext) -> String {
 
 /// Render the `rigger-resume-a-run` skill (spec 68, criterion 2): continuing a run after
 /// its driver died mid-flight. `ctx` is accepted only to match the registry's uniform
-/// signature; the code facts it states, the driver stop rule and the name `rigger watch` prints
-/// for the dash's liveness, are read from their own homes, not from `ctx`.
+/// signature. Two of the code facts it states are read from their own homes, not from `ctx`: the
+/// driver stop rule and the name `rigger watch` prints for the dash's liveness. It spells every
+/// other one itself, among them what the lines `rigger watch` and `revive` print say.
 fn render_resume_a_run_skill(_ctx: &DocsContext) -> String {
     render_operation_skill(
         "rigger-resume-a-run",
