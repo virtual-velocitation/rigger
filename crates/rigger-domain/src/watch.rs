@@ -1290,6 +1290,18 @@ mod tests {
         // anomalies raised.
         let rows = [
             (true, true, None, &open, now, vec![left_line.clone()]),
+            (
+                true,
+                true,
+                None,
+                &open,
+                now,
+                vec![dead_driver(
+                    "no driver holds the step lock, and a record is left in it; `rigger status` \
+                     from the main checkout decides whether to relaunch the run",
+                    0,
+                )],
+            ),
             (false, true, None, &open, now, vec![]),
             (true, false, None, &open, now, vec![]),
             (true, true, None, &held, now, vec![held_signal.clone()]),
