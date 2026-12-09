@@ -266,7 +266,7 @@ const ALLOW_LIST: &[Allowed] = &[
         OperatorMessage,
         &[
             "docs/architecture.md, section 5.1.3: The store defends its o",
-            "its driver died and left its record in the step lock; `rigge",
+            "no driver holds the step lock, and a record is left in it; `",
             "relaunched driver: ended before its run did; what it said is",
             "a person decides, then runs rigger release",
             "hold the run with rigger hold --reason <text>, then stop the",
