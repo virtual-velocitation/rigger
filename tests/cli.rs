@@ -17311,8 +17311,10 @@ const CONN_VAR: &str = "KURRENTDB_CONN";
 const CONN_MISSING: &str = "(KURRENTDB_CONN unset), so rigger relaunched nothing; relaunch it by hand from an environment that sets KURRENTDB_CONN, or with `--conn` and the connection string added: rigger run";
 /// What the stderr line of an invocation without the login token its dead driver ran on says.
 const TOKEN_MISSING: &str = "(RIGGER_CLAUDE_CODE_OAUTH_TOKEN unset), so rigger relaunched nothing; relaunch it by hand from an environment that sets RIGGER_CLAUDE_CODE_OAUTH_TOKEN: rigger run";
-/// What the stderr line of an invocation whose earlier relaunch never took the step lock says.
-const NEVER_STARTED: &str = "never started";
+/// What the stderr line says from the output file's name on: the relaunch is past the grace a
+/// relaunch is given to take the step lock, no driver has recorded itself in it since or holds it
+/// now, and rigger relaunched nothing.
+const UNRECORDED: &str = "driver.out) is past the 30 s grace (GRACE) a relaunch is given to take that lock, and no driver has recorded itself in it since or holds it now, so rigger relaunched nothing; relaunch it by hand: rigger run";
 /// What the stderr line of an invocation that leaves a twice-dead driver stopped says: the bound a
 /// relaunched driver must outlive, and the constant that holds it.
 const DIED_AGAIN: &str =
@@ -18196,6 +18198,7 @@ fn an_invocation_relaunches_only_a_dead_driver_it_has_not_just_relaunched() {
     let fence = tempfile::tempdir().unwrap();
     let fence = fence.path().to_str().unwrap();
     let hour_ago = serde_json::json!(now - 3600);
+    let unrecorded = format!("{}{UNRECORDED}", std::path::MAIN_SEPARATOR);
     let rows: [RelaunchRow; 14] = [
         (
             "a driver on a login token, invoked without one",
@@ -18262,12 +18265,12 @@ fn an_invocation_relaunches_only_a_dead_driver_it_has_not_just_relaunched() {
             None,
         ),
         (
-            "a relaunch that never started",
+            "a relaunch stamped past its grace",
             with("relaunched_at", hour_ago.clone()),
             &[],
             false,
             Left::Cleared,
-            Some(NEVER_STARTED),
+            Some(unrecorded.as_str()),
         ),
         (
             "a relaunched driver that died again at once",
