@@ -134,10 +134,11 @@ pub const FRONTIER_STALL_THRESHOLD: u32 = 3;
 /// full hour").
 pub const DEAD_DRIVER_QUIET_BOUND: Duration = Duration::from_secs(3600);
 
-/// What `rigger watch` says of a driver that died and left its record in the free step lock:
-/// `watch` relaunches nothing, so it names what does.
-pub const DRIVER_RECORD_LEFT: &str = "its driver died and left its record in the step lock; \
-     `rigger status` relaunches it";
+/// What `rigger watch` says, while the run is not done and no hold that no probe ends is open, of
+/// a free step lock with anything left in it: `watch` relaunches nothing, so it names the
+/// invocation that decides whether to relaunch the run.
+pub const DRIVER_RECORD_LEFT: &str = "no driver holds the step lock, and a record is left in it; \
+     `rigger status` from the main checkout decides whether to relaunch the run";
 
 /// What `rigger status` and `rigger watch` say of a relaunched driver that ended before its run
 /// did: the file at `output` holds what it said.
