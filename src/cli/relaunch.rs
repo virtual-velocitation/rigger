@@ -620,16 +620,21 @@ fn revive(dir: &Path, check: &Check, launcher: &dyn Launcher) -> Option<String> 
         ));
     }
     let since = |at: u64| Duration::from_secs(now.saturating_sub(at));
+    let output = dir.join(DRIVER_OUTPUT_FILE);
     if let Some(at) = record.relaunched_at {
         if record.starting(now) {
             return None;
         }
         let _ = lock.replace("");
         return Some(format!(
-            "rigger: the relaunch of run {} made {}s ago never started a driver, so rigger left \
-             the run stopped; relaunch it by hand: {}",
+            "rigger: the relaunch of run {} stamped in the step lock {}s ago (rigger sends a \
+             relaunch's output to {}) is past the {} s grace (GRACE) a relaunch is given to take \
+             that lock, and no driver has recorded itself in it since or holds it now, so rigger \
+             relaunched nothing; relaunch it by hand: {}",
             record.run,
             since(at).as_secs(),
+            output.display(),
+            GRACE.as_secs(),
             record.by_hand()
         ));
     }
@@ -672,7 +677,6 @@ fn revive(dir: &Path, check: &Check, launcher: &dyn Launcher) -> Option<String> 
             record.by_hand()
         ));
     }
-    let output = dir.join(DRIVER_OUTPUT_FILE);
     let stamped = DriverRecord {
         relaunched_at: Some(now),
         ..record.clone()

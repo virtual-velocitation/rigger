@@ -1046,8 +1046,9 @@ fn render_build_graph_skill(_ctx: &DocsContext) -> String {
 
 /// Render the `rigger-resume-a-run` skill (spec 68, criterion 2): continuing a run after
 /// its driver died mid-flight. `ctx` is accepted only to match the registry's uniform
-/// signature; the code facts it states, the driver stop rule and the name `rigger watch` prints
-/// for the dash's liveness, are read from their own homes, not from `ctx`.
+/// signature. Two of the code facts it states are read from their own homes, not from `ctx`: the
+/// driver stop rule and the name `rigger watch` prints for the dash's liveness. It spells every
+/// other one itself, among them what the lines `rigger watch` and `revive` print say.
 fn render_resume_a_run_skill(_ctx: &DocsContext) -> String {
     render_operation_skill(
         "rigger-resume-a-run",
@@ -1073,8 +1074,9 @@ fn render_resume_a_run_skill(_ctx: &DocsContext) -> String {
                  pid and the file its output goes to (`.rigger/driver.out`, which `rigger status` \
                  and `rigger watch` name while it holds what a relaunched driver said before it \
                  ended, and a driver started by hand removes). `rigger watch` relaunches nothing: \
-                 for a driver that left its record it names `rigger status` as what brings it \
-                 back, for a store quiet an hour it names the dead driver, and for a relaunched \
+                 for a record left in the step lock while no driver holds it, it names \
+                 `rigger status` from the main checkout as what decides whether to relaunch the \
+                 run, for a store quiet an hour it names the dead driver, and for a relaunched \
                  driver that ended before its run did it names the file holding what that driver \
                  said, which nothing relaunches by itself: read that file whole and act on what it \
                  names (a refusal names its own remedy, as definition drift names \
@@ -1090,9 +1092,13 @@ fn render_resume_a_run_skill(_ctx: &DocsContext) -> String {
                  one that parked on an operator hold, and one that ended on any error but a \
                  park, a step git refused over a unit's work and a spawn the API refused \
                  included, which holds the run naming the fault and exits non-zero. A \
-                 driver that dies again within ten minutes of its relaunch, a relaunch that never \
-                 started, or one whose recorded binary no longer exists is left stopped, and the \
-                 line names the command that relaunches it by hand. A driver that gave its agents \
+                 driver that dies again within ten minutes of its relaunch, or one whose recorded \
+                 binary no longer exists, is left stopped, and the line names the command that \
+                 relaunches it by hand. The line that says a relaunch stamped in the step lock is \
+                 past the grace a relaunch is given to take that lock, and that no driver has \
+                 recorded itself in it since or holds it now, says rigger relaunched nothing and \
+                 names the file rigger sends a relaunch's output to and the command to relaunch \
+                 the run by hand. A driver that gave its agents \
                  the login token in `RIGGER_CLAUDE_CODE_OAUTH_TOKEN`, or drove the server store \
                  named in `KURRENTDB_CONN` or by `--conn`, is relaunched only from an environment \
                  that sets that variable too; from any other, the line names that command and \
@@ -2320,7 +2326,23 @@ mod tests {
         for (text, held) in [
             (
                 "for a driver that left its record it names `rigger status` as what brings it back",
+                false,
+            ),
+            (
+                "for a record left in the step lock while no driver holds it, it names `rigger status` from the main checkout as what decides whether to relaunch the run",
                 true,
+            ),
+            (
+                "A driver that dies again within ten minutes of its relaunch, or one whose recorded binary no longer exists, is left stopped, and the line names the command that relaunches it by hand.",
+                true,
+            ),
+            (
+                "The line that says a relaunch stamped in the step lock is past the grace a relaunch is given to take that lock, and that no driver has recorded itself in it since or holds it now, says rigger relaunched nothing and names the file rigger sends a relaunch's output to and the command to relaunch the run by hand.",
+                true,
+            ),
+            (
+                "A driver that dies again within ten minutes of its relaunch, a relaunch that never started, or one whose recorded binary no longer exists is left stopped, and the line names the command that relaunches it by hand.",
+                false,
             ),
             ("for a store quiet an hour it names the dead driver", true),
             (dash_line.as_str(), true),
