@@ -17182,9 +17182,9 @@ fn a_run_that_lands_its_own_definition_edit_relaunches_without_drift() {
 }
 
 /// RIGGER STATUS PRINTS AND REMOVES THEM: over a store whose `.rigger/keeper.out` holds what
-/// session keepers left running, the readable `rigger status` prints each line first on stdout,
-/// ahead of what it prints over a store with nothing there, and removes the file, so a second
-/// status prints neither; a status inside a spawn, `--json` and `--line` take nothing and leave
+/// session keepers left running, the readable `rigger status` prints each line on stdout where it
+/// prints the same store with nothing there, after a held run's HELD line and its detail and ahead
+/// of every other line, and removes the file, so a second status prints neither; a status inside a spawn, `--json` and `--line` take nothing and leave
 /// the file as it was; and a path no take can read is named in THE UNREAD LINE.
 #[cfg(target_os = "linux")]
 #[test]
@@ -17194,66 +17194,115 @@ fn status_prints_and_removes_what_a_sessions_keeper_left_running() {
     let file = || KeeperOutput::File(two.to_string());
     /// One `rigger` call: its arguments and the environment it runs in.
     type Call<'a> = (&'a [&'a str], &'a [(&'a str, &'a str)]);
-    /// One row: the case, what is at the path before the calls, the calls in order, the lines the
-    /// last call prints ahead of what it prints with nothing at the path, and what is there after.
+    /// One row: the case, the run the store holds, what is at the path before the calls, the
+    /// calls in order, the lines the last call prints, how many lines of what it prints with
+    /// nothing at the path come before them, and what is at the path after.
     type Row<'a> = (
         &'a str,
+        fn(&Path),
         KeeperOutput,
         Vec<Call<'a>>,
         &'a [&'a str],
+        usize,
         KeeperOutput,
     );
     let status: Call = (&["status"], &[]);
-    let rows: [Row; 6] = [
+    let unheld: fn(&Path) = |_| {};
+    let held: fn(&Path) = |root| {
+        seed_a_run_held_by(root, None);
+        common::cli::seed_on_the_run(
+            root,
+            common::fixtures::run_held_event(&common::fixtures::host_hold(
+                SEEDED_HOLD_CAUSE,
+                "the hold's first detail line\nthe hold's second detail line",
+                "wait it out",
+                false,
+                "",
+            )),
+        );
+    };
+    let both: &[&str] = &["a keeper's first line", "a keeper's second line"];
+    let rows: [Row; 7] = [
         (
             "status prints both lines and removes the file",
+            unheld,
             file(),
             vec![status],
-            &["a keeper's first line", "a keeper's second line"],
+            both,
+            0,
+            KeeperOutput::Nothing,
+        ),
+        (
+            "a held run's status prints both lines after its held line and detail",
+            held,
+            file(),
+            vec![status],
+            both,
+            3,
             KeeperOutput::Nothing,
         ),
         (
             "a second status prints neither",
+            unheld,
             file(),
             vec![status, status],
             &[],
+            0,
             KeeperOutput::Nothing,
         ),
         (
             "status inside a spawn leaves the file as it was",
+            unheld,
             file(),
             vec![(&["status"], INSIDE_A_SPAWN)],
             &[],
+            0,
             file(),
         ),
         (
             "status --json leaves the file as it was",
+            unheld,
             file(),
             vec![(&["status", "--json"], &[])],
             &[],
+            0,
             file(),
         ),
         (
             "status --line leaves the file as it was",
+            unheld,
             file(),
             vec![(&["status", "--line"], &[])],
             &[],
+            0,
             file(),
         ),
         (
             "a directory at the path is named in the unread line",
+            unheld,
             KeeperOutput::Directory,
             vec![status],
             &[
                 "rigger: what a session's keeper left running stays in {path}, which could not be \
                read and removed (Is a directory (os error 21))",
             ],
+            0,
             KeeperOutput::Directory,
         ),
     ];
-    for (case, seeded, calls, printed, after) in rows {
+    // What a status prints, its HELD line's duration aside: the wall clock decides it.
+    let steady = |out: &str| -> Vec<String> {
+        out.lines()
+            .map(|line| match common::cli::held_line_parts(line) {
+                Some((_, rest)) => format!("HELD - {rest}"),
+                None => line.to_string(),
+            })
+            .collect()
+    };
+    for (case, run, seeded, calls, printed, before, after) in rows {
         let dir = temp_store_project();
         let root = dir.path();
+        run(root);
         let (args, envs) = *calls.last().expect("a row makes a call");
         let (baseline, err, ok) = run_rigger_envs(root, args, envs);
         assert!(ok, "{case}: the baseline call succeeds; stderr: {err}");
@@ -17264,13 +17313,15 @@ fn status_prints_and_removes_what_a_sessions_keeper_left_running() {
         }
         let (out, err, ok) = last.expect("a row makes a call");
         let path = common::cli::keeper_output_path(root);
-        let expected: String = printed
-            .iter()
-            .map(|line| format!("{}\n", line.replace("{path}", &path.display().to_string())))
-            .chain([baseline])
-            .collect();
+        let mut expected = steady(&baseline);
+        expected.splice(
+            before..before,
+            printed
+                .iter()
+                .map(|line| line.replace("{path}", &path.display().to_string())),
+        );
         assert_eq!(
-            (out, ok, keeper_output(root)),
+            (steady(&out), ok, keeper_output(root)),
             (expected, true, after),
             "{case}: stderr: {err}"
         );
