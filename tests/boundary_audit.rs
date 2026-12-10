@@ -17,7 +17,9 @@
 //!    (`crates/rigger-dash/src/mcpserver.rs:449`), handed `conductor::STREAM` at
 //!    `src/cli/dashboard.rs:852`, is reached through `cmd_mcp`'s graph open. THE SPAWN AUDIT
 //!    lists, the same way, every production `Command::new`, which only the base constructor
-//!    calls.
+//!    calls, and THE SCRATCH-ROOT AUDIT lists every site under `crates/rigger-conductor/src`
+//!    whose code names `scratch_root_from_env` or `scratch_root_of` (a call, a value or a `use`),
+//!    which only their home in `conductor/build_env.rs` holds.
 //! 3. THE PRINCIPLE LINTS CARRY NO EXEMPTION. No item opts out of a lint the root manifest
 //!    denies.
 //! 4. THE CORE NAMES NO GATE. A gate is a command a project's workflow wires into a stage, so no
@@ -25,8 +27,9 @@
 //!
 //! Rules 1 and 2 each carry an allowlist of today's offenders that may only shrink: an entry that no
 //! longer matches an offender fails the suite until it is deleted, so the list is the follow-up
-//! work queue and never outlives the work. The appender audit's two lists and the spawn audit's
-//! list are no offender queue: each is the whole set of its family's sites, compared both ways.
+//! work queue and never outlives the work. The appender audit's two lists, the spawn audit's list
+//! and the scratch-root audit's two lists are no offender queue: each is the whole set of its
+//! family's sites, compared both ways.
 
 mod common;
 use common::repo::{
@@ -42,8 +45,9 @@ use std::path::{Path, PathBuf};
 mod source_audit;
 use source_audit::{
     assert_real_tree_clean, called_at, cfg_test_ranges, close_of, enclosing_fn_line, fn_sig_lines,
-    gate_name_in, holds_whole_word, imported_names, in_ranges, qualifier_before, ref_punct,
-    ref_token, tokenize, write_file, Finding, RawKind, RawTok, GATE_WORD,
+    gate_name_in, holds_whole_word, imported_names, in_ranges, is_definition_site,
+    qualifier_before, ref_punct, ref_token, tokenize, write_file, Finding, RawKind, RawTok,
+    GATE_WORD,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -1028,6 +1032,25 @@ impl<'t> ProductionFile<'t> {
     }
 }
 
+/// The `file:item` sites ([`ProductionFile::site`]) of `sources`, each a production file's path
+/// and text as [`production_sources`] yields them, at each index `hits` answers among the
+/// file's tokens ([`ProductionFile::tokens`]). `hits` runs once per file, so a reading it needs
+/// of the whole file is made once.
+fn token_sites<'s>(
+    sources: impl IntoIterator<Item = &'s (String, String)>,
+    mut hits: impl FnMut(&[RawTok]) -> Vec<usize>,
+) -> BTreeSet<String> {
+    let mut sites = BTreeSet::new();
+    for (rel, text) in sources {
+        let file = ProductionFile::read(text);
+        let toks = file.tokens();
+        for at in hits(&toks) {
+            sites.insert(file.site(rel, toks[at].line - 1));
+        }
+    }
+    sites
+}
+
 /// Every production adapter construction under `root` outside the composition root and the
 /// adapter's own files, as `(file:item, family)`, sorted and deduplicated.
 fn misplaced_constructors(root: &Path) -> Vec<(String, &'static str)> {
@@ -1281,33 +1304,33 @@ fn imports_project_stream(toks: &[RawTok]) -> bool {
 /// is read through [`tokenize`], so a call spelled in a comment or a string literal is none, and
 /// a token on a `#[cfg(test)]` item's line is dropped.
 fn stream_sites(root: &Path) -> StreamSites {
-    let mut sites = StreamSites::default();
-    for (rel, text) in production_sources(root) {
-        let file = ProductionFile::read(&text);
-        let toks = file.tokens();
-        let bare_is_project_stream = imports_project_stream(&toks);
-        for at in 0..toks.len() {
-            if names_projector_open(&toks, at) {
-                sites.opens.insert(file.site(&rel, toks[at].line - 1));
-            }
-            let Some(name) = called_at(&toks, at) else {
-                continue;
-            };
-            let method = ref_punct(at.checked_sub(1).and_then(|b| toks.get(b)), ".");
-            let append = APPEND_CALLS.contains(&name) || name == "append" && method;
-            let open = OPEN_CALLS.contains(&name) || name == "graph" && method;
-            if append
-                && (at + 2..close_of(&toks, at + 1, ")"))
-                    .any(|arg| is_project_stream(&toks, arg, bare_is_project_stream))
-            {
-                sites.appends.insert(file.site(&rel, toks[at].line - 1));
-            }
-            if open {
-                sites.opens.insert(file.site(&rel, toks[at].line - 1));
-            }
-        }
+    let sources = production_sources(root);
+    // Whether the token at `at` is a method's name, a `.` in front of it.
+    let method =
+        |toks: &[RawTok], at: usize| ref_punct(at.checked_sub(1).and_then(|b| toks.get(b)), ".");
+    StreamSites {
+        appends: token_sites(&sources, |toks| {
+            let bare_is_project_stream = imports_project_stream(toks);
+            (0..toks.len())
+                .filter(|&at| {
+                    called_at(toks, at).is_some_and(|name| {
+                        APPEND_CALLS.contains(&name) || name == "append" && method(toks, at)
+                    }) && (at + 2..close_of(toks, at + 1, ")"))
+                        .any(|arg| is_project_stream(toks, arg, bare_is_project_stream))
+                })
+                .collect()
+        }),
+        opens: token_sites(&sources, |toks| {
+            (0..toks.len())
+                .filter(|&at| {
+                    names_projector_open(toks, at)
+                        || called_at(toks, at).is_some_and(|name| {
+                            OPEN_CALLS.contains(&name) || name == "graph" && method(toks, at)
+                        })
+                })
+                .collect()
+        }),
     }
-    sites
 }
 
 #[test]
@@ -1595,20 +1618,15 @@ fn command_names(toks: &[RawTok]) -> Vec<String> {
 /// The production sites under `root` that construct a child process, as [`SPAWN_SITES`] reads
 /// them: each `new` qualified by one of [`command_names`], called or named as a value.
 fn spawn_sites(root: &Path) -> BTreeSet<String> {
-    let mut sites = BTreeSet::new();
-    for (rel, text) in production_sources(root) {
-        let file = ProductionFile::read(&text);
-        let toks = file.tokens();
-        let names = command_names(&toks);
-        for at in 0..toks.len() {
-            if ref_token(toks.get(at), RawKind::Ident, "new")
-                && qualifier_before(&toks, at).is_some_and(|q| names.contains(&q))
-            {
-                sites.insert(file.site(&rel, toks[at].line - 1));
-            }
-        }
-    }
-    sites
+    token_sites(&production_sources(root), |toks| {
+        let names = command_names(toks);
+        (0..toks.len())
+            .filter(|&at| {
+                ref_token(toks.get(at), RawKind::Ident, "new")
+                    && qualifier_before(toks, at).is_some_and(|q| names.contains(&q))
+            })
+            .collect()
+    })
 }
 
 #[test]
@@ -1697,6 +1715,120 @@ fn an_unlisted_command_construction_is_new_and_a_vanished_one_is_named() {
             vec!["src/lib.rs:removed".to_string()],
         )
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Rule 2, beside it: the scratch-root audit
+// ---------------------------------------------------------------------------------------------
+
+/// The production sites under `root`'s `crates/rigger-conductor/src/` whose code names `name`, as
+/// `file:item`: a call, the function named as a value, or a `use` of it, which is where a call
+/// under a name the `use` renames it to is reported. Each file's production part is read through
+/// [`ProductionFile::tokens`], so a name spelled in a comment or a string literal, or on a
+/// `#[cfg(test)]` item's line, is none, and a definition `fn name(` names nothing; a site in
+/// another crate or in the `rigger` binary is none either, since spec 155 holds only the
+/// conductor's reads to one home.
+fn conductor_sites_naming(root: &Path, name: &str) -> BTreeSet<String> {
+    let sources = production_sources(root);
+    let conductor = sources
+        .iter()
+        .filter(|(rel, _)| rel.starts_with("crates/rigger-conductor/src/"));
+    token_sites(conductor, |toks| {
+        (0..toks.len())
+            .filter(|&at| {
+                ref_token(toks.get(at), RawKind::Ident, name) && !is_definition_site(toks, at)
+            })
+            .collect()
+    })
+}
+
+/// Spec 155, THE SITES READ THE HOME: the conductor names the scratch root's precedence,
+/// `scratch_root_from_env`, only in `scratch_root_of`, and `scratch_root_of` only in the run's
+/// method and the shared build cache's resolver, so a change to what keys the root has one
+/// place to change.
+#[test]
+fn the_conductor_resolves_the_scratch_root_only_at_its_home() {
+    let root = repo_root();
+    let cases: [(&str, &[&str]); 2] = [
+        (
+            "scratch_root_from_env",
+            &["crates/rigger-conductor/src/conductor/build_env.rs:scratch_root_of"],
+        ),
+        (
+            "scratch_root_of",
+            &[
+                "crates/rigger-conductor/src/conductor/build_env.rs:scratch_root",
+                "crates/rigger-conductor/src/conductor/build_env.rs:shared_build_cache_paths_of",
+            ],
+        ),
+    ];
+    for (name, listed) in cases {
+        assert_eq!(
+            list_drift(listed, &conductor_sites_naming(&root, name)),
+            (vec![], vec![]),
+            "the conductor's sites naming {name} differ from its home: resolve each new site (the \
+             first set) through RunCtx::scratch_root, and delete each vanished site (the second \
+             set) from this list"
+        );
+    }
+}
+
+#[test]
+fn each_scratch_root_from_env_reference_is_reported_by_file_and_item() {
+    /// (case, file, its source, the sites it holds)
+    type Case = (
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static [&'static str],
+    );
+    let cases: &[Case] = &[
+        (
+            "a call in another conductor file's function",
+            "crates/rigger-conductor/src/conductor.rs",
+            "fn place() {\n    let s = crate::worktree::scratch_root_from_env(repo, w);\n}\n",
+            &["crates/rigger-conductor/src/conductor.rs:place"],
+        ),
+        (
+            "the resolver named as a value, for a binding to call",
+            "crates/rigger-conductor/src/conductor.rs",
+            "fn bound() {\n    let resolve = crate::worktree::scratch_root_from_env;\n    \
+             let s = resolve(repo, w);\n}\n",
+            &["crates/rigger-conductor/src/conductor.rs:bound"],
+        ),
+        (
+            "a use that renames the resolver, its renamed call reported at the use",
+            "crates/rigger-conductor/src/conductor.rs",
+            "use crate::worktree::scratch_root_from_env as resolve;\n\nfn renamed() {\n    \
+             let s = resolve(repo, w);\n}\n",
+            &["crates/rigger-conductor/src/conductor.rs:<top level>"],
+        ),
+        (
+            "one spelled in a comment, a string literal, a test item or its own definition",
+            "crates/rigger-conductor/src/conductor.rs",
+            "fn quiet() {\n    // scratch_root_from_env(repo, w)\n    \
+             let s = \"scratch_root_from_env(repo, w)\";\n}\n\
+             #[cfg(test)]\nfn probe() {\n    scratch_root_from_env(repo, w);\n}\n\
+             pub fn scratch_root_from_env(repo: &str, w: &str) -> String {\n    \
+             String::new()\n}\n",
+            &[],
+        ),
+        (
+            "a call outside the conductor crate",
+            "src/cli/run.rs",
+            "fn project() {\n    let s = worktree::scratch_root_from_env(repo, w);\n}\n",
+            &[],
+        ),
+    ];
+    for (case, file, source, sites) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(dir.path(), file, source);
+        assert_eq!(
+            conductor_sites_naming(dir.path(), "scratch_root_from_env"),
+            site_set(sites),
+            "{case}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

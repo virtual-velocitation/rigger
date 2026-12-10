@@ -26071,7 +26071,7 @@ fn run_gates_derives_and_injects_the_review_worktrees_store_fence() {
     // ambient cache and must hold the SAME guard `rigger reset --build-cache` takes
     // exclusive - the exact sibling path `worktree::shared_build_cache_guard_path`
     // derives from this run's own resolved scratch root, never a hand-typed stand-in.
-    let want_guard = crate::worktree::shared_build_cache_guard_path(&scratch);
+    let (want_dir, want_guard) = shared_build_cache_pair(&scratch);
     let build_cache_guards = runner.build_cache_guards();
     assert_eq!(
         build_cache_guards.len(),
@@ -26089,7 +26089,6 @@ fn run_gates_derives_and_injects_the_review_worktrees_store_fence() {
     // real shared-cache DIR itself, so `gate::ExecRunner` can force the actual cargo
     // invocation's CARGO_TARGET_DIR onto the exact path the guard protects, rather than
     // leaving it to whatever the ambient/inherited process env happens to carry.
-    let want_dir = format!("{scratch}/{}", crate::worktree::SHARED_BUILD_CACHE_NAME);
     let build_cache_dirs = runner.build_cache_dirs();
     assert_eq!(
         build_cache_dirs.len(),
@@ -26101,6 +26100,89 @@ fn run_gates_derives_and_injects_the_review_worktrees_store_fence() {
         "run_gates must derive the shared build-cache DIR itself for an empty-target gate \
          and inject it into the runner, paired 1:1 with its guard: {build_cache_dirs:?}"
     );
+}
+
+/// The shared gate build cache's DIR and guard-lock PATH under scratch root `root`: the
+/// [`worktree::SHARED_BUILD_CACHE_NAME`] directory in it and
+/// [`worktree::shared_build_cache_guard_path`] of it, the pair the tests expect
+/// [`shared_build_cache_paths_of`] to answer.
+fn shared_build_cache_pair(root: &str) -> (String, String) {
+    (
+        format!("{root}/{}", crate::worktree::SHARED_BUILD_CACHE_NAME),
+        crate::worktree::shared_build_cache_guard_path(root),
+    )
+}
+
+/// Spec 155, THE SCRATCH ROOT HAS ONE HOME: for each row's `defaults.workdir` and repo,
+/// [`scratch_root_of`] answers the root `scratch_root_from_env` resolves for them, and
+/// [`shared_build_cache_paths_of`] answers the shared build cache's pair under that same root.
+/// Spec 155, THE SITES READ THE HOME: a run whose repo is the row's resolves the same root
+/// through [`RunCtx::scratch_root`]. Each of the three creates the root it answers, as each site
+/// that places a directory under it relies on: the row's root with `RIGGER_TMPDIR` unset is
+/// removed before each runs, so one that only names the root fails. The repo is a directory
+/// inside one temporary directory, so the relative row's root (`<repo>/../scratch`) lands beside
+/// it; the absolute rows name a second one.
+#[test]
+fn the_scratch_root_has_one_home() {
+    let parent = tempfile::tempdir().unwrap();
+    let repo = parent.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let repo = repo.to_str().unwrap().to_string();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let absolute = elsewhere.path().to_str().unwrap().to_string();
+    let rows: [(&str, &str, &str); 3] = [
+        ("a workdir relative to the repo", "../scratch", &repo),
+        ("an absolute workdir", &absolute, &repo),
+        ("an absolute workdir with no repo", &absolute, ""),
+    ];
+    for (case, workdir, repo) in rows {
+        let mut cfg = Config::default();
+        cfg.workflow.defaults.workdir = workdir.to_string();
+        // Inside this test's temporary directories, so removing it touches nothing else.
+        let own = crate::worktree::scratch_root_path_with(repo, workdir, None, None, None);
+        let removed = || {
+            let _ = std::fs::remove_dir(&own);
+            assert!(!Path::new(&own).exists(), "{case}: {own} is removed");
+        };
+        removed();
+        let root_of = scratch_root_of(&cfg, repo);
+        assert!(
+            Path::new(&root_of).is_dir(),
+            "{case}: scratch_root_of creates the root it answers"
+        );
+        let root = crate::worktree::scratch_root_from_env(repo, workdir);
+        assert_eq!(
+            root_of, root,
+            "{case}: scratch_root_of answers scratch_root_from_env's root"
+        );
+        removed();
+        assert_eq!(
+            shared_build_cache_paths_of(&cfg, repo),
+            shared_build_cache_pair(&root),
+            "{case}: the shared build cache's pair sits under that root"
+        );
+        assert!(
+            Path::new(&root).is_dir(),
+            "{case}: shared_build_cache_paths_of creates that root"
+        );
+        let st = Store::open(":memory:").unwrap();
+        let driver = Stub::new();
+        let deps = Deps {
+            repo: repo.to_string(),
+            ..stub_deps(&st, &driver, Vec::new())
+        };
+        removed();
+        let method_root = RunCtx::for_test(&cfg, &deps).scratch_root();
+        assert!(
+            Path::new(&method_root).is_dir(),
+            "{case}: RunCtx::scratch_root creates the root it answers"
+        );
+        assert_eq!(
+            method_root,
+            scratch_root_of(&cfg, &deps.repo),
+            "{case}: RunCtx::scratch_root answers scratch_root_of over the run's own repo"
+        );
+    }
 }
 
 /// The spawn ids of standalone review stage `review`'s attempt-0 lenses `ids`.

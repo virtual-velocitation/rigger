@@ -42,11 +42,17 @@ pub(crate) fn reviewer_carries_build_cache(build_env: &gate::BuildEnv, dir: &str
         .is_empty()
 }
 
+/// The run's scratch root for the project at `repo` under `cfg`: the one resolution
+/// [`RunCtx::scratch_root`] and [`shared_build_cache_paths_of`] share.
+pub(super) fn scratch_root_of(cfg: &Config, repo: &str) -> String {
+    crate::worktree::scratch_root_from_env(repo, &cfg.workflow.defaults.workdir)
+}
+
 /// The shared gate build cache's DIR and guard-lock PATH for the project at `repo` (spec 77
-/// criterion 5), both derived from one `scratch_root_from_env(repo, workdir)` call. The one
-/// resolution [`RunCtx::shared_build_cache_paths`] and [`gate_once`] share.
+/// criterion 5), both derived from one [`scratch_root_of`] call. The one resolution
+/// [`RunCtx::shared_build_cache_paths`] and [`gate_once`] share.
 pub(super) fn shared_build_cache_paths_of(cfg: &Config, repo: &str) -> (String, String) {
-    let scratch = crate::worktree::scratch_root_from_env(repo, &cfg.workflow.defaults.workdir);
+    let scratch = scratch_root_of(cfg, repo);
     let dir = format!("{scratch}/{}", crate::worktree::SHARED_BUILD_CACHE_NAME);
     let guard = crate::worktree::shared_build_cache_guard_path(&scratch);
     (dir, guard)
@@ -171,7 +177,7 @@ impl RunCtx<'_> {
     /// [`worktree::SHARED_BUILD_CACHE_NAME`] constant, the ONE naming authority for each), so a
     /// gate build here and an operator's `rigger reset --build-cache` can never disagree about
     /// which directory is "the shared cache" or which file guards it. Both derived from ONE
-    /// `scratch_root_from_env(repo, workdir)` call, just like [`build_env`] (Self::build_env)
+    /// [`scratch_root_of`] call, just like [`build_env`] (Self::build_env)
     /// and [`build_budget`](Self::build_budget) - never a second, independently-spelled copy.
     /// Returned together (not as two separate methods) so a caller can never thread one
     /// without the other and let them drift out of step.
@@ -185,5 +191,10 @@ impl RunCtx<'_> {
     /// path the guard protects, wherever RIGGER_TMPDIR or `defaults.workdir` puts it.
     pub(super) fn shared_build_cache_paths(&self) -> (String, String) {
         shared_build_cache_paths_of(self.cfg, &self.deps.repo)
+    }
+
+    /// The run's scratch root: [`scratch_root_of`] over this run's config and repo.
+    pub(super) fn scratch_root(&self) -> String {
+        scratch_root_of(self.cfg, &self.deps.repo)
     }
 }

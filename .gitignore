@@ -73,3 +73,4 @@ mutants.out*/
 .rigger/*.db.*
 .rigger/*.lock
 .rigger/*.bak-*
+.rigger/keeper.out
