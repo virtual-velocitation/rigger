@@ -1463,9 +1463,10 @@ pub struct Around {
     pub tests_hidden: usize,
 }
 
-/// The seed `rigger graph --around` and the `rigger_graph` tool's `around` walk from `term`, and
-/// what [`ContextGraph::locate`] finds for it: the term's canonical id when an alias names it
-/// ([`ContextGraph::resolve`]), else the term as typed, paired with that string's [`Located`].
+/// The seed `rigger graph --around` and the `rigger_graph` tool's `around` locate for `term`: the
+/// term's canonical id when an alias names it ([`ContextGraph::resolve`]), else the term as typed,
+/// paired with what [`ContextGraph::locate`] finds for that string. The surfaces walk from the one
+/// site's id when it locates one, else from that string.
 pub fn locate_seed(graph: &dyn ContextGraph, term: &str) -> Result<(String, Located), Error> {
     let seed = graph.resolve(term)?.unwrap_or_else(|| term.to_string());
     let located = graph.locate(&seed)?;

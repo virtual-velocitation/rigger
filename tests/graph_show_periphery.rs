@@ -19,6 +19,8 @@
 //!   - ARG EDGE: `graph` with neither `--around` nor `--show` errors and names BOTH selectors.
 //!   - MEMBERS (spec 119, THE MEMBER RULE): `--around` a file prints its named code entities one
 //!     hop on and `--around` one of them its file, over a store no `CONTAINS` edge reaches.
+//!   - ONE SITE (spec 152): `--around` a bare name one definition answers walks from that
+//!     definition, on the CLI and the `rigger_graph` tool alike.
 //!
 //! Code entities come from the code store, which only the `symbols` lane keeps, so every face that
 //! shows a definition from the tree is gated to it; the none/no-store/arg faces, and a definition a
