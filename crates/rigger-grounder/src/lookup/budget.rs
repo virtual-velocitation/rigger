@@ -5,7 +5,7 @@
 
 use std::fmt::Write as _;
 
-use rigger_domain::code_view::tests_hidden_line;
+use rigger_domain::code_view::{tests_hidden_line, ALWAYS_IN_SCOPE};
 use rigger_domain::contextgraph::{capped, site_text};
 
 use super::graph::{Answered, Entity, ReferrerSite, Site, TermGraph};
@@ -191,7 +191,11 @@ fn listed_site(site: &Site, ambiguous: bool) -> String {
 fn text_section(out: &mut String, terms: &[&str], found: &[TermText]) {
     let _ = writeln!(
         out,
-        "A literal, smart-case scan of your working tree as it stands, .gitignore honoured."
+        "A literal, smart-case scan of your working tree's regular files: those git's index \
+         holds, and those git neither holds nor ignores, outside a nested repository or \
+         submodule, whose path has no dot-named part or is {kept} (with no git, those its \
+         .gitignore files keep by that path rule). No file is read through a symlink.",
+        kept = ALWAYS_IN_SCOPE.join(" or ")
     );
     let line_shares = shares(TEXT_TOTAL, terms.len());
     let char_shares = shares(TEXT_CHARS, terms.len());

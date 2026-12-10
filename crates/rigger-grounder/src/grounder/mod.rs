@@ -178,8 +178,8 @@ impl Grep {
         let mut refs = Vec::new();
         // The scope (the project's own ignore rules, the always-excluded dotdirs, and root
         // confinement) lives in the SHARED `walk_guarded` skeleton - the same one the symbol
-        // index and the lookups use - so no walk can drift from another; this walk's ONLY leaf
-        // action is to search each file's lines, stopping once it has `k` hits.
+        // index and the prose lookup use - so no walk can drift from another; this walk's ONLY
+        // leaf action is to search each file's lines, stopping once it has `k` hits.
         let _ = walk_guarded(Path::new(&self.root), &mut |path| {
             search_file(path, &self.root, &needle, bounded, k, &mut refs);
             // Stop the whole walk once we have collected the requested k hits - the

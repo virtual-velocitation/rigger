@@ -1,9 +1,11 @@
 //! The live text half: every term searched for literally, with ripgrep's smart case, in every
-//! file of the caller's working tree that the project walk visits ([`walk_guarded`]: the tree's
-//! own `.gitignore` rules, hidden entries skipped, no symlink followed). Nothing is indexed, so the
-//! answer is always the tree's bytes as they stand.
+//! file the caller's tree source lists for a text scan ([`TreeSource::text_files`]), read where it
+//! stands in the working tree. A listed path whose file has left the tree, or that reaches it
+//! through a symlink, is passed over. Nothing is indexed, so the answer is always the tree's bytes
+//! as they stand.
+//!
+//! [`TreeSource::text_files`]: rigger_domain::code_view::TreeSource::text_files
 
-use std::ops::ControlFlow;
 use std::path::Path;
 
 use grep_regex::{RegexMatcher, RegexMatcherBuilder};
@@ -11,7 +13,6 @@ use grep_searcher::sinks::Lossy;
 use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder};
 
 use super::budget::{TEXT_PER_FILE, TEXT_TOTAL};
-use crate::grounder::walk_guarded;
 
 /// One matching line.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,9 +33,11 @@ pub(crate) struct TermText {
     pub matched: usize,
 }
 
-/// Scan the tree at `root` once for every term of `terms`, answering each term's matches in the
-/// order of `terms`. Fails only when a term cannot be turned into a literal matcher.
-pub(crate) fn scan(root: &Path, terms: &[&str]) -> Result<Vec<TermText>, String> {
+/// Scan `files`, each `/`-separated and relative to `root`, in their order, once for every term
+/// of `terms`, answering each term's matches in the order of `terms`. A file that is gone, is no
+/// regular file, lies behind a symlink or cannot be read is passed over. Fails only when a term
+/// cannot be turned into a literal matcher.
+pub(crate) fn scan(root: &Path, files: &[String], terms: &[&str]) -> Result<Vec<TermText>, String> {
     let matchers = terms
         .iter()
         .map(|term| literal(term))
@@ -44,17 +47,35 @@ pub(crate) fn scan(root: &Path, terms: &[&str]) -> Result<Vec<TermText>, String>
         .line_number(true)
         .binary_detection(BinaryDetection::quit(b'\x00'))
         .build();
-    let _ = walk_guarded(root, &mut |path| {
-        let Ok(bytes) = std::fs::read(path) else {
-            return ControlFlow::Continue(());
+    for file in files {
+        let Some(bytes) = regular_bytes(root, file) else {
+            continue;
         };
-        let file = relative(root, path);
         for (matcher, term) in matchers.iter().zip(found.iter_mut()) {
-            search_file(&mut searcher, matcher, &bytes, &file, term);
+            search_file(&mut searcher, matcher, &bytes, file, term);
         }
-        ControlFlow::Continue(())
-    });
+    }
     Ok(found)
+}
+
+/// The bytes of the regular file at `file` under `root`, each component checked from the top
+/// down: `None` when a component is missing or is a symlink, when the last is no regular file, or
+/// when the file cannot be read.
+fn regular_bytes(root: &Path, file: &str) -> Option<Vec<u8>> {
+    let mut path = root.to_path_buf();
+    let mut regular = false;
+    for part in file.split('/') {
+        path.push(part);
+        let kind = std::fs::symlink_metadata(&path).ok()?.file_type();
+        if kind.is_symlink() {
+            return None;
+        }
+        regular = kind.is_file();
+    }
+    if !regular {
+        return None;
+    }
+    std::fs::read(&path).ok()
 }
 
 /// The literal matcher for `term`, case-insensitive unless the term holds an uppercase letter

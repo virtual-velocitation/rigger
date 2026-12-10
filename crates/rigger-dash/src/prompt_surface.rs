@@ -58,9 +58,10 @@ labelled by its source: `graph` (each entity the term names, its definition site
 doc's first line, its referrers on one line per label (`called by`, `reads`, `type use` and the \
 rest), a referrer whose mention gave the entity no single edge marked ` ?`, and its callees, a test \
 site marked ` [test]`; a term resolves exactly, by case or separator variant, by prefix or fuzzily, \
-and one that resolves to no entity is answered with the nearest names), `text` (every line of your \
-working tree holding the term, scanned live) and `prose:<kind>` (specs, their criteria, personas, \
-instructions, skills, docs, decisions, lessons and findings, ranked by relevance). Every section \
+and one that resolves to no entity is answered with the nearest names), `text` (the lines holding \
+the term in the files the section's first line names, scanned live) and `prose:<kind>` (specs, \
+their criteria, personas, instructions, skills, docs, decisions, lessons and findings, ranked by \
+relevance). Every section \
 answers from your own working tree: the graph takes each file that differs there from the \
 commit it was built at from your tree, and the label heading the section says so; a tree that \
 cannot be compared withholds every graph hit and counts them in the label. Same as `rigger graph --lookup <term>...`. `show` \

@@ -37,5 +37,6 @@ workspace = true
 default = ["store"]
 store = ["rigger-domain/store"]
 core = ["rigger-domain/core"]
-# Test doubles of the code store's interfaces, for the tests of crates that implement a tree source.
+# Test doubles of the code store's interfaces, for the tests of crates that implement or hold a
+# tree source.
 doubles = []

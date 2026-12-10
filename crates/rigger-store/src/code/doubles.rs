@@ -1,6 +1,6 @@
 //! Test doubles for the code store's interfaces: a toy extractor and a grouping pass that count
 //! their calls, and a tree source held in memory. Compiled for this crate's tests and, through
-//! the `doubles` feature, for the tests of crates that implement a tree source.
+//! the `doubles` feature, for the tests of crates that implement or hold a tree source.
 
 use crate::code::dir_source::{content_id, tree_id};
 use rigger_domain::code_facts::{Def, FileFacts, Mention, MentionKind, Scope, Tip};
