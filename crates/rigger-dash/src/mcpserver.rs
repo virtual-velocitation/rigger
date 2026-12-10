@@ -614,7 +614,10 @@ impl<'a> Server<'a> {
     }
 
     /// `rigger_graph`'s `show` or `around` answer from `graph`: where `show` is defined when it is
-    /// asked, else the neighbourhood within `depth` hops of `around`. Each carries `tests_hidden`:
+    /// asked, else the neighbourhood within `depth` hops of the seed
+    /// [`crate::contextgraph::locate_seed`] gives `around`: the one definition it locates, which
+    /// the reply names as its `seed` beside `"status": "one"`, else the term it resolves. Each
+    /// carries `tests_hidden`:
     /// for a show the test hits the `tests` filter hid ([`crate::contextgraph::show_tests_hidden`]),
     /// for a neighbourhood the hidden test entities calling the nodes shown
     /// ([`crate::contextgraph::Around::tests_hidden`]).
@@ -673,14 +676,22 @@ impl<'a> Server<'a> {
                 }),
             });
         }
+        // The seed (spec 152, THE SEED): one located site is walked from its id, and the reply
+        // names it; any other term is walked as it resolves.
+        let (seed, located) =
+            crate::contextgraph::locate_seed(graph, around).map_err(|e| e.to_string())?;
+        let (walked, one) = match located {
+            Located::One(site) => (site.id, true),
+            _ => (seed, false),
+        };
         let crate::contextgraph::Around {
             graph: g,
             tests_hidden,
-        } = crate::contextgraph::around(graph, &[around.to_string()], depth)
+        } = crate::contextgraph::around(graph, std::slice::from_ref(&walked), depth)
             .map_err(|e| e.to_string())?;
         // Each loaded node through the one renderer, its degree its edges in this merged graph
         // (`whole_graph_degree` over it): no node is read a second time from the store.
-        Ok(json!({
+        let mut answer = json!({
             "label": graph.stamp_label().to_string(),
             "tests_hidden": tests_hidden,
             "nodes": g
@@ -694,7 +705,12 @@ impl<'a> Server<'a> {
                 })
                 .collect::<Vec<_>>(),
             "edges": g.edges.iter().map(|e| json!({"from": e.from, "rel": e.rel, "to": e.to})).collect::<Vec<_>>(),
-        }))
+        });
+        if one {
+            answer["status"] = json!("one");
+            answer["seed"] = json!(walked);
+        }
+        Ok(answer)
     }
 
     /// The tools THIS instance advertises: the spawn-bound surface (spec 104, `--spawn <id>`)

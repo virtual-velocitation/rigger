@@ -93,22 +93,22 @@ fn exit_once_printed(printed: Res) -> Res {
 }
 
 /// `rigger graph --around`'s answer from `graph`: the label, then the subgraph within `depth`
-/// hops of `around`.
+/// hops of the id walked, which the header names: the one definition
+/// [`contextgraph::locate_seed`] locates for `around`, else the term it resolves.
 fn print_around(graph: &dyn ContextGraph, around: &str, depth: i64) -> Res {
-    // The queried id (spec 117, UNRESOLVED REFERENCES ARE A READ): the query resolved once through
-    // the interface, an alias to its canonical id, else the query as typed. Its one site read
-    // answers the queried node's unresolved leaves.
-    let queried = graph.resolve(around)?.unwrap_or(around.to_string());
-    let around_answer = contextgraph::around(graph, std::slice::from_ref(&queried), depth)?;
-    let unresolved = match graph.locate(&queried)? {
-        Located::One(site) => site.unresolved,
-        _ => Vec::new(),
+    // The seed (spec 152, THE SEED): the term resolved from an alias, then located as show locates
+    // it. One site is walked from its id, its unresolved leaves read off that site (spec 117).
+    let (seed, located) = contextgraph::locate_seed(graph, around)?;
+    let (around, unresolved) = match located {
+        Located::One(site) => (site.id, site.unresolved),
+        _ => (seed, Vec::new()),
     };
+    let around_answer = contextgraph::around(graph, std::slice::from_ref(&around), depth)?;
     // The label heads the answer (6.1), counting what the reads above withheld.
     println!("{}", graph.stamp_label());
     print_tests_hidden(around_answer.tests_hidden);
     println!("subgraph around {around:?} (depth {depth}):");
-    print_around_subgraph(&around_answer.graph, &queried, &unresolved);
+    print_around_subgraph(&around_answer.graph, &around, &unresolved);
     Ok(())
 }
 

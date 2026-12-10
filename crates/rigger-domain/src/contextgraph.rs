@@ -531,11 +531,12 @@ pub struct CallGraph {
 /// The resolution of a `rigger graph --show <entity>` query (spec 58, the TEXT half of lookup). A
 /// domain-owned type, so [`ContextGraph::locate`] returns the same kind of type every sibling
 /// `ContextGraph` method does, never a concrete adapter's own type:
-/// [`crate::composed::locate`] resolves the query for the show surfaces (`rigger graph --show` and `rigger_graph`'s `show`) - a full `<file>::<path>` node id,
+/// [`crate::composed::locate`] resolves the query for the show surfaces (`rigger graph --show` and
+/// `rigger_graph`'s `show`) and the around surfaces' seed - a full `<file>::<path>` node id,
 /// a bare name matched as a definition's leaf, a path by its id suffix or a flat `<file>::<name>`
-/// as a leaf in that file (spec 119, A BARE SHOW FINDS A LEAF OR PATH), where an `--around` seed is
-/// an exact id or an alias resolved to its canonical id (spec 117), never a bare name looked up by
-/// its leaf - and returns one of three honest outcomes, never a guess among candidates.
+/// as a leaf in that file (spec 119, A BARE SHOW FINDS A LEAF OR PATH), where an `--around` term
+/// is first resolved from an alias to its canonical id (spec 117) and then located the same way
+/// ([`locate_seed`]) - and returns one of three honest outcomes, never a guess among candidates.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Located {
     /// Exactly one entity resolved: its definition site and graph facts, from which the CLI reads
@@ -1129,7 +1130,8 @@ pub trait ContextGraph: Send + Sync {
     fn resolve(&self, mention: &str) -> Result<Option<String>, Error>;
 
     /// Resolve `entity` by name/id in the CURRENT tree (spec 92, criterion 4's fix round): the
-    /// `graph --show <entity>` / `rigger_graph`'s `show` selector lookup, put on the trait so a
+    /// `graph --show <entity>` / `rigger_graph`'s `show` selector lookup, and the around surfaces'
+    /// seed lookup through [`locate_seed`], put on the trait so a
     /// caller holding only `&dyn ContextGraph` (the MCP server, the CLI) serves it without
     /// reaching for a concrete adapter across the crate boundary. A full `<file>::<path>` id resolves directly (a nameless code entity's or artifact's only once
     /// nothing else does); else a bare name matches as a definition's leaf, a path (`Struct.field`)
@@ -1459,6 +1461,15 @@ pub struct Around {
     /// `rigger graph --around` and the `rigger_graph` tool's `around` count under their label;
     /// none when tests are shown.
     pub tests_hidden: usize,
+}
+
+/// The seed `rigger graph --around` and the `rigger_graph` tool's `around` walk from `term`, and
+/// what [`ContextGraph::locate`] finds for it: the term's canonical id when an alias names it
+/// ([`ContextGraph::resolve`]), else the term as typed, paired with that string's [`Located`].
+pub fn locate_seed(graph: &dyn ContextGraph, term: &str) -> Result<(String, Located), Error> {
+    let seed = graph.resolve(term)?.unwrap_or_else(|| term.to_string());
+    let located = graph.locate(&seed)?;
+    Ok((seed, located))
 }
 
 /// The neighborhood `rigger graph --around` and the `rigger_graph` tool's `around` serve: the
