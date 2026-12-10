@@ -1859,9 +1859,10 @@ fn run_branch_sites(root: &Path) -> BTreeSet<String> {
 
 /// Spec 156, ONLY THE CALLERS AND THE KEPT READERS NAME RUN_BRANCH: under `src/` the constant is
 /// named only at its definition, by the callers that hand it to the readers and by the readers
-/// kept on the current run. It reads the name only: a reader reaching the branch through another
-/// name or spelling `"rigger-run"` is no site, and a site is a `file:item`, so another top-level
-/// item of `src/cli/mod.rs` naming the constant folds into its definition's `<top level>`.
+/// kept on the current run. The audit reads the name only: a reader reaching the branch through
+/// another name or spelling `"rigger-run"` is no site, and a site is a `file:item`, so another
+/// top-level item of `src/cli/mod.rs` naming the constant folds into its definition's
+/// `<top level>`.
 #[test]
 fn only_the_callers_and_the_kept_readers_name_run_branch() {
     assert_eq!(
@@ -1918,7 +1919,7 @@ fn each_run_branch_naming_is_reported_by_file_and_item() {
             &[],
         ),
         (
-            "a string holding the brace before it as an escape or before a longer name",
+            "an escaped brace, or a longer name after the brace, in a format string",
             "src/cli/other.rs",
             "fn escaped() {\n    println!(\"{{RUN_BRANCH}}\");\n}\n\
              fn longer() {\n    println!(\"{RUN_BRANCH_X}\");\n}\n",
