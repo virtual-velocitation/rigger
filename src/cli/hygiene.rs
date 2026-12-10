@@ -896,6 +896,10 @@ fn live_driver_registrations(
 /// and cross-run history stay intact - only the graph the grounder reads is pruned (there is
 /// no way to shed the noise today short of wiping `graph.db` wholesale).
 ///
+/// Before anything else it prints and removes what a session's keeper left running
+/// (`.rigger/keeper.out`, [`relaunch::left_running_lines`]), whether or not a driver holds the
+/// step lock, so a reset that refuses later still takes it.
+///
 /// WHAT THE COMMAND AROUND IT DOES WRITE TO THE LOG, stated here because this function's own
 /// report used to promise an untouched log and no longer can: [`cmd_reset`] runs the one-time
 /// spec-09 identity migration before EITHER mode, so on a store still filed under the legacy
@@ -916,6 +920,9 @@ fn live_driver_registrations(
 /// node-id lookup (the index-keying contract `run_attribution` documents - a filtered slice
 /// would misattribute); the derived node ids are then handed to the prune.
 fn reset_runs(loc: &StoreLocation, selection: &StoreSelection, env: &ResetEnv) -> Res {
+    // What a session's keeper left running is taken and printed first, whether or not a driver
+    // holds the step lock, so a reset that goes on to refuse still takes it (spec 151).
+    observe::print_left_running(&mut relaunch::left_running_lines(&loc.dir));
     // The private pruned copy a rebuild's stopped swap left is a graph file with no other reaper
     // but the next rebuild: removed first, whether or not the graph goes on to refuse the prune,
     // and kept, naming the lock's holder, while another holds the rebuild lock (spec 101).
