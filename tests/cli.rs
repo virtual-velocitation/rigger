@@ -17181,6 +17181,102 @@ fn a_run_that_lands_its_own_definition_edit_relaunches_without_drift() {
     );
 }
 
+/// RIGGER STATUS PRINTS AND REMOVES THEM: over a store whose `.rigger/keeper.out` holds what
+/// session keepers left running, the readable `rigger status` prints each line first on stdout,
+/// ahead of what it prints over a store with nothing there, and removes the file, so a second
+/// status prints neither; a status inside a spawn, `--json` and `--line` take nothing and leave
+/// the file as it was; and a path no take can read is named in THE UNREAD LINE.
+#[cfg(target_os = "linux")]
+#[test]
+fn status_prints_and_removes_what_a_sessions_keeper_left_running() {
+    use common::cli::{keeper_output, seed_keeper_output, KeeperOutput, INSIDE_A_SPAWN};
+    let two = "a keeper's first line\na keeper's second line\n";
+    let file = || KeeperOutput::File(two.to_string());
+    /// One `rigger` call: its arguments and the environment it runs in.
+    type Call<'a> = (&'a [&'a str], &'a [(&'a str, &'a str)]);
+    /// One row: the case, what is at the path before the calls, the calls in order, the lines the
+    /// last call prints ahead of what it prints with nothing at the path, and what is there after.
+    type Row<'a> = (
+        &'a str,
+        KeeperOutput,
+        Vec<Call<'a>>,
+        &'a [&'a str],
+        KeeperOutput,
+    );
+    let status: Call = (&["status"], &[]);
+    let rows: [Row; 6] = [
+        (
+            "status prints both lines and removes the file",
+            file(),
+            vec![status],
+            &["a keeper's first line", "a keeper's second line"],
+            KeeperOutput::Nothing,
+        ),
+        (
+            "a second status prints neither",
+            file(),
+            vec![status, status],
+            &[],
+            KeeperOutput::Nothing,
+        ),
+        (
+            "status inside a spawn leaves the file as it was",
+            file(),
+            vec![(&["status"], INSIDE_A_SPAWN)],
+            &[],
+            file(),
+        ),
+        (
+            "status --json leaves the file as it was",
+            file(),
+            vec![(&["status", "--json"], &[])],
+            &[],
+            file(),
+        ),
+        (
+            "status --line leaves the file as it was",
+            file(),
+            vec![(&["status", "--line"], &[])],
+            &[],
+            file(),
+        ),
+        (
+            "a directory at the path is named in the unread line",
+            KeeperOutput::Directory,
+            vec![status],
+            &[
+                "rigger: what a session's keeper left running stays in {path}, which could not be \
+               read and removed (Is a directory (os error 21))",
+            ],
+            KeeperOutput::Directory,
+        ),
+    ];
+    for (case, seeded, calls, printed, after) in rows {
+        let dir = temp_store_project();
+        let root = dir.path();
+        let (args, envs) = *calls.last().expect("a row makes a call");
+        let (baseline, err, ok) = run_rigger_envs(root, args, envs);
+        assert!(ok, "{case}: the baseline call succeeds; stderr: {err}");
+        seed_keeper_output(root, &seeded);
+        let mut last = None;
+        for (args, envs) in &calls {
+            last = Some(run_rigger_envs(root, args, envs));
+        }
+        let (out, err, ok) = last.expect("a row makes a call");
+        let path = common::cli::rigger_file(root, "keeper.out");
+        let expected: String = printed
+            .iter()
+            .map(|line| format!("{}\n", line.replace("{path}", &path.display().to_string())))
+            .chain([baseline])
+            .collect();
+        assert_eq!(
+            (out, ok, keeper_output(root)),
+            (expected, true, after),
+            "{case}: stderr: {err}"
+        );
+    }
+}
+
 /// What `rigger status` says of a relaunched driver that ended before its run did.
 const STOPPED_RELAUNCH: &str = "ended before its run did";
 

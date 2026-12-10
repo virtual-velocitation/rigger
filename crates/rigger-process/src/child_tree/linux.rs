@@ -1187,4 +1187,55 @@ mod tests {
             Some("after the take\n".to_string())
         );
     }
+
+    /// What `take` answers over the file at a path in a temporary directory, and what the file
+    /// holds once it has run, `None` where there is no file.
+    fn taken(take: impl FnOnce(&Path) -> io::Result<Vec<String>>) -> (Vec<String>, Option<String>) {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let file = dir.path().join("keeper.out");
+        let lines = take(&file).expect("the take");
+        (lines, held_in(&file))
+    }
+
+    // GIVEN the file a keeper appends to, WHEN it is taken, THEN the take answers every line
+    // appended since the last take and removes the file, and a take of a file that is not there,
+    // or that another take removed, answers no line and makes nothing.
+    crate::test_cases! {
+        a_take_of_a_missing_file_answers_no_line_and_makes_nothing: assert_eq!(
+            taken(take_left_running),
+            (vec![], None)
+        );
+        a_take_answers_the_lines_of_two_appends_in_order_and_removes_the_file: assert_eq!(
+            taken(|file| {
+                append_left_running(file, &owned(&["first a", "first b"]))?;
+                append_left_running(file, &owned(&["second"]))?;
+                take_left_running(file)
+            }),
+            (owned(&["first a", "first b", "second"]), None)
+        );
+        a_second_take_answers_no_line: assert_eq!(
+            taken(|file| {
+                append_left_running(file, &owned(&["taken once"]))?;
+                take_left_running(file)?;
+                take_left_running(file)
+            }),
+            (vec![], None)
+        );
+        a_take_through_a_handle_to_a_file_another_take_removed_answers_no_line: assert_eq!(
+            taken(|file| {
+                append_left_running(file, &owned(&["taken by the other"]))?;
+                let opened = File::open(file)?;
+                take_left_running(file)?;
+                take_through(opened, file)
+            }),
+            (vec![], None)
+        );
+        a_last_line_cut_inside_a_multibyte_character_is_answered_lossily_and_removed: assert_eq!(
+            taken(|file| {
+                std::fs::write(file, b"whole\ncut \xe2\x82")?;
+                take_left_running(file)
+            }),
+            (owned(&["whole", "cut \u{FFFD}"]), None)
+        );
+    }
 }

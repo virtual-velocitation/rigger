@@ -1421,3 +1421,23 @@ mod bounded_read {
         }
     }
 }
+
+#[cfg(all(test, not(target_os = "linux")))]
+mod left_running_elsewhere {
+    //! [`super::take_left_running`] where no keeper writes the file: it answers no line and leaves
+    //! a file at the path as it was.
+
+    #[test]
+    fn a_take_here_answers_no_line_and_leaves_the_file_as_it_was() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let file = dir.path().join("keeper.out");
+        std::fs::write(&file, "a line no keeper here wrote\n").expect("the file");
+        assert_eq!(
+            (
+                super::take_left_running(&file).expect("the take"),
+                std::fs::read_to_string(&file).expect("the file read")
+            ),
+            (vec![], "a line no keeper here wrote\n".to_string())
+        );
+    }
+}

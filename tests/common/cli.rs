@@ -782,6 +782,47 @@ pub fn temp_store_project() -> tempfile::TempDir {
     dir
 }
 
+/// What is at a project's `.rigger/keeper.out`, the file a session's keeper appends what its end
+/// left running to when it could not tell its driver.
+#[derive(Debug, PartialEq, Eq)]
+pub enum KeeperOutput {
+    /// Nothing is at the path.
+    Nothing,
+    /// A file holding this text.
+    File(String),
+    /// A directory, which no take can read.
+    Directory,
+}
+
+/// Where `root`'s `.rigger/keeper.out` lives.
+fn keeper_output_path(root: &Path) -> PathBuf {
+    rigger_file(root, "keeper.out")
+}
+
+/// Places `at` at `root`'s `.rigger/keeper.out`, as keepers that could not tell their driver
+/// would have left it.
+pub fn seed_keeper_output(root: &Path, at: &KeeperOutput) {
+    let path = keeper_output_path(root);
+    match at {
+        KeeperOutput::Nothing => {}
+        KeeperOutput::File(text) => std::fs::write(&path, text).expect("seed keeper.out"),
+        KeeperOutput::Directory => std::fs::create_dir(&path).expect("seed a keeper.out directory"),
+    }
+}
+
+/// What is at `root`'s `.rigger/keeper.out`.
+pub fn keeper_output(root: &Path) -> KeeperOutput {
+    let path = keeper_output_path(root);
+    if path.is_dir() {
+        return KeeperOutput::Directory;
+    }
+    match std::fs::read_to_string(&path) {
+        Ok(text) => KeeperOutput::File(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => KeeperOutput::Nothing,
+        Err(error) => panic!("{} could not be read: {error}", path.display()),
+    }
+}
+
 /// Run `rigger <args...>` in `cwd` with the machine-global instance registry redirected into
 /// the CALLER-OWNED `state_home`, so a sequence of calls reads back and re-writes the same
 /// registry directory.
