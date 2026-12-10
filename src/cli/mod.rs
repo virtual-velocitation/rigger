@@ -8354,6 +8354,7 @@ mod tests {
         write_file(&rigger_dir.join("graph.db"), &[0u8; 50]);
         write_file(&rigger_dir.join("progress.db"), &[0u8; 5]);
         write_file(&rigger_dir.join(relaunch::DRIVER_OUTPUT_FILE), &[0u8; 3]);
+        write_file(&rigger_dir.join(relaunch::KEEPER_OUTPUT_FILE), &[0u8; 2]);
         write_file(&rigger_dir.join("events.db.bak-20260810"), &[0u8; 200]);
         write_file(&rigger_dir.join("events.db.bak-20260810-wal"), &[0u8; 20]);
         write_file(&rigger_dir.join("workflow.yml"), &[0u8; 7]); // neither category
@@ -8362,8 +8363,9 @@ mod tests {
 
         assert_eq!(
             store,
-            100 + 10 + 50 + 5 + 3,
-            "every store file + sidecar and the relaunched driver's output, no backups"
+            100 + 10 + 50 + 5 + 3 + 2,
+            "every store file + sidecar, the relaunched driver's output and the keeper output, \
+             no backups"
         );
         assert_eq!(backups, 200 + 20, "every .bak- file, no live store files");
     }
