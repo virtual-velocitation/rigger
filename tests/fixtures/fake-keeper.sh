@@ -1,8 +1,10 @@
 #!/bin/sh
 # A stand-in for the Linux keeper (`crates/rigger-process/src/child_tree/linux.rs`), run as one in
 # its place with the keeper's arguments: its status descriptor, its control descriptor, then the
-# program it would spawn, which it never spawns. It writes the spawn record naming itself as the
-# tree's main, unless its mode says otherwise, then misbehaves as `$RIGGER_TEST_KEEPER` names:
+# program it would spawn, which it never spawns; no test process hands a keeper the file
+# `--left-running` names, so that flag never leads them. It writes the spawn record naming itself
+# as the tree's main, unless its mode says otherwise, then misbehaves as `$RIGGER_TEST_KEEPER`
+# names:
 #
 # `gone` exits at once, writing no other record, as a keeper ended from outside does.
 # `lost` names `$RIGGER_TEST_MAIN` as the main instead, then exits at once, as a keeper ended from

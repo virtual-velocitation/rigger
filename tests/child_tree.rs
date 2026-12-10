@@ -6,9 +6,10 @@
 //! main exits, what it left holding that output; a daemon one session started ends with it under
 //! the keeper, so a sibling session waiting on its answer sees the answers end and its next
 //! request fail, and runs on, while a watched session's exited main leaves it running; the keeper
-//! holds none of the session's streams; and a keeper that is gone or deaf is reported, never
-//! trusted, and a main a gone keeper left is reported, never signalled. Every process a row starts is read through the FIFO witness
-//! (`common::witness`), and the test signals none of them.
+//! holds none of the session's streams; a keeper that is gone or deaf is reported, never trusted,
+//! and a main a gone keeper left is reported, never signalled; and the keeper run with no
+//! arguments says its usage and exits 2. Every process a row starts is read through the FIFO
+//! witness (`common::witness`), and the test signals none of them.
 
 use crate::common::fixtures::fixture_script;
 use crate::common::rigger_bin;

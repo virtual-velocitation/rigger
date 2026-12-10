@@ -139,6 +139,17 @@ std::cfg_select! {
     }
 }
 
+/// The file this process hands each keeper it starts, to append what its end left running to where
+/// it cannot tell its driver ([`report_left_running_to`]).
+static LEFT_RUNNING_FILE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Keep `file` as the one each keeper this process starts from here on is handed, to append what
+/// its end left running to where it cannot tell its driver; only Linux's keeper outlives its
+/// driver, so only Linux reads it. The first a process keeps is the one it hands.
+pub fn report_left_running_to(file: PathBuf) {
+    let _ = LEFT_RUNNING_FILE.set(file);
+}
+
 /// The error a tree held as `how` answers where this OS holds no tree as `how`.
 fn unavailable(how: &Containment) -> io::Error {
     io::Error::new(

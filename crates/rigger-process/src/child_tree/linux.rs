@@ -4,7 +4,9 @@
 //! status the moment it exits, and ends the tree when its driver asks or is gone, walking its own
 //! descendants until no child is left ([`crate::reap::end_own_descendants`]).
 //!
-//! The driver holds two pipes to the keeper, passed by descriptor number. The keeper writes
+//! The driver holds two pipes to the keeper, passed by descriptor number, and may hand it, ahead of
+//! them, the file it appends what its end left running to where it cannot tell its driver
+//! ([`LEFT_RUNNING`]). The keeper writes
 //! [`Record`]s on the status pipe, one a line, and reads the control pipe, which is the driver's
 //! whole say over the tree: the pipe's end, a close by the driver and the driver's death alike,
 //! asks the keeper to end the tree. A TERM to the keeper ends the tree at once, asking no member
@@ -36,6 +38,10 @@ const NAME: &str = "rigger-keeper";
 /// The keeper's first argument when it is asked only whether it can hold a tree here.
 const PROBE: &str = "--probe";
 
+/// The keeper's first argument when it is handed, as its second, the file it appends what its end
+/// left running to where it cannot tell its driver ([`tell_the_end`]).
+const LEFT_RUNNING: &str = "--left-running";
+
 /// How long, in milliseconds, the keeper waits on its control pipe before it reaps and reads its
 /// signals again, when no signal and no byte wakes it first.
 const TICK_MS: libc::c_int = 100;
@@ -58,28 +64,79 @@ pub(super) fn serve_if_asked() {
     std::process::exit(serve(&rest));
 }
 
-/// The keeper's run over its arguments after argv[0], answering its exit code: [`PROBE`] and a
-/// status descriptor probe ([`probe`]); a status descriptor, a control descriptor, a program and
-/// its arguments keep the tree whose main is that program ([`keep`]).
+/// The keeper's run over its arguments after argv[0], answering its exit code: what they ask
+/// ([`asked`]) is served when its descriptors are open, and refused with the usage otherwise.
 fn serve(args: &[OsString]) -> i32 {
-    match args {
-        [flag, status] if flag == PROBE => match descriptors([status]) {
+    match asked(args) {
+        Asked::Probe(status) => match descriptors([status]) {
             Some([status]) => probe(status),
             None => usage(),
         },
-        [status, control, program, rest @ ..] => match descriptors([status, control]) {
-            Some([status, control]) => keep(status, control, program, rest),
+        Asked::Keep {
+            left,
+            status,
+            control,
+            program,
+            rest,
+        } => match descriptors([status, control]) {
+            Some([status, control]) => {
+                keep(status, control, program, rest, left.map(Path::to_path_buf))
+            }
             None => usage(),
         },
-        _ => usage(),
+        Asked::Usage => usage(),
+    }
+}
+
+/// What a keeper's arguments after argv[0] ask of it ([`asked`]).
+#[derive(Debug, PartialEq, Eq)]
+enum Asked<'a> {
+    /// A probe whose status descriptor is this ([`probe`]).
+    Probe(&'a OsStr),
+    /// A keep of the tree whose main is `program` run with `rest` ([`keep`]), over the status and
+    /// control descriptors `status` and `control`, handed the file `left` where one is given.
+    Keep {
+        left: Option<&'a Path>,
+        status: &'a OsStr,
+        control: &'a OsStr,
+        program: &'a OsStr,
+        rest: &'a [OsString],
+    },
+    /// Nothing the keeper serves ([`usage`]).
+    Usage,
+}
+
+/// What `args`, a keeper's arguments after argv[0], ask: [`PROBE`] and a status descriptor a
+/// probe; a status descriptor, a control descriptor, a program and its arguments a keep, handed the
+/// file that [`LEFT_RUNNING`] and the file lead them with; and anything else the usage, arguments
+/// led by [`LEFT_RUNNING`] with too few after it included.
+fn asked(args: &[OsString]) -> Asked<'_> {
+    match args {
+        [flag, status] if flag == PROBE => Asked::Probe(status),
+        [flag, left, status, control, program, rest @ ..] if flag == LEFT_RUNNING => Asked::Keep {
+            left: Some(Path::new(left)),
+            status,
+            control,
+            program,
+            rest,
+        },
+        [flag, ..] if flag == LEFT_RUNNING => Asked::Usage,
+        [status, control, program, rest @ ..] => Asked::Keep {
+            left: None,
+            status,
+            control,
+            program,
+            rest,
+        },
+        _ => Asked::Usage,
     }
 }
 
 /// Says how the keeper is run, and answers the exit code of a run it refuses.
 fn usage() -> i32 {
     whole_line::say(format_args!(
-        "rigger: {NAME} runs as `{NAME} <status fd> <control fd> <program> [<argument>...]` or \
-         `{NAME} {PROBE} <status fd>`, each fd an open descriptor above 2"
+        "rigger: {NAME} runs as `{NAME} [{LEFT_RUNNING} <file>] <status fd> <control fd> <program> \
+         [<argument>...]` or `{NAME} {PROBE} <status fd>`, each fd an open descriptor above 2"
     ));
     2
 }
@@ -87,7 +144,7 @@ fn usage() -> i32 {
 /// The descriptors `fields` name, each taken as this process's own and closed on exec, so no
 /// process the keeper spawns holds one; `None` unless each is a number above the standard streams,
 /// each differs from the others, and each is open.
-fn descriptors<const N: usize>(fields: [&OsString; N]) -> Option<[File; N]> {
+fn descriptors<const N: usize>(fields: [&OsStr; N]) -> Option<[File; N]> {
     let fds = fields
         .iter()
         .map(|field| {
@@ -144,9 +201,16 @@ fn probe(mut status: File) -> i32 {
 /// Keeps the tree whose main is `program` run with `args`: becomes its child subreaper, catches
 /// its signals ([`catch_signals`]), spawns the main into this process's environment, directory
 /// and streams, writes its pid, lets go of the streams ([`let_go_of_the_streams`]) and runs
-/// ([`Keeper::run`]). A keeper that cannot be a subreaper, or cannot spawn the main, writes why
+/// ([`Keeper::run`]), appending what its end left running to `left` where it cannot tell its driver
+/// ([`tell_the_end`]). A keeper that cannot be a subreaper, or cannot spawn the main, writes why
 /// and exits, having started nothing.
-fn keep(mut status: File, control: File, program: &OsStr, args: &[OsString]) -> i32 {
+fn keep(
+    mut status: File,
+    control: File,
+    program: &OsStr,
+    args: &[OsString],
+    left: Option<PathBuf>,
+) -> i32 {
     if let Err(errno) = subreaper() {
         tell(&mut status, &Record::Unavailable(errno));
         return 1;
@@ -166,7 +230,7 @@ fn keep(mut status: File, control: File, program: &OsStr, args: &[OsString]) -> 
         status,
         control: Some(control),
         main,
-        left: None,
+        left,
     }
     .run()
 }
@@ -409,25 +473,40 @@ impl Keeper {
 }
 
 /// The command a tree held as `how` starts through, and its start: on Linux a tree is held by a
-/// keeper ([`kept`]), and any other containment is unavailable here.
+/// keeper ([`kept`]), handed the file this process reports what a keeper left running to
+/// ([`super::report_left_running_to`]) where it keeps one, and any other containment is
+/// unavailable here.
 pub(super) fn held(how: &Containment, program: &OsStr) -> io::Result<(Command, Box<dyn Contain>)> {
     match how {
-        Containment::Keeper(keeper) => kept(keeper, program),
+        Containment::Keeper(keeper) => kept(
+            keeper,
+            program,
+            super::LEFT_RUNNING_FILE.get().map(PathBuf::as_path),
+        ),
         _ => Err(super::unavailable(how)),
     }
 }
 
-/// The keeper `keeper` over the main `program`, given its ends of a new status pipe and a new
-/// control pipe: every argument added to the command after this is the main's, and the command's
-/// environment, directory and streams are the keeper's, which the main inherits.
-fn kept(keeper: &Path, program: &OsStr) -> io::Result<(Command, Box<dyn Contain>)> {
+/// The keeper `keeper` over the main `program`, handed `left` after [`LEFT_RUNNING`] where it is
+/// given, then its ends of a new status pipe and a new control pipe: every argument added to the
+/// command after this is the main's, and the command's environment, directory and streams are the
+/// keeper's, which the main inherits.
+fn kept(
+    keeper: &Path,
+    program: &OsStr,
+    left: Option<&Path>,
+) -> io::Result<(Command, Box<dyn Contain>)> {
     let (status, status_end) = io::pipe()?;
     let (control_end, control) = io::pipe()?;
     let keeper_ends = vec![
         File::from(OwnedFd::from(status_end)),
         File::from(OwnedFd::from(control_end)),
     ];
-    let mut command = as_keeper(keeper, &[], &keeper_ends);
+    let flags = match left {
+        Some(file) => vec![OsStr::new(LEFT_RUNNING), file.as_os_str()],
+        None => Vec::new(),
+    };
+    let mut command = as_keeper(keeper, &flags, &keeper_ends);
     command.arg(program);
     let pipes = Pipes {
         status,
@@ -439,7 +518,7 @@ fn kept(keeper: &Path, program: &OsStr) -> io::Result<(Command, Box<dyn Contain>
 
 /// `keeper` run as [`NAME`] with the arguments `flags`, then the number of each of `ends`, each
 /// held open across the keeper's exec.
-fn as_keeper(keeper: &Path, flags: &[&str], ends: &[File]) -> Command {
+fn as_keeper(keeper: &Path, flags: &[&OsStr], ends: &[File]) -> Command {
     let mut command = subprocess::command(keeper);
     command.arg0(NAME).args(flags);
     for end in ends {
@@ -754,7 +833,7 @@ fn say_once_if_units_untold() {
 fn probe_keeper(keeper: &Path) -> io::Result<Option<Record>> {
     let (status, status_end) = io::pipe()?;
     let ends = vec![File::from(OwnedFd::from(status_end))];
-    let mut command = as_keeper(keeper, &[PROBE], &ends);
+    let mut command = as_keeper(keeper, &[OsStr::new(PROBE)], &ends);
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
