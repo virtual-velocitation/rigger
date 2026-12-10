@@ -116,13 +116,13 @@ fn print_around(graph: &dyn ContextGraph, term: &str, depth: i64) -> Res {
             print_not_found("around", term, graph, tests_hidden)?;
         }
         contextgraph::AroundAnswer::Walked {
-            seed,
+            seed: around,
             unresolved,
-            around,
+            around: neighbourhood,
         } => {
-            print_tests_hidden(around.tests_hidden);
-            println!("subgraph around {seed:?} (depth {depth}):");
-            print_around_subgraph(&around.graph, &seed, &unresolved);
+            print_tests_hidden(neighbourhood.tests_hidden);
+            println!("subgraph around {around:?} (depth {depth}):");
+            print_around_subgraph(&neighbourhood.graph, &around, &unresolved);
         }
     }
     Ok(())
