@@ -110,6 +110,7 @@ fn leads_into_scope(dir: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dir_listing_fixtures::plant;
     use rigger_domain::code_view::in_scope;
 
     /// Every file a fixture holds besides its committed `.gitignore`.
@@ -128,15 +129,7 @@ mod tests {
     /// `.gitignore` holding it.
     fn fixture(gitignore: &str) -> tempfile::TempDir {
         let root = tempfile::tempdir().expect("tempdir");
-        for file in FILES {
-            let path = root.path().join(file);
-            std::fs::create_dir_all(path.parent().expect("a file sits in a directory"))
-                .expect("create the file's directory");
-            std::fs::write(&path, file.as_bytes()).expect("write the file");
-        }
-        if !gitignore.is_empty() {
-            std::fs::write(root.path().join(".gitignore"), gitignore).expect("write .gitignore");
-        }
+        plant(root.path(), FILES, gitignore);
         root
     }
 
