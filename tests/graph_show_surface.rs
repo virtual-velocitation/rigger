@@ -12,9 +12,9 @@
 //!   - A PATH OR A FLAT ID (spec 119, A BARE SHOW FINDS A LEAF OR PATH): a path `T::new` and a
 //!     pre-spec flat `<file>::<name>` each list every definition they name, and a flat id a
 //!     decision holds shows the definition its file holds at its leaf, never the bare node.
-//!   - AN AMBIGUOUS AROUND (spec 117, UNRESOLVED REFERENCES ARE A READ): `--around` on a held flat
-//!     id whose show lists several definitions prints the held node's line and no `unresolved`
-//!     line after it.
+//!   - AN AMBIGUOUS AROUND (spec 152, A TERM WITH MANY SITES ANSWERS SHOW'S CANDIDATES): `--around`
+//!     on a held flat id whose show lists several definitions lists those candidates as show does,
+//!     under `around`, and walks nothing.
 //!
 //! Every face needs the `symbols` extractor: the light (`--no-default-features`) lane links none and
 //! keeps no code store, so it holds no code entity to show.
@@ -24,6 +24,7 @@
 // and every suite that spawns the product then dies with a bare NotFound.
 use crate::common;
 
+use common::cli::ambiguous_answer;
 use common::cli::ambiguous_show;
 use common::cli::open_graph;
 use common::cli::run_around;
@@ -187,22 +188,18 @@ fn graph_show_answers_a_flat_id_a_decision_holds_by_its_definition() {
     );
 }
 
-/// Spec 117, UNRESOLVED REFERENCES ARE A READ: GIVEN a project graph whose `a.rs` holds the
-/// methods `T::new` and `U::new` and a decision holding the pre-spec flat id `a.rs::new`, WHEN the
-/// operator runs `rigger graph --around a.rs::new --depth 1`, a node whose show lists both
-/// methods, THEN the held node's line prints with no `unresolved` line after it: a query whose
-/// site is ambiguous lists no unresolved leaf.
+/// Spec 152, A TERM WITH MANY SITES ANSWERS SHOW'S CANDIDATES: GIVEN a project graph whose `a.rs`
+/// holds the methods `T::new` and `U::new` and a decision holding the pre-spec flat id `a.rs::new`,
+/// WHEN the operator runs `rigger graph --around a.rs::new --depth 1`, a node whose show lists both
+/// methods, THEN past the label it lists both candidates as show does, under `around`, and walks
+/// nothing.
 #[test]
-fn graph_around_an_ambiguous_flat_id_prints_its_node_and_no_unresolved_line() {
+fn graph_around_an_ambiguous_flat_id_answers_its_candidates() {
     let dir = held_flat_id_project("impl T { fn new() {} }\nimpl U { fn new() {} }\n");
     assert_eq!(
         run_around(dir.path(), FLAT_LEAF_ID, 1).0,
-        "subgraph around \"a.rs::new\" (depth 1):\n\
-         \x20 node a.rs::new                artifact\n\
-         \n\
-         \x20 1 governing decision(s)/finding(s) (newest 1 shown):\n\
-         \x20 node hold@1                   decision\n",
-        "the ambiguous node prints its line and no unresolved line"
+        ambiguous_answer("around", "a.rs::new", A_RS_NEWS),
+        "the ambiguous flat id answers its candidates and no subgraph"
     );
 }
 

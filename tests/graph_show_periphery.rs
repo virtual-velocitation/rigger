@@ -21,6 +21,8 @@
 //!     hop on and `--around` one of them its file, over a store no `CONTAINS` edge reaches.
 //!   - ONE SITE (spec 152): `--around` a bare name one definition answers walks from that
 //!     definition, on the CLI and the `rigger_graph` tool alike.
+//!   - MANY SITES (spec 152): `--around` a bare name several definitions answer walks nothing and
+//!     answers the candidates show lists, on the CLI and the `rigger_graph` tool alike.
 //!
 //! Code entities come from the code store, which only the `symbols` lane keeps, so every face that
 //! shows a definition from the tree is gated to it; the none/no-store/arg faces, and a definition a
@@ -168,6 +170,62 @@ fn graph_around_a_term_with_one_site_walks_from_it() {
             vec!["k.rs::K::keep"]
         ),
         "the tool walks the one definition `keep` names; answer: {answer}"
+    );
+}
+
+/// MANY face of `--around` (spec 152, A TERM WITH MANY SITES ANSWERS SHOW'S CANDIDATES): GIVEN a
+/// built tree whose two definitions named `keep` are the function `j.rs::keep` and the method
+/// `k.rs::K::keep`, WHEN the operator runs `rigger graph --around keep` and an MCP client calls
+/// `rigger_graph` with `around` `keep`, THEN neither walks: the CLI prints under the label the
+/// candidates show lists, under `around`, and nothing else, and the tool answers `status` `many`,
+/// the candidates its `show` of `keep` answers and empty `nodes` and `edges`.
+#[cfg(feature = "symbols")]
+#[test]
+fn graph_around_a_term_with_many_sites_answers_its_candidates() {
+    let dir = temp_project();
+    let root = dir.path();
+    common::cli::init_event_log(root);
+    std::fs::write(
+        root.join("k.rs"),
+        "struct K {}\nimpl K { fn keep(&self) {} }\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("j.rs"), "fn keep() {}\n").unwrap();
+    common::fixtures::commit_tree(root);
+    let out = common::cli::graph_ok(root, &["graph", "--around", "keep"]);
+    let mut mcp = common::mcp::McpSession::start(root);
+    let around = mcp.graph_tool(serde_json::json!({"around": "keep"}));
+    let show = mcp.graph_tool(serde_json::json!({"show": "keep"}));
+    mcp.finish_cleanly();
+
+    let cands = [("j.rs::keep", "j.rs"), ("k.rs::K::keep", "k.rs")];
+    assert_eq!(
+        out,
+        common::cli::ambiguous_answer("around", "keep", &cands),
+        "the CLI lists the two definitions `keep` names and walks nothing"
+    );
+    assert_eq!(
+        show["candidates"],
+        serde_json::json!([
+            {"id": "j.rs::keep", "file": "j.rs"},
+            {"id": "k.rs::K::keep", "file": "k.rs"},
+        ]),
+        "fixture sanity: the tool's show lists both definitions; show: {show}"
+    );
+    assert_eq!(
+        (
+            &around["status"],
+            &around["candidates"],
+            &around["nodes"],
+            &around["edges"]
+        ),
+        (
+            &serde_json::json!("many"),
+            &show["candidates"],
+            &serde_json::json!([]),
+            &serde_json::json!([])
+        ),
+        "the tool answers show's candidates and walks nothing; answer: {around}"
     );
 }
 

@@ -352,7 +352,7 @@ const ALLOW_LIST: &[Allowed] = &[
             "  (nothing found; a seed is an exact id, `<file>::<path>`, o",
             "the context graph could not be opened: {e}",
             "show {entity:?}: no such entity in the graph (has it been bu",
-            "show {entity:?}: {} candidates - the name is ambiguous, re-r",
+            "{verb} {term:?}: {} candidates - the name is ambiguous, re-r",
             "  (body clamped to {SHOW_MAX_BODY_LINES} lines; {omitted} mo",
             "no production definition {} of kind {kind} at line {line} of",
             "source unavailable at {file}:{start}; the recorded location",

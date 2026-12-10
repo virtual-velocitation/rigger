@@ -1729,10 +1729,18 @@ pub fn around_fails_after(sql: &str, seed: &str) -> String {
 }
 
 /// The stdout `rigger graph --show <query>` prints when several definitions answer `query`: the
-/// candidate count, then each `(id, file)` of `cands` on its own line, in their order, and no body.
+/// candidate count, then each `(id, file)` of `cands` on its own line, in their order, and no body
+/// ([`ambiguous_answer`] for `show`).
 pub fn ambiguous_show(query: &str, cands: &[(&str, &str)]) -> String {
+    ambiguous_answer("show", query, cands)
+}
+
+/// The stdout `rigger graph --<verb> <query>` prints past its label when several definitions
+/// answer `query`: the candidate count, then each `(id, file)` of `cands` on its own line, in their
+/// order, and nothing else.
+pub fn ambiguous_answer(verb: &str, query: &str, cands: &[(&str, &str)]) -> String {
     let mut out = format!(
-        "show \"{query}\": {} candidates - the name is ambiguous, re-run --show on one id:\n",
+        "{verb} \"{query}\": {} candidates - the name is ambiguous, re-run --{verb} on one id:\n",
         cands.len()
     );
     for (id, file) in cands {
