@@ -353,6 +353,9 @@ fn a_term_keeps_at_most_the_total_lines_across_its_files() {
     assert_eq!(found[0].matched, TEXT_TOTAL + 5);
 }
 
+/// A scan row: the listing handed to the scan, and alpha's (file, line) hits.
+type ListingRow<'a> = (&'a [&'a str], &'a [(&'a str, u64)]);
+
 /// The text scan reads the listing it is handed, in its order, and no other file: over a root
 /// holding `a.rs` and `left.rs`, each with `alpha`, and on Unix a symlink `ln` to a directory
 /// outside the root whose `f.rs` holds `alpha`, each listing answers `a.rs`'s line alone. A listed
@@ -366,7 +369,7 @@ fn a_scan_reads_the_listed_files_alone() {
     #[cfg(unix)]
     std::os::unix::fs::symlink(outside.path(), dir.path().join("ln")).unwrap();
     // (the listing, alpha's (file, line) hits)
-    let rows: &[(&[&str], &[(&str, u64)])] = &[
+    let rows: &[ListingRow] = &[
         (&["a.rs"], &[("a.rs", 1)]),
         (&["a.rs", "gone.rs"], &[("a.rs", 1)]),
         #[cfg(unix)]
