@@ -32094,6 +32094,54 @@ fn graph_around_fails_on_an_unreadable_alias() {
     );
 }
 
+/// Spec 152, A TERM WITH ONE SITE IS WALKED FROM IT: GIVEN a graph holding a decision governing
+/// `src/reader.rs` and the alias `src/aka.rs` of that file, WHEN an MCP client calls `rigger_graph`
+/// with `around` `src/aka.rs` at depth 1 and the operator runs `rigger graph --around src/aka.rs
+/// --depth 1`, THEN both walk the alias's canonical id: the tool's `seed` is `src/reader.rs` and
+/// its nodes hold `d-reader`, and the CLI's header names `src/reader.rs` above the `d-reader` line.
+#[test]
+fn graph_around_an_alias_walks_its_canonical_id_on_both_surfaces() {
+    use common::cli::{GOVERNED_ALIAS, GOVERNED_FILE};
+    let dir = common::cli::governed_project();
+    let root = dir.path();
+    common::cli::rigger_db(root, "graph.db")
+        .execute(
+            "INSERT INTO aliases (alias, canonical_id) VALUES (?1, ?2)",
+            rusqlite::params![GOVERNED_ALIAS, GOVERNED_FILE],
+        )
+        .unwrap();
+    common::cli::init_event_log(root);
+    let mut mcp = McpSession::start(root);
+    let answer = mcp.around_answer(GOVERNED_ALIAS);
+    mcp.finish_cleanly();
+    let (out, err, ok) = run_around(root, GOVERNED_ALIAS, 1);
+
+    let mut ids: Vec<&str> = (answer["nodes"].as_array().into_iter().flatten())
+        .filter_map(|n| n["id"].as_str())
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(
+        (&answer["seed"], ids),
+        (
+            &serde_json::json!(GOVERNED_FILE),
+            vec!["d-reader", GOVERNED_FILE]
+        ),
+        "the tool walks the alias's canonical id; answer: {answer}"
+    );
+    assert!(ok, "stderr: {err}");
+    assert_eq!(
+        out.lines().collect::<Vec<_>>(),
+        [
+            "subgraph around \"src/reader.rs\" (depth 1):",
+            "  node src/reader.rs            artifact",
+            "",
+            "  1 governing decision(s)/finding(s) (newest 1 shown):",
+            "  node d-reader                 decision",
+        ],
+        "the CLI's header names the canonical id it walks"
+    );
+}
+
 /// GIVEN a graph holding a decision governing `src/reader.rs`, WHEN an edge's tier cannot be read
 /// and the operator runs `rigger graph --around src/reader.rs`, THEN the command fails naming the
 /// unreadable column, never printing an empty subgraph.

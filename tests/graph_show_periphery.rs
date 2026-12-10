@@ -124,6 +124,51 @@ fn graph_show_a_miss_names_what_the_term_is_nearest_to() {
     }
 }
 
+/// ONE face of `--around` (spec 152, A TERM WITH ONE SITE IS WALKED FROM IT): GIVEN a built tree
+/// whose one definition named `keep` is the method `k.rs::K::keep`, WHEN the operator runs `rigger
+/// graph --around keep --depth 0` and an MCP client calls `rigger_graph` with `around` `keep` at
+/// depth 0, THEN both walk from that definition: the CLI's header names `k.rs::K::keep` above that
+/// node's line alone, and the tool answers `status` `one`, `seed` `k.rs::K::keep` and that one node.
+#[cfg(feature = "symbols")]
+#[test]
+fn graph_around_a_term_with_one_site_walks_from_it() {
+    let dir = temp_project();
+    let root = dir.path();
+    common::cli::init_event_log(root);
+    std::fs::write(
+        root.join("k.rs"),
+        "struct K {}\nimpl K { fn keep(&self) {} }\n",
+    )
+    .unwrap();
+    common::fixtures::commit_tree(root);
+    let (out, err, ok) = run_around(root, "keep", 0);
+    let mut mcp = common::mcp::McpSession::start(root);
+    let answer = mcp.graph_tool(serde_json::json!({"around": "keep", "depth": 0}));
+    mcp.finish_cleanly();
+
+    assert!(ok, "stderr: {err}");
+    assert_eq!(
+        out.lines().collect::<Vec<_>>(),
+        [
+            "subgraph around \"k.rs::K::keep\" (depth 0):",
+            "  node k.rs::K::keep            code-entity",
+        ],
+        "the CLI walks the one definition `keep` names"
+    );
+    let ids: Vec<&str> = (answer["nodes"].as_array().into_iter().flatten())
+        .filter_map(|n| n["id"].as_str())
+        .collect();
+    assert_eq!(
+        (&answer["status"], &answer["seed"], ids),
+        (
+            &serde_json::json!("one"),
+            &serde_json::json!("k.rs::K::keep"),
+            vec!["k.rs::K::keep"]
+        ),
+        "the tool walks the one definition `keep` names; answer: {answer}"
+    );
+}
+
 /// DEGRADE face at a stored definition: GIVEN a `graph.db` whose record half holds a named code
 /// entity with a line - as a file folded under a fold rule before the records-only one does until
 /// `rigger setup` rebuilds it, and which every graph read serves as it stands - and the committed
