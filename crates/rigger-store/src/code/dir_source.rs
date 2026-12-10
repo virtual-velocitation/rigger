@@ -294,6 +294,73 @@ mod tests {
             .expect("a tree holding a corner lists, reads and diffs")
     }
 
+    /// A directory with no `.git` lists the files its walk visits, path-sorted byte-wise: no
+    /// dot-named path but the workflow definition, nothing its `.gitignore` names and no
+    /// symlink. The listing is of the worktree asked about, whatever the source's own root.
+    #[test]
+    fn a_directory_lists_the_files_its_walk_visits_in_path_order() {
+        struct Row {
+            name: &'static str,
+            /// Whether the source sits over an empty directory rather than the one listed.
+            source_elsewhere: bool,
+            /// Files planted beside the directory every row holds.
+            extra: &'static [&'static str],
+            listed: &'static [&'static str],
+        }
+        let rows = [
+            Row {
+                name: "a source over the directory",
+                source_elsewhere: false,
+                extra: &[],
+                listed: &[".rigger/workflow.yml", "notes.txt", "src/a.rs"],
+            },
+            Row {
+                name: "a source over another directory",
+                source_elsewhere: true,
+                extra: &[],
+                listed: &[".rigger/workflow.yml", "notes.txt", "src/a.rs"],
+            },
+            Row {
+                name: "a file the walk visits after a directory it sorts before",
+                source_elsewhere: false,
+                extra: &["src.rs"],
+                listed: &[".rigger/workflow.yml", "notes.txt", "src.rs", "src/a.rs"],
+            },
+        ];
+        for row in rows {
+            let root = tempfile::tempdir().expect("tempdir");
+            let files = [
+                "src/a.rs",
+                "notes.txt",
+                ".rigger/workflow.yml",
+                ".github/workflows/ci.yml",
+                ".env",
+                "out/x",
+            ];
+            for file in files.iter().chain(row.extra) {
+                let path = root.path().join(file);
+                std::fs::create_dir_all(path.parent().expect("a file sits in a directory"))
+                    .expect("create the file's directory");
+                std::fs::write(&path, file.as_bytes()).expect("write the file");
+            }
+            std::fs::write(root.path().join(".gitignore"), b"out/\n").expect("write .gitignore");
+            symlink(root.path().join("notes.txt"), root.path().join("link.txt"))
+                .expect("link to notes.txt");
+            let elsewhere = tempfile::tempdir().expect("tempdir");
+            let source = DirTreeSource::new(if row.source_elsewhere {
+                elsewhere.path()
+            } else {
+                root.path()
+            });
+            assert_eq!(
+                source.text_files(root.path()),
+                Ok(row.listed.iter().map(|p| (*p).to_owned()).collect()),
+                "{}",
+                row.name
+            );
+        }
+    }
+
     /// However often the directory changes between heads, the source holds the listing of the
     /// last head only.
     #[test]
