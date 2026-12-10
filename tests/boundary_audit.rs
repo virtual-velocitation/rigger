@@ -1724,7 +1724,7 @@ fn an_unlisted_command_construction_is_new_and_a_vanished_one_is_named() {
 /// call spelled in a comment or a string literal, or on a `#[cfg(test)]` item's line, is none,
 /// and a definition `fn name(` is no call; a call in another crate or in the `rigger` binary is
 /// none either, since spec 155 holds only the conductor's reads to one home.
-fn conductor_call_sites(root: &Path, name: &str) -> BTreeSet<String> {
+fn conductor_sites_naming(root: &Path, name: &str) -> BTreeSet<String> {
     let sources = production_sources(root);
     let conductor = sources
         .iter()
@@ -1758,7 +1758,7 @@ fn the_conductor_resolves_the_scratch_root_only_at_its_home() {
     ];
     for (name, listed) in cases {
         assert_eq!(
-            list_drift(listed, &conductor_call_sites(&root, name)),
+            list_drift(listed, &conductor_sites_naming(&root, name)),
             (vec![], vec![]),
             "the conductor's calls of {name} differ from its home: resolve each new site (the \
              first set) through RunCtx::scratch_root, and delete each vanished site (the second \
@@ -1768,7 +1768,7 @@ fn the_conductor_resolves_the_scratch_root_only_at_its_home() {
 }
 
 #[test]
-fn each_scratch_root_from_env_call_is_reported_by_file_and_item() {
+fn each_scratch_root_from_env_reference_is_reported_by_file_and_item() {
     /// (case, file, its source, the sites it holds)
     type Case = (
         &'static str,
@@ -1782,6 +1782,20 @@ fn each_scratch_root_from_env_call_is_reported_by_file_and_item() {
             "crates/rigger-conductor/src/conductor.rs",
             "fn place() {\n    let s = crate::worktree::scratch_root_from_env(repo, w);\n}\n",
             &["crates/rigger-conductor/src/conductor.rs:place"],
+        ),
+        (
+            "the resolver named as a value, for a binding to call",
+            "crates/rigger-conductor/src/conductor.rs",
+            "fn bound() {\n    let resolve = crate::worktree::scratch_root_from_env;\n    \
+             let s = resolve(repo, w);\n}\n",
+            &["crates/rigger-conductor/src/conductor.rs:bound"],
+        ),
+        (
+            "a use that renames the resolver, its renamed call reported at the use",
+            "crates/rigger-conductor/src/conductor.rs",
+            "use crate::worktree::scratch_root_from_env as resolve;\n\nfn renamed() {\n    \
+             let s = resolve(repo, w);\n}\n",
+            &["crates/rigger-conductor/src/conductor.rs:<top level>"],
         ),
         (
             "one spelled in a comment, a string literal, a test item or its own definition",
@@ -1804,7 +1818,7 @@ fn each_scratch_root_from_env_call_is_reported_by_file_and_item() {
         let dir = tempfile::tempdir().unwrap();
         write_file(dir.path(), file, source);
         assert_eq!(
-            conductor_call_sites(dir.path(), "scratch_root_from_env"),
+            conductor_sites_naming(dir.path(), "scratch_root_from_env"),
             site_set(sites),
             "{case}"
         );
