@@ -1289,7 +1289,7 @@ mod tests {
                 ),
                 (owned(&["bypid why"]), Some(LEFT_BY_THE_END.to_string()))
             );
-        a_keeper_its_driver_hears_only_the_last_record_of_appends_what_its_end_left_running:
+        a_keeper_whose_driver_hears_only_its_last_record_appends_what_its_end_left_running:
             assert_eq!(
                 the_end_told(
                     an_end_leaving_processes_running(),
@@ -1369,8 +1369,9 @@ mod tests {
     // GIVEN the file a keeper appends to, WHEN it is taken, THEN the take answers every line
     // appended since the last take and removes the file, a take of a file that is not there, or
     // that another take removed, answers no line and makes nothing, a take that cannot open the
-    // file answers why and leaves what is there, and a handle that takes the file's lock holds it
-    // against every other handle until it goes.
+    // file answers why and leaves what is there, a handle that takes the file's lock holds it
+    // against every other handle, even one that would share it, until it goes, and a take opens
+    // the file to write as well as to read, as a network filesystem's exclusive lock needs.
     crate::test_cases! {
         a_take_of_a_missing_file_answers_no_line_and_makes_nothing: assert_eq!(
             over_a_file(take_left_running),
@@ -1425,11 +1426,22 @@ mod tests {
                 Ok((
                     locked_and_linked(&opened)?,
                     File::open(file)?
-                        .try_lock()
+                        .try_lock_shared()
                         .map_err(|error| io::Error::from(error).kind()),
                 ))
             }),
             ((true, Err(io::ErrorKind::WouldBlock)), Some("held\n".to_string()))
+        );
+        a_take_opens_the_file_to_read_and_to_write: assert_eq!(
+            over_a_file(|file| {
+                append_left_running(file, &owned(&["opened"]))?;
+                let opened = open_to_take(file)?;
+                // SAFETY: one `fcntl` query on the descriptor `opened` holds open, passing no
+                // memory.
+                let flags = unsafe { libc::fcntl(opened.as_raw_fd(), libc::F_GETFL) };
+                Ok(flags & libc::O_ACCMODE)
+            }),
+            (libc::O_RDWR, Some("opened\n".to_string()))
         );
     }
 
