@@ -11,8 +11,8 @@ use serde_json::{json, Value};
 
 use crate::contextgraph::query::whole_graph_degree;
 use crate::contextgraph::{
-    answer_unowed, answered_or_why, entity_site, site_fields, wired, Candidate, ContextGraph,
-    EntitySite, Fold, Located, OpenGraph, RecordFold,
+    answer_unowed, answered_or_why, entity_site, site_fields, wired, Around, AroundAnswer,
+    Candidate, ContextGraph, EntitySite, Fold, Located, OpenGraph, RecordFold,
 };
 use crate::eventstore::{Event, EventStore, ExpectedRevision};
 use crate::grounder::Grounder;
@@ -616,12 +616,12 @@ impl<'a> Server<'a> {
     }
 
     /// `rigger_graph`'s `show` or `around` answer from `graph`: where `show` is defined when it is
-    /// asked, else the neighbourhood within `depth` hops of the seed
-    /// [`crate::contextgraph::locate_seed`] gives `around`: the one definition it locates, else the
-    /// term it resolves, which the reply names as its `seed` beside `"status": "one"`. When it
-    /// locates several definitions, `around` walks nothing and answers show's candidates
-    /// ([`many_answer`]) with empty `nodes` and `edges`. When its walk holds no node, `around`
-    /// answers show's not-found ([`none_answer`]) with empty `nodes` and `edges`. Each carries
+    /// asked, else what [`crate::contextgraph::around_answer`] answers for `around`: the
+    /// neighbourhood within `depth` hops of the id walked, the one definition the term locates,
+    /// else the term it resolves, which the reply names as its `seed` beside `"status": "one"`.
+    /// When the term locates several definitions, `around` walks nothing and answers show's
+    /// candidates ([`many_answer`]) with empty `nodes` and `edges`. When its walk holds no node,
+    /// `around` answers show's not-found ([`none_answer`]) with empty `nodes` and `edges`. Each carries
     /// `tests_hidden`: for a show, a candidates or a not-found answer the test hits the `tests`
     /// filter hid ([`crate::contextgraph::show_tests_hidden`]), for a neighbourhood the hidden
     /// test entities calling the nodes shown ([`crate::contextgraph::Around::tests_hidden`]).
@@ -662,55 +662,51 @@ impl<'a> Server<'a> {
                 }),
             });
         }
-        // The seed (spec 152, THE SEED): one located site is walked from its id, several walk
-        // nothing, any other term is walked as it resolves; a walk holding a node names its seed.
-        let (seed, located) =
-            crate::contextgraph::locate_seed(graph, around).map_err(|e| e.to_string())?;
-        if let Located::Many(cands) = &located {
-            let tests_hidden = crate::contextgraph::show_tests_hidden(graph, &seed, &located)
-                .map_err(|e| e.to_string())?;
-            let mut many = many_answer(graph.stamp_label().to_string(), cands, tests_hidden);
-            many["nodes"] = json!([]);
-            many["edges"] = json!([]);
-            return Ok(many);
-        }
-        let walked = match &located {
-            Located::One(site) => site.id.clone(),
-            _ => seed.clone(),
+        let answer =
+            crate::contextgraph::around_answer(graph, around, depth).map_err(|e| e.to_string())?;
+        // The label heads the answer (6.1), counting what the reads above withheld.
+        let label = graph.stamp_label().to_string();
+        let mut walked_nothing = match answer {
+            AroundAnswer::Candidates {
+                candidates,
+                tests_hidden,
+            } => many_answer(label, &candidates, tests_hidden),
+            AroundAnswer::NotFound { tests_hidden } => {
+                none_answer(graph, around, label, tests_hidden)?
+            }
+            AroundAnswer::Walked {
+                seed,
+                around:
+                    Around {
+                        graph: g,
+                        tests_hidden,
+                    },
+                ..
+            } => {
+                // Each loaded node through the one renderer, its degree its edges in this merged
+                // graph (`whole_graph_degree` over it): no node is read a second time from the store.
+                return Ok(json!({
+                    "label": label,
+                    "status": "one",
+                    "seed": seed,
+                    "tests_hidden": tests_hidden,
+                    "nodes": g
+                        .nodes
+                        .iter()
+                        .map(|n| {
+                            site_object(
+                                &entity_site(n, whole_graph_degree(&g, &n.id)),
+                                &AROUND_OMITTED,
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                    "edges": g.edges.iter().map(|e| json!({"from": e.from, "rel": e.rel, "to": e.to})).collect::<Vec<_>>(),
+                }));
+            }
         };
-        let crate::contextgraph::Around {
-            graph: g,
-            tests_hidden,
-        } = crate::contextgraph::around(graph, std::slice::from_ref(&walked), depth)
-            .map_err(|e| e.to_string())?;
-        if g.nodes.is_empty() {
-            // An empty walk (spec 152, AN EMPTY WALK) answers show's not-found.
-            let hidden = crate::contextgraph::show_tests_hidden(graph, &seed, &located)
-                .map_err(|e| e.to_string())?;
-            let mut none = none_answer(graph, around, graph.stamp_label().to_string(), hidden)?;
-            none["nodes"] = json!([]);
-            none["edges"] = json!([]);
-            return Ok(none);
-        }
-        // Each loaded node through the one renderer, its degree its edges in this merged graph
-        // (`whole_graph_degree` over it): no node is read a second time from the store.
-        Ok(json!({
-            "label": graph.stamp_label().to_string(),
-            "status": "one",
-            "seed": walked,
-            "tests_hidden": tests_hidden,
-            "nodes": g
-                .nodes
-                .iter()
-                .map(|n| {
-                    site_object(
-                        &entity_site(n, whole_graph_degree(&g, &n.id)),
-                        &AROUND_OMITTED,
-                    )
-                })
-                .collect::<Vec<_>>(),
-            "edges": g.edges.iter().map(|e| json!({"from": e.from, "rel": e.rel, "to": e.to})).collect::<Vec<_>>(),
-        }))
+        walked_nothing["nodes"] = json!([]);
+        walked_nothing["edges"] = json!([]);
+        Ok(walked_nothing)
     }
 
     /// The tools THIS instance advertises: the spawn-bound surface (spec 104, `--spawn <id>`)

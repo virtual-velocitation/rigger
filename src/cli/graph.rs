@@ -92,44 +92,39 @@ fn exit_once_printed(printed: Res) -> Res {
     }
 }
 
-/// `rigger graph --around`'s answer from `graph`: the label, then the subgraph within `depth`
-/// hops of the id walked, which the header names: the one definition
-/// [`contextgraph::locate_seed`] locates for `term`, else the term it resolves. When it locates
-/// several definitions it walks nothing and answers show's candidates: the label, the test hits
-/// [`contextgraph::show_tests_hidden`] counts, then [`print_candidates`]. When its walk holds no
-/// node it answers show's not-found: the label, the test hits that count, then, when it is 0,
-/// [`print_not_found`].
+/// `rigger graph --around`'s answer from `graph`: what [`contextgraph::around_answer`] answers
+/// for `term` at `depth`, under the label. A walk holding a node prints the test hits it hid, then
+/// the subgraph within `depth` hops of the id walked, which the header names: the one definition
+/// the term locates, else the term it resolves. When the term locates several definitions it
+/// answers show's candidates: the test hits [`contextgraph::show_tests_hidden`] counts, then
+/// [`print_candidates`]. When its walk holds no node it answers show's not-found: the test hits
+/// that count, then [`print_not_found`].
 fn print_around(graph: &dyn ContextGraph, term: &str, depth: i64) -> Res {
-    // The seed (spec 152, THE SEED): the term resolved from an alias, then located as show locates
-    // it. One site is walked from its id, its unresolved leaves read off that site (spec 117).
-    let (seed, located) = contextgraph::locate_seed(graph, term)?;
-    if let Located::Many(cands) = &located {
-        let hidden = contextgraph::show_tests_hidden(graph, &seed, &located)?;
-        println!("{}", graph.stamp_label());
-        print_tests_hidden(hidden);
-        print_candidates("around", term, cands);
-        return Ok(());
-    }
-    let (around, unresolved) = match &located {
-        Located::One(site) => (site.id.clone(), site.unresolved.clone()),
-        _ => (seed.clone(), Vec::new()),
-    };
-    let around_answer = contextgraph::around(graph, std::slice::from_ref(&around), depth)?;
-    if around_answer.graph.nodes.is_empty() {
-        // An empty walk (spec 152, AN EMPTY WALK) answers show's not-found under the label.
-        let hidden = contextgraph::show_tests_hidden(graph, &seed, &located)?;
-        println!("{}", graph.stamp_label());
-        print_tests_hidden(hidden);
-        if hidden == 0 {
-            print_not_found("around", term, graph)?;
-        }
-        return Ok(());
-    }
+    let answer = contextgraph::around_answer(graph, term, depth)?;
     // The label heads the answer (6.1), counting what the reads above withheld.
     println!("{}", graph.stamp_label());
-    print_tests_hidden(around_answer.tests_hidden);
-    println!("subgraph around {around:?} (depth {depth}):");
-    print_around_subgraph(&around_answer.graph, &around, &unresolved);
+    match answer {
+        contextgraph::AroundAnswer::Candidates {
+            candidates,
+            tests_hidden,
+        } => {
+            print_tests_hidden(tests_hidden);
+            print_candidates("around", term, &candidates);
+        }
+        contextgraph::AroundAnswer::NotFound { tests_hidden } => {
+            print_tests_hidden(tests_hidden);
+            print_not_found("around", term, graph, tests_hidden)?;
+        }
+        contextgraph::AroundAnswer::Walked {
+            seed,
+            unresolved,
+            around,
+        } => {
+            print_tests_hidden(around.tests_hidden);
+            println!("subgraph around {seed:?} (depth {depth}):");
+            print_around_subgraph(&around.graph, &seed, &unresolved);
+        }
+    }
     Ok(())
 }
 
@@ -317,7 +312,7 @@ fn cmd_graph_lookup(terms: &[String], tests: Tests) -> Res {
 /// - MANY matches (an ambiguous bare name, path or flat `<file>::<name>`): LISTS the sorted
 ///   candidates, each with its file, and prints NO body - the graph's honesty rule is never to
 ///   guess among candidates.
-/// - NONE: a one-line not-found note (never an error), [`print_not_found`], the same not-found an
+/// - NONE: a not-found note (never an error), [`print_not_found`], the same not-found an
 ///   `--around` whose walk holds no node answers.
 ///
 /// It writes no record and no file of its own: it reads the projection and the working tree, and
@@ -352,8 +347,7 @@ fn print_show(site: &Site, graph: &dyn ContextGraph, entity: &str) -> Res {
                 print_entity_site(&tree, &root, &site, None);
                 println!("  ({})", rigger::sidecar::LOGGED_SITE_NOTE);
             }
-            None if hidden > 0 => {}
-            None => print_not_found("show", entity, graph)?,
+            None => print_not_found("show", entity, graph, hidden)?,
         },
         Located::Many(cands) => print_candidates("show", entity, &cands),
         Located::One(site) => {
@@ -365,8 +359,12 @@ fn print_show(site: &Site, graph: &dyn ContextGraph, entity: &str) -> Res {
 }
 
 /// The answer `rigger graph --<verb>` prints for a `term` no entity in `graph` answers: the
-/// not-found line, then what the term is nearest to when [`rigger::lookup::nearest`] answers.
-fn print_not_found(verb: &str, term: &str, graph: &dyn ContextGraph) -> Res {
+/// not-found line, then what the term is nearest to when [`rigger::lookup::nearest`] answers;
+/// nothing when `tests_hidden` test hits the filter hid answer it, whose count is the answer.
+fn print_not_found(verb: &str, term: &str, graph: &dyn ContextGraph, tests_hidden: usize) -> Res {
+    if tests_hidden > 0 {
+        return Ok(());
+    }
     println!(
         "{verb} {term:?}: no such entity in the graph (has it been built? try `rigger graph build`)"
     );

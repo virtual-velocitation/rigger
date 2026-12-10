@@ -1464,15 +1464,76 @@ pub struct Around {
     pub tests_hidden: usize,
 }
 
-/// The seed `rigger graph --around` and the `rigger_graph` tool's `around` locate for `term`: the
-/// term's canonical id when an alias names it ([`ContextGraph::resolve`]), else the term as typed,
-/// paired with what [`ContextGraph::locate`] finds for that string. The surfaces walk from the one
-/// site's id when it locates one, answer the candidates when it locates several, else walk from
-/// that string, and answer show's not-found when the walk holds no node.
+/// The seed [`around_answer`] locates for `term`: the term's canonical id when an alias names it
+/// ([`ContextGraph::resolve`]), else the term as typed, paired with what [`ContextGraph::locate`]
+/// finds for that string.
 pub fn locate_seed(graph: &dyn ContextGraph, term: &str) -> Result<(String, Located), Error> {
     let seed = graph.resolve(term)?.unwrap_or_else(|| term.to_string());
     let located = graph.locate(&seed)?;
     Ok((seed, located))
+}
+
+/// What `rigger graph --around` and the `rigger_graph` tool's `around` answer for a term
+/// ([`around_answer`]); each surface renders it under the label it reads after.
+#[derive(Debug)]
+pub enum AroundAnswer {
+    /// The seed locates several definitions: show's candidates, and no walk.
+    Candidates {
+        /// The candidates [`ContextGraph::locate`] answers for the seed.
+        candidates: Vec<Candidate>,
+        /// [`show_tests_hidden`] over the seed.
+        tests_hidden: usize,
+    },
+    /// The walk holds no node: show's not-found.
+    NotFound {
+        /// [`show_tests_hidden`] over the seed and what it locates.
+        tests_hidden: usize,
+    },
+    /// The walk holds a node: the neighbourhood of the id walked.
+    Walked {
+        /// The id walked: the one site's id when the seed locates one, else the seed.
+        seed: String,
+        /// The one site's [`EntitySite::unresolved`] leaves; none when the seed locates nothing.
+        unresolved: Vec<String>,
+        /// The neighbourhood [`around`] answers from `seed`.
+        around: Around,
+    },
+}
+
+/// What `rigger graph --around` and the `rigger_graph` tool's `around` answer for `term` at
+/// `depth` (spec 152): the seed [`locate_seed`] finds is walked by [`around`] from the one site's
+/// id when it locates one, else from the seed itself; when it locates several it is not walked
+/// and the answer is show's candidates; and when the walk holds no node the answer is show's
+/// not-found. Both count [`show_tests_hidden`] over the seed, never over the term as typed.
+pub fn around_answer(
+    graph: &dyn ContextGraph,
+    term: &str,
+    depth: i64,
+) -> Result<AroundAnswer, Error> {
+    let (seed, located) = locate_seed(graph, term)?;
+    let walk = match &located {
+        Located::One(site) => Some((site.id.clone(), site.unresolved.clone())),
+        Located::None => Some((seed.clone(), Vec::new())),
+        Located::Many(_) => None,
+    };
+    if let Some((walked, unresolved)) = walk {
+        let neighbourhood = around(graph, std::slice::from_ref(&walked), depth)?;
+        if !neighbourhood.graph.nodes.is_empty() {
+            return Ok(AroundAnswer::Walked {
+                seed: walked,
+                unresolved,
+                around: neighbourhood,
+            });
+        }
+    }
+    let tests_hidden = show_tests_hidden(graph, &seed, &located)?;
+    Ok(match located {
+        Located::Many(candidates) => AroundAnswer::Candidates {
+            candidates,
+            tests_hidden,
+        },
+        _ => AroundAnswer::NotFound { tests_hidden },
+    })
 }
 
 /// The neighborhood `rigger graph --around` and the `rigger_graph` tool's `around` serve: the
