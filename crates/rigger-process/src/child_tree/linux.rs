@@ -18,11 +18,12 @@ use crate::reap::{self, EndReport, HeldApart, Identity, Leftover, END_BOUND};
 use crate::{os_process, subprocess, whole_line};
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
-use std::io::{self, PipeReader, PipeWriter, Read};
+use std::fs::{File, OpenOptions};
+use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
@@ -165,6 +166,7 @@ fn keep(mut status: File, control: File, program: &OsStr, args: &[OsString]) -> 
         status,
         control: Some(control),
         main,
+        left: None,
     }
     .run()
 }
@@ -225,18 +227,87 @@ fn let_go_of_the_streams() {
     }
 }
 
-/// Writes `record` on `status` as one line in one write ([`crate::whole_line::write_line`]). A
-/// failed write is dropped: a driver that is gone reads nothing, and the keeper goes on without
-/// it.
-fn tell(status: &mut File, record: &Record) {
-    let _ = whole_line::write_line(status, format_args!("{}", record.encode()));
+/// Writes `record` on `status` as one line in one write ([`crate::whole_line::write_line`]), and
+/// answers whether it was written. A failed write is not retried: a driver that is gone reads
+/// nothing, and the keeper goes on without it.
+fn tell(status: &mut File, record: &Record) -> bool {
+    whole_line::write_line(status, format_args!("{}", record.encode())).is_ok()
 }
 
-/// A keeper at work: its status pipe, its control pipe while it is open, and its main.
+/// Tells on `status` what `report`, the end of the tree whose main is `main`, did: why it
+/// signalled by pid if it did, what it was sent to, what it left running, what it never signalled
+/// and what it left to the unit a service manager holds it in, then that it ended. Where any of
+/// those could not be told and `left` names a file, appends there the lines naming what the end
+/// left running ([`append_left_running`]), each led by the keeper that could not tell its driver;
+/// what it was sent to and what was refused it are not appended, and lines that would be empty
+/// make no file. A failed append is dropped: no process is left to say it.
+fn tell_the_end(status: &mut File, report: EndReport, left: Option<&Path>, main: u32) {
+    let left_running = EndReport {
+        residue: report.residue.clone(),
+        skipped: report.skipped.clone(),
+        held_apart: report.held_apart.clone(),
+        ..EndReport::default()
+    };
+    let records = report
+        .by_pid_because
+        .map(Record::ByPid)
+        .into_iter()
+        .chain(report.sent.into_iter().map(Record::Sent))
+        .chain(report.residue.into_iter().map(Record::Residue))
+        .chain(report.skipped.into_iter().map(Record::Skipped))
+        .chain(report.held_apart.into_iter().map(Record::Left))
+        .chain([Record::Ended]);
+    let mut heard = true;
+    for record in records {
+        heard &= tell(status, &record);
+    }
+    let (false, Some(file)) = (heard, left) else {
+        return;
+    };
+    let lines = left_running.lines(&format!(
+        "rigger: a keeper that could not tell its driver (main pid {main})"
+    ));
+    if !lines.is_empty() {
+        let _ = append_left_running(file, &lines);
+    }
+}
+
+/// Appends `lines` to `file`, creating it ([`append_through`]).
+fn append_left_running(file: &Path, lines: &[String]) -> io::Result<()> {
+    append_through(open_to_append(file)?, file, lines)
+}
+
+/// `file` opened to append, created where it is not there.
+fn open_to_append(file: &Path) -> io::Result<File> {
+    OpenOptions::new().append(true).create(true).open(file)
+}
+
+/// Appends `lines`, each ending in a newline, in one write to `opened`, the file at `file`, once
+/// it holds the file's lock ([`locked_and_linked`]); where a take removed the file while this
+/// waited, opens `file` again and starts over, so the lines land in the file at the path. The lock
+/// goes with the handle.
+fn append_through(mut opened: File, file: &Path, lines: &[String]) -> io::Result<()> {
+    while !locked_and_linked(&opened)? {
+        opened = open_to_append(file)?;
+    }
+    let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    opened.write_all(text.as_bytes())
+}
+
+/// Takes `opened`'s lock, waiting for it ([`File::lock`]), and answers whether the file it holds is
+/// still linked: a file no longer linked was removed by a take while this waited.
+fn locked_and_linked(opened: &File) -> io::Result<bool> {
+    opened.lock()?;
+    Ok(opened.metadata()?.nlink() != 0)
+}
+
+/// A keeper at work: its status pipe, its control pipe while it is open, its main, and the file
+/// it appends what its end left running to where it cannot tell its driver ([`tell_the_end`]).
 struct Keeper {
     status: File,
     control: Option<File>,
     main: u32,
+    left: Option<PathBuf>,
 }
 
 impl Keeper {
@@ -301,23 +372,10 @@ impl Keeper {
     }
 
     /// Ends the tree ([`crate::reap::end_own_descendants`]), asking each member to exit first when
-    /// `graceful` and reaping as it walks, then writes why it signalled by pid if it did, what the
-    /// end was sent to, what it left running, what it never signalled and what it left to the unit
-    /// a service manager holds it in, then that it ended.
+    /// `graceful` and reaping as it walks, then tells what the end did ([`tell_the_end`]).
     fn end(mut self, graceful: bool) -> i32 {
         let report = reap::end_own_descendants(graceful, || self.reap_ready());
-        let records = report
-            .by_pid_because
-            .map(Record::ByPid)
-            .into_iter()
-            .chain(report.sent.into_iter().map(Record::Sent))
-            .chain(report.residue.into_iter().map(Record::Residue))
-            .chain(report.skipped.into_iter().map(Record::Skipped))
-            .chain(report.held_apart.into_iter().map(Record::Left))
-            .chain([Record::Ended]);
-        for record in records {
-            tell(&mut self.status, &record);
-        }
+        tell_the_end(&mut self.status, report, self.left.as_deref(), self.main);
         0
     }
 }
