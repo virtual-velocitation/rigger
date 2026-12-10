@@ -65,6 +65,7 @@ use rigger_domain::agent::{
 };
 use rigger_domain::gate_channel::{GateChannel, GateReply, GateRequest, GATE_SOCKET_ENV};
 use rigger_domain::prompt_surface::{debug_escaped, fill};
+use rigger_domain::reply::{within_budget, Budget};
 use rigger_domain::run_at::{RunAt, RunAtMap};
 #[cfg(test)]
 use rigger_domain::wave::{ready_stages, unit_slug};
@@ -9538,60 +9539,6 @@ const DESIGN_INTENT_VERBATIM_N: usize = 24;
 /// section, so a file with a large governing footprint can never blow the prompt. The store keeps
 /// the full graph; only this prompt slice narrows.
 const DESIGN_INTENT_BUDGET_BYTES: usize = 24 * 1024;
-
-/// The ONE budget rule every capped record surface shares - the prompt sections (through
-/// [`render_capped_section`]) and `rigger peers` / the `rigger_peers` tool alike: walking
-/// `entries` in their ranked order (newest first for a prompt section, best-ranked first for
-/// peers), keep the leading ones while fewer than `verbatim_n` are kept AND the next entry's
-/// `size` still fits under `budget_bytes`; the first entry that crosses either cap ends the
-/// slice, so the kept prefix is the best-ranked slice the caps allow and everything after it is
-/// left out. Entries are produced lazily, so nothing past
-/// the cut is rendered.
-pub fn within_budget<T>(
-    entries: impl IntoIterator<Item = T>,
-    verbatim_n: usize,
-    budget_bytes: usize,
-    size: impl Fn(&T) -> usize,
-) -> Vec<T> {
-    let mut budget = Budget::new(verbatim_n, budget_bytes);
-    entries
-        .into_iter()
-        .take_while(|entry| budget.admit(size(entry)))
-        .collect()
-}
-
-/// The ONE admission rule behind every capped slice: an entry is admitted while fewer than
-/// `verbatim_n` are admitted AND its bytes fit under `budget_bytes` beside every entry admitted
-/// before it. [`within_budget`] stops at the first entry it refuses; [`packet_hunks`] walks on.
-struct Budget {
-    verbatim_n: usize,
-    budget_bytes: usize,
-    kept: usize,
-    used: usize,
-}
-
-impl Budget {
-    /// A budget of `verbatim_n` entries and `budget_bytes`, nothing admitted yet.
-    fn new(verbatim_n: usize, budget_bytes: usize) -> Self {
-        Self {
-            verbatim_n,
-            budget_bytes,
-            kept: 0,
-            used: 0,
-        }
-    }
-
-    /// Whether an entry of `bytes` fits beside the entries admitted so far, counting it in when it
-    /// does.
-    fn admit(&mut self, bytes: usize) -> bool {
-        let fits = self.kept < self.verbatim_n && self.used + bytes <= self.budget_bytes;
-        if fits {
-            self.kept += 1;
-            self.used += bytes;
-        }
-        fits
-    }
-}
 
 /// The SINGLE recent-N + byte-budget + elision-note core behind EVERY budgeted prompt section -
 /// the three node sections (through [`write_capped_section`]) AND the code-neighborhood section

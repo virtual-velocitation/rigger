@@ -1,6 +1,62 @@
 //! The count-and-byte budget rule a bounded reply is cut by: [`within_budget`], and the
 //! [`Budget`] admission rule it walks by.
 
+/// The ONE budget rule its callers share - the conductor's `DagOverlap::block`, `packet_rows`
+/// and prompt sections (through `render_capped_section`), and `rigger peers` / the
+/// `rigger_peers` tool (through `peers_json`) alike: walking
+/// `entries` in their ranked order (newest first for a prompt section, best-ranked first for
+/// peers), keep the leading ones while fewer than `verbatim_n` are kept AND the next entry's
+/// `size` still fits under `budget_bytes`; the first entry that crosses either cap ends the
+/// slice, so the kept prefix is the best-ranked slice the caps allow and everything after it is
+/// left out. Entries are produced lazily, so nothing past
+/// the cut is rendered.
+pub fn within_budget<T>(
+    entries: impl IntoIterator<Item = T>,
+    verbatim_n: usize,
+    budget_bytes: usize,
+    size: impl Fn(&T) -> usize,
+) -> Vec<T> {
+    let mut budget = Budget::new(verbatim_n, budget_bytes);
+    entries
+        .into_iter()
+        .take_while(|entry| budget.admit(size(entry)))
+        .collect()
+}
+
+/// The ONE admission rule behind [`within_budget`] and the conductor's `packet_hunks`: an entry
+/// is admitted while fewer than
+/// `verbatim_n` are admitted AND its bytes fit under `budget_bytes` beside every entry admitted
+/// before it. [`within_budget`] stops at the first entry it refuses; `packet_hunks` walks on.
+pub struct Budget {
+    verbatim_n: usize,
+    budget_bytes: usize,
+    kept: usize,
+    used: usize,
+}
+
+impl Budget {
+    /// A budget of `verbatim_n` entries and `budget_bytes`, nothing admitted yet.
+    pub fn new(verbatim_n: usize, budget_bytes: usize) -> Self {
+        Self {
+            verbatim_n,
+            budget_bytes,
+            kept: 0,
+            used: 0,
+        }
+    }
+
+    /// Whether an entry of `bytes` fits beside the entries admitted so far, counting it in when it
+    /// does.
+    pub fn admit(&mut self, bytes: usize) -> bool {
+        let fits = self.kept < self.verbatim_n && self.used + bytes <= self.budget_bytes;
+        if fits {
+            self.kept += 1;
+            self.used += bytes;
+        }
+        fits
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::within_budget;
