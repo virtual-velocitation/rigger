@@ -6,7 +6,7 @@ use std::path::Path;
 
 use crate::common;
 use common::cli::run_rigger;
-use common::fixtures::READERS;
+use common::fixtures::{skip_line, utf16le_with_bom, READERS};
 use common::git::{commit_files, linked_worktree};
 use common::mcp::McpSession;
 
@@ -312,29 +312,32 @@ fn a_lookup_scans_the_files_its_tree_source_lists() {
     );
 }
 
-/// GIVEN a committed, built project holding `a.rs` with an `alpha` line and `b.bin` holding
-/// `alpha` then a NUL byte, then untracked `u16.txt` holding `alpha` as UTF-16LE text after its
-/// byte-order mark and, on Unix, untracked `locked.rs` stripped of its permission bits, WHEN
-/// `rigger graph --lookup` looks up `alpha`, THEN the text section's line after its scope line
-/// counts `b.bin` binary and `locked.rs` unreadable when its read fails, and the section answers
-/// `a.rs`'s and `u16.txt`'s lines and none in `b.bin`.
+/// GIVEN a committed, built project holding `a.rs` with an `alpha` line and `b.bin` and `c.bin`,
+/// each holding `alpha` then a NUL byte, then untracked `u16.txt` holding `alpha` as UTF-16LE text
+/// after its byte-order mark and, on Unix, untracked `locked.rs` stripped of its permission bits,
+/// WHEN `rigger graph --lookup` looks up `alpha`, THEN the text section's line after its scope line
+/// counts the two `.bin` files binary and `locked.rs` unreadable when its read fails, and the
+/// section answers `a.rs`'s and `u16.txt`'s lines and none in either `.bin` file.
 #[test]
 fn a_lookup_counts_the_listed_files_it_cannot_search_whole() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    built(root, &[("a.rs", "alpha\n"), ("b.bin", "alpha\0")]);
-    let utf16: Vec<u8> = [0xFF, 0xFE]
-        .into_iter()
-        .chain("alpha\n".encode_utf16().flat_map(u16::to_le_bytes))
-        .collect();
-    std::fs::write(root.join("u16.txt"), utf16).unwrap();
+    built(
+        root,
+        &[
+            ("a.rs", "alpha\n"),
+            ("b.bin", "alpha\0"),
+            ("c.bin", "alpha\0"),
+        ],
+    );
+    std::fs::write(root.join("u16.txt"), utf16le_with_bom("alpha\n")).unwrap();
     #[cfg(unix)]
     let unreadable = usize::from(common::fixtures::plant_unreadable(&root.join("locked.rs")));
     #[cfg(not(unix))]
     let unreadable = 0;
     let want = format!(
-        "{SCOPE}\nnot searched whole: 1 binary (the search stopped at a NUL byte), {unreadable} \
-         unreadable\n\n### alpha\na.rs:1: alpha\nu16.txt:1: alpha\n"
+        "{SCOPE}\n{}\n\n### alpha\na.rs:1: alpha\nu16.txt:1: alpha\n",
+        skip_line(2, unreadable)
     );
 
     let reply = cli_lookup(root, &["alpha"], None);

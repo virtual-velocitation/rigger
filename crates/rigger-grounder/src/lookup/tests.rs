@@ -20,6 +20,7 @@ use crate::contextgraph::{
 use crate::contextgraph::{
     KIND_CODE_ENTITY, KIND_COMMUNITY, KIND_DESIGN_DOC, KIND_FILE, REFERRER_LABELS,
 };
+use crate::text_scan_fixtures::{skip_line, utf16le_with_bom};
 use rigger_domain::code_view::{Compared, Tests, TreeSource};
 use rigger_domain::composed::Label;
 use rigger_store::code::doubles::MemSource;
@@ -385,11 +386,7 @@ fn a_scan_reads_the_listed_files_alone() {
         ("left.rs", "alpha\n"),
         ("b.bin", "alpha\0"),
     ]);
-    let utf16: Vec<u8> = [0xFF, 0xFE]
-        .into_iter()
-        .chain("alpha\n".encode_utf16().flat_map(u16::to_le_bytes))
-        .collect();
-    std::fs::write(dir.path().join("u16.txt"), utf16).unwrap();
+    std::fs::write(dir.path().join("u16.txt"), utf16le_with_bom("alpha\n")).unwrap();
     std::fs::create_dir(dir.path().join("d")).unwrap();
     #[cfg(unix)]
     let outside = tree(&[("f.rs", "alpha\n")]);
@@ -1381,10 +1378,7 @@ fn worst_case(n: usize) -> (Vec<String>, String) {
 
 /// The skip line of [`worst_case`]'s text section, whose counts are both the largest.
 fn worst_skip_line() -> String {
-    format!(
-        "not searched whole: {max} binary (the search stopped at a NUL byte), {max} unreadable",
-        max = usize::MAX
-    )
+    skip_line(usize::MAX, usize::MAX)
 }
 
 /// The worst-case reply for `n` terms stays under the limit and states each cut.
