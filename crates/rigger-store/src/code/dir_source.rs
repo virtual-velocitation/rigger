@@ -36,7 +36,7 @@ struct Walked {
     /// Every file a tree's facts cover, path-sorted, with its content id.
     entries: Vec<Entry>,
     /// The in-scope files the walk could not read (a permissions race, a file removed
-    /// mid-walk), path-sorted: no listing holds them, since they have no bytes to hash.
+    /// mid-walk), path-sorted: no tree's listing holds them, since they have no bytes to hash.
     unreadable: Vec<String>,
 }
 
@@ -73,8 +73,8 @@ fn walk(root: &Path) -> Walked {
 
 /// The tree of a directory with no git. A tree id names a listing this source has seen, since a
 /// directory keeps no history: `head` lists the directory and holds that listing in place of the
-/// one before, and the other operations answer for the tree it holds and refuse any other. The
-/// source holds one listing however long it lives.
+/// one before, and the other operations that take a tree answer for the tree it holds and refuse
+/// any other. The source holds one listing however long it lives.
 pub struct DirTreeSource {
     root: PathBuf,
     /// The last head's tree id to its listing: one entry at most.
