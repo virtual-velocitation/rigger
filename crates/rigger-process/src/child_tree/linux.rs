@@ -362,11 +362,17 @@ fn append_through(mut opened: File, file: &Path, lines: &[String]) -> io::Result
 /// running, `file` removed as they are read ([`take_through`]): no line, and nothing made, where
 /// there is no file.
 pub fn take_left_running(file: &Path) -> io::Result<Vec<String>> {
-    match File::open(file) {
+    match open_to_take(file) {
         Ok(opened) => take_through(opened, file),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(error) => Err(error),
     }
+}
+
+/// `file` opened to read, and to write though a take writes nothing to it: a network filesystem
+/// emulates [`File::lock`] with a POSIX lock, which is exclusive only on a handle open to write.
+fn open_to_take(file: &Path) -> io::Result<File> {
+    OpenOptions::new().read(true).write(true).open(file)
 }
 
 /// The lines of `opened`, the file at `file`, once it holds the file's lock
