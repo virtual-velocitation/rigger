@@ -366,19 +366,28 @@ fn a_term_keeps_at_most_the_total_lines_across_its_files() {
     assert_eq!(found.terms[0].matched, TEXT_TOTAL + 5);
 }
 
-/// A scan row: the listing handed to the scan, alpha's (file, line) hits, the binary and
-/// unreadable counts, and the text section's line after its scope line.
-type ListingRow<'a> = (&'a [&'a str], &'a [(&'a str, u64)], usize, usize, &'a str);
+/// A scan row: the listing handed to the scan, the terms, the first term's (file, line) hits, the
+/// binary and unreadable counts, and the text section's line after its scope line.
+type ListingRow<'a> = (
+    &'a [&'a str],
+    &'a [&'a str],
+    &'a [(&'a str, u64)],
+    usize,
+    usize,
+    &'a str,
+);
 
 /// The text scan reads the listing it is handed, in its order, and no other file, and counts the
 /// listed files it cannot search whole: over a root holding `a.rs` and `left.rs`, each with
 /// `alpha`, `b.bin` holding `alpha` then a NUL byte, `u16.txt` holding `alpha` as UTF-16LE text
 /// after its byte-order mark, a directory `d`, and on Unix a symlink `ln` to a directory outside
-/// the root whose `f.rs` holds `alpha`, each listing answers `a.rs`'s line, and `u16.txt`'s when
-/// listed. A listed path no file holds left the tree after the listing, and one behind a symlinked
-/// directory is read through no symlink: each is passed over uncounted and the scan does not fail.
-/// `b.bin` answers no line and counts binary, `d` counts unreadable, and the text section states
-/// both counts on the line after its scope line only when one is nonzero.
+/// the root whose `f.rs` holds `alpha`, a listing answers the lines of `a.rs`, `left.rs` and
+/// `u16.txt` it names, in its own order. A listed path no file holds and one under the regular
+/// file `a.rs` left the tree after the listing, and one behind a symlinked directory is read
+/// through no symlink: each is passed over uncounted and the scan does not fail. `b.bin` answers
+/// no line and counts binary once whatever the number of terms, `d` counts unreadable, each count
+/// stands alone, and the text section states both counts on the line after its scope line only
+/// when one is nonzero.
 #[test]
 fn a_scan_reads_the_listed_files_alone() {
     let dir = tree(&[
@@ -392,23 +401,38 @@ fn a_scan_reads_the_listed_files_alone() {
     let outside = tree(&[("f.rs", "alpha\n")]);
     #[cfg(unix)]
     std::os::unix::fs::symlink(outside.path(), dir.path().join("ln")).unwrap();
-    // (the listing, alpha's (file, line) hits, binary, unreadable, the line after the scope line)
+    let (binary_alone, unreadable_alone) = (skip_line(1, 0), skip_line(0, 1));
+    let two_terms: &[&str] = &["alpha", "Alpha"];
+    // (the listing, the terms, the first term's (file, line) hits, binary, unreadable, the line
+    // after the scope line)
     let rows: &[ListingRow] = &[
-        (&["a.rs"], &[("a.rs", 1)], 0, 0, ""),
-        (&["a.rs", "gone.rs"], &[("a.rs", 1)], 0, 0, ""),
+        (&["a.rs"], &["alpha"], &[("a.rs", 1)], 0, 0, ""),
+        (
+            &["left.rs", "a.rs"],
+            &["alpha"],
+            &[("left.rs", 1), ("a.rs", 1)],
+            0,
+            0,
+            "",
+        ),
+        (&["a.rs", "gone.rs"], &["alpha"], &[("a.rs", 1)], 0, 0, ""),
+        (&["a.rs", "a.rs/x"], &["alpha"], &[("a.rs", 1)], 0, 0, ""),
         #[cfg(unix)]
-        (&["a.rs", "ln/f.rs"], &[("a.rs", 1)], 0, 0, ""),
+        (&["a.rs", "ln/f.rs"], &["alpha"], &[("a.rs", 1)], 0, 0, ""),
         (
             &["a.rs", "b.bin", "d", "gone.rs", "u16.txt"],
+            &["alpha"],
             &[("a.rs", 1), ("u16.txt", 1)],
             1,
             1,
             "not searched whole: 1 binary (the search stopped at a NUL byte), 1 unreadable",
         ),
+        (&["b.bin"], two_terms, &[], 1, 0, binary_alone.as_str()),
+        (&["d"], two_terms, &[], 0, 1, unreadable_alone.as_str()),
     ];
-    for (listing, hits, binary, unreadable, skip) in rows {
+    for (listing, terms, hits, binary, unreadable, skip) in rows {
         let files: Vec<String> = listing.iter().map(|f| f.to_string()).collect();
-        let found = text::scan(dir.path(), &files, &["alpha"]).unwrap();
+        let found = text::scan(dir.path(), &files, terms).unwrap();
         let want: Vec<(String, u64)> = hits.iter().map(|(f, l)| (f.to_string(), *l)).collect();
         assert_eq!(
             (
@@ -418,52 +442,13 @@ fn a_scan_reads_the_listed_files_alone() {
                 found.unreadable
             ),
             (want, hits.len(), *binary, *unreadable),
-            "the scan of {listing:?}"
+            "the scan of {listing:?} for {terms:?}"
         );
-        let reply = budget::reply(&["alpha"], Err("x".into()), Ok(found), Err("x".into()));
+        let reply = budget::reply(terms, Err("x".into()), Ok(found), Err("x".into()));
         assert_eq!(
             section(&reply, "text").lines().nth(1),
             Some(*skip),
             "the text section's line after its scope line for {listing:?}"
-        );
-    }
-}
-
-/// Each count stands alone: a binary file searched for two terms counts once and no file
-/// unreadable, and a directory counts unreadable and no file binary, the skip line stating each
-/// count in its own place.
-#[test]
-fn each_count_of_files_not_searched_whole_stands_alone() {
-    let dir = tree(&[("b.bin", "alpha\0")]);
-    std::fs::create_dir(dir.path().join("d")).unwrap();
-    let terms = ["alpha", "Alpha"];
-    // (the listing, binary, unreadable, the line after the scope line)
-    let rows: &[(&str, usize, usize, &str)] = &[
-        (
-            "b.bin",
-            1,
-            0,
-            "not searched whole: 1 binary (the search stopped at a NUL byte), 0 unreadable",
-        ),
-        (
-            "d",
-            0,
-            1,
-            "not searched whole: 0 binary (the search stopped at a NUL byte), 1 unreadable",
-        ),
-    ];
-    for (listed, binary, unreadable, skip) in rows {
-        let found = text::scan(dir.path(), &[listed.to_string()], &terms).unwrap();
-        assert_eq!(
-            (found.binary, found.unreadable),
-            (*binary, *unreadable),
-            "the counts of {listed}"
-        );
-        let reply = budget::reply(&terms, Err("x".into()), Ok(found), Err("x".into()));
-        assert_eq!(
-            section(&reply, "text").lines().nth(1),
-            Some(*skip),
-            "the text section's line after its scope line for {listed}"
         );
     }
 }
