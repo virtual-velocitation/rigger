@@ -924,8 +924,8 @@ fn reset_runs(loc: &StoreLocation, selection: &StoreSelection, env: &ResetEnv) -
     // holds the step lock, so a reset that goes on to refuse still takes it (spec 151).
     observe::print_left_running(&mut relaunch::left_running_lines(&loc.dir));
     // The private pruned copy a rebuild's stopped swap left is a graph file with no other reaper
-    // but the next rebuild: removed before the prune, whether or not the graph goes on to refuse it,
-    // and kept, naming the lock's holder, while another holds the rebuild lock (spec 101).
+    // but the next rebuild: removed before the prune, whether or not the graph goes on to refuse
+    // it, and kept, naming the lock's holder, while another holds the rebuild lock (spec 101).
     let graph_db = loc.file("graph.db");
     let copy = contextgraph::sqlite::pruned_copy("graph.db");
     match Projector::forget_stale_copy(&graph_db)? {
