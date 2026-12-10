@@ -398,7 +398,9 @@ impl TreeSource for GitTreeSource {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{git_commit_all, git_ok, git_out, init_repo};
+    use crate::test_support::{
+        assert_outside_any_repository, git_commit_all, git_ok, git_out, init_repo, run_git,
+    };
 
     /// The source of the repository `root` lies in, discovered there.
     fn source_at(root: &Path) -> GitTreeSource {
@@ -1025,23 +1027,32 @@ mod tests {
 
     /// A checkout's text listing holds the files its index holds, whatever their names, and the
     /// files git neither holds nor ignores that [`in_scope`] keeps, each a regular file
-    /// the worktree holds, named from the top of the checkout, path-sorted and each once. Git
-    /// ignores what a `.gitignore`, `.git/info/exclude` and the excludes file the repository's own
-    /// config names, outside its worktree, ignore, and lists no file of an untracked nested
-    /// repository.
+    /// the worktree holds, named from the top of the checkout, path-sorted and each once, a file
+    /// a conflicted merge leaves in the index once per stage included. Git ignores what a
+    /// `.gitignore`, `.git/info/exclude` and the excludes file the repository's own config names,
+    /// outside its worktree, ignore, and lists no file of an untracked nested repository. Of two
+    /// untracked files under `.rigger/`, the workflow definition alone is listed. A directory in
+    /// no repository fails naming itself, and a listing git fails, as over an index it cannot
+    /// read, fails naming the index's listing and what git said.
     #[test]
     fn a_checkout_lists_what_its_index_holds_and_what_it_does_not_ignore() {
-        /// Readies `main` as a checkout holding every kind of file: committed, force-added under
-        /// an ignored directory, added, deleted, untracked, ignored three ways, hidden, in a
-        /// nested repository and, on Unix, a committed symlink.
-        fn every_kind(main: &Path) {
+        /// Readies `main` as a checkout with one empty commit whose excludes file is its own,
+        /// `excludes` beside it, absent until a row writes it, so the developer's global one
+        /// decides no listing.
+        fn checkout(main: &Path) {
             init_repo(main);
             let excludes = main.with_file_name("excludes");
-            std::fs::write(&excludes, "local.txt\n").unwrap();
             git_ok(
                 main,
                 &["config", "core.excludesFile", excludes.to_str().unwrap()],
             );
+        }
+        /// Readies `main` as a checkout holding every kind of file: committed, force-added under
+        /// an ignored directory, added, deleted, untracked, ignored three ways, hidden, in a
+        /// nested repository and, on Unix, a committed symlink.
+        fn every_kind(main: &Path) {
+            checkout(main);
+            std::fs::write(main.with_file_name("excludes"), "local.txt\n").unwrap();
             write(
                 main,
                 &[
@@ -1081,7 +1092,8 @@ mod tests {
             ready: fn(&Path),
             /// The directory listed, readied beside or below `main`.
             worktree: fn(&Path) -> PathBuf,
-            files: &'static [&'static str],
+            /// The files listed, or the failure, given the directory listed.
+            listed: Result<&'static [&'static str], fn(&Path) -> String>,
         }
         let every_file = &[
             ".github/workflows/ci.yml",
@@ -1095,13 +1107,13 @@ mod tests {
                 name: "a checkout holding every kind of file",
                 ready: every_kind,
                 worktree: Path::to_path_buf,
-                files: every_file,
+                listed: Ok(every_file),
             },
             Row {
                 name: "a directory below the top of that checkout",
                 ready: every_kind,
                 worktree: |main| main.join("build"),
-                files: every_file,
+                listed: Ok(every_file),
             },
             Row {
                 name: "a checkout with no commit",
@@ -1112,7 +1124,7 @@ mod tests {
                     write(main, &[("notes.txt", "n\n")]);
                 },
                 worktree: Path::to_path_buf,
-                files: &["added.txt", "notes.txt"],
+                listed: Ok(&["added.txt", "notes.txt"]),
             },
             Row {
                 name: "a linked worktree of that checkout, holding its own files",
@@ -1122,13 +1134,13 @@ mod tests {
                     write(&linked, &[("own.txt", "o\n")]);
                     linked
                 },
-                files: &[
+                listed: Ok(&[
                     ".github/workflows/ci.yml",
                     ".gitignore",
                     "build/keep.txt",
                     "gone.txt",
                     "own.txt",
-                ],
+                ]),
             },
             Row {
                 name: "an untracked file sorting among the index's files",
@@ -1137,14 +1149,85 @@ mod tests {
                     write(main, &[("a.txt", "a\n")]);
                     main.to_path_buf()
                 },
-                files: &[
+                listed: Ok(&[
                     ".github/workflows/ci.yml",
                     ".gitignore",
                     "a.txt",
                     "added.txt",
                     "build/keep.txt",
                     "notes.txt",
-                ],
+                ]),
+            },
+            Row {
+                name: "a checkout whose merge left a file conflicted in all three stages",
+                ready: |main| {
+                    checkout(main);
+                    write(main, &[("f.txt", "base\n")]);
+                    git_commit_all(main, "base");
+                    git_ok(main, &["checkout", "-q", "-b", "other"]);
+                    write(main, &[("f.txt", "theirs\n")]);
+                    git_commit_all(main, "theirs");
+                    git_ok(main, &["checkout", "-q", "-"]);
+                    write(main, &[("f.txt", "ours\n")]);
+                    git_commit_all(main, "ours");
+                    let merge = run_git(main, &["merge", "-q", "other"]);
+                    assert!(!merge.status.success(), "the merge conflicts");
+                    assert_eq!(
+                        run_git(main, &["ls-files", "--cached", "-z"]).stdout,
+                        b"f.txt\0f.txt\0f.txt\0",
+                        "the index names f.txt per stage"
+                    );
+                },
+                worktree: Path::to_path_buf,
+                listed: Ok(&["f.txt"]),
+            },
+            Row {
+                name: "a checkout holding the workflow and another file under .rigger, untracked",
+                ready: |main| {
+                    checkout(main);
+                    write(
+                        main,
+                        &[
+                            (".rigger/workflow.yml", "stages: []\n"),
+                            (".rigger/other.yml", "x: 1\n"),
+                        ],
+                    );
+                },
+                worktree: Path::to_path_buf,
+                listed: Ok(&[".rigger/workflow.yml"]),
+            },
+            Row {
+                name: "a directory in no git repository",
+                ready: checkout,
+                worktree: |main| {
+                    let outside = main.with_file_name("outside");
+                    std::fs::create_dir(&outside).unwrap();
+                    assert_outside_any_repository(&outside);
+                    outside
+                },
+                listed: Err(|worktree| format!("{} is in no git repository", worktree.display())),
+            },
+            Row {
+                name: "a checkout whose index git cannot read",
+                ready: |main| {
+                    checkout(main);
+                    std::fs::write(main.join(".git").join(INDEX), "garbage").unwrap();
+                },
+                worktree: Path::to_path_buf,
+                // What git says of the index, read through the command the listing runs.
+                listed: Err(|worktree| {
+                    let said = read_git(worktree)
+                        .unwrap()
+                        .args(["ls-files", "--cached", "-z", "--full-name", "--", ":/"])
+                        .output()
+                        .unwrap()
+                        .stderr;
+                    format!(
+                        "git ls-files --cached -z --full-name -- :/ in {}: {}",
+                        worktree.display(),
+                        String::from_utf8_lossy(&said).trim()
+                    )
+                }),
             },
         ];
         for row in rows {
@@ -1153,8 +1236,16 @@ mod tests {
             std::fs::create_dir(&main).unwrap();
             (row.ready)(&main);
             let worktree = (row.worktree)(&main);
-            let listed = source_at(&main).text_files(&worktree).expect(row.name);
-            assert_eq!(listed, row.files, "{}", row.name);
+            let expected = row
+                .listed
+                .map(|files| files.iter().map(|file| file.to_string()).collect())
+                .map_err(|failure| failure(&worktree));
+            assert_eq!(
+                source_at(&main).text_files(&worktree),
+                expected,
+                "{}",
+                row.name
+            );
         }
     }
 
