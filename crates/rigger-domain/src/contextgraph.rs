@@ -2605,6 +2605,151 @@ mod around_neighborhood {
     }
 }
 
+/// Spec 152: what [`around_answer`] answers for a term, the one rule both around surfaces render.
+#[cfg(test)]
+mod around_answers {
+    use super::*;
+    use crate::test_support::plain as node;
+    use std::sync::Mutex;
+
+    /// A graph whose terms reach each arm: `open` locates one site with an unresolved leaf,
+    /// `dup` two candidates, `lalias` and `alias` are aliases of `loose`, which locates nothing,
+    /// and of `x.rs::gone`, which locates one site; only `s.rs::open` and `loose` walk to a node.
+    /// It records every walk it is asked for.
+    struct SeedGraph {
+        walks: Mutex<Vec<(String, i64)>>,
+    }
+
+    impl ContextGraph for SeedGraph {
+        crate::context_graph_holds_no_tree!();
+        fn nodes_of_kind(&self, _kind: &str) -> Result<Vec<Node>, Error> {
+            Ok(Vec::new())
+        }
+        fn resolve(&self, mention: &str) -> Result<Option<String>, Error> {
+            let canonical = match mention {
+                "alias" => Some("x.rs::gone"),
+                "lalias" => Some("loose"),
+                _ => None,
+            };
+            Ok(canonical.map(str::to_string))
+        }
+        fn locate(&self, entity: &str) -> Result<Located, Error> {
+            let site = |id: &str, unresolved: &[&str]| {
+                Located::One(EntitySite {
+                    unresolved: unresolved.iter().map(|leaf| leaf.to_string()).collect(),
+                    ..entity_site(&node(id, KIND_CODE_ENTITY), 0)
+                })
+            };
+            Ok(match entity {
+                "open" => site("s.rs::open", &["helper"]),
+                "x.rs::gone" => site("x.rs::gone", &[]),
+                "dup" => Located::Many(
+                    (["a.rs", "b.rs"].into_iter())
+                        .map(|file| Candidate {
+                            id: format!("{file}::dup"),
+                            file: file.to_string(),
+                        })
+                        .collect(),
+                ),
+                _ => Located::None,
+            })
+        }
+        fn subgraph(&self, seed: &[String], depth: i64) -> Result<Graph, Error> {
+            let seed = seed.join(",");
+            let held: &[&str] = match seed.as_str() {
+                "s.rs::open" => &["s.rs", "s.rs::open"],
+                "loose" => &["loose"],
+                _ => &[],
+            };
+            self.walks.lock().unwrap().push((seed, depth));
+            Ok(Graph {
+                nodes: (held.iter()).map(|id| node(id, KIND_CODE_ENTITY)).collect(),
+                edges: Vec::new(),
+            })
+        }
+        fn hidden_tests_named(&self, name: &str) -> Result<Vec<Node>, Error> {
+            let held: &[&str] = match name {
+                "gone" => &["x.rs::tests::gone"],
+                "dup" => &["t.rs::dup"],
+                "nothing" => &["t.rs::nothing"],
+                _ => &[],
+            };
+            Ok((held.iter()).map(|id| node(id, KIND_CODE_ENTITY)).collect())
+        }
+        fn hidden_provers(&self, ids: &[String]) -> Result<Vec<String>, Error> {
+            Ok((ids.iter())
+                .filter_map(|id| match id.as_str() {
+                    "s.rs::open" => Some("t.rs::proves_open".to_string()),
+                    "x.rs::gone" => Some("t.rs::proves_gone".to_string()),
+                    _ => None,
+                })
+                .collect())
+        }
+    }
+
+    /// `answer` as one line: its arm and every value it carries.
+    fn seen(answer: &AroundAnswer) -> String {
+        match answer {
+            AroundAnswer::Candidates {
+                candidates,
+                tests_hidden,
+            } => {
+                let ids: Vec<&str> = candidates.iter().map(|c| c.id.as_str()).collect();
+                format!("candidates {ids:?}, {tests_hidden} hidden")
+            }
+            AroundAnswer::NotFound { tests_hidden } => format!("not found, {tests_hidden} hidden"),
+            AroundAnswer::Walked {
+                seed,
+                unresolved,
+                around,
+            } => {
+                let ids: Vec<&str> = (around.graph.nodes.iter()).map(|n| n.id.as_str()).collect();
+                let hidden = around.tests_hidden;
+                format!("walked {seed} {unresolved:?}: {ids:?}, {hidden} hidden")
+            }
+        }
+    }
+
+    /// ONE walks the site's id with its unresolved leaves, NONE the resolved term, MANY walks
+    /// nothing and answers the candidates, and a walk that holds no node answers not-found; the
+    /// candidates and not-found count the hidden tests of the resolved term, not of the term as
+    /// typed (`alias` as typed names none and the site `x.rs::gone` names one).
+    #[test]
+    fn around_answer_walks_what_locate_seed_finds_else_answers_what_show_answers() {
+        let rows: [(&str, &[&str], &str); 5] = [
+            (
+                "open",
+                &["s.rs::open"],
+                r#"walked s.rs::open ["helper"]: ["s.rs", "s.rs::open"], 1 hidden"#,
+            ),
+            (
+                "lalias",
+                &["loose"],
+                r#"walked loose []: ["loose"], 0 hidden"#,
+            ),
+            (
+                "dup",
+                &[],
+                r#"candidates ["a.rs::dup", "b.rs::dup"], 1 hidden"#,
+            ),
+            ("alias", &["x.rs::gone"], "not found, 2 hidden"),
+            ("nothing", &["nothing"], "not found, 1 hidden"),
+        ];
+        for (term, walked, answered) in rows {
+            let graph = SeedGraph {
+                walks: Mutex::new(Vec::new()),
+            };
+            let answer = around_answer(&graph, term, 3).unwrap();
+            let walks: Vec<(String, i64)> = (walked.iter()).map(|s| (s.to_string(), 3)).collect();
+            assert_eq!(
+                (seen(&answer), graph.walks.into_inner().unwrap()),
+                (answered.to_string(), walks),
+                "{term}: the answer and the walks it asked for"
+            );
+        }
+    }
+}
+
 /// Spec 119, SHOW IS ONE RENDERER: the one rule set [`entity_site`] applies to a node and the one
 /// ordered closed entry list [`site_fields`] gives every show surface, the MCP `around` dropping its
 /// `summary` after.
