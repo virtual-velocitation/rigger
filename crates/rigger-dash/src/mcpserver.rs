@@ -11,8 +11,8 @@ use serde_json::{json, Value};
 
 use crate::contextgraph::query::whole_graph_degree;
 use crate::contextgraph::{
-    answer_unowed, answered_or_why, entity_site, site_fields, wired, ContextGraph, EntitySite,
-    Fold, Located, OpenGraph, RecordFold,
+    answer_unowed, answered_or_why, entity_site, site_fields, wired, Candidate, ContextGraph,
+    EntitySite, Fold, Located, OpenGraph, RecordFold,
 };
 use crate::eventstore::{Event, EventStore, ExpectedRevision};
 use crate::grounder::Grounder;
@@ -572,7 +572,8 @@ impl<'a> Server<'a> {
     /// answers as text, an entity's test referrers listed only when the call's `tests` is include
     /// or only. `around` and `show` read the graph [`with_context`](Server::with_context)
     /// opens, under the call's `tests` filter - `around` serves [`crate::contextgraph::around`]
-    /// (the graph's subgraph plus the seed's callers), `show` its `locate` - and each answers its
+    /// (the graph's subgraph plus the seed's callers), or show's candidates when several
+    /// definitions answer its term, `show` its `locate` - and each answers its
     /// honesty `label` (6.1) as a field. Both render a node through [`site_object`] (spec 119, SHOW
     /// IS ONE RENDERER): `show` the located site whole, `around` every node of the loaded `Graph`
     /// by [`entity_site`] at its edge count there, less the [`AROUND_OMITTED`] `summary` entry.
@@ -616,11 +617,12 @@ impl<'a> Server<'a> {
     /// `rigger_graph`'s `show` or `around` answer from `graph`: where `show` is defined when it is
     /// asked, else the neighbourhood within `depth` hops of the seed
     /// [`crate::contextgraph::locate_seed`] gives `around`: the one definition it locates, which
-    /// the reply names as its `seed` beside `"status": "one"`, else the term it resolves. Each
-    /// carries `tests_hidden`:
-    /// for a show the test hits the `tests` filter hid ([`crate::contextgraph::show_tests_hidden`]),
-    /// for a neighbourhood the hidden test entities calling the nodes shown
-    /// ([`crate::contextgraph::Around::tests_hidden`]).
+    /// the reply names as its `seed` beside `"status": "one"`, else the term it resolves. When it
+    /// locates several definitions, `around` walks nothing and answers show's candidates
+    /// ([`many_answer`]) with empty `nodes` and `edges`. Each carries `tests_hidden`:
+    /// for a show or a candidates answer the test hits the `tests` filter hid
+    /// ([`crate::contextgraph::show_tests_hidden`]), for a neighbourhood the hidden test entities
+    /// calling the nodes shown ([`crate::contextgraph::Around::tests_hidden`]).
     fn graph_answer(
         &self,
         graph: &dyn ContextGraph,
@@ -662,12 +664,7 @@ impl<'a> Server<'a> {
                         none
                     }
                 },
-                Located::Many(cands) => json!({
-                    "label": label,
-                    "status": "many",
-                    "candidates": cands.iter().map(|c| json!({"id": c.id, "file": c.file})).collect::<Vec<_>>(),
-                    "tests_hidden": tests_hidden,
-                }),
+                Located::Many(cands) => many_answer(label, &cands, tests_hidden),
                 Located::One(site) => json!({
                     "label": label,
                     "status": "one",
@@ -680,6 +677,14 @@ impl<'a> Server<'a> {
         // names it; any other term is walked as it resolves.
         let (seed, located) =
             crate::contextgraph::locate_seed(graph, around).map_err(|e| e.to_string())?;
+        if let Located::Many(cands) = &located {
+            let tests_hidden = crate::contextgraph::show_tests_hidden(graph, &seed, &located)
+                .map_err(|e| e.to_string())?;
+            let mut many = many_answer(graph.stamp_label().to_string(), cands, tests_hidden);
+            many["nodes"] = json!([]);
+            many["edges"] = json!([]);
+            return Ok(many);
+        }
         let (walked, one) = match located {
             Located::One(site) => (site.id, true),
             _ => (seed, false),
@@ -1190,6 +1195,18 @@ fn site_object(site: &EntitySite, omitted: &[&str]) -> Value {
             .map(|(entry, value)| (entry.to_string(), value)),
     );
     Value::Object(object)
+}
+
+/// The `rigger_graph` tool's answer for a term several definitions answer, on `show` and on
+/// `around`: its honesty `label`, `"status": "many"`, the `candidates` as `id` and `file` in their
+/// order, never a guess among them, and `tests_hidden`.
+fn many_answer(label: String, cands: &[Candidate], tests_hidden: usize) -> Value {
+    json!({
+        "label": label,
+        "status": "many",
+        "candidates": cands.iter().map(|c| json!({"id": c.id, "file": c.file})).collect::<Vec<_>>(),
+        "tests_hidden": tests_hidden,
+    })
 }
 
 #[cfg(test)]

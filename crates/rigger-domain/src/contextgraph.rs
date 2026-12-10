@@ -1433,7 +1433,8 @@ pub struct Rows {
 /// hides tests, each counted once: the hidden tests the query names, by the rule
 /// [`crate::composed::locate`] names a shown definition by, and those proving the one node it
 /// locates ([`ContextGraph::hidden_provers`]). What `rigger graph --show` and the `rigger_graph` tool's
-/// `show` count under their label; none when tests are shown.
+/// `show` count under their label, as do `rigger graph --around` and the tool's `around` when they
+/// answer a term's candidates; none when tests are shown.
 pub fn show_tests_hidden(
     graph: &dyn ContextGraph,
     entity: &str,
@@ -1458,15 +1459,16 @@ pub struct Around {
     /// callers walk reaches through a placeholder from a node it steps from
     /// ([`ContextGraph::hidden_placeholder_callers`]). The walk never steps from a hidden test,
     /// so a test reaching a shown node only through another hidden test is not counted. What
-    /// `rigger graph --around` and the `rigger_graph` tool's `around` count under their label;
-    /// none when tests are shown.
+    /// `rigger graph --around` and the `rigger_graph` tool's `around` count under their label
+    /// when they answer a subgraph; none when tests are shown.
     pub tests_hidden: usize,
 }
 
 /// The seed `rigger graph --around` and the `rigger_graph` tool's `around` locate for `term`: the
 /// term's canonical id when an alias names it ([`ContextGraph::resolve`]), else the term as typed,
 /// paired with what [`ContextGraph::locate`] finds for that string. The surfaces walk from the one
-/// site's id when it locates one, else from that string.
+/// site's id when it locates one, answer the candidates when it locates several, else walk from
+/// that string.
 pub fn locate_seed(graph: &dyn ContextGraph, term: &str) -> Result<(String, Located), Error> {
     let seed = graph.resolve(term)?.unwrap_or_else(|| term.to_string());
     let located = graph.locate(&seed)?;

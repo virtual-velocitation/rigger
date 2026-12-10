@@ -94,11 +94,20 @@ fn exit_once_printed(printed: Res) -> Res {
 
 /// `rigger graph --around`'s answer from `graph`: the label, then the subgraph within `depth`
 /// hops of the id walked, which the header names: the one definition
-/// [`contextgraph::locate_seed`] locates for `around`, else the term it resolves.
+/// [`contextgraph::locate_seed`] locates for `around`, else the term it resolves. When it locates
+/// several definitions it walks nothing and answers show's candidates: the label, the test hits
+/// [`contextgraph::show_tests_hidden`] counts, then [`print_candidates`].
 fn print_around(graph: &dyn ContextGraph, around: &str, depth: i64) -> Res {
     // The seed (spec 152, THE SEED): the term resolved from an alias, then located as show locates
     // it. One site is walked from its id, its unresolved leaves read off that site (spec 117).
     let (seed, located) = contextgraph::locate_seed(graph, around)?;
+    if let Located::Many(cands) = &located {
+        let hidden = contextgraph::show_tests_hidden(graph, &seed, &located)?;
+        println!("{}", graph.stamp_label());
+        print_tests_hidden(hidden);
+        print_candidates("around", around, cands);
+        return Ok(());
+    }
     let (around, unresolved) = match located {
         Located::One(site) => (site.id, site.unresolved),
         _ => (seed, Vec::new()),
@@ -352,21 +361,25 @@ fn print_show(site: &Site, graph: &dyn ContextGraph, entity: &str) -> Res {
                 }
             }
         },
-        Located::Many(cands) => {
-            println!(
-                "show {entity:?}: {} candidates - the name is ambiguous, re-run --show on one id:",
-                cands.len()
-            );
-            for c in &cands {
-                println!("  {}   ({})", c.id, c.file);
-            }
-        }
+        Located::Many(cands) => print_candidates("show", entity, &cands),
         Located::One(site) => {
             let stored_end = graph.definition_end(&site)?;
             print_entity_site(&tree, &root, &site, stored_end);
         }
     }
     Ok(())
+}
+
+/// The answer `rigger graph --<verb>` prints for a `term` several definitions answer: the count of
+/// `cands` and a line per candidate, its id and file, never a guess among them.
+fn print_candidates(verb: &str, term: &str, cands: &[contextgraph::Candidate]) {
+    println!(
+        "{verb} {term:?}: {} candidates - the name is ambiguous, re-run --{verb} on one id:",
+        cands.len()
+    );
+    for c in cands {
+        println!("  {}   ({})", c.id, c.file);
+    }
 }
 
 /// Print one located node for `rigger graph --show` (spec 58; spec 92 criterion 1, FRESH ON EVERY
