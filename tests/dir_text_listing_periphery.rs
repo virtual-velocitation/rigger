@@ -66,6 +66,15 @@ fn a_directory_lists_its_heads_files_and_those_the_walk_could_not_read() {
         plant_listing_corners(dir.path(), &[]);
         let unread = (row.plant)(dir.path());
         let source = DirTreeSource::new(dir.path());
+        let owned = |paths: &[&str]| paths.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+        // The listing reads no file, so a FIFO it names fails here before the head, which reads
+        // every file it lists, would block on it.
+        assert_eq!(
+            source.text_files(dir.path()),
+            Ok(owned(row.text)),
+            "{}: the text listing",
+            row.name
+        );
         let tree = source.head().expect("a directory has a head").tree;
         let head: Vec<String> = source
             .list(&tree)
@@ -73,16 +82,15 @@ fn a_directory_lists_its_heads_files_and_those_the_walk_could_not_read() {
             .into_iter()
             .map(|entry| entry.path)
             .collect();
-        let owned = |paths: &[&str]| paths.iter().map(|p| p.to_string()).collect::<Vec<_>>();
         let expected_head = if unread {
             row.head_unread
         } else {
             row.head_read
         };
         assert_eq!(
-            (source.text_files(dir.path()), head),
-            (Ok(owned(row.text)), owned(expected_head)),
-            "{}",
+            head,
+            owned(expected_head),
+            "{}: the head's listing",
             row.name
         );
     }
