@@ -10,7 +10,7 @@ use super::graph::{Answered, Entity, ReferrerSite, Site, TermGraph};
 #[cfg(feature = "symbols")]
 use super::normalise;
 use super::prose::{ProseHit, ProseIndex, Ranked};
-use super::text::{self, TermText, TextHit};
+use super::text::{self, Scanned, TermText, TextHit};
 use super::{words, Lookup, TreeLookup};
 use crate::contextgraph::{
     CallGraph, CallNode, Candidate, ContextGraph, Direction, Error, Graph, Located, Node, Referrer,
@@ -298,6 +298,15 @@ fn tree_listing(root: &Path) -> Vec<String> {
     on_disk(root).text_files(root).unwrap()
 }
 
+/// A scan's answer of `terms`, with no file it could not search whole.
+fn scanned(terms: Vec<TermText>) -> Scanned {
+    Scanned {
+        terms,
+        binary: 0,
+        unreadable: 0,
+    }
+}
+
 /// The (file, line) of each of `found`'s hits.
 fn hit_lines(found: &TermText) -> Vec<(String, u64)> {
     found
@@ -312,8 +321,11 @@ fn hit_lines(found: &TermText) -> Vec<(String, u64)> {
 fn scans(files: &[(&str, &str)], terms: &[&str], expected: &[(&[(&str, u64)], usize)]) {
     let dir = tree(files);
     let found = text::scan(dir.path(), &tree_listing(dir.path()), terms).unwrap();
-    let got: Vec<(Vec<(String, u64)>, usize)> =
-        found.iter().map(|t| (hit_lines(t), t.matched)).collect();
+    let got: Vec<(Vec<(String, u64)>, usize)> = found
+        .terms
+        .iter()
+        .map(|t| (hit_lines(t), t.matched))
+        .collect();
     let want: Vec<(Vec<(String, u64)>, usize)> = expected
         .iter()
         .map(|(hits, n)| (hits.iter().map(|(f, l)| (f.to_string(), *l)).collect(), *n))
@@ -349,40 +361,73 @@ fn a_term_keeps_at_most_the_total_lines_across_its_files() {
         .collect();
     let dir = tree(&refs);
     let found = text::scan(dir.path(), &tree_listing(dir.path()), &["alpha"]).unwrap();
-    assert_eq!(found[0].hits.len(), TEXT_TOTAL);
-    assert_eq!(found[0].matched, TEXT_TOTAL + 5);
+    assert_eq!(found.terms[0].hits.len(), TEXT_TOTAL);
+    assert_eq!(found.terms[0].matched, TEXT_TOTAL + 5);
 }
 
-/// A scan row: the listing handed to the scan, and alpha's (file, line) hits.
-type ListingRow<'a> = (&'a [&'a str], &'a [(&'a str, u64)]);
+/// A scan row: the listing handed to the scan, alpha's (file, line) hits, the binary and
+/// unreadable counts, and the text section's line after its scope line.
+type ListingRow<'a> = (&'a [&'a str], &'a [(&'a str, u64)], usize, usize, &'a str);
 
-/// The text scan reads the listing it is handed, in its order, and no other file: over a root
-/// holding `a.rs` and `left.rs`, each with `alpha`, and on Unix a symlink `ln` to a directory
-/// outside the root whose `f.rs` holds `alpha`, each listing answers `a.rs`'s line alone. A listed
-/// path no file holds left the tree after the listing, and one behind a symlinked directory is
-/// read through no symlink: each is passed over and the scan does not fail.
+/// The text scan reads the listing it is handed, in its order, and no other file, and counts the
+/// listed files it cannot search whole: over a root holding `a.rs` and `left.rs`, each with
+/// `alpha`, `b.bin` holding `alpha` then a NUL byte, `u16.txt` holding `alpha` as UTF-16LE text
+/// after its byte-order mark, a directory `d`, and on Unix a symlink `ln` to a directory outside
+/// the root whose `f.rs` holds `alpha`, each listing answers `a.rs`'s line, and `u16.txt`'s when
+/// listed. A listed path no file holds left the tree after the listing, and one behind a symlinked
+/// directory is read through no symlink: each is passed over uncounted and the scan does not fail.
+/// `b.bin` answers no line and counts binary, `d` counts unreadable, and the text section states
+/// both counts on the line after its scope line only when one is nonzero.
 #[test]
 fn a_scan_reads_the_listed_files_alone() {
-    let dir = tree(&[("a.rs", "alpha\n"), ("left.rs", "alpha\n")]);
+    let dir = tree(&[
+        ("a.rs", "alpha\n"),
+        ("left.rs", "alpha\n"),
+        ("b.bin", "alpha\0"),
+    ]);
+    let utf16: Vec<u8> = [0xFF, 0xFE]
+        .into_iter()
+        .chain("alpha\n".encode_utf16().flat_map(u16::to_le_bytes))
+        .collect();
+    std::fs::write(dir.path().join("u16.txt"), utf16).unwrap();
+    std::fs::create_dir(dir.path().join("d")).unwrap();
     #[cfg(unix)]
     let outside = tree(&[("f.rs", "alpha\n")]);
     #[cfg(unix)]
     std::os::unix::fs::symlink(outside.path(), dir.path().join("ln")).unwrap();
-    // (the listing, alpha's (file, line) hits)
+    // (the listing, alpha's (file, line) hits, binary, unreadable, the line after the scope line)
     let rows: &[ListingRow] = &[
-        (&["a.rs"], &[("a.rs", 1)]),
-        (&["a.rs", "gone.rs"], &[("a.rs", 1)]),
+        (&["a.rs"], &[("a.rs", 1)], 0, 0, ""),
+        (&["a.rs", "gone.rs"], &[("a.rs", 1)], 0, 0, ""),
         #[cfg(unix)]
-        (&["a.rs", "ln/f.rs"], &[("a.rs", 1)]),
+        (&["a.rs", "ln/f.rs"], &[("a.rs", 1)], 0, 0, ""),
+        (
+            &["a.rs", "b.bin", "d", "gone.rs", "u16.txt"],
+            &[("a.rs", 1), ("u16.txt", 1)],
+            1,
+            1,
+            "not searched whole: 1 binary (the search stopped at a NUL byte), 1 unreadable",
+        ),
     ];
-    for (listing, hits) in rows {
+    for (listing, hits, binary, unreadable, skip) in rows {
         let files: Vec<String> = listing.iter().map(|f| f.to_string()).collect();
         let found = text::scan(dir.path(), &files, &["alpha"]).unwrap();
         let want: Vec<(String, u64)> = hits.iter().map(|(f, l)| (f.to_string(), *l)).collect();
         assert_eq!(
-            (hit_lines(&found[0]), found[0].matched),
-            (want, hits.len()),
+            (
+                hit_lines(&found.terms[0]),
+                found.terms[0].matched,
+                found.binary,
+                found.unreadable
+            ),
+            (want, hits.len(), *binary, *unreadable),
             "the scan of {listing:?}"
+        );
+        let reply = budget::reply(&["alpha"], Err("x".into()), Ok(found), Err("x".into()));
+        assert_eq!(
+            section(&reply, "text").lines().nth(1),
+            Some(*skip),
+            "the text section's line after its scope line for {listing:?}"
         );
     }
 }
@@ -1224,7 +1269,8 @@ fn a_lookup_of_no_term_is_refused() {
 /// The worst case each section can be handed for `n` terms: every term reaching the most entities,
 /// each with the longest doc, the most callees and the most referrers under two labels, each
 /// marked ambiguous (a block one term's share of the graph section still holds), the most lines
-/// kept of the longest length, and the top prose results at their longest.
+/// kept of the longest length with the largest counts of files not searched whole, and the top
+/// prose results at their longest.
 fn worst_case(n: usize) -> (Vec<String>, String) {
     let terms: Vec<String> = (0..n)
         .map(|i| format!("term_{i}_{}", "x".repeat(40)))
@@ -1285,8 +1331,21 @@ fn worst_case(n: usize) -> (Vec<String>, String) {
         matched: 900,
         records_left_out: None,
     };
+    let text = Scanned {
+        terms: text,
+        binary: usize::MAX,
+        unreadable: usize::MAX,
+    };
     let reply = budget::reply(&refs, Ok(answered(graph)), Ok(text), Ok(prose));
     (terms, reply)
+}
+
+/// The skip line of [`worst_case`]'s text section, whose counts are both the largest.
+fn worst_skip_line() -> String {
+    format!(
+        "not searched whole: {max} binary (the search stopped at a NUL byte), {max} unreadable",
+        max = usize::MAX
+    )
 }
 
 /// The worst-case reply for `n` terms stays under the limit and states each cut.
@@ -1309,8 +1368,10 @@ crate::test_cases! {
         "(+30 more)",
         "matching lines shown",
         "top 10 of 900 matching sections shown",
+        &worst_skip_line(),
     ]);
-    eight_worst_case_terms_are_bounded: worst_case_is_bounded(8, &["matching lines shown"]);
+    eight_worst_case_terms_are_bounded:
+        worst_case_is_bounded(8, &["matching lines shown", &worst_skip_line()]);
     two_hundred_terms_are_cut_whole_and_say_so: worst_case_is_bounded(200, &[
         &format!("truncated: the reply reached its {REPLY_LIMIT}-character bound"),
     ]);
@@ -1423,7 +1484,7 @@ fn a_reply_within_every_bound_is_laid_out_whole() {
     let reply = budget::reply(
         &["near", "far", "hit"],
         Ok(answered(graph)),
-        Ok(text),
+        Ok(scanned(text)),
         Ok(prose),
     );
     let expected = format!(
@@ -1541,7 +1602,7 @@ fn text_lines_kept(lines: usize, shown: usize) {
         hits,
         matched: lines,
     }];
-    let reply = budget::reply(&["t"], Err("x".into()), Ok(text), Err("x".into()));
+    let reply = budget::reply(&["t"], Err("x".into()), Ok(scanned(text)), Err("x".into()));
     let part = section(&reply, "text");
     assert_eq!(part.matches(":1: ").count(), shown, "{lines} lines");
     let cut = format!("truncated: {shown} of {lines} matching lines shown");
@@ -1570,7 +1631,12 @@ fn terms_share_the_text_lines_evenly_the_first_taking_the_remainder() {
             matched: 20,
         })
         .collect();
-    let reply = budget::reply(&["a", "b", "c"], Err("x".into()), Ok(text), Err("x".into()));
+    let reply = budget::reply(
+        &["a", "b", "c"],
+        Err("x".into()),
+        Ok(scanned(text)),
+        Err("x".into()),
+    );
     let shown: Vec<&str> = section(&reply, "text")
         .lines()
         .filter_map(|line| line.strip_prefix("truncated: "))
