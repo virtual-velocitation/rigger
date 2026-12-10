@@ -294,6 +294,34 @@ fn append_through(mut opened: File, file: &Path, lines: &[String]) -> io::Result
     opened.write_all(text.as_bytes())
 }
 
+/// The lines keepers that could not tell their driver appended to `file` naming what their end left
+/// running, `file` removed as they are read ([`take_through`]): no line, and nothing made, where
+/// there is no file.
+pub fn take_left_running(file: &Path) -> io::Result<Vec<String>> {
+    match File::open(file) {
+        Ok(opened) => take_through(opened, file),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error),
+    }
+}
+
+/// The lines of `opened`, the file at `file`, once it holds the file's lock
+/// ([`locked_and_linked`]), decoded lossily, `file` removed before the lock goes with the handle,
+/// so each line appended is read by exactly one take: no line where another take removed the file
+/// while this waited.
+fn take_through(mut opened: File, file: &Path) -> io::Result<Vec<String>> {
+    if !locked_and_linked(&opened)? {
+        return Ok(Vec::new());
+    }
+    let mut bytes = Vec::new();
+    opened.read_to_end(&mut bytes)?;
+    std::fs::remove_file(file)?;
+    Ok(String::from_utf8_lossy(&bytes)
+        .lines()
+        .map(str::to_string)
+        .collect())
+}
+
 /// Takes `opened`'s lock, waiting for it ([`File::lock`]), and answers whether the file it holds is
 /// still linked: a file no longer linked was removed by a take while this waited.
 fn locked_and_linked(opened: &File) -> io::Result<bool> {

@@ -518,8 +518,9 @@ pub(crate) fn check_point(args: &[String]) -> CheckPoint {
 
 /// Whether this invocation runs inside a run: any of a run's spawn (`SPAWN_ENV`), a gate's store
 /// fence (`STORE_FENCE_ENV`) or a gate's channel (`GATE_SOCKET_ENV`) is set. A relaunch checks
-/// nothing there, and `rigger prime` prints no count of what is owed and neither reads nor prints
-/// the seat.
+/// nothing there, `rigger prime` prints no count of what is owed and neither reads nor prints
+/// the seat, and what a session's keeper left running is neither printed nor removed
+/// ([`left_running_lines`]).
 pub(crate) fn inside_a_run() -> bool {
     [
         rigger::driver::SPAWN_ENV,
@@ -528,6 +529,25 @@ pub(crate) fn inside_a_run() -> bool {
     ]
     .iter()
     .any(|var| std::env::var_os(var).is_some())
+}
+
+/// The lines session keepers that could not tell their driver left in `rigger_dir`'s
+/// [`KEEPER_OUTPUT_FILE`] naming what their end left running, the file removed as they are read
+/// ([`rigger::child_tree::take_left_running`]), and none where there is no file; where the take
+/// fails, THE UNREAD LINE alone, naming the file and why. Inside a run ([`inside_a_run`]) it takes
+/// nothing and answers none, so the lines wait for the operator.
+pub(crate) fn left_running_lines(rigger_dir: &Path) -> Vec<String> {
+    if inside_a_run() {
+        return Vec::new();
+    }
+    let file = rigger_dir.join(KEEPER_OUTPUT_FILE);
+    rigger::child_tree::take_left_running(&file).unwrap_or_else(|error| {
+        vec![format!(
+            "rigger: what a session's keeper left running stays in {}, which could not be read \
+             and removed ({error})",
+            file.display()
+        )]
+    })
 }
 
 /// THE RELAUNCH ENTRY: relaunch the run whose driver died in the project at `site`, the one call

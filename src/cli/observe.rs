@@ -224,7 +224,9 @@ const NO_RUN_RECORDED_LINE: &str = "no run recorded; start one with `rigger run 
 /// event (the blackout this closes). `--json` prints the machine shape the dash also consumes; `--line` prints ONLY the core's one-line statusline (spec 94, criterion 5 -
 /// the same command `rigger setup` registers as the editor's status bar); the default is a
 /// readable table. Read-only over the run store, the separate progress store, and the
-/// liveness markers.
+/// liveness markers. Once it has found a run's store, and before it reads the run store, the
+/// readable path prints and removes what a session's keeper left running
+/// ([`relaunch::left_running_lines`]).
 pub(crate) fn cmd_status(args: &[String]) -> Res {
     let mut json = false;
     // Spec 94, criterion 5 (THE STATUSLINE COMMAND): `--line` prints ONLY the core's
@@ -271,6 +273,11 @@ pub(crate) fn cmd_status(args: &[String]) -> Res {
         println!("{}", if json { "[]" } else { NO_RUN_RECORDED_LINE });
         return Ok(());
     };
+    if !json && !line {
+        for left in relaunch::left_running_lines(&loc.dir) {
+            println!("{left}");
+        }
+    }
     let now = std::time::SystemTime::now();
 
     // The current run's slice of the run stream, and its id.
