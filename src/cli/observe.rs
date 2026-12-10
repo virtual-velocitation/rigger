@@ -275,23 +275,14 @@ pub(crate) fn cmd_status(args: &[String]) -> Res {
         println!("{}", if json { "[]" } else { NO_RUN_RECORDED_LINE });
         return Ok(());
     };
-    let mut left_running = if !json && !line {
+    let mut left_running = if relaunch::status_read_by_a_person(args) {
         relaunch::left_running_lines(&loc.dir)
     } else {
         Vec::new()
     };
     let shown = status_over(&loc, &selection, json, line, &mut left_running);
-    print_left_running(&mut left_running);
+    relaunch::print_left_running(&mut left_running);
     shown
-}
-
-/// Prints and empties `left_running`, the lines [`cmd_status`] or `rigger reset --runs` took of
-/// what a session's keeper left running, so each prints once whichever of status's paths reaches
-/// here first.
-pub(crate) fn print_left_running(left_running: &mut Vec<String>) {
-    for left in left_running.drain(..) {
-        println!("{left}");
-    }
 }
 
 /// [`cmd_status`] over the run store it found at `loc`: `json` and `line` choose its output, and
@@ -423,7 +414,7 @@ fn status_over(
         }
     }
     // What a session's keeper left running comes next (spec 151), first where no hold stands.
-    print_left_running(left_running);
+    relaunch::print_left_running(left_running);
 
     // The auto-started dash's URL for this run (spec 19b, unit 1 discoverability): shown
     // whenever a driver recorded one, even for an otherwise-quiet run, so an operator can

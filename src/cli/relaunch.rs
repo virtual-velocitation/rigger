@@ -501,19 +501,24 @@ pub(crate) enum CheckPoint {
 }
 
 /// When the invocation `args` (the verb first) checks for a dead driver: the session start
-/// (`prime`) and `status` read by a person, neither `--line` nor `--json`, before their verb;
+/// (`prime`) and `status` read by a person ([`status_read_by_a_person`]) before their verb;
 /// `release` and `resume-unit`, which change what a relaunch does, after it; every other verb,
 /// never, so it pays nothing for the check.
 pub(crate) fn check_point(args: &[String]) -> CheckPoint {
     let rest = args.get(1..).unwrap_or_default();
     match args.first().map(String::as_str) {
         Some("prime") => CheckPoint::Before,
-        Some("status") if !rest.iter().any(|a| a == "--line" || a == "--json") => {
-            CheckPoint::Before
-        }
+        Some("status") if status_read_by_a_person(rest) => CheckPoint::Before,
         Some("release" | "resume-unit") => CheckPoint::After,
         _ => CheckPoint::Never,
     }
+}
+
+/// Whether `rigger status` run with `args`, the arguments after its verb, is read by a person:
+/// neither `--line` nor `--json`, which a machine reads. Such a status checks for a dead driver
+/// ([`check_point`]) and takes what a session's keeper left running ([`left_running_lines`]).
+pub(crate) fn status_read_by_a_person(args: &[String]) -> bool {
+    !args.iter().any(|a| a == "--line" || a == "--json")
 }
 
 /// Whether this invocation runs inside a run: any of a run's spawn (`SPAWN_ENV`), a gate's store
@@ -548,6 +553,14 @@ pub(crate) fn left_running_lines(rigger_dir: &Path) -> Vec<String> {
             file.display()
         )]
     })
+}
+
+/// Prints each of `left_running`, lines a taker got from [`left_running_lines`], on stdout and
+/// empties it, so a taker that reaches this from more than one place prints each line once.
+pub(crate) fn print_left_running(left_running: &mut Vec<String>) {
+    for left in left_running.drain(..) {
+        println!("{left}");
+    }
 }
 
 /// THE RELAUNCH ENTRY: relaunch the run whose driver died in the project at `site`, the one call

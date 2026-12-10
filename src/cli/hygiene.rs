@@ -923,7 +923,7 @@ fn live_driver_registrations(
 /// node-id lookup (the index-keying contract `run_attribution` documents - a filtered slice
 /// would misattribute); the derived node ids are then handed to the prune.
 fn reset_runs(loc: &StoreLocation, selection: &StoreSelection, env: &ResetEnv) -> Res {
-    observe::print_left_running(&mut relaunch::left_running_lines(&loc.dir));
+    relaunch::print_left_running(&mut relaunch::left_running_lines(&loc.dir));
     // The private pruned copy a rebuild's stopped swap left is a graph file with no other reaper
     // but the next rebuild: removed before the prune, whether or not the graph goes on to refuse
     // it, and kept, naming the lock's holder, while another holds the rebuild lock (spec 101).
