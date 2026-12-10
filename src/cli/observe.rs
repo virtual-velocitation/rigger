@@ -285,9 +285,10 @@ pub(crate) fn cmd_status(args: &[String]) -> Res {
     shown
 }
 
-/// Prints and empties `left_running`, the lines [`cmd_status`] took of what a session's keeper left
-/// running, so each prints once whichever of its paths reaches here first.
-fn print_left_running(left_running: &mut Vec<String>) {
+/// Prints and empties `left_running`, the lines [`cmd_status`] or `rigger reset --runs` took of
+/// what a session's keeper left running, so each prints once whichever of status's paths reaches
+/// here first.
+pub(crate) fn print_left_running(left_running: &mut Vec<String>) {
     for left in left_running.drain(..) {
         println!("{left}");
     }

@@ -825,6 +825,103 @@ fn reset_runs_reaps_a_relaunched_drivers_output_only_while_no_driver_runs() {
     }
 }
 
+/// RIGGER RESET --RUNS PRINTS AND REMOVES THEM: over a store whose `.rigger/keeper.out` holds a
+/// line a session's keeper left running, `rigger reset --runs` prints it on stdout ahead of what it
+/// prints with nothing at the path, and removes the file, whether or not a driver holds the step
+/// lock; inside a spawn it takes nothing and leaves the file as it was.
+#[cfg(target_os = "linux")]
+#[test]
+fn reset_runs_prints_and_removes_what_a_sessions_keeper_left_running() {
+    use common::cli::{keeper_output, seed_keeper_output, KeeperOutput, INSIDE_A_SPAWN};
+    let line = "a keeper's line";
+    let file = || KeeperOutput::File(format!("{line}\n"));
+    /// One row: the case, whether the test holds the step lock, the environment the reset runs
+    /// in, the lines it prints ahead of what it prints with nothing at the path, and what is at
+    /// the path after.
+    type Row<'a> = (
+        &'a str,
+        bool,
+        &'a [(&'a str, &'a str)],
+        &'a [&'a str],
+        KeeperOutput,
+    );
+    let rows: [Row; 3] = [
+        (
+            "the step lock is free",
+            false,
+            &[],
+            &[line],
+            KeeperOutput::Nothing,
+        ),
+        (
+            "a driver holds the step lock",
+            true,
+            &[],
+            &[line],
+            KeeperOutput::Nothing,
+        ),
+        (
+            "inside a spawn the file stays as it was",
+            false,
+            INSIDE_A_SPAWN,
+            &[],
+            file(),
+        ),
+    ];
+    for (case, held, envs, printed, after) in rows {
+        let dir = temp_store_project();
+        let root = dir.path();
+        let lock = held.then(|| common::cli::hold_step_lock(root));
+        let reset = &["reset", "--runs"];
+        let (baseline, err, ok) = run_rigger_envs(root, reset, envs);
+        assert!(ok, "{case}: the baseline reset succeeds; stderr: {err}");
+        seed_keeper_output(root, &file());
+        let (out, err, ok) = run_rigger_envs(root, reset, envs);
+        drop(lock);
+        let expected: Vec<&str> = printed.iter().copied().chain(baseline.lines()).collect();
+        assert_eq!(
+            (out.lines().collect::<Vec<_>>(), ok, keeper_output(root)),
+            (expected, true, after),
+            "{case}: stderr: {err}"
+        );
+    }
+}
+
+/// A reset that refuses on its stale pruned copy - a directory at `.rigger/graph.db.pruned`, which
+/// no removal of a file can take - still prints, ahead of what it prints with nothing at the path,
+/// and removes what a session's keeper left running, since `rigger reset --runs` takes it first.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_reset_runs_refusing_on_its_stale_copy_still_prints_and_removes_what_a_keeper_left_running() {
+    use common::cli::{keeper_output, refusal_line, seed_keeper_output, KeeperOutput};
+    let left = "a line a keeper left running\n";
+    let dir = temp_store_project();
+    let root = dir.path();
+    let copy = common::cli::rigger_file(root, "graph.db.pruned");
+    std::fs::create_dir(&copy).unwrap();
+    let (baseline, baseline_err, baseline_ok) = run_rigger(root, &["reset", "--runs"]);
+    seed_keeper_output(root, &KeeperOutput::File(left.to_string()));
+    let (out, err, ok) = run_rigger(root, &["reset", "--runs"]);
+    assert_eq!(
+        (
+            baseline_ok,
+            baseline_err.lines().last(),
+            out,
+            err.as_str(),
+            ok,
+            keeper_output(root)
+        ),
+        (
+            false,
+            Some(refusal_line(&common::fixtures::directory_refusal(copy.display())).as_str()),
+            format!("{left}{baseline}"),
+            baseline_err.as_str(),
+            false,
+            KeeperOutput::Nothing
+        )
+    );
+}
+
 /// How many superseded structural edges [`bloated_graph_project`] seeds.
 const BLOATED_SUPERSEDED: usize = 8_000;
 
