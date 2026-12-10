@@ -1133,6 +1133,22 @@ mod tests {
                     "own.txt",
                 ],
             },
+            Row {
+                name: "an untracked file sorting among the index's files",
+                ready: every_kind,
+                worktree: |main| {
+                    write(main, &[("a.txt", "a\n")]);
+                    main.to_path_buf()
+                },
+                files: &[
+                    ".github/workflows/ci.yml",
+                    ".gitignore",
+                    "a.txt",
+                    "added.txt",
+                    "build/keep.txt",
+                    "notes.txt",
+                ],
+            },
         ];
         for row in rows {
             let dir = tempfile::tempdir().unwrap();
