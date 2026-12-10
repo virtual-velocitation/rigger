@@ -1266,4 +1266,100 @@ mod tests {
             (owned(&["whole", "cut \u{FFFD}"]), None)
         );
     }
+
+    /// `args` as the arguments a keeper is run with after its argv[0].
+    fn os(args: &[&str]) -> Vec<OsString> {
+        args.iter().map(OsString::from).collect()
+    }
+
+    /// `args`, the arguments a keeper is run with after its argv[0], ask `expected` ([`asked`]).
+    fn asks(args: &[&str], expected: Asked<'_>) {
+        let args = os(args);
+        assert_eq!(asked(&args), expected, "{args:?}");
+    }
+
+    /// A keep of `sh -c x` over the status descriptor 3 and the control descriptor 4, handed
+    /// `left`, as [`asked`] answers it.
+    fn a_keep<'a>(left: Option<&'a Path>, rest: &'a [OsString]) -> Asked<'a> {
+        Asked::Keep {
+            left,
+            status: OsStr::new("3"),
+            control: OsStr::new("4"),
+            program: OsStr::new("sh"),
+            rest,
+        }
+    }
+
+    // GIVEN a keeper's arguments, WHEN it reads what they ask, THEN the probe's two arguments ask
+    // a probe, a status, a control, a program and its arguments ask a keep, led by the flag and
+    // its file a keep handed that file, and anything else, the flag with too few after it
+    // included, the usage.
+    crate::test_cases! {
+        the_probes_two_arguments_ask_a_probe:
+            asks(&["--probe", "3"], Asked::Probe(OsStr::new("3")));
+        a_status_a_control_a_program_and_its_arguments_ask_a_keep_handed_no_file: asks(
+            &["3", "4", "sh", "-c", "x"],
+            a_keep(None, &os(&["-c", "x"]))
+        );
+        the_same_led_by_the_flag_and_its_file_ask_a_keep_handed_that_file: asks(
+            &["--left-running", "/p/keeper.out", "3", "4", "sh", "-c", "x"],
+            a_keep(Some(Path::new("/p/keeper.out")), &os(&["-c", "x"]))
+        );
+        the_flag_and_its_file_before_a_program_with_no_argument_ask_a_keep: asks(
+            &["--left-running", "/p/keeper.out", "3", "4", "sh"],
+            a_keep(Some(Path::new("/p/keeper.out")), &[])
+        );
+        no_argument_asks_the_usage: asks(&[], Asked::Usage);
+        a_lone_flag_asks_the_usage: asks(&["--left-running"], Asked::Usage);
+        the_flag_and_its_file_alone_ask_the_usage:
+            asks(&["--left-running", "/p/keeper.out"], Asked::Usage);
+        the_flag_and_its_file_then_one_argument_ask_the_usage:
+            asks(&["--left-running", "/p/keeper.out", "3"], Asked::Usage);
+        the_flag_and_its_file_then_two_arguments_ask_the_usage:
+            asks(&["--left-running", "/p/keeper.out", "3", "4"], Asked::Usage);
+    }
+
+    /// The arguments of the command [`kept`] answers for the keeper `/k` over the main `main`,
+    /// handed `left`, each naming a descriptor open in this process written `<fd>`.
+    fn kept_args(left: Option<&Path>) -> Vec<OsString> {
+        let (command, _pipes) =
+            kept(Path::new("/k"), OsStr::new("main"), left).expect("the keeper's command");
+        command
+            .get_args()
+            .map(|arg| {
+                let open = arg
+                    .to_str()
+                    .and_then(digits)
+                    .is_some_and(|fd| Path::new(&format!("/proc/self/fd/{fd}")).exists());
+                if open {
+                    OsString::from("<fd>")
+                } else {
+                    arg.to_os_string()
+                }
+            })
+            .collect()
+    }
+
+    // GIVEN a keeper's command, WHEN it is handed a file, THEN the flag and the file lead the two
+    // descriptor numbers, a name that is not UTF-8 passed whole, and otherwise the numbers lead.
+    crate::test_cases! {
+        a_keeper_handed_a_file_is_run_with_the_flag_and_the_file_before_its_descriptors: {
+            use std::os::unix::ffi::OsStrExt;
+            let file = Path::new(OsStr::from_bytes(b"/p/keeper\xff.out"));
+            assert_eq!(
+                kept_args(Some(file)),
+                [
+                    OsStr::new("--left-running"),
+                    file.as_os_str(),
+                    OsStr::new("<fd>"),
+                    OsStr::new("<fd>"),
+                    OsStr::new("main"),
+                ]
+            );
+        };
+        a_keeper_handed_no_file_is_run_with_its_descriptors_first: assert_eq!(
+            kept_args(None),
+            ["<fd>", "<fd>", "main"]
+        );
+    }
 }

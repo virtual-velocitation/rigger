@@ -3722,10 +3722,8 @@ fn assert_a_real_worktree_sha(
 #[cfg(unix)]
 #[test]
 fn run_hosts_its_agents_granting_each_launch_its_bound_tools() {
-    let dir = temp_git_project_with_commit();
+    let (dir, scratch) = a_project_to_run();
     let root = dir.path();
-    write_workflow_fixture(root, &LIVENESS_WORKFLOW);
-    let scratch = tempfile::tempdir().unwrap();
     let (out, err, ok, fake) = run_recording(root, &["run"], scratch.path());
     assert!(ok, "the run succeeds; stderr: {err}\nstdout: {out}");
     let argv = recorded_argv(&fake.path().join("bin/argv"));
@@ -3748,6 +3746,59 @@ fn run_hosts_its_agents_granting_each_launch_its_bound_tools() {
         }),
         "the spawn's bound server runs the running executable, its tools loaded up front"
     );
+}
+
+/// A git project with a commit whose workflow is [`LIVENESS_WORKFLOW`], and a scratch root to run
+/// it under, each kept alive while held.
+#[cfg(unix)]
+fn a_project_to_run() -> (tempfile::TempDir, tempfile::TempDir) {
+    let dir = temp_git_project_with_commit();
+    write_workflow_fixture(dir.path(), &LIVENESS_WORKFLOW);
+    (dir, tempfile::tempdir().unwrap())
+}
+
+/// The `Do the unit.` implementer arm that records, beside the fake as `keeper`, the command line
+/// of its nearest ancestor whose argv[0] is `rigger-keeper`, read from `/proc` as its NUL-separated
+/// arguments, then writes the change a merging stage lands.
+#[cfg(target_os = "linux")]
+const KEEPER_RECORDING_ARM: &str = r#"  *"Do the unit."*)
+    pid=$$
+    while [ "$pid" -gt 1 ]; do
+        if [ "$(tr '\0' '\n' < /proc/$pid/cmdline | head -n 1)" = rigger-keeper ]; then
+            cat /proc/$pid/cmdline > "$here/keeper"
+            break
+        fi
+        pid=$(awk '/^PPid:/ { print $2 }' /proc/$pid/status)
+    done
+    echo "pub fn work() {}" > work.rs
+    ;;
+"#;
+
+/// Spec 151's THE HAND-OFF, end to end: given a project, when the operator runs `rigger run` and
+/// the run holds its sessions in keepers, then the keeper of each session it launches is handed
+/// the project's `.rigger/keeper.out`, as an absolute path, after the `--left-running` flag.
+#[cfg(target_os = "linux")]
+#[test]
+fn run_hands_each_sessions_keeper_the_projects_keeper_output() {
+    let (dir, scratch) = a_project_to_run();
+    let root = dir.path();
+
+    let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), KEEPER_RECORDING_ARM);
+
+    assert!(ok, "the run succeeds; stderr: {err}\nstdout: {out}");
+    if let rigger::child_tree::Containment::Keeper(_) = common::session_containment() {
+        let keeper = recorded_argv(&fake.path().join("bin/keeper"));
+        let file = common::cli::keeper_output_path(&std::fs::canonicalize(root).unwrap());
+        assert_eq!(
+            keeper[..3],
+            [
+                "rigger-keeper".to_string(),
+                "--left-running".to_string(),
+                file.to_string_lossy().into_owned()
+            ],
+            "the session's keeper is run as {keeper:?}"
+        );
+    }
 }
 
 /// Given a project, when the operator runs `rigger run` with a stand-in `claude` first on PATH

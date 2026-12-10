@@ -576,6 +576,35 @@ rigger::test_cases! {
         probes_as(PathBuf::from("/nonexistent/rigger-no-such-keeper"), false);
 }
 
+/// Given the built binary, when it is run as `rigger-keeper` with no arguments, then it says how
+/// the keeper is run on its error output, the flag that hands it a file included, writes nothing
+/// on its output and exits 2.
+#[test]
+fn a_keeper_run_with_no_arguments_says_its_usage_and_exits_2() {
+    use std::os::unix::process::CommandExt;
+
+    let out = std::process::Command::new(rigger_bin())
+        .arg0("rigger-keeper")
+        .output()
+        .expect("run the built binary as the keeper");
+
+    assert_eq!(
+        (
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            out.status.code()
+        ),
+        (
+            "rigger: rigger-keeper runs as `rigger-keeper [--left-running <file>] <status fd> \
+             <control fd> <program> [<argument>...]` or `rigger-keeper --probe <status fd>`, \
+             each fd an open descriptor above 2\n"
+                .to_string(),
+            String::new(),
+            Some(2)
+        )
+    );
+}
+
 /// The descriptors from 3 to 12 the main of a tree contained as `how` holds, read by the main
 /// itself, once its output reaches its end with the tree not yet ended: no process besides the
 /// main holds the main's output.
