@@ -3,16 +3,28 @@
 //! Every SQLite store this crate keeps (the event log, the graph projection) opens its file
 //! here, so the connection settings they all rely on are applied once: write-ahead logging, so
 //! readers never block the one writer, and a busy timeout, so a writer that meets a lock queues
-//! instead of failing at once. Each store then applies its own schema to the connection. The
-//! truncating checkpoint every store ends a whole-file rewrite with is here too.
+//! instead of failing at once, the opener's own switch into write-ahead logging included. Each
+//! store then applies its own schema to the connection. The truncating checkpoint every store
+//! ends a whole-file rewrite with is here too.
 
 use rusqlite::Connection;
 
 /// Open (creating if needed) the SQLite file at `path` (`":memory:"` in tests) with the settings
 /// every store connection shares.
+///
+/// The switch into write-ahead logging upgrades a read lock to a write lock, which SQLite answers
+/// busy at once rather than through the busy timeout, as when two processes first open a fresh
+/// file together. So a busy switch waits for the file's lock through the busy timeout, lets go of
+/// it and asks again; a wait still busy past the timeout is the error.
 pub fn open_connection(path: &str) -> rusqlite::Result<Connection> {
     let conn = Connection::open(path)?;
-    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;")?;
+    conn.execute_batch("PRAGMA busy_timeout=5000;")?;
+    while let Err(e) = conn.execute_batch("PRAGMA journal_mode=WAL;") {
+        if e.sqlite_error_code() != Some(rusqlite::ErrorCode::DatabaseBusy) {
+            return Err(e);
+        }
+        conn.execute_batch("BEGIN EXCLUSIVE; ROLLBACK;")?;
+    }
     Ok(conn)
 }
 
