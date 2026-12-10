@@ -1755,8 +1755,8 @@ mod tests {
             self.inner.list(tree)
         }
 
-        fn text_files(&self, _: &Path) -> Result<Vec<String>, String> {
-            Err("a comparing source lists no text files".into())
+        fn text_files(&self, worktree: &Path) -> Result<Vec<String>, String> {
+            self.inner.text_files(worktree)
         }
 
         fn changed_against_worktree(&self, tree: &str, _: &Path) -> Result<WorktreeDiff, String> {

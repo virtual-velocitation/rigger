@@ -40,24 +40,27 @@ struct Walked {
     unreadable: Vec<String>,
 }
 
-/// Every file under `root` a tree's facts cover: the files the one scoped walk visits (the
-/// domain's scope rule and the committed `.gitignore` applied, symlinks skipped), path-sorted. A
-/// file that cannot be read is kept apart from the entries.
-fn walk(root: &Path) -> Walked {
-    let mut files: Vec<(String, PathBuf)> = Vec::new();
+/// The paths of the files the one scoped walk visits under `root` (the domain's scope rule and the
+/// committed `.gitignore` applied, symlinks skipped), `/`-separated and byte-wise path-sorted.
+fn listed(root: &Path) -> Vec<String> {
+    let mut paths = Vec::new();
     let _ = walk_scoped(root, None, &mut |file| {
-        if let Some(path) = tree_path(root, file) {
-            files.push((path, file.to_path_buf()));
-        }
+        paths.extend(tree_path(root, file));
         ControlFlow::Continue(())
     });
-    files.sort_by(|a, b| a.0.cmp(&b.0));
+    paths.sort();
+    paths
+}
+
+/// Every file under `root` a tree's facts cover: the [`listed`] files, read for their content ids.
+/// A file that cannot be read is kept apart from the entries.
+fn walk(root: &Path) -> Walked {
     let mut walked = Walked {
         entries: Vec::new(),
         unreadable: Vec::new(),
     };
-    for (path, file) in files {
-        match std::fs::read(file) {
+    for path in listed(root) {
+        match std::fs::read(root.join(&path)) {
             Ok(bytes) => walked.entries.push(Entry {
                 path,
                 blob: content_id(&bytes),
@@ -112,11 +115,10 @@ impl TreeSource for DirTreeSource {
         self.remembered(tree)
     }
 
-    fn text_files(&self, _: &Path) -> Result<Vec<String>, String> {
-        Err(format!(
-            "the directory source of {} lists no text files",
-            self.root.display()
-        ))
+    /// The [`listed`] files of `worktree`, the directory asked about, whatever this source's
+    /// root: the files a walk of it visits, which a listing of it never fails to give.
+    fn text_files(&self, worktree: &Path) -> Result<Vec<String>, String> {
+        Ok(listed(worktree))
     }
 
     fn changed_against_worktree(
