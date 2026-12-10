@@ -312,6 +312,51 @@ fn a_lookup_scans_the_files_its_tree_source_lists() {
     );
 }
 
+/// GIVEN a directory outside any repository holding the listing corners, each file holding its
+/// own path, WHEN `rigger graph --lookup` and `rigger_graph`'s `lookup` look up every planted path,
+/// THEN each text section opens with the scope line and answers exactly the files the directory's
+/// walk lists, each on its one line, and of every other planted file (dot-named, or one its
+/// `.gitignore` names) that no line of the tree holds it.
+#[cfg(unix)]
+#[test]
+fn a_lookup_with_no_git_scans_the_files_its_directory_walk_lists() {
+    use common::fixtures::{
+        assert_outside_any_repository, plant_listing_corners, LISTING_CORNERS_PLANTED,
+        LISTING_CORNERS_VISITED,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    assert_outside_any_repository(root);
+    plant_listing_corners(root, &[]);
+    // The server loads the workflow definition, so it holds its path as a comment, and a built
+    // graph gives the server its store.
+    std::fs::write(
+        root.join(".rigger/workflow.yml"),
+        "# .rigger/workflow.yml\n",
+    )
+    .unwrap();
+    let (out, err, ok) = run_rigger(root, &["graph", "build"]);
+    assert!(ok, "graph build: {err}\n{out}");
+    let terms = LISTING_CORNERS_PLANTED;
+    let mut want = format!("{SCOPE}\n");
+    for term in terms {
+        want += &if LISTING_CORNERS_VISITED.contains(term) {
+            let line = std::fs::read_to_string(root.join(term)).unwrap();
+            format!("\n### {term}\n{term}:1: {}\n", line.trim_end())
+        } else {
+            format!("\n### {term}\nno line of your tree holds {term}\n")
+        };
+    }
+
+    let printed = cli_lookup(root, terms, None);
+    let mut mcp = McpSession::start(root);
+    let served = mcp_lookup(&mut mcp, terms, None);
+    let _ = mcp.finish();
+    for (surface, reply) in [("cli", &printed), ("mcp", &served)] {
+        assert_eq!(section(reply, "text"), want, "{surface}:\n{reply}");
+    }
+}
+
 /// The terms of the worst case, and a tree where every one of them reaches more entities, lines
 /// and prose sections than its reply can hold.
 const TERMS: usize = 12;
