@@ -19,7 +19,10 @@
 //!    lists, the same way, every production `Command::new`, which only the base constructor
 //!    calls, and THE SCRATCH-ROOT AUDIT lists every site under `crates/rigger-conductor/src`
 //!    whose code names `scratch_root_from_env` or `scratch_root_of` (a call, a value or a `use`),
-//!    which only their home in `conductor/build_env.rs` holds.
+//!    which only their home in `conductor/build_env.rs` holds. THE RUN-BRANCH NAMING AUDIT lists
+//!    every site under `src/` whose code names `RUN_BRANCH` (an identifier, its definition
+//!    included, or a format string's `{RUN_BRANCH`), which only its definition, the callers that
+//!    hand it to the readers and the readers kept on the current run hold.
 //! 3. THE PRINCIPLE LINTS CARRY NO EXEMPTION. No item opts out of a lint the root manifest
 //!    denies.
 //! 4. THE CORE NAMES NO GATE. A gate is a command a project's workflow wires into a stage, so no
@@ -27,9 +30,9 @@
 //!
 //! Rules 1 and 2 each carry an allowlist of today's offenders that may only shrink: an entry that no
 //! longer matches an offender fails the suite until it is deleted, so the list is the follow-up
-//! work queue and never outlives the work. The appender audit's two lists, the spawn audit's list
-//! and the scratch-root audit's two lists are no offender queue: each is the whole set of its
-//! family's sites, compared both ways.
+//! work queue and never outlives the work. The appender audit's two lists, the spawn audit's list,
+//! the scratch-root audit's two lists and the run-branch naming audit's list are no offender
+//! queue: each is the whole set of its family's sites, compared both ways.
 
 mod common;
 use common::repo::{
