@@ -1702,7 +1702,8 @@ pub fn planted_graph(root: &Path, graph: &rigger::contextgraph::Graph) -> Projec
 /// The file the one decision a [`governed_project`] holds governs.
 pub const GOVERNED_FILE: &str = "src/reader.rs";
 
-/// An alias the CLI's failing-read tests define of [`GOVERNED_FILE`].
+/// An alias the CLI's around tests each write into a [`governed_project`]'s `aliases` table: one
+/// naming [`GOVERNED_FILE`], walked on both surfaces, and one naming an id that cannot be read.
 pub const GOVERNED_ALIAS: &str = "src/aka.rs";
 
 /// A [`temp_project`] whose own graph holds one decision governing [`GOVERNED_FILE`].

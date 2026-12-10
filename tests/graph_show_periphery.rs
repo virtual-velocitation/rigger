@@ -52,9 +52,10 @@ use common::fixtures::{
 };
 use rigger::contextgraph::{KIND_ARTIFACT, KIND_CODE_ENTITY, KIND_FILE};
 
-/// NONE face: an unknown query is not an error. The show surface prints a one-line not-found note
-/// (never guessing, never a stack trace), prints NO body, and EXITS SUCCESS - the same not-found
-/// an `--around` whose walk holds no node answers. Guards `cmd_graph_show`'s `Located::None` arm through the real CLI.
+/// NONE face: an unknown query is not an error. The show surface prints a not-found note (never
+/// guessing, never a stack trace), prints NO body, and EXITS SUCCESS - the same not-found an
+/// `--around` whose walk holds no node answers. Guards `cmd_graph_show`'s `Located::None` arm
+/// through the real CLI.
 /// Lane-independent (resolution is always compiled).
 #[test]
 fn graph_show_unknown_entity_reports_not_found() {
@@ -83,7 +84,7 @@ fn graph_show_unknown_entity_reports_not_found() {
     );
     assert!(
         out.contains("no such entity"),
-        "prints a one-line not-found note; got:\n{out}"
+        "prints a not-found note; got:\n{out}"
     );
     assert!(
         out.contains("does_not_exist"),

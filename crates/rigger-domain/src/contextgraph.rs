@@ -543,8 +543,9 @@ pub enum Located {
     /// the line-numbered body out of the working tree.
     One(EntitySite),
     /// An ambiguous query (several definitions answer one bare name, path or flat
-    /// `<file>::<name>`): the SORTED candidate sites the caller picks from. The show surface
-    /// prints these and NO body (the call-views honesty rule).
+    /// `<file>::<name>`): the SORTED candidate sites the caller picks from. The show surfaces
+    /// print these and NO body, and the around surfaces these and NO walk ([`around_answer`])
+    /// (the call-views honesty rule).
     Many(Vec<Candidate>),
     /// Nothing in the graph matched the query.
     None,
