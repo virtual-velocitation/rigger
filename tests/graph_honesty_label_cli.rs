@@ -89,7 +89,7 @@ fn an_uncomparable_worktree_withholds_every_code_hit() {
             "around the file",
             &["graph", "--around", "src/lib.rs", "--depth", "1"],
             2,
-            "subgraph around \"src/lib.rs\" (depth 1):",
+            "around \"src/lib.rs\": no such entity",
         ),
         (
             "show the function",
