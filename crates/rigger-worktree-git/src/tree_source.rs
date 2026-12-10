@@ -49,6 +49,11 @@ fn read_git(dir: &Path) -> std::io::Result<Command> {
     Ok(git)
 }
 
+/// [`read_git`] in `dir`, started with `args`.
+fn start_git(dir: &Path, args: &[&str]) -> std::io::Result<std::process::Child> {
+    read_git(dir).and_then(|git| start_command(git, args))
+}
+
 /// A private copy of a worktree's index, in a directory of its own in the OS temp directory,
 /// which git reads, and refreshes, in place of the worktree's own. It keeps the index's
 /// modification time, by which git judges an entry racily clean. Dropping it removes the
@@ -123,11 +128,7 @@ impl GitTreeSource {
     /// The standard output of `git <args>` run in `dir`, or the failure naming the command and
     /// what git said.
     fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-        Self::finish(
-            dir,
-            args,
-            read_git(dir).and_then(|git| start_command(git, args)),
-        )
+        Self::finish(dir, args, start_git(dir, args))
     }
 
     /// [`Self::git`]'s answer for the run of `git <args>` in `dir` that `started` began.
@@ -149,7 +150,7 @@ impl GitTreeSource {
     /// for git's quiet no, and the failure naming the command and what git said for any other
     /// failure.
     fn query(&self, args: &[&str]) -> Result<Option<String>, String> {
-        finish_git_query(read_git(&self.root).and_then(|git| start_command(git, args)))
+        finish_git_query(start_git(&self.root, args))
             .map(|out| out.as_deref().map(trimmed))
             .map_err(|said| failed(&self.root, args, &said))
     }
@@ -277,7 +278,7 @@ impl TreeSource for GitTreeSource {
             tree,
         ];
         let checkout = self.checkout_of(worktree)?;
-        let listing_started = read_git(worktree).and_then(|git| start_command(git, &UNTRACKED));
+        let listing_started = start_git(worktree, &UNTRACKED);
         let status = IndexCopy::of(&checkout).and_then(|copy| {
             let started = read_git(worktree).and_then(|mut git| {
                 git.env(INDEX_FILE, copy.path());
@@ -372,15 +373,19 @@ impl TreeSource for GitTreeSource {
     /// and added), whose paths are the project's own and are kept whatever their names, and the
     /// untracked listing ([`UNTRACKED`]), whose paths are kept only when [`in_scope`] keeps them,
     /// so an untracked `.env` stays unread. A kept path must be a regular file under the top of
-    /// the checkout ([`regular`]), which drops a symlink, a submodule, a nested repository, a
-    /// deleted file and a sparse checkout's absent entry. A name that is not UTF-8 is dropped,
-    /// and the paths are sorted and deduplicated, since the index names an unmerged path once
-    /// per stage. A listing that fails fails the call.
+    /// the checkout ([`regular`]), which drops a path whose last component is a symlink, a
+    /// submodule, a nested repository, a deleted file and a sparse checkout's absent entry; a
+    /// path under a directory the worktree holds as a symlink is listed, and the reader passes it
+    /// over. A name that is not UTF-8 is dropped, and the paths are sorted and deduplicated,
+    /// since the index names an unmerged path once per stage. A listing that fails fails the
+    /// call.
     fn text_files(&self, worktree: &Path) -> Result<Vec<String>, String> {
         let indexed = ["ls-files", "--cached", "-z", "--full-name", "--", ":/"];
         let checkout = self.checkout_of(worktree)?;
-        let start = |args: &[&str]| read_git(worktree).and_then(|git| start_command(git, args));
-        let (indexed_started, others_started) = (start(&indexed), start(&UNTRACKED));
+        let (indexed_started, others_started) = (
+            start_git(worktree, &indexed),
+            start_git(worktree, &UNTRACKED),
+        );
         let held = Self::finish(worktree, &indexed, indexed_started);
         let others = Self::finish(worktree, &UNTRACKED, others_started);
         let (held, others) = (held?, others?);
