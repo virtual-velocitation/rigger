@@ -17277,6 +17277,33 @@ fn status_prints_and_removes_what_a_sessions_keeper_left_running() {
     }
 }
 
+/// RIGGER STATUS PRINTS AND REMOVES THEM before it reads the run store: over a run store it cannot
+/// read, the readable `rigger status` still prints the line a session's keeper left running on
+/// stdout, ahead of what it prints there with nothing at the path, removes the file, and then
+/// fails on the run store as it fails with nothing at the path.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_status_that_cannot_read_its_run_store_still_prints_and_removes_what_a_keeper_left_running() {
+    use common::cli::{corrupt_the_store, keeper_output, seed_keeper_output, KeeperOutput};
+    let left = "a line a keeper left running\n";
+    let dir = temp_store_project();
+    let root = dir.path();
+    corrupt_the_store(root);
+    let (baseline, baseline_err, baseline_ok) = run_rigger(root, &["status"]);
+    seed_keeper_output(root, &KeeperOutput::File(left.to_string()));
+    let (out, err, ok) = run_rigger(root, &["status"]);
+    assert_eq!(
+        (baseline_ok, out, err, ok, keeper_output(root)),
+        (
+            false,
+            format!("{left}{baseline}"),
+            baseline_err,
+            false,
+            KeeperOutput::Nothing
+        )
+    );
+}
+
 /// What `rigger status` says of a relaunched driver that ended before its run did.
 const STOPPED_RELAUNCH: &str = "ended before its run did";
 
