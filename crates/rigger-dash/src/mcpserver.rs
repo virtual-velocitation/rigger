@@ -2560,7 +2560,10 @@ mod tests {
         std::fs::create_dir(tree.path().join("docs")).unwrap();
         std::fs::write(tree.path().join("docs/a.md"), "# Gizmo\nthe gizmo\n").unwrap();
         let store = Store::open(":memory:").unwrap();
-        let lookup = TreeLookup::new(tree.path());
+        let lookup = TreeLookup::new(
+            tree.path(),
+            Box::new(rigger_store::code::DirTreeSource::new(tree.path())),
+        );
         let graph = Owing;
         let empty = crate::contextgraph::sqlite::Projector::open(":memory:", "test").unwrap();
         let context = crate::test_support::RecordsOnly(&empty);

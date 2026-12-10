@@ -58,6 +58,7 @@ const DISCOVERY_CALLS: &[&str] = &[
     "has_tracked_project_id",
     "project_code_store",
     "git_hooks_dir",
+    "tree_source",
 ];
 
 /// The `Result` methods that drop the error.

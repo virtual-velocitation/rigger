@@ -75,6 +75,9 @@ grep-searcher = "0.1"
 tantivy = { version = "0.27", default-features = false }
 
 [dev-dependencies]
+# The lookup's tests hand it a tree source: a directory's, and a memory source that holds no
+# worktree. `store` and `core` above forward its lane.
+rigger-store = { path = "../rigger-store", default-features = false, features = ["doubles"] }
 tempfile = "3"
 
 [lints]

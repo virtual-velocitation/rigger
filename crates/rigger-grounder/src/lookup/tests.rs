@@ -20,8 +20,10 @@ use crate::contextgraph::{
 use crate::contextgraph::{
     KIND_CODE_ENTITY, KIND_COMMUNITY, KIND_DESIGN_DOC, KIND_FILE, REFERRER_LABELS,
 };
-use rigger_domain::code_view::{Compared, Tests};
+use rigger_domain::code_view::{Compared, Tests, TreeSource};
 use rigger_domain::composed::Label;
+use rigger_store::code::doubles::MemSource;
+use rigger_store::code::DirTreeSource;
 
 /// The label [`Held`] answers under: it describes `c1` and withholds nothing.
 fn held_label() -> Label {
@@ -286,20 +288,32 @@ crate::test_cases! {
 
 // --- the text half -------------------------------------------------------------------------
 
-/// The text scan of a tree holding `files` for `terms`: each term's (file, line) hits and match
-/// count.
+/// The tree source of the directory at `root`, which has no git.
+fn on_disk(root: &Path) -> Box<dyn TreeSource + Send + Sync> {
+    Box::new(DirTreeSource::new(root))
+}
+
+/// The files a directory's tree source lists at `root` for a text scan.
+fn tree_listing(root: &Path) -> Vec<String> {
+    on_disk(root).text_files(root).unwrap()
+}
+
+/// The (file, line) of each of `found`'s hits.
+fn hit_lines(found: &TermText) -> Vec<(String, u64)> {
+    found
+        .hits
+        .iter()
+        .map(|h| (h.file.clone(), h.line))
+        .collect()
+}
+
+/// The text scan of a tree holding `files`, over the files its directory source lists, for
+/// `terms`: each term's (file, line) hits and match count.
 fn scans(files: &[(&str, &str)], terms: &[&str], expected: &[(&[(&str, u64)], usize)]) {
     let dir = tree(files);
-    let found = text::scan(dir.path(), terms).unwrap();
-    let got: Vec<(Vec<(String, u64)>, usize)> = found
-        .iter()
-        .map(|t| {
-            (
-                t.hits.iter().map(|h| (h.file.clone(), h.line)).collect(),
-                t.matched,
-            )
-        })
-        .collect();
+    let found = text::scan(dir.path(), &tree_listing(dir.path()), terms).unwrap();
+    let got: Vec<(Vec<(String, u64)>, usize)> =
+        found.iter().map(|t| (hit_lines(t), t.matched)).collect();
     let want: Vec<(Vec<(String, u64)>, usize)> = expected
         .iter()
         .map(|(hits, n)| (hits.iter().map(|(f, l)| (f.to_string(), *l)).collect(), *n))
@@ -334,9 +348,40 @@ fn a_term_keeps_at_most_the_total_lines_across_its_files() {
         .map(|(f, b)| (f.as_str(), b.as_str()))
         .collect();
     let dir = tree(&refs);
-    let found = text::scan(dir.path(), &["alpha"]).unwrap();
+    let found = text::scan(dir.path(), &tree_listing(dir.path()), &["alpha"]).unwrap();
     assert_eq!(found[0].hits.len(), TEXT_TOTAL);
     assert_eq!(found[0].matched, TEXT_TOTAL + 5);
+}
+
+/// The text scan reads the listing it is handed, in its order, and no other file: over a root
+/// holding `a.rs` and `left.rs`, each with `alpha`, and on Unix a symlink `ln` to a directory
+/// outside the root whose `f.rs` holds `alpha`, each listing answers `a.rs`'s line alone. A listed
+/// path no file holds left the tree after the listing, and one behind a symlinked directory is
+/// read through no symlink: each is passed over and the scan does not fail.
+#[test]
+fn a_scan_reads_the_listed_files_alone() {
+    let dir = tree(&[("a.rs", "alpha\n"), ("left.rs", "alpha\n")]);
+    #[cfg(unix)]
+    let outside = tree(&[("f.rs", "alpha\n")]);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(outside.path(), dir.path().join("ln")).unwrap();
+    // (the listing, alpha's (file, line) hits)
+    let rows: &[(&[&str], &[(&str, u64)])] = &[
+        (&["a.rs"], &[("a.rs", 1)]),
+        (&["a.rs", "gone.rs"], &[("a.rs", 1)]),
+        #[cfg(unix)]
+        (&["a.rs", "ln/f.rs"], &[("a.rs", 1)]),
+    ];
+    for (listing, hits) in rows {
+        let files: Vec<String> = listing.iter().map(|f| f.to_string()).collect();
+        let found = text::scan(dir.path(), &files, &["alpha"]).unwrap();
+        let want: Vec<(String, u64)> = hits.iter().map(|(f, l)| (f.to_string(), *l)).collect();
+        assert_eq!(
+            (hit_lines(&found[0]), found[0].matched),
+            (want, hits.len()),
+            "the scan of {listing:?}"
+        );
+    }
 }
 
 // --- the prose half ------------------------------------------------------------------------
@@ -628,7 +673,7 @@ type OverlaidCase<'a> = (&'a str, &'a [&'a str], &'a [&'a str], &'a [&'a str]);
 #[test]
 fn a_file_changed_deleted_or_added_is_answered_from_the_tree_by_both_halves() {
     let (dir, records, view) = diverged();
-    let lookup = TreeLookup::new(dir.path());
+    let lookup = TreeLookup::new(dir.path(), on_disk(dir.path()));
     let cases: [OverlaidCase; 5] = [
         (
             "widget_kept",
@@ -700,7 +745,7 @@ fn a_file_changed_deleted_or_added_is_answered_from_the_tree_by_both_halves() {
 fn a_multi_term_lookup_groups_each_section_per_term() {
     let (dir, records, view) = diverged();
     let graph = composed(&records, &view, Compared::Overlaid(3));
-    let reply = TreeLookup::new(dir.path())
+    let reply = TreeLookup::new(dir.path(), on_disk(dir.path()))
         .lookup(
             &terms(&["widget_kept", "widget_added", "widget_kept"]),
             Ok(&graph),
@@ -1077,30 +1122,39 @@ fn pinned(got: &Answered, compared: Compared) {
 /// The reason a caller that could not open its graph hands the lookup in its place.
 const UNOPENED: &str = "the context graph could not be opened: disk full";
 
-/// A graph that owes its rebuild, or that the caller could not open, is handed to the lookup as
-/// the reason there is none, and still leaves the text and prose halves answering, the graph's
-/// section stating why.
+/// A half that cannot answer states why in its own section and leaves the others answering: a
+/// graph that owes its rebuild, or that the caller could not open, is handed to the lookup as the
+/// reason there is none, and a tree source that cannot list the tree's files is the text section's
+/// reason, while the prose half still ranks.
 #[test]
-fn a_graph_that_cannot_answer_still_returns_text_and_prose() {
+fn a_half_that_cannot_answer_states_why() {
     let dir = tree(&[
         ("a.rs", "fn gizmo() {}\n"),
         ("docs/a.md", "# Gizmo\nthe gizmo\n"),
     ]);
-    let cases: [(Result<&dyn ContextGraph, String>, &str); 2] = [
-        (Err(REBUILD_OWED.to_string()), REBUILD_OWED),
-        (Err(UNOPENED.to_string()), UNOPENED),
+    // (the graph's reason, the tree source, the text section's last line)
+    let cases: [(&str, Box<dyn TreeSource + Send + Sync>, &str); 3] = [
+        (REBUILD_OWED, on_disk(dir.path()), "docs/a.md:2: the gizmo"),
+        (UNOPENED, on_disk(dir.path()), "docs/a.md:2: the gizmo"),
+        (
+            UNOPENED,
+            Box::new(MemSource::default()),
+            "not answered: a memory source has no worktree",
+        ),
     ];
-    for (graph, reason) in cases {
-        let reply = TreeLookup::new(dir.path())
-            .lookup(&terms(&["gizmo"]), graph, Tests::Exclude)
+    for (reason, source, text) in cases {
+        let reply = TreeLookup::new(dir.path(), source)
+            .lookup(&terms(&["gizmo"]), Err(reason.to_string()), Tests::Exclude)
             .unwrap();
-        assert!(
-            section(&reply, "graph").contains(&format!("not answered: {reason}")),
+        assert_eq!(
+            section(&reply, "graph"),
+            format!("not answered: {reason}\n"),
             "the graph section states {reason:?}:\n{reply}"
         );
-        assert!(
-            section(&reply, "text").contains("a.rs:1: fn gizmo() {}"),
-            "{reply}"
+        assert_eq!(
+            section(&reply, "text").lines().last(),
+            Some(text),
+            "the text section ends {text:?}:\n{reply}"
         );
         assert!(
             section(&reply, "prose").contains("prose:doc docs/a.md:1"),
@@ -1119,7 +1173,7 @@ fn a_build_without_code_extraction_states_its_graph_holds_no_code() {
         nodes: vec![decision("d1", "keep the gizmo")],
         ..Held::default()
     };
-    let reply = TreeLookup::new(dir.path())
+    let reply = TreeLookup::new(dir.path(), on_disk(dir.path()))
         .lookup(&terms(&["gizmo"]), Ok(&graph), Tests::Exclude)
         .unwrap();
     assert!(
@@ -1142,7 +1196,7 @@ fn a_lookup_ranks_the_graphs_records_as_prose() {
         nodes: vec![decision("d1", "keep the gizmo in memory")],
         ..Held::default()
     };
-    let reply = TreeLookup::new(dir.path())
+    let reply = TreeLookup::new(dir.path(), on_disk(dir.path()))
         .lookup(&terms(&["gizmo"]), Ok(&graph), Tests::Exclude)
         .unwrap();
     assert!(
@@ -1156,7 +1210,7 @@ fn a_lookup_ranks_the_graphs_records_as_prose() {
 fn a_lookup_of_no_term_is_refused() {
     let dir = tree(&[]);
     for list in [&[][..], &["", "  "]] {
-        assert!(TreeLookup::new(dir.path())
+        assert!(TreeLookup::new(dir.path(), on_disk(dir.path()))
             .lookup(&terms(list), Err(UNOPENED.to_string()), Tests::Exclude)
             .is_err());
     }
@@ -1391,7 +1445,7 @@ prefix match: 1 entity
   calls: b.rs b.rs::x (fn); b.rs b.rs::y (fn)
 
 ## text
-A literal, smart-case scan of your working tree as it stands, .gitignore honoured.
+A literal, smart-case scan of your working tree's regular files: those git's index holds, and those git neither holds nor ignores, outside a nested repository or submodule, whose path has no dot-named part or is .rigger/workflow.yml (with no git, those its .gitignore files keep by that path rule). No file is read through a symlink.
 
 ### near
 no line of your tree holds near
@@ -1597,7 +1651,7 @@ fn a_located_term_is_answered_with_its_doc_referrers_and_callees() {
             ..Held::default()
         },
     );
-    let reply = TreeLookup::new(dir.path())
+    let reply = TreeLookup::new(dir.path(), on_disk(dir.path()))
         .lookup(&terms(&["the-alias"]), Ok(&graph), Tests::Include)
         .unwrap();
     let expected = one_entity_section(
@@ -1710,7 +1764,7 @@ fn a_located_node_is_answered_under_its_own_kind() {
             ..Held::default()
         };
         let dir = tree(&[("a.rs", "fn a() {}\n")]);
-        let reply = TreeLookup::new(dir.path())
+        let reply = TreeLookup::new(dir.path(), on_disk(dir.path()))
             .lookup(&terms(&[id]), Ok(&graph), Tests::Exclude)
             .unwrap();
         let expected = format!("exact match: 1 entity\n{line}");
@@ -1772,7 +1826,7 @@ fn lookup_reports_test_hits_as_a_separate_count() {
             ..Held::default()
         };
         let dir = tree(&[("w.rs", "fn widget() {}\n")]);
-        let reply = TreeLookup::new(dir.path())
+        let reply = TreeLookup::new(dir.path(), on_disk(dir.path()))
             .lookup(&terms(&[term]), Ok(&graph), Tests::Exclude)
             .unwrap();
         let part = section(&reply, "graph");
@@ -1809,7 +1863,7 @@ fn a_term_reaching_more_entities_than_are_read_says_how_many_were_not() {
             ..Held::default()
         },
     );
-    let reply = TreeLookup::new(dir.path())
+    let reply = TreeLookup::new(dir.path(), on_disk(dir.path()))
         .lookup(&terms(&["dup"]), Ok(&graph), Tests::Exclude)
         .unwrap();
     let part = section(&reply, "graph");

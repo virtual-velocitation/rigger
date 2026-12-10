@@ -79,7 +79,8 @@ fn around_prints_the_label_first() {
 /// GIVEN a committed, built project whose worktree index cannot be read, WHEN `rigger graph`
 /// answers `--around` the file, `--show` its function and `--lookup` the function's name, THEN
 /// each answer carries the label saying the worktree cannot be compared and counting the code
-/// nodes it withheld, no code node is answered, and the lookup's text half still answers.
+/// nodes it withheld, no code node is answered, and the lookup's text section states that git
+/// could not list the files it scans.
 #[test]
 fn an_uncomparable_worktree_withholds_every_code_hit() {
     // (read, the arguments, the withheld count, what the answer says in place of the code)
@@ -100,7 +101,7 @@ fn an_uncomparable_worktree_withholds_every_code_hit() {
             "lookup the function's name",
             &["graph", "--lookup", "alpha"],
             1,
-            "src/lib.rs:1: pub fn alpha() {}",
+            "## text\nnot answered: git ls-files --cached -z --full-name -- :/ in ",
         ),
     ];
     for (case, args, withheld, says) in cases {

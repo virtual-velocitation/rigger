@@ -257,6 +257,61 @@ fn a_graph_that_cannot_be_opened_still_answers_text_and_prose() {
     );
 }
 
+/// The text section's first line: the files it scans are those the tree source lists.
+const SCOPE: &str = "A literal, smart-case scan of your working tree's regular files: those git's \
+                     index holds, and those git neither holds nor ignores, outside a nested \
+                     repository or submodule, whose path has no dot-named part or is \
+                     .rigger/workflow.yml (with no git, those its .gitignore files keep by that \
+                     path rule). No file is read through a symlink.";
+
+/// GIVEN a committed, built project holding `.github/workflows/ci.yml`, a force-added
+/// `build/keep.txt` its `.gitignore` matches and an untracked `.env`, each with a `runs-on` line,
+/// WHEN `rigger graph --lookup` and `rigger_graph`'s `lookup` look up `runs-on`, THEN each text
+/// section opens with the scope line and names the two files git's index holds and not `.env`,
+/// and the tool's description says the text section scans the files that line names.
+#[test]
+fn a_lookup_scans_the_files_its_tree_source_lists() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    built(
+        root,
+        &[
+            (".gitignore", "build/\n"),
+            (".github/workflows/ci.yml", "runs-on: x\n"),
+        ],
+    );
+    std::fs::create_dir_all(root.join("build")).unwrap();
+    std::fs::write(root.join("build/keep.txt"), "runs-on: y\n").unwrap();
+    common::fixtures::git_ok(root, &["add", "-f", "build/keep.txt"]);
+    common::fixtures::git_ok(root, &["commit", "-q", "-m", "keep"]);
+    std::fs::write(root.join(".env"), "runs-on: z\n").unwrap();
+    let want = format!(
+        "{SCOPE}\n\n### runs-on\n.github/workflows/ci.yml:1: runs-on: x\nbuild/keep.txt:1: runs-on: y\n"
+    );
+
+    let printed = cli_lookup(root, &["runs-on"], None);
+    let mut mcp = McpSession::start(root);
+    let served = mcp_lookup(&mut mcp, &["runs-on"], None);
+    let tools = mcp.call("tools/list", serde_json::json!({}));
+    let _ = mcp.finish();
+    for (surface, reply) in [("cli", &printed), ("mcp", &served)] {
+        assert_eq!(section(reply, "text"), want, "{surface}:\n{reply}");
+    }
+    let texts = common::fixtures::stemmed_texts(&tools["result"]["tools"]);
+    let description = texts
+        .iter()
+        .find(|(stem, _)| stem == "RIGGER_GRAPH")
+        .map(|(_, text)| *text)
+        .unwrap_or_else(|| panic!("a rigger_graph tool: {tools}"));
+    assert!(
+        description.contains(
+            "`text` (the lines holding the term in the files the section's first line names, \
+             scanned live)"
+        ),
+        "{description}"
+    );
+}
+
 /// The terms of the worst case, and a tree where every one of them reaches more entities, lines
 /// and prose sections than its reply can hold.
 const TERMS: usize = 12;
