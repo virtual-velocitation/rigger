@@ -421,6 +421,8 @@ fn print_orientation() {
 ///   breadcrumbs, which a run rewrites as it starts its dash.
 /// - `.rigger/driver.out`: the output of the driver a check last relaunched, which each relaunch
 ///   rewrites.
+/// - `.rigger/keeper.out`: the lines a session's keeper appends when it could not tell its driver
+///   what its end left running, which `rigger status` and `rigger reset --runs` print and remove.
 /// - `.rigger/store.conn`: the store resolver's secret file, which carries the connection
 ///   string's credentials, so they never ride a commit.
 /// - `.rigger/store`: the code store's snapshots and facts memo, a projection of the tree each
@@ -430,7 +432,7 @@ fn print_orientation() {
 ///   build cache) when it falls back to the repository, with no cache home to key it on.
 /// - `.rigger/playbooks`: the playbook pool, a projection of the log
 ///   `rigger playbooks --rebuild` remakes.
-const RUNTIME_IGNORES: [&str; 15] = [
+const RUNTIME_IGNORES: [&str; 16] = [
     ".claude",
     ".rigger/*.db",
     ".rigger/*.db-wal",
@@ -441,6 +443,7 @@ const RUNTIME_IGNORES: [&str; 15] = [
     ".rigger/dash.marker",
     ".rigger/dash.attempt",
     ".rigger/driver.out",
+    ".rigger/keeper.out",
     ".rigger/store.conn",
     ".rigger/store",
     ".rigger/*.bak-*",

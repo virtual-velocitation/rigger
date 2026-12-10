@@ -4799,7 +4799,7 @@ fn scratch_footprint(
 /// `events.db`, `graph.db`, or `progress.db` (covering each store file's own `-shm`/`-wal`
 /// sidecars) is the live STORE, as is the relaunched driver's output
 /// ([`relaunch::DRIVER_OUTPUT_FILE`], which each relaunch overwrites and `rigger reset --runs`
-/// removes). Neither category has a `dead_bytes` split or a reclaim
+/// removes) and the keeper output ([`relaunch::KEEPER_OUTPUT_FILE`]). Neither category has a `dead_bytes` split or a reclaim
 /// command - spec 77 Global Constraint 4 forbids rigger from ever auto-deleting either, so
 /// accounting only reports their size.
 fn store_and_backup_bytes(rigger_dir: &Path) -> (u64, u64) {
@@ -4821,6 +4821,7 @@ fn store_and_backup_bytes(rigger_dir: &Path) -> (u64, u64) {
             || name.starts_with("graph.db")
             || name.starts_with("progress.db")
             || name == relaunch::DRIVER_OUTPUT_FILE
+            || name == relaunch::KEEPER_OUTPUT_FILE
         {
             store += size;
         }
