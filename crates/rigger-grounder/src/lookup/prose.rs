@@ -17,7 +17,6 @@ use tantivy::snippet::SnippetGenerator;
 use tantivy::{doc, Index, IndexReader, IndexWriter, ReloadPolicy, TantivyDocument, Term};
 
 use super::budget::{PROSE_TOP, SNIPPET_CHARS};
-use super::text::relative;
 use super::words;
 use crate::contextgraph::{ContextGraph, Node, KIND_DECISION, KIND_FINDING, KIND_LESSON};
 use crate::grounder::walk_guarded;
@@ -341,6 +340,15 @@ fn files(root: &Path) -> Vec<Source> {
         }
     }
     out
+}
+
+/// `path` relative to `root`, `/`-separated on every platform.
+fn relative(root: &Path, path: &Path) -> String {
+    let rel = path.strip_prefix(root).unwrap_or(path);
+    rel.components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// The kind of the prose file at `file`.

@@ -97,7 +97,7 @@ pub(crate) fn scan(root: &Path, files: &[String], terms: &[&str]) -> Result<Scan
 
 /// Read the listed `file` under `root`, each component checked from the top down: passed over
 /// when a component is a symlink or the path left the tree, unreadable when the last component
-/// is no regular file or the read fails otherwise.
+/// is no regular file or a check or the read fails otherwise.
 fn read_listed(root: &Path, file: &str) -> Listed {
     let mut path = root.to_path_buf();
     let mut regular = false;
@@ -188,13 +188,4 @@ fn search_file(
     };
     let _ = searcher.search_slice(matcher, bytes, &mut sink);
     sink.binary
-}
-
-/// `path` relative to `root`, `/`-separated on every platform.
-pub(crate) fn relative(root: &Path, path: &Path) -> String {
-    let rel = path.strip_prefix(root).unwrap_or(path);
-    rel.components()
-        .map(|c| c.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/")
 }

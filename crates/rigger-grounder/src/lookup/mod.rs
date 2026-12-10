@@ -39,7 +39,9 @@ pub struct TreeLookup {
 
 impl TreeLookup {
     /// The lookup over the working tree at `root`, its text scan reading the files `source` lists
-    /// there, beside an empty prose index.
+    /// there, beside an empty prose index. `root` is the top of its checkout (a git top level,
+    /// else the directory itself), the directory `source` names its files from, so each listed
+    /// file is read where it stands.
     pub fn new(root: impl Into<PathBuf>, source: Box<dyn TreeSource + Send + Sync>) -> TreeLookup {
         TreeLookup {
             root: root.into(),

@@ -59,7 +59,8 @@ where
 }
 
 /// The path of `file`, a file a walk under `root` visited, relative to `root`: the ONE spelling
-/// every walk's leaf action names a file by, so a path one walk answers is the path another holds.
+/// the grounder's text search and its symbol index name a file by, so a path one answers is the
+/// path the other holds.
 pub(crate) fn relative_path(root: &Path, file: &Path) -> String {
     file.strip_prefix(root)
         .unwrap_or(file)
