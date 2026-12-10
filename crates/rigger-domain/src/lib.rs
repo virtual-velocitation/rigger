@@ -62,6 +62,7 @@ pub mod progress;
 /// texts, each one const whose doc comment opens with its class.
 pub mod prompt_surface;
 pub mod quoting;
+pub mod reply;
 pub mod resolve;
 /// The classes of event (spec 107): the perception and episodic type lists and the ledger entry
 /// of perception. Under `ingest`'s gate, whose derived index it cites.
