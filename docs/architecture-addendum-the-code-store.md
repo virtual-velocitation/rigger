@@ -879,7 +879,8 @@ never answers as an empty "no hit".
 
 Freshness has this one mechanism, the label; no hit carries its own. A reader that cannot tell
 whether a code hit is stale does not serve it, and the combined lookup's text half still answers
-for the code.
+for the code, unless git cannot list the tree's files, when the text section states why it did
+not answer.
 
 `rigger graph --show` has no drift heal and no stale note: it bounds a shown body at the node's
 own line. A differing file's nodes are read from W (the overlay), and every code-half node is
@@ -1013,7 +1014,7 @@ median on this repository's tree when the code half was settled (section 4.5).
 |---|---|---|---|
 | open + honesty check | read ~22 MB, crc, two git calls (three where discovery asks git, four where the configuration includes a file) | inside the budgets below | |
 | `--around <entity>`, `--show <entity>` | binary searches in the settled code half; a `--show` miss builds the name index and searches it | < 50 ms | 20 to 35 ms |
-| `--lookup <term>` | the name index, each entity reached with its callees and referrers, the text and prose scans | < 250 ms | 94 to 173 ms |
+| `--lookup <term>` | the name index, each entity reached with its callees and referrers, in a checkout the two git listings the text scan reads (`ls-files --cached` and the untracked `ls-files --others`), the text and prose scans | < 250 ms | 94 to 173 ms |
 | whole default view (dash `/api/graph`) | the product view resolved whole, its proofs read from PROOFS | < 150 ms | 52 ms |
 | whole view with tests (`tests=include`) | every mention resolved whole | < 300 ms | 168 ms |
 | whole view at a non-default grain (`lens=code&resolution=2`) | the default view plus groupings on demand | < 300 ms | 62 ms |
