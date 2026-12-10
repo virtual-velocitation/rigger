@@ -10,7 +10,7 @@ use rigger_domain::contextgraph::{capped, site_text};
 
 use super::graph::{Answered, Entity, ReferrerSite, Site, TermGraph};
 use super::prose::Ranked;
-use super::text::TermText;
+use super::text::Scanned;
 
 /// The most characters a whole reply holds.
 pub(crate) const REPLY_LIMIT: usize = 48_000;
@@ -45,7 +45,7 @@ section answers from your tree.";
 pub(crate) fn reply(
     terms: &[&str],
     graph: Result<Answered, String>,
-    text: Result<Vec<TermText>, String>,
+    text: Result<Scanned, String>,
     prose: Result<Ranked, String>,
 ) -> String {
     let mut out = format!("# lookup: {}\n", terms.join(", "));
@@ -187,8 +187,9 @@ fn listed_site(site: &Site, ambiguous: bool) -> String {
     site_text(file, &site.id, &site.kind, site.test, ambiguous)
 }
 
-/// Each term's matching lines within its share of [`TEXT_TOTAL`].
-fn text_section(out: &mut String, terms: &[&str], found: &[TermText]) {
+/// The scope line, then, when `found` counts a file not searched whole, the skip line stating both
+/// counts, then each term's matching lines within its share of [`TEXT_TOTAL`].
+fn text_section(out: &mut String, terms: &[&str], found: &Scanned) {
     let _ = writeln!(
         out,
         "A literal, smart-case scan of your working tree's regular files: those git's index \
@@ -197,9 +198,20 @@ fn text_section(out: &mut String, terms: &[&str], found: &[TermText]) {
          .gitignore files keep by that path rule). No file is read through a symlink.",
         kept = ALWAYS_IN_SCOPE.join(" or ")
     );
+    if found.binary > 0 || found.unreadable > 0 {
+        let _ = writeln!(
+            out,
+            "not searched whole: {} binary (the search stopped at a NUL byte), {} unreadable",
+            found.binary, found.unreadable
+        );
+    }
     let line_shares = shares(TEXT_TOTAL, terms.len());
     let char_shares = shares(TEXT_CHARS, terms.len());
-    for (((term, text), lines), chars) in terms.iter().zip(found).zip(line_shares).zip(char_shares)
+    for (((term, text), lines), chars) in terms
+        .iter()
+        .zip(&found.terms)
+        .zip(line_shares)
+        .zip(char_shares)
     {
         let _ = writeln!(out, "\n### {term}");
         if text.matched == 0 {
