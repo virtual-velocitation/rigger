@@ -418,6 +418,14 @@ mod tests {
             .unwrap();
     }
 
+    /// A linked worktree of the checkout at `main`, added detached at its head beside it.
+    fn linked_worktree(main: &Path) -> PathBuf {
+        let linked = main.with_file_name("linked");
+        let at = linked.to_str().unwrap();
+        git_ok(main, &["worktree", "add", "-q", "--detach", at]);
+        linked
+    }
+
     fn paths(entries: &[Entry]) -> Vec<String> {
         entries.iter().map(|e| e.path.clone()).collect()
     }
@@ -926,12 +934,7 @@ mod tests {
             },
             Row {
                 name: "a linked worktree, whose index is in its own administrative directory",
-                worktree: |main| {
-                    let linked = main.with_file_name("linked");
-                    let at = linked.to_str().unwrap();
-                    git_ok(main, &["worktree", "add", "-q", "--detach", at]);
-                    linked
-                },
+                worktree: linked_worktree,
                 modified: &[],
             },
             Row {
@@ -981,6 +984,125 @@ mod tests {
                 "{}: the worktree's index lock",
                 row.name
             );
+        }
+    }
+
+    /// A checkout's text listing holds the files its index holds, whatever their names, and the
+    /// files git neither holds nor ignores that [`in_scope`] keeps, each a regular file
+    /// the worktree holds, named from the top of the checkout, path-sorted and each once. Git
+    /// ignores what a `.gitignore`, `.git/info/exclude` and the excludes file the repository's own
+    /// config names, outside its worktree, ignore, and lists no file of an untracked nested
+    /// repository.
+    #[test]
+    fn a_checkout_lists_what_its_index_holds_and_what_it_does_not_ignore() {
+        /// Readies `main` as a checkout holding every kind of file: committed, force-added under
+        /// an ignored directory, added, deleted, untracked, ignored three ways, hidden, in a
+        /// nested repository and, on Unix, a committed symlink.
+        fn every_kind(main: &Path) {
+            init_repo(main);
+            let excludes = main.with_file_name("excludes");
+            std::fs::write(&excludes, "local.txt\n").unwrap();
+            git_ok(
+                main,
+                &["config", "core.excludesFile", excludes.to_str().unwrap()],
+            );
+            write(
+                main,
+                &[
+                    (".github/workflows/ci.yml", "on: push\n"),
+                    (".gitignore", "build/\nout/\n"),
+                    ("build/keep.txt", "k\n"),
+                    ("gone.txt", "g\n"),
+                ],
+            );
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(".gitignore", main.join("link")).unwrap();
+            git_ok(main, &["add", "-f", "build/keep.txt"]);
+            git_commit_all(main, "base");
+            remove(main, &["gone.txt"]);
+            write(main, &[("added.txt", "a\n")]);
+            git_ok(main, &["add", "added.txt"]);
+            write(
+                main,
+                &[
+                    ("notes.txt", "n\n"),
+                    ("out/x", "x\n"),
+                    ("ex/z", "z\n"),
+                    ("local.txt", "l\n"),
+                    (".env", "SECRET=1\n"),
+                    (".git/info/exclude", "ex/\n"),
+                ],
+            );
+            let inner = main.join("inner");
+            std::fs::create_dir(&inner).unwrap();
+            init_repo(&inner);
+            write(&inner, &[("f.txt", "f\n")]);
+            git_commit_all(&inner, "inner");
+        }
+        struct Row {
+            name: &'static str,
+            /// Readies the checkout at `main`, a directory of its own in a fresh temp directory.
+            ready: fn(&Path),
+            /// The directory listed, readied beside or below `main`.
+            worktree: fn(&Path) -> PathBuf,
+            files: &'static [&'static str],
+        }
+        let every_file = &[
+            ".github/workflows/ci.yml",
+            ".gitignore",
+            "added.txt",
+            "build/keep.txt",
+            "notes.txt",
+        ];
+        let rows = [
+            Row {
+                name: "a checkout holding every kind of file",
+                ready: every_kind,
+                worktree: Path::to_path_buf,
+                files: every_file,
+            },
+            Row {
+                name: "a directory below the top of that checkout",
+                ready: every_kind,
+                worktree: |main| main.join("build"),
+                files: every_file,
+            },
+            Row {
+                name: "a checkout with no commit",
+                ready: |main| {
+                    git_ok(main, &["init", "-q"]);
+                    write(main, &[("added.txt", "a\n")]);
+                    git_ok(main, &["add", "added.txt"]);
+                    write(main, &[("notes.txt", "n\n")]);
+                },
+                worktree: Path::to_path_buf,
+                files: &["added.txt", "notes.txt"],
+            },
+            Row {
+                name: "a linked worktree of that checkout, holding its own files",
+                ready: every_kind,
+                worktree: |main| {
+                    let linked = linked_worktree(main);
+                    write(&linked, &[("own.txt", "o\n")]);
+                    linked
+                },
+                files: &[
+                    ".github/workflows/ci.yml",
+                    ".gitignore",
+                    "build/keep.txt",
+                    "gone.txt",
+                    "own.txt",
+                ],
+            },
+        ];
+        for row in rows {
+            let dir = tempfile::tempdir().unwrap();
+            let main = dir.path().join("main");
+            std::fs::create_dir(&main).unwrap();
+            (row.ready)(&main);
+            let worktree = (row.worktree)(&main);
+            let listed = source_at(&main).text_files(&worktree).expect(row.name);
+            assert_eq!(listed, row.files, "{}", row.name);
         }
     }
 
