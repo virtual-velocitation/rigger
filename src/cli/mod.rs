@@ -7633,6 +7633,7 @@ mod tests {
         let criteria = vec!["the file crates/foo/src/bar.rs exports Zed".to_string()];
         let err = refuse_when_base_lacks_spec_paths(
             repo,
+            RUN_BRANCH,
             "rigger run",
             "HEAD",
             RunBranchSetup::CreatedFromBase,
@@ -7661,6 +7662,7 @@ mod tests {
             assert!(
                 refuse_when_base_lacks_spec_paths(
                     repo,
+                    RUN_BRANCH,
                     "rigger run",
                     "HEAD",
                     *setup,
@@ -7714,70 +7716,87 @@ mod tests {
         // Loop-readiness gate (spec 38, criterion 2): a run with NO reachable base - an
         // unresolvable base AND no HEAD commit to fall back to (an unborn / empty repo) - is
         // REFUSED loudly rather than minting a run branch that branches from nowhere. The
-        // refusal is side-effect-free, so the corrected retry anchors the run fresh.
-        let empty = tempfile::tempdir().unwrap();
-        let empty_root = empty.path();
-        for args in [
-            &["init", "-q"][..],
-            &["config", "user.email", "t@example.com"],
-            &["config", "user.name", "t"],
-        ] {
-            git_ok(empty_root, args);
-        }
-        let empty_repo = empty_root.to_str().unwrap();
-        let err = refuse_when_base_unreachable(
-            empty_repo,
-            "rigger run",
-            "origin/main",
-            RunBranchSetup::CreatedFromHead,
-        )
-        .expect_err("an unborn-HEAD repo with an unresolvable base has no reachable base");
-        let msg = err.to_string();
-        assert!(
-            msg.contains("origin/main"),
-            "the refusal must name the unresolved base; got: {msg}"
-        );
-        assert!(
-            msg.contains("--base"),
-            "the refusal must point at a reachable --base; got: {msg}"
-        );
-
-        // A repo whose base is unresolvable but whose HEAD IS a real commit: the HEAD fallback
-        // anchors on the operator's own branch - a REACHABLE base a PR still applies to - so it
-        // PROCEEDS (the established CLI HEAD-fallback contract), never a refusal.
-        let live = tempfile::tempdir().unwrap();
-        let live_root = live.path();
-        init_committed_repo(live_root, "src/main.rs", "fn main() {}\n");
-        let live_repo = live_root.to_str().unwrap();
-        assert!(
-            refuse_when_base_unreachable(
-                live_repo,
+        // refusal is side-effect-free, so the corrected retry anchors the run fresh. Each case
+        // runs over each branch it is handed, and the refusal names the branch it is handed.
+        for run_branch in [RUN_BRANCH, "item-x"] {
+            let empty = tempfile::tempdir().unwrap();
+            let empty_root = empty.path();
+            for args in [
+                &["init", "-q"][..],
+                &["config", "user.email", "t@example.com"],
+                &["config", "user.name", "t"],
+            ] {
+                git_ok(empty_root, args);
+            }
+            let empty_repo = empty_root.to_str().unwrap();
+            let err = refuse_when_base_unreachable(
+                empty_repo,
+                run_branch,
                 "rigger run",
                 "origin/main",
                 RunBranchSetup::CreatedFromHead,
             )
-            .is_ok(),
-            "a HEAD fallback with a real HEAD is a reachable base and must proceed"
-        );
+            .expect_err("an unborn-HEAD repo with an unresolvable base has no reachable base");
+            let msg = err.to_string();
+            assert!(
+                msg.contains("origin/main"),
+                "the refusal must name the unresolved base; got: {msg}"
+            );
+            assert!(
+                msg.contains("--base"),
+                "the refusal must point at a reachable --base; got: {msg}"
+            );
+            assert!(
+                msg.contains(&format!("for the run branch {run_branch:?}:")),
+                "the refusal must name the branch it is handed, {run_branch:?}; got: {msg}"
+            );
 
-        // A resolvable base (CreatedFromBase) always has a real anchor and passes. An existing
-        // run branch (Reused) is NEVER refused - its base was vetted at creation, so re-checking
-        // on resume-by-replay must not wedge a live run (proven here even on the empty repo).
-        assert!(
-            refuse_when_base_unreachable(
-                live_repo,
-                "rigger run",
-                "main",
-                RunBranchSetup::CreatedFromBase,
-            )
-            .is_ok(),
-            "a reachable base must pass the loop-readiness gate"
-        );
-        assert!(
-            refuse_when_base_unreachable(empty_repo, "rigger run", "main", RunBranchSetup::Reused,)
+            // A repo whose base is unresolvable but whose HEAD IS a real commit: the HEAD
+            // fallback anchors on the operator's own branch - a REACHABLE base a PR still applies
+            // to - so it PROCEEDS (the established CLI HEAD-fallback contract), never a refusal.
+            let live = tempfile::tempdir().unwrap();
+            let live_root = live.path();
+            init_committed_repo(live_root, "src/main.rs", "fn main() {}\n");
+            let live_repo = live_root.to_str().unwrap();
+            assert!(
+                refuse_when_base_unreachable(
+                    live_repo,
+                    run_branch,
+                    "rigger run",
+                    "origin/main",
+                    RunBranchSetup::CreatedFromHead,
+                )
                 .is_ok(),
-            "a reused run branch must never be refused (resume-safe), even on an empty repo"
-        );
+                "a HEAD fallback with a real HEAD is a reachable base and must proceed"
+            );
+
+            // A resolvable base (CreatedFromBase) always has a real anchor and passes. An
+            // existing run branch (Reused) is NEVER refused - its base was vetted at creation, so
+            // re-checking on resume-by-replay must not wedge a live run (proven here even on the
+            // empty repo).
+            assert!(
+                refuse_when_base_unreachable(
+                    live_repo,
+                    run_branch,
+                    "rigger run",
+                    "main",
+                    RunBranchSetup::CreatedFromBase,
+                )
+                .is_ok(),
+                "a reachable base must pass the loop-readiness gate"
+            );
+            assert!(
+                refuse_when_base_unreachable(
+                    empty_repo,
+                    run_branch,
+                    "rigger run",
+                    "main",
+                    RunBranchSetup::Reused,
+                )
+                .is_ok(),
+                "a reused run branch must never be refused (resume-safe), even on an empty repo"
+            );
+        }
     }
 
     #[test]
@@ -13142,19 +13161,26 @@ mod tests {
         ));
     }
 
-    /// The run tip's CI reading starts from the run branch: a checkout with no run branch has
-    /// no tip to read CI for, and a tip whose CI `gh` cannot read (here the checkout has no
-    /// GitHub remote at all) reads as unknown with a reason - never as pending or green.
+    /// The run tip's CI reading starts from the branch it is handed: a checkout without that
+    /// branch has no tip to read CI for, and a tip whose CI `gh` cannot read (here the checkout
+    /// has no GitHub remote at all) reads as unknown with a reason - never as pending or green.
+    /// `item-x` is read after `rigger-run` exists, so a reading of the run branch by name fails.
     #[test]
     fn the_run_tip_ci_needs_a_run_branch_and_reads_unknown_when_gh_cannot_read_it() {
         let dir = crate::test_support::temp_git_project_with_commit();
         let repo = dir.path().to_str().unwrap();
-        assert_eq!(run_tip_ci(repo), watch::CiProbe::NoRunTip);
-        crate::test_support::git_ok(dir.path(), &["branch", RUN_BRANCH]);
-        assert!(
-            matches!(run_tip_ci(repo), watch::CiProbe::Unknown(reason) if !reason.is_empty()),
-            "a CI gh cannot read is unknown, with its reason"
-        );
+        for run_branch in [RUN_BRANCH, "item-x"] {
+            assert_eq!(
+                run_tip_ci(repo, run_branch),
+                watch::CiProbe::NoRunTip,
+                "{run_branch}: no such branch yet"
+            );
+            crate::test_support::git_ok(dir.path(), &["branch", run_branch]);
+            assert!(
+                matches!(run_tip_ci(repo, run_branch), watch::CiProbe::Unknown(reason) if !reason.is_empty()),
+                "{run_branch}: a CI gh cannot read is unknown, with its reason"
+            );
+        }
     }
 
     /// `rigger watch`: one poll over the same log reads the run once from its boundary with the

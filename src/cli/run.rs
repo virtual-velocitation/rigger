@@ -2644,6 +2644,73 @@ mod tests {
         }
     }
 
+    /// Each reader handed the branch `item-x` names `item-x` where it named the run branch:
+    /// `anchor_run_branch` leaves the checkout on `item-x` with no `rigger-run` branch made, and
+    /// an adoption from a checkout on a `rigger-run` branch refuses, naming `"item-x"` as the run
+    /// branch, and leaves the checkout where it was.
+    #[test]
+    fn the_readers_name_the_branch_they_are_handed() {
+        type Reader = fn(&str, &str) -> Res;
+        let anchor: Reader =
+            |repo, run_branch| anchor_run_branch(repo, run_branch, "rigger run", "HEAD", false);
+        let adopt: Reader = |repo, run_branch| {
+            let dir = Path::new(repo);
+            refuse_an_adoption_it_cannot_make(
+                &AdoptionSite {
+                    repo,
+                    run_branch,
+                    loc: &StoreLocation::at(dir.join(".rigger")),
+                    selection: &StoreSelection::Sqlite,
+                    site: &Site::of(dir),
+                },
+                &[],
+                false,
+                "run-1",
+                "rigger run",
+            )
+        };
+        for (reader, checkout, read, want) in [
+            (
+                "anchor_run_branch",
+                None,
+                anchor,
+                (Ok(()), Some("item-x"), false),
+            ),
+            (
+                "refuse_an_adoption_it_cannot_make",
+                Some(RUN_BRANCH),
+                adopt,
+                (
+                    Err(
+                        "rigger run: --adopt run-1: the checkout is on branch \"rigger-run\", not \
+                         the run branch \"item-x\", so it refuses and changed nothing; check out \
+                         \"item-x\" and start it again",
+                    ),
+                    Some("rigger-run"),
+                    true,
+                ),
+            ),
+        ] {
+            let dir = crate::test_support::temp_git_project_with_commit();
+            let repo = dir.path().to_str().unwrap();
+            if let Some(branch) = checkout {
+                crate::test_support::git_ok(dir.path(), &["checkout", "-q", "-b", branch]);
+            }
+            let got = read(repo, "item-x").map_err(|e| e.to_string());
+            let on = rigger::worktree::current_branch(repo).unwrap();
+            let (result, branch, run_branch_made) = want;
+            assert_eq!(
+                (got, on, rigger::worktree::branch_exists(repo, RUN_BRANCH)),
+                (
+                    result.map_err(str::to_string),
+                    branch.map(str::to_string),
+                    run_branch_made
+                ),
+                "{reader}: handed item-x, it names item-x as the run branch"
+            );
+        }
+    }
+
     /// The run-start sweeps, in the order `run_cli` runs them, keep a unit tree git marks
     /// `prunable` while its dir is still there (its link lost, or a remove git did not finish):
     /// its files and its registration survive, while a merged tree beside it is still swept.
@@ -2672,7 +2739,7 @@ mod tests {
         std::fs::remove_file(prunable.join(".git")).unwrap();
         let store = Store::open(":memory:").unwrap();
         let workflow = config::Workflow::default();
-        sweep_terminal_at_start(repo, repo, &workflow, &store);
+        sweep_terminal_at_start(repo, RUN_BRANCH, repo, &workflow, &store);
         reclaim_orphans_at_start(repo, repo, &workflow, &store, &mut |_| {});
         let listed = git_out(&root, &["worktree", "list", "--porcelain"]);
         let registered = |dir: &std::path::Path| {
