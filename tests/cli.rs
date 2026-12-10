@@ -899,7 +899,6 @@ fn a_reset_runs_refusing_on_its_stale_copy_still_prints_and_removes_what_a_keepe
     let root = dir.path();
     let copy = common::cli::rigger_file(root, "graph.db.pruned");
     std::fs::create_dir(&copy).unwrap();
-    let refused = std::fs::remove_file(&copy).unwrap_err();
     let (baseline, baseline_err, baseline_ok) = run_rigger(root, &["reset", "--runs"]);
     seed_keeper_output(root, &KeeperOutput::File(left.to_string()));
     let (out, err, ok) = run_rigger(root, &["reset", "--runs"]);
@@ -914,7 +913,7 @@ fn a_reset_runs_refusing_on_its_stale_copy_still_prints_and_removes_what_a_keepe
         ),
         (
             false,
-            Some(refusal_line(&format!("graph: {}: {refused}", copy.display())).as_str()),
+            Some(refusal_line(&common::fixtures::directory_refusal(copy.display())).as_str()),
             format!("{left}{baseline}"),
             baseline_err.as_str(),
             false,
