@@ -887,6 +887,42 @@ fn reset_runs_prints_and_removes_what_a_sessions_keeper_left_running() {
     }
 }
 
+/// A reset that refuses on its stale pruned copy - a directory at `.rigger/graph.db.pruned`, which
+/// no removal of a file can take - still prints, ahead of what it prints with nothing at the path,
+/// and removes what a session's keeper left running, since `rigger reset --runs` takes it first.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_reset_runs_refusing_on_its_stale_copy_still_prints_and_removes_what_a_keeper_left_running() {
+    use common::cli::{keeper_output, refusal_line, seed_keeper_output, KeeperOutput};
+    let left = "a line a keeper left running\n";
+    let dir = temp_store_project();
+    let root = dir.path();
+    let copy = common::cli::rigger_file(root, "graph.db.pruned");
+    std::fs::create_dir(&copy).unwrap();
+    let refused = std::fs::remove_file(&copy).unwrap_err();
+    let (baseline, baseline_err, baseline_ok) = run_rigger(root, &["reset", "--runs"]);
+    seed_keeper_output(root, &KeeperOutput::File(left.to_string()));
+    let (out, err, ok) = run_rigger(root, &["reset", "--runs"]);
+    assert_eq!(
+        (
+            baseline_ok,
+            baseline_err.lines().last(),
+            out,
+            err.as_str(),
+            ok,
+            keeper_output(root)
+        ),
+        (
+            false,
+            Some(refusal_line(&format!("graph: {}: {refused}", copy.display())).as_str()),
+            format!("{left}{baseline}"),
+            baseline_err.as_str(),
+            false,
+            KeeperOutput::Nothing
+        )
+    );
+}
+
 /// How many superseded structural edges [`bloated_graph_project`] seeds.
 const BLOATED_SUPERSEDED: usize = 8_000;
 
