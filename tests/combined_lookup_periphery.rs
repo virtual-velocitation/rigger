@@ -13,12 +13,16 @@ use common::mcp::McpSession;
 /// The host's limit on one tool result's text, in characters.
 const HOST_LIMIT: usize = 50_000;
 
-/// A git repository at `root` holding `files`, committed, and its graph built from them.
+/// A git repository at `root` holding `files`, committed, and its graph built from them. Its
+/// excludes file is its own, absent in its git dir, so the developer's global one ignores no
+/// untracked file a test plants.
 fn built(root: &Path, files: &[(&str, &str)]) {
     let _ = common::git::run_git(root, &["init", "-q"]);
+    let excludes = root.join(".git").join("excludes");
     for args in [
         ["config", "user.email", "t@t"],
         ["config", "user.name", "t"],
+        ["config", "core.excludesFile", excludes.to_str().unwrap()],
     ] {
         let _ = common::git::run_git(root, &args);
     }
