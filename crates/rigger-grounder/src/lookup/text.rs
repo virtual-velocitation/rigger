@@ -41,8 +41,8 @@ pub(crate) struct Scanned {
     pub terms: Vec<TermText>,
     /// The files whose search the searcher reported stopped at a NUL byte, each counted once.
     pub binary: usize,
-    /// The listed paths present as no regular file, or whose read failed but for having left
-    /// the tree.
+    /// The listed paths present as no regular file, or whose check or read failed other than by
+    /// their leaving the tree.
     pub unreadable: usize,
 }
 
@@ -50,7 +50,8 @@ pub(crate) struct Scanned {
 enum Listed {
     /// The bytes of its regular file.
     Read(Vec<u8>),
-    /// Present but not readable as a regular file.
+    /// Present as no regular file, or its check or read failed other than by its leaving the
+    /// tree.
     Unreadable,
     /// It left the tree after the listing, or lies behind a symlink.
     PassedOver,
@@ -59,9 +60,10 @@ enum Listed {
 /// Scan `files`, each `/`-separated and relative to `root`, in their order, once for every term
 /// of `terms`, answering each term's matches in the order of `terms` and the counts of files not
 /// searched whole. A file that is gone or lies behind a symlink is passed over uncounted. One
-/// present as no regular file, or whose read fails, counts unreadable. One whose search a term
-/// stopped at a NUL byte counts binary once, keeping the lines it answered before the stop. Fails
-/// only when a term cannot be turned into a literal matcher.
+/// present as no regular file, or whose check or read fails other than by its leaving the tree,
+/// counts unreadable. One whose search a term stopped at a NUL byte counts binary once, keeping
+/// the lines it answered before the stop. Fails only when a term cannot be turned into a literal
+/// matcher.
 pub(crate) fn scan(root: &Path, files: &[String], terms: &[&str]) -> Result<Scanned, String> {
     let matchers = terms
         .iter()
