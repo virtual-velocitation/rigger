@@ -795,7 +795,7 @@ pub enum KeeperOutput {
 }
 
 /// Where `root`'s `.rigger/keeper.out` lives.
-fn keeper_output_path(root: &Path) -> PathBuf {
+pub fn keeper_output_path(root: &Path) -> PathBuf {
     rigger_file(root, "keeper.out")
 }
 

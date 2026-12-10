@@ -17263,7 +17263,7 @@ fn status_prints_and_removes_what_a_sessions_keeper_left_running() {
             last = Some(run_rigger_envs(root, args, envs));
         }
         let (out, err, ok) = last.expect("a row makes a call");
-        let path = common::cli::rigger_file(root, "keeper.out");
+        let path = common::cli::keeper_output_path(root);
         let expected: String = printed
             .iter()
             .map(|line| format!("{}\n", line.replace("{path}", &path.display().to_string())))
