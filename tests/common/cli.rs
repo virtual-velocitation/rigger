@@ -823,6 +823,78 @@ pub fn keeper_output(root: &Path) -> KeeperOutput {
     }
 }
 
+/// Two lines session keepers left running, as `.rigger/keeper.out` holds them in a take table's
+/// rows ([`assert_the_take`]): two, so a row pins their order.
+pub const KEEPER_LINES: &str = "a keeper's first line\na keeper's second line\n";
+
+/// One `rigger` call: its arguments and the environment it runs in.
+pub type RiggerCall<'a> = (&'a [&'a str], &'a [(&'a str, &'a str)]);
+
+/// One row of a take table ([`assert_the_take`]): the case; what readies the project before any
+/// call, answering the lock it holds through the calls and the [`failure_line`] the last call
+/// fails on with nothing at `.rigger/keeper.out`, `None` where it succeeds; what is at the path
+/// before the calls; the calls in order; the lines the last call prints, `{path}` standing for the
+/// path; how many lines of what it prints with nothing at the path come before them; and what is
+/// at the path after.
+pub type TakeRow<'a> = (
+    &'a str,
+    fn(&Path) -> (Option<HeldLock>, Option<String>),
+    KeeperOutput,
+    Vec<RiggerCall<'a>>,
+    &'a [&'a str],
+    usize,
+    KeeperOutput,
+);
+
+/// Asserts what a taker of what session keepers left running does over one [`TakeRow`]: in a
+/// [`temp_store_project`] readied by the row, the last call run with nothing at
+/// `.rigger/keeper.out` fails on the row's line or succeeds, and once the path holds the row's
+/// seed, the calls in order end in the last printing on stdout the row's lines where it says,
+/// among what it printed with nothing at the path, and the same on stderr, exiting as it did then,
+/// with the row's after at the path.
+pub fn assert_the_take((case, ready, seeded, calls, printed, before, after): TakeRow) {
+    let dir = temp_store_project();
+    let root = dir.path();
+    let (lock, refusal) = ready(root);
+    let (args, envs) = *calls.last().expect("a row makes a call");
+    let (baseline, baseline_err, baseline_ok) = run_rigger_envs(root, args, envs);
+    seed_keeper_output(root, &seeded);
+    let mut last = None;
+    for (args, envs) in &calls {
+        last = Some(run_rigger_envs(root, args, envs));
+    }
+    let (out, err, ok) = last.expect("a row makes a call");
+    drop(lock);
+    let path = keeper_output_path(root).display().to_string();
+    let mut expected = steady(&baseline);
+    expected.splice(
+        before..before,
+        printed.iter().map(|line| line.replace("{path}", &path)),
+    );
+    assert_eq!(
+        (
+            failure_line(baseline_ok, &baseline_err),
+            steady(&out),
+            err,
+            ok,
+            keeper_output(root)
+        ),
+        (refusal, expected, baseline_err, baseline_ok, after),
+        "{case}"
+    );
+}
+
+/// The lines of `out`, what a rigger command printed, a `rigger status` HELD line's duration
+/// aside ([`held_line_parts`]): the wall clock decides it.
+fn steady(out: &str) -> Vec<String> {
+    out.lines()
+        .map(|line| match held_line_parts(line) {
+            Some((_, rest)) => format!("HELD - {rest}"),
+            None => line.to_string(),
+        })
+        .collect()
+}
+
 /// Run `rigger <args...>` in `cwd` with the machine-global instance registry redirected into
 /// the CALLER-OWNED `state_home`, so a sequence of calls reads back and re-writes the same
 /// registry directory.

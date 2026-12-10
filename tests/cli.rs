@@ -825,101 +825,67 @@ fn reset_runs_reaps_a_relaunched_drivers_output_only_while_no_driver_runs() {
     }
 }
 
-/// RIGGER RESET --RUNS PRINTS AND REMOVES THEM: over a store whose `.rigger/keeper.out` holds a
-/// line a session's keeper left running, `rigger reset --runs` prints it on stdout ahead of what it
+/// RIGGER RESET --RUNS PRINTS AND REMOVES THEM: over a store whose `.rigger/keeper.out` holds
+/// lines session keepers left running, `rigger reset --runs` prints them on stdout ahead of what it
 /// prints with nothing at the path, and removes the file, whether or not a driver holds the step
-/// lock; inside a spawn it takes nothing and leaves the file as it was.
+/// lock; a reset that refuses on its stale pruned copy, a directory at `.rigger/graph.db.pruned`
+/// that no removal of a file can take, does the same before it fails as it fails with nothing at
+/// the path, since it takes them first; inside a spawn it takes nothing and leaves the file as it
+/// was.
 #[cfg(target_os = "linux")]
 #[test]
 fn reset_runs_prints_and_removes_what_a_sessions_keeper_left_running() {
-    use common::cli::{keeper_output, seed_keeper_output, KeeperOutput, INSIDE_A_SPAWN};
-    let line = "a keeper's line";
-    let file = || KeeperOutput::File(format!("{line}\n"));
-    /// One row: the case, whether the test holds the step lock, the environment the reset runs
-    /// in, the lines it prints ahead of what it prints with nothing at the path, and what is at
-    /// the path after.
-    type Row<'a> = (
-        &'a str,
-        bool,
-        &'a [(&'a str, &'a str)],
-        &'a [&'a str],
-        KeeperOutput,
-    );
-    let rows: [Row; 3] = [
+    use common::cli::{
+        assert_the_take, hold_step_lock, refusal_line, rigger_file, KeeperOutput, RiggerCall,
+        TakeRow, INSIDE_A_SPAWN, KEEPER_LINES,
+    };
+    let file = || KeeperOutput::File(KEEPER_LINES.to_string());
+    let both: Vec<&str> = KEEPER_LINES.lines().collect();
+    let reset: RiggerCall = (&["reset", "--runs"], &[]);
+    let rows: [TakeRow; 4] = [
         (
             "the step lock is free",
-            false,
-            &[],
-            &[line],
+            |_| (None, None),
+            file(),
+            vec![reset],
+            &both,
+            0,
             KeeperOutput::Nothing,
         ),
         (
             "a driver holds the step lock",
-            true,
-            &[],
-            &[line],
+            |root| (Some(hold_step_lock(root)), None),
+            file(),
+            vec![reset],
+            &both,
+            0,
+            KeeperOutput::Nothing,
+        ),
+        (
+            "a reset refusing on its stale copy still prints and removes them",
+            |root| {
+                let copy = rigger_file(root, "graph.db.pruned");
+                std::fs::create_dir(&copy).unwrap();
+                let refused = common::fixtures::directory_refusal(copy.display());
+                (None, Some(refusal_line(&refused)))
+            },
+            file(),
+            vec![reset],
+            &both,
+            0,
             KeeperOutput::Nothing,
         ),
         (
             "inside a spawn the file stays as it was",
-            false,
-            INSIDE_A_SPAWN,
+            |_| (None, None),
+            file(),
+            vec![(&["reset", "--runs"], INSIDE_A_SPAWN)],
             &[],
+            0,
             file(),
         ),
     ];
-    for (case, held, envs, printed, after) in rows {
-        let dir = temp_store_project();
-        let root = dir.path();
-        let lock = held.then(|| common::cli::hold_step_lock(root));
-        let reset = &["reset", "--runs"];
-        let (baseline, err, ok) = run_rigger_envs(root, reset, envs);
-        assert!(ok, "{case}: the baseline reset succeeds; stderr: {err}");
-        seed_keeper_output(root, &file());
-        let (out, err, ok) = run_rigger_envs(root, reset, envs);
-        drop(lock);
-        let expected: Vec<&str> = printed.iter().copied().chain(baseline.lines()).collect();
-        assert_eq!(
-            (out.lines().collect::<Vec<_>>(), ok, keeper_output(root)),
-            (expected, true, after),
-            "{case}: stderr: {err}"
-        );
-    }
-}
-
-/// A reset that refuses on its stale pruned copy - a directory at `.rigger/graph.db.pruned`, which
-/// no removal of a file can take - still prints, ahead of what it prints with nothing at the path,
-/// and removes what a session's keeper left running, since `rigger reset --runs` takes it first.
-#[cfg(target_os = "linux")]
-#[test]
-fn a_reset_runs_refusing_on_its_stale_copy_still_prints_and_removes_what_a_keeper_left_running() {
-    use common::cli::{keeper_output, refusal_line, seed_keeper_output, KeeperOutput};
-    let left = "a line a keeper left running\n";
-    let dir = temp_store_project();
-    let root = dir.path();
-    let copy = common::cli::rigger_file(root, "graph.db.pruned");
-    std::fs::create_dir(&copy).unwrap();
-    let (baseline, baseline_err, baseline_ok) = run_rigger(root, &["reset", "--runs"]);
-    seed_keeper_output(root, &KeeperOutput::File(left.to_string()));
-    let (out, err, ok) = run_rigger(root, &["reset", "--runs"]);
-    assert_eq!(
-        (
-            baseline_ok,
-            baseline_err.lines().last(),
-            out,
-            err.as_str(),
-            ok,
-            keeper_output(root)
-        ),
-        (
-            false,
-            Some(refusal_line(&common::fixtures::directory_refusal(copy.display())).as_str()),
-            format!("{left}{baseline}"),
-            baseline_err.as_str(),
-            false,
-            KeeperOutput::Nothing
-        )
-    );
+    rows.into_iter().for_each(assert_the_take);
 }
 
 /// How many superseded structural edges [`bloated_graph_project`] seeds.
@@ -17332,67 +17298,55 @@ fn a_run_that_lands_its_own_definition_edit_relaunches_without_drift() {
 /// RIGGER STATUS PRINTS AND REMOVES THEM: over a store whose `.rigger/keeper.out` holds what
 /// session keepers left running, the readable `rigger status` prints each line on stdout where it
 /// prints the same store with nothing there, after a held run's HELD line and its detail and ahead
-/// of every other line, and removes the file, so a second status prints neither; a status inside
-/// a spawn, `--json` and `--line` take nothing and leave the file as it was; and a path no take
-/// can read is named in THE UNREAD LINE.
+/// of every other line, and removes the file, so a second status prints neither; over a run store
+/// it cannot read it does the same before it fails as it fails with nothing at the path, since it
+/// takes them before it reads the store; a status inside a spawn, `--json` and `--line` take
+/// nothing and leave the file as it was; and a path no take can read is named in THE UNREAD LINE.
 #[cfg(target_os = "linux")]
 #[test]
 fn status_prints_and_removes_what_a_sessions_keeper_left_running() {
-    use common::cli::{keeper_output, seed_keeper_output, KeeperOutput, INSIDE_A_SPAWN};
-    let two = "a keeper's first line\na keeper's second line\n";
-    let file = || KeeperOutput::File(two.to_string());
-    /// One `rigger` call: its arguments and the environment it runs in.
-    type Call<'a> = (&'a [&'a str], &'a [(&'a str, &'a str)]);
-    /// One row: the case, the run the store holds, what is at the path before the calls, the
-    /// calls in order, the lines the last call prints, how many lines of what it prints with
-    /// nothing at the path come before them, and what is at the path after.
-    type Row<'a> = (
-        &'a str,
-        fn(&Path),
-        KeeperOutput,
-        Vec<Call<'a>>,
-        &'a [&'a str],
-        usize,
-        KeeperOutput,
-    );
-    let status: Call = (&["status"], &[]);
-    let unheld: fn(&Path) = |_| {};
-    let held: fn(&Path) = |root| {
-        seed_a_run_held_by(root, None);
-        common::cli::seed_on_the_run(
-            root,
-            common::fixtures::run_held_event(&common::fixtures::host_hold(
-                SEEDED_HOLD_CAUSE,
-                "the hold's first detail line\nthe hold's second detail line",
-                "wait it out",
-                false,
-                "",
-            )),
-        );
+    use common::cli::{
+        assert_the_take, corrupt_the_store, refusal_line, KeeperOutput, RiggerCall, TakeRow,
+        INSIDE_A_SPAWN, KEEPER_LINES,
     };
-    let both: &[&str] = &["a keeper's first line", "a keeper's second line"];
-    let rows: [Row; 7] = [
+    let file = || KeeperOutput::File(KEEPER_LINES.to_string());
+    let both: Vec<&str> = KEEPER_LINES.lines().collect();
+    let status: RiggerCall = (&["status"], &[]);
+    let rows: [TakeRow; 8] = [
         (
             "status prints both lines and removes the file",
-            unheld,
+            |_| (None, None),
             file(),
             vec![status],
-            both,
+            &both,
             0,
             KeeperOutput::Nothing,
         ),
         (
             "a held run's status prints both lines after its held line and detail",
-            held,
+            |root| {
+                seed_a_run_held_by(root, None);
+                common::cli::seed_on_the_run(
+                    root,
+                    common::fixtures::run_held_event(&common::fixtures::host_hold(
+                        SEEDED_HOLD_CAUSE,
+                        "the hold's first detail line\nthe hold's second detail line",
+                        "wait it out",
+                        false,
+                        "",
+                    )),
+                );
+                (None, None)
+            },
             file(),
             vec![status],
-            both,
+            &both,
             3,
             KeeperOutput::Nothing,
         ),
         (
             "a second status prints neither",
-            unheld,
+            |_| (None, None),
             file(),
             vec![status, status],
             &[],
@@ -17400,8 +17354,21 @@ fn status_prints_and_removes_what_a_sessions_keeper_left_running() {
             KeeperOutput::Nothing,
         ),
         (
+            "a status that cannot read its run store still prints and removes both lines",
+            |root| {
+                corrupt_the_store(root);
+                let unread = format!("event store: {}", common::fixtures::NOT_A_DATABASE);
+                (None, Some(refusal_line(&unread)))
+            },
+            file(),
+            vec![status],
+            &both,
+            0,
+            KeeperOutput::Nothing,
+        ),
+        (
             "status inside a spawn leaves the file as it was",
-            unheld,
+            |_| (None, None),
             file(),
             vec![(&["status"], INSIDE_A_SPAWN)],
             &[],
@@ -17410,7 +17377,7 @@ fn status_prints_and_removes_what_a_sessions_keeper_left_running() {
         ),
         (
             "status --json leaves the file as it was",
-            unheld,
+            |_| (None, None),
             file(),
             vec![(&["status", "--json"], &[])],
             &[],
@@ -17419,7 +17386,7 @@ fn status_prints_and_removes_what_a_sessions_keeper_left_running() {
         ),
         (
             "status --line leaves the file as it was",
-            unheld,
+            |_| (None, None),
             file(),
             vec![(&["status", "--line"], &[])],
             &[],
@@ -17428,7 +17395,7 @@ fn status_prints_and_removes_what_a_sessions_keeper_left_running() {
         ),
         (
             "a directory at the path is named in the unread line",
-            unheld,
+            |_| (None, None),
             KeeperOutput::Directory,
             vec![status],
             &[
@@ -17439,69 +17406,7 @@ fn status_prints_and_removes_what_a_sessions_keeper_left_running() {
             KeeperOutput::Directory,
         ),
     ];
-    // What a status prints, its HELD line's duration aside: the wall clock decides it.
-    let steady = |out: &str| -> Vec<String> {
-        out.lines()
-            .map(|line| match common::cli::held_line_parts(line) {
-                Some((_, rest)) => format!("HELD - {rest}"),
-                None => line.to_string(),
-            })
-            .collect()
-    };
-    for (case, run, seeded, calls, printed, before, after) in rows {
-        let dir = temp_store_project();
-        let root = dir.path();
-        run(root);
-        let (args, envs) = *calls.last().expect("a row makes a call");
-        let (baseline, err, ok) = run_rigger_envs(root, args, envs);
-        assert!(ok, "{case}: the baseline call succeeds; stderr: {err}");
-        seed_keeper_output(root, &seeded);
-        let mut last = None;
-        for (args, envs) in &calls {
-            last = Some(run_rigger_envs(root, args, envs));
-        }
-        let (out, err, ok) = last.expect("a row makes a call");
-        let path = common::cli::keeper_output_path(root);
-        let mut expected = steady(&baseline);
-        expected.splice(
-            before..before,
-            printed
-                .iter()
-                .map(|line| line.replace("{path}", &path.display().to_string())),
-        );
-        assert_eq!(
-            (steady(&out), ok, keeper_output(root)),
-            (expected, true, after),
-            "{case}: stderr: {err}"
-        );
-    }
-}
-
-/// RIGGER STATUS PRINTS AND REMOVES THEM, its take made before it reads the run store: over a run
-/// store it cannot read, the readable `rigger status` still removes the file and prints the line a
-/// session's keeper left running on stdout, ahead of what it prints there with nothing at the path,
-/// though it fails as it fails with nothing at the path.
-#[cfg(target_os = "linux")]
-#[test]
-fn a_status_that_cannot_read_its_run_store_still_prints_and_removes_what_a_keeper_left_running() {
-    use common::cli::{corrupt_the_store, keeper_output, seed_keeper_output, KeeperOutput};
-    let left = "a line a keeper left running\n";
-    let dir = temp_store_project();
-    let root = dir.path();
-    corrupt_the_store(root);
-    let (baseline, baseline_err, baseline_ok) = run_rigger(root, &["status"]);
-    seed_keeper_output(root, &KeeperOutput::File(left.to_string()));
-    let (out, err, ok) = run_rigger(root, &["status"]);
-    assert_eq!(
-        (baseline_ok, out, err, ok, keeper_output(root)),
-        (
-            false,
-            format!("{left}{baseline}"),
-            baseline_err,
-            false,
-            KeeperOutput::Nothing
-        )
-    );
+    rows.into_iter().for_each(assert_the_take);
 }
 
 /// What `rigger status` says of a relaunched driver that ended before its run did.
