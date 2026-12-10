@@ -2475,12 +2475,18 @@ fn with_project_store<T>(
 /// [`refuse_when_base_lacks_spec_paths`]). Run BEFORE [`refuse_when_base_lacks_spec_paths`]:
 /// reachability is the more fundamental precondition (a base with no tree cannot have its paths
 /// inspected at all).
-fn refuse_when_base_unreachable(repo: &str, cmd: &str, base: &str, setup: RunBranchSetup) -> Res {
+fn refuse_when_base_unreachable(
+    repo: &str,
+    run_branch: &str,
+    cmd: &str,
+    base: &str,
+    setup: RunBranchSetup,
+) -> Res {
     if matches!(setup, RunBranchSetup::CreatedFromHead)
         && !rigger::worktree::ref_resolves(repo, "HEAD")
     {
         return Err(format!(
-            "{cmd}: no reachable base for the run branch {RUN_BRANCH:?}: the base {base:?} does not \
+            "{cmd}: no reachable base for the run branch {run_branch:?}: the base {base:?} does not \
              resolve and this repo has no commit to fall back to (an unborn HEAD), so the run branch \
              would branch from nowhere - an orphan history a pull request cannot apply to. No run \
              branch was created; commit a base first, or fetch/pass --base <a reachable ref>, then \
@@ -2517,6 +2523,7 @@ fn refuse_when_base_unreachable(repo: &str, cmd: &str, base: &str, setup: RunBra
 /// criterion 7.
 fn refuse_when_base_lacks_spec_paths(
     repo: &str,
+    run_branch: &str,
     cmd: &str,
     base: &str,
     setup: RunBranchSetup,
@@ -2551,7 +2558,7 @@ fn refuse_when_base_lacks_spec_paths(
         rigger::whole_line::say(format_args!(
             "{cmd}: {n} spec-referenced path(s) are absent from the base ref {base:?} (e.g. \
              {first:?}); proceeding because others are present. If the base is wrong, delete the \
-             {RUN_BRANCH} branch and re-run with --base <your-branch>.",
+             {run_branch} branch and re-run with --base <your-branch>.",
             n = absent.len(),
             first = absent[0],
         ));
@@ -3541,13 +3548,13 @@ fn watch_poll(
     })
 }
 
-/// What CI says about the run branch's tip in `repo`: GitHub's check runs for that commit, read
+/// What CI says about the tip of `run_branch` in `repo`: GitHub's check runs for that commit, read
 /// with `gh api` (which resolves `{owner}/{repo}` from the checkout's remote), so the reading
-/// holds wherever the tip was pushed. No run branch reads as [`watch::CiProbe::NoRunTip`], and a
+/// holds wherever the tip was pushed. No `run_branch` reads as [`watch::CiProbe::NoRunTip`], and a
 /// tip the remote does not have as [`watch::CiProbe::Unpushed`]; `gh` missing, not logged in or
 /// failing otherwise reads as [`watch::CiProbe::Unknown`] with its reason.
-fn run_tip_ci(repo: &str) -> watch::CiProbe {
-    let Ok(sha) = rigger::worktree::branch_tip(repo, RUN_BRANCH) else {
+fn run_tip_ci(repo: &str, run_branch: &str) -> watch::CiProbe {
+    let Ok(sha) = rigger::worktree::branch_tip(repo, run_branch) else {
         return watch::CiProbe::NoRunTip;
     };
     let read = subprocess::command_in("gh", repo)

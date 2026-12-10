@@ -581,7 +581,7 @@ pub(crate) fn cmd_watch(args: &[String]) -> Res {
                 }
                 return Ok(Vec::new());
             };
-            let ci = run_tip_ci(&loc.repo_root());
+            let ci = run_tip_ci(&loc.repo_root(), RUN_BRANCH);
             if let Some(note) = unread_ci_note(&ci, &mut ci_unread) {
                 eprintln!("{note}");
             }
