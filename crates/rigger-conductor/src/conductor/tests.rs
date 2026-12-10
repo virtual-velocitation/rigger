@@ -26116,7 +26116,8 @@ fn shared_build_cache_pair(root: &str) -> (String, String) {
 /// Spec 155, THE SCRATCH ROOT HAS ONE HOME: for each row's `defaults.workdir` and repo,
 /// [`scratch_root_of`] answers the root `scratch_root_from_env` resolves for them, and
 /// [`shared_build_cache_paths_of`] answers the shared build cache's pair under that same root.
-/// The repo is a directory inside one temporary directory, so the relative row's root
+/// Spec 155, THE SITES READ THE HOME: a run whose repo is the row's resolves the same root
+/// through [`RunCtx::scratch_root`]. The repo is a directory inside one temporary directory, so the relative row's root
 /// (`<repo>/../scratch`) lands beside it; the absolute rows name a second one.
 #[test]
 fn the_scratch_root_has_one_home() {
@@ -26144,6 +26145,17 @@ fn the_scratch_root_has_one_home() {
             shared_build_cache_paths_of(&cfg, repo),
             shared_build_cache_pair(&root),
             "{case}: the shared build cache's pair sits under that root"
+        );
+        let st = Store::open(":memory:").unwrap();
+        let driver = Stub::new();
+        let deps = Deps {
+            repo: repo.to_string(),
+            ..stub_deps(&st, &driver, Vec::new())
+        };
+        assert_eq!(
+            RunCtx::for_test(&cfg, &deps).scratch_root(),
+            scratch_root_of(&cfg, &deps.repo),
+            "{case}: RunCtx::scratch_root answers scratch_root_of over the run's own repo"
         );
     }
 }
