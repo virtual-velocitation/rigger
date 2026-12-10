@@ -33,3 +33,13 @@ pub fn plant_listing_corners(root: &Path, extra: &[&str]) {
     std::os::unix::fs::symlink(root.join("notes.txt"), root.join("link.txt"))
         .expect("link to notes.txt");
 }
+
+/// Writes `file` with no permission bits; answers whether a read of it fails, which it does not
+/// for a user who reads a file whatever its bits, as root does.
+pub fn plant_unreadable(file: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(file, b"locked\n").expect("write the locked file");
+    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o000))
+        .expect("strip the file's permission bits");
+    std::fs::read(file).is_err()
+}

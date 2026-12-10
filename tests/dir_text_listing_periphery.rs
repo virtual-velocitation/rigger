@@ -4,12 +4,11 @@
 
 use crate::common;
 use common::fixtures::{
-    assert_outside_any_repository, plant_listing_corners, LISTING_CORNERS_VISITED,
+    assert_outside_any_repository, plant_listing_corners, plant_unreadable, LISTING_CORNERS_VISITED,
 };
 use common::witness::make_fifo;
 use rigger_domain::code_view::TreeSource;
 use rigger_store::code::DirTreeSource;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 /// GIVEN a directory in no git repository holding the listing corners and, per row, nothing
@@ -55,13 +54,7 @@ fn a_directory_lists_its_heads_files_and_those_the_walk_could_not_read() {
         },
         Row {
             name: "a file with no permission bits, which the walk visits",
-            plant: |dir| {
-                let file = dir.join("src/locked.rs");
-                std::fs::write(&file, b"locked\n").expect("write the locked file");
-                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000))
-                    .expect("strip the file's permission bits");
-                std::fs::read(&file).is_err()
-            },
+            plant: |dir| plant_unreadable(&dir.join("src/locked.rs")),
             text: WITH_LOCKED,
             head_read: WITH_LOCKED,
             head_unread: LISTING_CORNERS_VISITED,

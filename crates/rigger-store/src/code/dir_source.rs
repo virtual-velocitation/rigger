@@ -215,8 +215,10 @@ impl TreeSource for DirTreeSource {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::dir_listing_fixtures::{plant_listing_corners, LISTING_CORNERS_VISITED};
-    use std::os::unix::fs::{symlink, PermissionsExt};
+    use crate::dir_listing_fixtures::{
+        plant_listing_corners, plant_unreadable, LISTING_CORNERS_VISITED,
+    };
+    use std::os::unix::fs::symlink;
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -407,12 +409,7 @@ mod tests {
             },
             Corner {
                 name: "an unreadable file: differing, since its content is unknown",
-                plant: |file, _| {
-                    std::fs::write(file, b"locked\n").expect("write the locked file");
-                    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o000))
-                        .expect("strip the file's permission bits");
-                    std::fs::read(file).is_err()
-                },
+                plant: |file, _| plant_unreadable(file),
                 untracked: &[".rigger/workflow.yml", "src/corner.rs"],
             },
         ];
