@@ -35,7 +35,7 @@ current surface:
   isolated deliberately.
 
 - **The capability is bound to the target being this project.** `rigger graph` requires a seed
-  (`--around <id>`), prints a text subgraph, and degrades to "has `rigger run` been run yet?" —
+  (`--around <id>`), prints a text subgraph, and answers `--show`'s not-found when it finds none -
   it presumes the dev-loop populated the graph. Ingest is entered from a run
   (`ingest_project_into_graph`, `conductor.rs`), and tree-sitter coverage is ~6 languages
   (`rust`, `python`, `javascript`, `typescript`, `go`, `c#`). Pointed at an arbitrary repo — a
