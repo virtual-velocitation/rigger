@@ -1190,26 +1190,77 @@ mod tests {
         }
     }
 
-    /// What the keeper of main 42 tells of `report` ([`tell_the_end`]), on a status pipe whose
-    /// reading end is kept where `heard`, handed a file in a temporary directory where `handed`:
-    /// the lines the reading end reads, and what the file holds, `None` where there is no file.
-    fn the_end_told(report: EndReport, heard: bool, handed: bool) -> (Vec<String>, Option<String>) {
-        let dir = tempfile::tempdir().expect("a temporary directory");
-        let file = dir.path().join("keeper.out");
-        let (reader, writer) = io::pipe().expect("a status pipe");
-        let reader = heard.then_some(reader);
-        let mut status = File::from(OwnedFd::from(writer));
-        tell_the_end(&mut status, report, handed.then_some(file.as_path()), 42);
-        drop(status);
-        let read = reader.map_or_else(Vec::new, |mut reader| {
-            let mut text = String::new();
-            reader
-                .read_to_string(&mut text)
-                .expect("the status pipe read");
-            text.lines().map(str::to_string).collect()
-        });
-        (read, held_in(&file))
+    /// How a keeper's driver stands to its status pipe as the keeper tells its end
+    /// ([`the_end_told`]).
+    #[derive(Clone, Copy)]
+    enum Driver {
+        /// It reads every record.
+        Hearing,
+        /// It is gone: its reading end is dropped once the pipe is full, so every tell fails, even
+        /// where a process another test thread forks holds a copy of that end: the tell then waits
+        /// for the copy to close.
+        Gone,
+        /// It has fallen behind: the pipe has room for this many bytes alone, and a write that
+        /// does not fit fails rather than waits.
+        Behind(usize),
     }
+
+    /// What the keeper of main 42 tells of `report` ([`tell_the_end`]) to a driver standing as
+    /// `driver` does, handed a file in a temporary directory where `handed`: the lines the driver
+    /// reads past what filled its pipe, and what the file holds, `None` where there is no file.
+    fn the_end_told(
+        report: EndReport,
+        driver: Driver,
+        handed: bool,
+    ) -> (Vec<String>, Option<String>) {
+        over_a_file(|file| {
+            let (reader, writer) = io::pipe()?;
+            let mut status = File::from(OwnedFd::from(writer));
+            let reading = match driver {
+                Driver::Hearing => Some((reader, 0)),
+                Driver::Gone => {
+                    fill(&mut status, 0)?;
+                    drop(reader);
+                    None
+                }
+                Driver::Behind(room) => {
+                    let filled = fill(&mut status, room)?;
+                    rustix::io::ioctl_fionbio(&status, true)?;
+                    Some((reader, filled))
+                }
+            };
+            tell_the_end(&mut status, report, handed.then_some(file), 42);
+            drop(status);
+            let Some((mut reader, filled)) = reading else {
+                return Ok(Vec::new());
+            };
+            let mut bytes = Vec::new();
+            reader.read_to_end(&mut bytes)?;
+            Ok(String::from_utf8_lossy(&bytes[filled..])
+                .lines()
+                .map(str::to_string)
+                .collect())
+        })
+    }
+
+    /// Fills the pipe `status` writes to until `room` bytes are left in it, and answers how many
+    /// bytes that took.
+    fn fill(status: &mut File, room: usize) -> io::Result<usize> {
+        // SAFETY: one `fcntl` query on the descriptor `status` holds open, passing no memory.
+        let capacity = unsafe { libc::fcntl(status.as_raw_fd(), libc::F_GETPIPE_SZ) };
+        let filled = usize::try_from(capacity).map_err(|_| io::Error::last_os_error())? - room;
+        status.write_all(&vec![0; filled])?;
+        Ok(filled)
+    }
+
+    /// What the keeper of main 42 appends of [`an_end_leaving_processes_running`] where it could
+    /// not tell its driver: the lines naming what the end left running.
+    const LEFT_BY_THE_END: &str = "rigger: a keeper that could not tell its driver (main pid 42): \
+        the end of the session left 1 process running that a service manager holds apart, each \
+        in a unit of its own: 13 (conmon) in run-r9.scope\n\
+        rigger: a keeper that could not tell its driver (main pid 42): the end of the session \
+        left processes running; 1 it signalled and could not end: 7 (sleep 30); 1 left running, \
+        never signalled: 9 (cat)\n";
 
     /// What `file` holds, `None` where there is no file.
     fn held_in(file: &Path) -> Option<String> {
@@ -1221,26 +1272,34 @@ mod tests {
     }
 
     // GIVEN a keeper's end, WHEN it tells its driver what the end did, THEN a driver that hears it
-    // reads every record in order and no file is made, and a keeper its driver cannot hear appends
-    // to the file it was handed only the lines naming what the end left running.
+    // reads every record in order and no file is made, and a keeper whose driver cannot hear any
+    // one of its tells appends to the file it was handed only the lines naming what the end left
+    // running.
     crate::test_cases! {
         a_keeper_its_driver_cannot_hear_appends_what_its_end_left_running: assert_eq!(
-            the_end_told(an_end_leaving_processes_running(), false, true),
-            (
-                vec![],
-                Some(
-                    "rigger: a keeper that could not tell its driver (main pid 42): the end of \
-                     the session left 1 process running that a service manager holds apart, each \
-                     in a unit of its own: 13 (conmon) in run-r9.scope\n\
-                     rigger: a keeper that could not tell its driver (main pid 42): the end of \
-                     the session left processes running; 1 it signalled and could not end: 7 \
-                     (sleep 30); 1 left running, never signalled: 9 (cat)\n"
-                        .to_string()
-                )
-            )
+            the_end_told(an_end_leaving_processes_running(), Driver::Gone, true),
+            (vec![], Some(LEFT_BY_THE_END.to_string()))
         );
+        a_keeper_its_driver_stops_hearing_after_the_first_record_appends_what_its_end_left_running:
+            assert_eq!(
+                the_end_told(
+                    an_end_leaving_processes_running(),
+                    Driver::Behind("bypid why\n".len()),
+                    true
+                ),
+                (owned(&["bypid why"]), Some(LEFT_BY_THE_END.to_string()))
+            );
+        a_keeper_its_driver_hears_only_the_last_record_of_appends_what_its_end_left_running:
+            assert_eq!(
+                the_end_told(
+                    an_end_leaving_processes_running(),
+                    Driver::Behind("ended\n".len()),
+                    true
+                ),
+                (owned(&["ended"]), Some(LEFT_BY_THE_END.to_string()))
+            );
         a_keeper_its_driver_hears_tells_each_record_in_order_and_makes_no_file: assert_eq!(
-            the_end_told(an_end_leaving_processes_running(), true, true),
+            the_end_told(an_end_leaving_processes_running(), Driver::Hearing, true),
             (
                 [
                     "bypid why",
@@ -1256,11 +1315,11 @@ mod tests {
             )
         );
         a_keeper_whose_end_left_nothing_running_makes_no_file: assert_eq!(
-            the_end_told(an_end_leaving_nothing_running(), false, true),
+            the_end_told(an_end_leaving_nothing_running(), Driver::Gone, true),
             (vec![], None)
         );
         a_keeper_handed_no_file_makes_none: assert_eq!(
-            the_end_told(an_end_leaving_processes_running(), false, false),
+            the_end_told(an_end_leaving_processes_running(), Driver::Gone, false),
             (vec![], None)
         );
     }
@@ -1270,13 +1329,19 @@ mod tests {
         lines.iter().map(|line| line.to_string()).collect()
     }
 
-    /// What the file at a path in a temporary directory holds once `append` has run over it,
-    /// `None` where there is no file.
-    fn appended(append: impl FnOnce(&Path) -> io::Result<()>) -> Option<String> {
+    /// What `run` answers over the path of a file in a temporary directory, and what the file
+    /// holds once it has run, `None` where there is no file.
+    fn over_a_file<T>(run: impl FnOnce(&Path) -> io::Result<T>) -> (T, Option<String>) {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let file = dir.path().join("keeper.out");
-        append(&file).expect("the appends");
-        held_in(&file)
+        let answer = run(&file).expect("the run over the file");
+        (answer, held_in(&file))
+    }
+
+    /// What the file at a path in a temporary directory holds once `append` has run over it,
+    /// `None` where there is no file ([`over_a_file`]).
+    fn appended(append: impl FnOnce(&Path) -> io::Result<()>) -> Option<String> {
+        over_a_file(append).1
     }
 
     // GIVEN the file a keeper appends to, WHEN lines are appended, THEN each append's lines follow
@@ -1301,25 +1366,18 @@ mod tests {
         );
     }
 
-    /// What `take` answers over the file at a path in a temporary directory, and what the file
-    /// holds once it has run, `None` where there is no file.
-    fn taken(take: impl FnOnce(&Path) -> io::Result<Vec<String>>) -> (Vec<String>, Option<String>) {
-        let dir = tempfile::tempdir().expect("a temporary directory");
-        let file = dir.path().join("keeper.out");
-        let lines = take(&file).expect("the take");
-        (lines, held_in(&file))
-    }
-
     // GIVEN the file a keeper appends to, WHEN it is taken, THEN the take answers every line
-    // appended since the last take and removes the file, and a take of a file that is not there,
-    // or that another take removed, answers no line and makes nothing.
+    // appended since the last take and removes the file, a take of a file that is not there, or
+    // that another take removed, answers no line and makes nothing, a take that cannot open the
+    // file answers why and leaves what is there, and a handle that takes the file's lock holds it
+    // against every other handle until it goes.
     crate::test_cases! {
         a_take_of_a_missing_file_answers_no_line_and_makes_nothing: assert_eq!(
-            taken(take_left_running),
+            over_a_file(take_left_running),
             (vec![], None)
         );
         a_take_answers_the_lines_of_two_appends_in_order_and_removes_the_file: assert_eq!(
-            taken(|file| {
+            over_a_file(|file| {
                 append_left_running(file, &owned(&["first a", "first b"]))?;
                 append_left_running(file, &owned(&["second"]))?;
                 take_left_running(file)
@@ -1327,7 +1385,7 @@ mod tests {
             (owned(&["first a", "first b", "second"]), None)
         );
         a_second_take_answers_no_line: assert_eq!(
-            taken(|file| {
+            over_a_file(|file| {
                 append_left_running(file, &owned(&["taken once"]))?;
                 take_left_running(file)?;
                 take_left_running(file)
@@ -1335,20 +1393,43 @@ mod tests {
             (vec![], None)
         );
         a_take_through_a_handle_to_a_file_another_take_removed_answers_no_line: assert_eq!(
-            taken(|file| {
+            over_a_file(|file| {
                 append_left_running(file, &owned(&["taken by the other"]))?;
-                let opened = File::open(file)?;
+                let opened = open_to_take(file)?;
                 take_left_running(file)?;
                 take_through(opened, file)
             }),
             (vec![], None)
         );
         a_last_line_cut_inside_a_multibyte_character_is_answered_lossily_and_removed: assert_eq!(
-            taken(|file| {
+            over_a_file(|file| {
                 std::fs::write(file, b"whole\ncut \xe2\x82")?;
                 take_left_running(file)
             }),
             (owned(&["whole", "cut \u{FFFD}"]), None)
+        );
+        a_take_that_cannot_open_the_file_answers_why_and_leaves_what_is_there: assert_eq!(
+            over_a_file(|file| {
+                std::fs::write(file, "not a directory\n")?;
+                Ok(take_left_running(&file.join("keeper.out")).map_err(|error| error.kind()))
+            }),
+            (
+                Err(io::ErrorKind::NotADirectory),
+                Some("not a directory\n".to_string())
+            )
+        );
+        a_handle_that_takes_the_lock_holds_it_against_every_other_handle: assert_eq!(
+            over_a_file(|file| {
+                append_left_running(file, &owned(&["held"]))?;
+                let opened = open_to_take(file)?;
+                Ok((
+                    locked_and_linked(&opened)?,
+                    File::open(file)?
+                        .try_lock()
+                        .map_err(|error| io::Error::from(error).kind()),
+                ))
+            }),
+            ((true, Err(io::ErrorKind::WouldBlock)), Some("held\n".to_string()))
         );
     }
 
