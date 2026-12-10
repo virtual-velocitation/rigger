@@ -25,7 +25,8 @@
 //!     answers the candidates show lists, and the test hits show counts as hidden, on the CLI and
 //!     the `rigger_graph` tool alike.
 //!   - NO SITE (spec 152): `--around` a term whose walk holds no node answers show's not-found, its
-//!     nearest names or its hidden-tests count, on the CLI and the `rigger_graph` tool alike.
+//!     nearest names or its hidden-tests count, on the CLI and the `rigger_graph` tool alike; an
+//!     alias counts the tests its canonical id hides and is named, with its nearest, as typed.
 //!
 //! Code entities come from the code store, which only the `symbols` lane keeps, so every face that
 //! shows a definition from the tree is gated to it; the none/no-store/arg faces, and a definition a
@@ -372,6 +373,86 @@ fn graph_around_a_term_with_no_site_answers_not_found() {
         );
     }
     mcp.finish_cleanly();
+}
+
+/// NONE face of `--around` an alias (spec 152, AN EMPTY WALK): GIVEN a built tree holding the
+/// function `b.rs::beta` and the test `tests/u.rs::proven`, whose graph aliases `betx` to `gone.rs`,
+/// an id no node holds, and `was_proven` to the test's id, WHEN the operator runs `rigger graph
+/// --around` on each alias and an MCP client calls `rigger_graph` with `around` of each, THEN
+/// neither walk holds a node and both surfaces answer show's not-found, counting the hidden tests
+/// the alias's id names and naming the alias as typed: `was_proven` answers the hidden-tests line
+/// alone and `tests_hidden` 1, and `betx` the not-found line quoting `betx` and the name `betx`,
+/// not `gone.rs`, is nearest to.
+#[cfg(feature = "symbols")]
+#[test]
+fn graph_around_an_alias_with_no_site_counts_its_ids_hidden_tests_and_names_the_alias() {
+    let dir = temp_project();
+    let root = dir.path();
+    common::cli::init_event_log(root);
+    std::fs::write(root.join("b.rs"), "fn beta() {}\n").unwrap();
+    std::fs::create_dir(root.join("tests")).unwrap();
+    std::fs::write(root.join("tests/u.rs"), "#[test]\nfn proven() {}\n").unwrap();
+    common::fixtures::commit_tree(root);
+    drop(common::cli::open_graph(root));
+    let hidden = rigger::code_view::tests_hidden_line(1).unwrap();
+    // (the alias, its canonical id, the lines under the label, the tool's answer but for its label)
+    let cases = [
+        (
+            "betx",
+            "gone.rs",
+            vec![
+                "around \"betx\": no such entity in the graph (has it been built? try `rigger graph build`)",
+                "  nearest: b.rs::beta",
+            ],
+            serde_json::json!({
+                "status": "none",
+                "tests_hidden": 0,
+                "nearest": ["b.rs::beta"],
+                "nodes": [],
+                "edges": [],
+            }),
+        ),
+        (
+            "was_proven",
+            "tests/u.rs::proven",
+            vec![hidden.as_str()],
+            serde_json::json!({"status": "none", "tests_hidden": 1, "nodes": [], "edges": []}),
+        ),
+    ];
+    let aliases = common::cli::rigger_db(root, "graph.db");
+    for (alias, canonical, ..) in &cases {
+        aliases
+            .execute(
+                "INSERT INTO aliases (alias, canonical_id) VALUES (?1, ?2)",
+                rusqlite::params![alias, canonical],
+            )
+            .unwrap();
+    }
+    drop(aliases);
+    let mut mcp = common::mcp::McpSession::start(root);
+    let (mut answered, mut expected) = (Vec::new(), Vec::new());
+    for (alias, _, under_label, mut tool) in cases {
+        let out = common::cli::run_rigger_ok(root, &["graph", "--around", alias]);
+        let (label, rest) = out.split_once('\n').unwrap_or((out.as_str(), ""));
+        tool["label"] = serde_json::json!(label);
+        answered.push((
+            alias,
+            label.starts_with("describes "),
+            rest.lines().map(str::to_string).collect::<Vec<_>>(),
+            mcp.graph_tool(serde_json::json!({"around": alias})),
+        ));
+        expected.push((
+            alias,
+            true,
+            under_label.into_iter().map(str::to_string).collect(),
+            tool,
+        ));
+    }
+    mcp.finish_cleanly();
+    assert_eq!(
+        answered, expected,
+        "an alias whose walk holds no node counts its id's hidden tests and names the alias as typed"
+    );
 }
 
 /// DEGRADE face at a stored definition: GIVEN a `graph.db` whose record half holds a named code
