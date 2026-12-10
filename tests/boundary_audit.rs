@@ -1030,6 +1030,25 @@ impl<'t> ProductionFile<'t> {
     }
 }
 
+/// The `file:item` sites ([`ProductionFile::site`]) of `sources`, each a production file's path
+/// and text as [`production_sources`] yields them, at each index `hits` answers among the
+/// file's tokens ([`ProductionFile::tokens`]). `hits` runs once per file, so a reading it needs
+/// of the whole file is made once.
+fn token_sites<'s>(
+    sources: impl IntoIterator<Item = &'s (String, String)>,
+    mut hits: impl FnMut(&[RawTok]) -> Vec<usize>,
+) -> BTreeSet<String> {
+    let mut sites = BTreeSet::new();
+    for (rel, text) in sources {
+        let file = ProductionFile::read(text);
+        let toks = file.tokens();
+        for at in hits(&toks) {
+            sites.insert(file.site(rel, toks[at].line - 1));
+        }
+    }
+    sites
+}
+
 /// Every production adapter construction under `root` outside the composition root and the
 /// adapter's own files, as `(file:item, family)`, sorted and deduplicated.
 fn misplaced_constructors(root: &Path) -> Vec<(String, &'static str)> {
@@ -1283,33 +1302,33 @@ fn imports_project_stream(toks: &[RawTok]) -> bool {
 /// is read through [`tokenize`], so a call spelled in a comment or a string literal is none, and
 /// a token on a `#[cfg(test)]` item's line is dropped.
 fn stream_sites(root: &Path) -> StreamSites {
-    let mut sites = StreamSites::default();
-    for (rel, text) in production_sources(root) {
-        let file = ProductionFile::read(&text);
-        let toks = file.tokens();
-        let bare_is_project_stream = imports_project_stream(&toks);
-        for at in 0..toks.len() {
-            if names_projector_open(&toks, at) {
-                sites.opens.insert(file.site(&rel, toks[at].line - 1));
-            }
-            let Some(name) = called_at(&toks, at) else {
-                continue;
-            };
-            let method = ref_punct(at.checked_sub(1).and_then(|b| toks.get(b)), ".");
-            let append = APPEND_CALLS.contains(&name) || name == "append" && method;
-            let open = OPEN_CALLS.contains(&name) || name == "graph" && method;
-            if append
-                && (at + 2..close_of(&toks, at + 1, ")"))
-                    .any(|arg| is_project_stream(&toks, arg, bare_is_project_stream))
-            {
-                sites.appends.insert(file.site(&rel, toks[at].line - 1));
-            }
-            if open {
-                sites.opens.insert(file.site(&rel, toks[at].line - 1));
-            }
-        }
+    let sources = production_sources(root);
+    // Whether the token at `at` is a method's name, a `.` in front of it.
+    let method =
+        |toks: &[RawTok], at: usize| ref_punct(at.checked_sub(1).and_then(|b| toks.get(b)), ".");
+    StreamSites {
+        appends: token_sites(&sources, |toks| {
+            let bare_is_project_stream = imports_project_stream(toks);
+            (0..toks.len())
+                .filter(|&at| {
+                    called_at(toks, at).is_some_and(|name| {
+                        APPEND_CALLS.contains(&name) || name == "append" && method(toks, at)
+                    }) && (at + 2..close_of(toks, at + 1, ")"))
+                        .any(|arg| is_project_stream(toks, arg, bare_is_project_stream))
+                })
+                .collect()
+        }),
+        opens: token_sites(&sources, |toks| {
+            (0..toks.len())
+                .filter(|&at| {
+                    names_projector_open(toks, at)
+                        || called_at(toks, at).is_some_and(|name| {
+                            OPEN_CALLS.contains(&name) || name == "graph" && method(toks, at)
+                        })
+                })
+                .collect()
+        }),
     }
-    sites
 }
 
 #[test]
@@ -1597,20 +1616,15 @@ fn command_names(toks: &[RawTok]) -> Vec<String> {
 /// The production sites under `root` that construct a child process, as [`SPAWN_SITES`] reads
 /// them: each `new` qualified by one of [`command_names`], called or named as a value.
 fn spawn_sites(root: &Path) -> BTreeSet<String> {
-    let mut sites = BTreeSet::new();
-    for (rel, text) in production_sources(root) {
-        let file = ProductionFile::read(&text);
-        let toks = file.tokens();
-        let names = command_names(&toks);
-        for at in 0..toks.len() {
-            if ref_token(toks.get(at), RawKind::Ident, "new")
-                && qualifier_before(&toks, at).is_some_and(|q| names.contains(&q))
-            {
-                sites.insert(file.site(&rel, toks[at].line - 1));
-            }
-        }
-    }
-    sites
+    token_sites(&production_sources(root), |toks| {
+        let names = command_names(toks);
+        (0..toks.len())
+            .filter(|&at| {
+                ref_token(toks.get(at), RawKind::Ident, "new")
+                    && qualifier_before(toks, at).is_some_and(|q| names.contains(&q))
+            })
+            .collect()
+    })
 }
 
 #[test]
@@ -1711,20 +1725,15 @@ fn an_unlisted_command_construction_is_new_and_a_vanished_one_is_named() {
 /// and a definition `fn name(` is no call; a call in another crate or in the `rigger` binary is
 /// none either, since spec 155 holds only the conductor's reads to one home.
 fn conductor_call_sites(root: &Path, name: &str) -> BTreeSet<String> {
-    let mut sites = BTreeSet::new();
-    for (rel, text) in production_sources(root)
-        .into_iter()
-        .filter(|(rel, _)| rel.starts_with("crates/rigger-conductor/src/"))
-    {
-        let file = ProductionFile::read(&text);
-        let toks = file.tokens();
-        for at in 0..toks.len() {
-            if called_at(&toks, at) == Some(name) {
-                sites.insert(file.site(&rel, toks[at].line - 1));
-            }
-        }
-    }
-    sites
+    let sources = production_sources(root);
+    let conductor = sources
+        .iter()
+        .filter(|(rel, _)| rel.starts_with("crates/rigger-conductor/src/"));
+    token_sites(conductor, |toks| {
+        (0..toks.len())
+            .filter(|&at| called_at(toks, at) == Some(name))
+            .collect()
+    })
 }
 
 /// Spec 155, THE SITES READ THE HOME: the conductor calls the scratch root's precedence,
