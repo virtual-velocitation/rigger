@@ -36,28 +36,31 @@ struct Walked {
     /// Every file a tree's facts cover, path-sorted, with its content id.
     entries: Vec<Entry>,
     /// The in-scope files the walk could not read (a permissions race, a file removed
-    /// mid-walk), path-sorted: no listing holds them, since they have no bytes to hash.
+    /// mid-walk), path-sorted: no tree's listing holds them, since they have no bytes to hash.
     unreadable: Vec<String>,
 }
 
-/// Every file under `root` a tree's facts cover: the files the one scoped walk visits (the
-/// domain's scope rule and the committed `.gitignore` applied, symlinks skipped), path-sorted. A
-/// file that cannot be read is kept apart from the entries.
-fn walk(root: &Path) -> Walked {
-    let mut files: Vec<(String, PathBuf)> = Vec::new();
+/// The paths of the files the one scoped walk visits under `root` (the domain's scope rule and the
+/// committed `.gitignore` applied, symlinks skipped), `/`-separated and byte-wise path-sorted.
+fn listed(root: &Path) -> Vec<String> {
+    let mut paths = Vec::new();
     let _ = walk_scoped(root, None, &mut |file| {
-        if let Some(path) = tree_path(root, file) {
-            files.push((path, file.to_path_buf()));
-        }
+        paths.extend(tree_path(root, file));
         ControlFlow::Continue(())
     });
-    files.sort_by(|a, b| a.0.cmp(&b.0));
+    paths.sort();
+    paths
+}
+
+/// Every file under `root` a tree's facts cover: the [`listed`] files, read for their content ids.
+/// A file that cannot be read is kept apart from the entries.
+fn walk(root: &Path) -> Walked {
     let mut walked = Walked {
         entries: Vec::new(),
         unreadable: Vec::new(),
     };
-    for (path, file) in files {
-        match std::fs::read(file) {
+    for path in listed(root) {
+        match std::fs::read(root.join(&path)) {
             Ok(bytes) => walked.entries.push(Entry {
                 path,
                 blob: content_id(&bytes),
@@ -70,8 +73,8 @@ fn walk(root: &Path) -> Walked {
 
 /// The tree of a directory with no git. A tree id names a listing this source has seen, since a
 /// directory keeps no history: `head` lists the directory and holds that listing in place of the
-/// one before, and the other operations answer for the tree it holds and refuse any other. The
-/// source holds one listing however long it lives.
+/// one before, and the other operations that take a tree answer for the tree it holds and refuse
+/// any other. The source holds one listing however long it lives.
 pub struct DirTreeSource {
     root: PathBuf,
     /// The last head's tree id to its listing: one entry at most.
@@ -110,6 +113,12 @@ impl TreeSource for DirTreeSource {
 
     fn list(&self, tree: &str) -> Result<Vec<Entry>, String> {
         self.remembered(tree)
+    }
+
+    /// The [`listed`] files of `worktree`, the directory asked about, whatever this source's
+    /// root: the files a walk of it visits, which a listing of it never fails to give.
+    fn text_files(&self, worktree: &Path) -> Result<Vec<String>, String> {
+        Ok(listed(worktree))
     }
 
     fn changed_against_worktree(
@@ -206,7 +215,10 @@ impl TreeSource for DirTreeSource {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::{symlink, PermissionsExt};
+    use crate::dir_listing_fixtures::{
+        plant_listing_corners, plant_unreadable, LISTING_CORNERS_VISITED,
+    };
+    use std::os::unix::fs::symlink;
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -287,6 +299,57 @@ mod tests {
             .expect("a tree holding a corner lists, reads and diffs")
     }
 
+    /// A directory with no `.git` lists the files its walk visits, path-sorted byte-wise: no
+    /// dot-named path but the workflow definition, nothing its `.gitignore` names and no
+    /// symlink. The listing is of the worktree asked about, whatever the source's own root.
+    #[test]
+    fn a_directory_lists_the_files_its_walk_visits_in_path_order() {
+        struct Row {
+            name: &'static str,
+            /// Whether the source sits over an empty directory rather than the one listed.
+            source_elsewhere: bool,
+            /// Files planted beside the directory every row holds.
+            extra: &'static [&'static str],
+            listed: &'static [&'static str],
+        }
+        let rows = [
+            Row {
+                name: "a source over the directory",
+                source_elsewhere: false,
+                extra: &[],
+                listed: LISTING_CORNERS_VISITED,
+            },
+            Row {
+                name: "a source over another directory",
+                source_elsewhere: true,
+                extra: &[],
+                listed: LISTING_CORNERS_VISITED,
+            },
+            Row {
+                name: "a file the walk visits after a directory it sorts before",
+                source_elsewhere: false,
+                extra: &["src.rs"],
+                listed: &[".rigger/workflow.yml", "notes.txt", "src.rs", "src/a.rs"],
+            },
+        ];
+        for row in rows {
+            let root = tempfile::tempdir().expect("tempdir");
+            plant_listing_corners(root.path(), row.extra);
+            let elsewhere = tempfile::tempdir().expect("tempdir");
+            let source = DirTreeSource::new(if row.source_elsewhere {
+                elsewhere.path()
+            } else {
+                root.path()
+            });
+            assert_eq!(
+                source.text_files(root.path()),
+                Ok(row.listed.iter().map(|p| (*p).to_owned()).collect()),
+                "{}",
+                row.name
+            );
+        }
+    }
+
     /// However often the directory changes between heads, the source holds the listing of the
     /// last head only.
     #[test]
@@ -346,12 +409,7 @@ mod tests {
             },
             Corner {
                 name: "an unreadable file: differing, since its content is unknown",
-                plant: |file, _| {
-                    std::fs::write(file, b"locked\n").expect("write the locked file");
-                    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o000))
-                        .expect("strip the file's permission bits");
-                    std::fs::read(file).is_err()
-                },
+                plant: |file, _| plant_unreadable(file),
                 untracked: &[".rigger/workflow.yml", "src/corner.rs"],
             },
         ];

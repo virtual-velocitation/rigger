@@ -59,7 +59,8 @@ where
 }
 
 /// The path of `file`, a file a walk under `root` visited, relative to `root`: the ONE spelling
-/// every walk's leaf action names a file by, so a path one walk answers is the path another holds.
+/// the grounder's text search and its symbol index name a file by, so a path one answers is the
+/// path the other holds.
 pub(crate) fn relative_path(root: &Path, file: &Path) -> String {
     file.strip_prefix(root)
         .unwrap_or(file)
@@ -178,8 +179,8 @@ impl Grep {
         let mut refs = Vec::new();
         // The scope (the project's own ignore rules, the always-excluded dotdirs, and root
         // confinement) lives in the SHARED `walk_guarded` skeleton - the same one the symbol
-        // index and the lookups use - so no walk can drift from another; this walk's ONLY leaf
-        // action is to search each file's lines, stopping once it has `k` hits.
+        // index and the prose lookup use - so no walk can drift from another; this walk's ONLY
+        // leaf action is to search each file's lines, stopping once it has `k` hits.
         let _ = walk_guarded(Path::new(&self.root), &mut |path| {
             search_file(path, &self.root, &needle, bounded, k, &mut refs);
             // Stop the whole walk once we have collected the requested k hits - the

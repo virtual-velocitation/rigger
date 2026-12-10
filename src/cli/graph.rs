@@ -263,7 +263,8 @@ fn logged_site(
 fn cmd_graph_lookup(terms: &[String], tests: Tests) -> Res {
     use rigger::lookup::Lookup as _;
     let site = Site::here();
-    let lookup = rigger::lookup::TreeLookup::new(site.tree()?);
+    let tree = site.tree()?;
+    let lookup = rigger::lookup::TreeLookup::new(tree.clone(), tree_source(&site, &tree)?);
     match owning_graph_to_read(&site) {
         Ok(records) => {
             let read = ReadGraph::new(&records, &site)?;

@@ -1755,6 +1755,10 @@ mod tests {
             self.inner.list(tree)
         }
 
+        fn text_files(&self, worktree: &Path) -> Result<Vec<String>, String> {
+            self.inner.text_files(worktree)
+        }
+
         fn changed_against_worktree(&self, tree: &str, _: &Path) -> Result<WorktreeDiff, String> {
             self.compared.lock().unwrap().push(tree.to_owned());
             self.started.notify_all();

@@ -38,6 +38,12 @@ use rigger_domain::test_cases;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 extern crate self as rigger;
 
+/// The text scan fixture the lookup's scan tests share with the root crate's tests, compiled here
+/// from the same file.
+#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
+#[path = "../../../tests/common/fixtures/text_scan.rs"]
+mod text_scan_fixtures;
+
 /// The graph fixtures the sink-check tests take the read half of their projection double from,
 /// compiled here from the same file as the root crate's tests.
 // The composed view the shared graph fixtures read a record half through.

@@ -2212,19 +2212,28 @@ fn open_head(site: &Site, worktree: &Path) -> Result<rigger_domain::code_view::H
     project_code_store(site)?.head(worktree)
 }
 
-/// Light-lane [`open_head`]: no extractor is compiled in, so the head's tree is read with no code
-/// facts and gives no doc.
-#[cfg(not(feature = "symbols"))]
-fn open_head(site: &Site, worktree: &Path) -> Result<rigger_domain::code_view::Head, String> {
-    use rigger_domain::code_view::TreeSource;
-    // The light lane shares the symbols lane's `Head` shape without a store: a view that holds no
-    // fact, so none is overlaid, compared with the worktree as the symbols lane's is.
-    let source: Box<dyn TreeSource> = match site.repository()? {
+/// The tree source of the project `site` lies in: its repository's checkout when git holds it,
+/// else the directory `worktree`, the tree of `site`. A git refusal finding the repository is
+/// passed on, never read as no repository.
+fn tree_source(
+    site: &Site,
+    worktree: &Path,
+) -> Result<Box<dyn rigger_domain::code_view::TreeSource + Send + Sync>, String> {
+    Ok(match site.repository()? {
         Some(checkout) => Box::new(rigger_worktree_git::tree_source::GitTreeSource::new(
             checkout.clone(),
         )),
         None => Box::new(rigger_store::code::DirTreeSource::new(worktree)),
-    };
+    })
+}
+
+/// Light-lane [`open_head`]: no extractor is compiled in, so the head's tree is read, through
+/// [`tree_source`], with no code facts and gives no doc.
+#[cfg(not(feature = "symbols"))]
+fn open_head(site: &Site, worktree: &Path) -> Result<rigger_domain::code_view::Head, String> {
+    // The light lane shares the symbols lane's `Head` shape without a store: a view that holds no
+    // fact, so none is overlaid, compared with the worktree as the symbols lane's is.
+    let source = tree_source(site, worktree)?;
     let tip = source.head()?;
     let diff = source.changed_against_worktree(&tip.tree, worktree);
     let stamp = rigger_domain::code_facts::Stamp {

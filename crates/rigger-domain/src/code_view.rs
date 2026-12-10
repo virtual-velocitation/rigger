@@ -79,8 +79,9 @@ pub const ALWAYS_IN_SCOPE: &[&str] = &[".rigger/workflow.yml"];
 
 /// Whether the file at `path` (relative to the tree root, `/`-separated) is one a tree's facts
 /// cover: no component of it is hidden (a dot-name), or it is one of [`ALWAYS_IN_SCOPE`]. Every
-/// tree source's listing is read through this, so a repository and a plain directory holding the
-/// same tree yield the same files.
+/// tree source's [`TreeSource::list`] is read through this, so a repository and a plain directory
+/// holding the same tree yield the same files. A directory's [`TreeSource::text_files`] reads
+/// through it, and a checkout's only the paths its index does not hold.
 pub fn in_scope(path: &str) -> bool {
     !path.split('/').any(|part| part.starts_with('.')) || ALWAYS_IN_SCOPE.contains(&path)
 }
@@ -314,6 +315,10 @@ pub trait TreeSource {
     /// Hands each of `blobs` to `sink` as (blob id, bytes).
     fn read_blobs(&self, blobs: &[String], sink: &mut dyn FnMut(&str, &[u8]))
         -> Result<(), String>;
+    /// The files of `worktree` a text scan reads, `/`-separated, named from the top of
+    /// `worktree`'s checkout (its git top level, else the directory itself), byte-wise
+    /// path-sorted, each once.
+    fn text_files(&self, worktree: &Path) -> Result<Vec<String>, String>;
 }
 
 /// Reads one file's facts from its path and bytes, and the text of a doc span those facts hold.

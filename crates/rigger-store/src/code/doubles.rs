@@ -1,6 +1,6 @@
 //! Test doubles for the code store's interfaces: a toy extractor and a grouping pass that count
 //! their calls, and a tree source held in memory. Compiled for this crate's tests and, through
-//! the `doubles` feature, for the tests of crates that implement a tree source.
+//! the `doubles` feature, for the tests of crates that implement or hold a tree source.
 
 use crate::code::dir_source::{content_id, tree_id};
 use rigger_domain::code_facts::{Def, FileFacts, Mention, MentionKind, Scope, Tip};
@@ -163,9 +163,12 @@ impl Group for CountingGroup {
     }
 }
 
+/// What a memory source answers for its worktree before one is set.
+const NO_WORKTREE: &str = "a memory source has no worktree";
+
 /// A tree source held in memory: each commit names a tree of (path, text) files, and the heads
 /// asked of it and the blobs it hands out are counted. Its worktree, once set, holds files of its
-/// own, compared with a tree path by path.
+/// own, compared with a tree path by path and listed as its text files.
 #[derive(Default)]
 pub struct MemSource {
     head: Mutex<Option<Tip>>,
@@ -271,9 +274,16 @@ impl TreeSource for MemSource {
             .ok_or_else(|| format!("no tree {tree}"))
     }
 
+    /// Its worktree's paths, path-sorted as the map holds them; an error when none is set.
+    fn text_files(&self, _: &Path) -> Result<Vec<String>, String> {
+        let worktree = self.worktree.lock().map_err(|e| e.to_string())?;
+        let files = worktree.as_ref().ok_or(NO_WORKTREE)?;
+        Ok(files.keys().cloned().collect())
+    }
+
     fn changed_against_worktree(&self, tree: &str, _: &Path) -> Result<WorktreeDiff, String> {
         let worktree = self.worktree.lock().map_err(|e| e.to_string())?;
-        let files = worktree.as_ref().ok_or("a memory source has no worktree")?;
+        let files = worktree.as_ref().ok_or(NO_WORKTREE)?;
         let blobs = self.blobs.lock().map_err(|e| e.to_string())?;
         let mut diff = WorktreeDiff::default();
         let mut held = BTreeSet::new();
@@ -300,7 +310,7 @@ impl TreeSource for MemSource {
         sink: &mut dyn FnMut(&str, &[u8]),
     ) -> Result<(), String> {
         let worktree = self.worktree.lock().map_err(|e| e.to_string())?;
-        let files = worktree.as_ref().ok_or("a memory source has no worktree")?;
+        let files = worktree.as_ref().ok_or(NO_WORKTREE)?;
         let unreadable = self.unreadable.lock().map_err(|e| e.to_string())?;
         for path in paths {
             match files.get(*path) {

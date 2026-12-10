@@ -879,7 +879,8 @@ never answers as an empty "no hit".
 
 Freshness has this one mechanism, the label; no hit carries its own. A reader that cannot tell
 whether a code hit is stale does not serve it, and the combined lookup's text half still answers
-for the code.
+for the code, unless git cannot list the tree's files, when the text section states why it did
+not answer.
 
 `rigger graph --show` has no drift heal and no stale note: it bounds a shown body at the node's
 own line. A differing file's nodes are read from W (the overlay), and every code-half node is
@@ -1013,7 +1014,7 @@ median on this repository's tree when the code half was settled (section 4.5).
 |---|---|---|---|
 | open + honesty check | read ~22 MB, crc, two git calls (three where discovery asks git, four where the configuration includes a file) | inside the budgets below | |
 | `--around <entity>`, `--show <entity>` | binary searches in the settled code half; a `--show` miss builds the name index and searches it | < 50 ms | 20 to 35 ms |
-| `--lookup <term>` | the name index, each entity reached with its callees and referrers, the text and prose scans | < 250 ms | 94 to 173 ms |
+| `--lookup <term>` | the name index, each entity reached with its callees and referrers, in a checkout the two git listings the text scan reads (`ls-files --cached` and the untracked `ls-files --others`), the text and prose scans | < 250 ms | 94 to 173 ms |
 | whole default view (dash `/api/graph`) | the product view resolved whole, its proofs read from PROOFS | < 150 ms | 52 ms |
 | whole view with tests (`tests=include`) | every mention resolved whole | < 300 ms | 168 ms |
 | whole view at a non-default grain (`lens=code&resolution=2`) | the default view plus groupings on demand | < 300 ms | 62 ms |
@@ -1058,6 +1059,8 @@ pub trait TreeSource {
     fn read_worktree(&self, worktree: &Path, paths: &[&str],
         sink: &mut dyn FnMut(&str, &[u8])) -> Result<(), String>;  // a commit of W's bytes
     fn read_blobs(&self, blobs: &[String], sink: &mut dyn FnMut(&str, &[u8])) -> Result<(), String>;
+    fn text_files(&self, worktree: &Path) -> Result<Vec<String>, String>; // the files a text scan
+                                                                   // reads, path-sorted, each once
 }
 
 pub trait Extract: Send + Sync {
@@ -1082,7 +1085,7 @@ pub struct ViewFilter { pub tests: Tests }                         // default: E
 | Interface | Implementations |
 |---|---|
 | `CodeView` | `Snapshot` (rigger-store); `FactsView` (in memory: used by advance, the overlay and tests); `Overlay` (section 13) |
-| `TreeSource` | `GitTreeSource` (rigger-worktree-git, every git it starts itself with `--no-optional-locks`: `ls-tree`, `diff --raw` over a copy of the worktree's index (6.1), whose modes class each path as a regular file or not, so a symlink or submodule, which a tree's listing never holds, is no difference; `ls-files --others --exclude-standard -- :/`, the whole worktree's untracked files from any directory of it; `cat-file --batch` through the existing `BlobBatch`; a worktree file's bytes read as a regular file, never through a symlink); `DirTreeSource` (rigger-store: walks the directory with the one scoped walk, `rigger_store::walk::walk_scoped`, which the grounder walks with too, and hashes each file with FNV, for a project with no git, so `rigger graph build` outside a repository keeps working; it holds the last head's listing only, so a long-lived reader holds one listing) |
+| `TreeSource` | `GitTreeSource` (rigger-worktree-git, every git it starts itself with `--no-optional-locks`: `ls-tree`, `diff --raw` over a copy of the worktree's index (6.1), whose modes class each path as a regular file or not, so a symlink or submodule, which a tree's listing never holds, is no difference; `ls-files --others --exclude-standard -- :/`, the whole worktree's untracked files from any directory of it; `ls-files --cached -- :/` beside that untracked listing for `text_files`, which keeps every path the index holds and an untracked one only when `in_scope` keeps it, each a regular file in the worktree; `cat-file --batch` through the existing `BlobBatch`; a worktree file's bytes read as a regular file, never through a symlink); `DirTreeSource` (rigger-store: walks the directory with the one scoped walk, `rigger_store::walk::walk_scoped`, which the grounder walks with too, and hashes each file with FNV, for a project with no git, so `rigger graph build` outside a repository keeps working; it holds the last head's listing only, so a long-lived reader holds one listing) |
 | `Extract` | `FactsExtractor` (rigger-grounder `facts.rs`, over the existing symbol, design and workflow extractors; its `doc_text` strips a Rust doc span's lines to their comment text, gives a C# span the text of its `///` lines with their XML tags removed, gives a Python span its docstring's body, its parts joined, dedented, and gives any other language the lines trimmed); `ProjectExtractor` (beside it, the one the store's openers compose: `FactsExtractor` under the extractors the project's workflow declares, its fingerprint `FactsExtractor`'s with none and carrying the declaration's digest with any, its `doc_text` `FactsExtractor`'s; each declared extractor's command runs as one session, started at the project's root on the first file it reads and closed when a file's answer fails, the next file starting a new one, or when the `ProjectExtractor` is dropped) |
 | `Group` | `ProductionGroupings` (rigger-domain, over the existing community and concept algorithms) |
 | `SourceLines` | `WorktreeLines` (rigger-store `code/worktree_lines.rs`: each file read through std at its path under the reader's worktree, its bytes read as UTF-8 with each invalid sequence as U+FFFD) |

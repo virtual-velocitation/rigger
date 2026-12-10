@@ -10,7 +10,7 @@ use super::graph::{Answered, Entity, ReferrerSite, Site, TermGraph};
 #[cfg(feature = "symbols")]
 use super::normalise;
 use super::prose::{ProseHit, ProseIndex, Ranked};
-use super::text::{self, TermText, TextHit};
+use super::text::{self, Scanned, TermText, TextHit};
 use super::{words, Lookup, TreeLookup};
 use crate::contextgraph::{
     CallGraph, CallNode, Candidate, ContextGraph, Direction, Error, Graph, Located, Node, Referrer,
@@ -20,8 +20,11 @@ use crate::contextgraph::{
 use crate::contextgraph::{
     KIND_CODE_ENTITY, KIND_COMMUNITY, KIND_DESIGN_DOC, KIND_FILE, REFERRER_LABELS,
 };
-use rigger_domain::code_view::{Compared, Tests};
+use crate::text_scan_fixtures::{skip_line, utf16le_with_bom};
+use rigger_domain::code_view::{Compared, Tests, TreeSource};
 use rigger_domain::composed::Label;
+use rigger_store::code::doubles::MemSource;
+use rigger_store::code::DirTreeSource;
 
 /// The label [`Held`] answers under: it describes `c1` and withholds nothing.
 fn held_label() -> Label {
@@ -286,19 +289,43 @@ crate::test_cases! {
 
 // --- the text half -------------------------------------------------------------------------
 
-/// The text scan of a tree holding `files` for `terms`: each term's (file, line) hits and match
-/// count.
+/// The tree source of the directory at `root`, which has no git.
+fn on_disk(root: &Path) -> Box<dyn TreeSource + Send + Sync> {
+    Box::new(DirTreeSource::new(root))
+}
+
+/// The files a directory's tree source lists at `root` for a text scan.
+fn tree_listing(root: &Path) -> Vec<String> {
+    on_disk(root).text_files(root).unwrap()
+}
+
+/// A scan's answer of `terms`, with no file it could not search whole.
+fn scanned(terms: Vec<TermText>) -> Scanned {
+    Scanned {
+        terms,
+        binary: 0,
+        unreadable: 0,
+    }
+}
+
+/// The (file, line) of each of `found`'s hits.
+fn hit_lines(found: &TermText) -> Vec<(String, u64)> {
+    found
+        .hits
+        .iter()
+        .map(|h| (h.file.clone(), h.line))
+        .collect()
+}
+
+/// The text scan of a tree holding `files`, over the files its directory source lists, for
+/// `terms`: each term's (file, line) hits and match count.
 fn scans(files: &[(&str, &str)], terms: &[&str], expected: &[(&[(&str, u64)], usize)]) {
     let dir = tree(files);
-    let found = text::scan(dir.path(), terms).unwrap();
+    let found = text::scan(dir.path(), &tree_listing(dir.path()), terms).unwrap();
     let got: Vec<(Vec<(String, u64)>, usize)> = found
+        .terms
         .iter()
-        .map(|t| {
-            (
-                t.hits.iter().map(|h| (h.file.clone(), h.line)).collect(),
-                t.matched,
-            )
-        })
+        .map(|t| (hit_lines(t), t.matched))
         .collect();
     let want: Vec<(Vec<(String, u64)>, usize)> = expected
         .iter()
@@ -334,9 +361,96 @@ fn a_term_keeps_at_most_the_total_lines_across_its_files() {
         .map(|(f, b)| (f.as_str(), b.as_str()))
         .collect();
     let dir = tree(&refs);
-    let found = text::scan(dir.path(), &["alpha"]).unwrap();
-    assert_eq!(found[0].hits.len(), TEXT_TOTAL);
-    assert_eq!(found[0].matched, TEXT_TOTAL + 5);
+    let found = text::scan(dir.path(), &tree_listing(dir.path()), &["alpha"]).unwrap();
+    assert_eq!(found.terms[0].hits.len(), TEXT_TOTAL);
+    assert_eq!(found.terms[0].matched, TEXT_TOTAL + 5);
+}
+
+/// A scan row: the listing handed to the scan, the terms, the first term's (file, line) hits, the
+/// binary and unreadable counts, and the text section's line after its scope line.
+type ListingRow<'a> = (
+    &'a [&'a str],
+    &'a [&'a str],
+    &'a [(&'a str, u64)],
+    usize,
+    usize,
+    &'a str,
+);
+
+/// The text scan reads the listing it is handed, in its order, and no other file, and counts the
+/// listed files it cannot search whole: over a root holding `a.rs` and `left.rs`, each with
+/// `alpha`, `b.bin` holding `alpha` then a NUL byte, `u16.txt` holding `alpha` as UTF-16LE text
+/// after its byte-order mark, a directory `d`, and on Unix a symlink `ln` to a directory outside
+/// the root whose `f.rs` holds `alpha`, a listing answers the lines of `a.rs`, `left.rs` and
+/// `u16.txt` it names, in its own order. A listed path no file holds and one under the regular
+/// file `a.rs` left the tree after the listing, and one behind a symlinked directory is read
+/// through no symlink: each is passed over uncounted and the scan does not fail. `b.bin` answers
+/// no line and counts binary once whatever the number of terms, `d` counts unreadable, each count
+/// stands alone, and the text section states both counts on the line after its scope line only
+/// when one is nonzero.
+#[test]
+fn a_scan_reads_the_listed_files_alone() {
+    let dir = tree(&[
+        ("a.rs", "alpha\n"),
+        ("left.rs", "alpha\n"),
+        ("b.bin", "alpha\0"),
+    ]);
+    std::fs::write(dir.path().join("u16.txt"), utf16le_with_bom("alpha\n")).unwrap();
+    std::fs::create_dir(dir.path().join("d")).unwrap();
+    #[cfg(unix)]
+    let outside = tree(&[("f.rs", "alpha\n")]);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(outside.path(), dir.path().join("ln")).unwrap();
+    let (binary_alone, unreadable_alone) = (skip_line(1, 0), skip_line(0, 1));
+    let two_terms: &[&str] = &["alpha", "Alpha"];
+    // (the listing, the terms, the first term's (file, line) hits, binary, unreadable, the line
+    // after the scope line)
+    let rows: &[ListingRow] = &[
+        (&["a.rs"], &["alpha"], &[("a.rs", 1)], 0, 0, ""),
+        (
+            &["left.rs", "a.rs"],
+            &["alpha"],
+            &[("left.rs", 1), ("a.rs", 1)],
+            0,
+            0,
+            "",
+        ),
+        (&["a.rs", "gone.rs"], &["alpha"], &[("a.rs", 1)], 0, 0, ""),
+        (&["a.rs", "a.rs/x"], &["alpha"], &[("a.rs", 1)], 0, 0, ""),
+        #[cfg(unix)]
+        (&["a.rs", "ln/f.rs"], &["alpha"], &[("a.rs", 1)], 0, 0, ""),
+        (
+            &["a.rs", "b.bin", "d", "gone.rs", "u16.txt"],
+            &["alpha"],
+            &[("a.rs", 1), ("u16.txt", 1)],
+            1,
+            1,
+            "not searched whole: 1 binary (the search stopped at a NUL byte), 1 unreadable",
+        ),
+        (&["b.bin"], two_terms, &[], 1, 0, binary_alone.as_str()),
+        (&["d"], two_terms, &[], 0, 1, unreadable_alone.as_str()),
+    ];
+    for (listing, terms, hits, binary, unreadable, skip) in rows {
+        let files: Vec<String> = listing.iter().map(|f| f.to_string()).collect();
+        let found = text::scan(dir.path(), &files, terms).unwrap();
+        let want: Vec<(String, u64)> = hits.iter().map(|(f, l)| (f.to_string(), *l)).collect();
+        assert_eq!(
+            (
+                hit_lines(&found.terms[0]),
+                found.terms[0].matched,
+                found.binary,
+                found.unreadable
+            ),
+            (want, hits.len(), *binary, *unreadable),
+            "the scan of {listing:?} for {terms:?}"
+        );
+        let reply = budget::reply(terms, Err("x".into()), Ok(found), Err("x".into()));
+        assert_eq!(
+            section(&reply, "text").lines().nth(1),
+            Some(*skip),
+            "the text section's line after its scope line for {listing:?}"
+        );
+    }
 }
 
 // --- the prose half ------------------------------------------------------------------------
@@ -628,7 +742,7 @@ type OverlaidCase<'a> = (&'a str, &'a [&'a str], &'a [&'a str], &'a [&'a str]);
 #[test]
 fn a_file_changed_deleted_or_added_is_answered_from_the_tree_by_both_halves() {
     let (dir, records, view) = diverged();
-    let lookup = TreeLookup::new(dir.path());
+    let lookup = TreeLookup::new(dir.path(), on_disk(dir.path()));
     let cases: [OverlaidCase; 5] = [
         (
             "widget_kept",
@@ -700,7 +814,7 @@ fn a_file_changed_deleted_or_added_is_answered_from_the_tree_by_both_halves() {
 fn a_multi_term_lookup_groups_each_section_per_term() {
     let (dir, records, view) = diverged();
     let graph = composed(&records, &view, Compared::Overlaid(3));
-    let reply = TreeLookup::new(dir.path())
+    let reply = TreeLookup::new(dir.path(), on_disk(dir.path()))
         .lookup(
             &terms(&["widget_kept", "widget_added", "widget_kept"]),
             Ok(&graph),
@@ -1077,30 +1191,39 @@ fn pinned(got: &Answered, compared: Compared) {
 /// The reason a caller that could not open its graph hands the lookup in its place.
 const UNOPENED: &str = "the context graph could not be opened: disk full";
 
-/// A graph that owes its rebuild, or that the caller could not open, is handed to the lookup as
-/// the reason there is none, and still leaves the text and prose halves answering, the graph's
-/// section stating why.
+/// A half that cannot answer states why in its own section and leaves the others answering: a
+/// graph that owes its rebuild, or that the caller could not open, is handed to the lookup as the
+/// reason there is none, and a tree source that cannot list the tree's files is the text section's
+/// reason, while the prose half still ranks.
 #[test]
-fn a_graph_that_cannot_answer_still_returns_text_and_prose() {
+fn a_half_that_cannot_answer_states_why() {
     let dir = tree(&[
         ("a.rs", "fn gizmo() {}\n"),
         ("docs/a.md", "# Gizmo\nthe gizmo\n"),
     ]);
-    let cases: [(Result<&dyn ContextGraph, String>, &str); 2] = [
-        (Err(REBUILD_OWED.to_string()), REBUILD_OWED),
-        (Err(UNOPENED.to_string()), UNOPENED),
+    // (the graph's reason, the tree source, the text section's last line)
+    let cases: [(&str, Box<dyn TreeSource + Send + Sync>, &str); 3] = [
+        (REBUILD_OWED, on_disk(dir.path()), "docs/a.md:2: the gizmo"),
+        (UNOPENED, on_disk(dir.path()), "docs/a.md:2: the gizmo"),
+        (
+            UNOPENED,
+            Box::new(MemSource::default()),
+            "not answered: a memory source has no worktree",
+        ),
     ];
-    for (graph, reason) in cases {
-        let reply = TreeLookup::new(dir.path())
-            .lookup(&terms(&["gizmo"]), graph, Tests::Exclude)
+    for (reason, source, text) in cases {
+        let reply = TreeLookup::new(dir.path(), source)
+            .lookup(&terms(&["gizmo"]), Err(reason.to_string()), Tests::Exclude)
             .unwrap();
-        assert!(
-            section(&reply, "graph").contains(&format!("not answered: {reason}")),
+        assert_eq!(
+            section(&reply, "graph"),
+            format!("not answered: {reason}\n"),
             "the graph section states {reason:?}:\n{reply}"
         );
-        assert!(
-            section(&reply, "text").contains("a.rs:1: fn gizmo() {}"),
-            "{reply}"
+        assert_eq!(
+            section(&reply, "text").lines().last(),
+            Some(text),
+            "the text section ends {text:?}:\n{reply}"
         );
         assert!(
             section(&reply, "prose").contains("prose:doc docs/a.md:1"),
@@ -1119,7 +1242,7 @@ fn a_build_without_code_extraction_states_its_graph_holds_no_code() {
         nodes: vec![decision("d1", "keep the gizmo")],
         ..Held::default()
     };
-    let reply = TreeLookup::new(dir.path())
+    let reply = TreeLookup::new(dir.path(), on_disk(dir.path()))
         .lookup(&terms(&["gizmo"]), Ok(&graph), Tests::Exclude)
         .unwrap();
     assert!(
@@ -1142,7 +1265,7 @@ fn a_lookup_ranks_the_graphs_records_as_prose() {
         nodes: vec![decision("d1", "keep the gizmo in memory")],
         ..Held::default()
     };
-    let reply = TreeLookup::new(dir.path())
+    let reply = TreeLookup::new(dir.path(), on_disk(dir.path()))
         .lookup(&terms(&["gizmo"]), Ok(&graph), Tests::Exclude)
         .unwrap();
     assert!(
@@ -1156,7 +1279,7 @@ fn a_lookup_ranks_the_graphs_records_as_prose() {
 fn a_lookup_of_no_term_is_refused() {
     let dir = tree(&[]);
     for list in [&[][..], &["", "  "]] {
-        assert!(TreeLookup::new(dir.path())
+        assert!(TreeLookup::new(dir.path(), on_disk(dir.path()))
             .lookup(&terms(list), Err(UNOPENED.to_string()), Tests::Exclude)
             .is_err());
     }
@@ -1167,7 +1290,8 @@ fn a_lookup_of_no_term_is_refused() {
 /// The worst case each section can be handed for `n` terms: every term reaching the most entities,
 /// each with the longest doc, the most callees and the most referrers under two labels, each
 /// marked ambiguous (a block one term's share of the graph section still holds), the most lines
-/// kept of the longest length, and the top prose results at their longest.
+/// kept of the longest length with the largest counts of files not searched whole, and the top
+/// prose results at their longest.
 fn worst_case(n: usize) -> (Vec<String>, String) {
     let terms: Vec<String> = (0..n)
         .map(|i| format!("term_{i}_{}", "x".repeat(40)))
@@ -1228,8 +1352,18 @@ fn worst_case(n: usize) -> (Vec<String>, String) {
         matched: 900,
         records_left_out: None,
     };
+    let text = Scanned {
+        terms: text,
+        binary: usize::MAX,
+        unreadable: usize::MAX,
+    };
     let reply = budget::reply(&refs, Ok(answered(graph)), Ok(text), Ok(prose));
     (terms, reply)
+}
+
+/// The skip line of [`worst_case`]'s text section, whose counts are both the largest.
+fn worst_skip_line() -> String {
+    skip_line(usize::MAX, usize::MAX)
 }
 
 /// The worst-case reply for `n` terms stays under the limit and states each cut.
@@ -1252,8 +1386,10 @@ crate::test_cases! {
         "(+30 more)",
         "matching lines shown",
         "top 10 of 900 matching sections shown",
+        &worst_skip_line(),
     ]);
-    eight_worst_case_terms_are_bounded: worst_case_is_bounded(8, &["matching lines shown"]);
+    eight_worst_case_terms_are_bounded:
+        worst_case_is_bounded(8, &["matching lines shown", &worst_skip_line()]);
     two_hundred_terms_are_cut_whole_and_say_so: worst_case_is_bounded(200, &[
         &format!("truncated: the reply reached its {REPLY_LIMIT}-character bound"),
     ]);
@@ -1366,7 +1502,7 @@ fn a_reply_within_every_bound_is_laid_out_whole() {
     let reply = budget::reply(
         &["near", "far", "hit"],
         Ok(answered(graph)),
-        Ok(text),
+        Ok(scanned(text)),
         Ok(prose),
     );
     let expected = format!(
@@ -1391,7 +1527,7 @@ prefix match: 1 entity
   calls: b.rs b.rs::x (fn); b.rs b.rs::y (fn)
 
 ## text
-A literal, smart-case scan of your working tree as it stands, .gitignore honoured.
+A literal, smart-case scan of your working tree's regular files: those git's index holds, and those git neither holds nor ignores, outside a nested repository or submodule, whose path has no dot-named part or is .rigger/workflow.yml (with no git, those its .gitignore files keep by that path rule). No file is read through a symlink.
 
 ### near
 no line of your tree holds near
@@ -1484,7 +1620,7 @@ fn text_lines_kept(lines: usize, shown: usize) {
         hits,
         matched: lines,
     }];
-    let reply = budget::reply(&["t"], Err("x".into()), Ok(text), Err("x".into()));
+    let reply = budget::reply(&["t"], Err("x".into()), Ok(scanned(text)), Err("x".into()));
     let part = section(&reply, "text");
     assert_eq!(part.matches(":1: ").count(), shown, "{lines} lines");
     let cut = format!("truncated: {shown} of {lines} matching lines shown");
@@ -1513,7 +1649,12 @@ fn terms_share_the_text_lines_evenly_the_first_taking_the_remainder() {
             matched: 20,
         })
         .collect();
-    let reply = budget::reply(&["a", "b", "c"], Err("x".into()), Ok(text), Err("x".into()));
+    let reply = budget::reply(
+        &["a", "b", "c"],
+        Err("x".into()),
+        Ok(scanned(text)),
+        Err("x".into()),
+    );
     let shown: Vec<&str> = section(&reply, "text")
         .lines()
         .filter_map(|line| line.strip_prefix("truncated: "))
@@ -1597,7 +1738,7 @@ fn a_located_term_is_answered_with_its_doc_referrers_and_callees() {
             ..Held::default()
         },
     );
-    let reply = TreeLookup::new(dir.path())
+    let reply = TreeLookup::new(dir.path(), on_disk(dir.path()))
         .lookup(&terms(&["the-alias"]), Ok(&graph), Tests::Include)
         .unwrap();
     let expected = one_entity_section(
@@ -1710,7 +1851,7 @@ fn a_located_node_is_answered_under_its_own_kind() {
             ..Held::default()
         };
         let dir = tree(&[("a.rs", "fn a() {}\n")]);
-        let reply = TreeLookup::new(dir.path())
+        let reply = TreeLookup::new(dir.path(), on_disk(dir.path()))
             .lookup(&terms(&[id]), Ok(&graph), Tests::Exclude)
             .unwrap();
         let expected = format!("exact match: 1 entity\n{line}");
@@ -1772,7 +1913,7 @@ fn lookup_reports_test_hits_as_a_separate_count() {
             ..Held::default()
         };
         let dir = tree(&[("w.rs", "fn widget() {}\n")]);
-        let reply = TreeLookup::new(dir.path())
+        let reply = TreeLookup::new(dir.path(), on_disk(dir.path()))
             .lookup(&terms(&[term]), Ok(&graph), Tests::Exclude)
             .unwrap();
         let part = section(&reply, "graph");
@@ -1809,7 +1950,7 @@ fn a_term_reaching_more_entities_than_are_read_says_how_many_were_not() {
             ..Held::default()
         },
     );
-    let reply = TreeLookup::new(dir.path())
+    let reply = TreeLookup::new(dir.path(), on_disk(dir.path()))
         .lookup(&terms(&["dup"]), Ok(&graph), Tests::Exclude)
         .unwrap();
     let part = section(&reply, "graph");
