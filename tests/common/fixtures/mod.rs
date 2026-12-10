@@ -16,6 +16,8 @@ mod build_env;
 mod caller_sources;
 mod config;
 mod csharp_definition_sources;
+#[cfg(unix)]
+mod dir_listing;
 mod docs_overlay;
 mod events;
 mod extraction_tree;
@@ -49,6 +51,8 @@ pub use build_env::*;
 pub use caller_sources::*;
 pub use config::*;
 pub use csharp_definition_sources::*;
+#[cfg(unix)]
+pub use dir_listing::*;
 pub use docs_overlay::*;
 pub use events::*;
 pub use extraction_tree::*;

@@ -14,3 +14,9 @@ pub mod published;
 pub mod sync_dir;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod walk;
+
+/// The directory listing fixture the directory source's test shares with the root crate's tests,
+/// compiled here from the same file.
+#[cfg(all(test, unix, any(feature = "store", not(feature = "core"))))]
+#[path = "../../../tests/common/fixtures/dir_listing.rs"]
+mod dir_listing_fixtures;

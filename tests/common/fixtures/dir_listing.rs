@@ -1,0 +1,35 @@
+//! THE DIRECTORY LISTING FIXTURE: a directory with no git whose files cover each rule a
+//! directory's text listing applies, shared by the directory source's own test and the root
+//! suite that reads its listing from outside its crate. It names no crate, so every lane compiles
+//! it; it links a file, so it is mounted on Unix only.
+
+use std::path::Path;
+
+/// What a walk of a [`plant_listing_corners`] directory with no extra file visits, path-sorted
+/// byte-wise.
+pub const LISTING_CORNERS_VISITED: &[&str] = &[".rigger/workflow.yml", "notes.txt", "src/a.rs"];
+
+/// Plants under `root` `src/a.rs`, `notes.txt`, `.rigger/workflow.yml`,
+/// `.github/workflows/ci.yml`, `.env`, a `.gitignore` naming `out/`, `out/x`, `link.txt` (a
+/// symlink to `notes.txt`) and each `extra` file, every file holding its own path: the walk
+/// visits no dot-named path but the workflow definition, nothing the `.gitignore` names and no
+/// symlink.
+pub fn plant_listing_corners(root: &Path, extra: &[&str]) {
+    let files = [
+        "src/a.rs",
+        "notes.txt",
+        ".rigger/workflow.yml",
+        ".github/workflows/ci.yml",
+        ".env",
+        "out/x",
+    ];
+    for file in files.iter().chain(extra) {
+        let path = root.join(file);
+        std::fs::create_dir_all(path.parent().expect("a file sits in a directory"))
+            .expect("create the file's directory");
+        std::fs::write(&path, file.as_bytes()).expect("write the file");
+    }
+    std::fs::write(root.join(".gitignore"), b"out/\n").expect("write .gitignore");
+    std::os::unix::fs::symlink(root.join("notes.txt"), root.join("link.txt"))
+        .expect("link to notes.txt");
+}

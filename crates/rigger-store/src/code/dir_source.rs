@@ -215,6 +215,7 @@ impl TreeSource for DirTreeSource {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::dir_listing_fixtures::{plant_listing_corners, LISTING_CORNERS_VISITED};
     use std::os::unix::fs::{symlink, PermissionsExt};
     use std::sync::mpsc;
     use std::time::Duration;
@@ -314,13 +315,13 @@ mod tests {
                 name: "a source over the directory",
                 source_elsewhere: false,
                 extra: &[],
-                listed: &[".rigger/workflow.yml", "notes.txt", "src/a.rs"],
+                listed: LISTING_CORNERS_VISITED,
             },
             Row {
                 name: "a source over another directory",
                 source_elsewhere: true,
                 extra: &[],
-                listed: &[".rigger/workflow.yml", "notes.txt", "src/a.rs"],
+                listed: LISTING_CORNERS_VISITED,
             },
             Row {
                 name: "a file the walk visits after a directory it sorts before",
@@ -331,23 +332,7 @@ mod tests {
         ];
         for row in rows {
             let root = tempfile::tempdir().expect("tempdir");
-            let files = [
-                "src/a.rs",
-                "notes.txt",
-                ".rigger/workflow.yml",
-                ".github/workflows/ci.yml",
-                ".env",
-                "out/x",
-            ];
-            for file in files.iter().chain(row.extra) {
-                let path = root.path().join(file);
-                std::fs::create_dir_all(path.parent().expect("a file sits in a directory"))
-                    .expect("create the file's directory");
-                std::fs::write(&path, file.as_bytes()).expect("write the file");
-            }
-            std::fs::write(root.path().join(".gitignore"), b"out/\n").expect("write .gitignore");
-            symlink(root.path().join("notes.txt"), root.path().join("link.txt"))
-                .expect("link to notes.txt");
+            plant_listing_corners(root.path(), row.extra);
             let elsewhere = tempfile::tempdir().expect("tempdir");
             let source = DirTreeSource::new(if row.source_elsewhere {
                 elsewhere.path()
