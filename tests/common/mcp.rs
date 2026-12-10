@@ -192,6 +192,14 @@ impl McpSession {
     }
 }
 
+/// The node ids of a `rigger_graph` `around` answer ([`McpSession::graph_tool`]), in the order
+/// it lists its nodes.
+pub fn node_ids(answer: &serde_json::Value) -> Vec<&str> {
+    (answer["nodes"].as_array().into_iter().flatten())
+        .filter_map(|n| n["id"].as_str())
+        .collect()
+}
+
 /// What [`peer_surfaces`] returns when both surfaces list exactly `lines`.
 pub fn peer_listing(lines: &[&str]) -> (String, serde_json::Value) {
     (

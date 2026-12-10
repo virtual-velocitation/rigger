@@ -30,7 +30,7 @@ use crate::common;
 use common::cli::run_rigger;
 use common::git::run_git;
 #[cfg(feature = "symbols")]
-use common::mcp::McpSession;
+use common::mcp::{node_ids, McpSession};
 
 /// `git init` plus one real commit under `root` - a bare `git init` has no commit for `git
 /// worktree add -b <new-branch>` to branch from.
@@ -102,20 +102,6 @@ fn owning_graph_with_relocated_worktree(root: &Path, worktree: &Path, branch: &s
         "stages: []\n",
     )
     .expect("write the worktree's workflow");
-}
-
-/// The node ids of a `rigger_graph` `around` answer.
-#[cfg(feature = "symbols")]
-fn node_ids(around: &serde_json::Value) -> Vec<String> {
-    around["nodes"]
-        .as_array()
-        .map(|nodes| {
-            nodes
-                .iter()
-                .filter_map(|n| n["id"].as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 /// Every `DecisionMade` payload recorded in `root`'s real store, read back through a FRESH
@@ -240,7 +226,7 @@ fn rigger_mcp_spawn_from_a_relocated_worktree_serves_and_folds_into_the_owning_r
     );
     let around = mcp.graph_tool(serde_json::json!({"around": "a.rs"}));
     assert!(
-        node_ids(&around).contains(&"a.rs::alpha".to_string()),
+        node_ids(&around).contains(&"a.rs::alpha"),
         "rigger_graph around from the worktree must answer the owning graph's neighbourhood; \
          got:\n{around}"
     );

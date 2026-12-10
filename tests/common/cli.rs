@@ -475,16 +475,23 @@ pub fn graph_ok(root: &Path, args: &[&str]) -> String {
     past_label(&run_rigger_ok(root, args))
 }
 
-/// A graph answer's stdout past the honesty label block that heads it (6.1): the label, which
-/// `around_prints_the_label_first` pins, and the hidden-test line placed under it when the tests
-/// filter hid tests proving the answer, which `around_and_show_count_the_hidden_tests_proving_what_they_show`
-/// pins.
-pub fn past_label(out: &str) -> String {
+/// A graph answer's stdout split at the end of its first line: the honesty label (6.1), asserted
+/// to open with `describes `, and everything under it.
+pub fn label_and_answer(out: &str) -> (&str, &str) {
     let (label, answer) = out.split_once('\n').unwrap_or((out, ""));
     assert!(
         label.starts_with("describes "),
         "a graph answer opens with its honesty label; stdout:\n{out}"
     );
+    (label, answer)
+}
+
+/// A graph answer's stdout past the honesty label block that heads it (6.1): the label, which
+/// `around_prints_the_label_first` pins, and the hidden-test line placed under it when the tests
+/// filter hid tests proving the answer, which `around_and_show_count_the_hidden_tests_proving_what_they_show`
+/// pins.
+pub fn past_label(out: &str) -> String {
+    let answer = label_and_answer(out).1;
     let (first, rest) = answer.split_once('\n').unwrap_or((answer, ""));
     let counted = first
         .split_once(' ')

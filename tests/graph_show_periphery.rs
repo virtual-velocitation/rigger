@@ -133,6 +133,52 @@ fn graph_show_a_miss_names_what_the_term_is_nearest_to() {
     }
 }
 
+/// The `k.rs` of spec 152's `--around` trees: the struct `K` whose one method is `k.rs::K::keep`.
+#[cfg(feature = "symbols")]
+const K_RS: &str = "struct K {}\nimpl K { fn keep(&self) {} }\n";
+
+/// A project with an event log whose committed tree holds `files`, each (root-relative path,
+/// text): the tree a spec 152 `--around` face walks.
+#[cfg(feature = "symbols")]
+fn around_project(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let dir = temp_project();
+    common::cli::init_event_log(dir.path());
+    common::fixtures::write_files(dir.path(), files);
+    common::fixtures::commit_tree(dir.path());
+    dir
+}
+
+/// The `candidates` a `rigger_graph` answer lists for `cands`, each (id, file), in their order.
+#[cfg(feature = "symbols")]
+fn candidates_json(cands: &[(&str, &str)]) -> serde_json::Value {
+    (cands.iter())
+        .map(|(id, file)| serde_json::json!({"id": id, "file": file}))
+        .collect()
+}
+
+/// Spec 152's NO SITE probe over `rows`, each (the term, the lines `rigger graph --around` prints
+/// under its label, the `rigger_graph` tool's `around` answer but for its label): in `root` the
+/// CLI's around of each term prints those lines under its label, and an MCP client's around of it
+/// answers that tool answer under the same label.
+#[cfg(feature = "symbols")]
+fn assert_around_answers(root: &std::path::Path, rows: Vec<(&str, Vec<&str>, serde_json::Value)>) {
+    let mut mcp = common::mcp::McpSession::start(root);
+    for (term, under_label, mut tool) in rows {
+        let out = common::cli::run_rigger_ok(root, &["graph", "--around", term]);
+        let (label, rest) = common::cli::label_and_answer(&out);
+        tool["label"] = serde_json::json!(label);
+        assert_eq!(
+            (
+                rest.lines().collect::<Vec<_>>(),
+                mcp.graph_tool(serde_json::json!({"around": term}))
+            ),
+            (under_label, tool),
+            "{term}: around answers show's not-found under the label on both surfaces"
+        );
+    }
+    mcp.finish_cleanly();
+}
+
 /// ONE face of `--around` (spec 152, A TERM WITH ONE SITE IS WALKED FROM IT): GIVEN a built tree
 /// whose one definition named `keep` is the method `k.rs::K::keep`, WHEN the operator runs `rigger
 /// graph --around keep --depth 0` and an MCP client calls `rigger_graph` with `around` `keep` at
@@ -141,15 +187,8 @@ fn graph_show_a_miss_names_what_the_term_is_nearest_to() {
 #[cfg(feature = "symbols")]
 #[test]
 fn graph_around_a_term_with_one_site_walks_from_it() {
-    let dir = temp_project();
+    let dir = around_project(&[("k.rs", K_RS)]);
     let root = dir.path();
-    common::cli::init_event_log(root);
-    std::fs::write(
-        root.join("k.rs"),
-        "struct K {}\nimpl K { fn keep(&self) {} }\n",
-    )
-    .unwrap();
-    common::fixtures::commit_tree(root);
     let (out, err, ok) = run_around(root, "keep", 0);
     let mut mcp = common::mcp::McpSession::start(root);
     let answer = mcp.graph_tool(serde_json::json!({"around": "keep", "depth": 0}));
@@ -164,11 +203,12 @@ fn graph_around_a_term_with_one_site_walks_from_it() {
         ],
         "the CLI walks the one definition `keep` names"
     );
-    let ids: Vec<&str> = (answer["nodes"].as_array().into_iter().flatten())
-        .filter_map(|n| n["id"].as_str())
-        .collect();
     assert_eq!(
-        (&answer["status"], &answer["seed"], ids),
+        (
+            &answer["status"],
+            &answer["seed"],
+            common::mcp::node_ids(&answer)
+        ),
         (
             &serde_json::json!("one"),
             &serde_json::json!("k.rs::K::keep"),
@@ -187,16 +227,8 @@ fn graph_around_a_term_with_one_site_walks_from_it() {
 #[cfg(feature = "symbols")]
 #[test]
 fn graph_around_a_term_with_many_sites_answers_its_candidates() {
-    let dir = temp_project();
+    let dir = around_project(&[("k.rs", K_RS), ("j.rs", "fn keep() {}\n")]);
     let root = dir.path();
-    common::cli::init_event_log(root);
-    std::fs::write(
-        root.join("k.rs"),
-        "struct K {}\nimpl K { fn keep(&self) {} }\n",
-    )
-    .unwrap();
-    std::fs::write(root.join("j.rs"), "fn keep() {}\n").unwrap();
-    common::fixtures::commit_tree(root);
     let out = common::cli::graph_ok(root, &["graph", "--around", "keep"]);
     let mut mcp = common::mcp::McpSession::start(root);
     let around = mcp.graph_tool(serde_json::json!({"around": "keep"}));
@@ -211,10 +243,7 @@ fn graph_around_a_term_with_many_sites_answers_its_candidates() {
     );
     assert_eq!(
         show["candidates"],
-        serde_json::json!([
-            {"id": "j.rs::keep", "file": "j.rs"},
-            {"id": "k.rs::K::keep", "file": "k.rs"},
-        ]),
+        candidates_json(&cands),
         "fixture sanity: the tool's show lists both definitions; show: {show}"
     );
     assert_eq!(
@@ -245,15 +274,12 @@ fn graph_around_a_term_with_many_sites_answers_its_candidates() {
 #[cfg(feature = "symbols")]
 #[test]
 fn graph_around_a_term_with_many_sites_counts_the_tests_show_hides() {
-    let dir = temp_project();
+    let dir = around_project(&[
+        ("a.rs", "fn keep() {}\n"),
+        ("b.rs", "fn keep() {}\n"),
+        ("tests/t.rs", "#[test]\nfn keep() {}\n"),
+    ]);
     let root = dir.path();
-    common::cli::init_event_log(root);
-    for file in ["a.rs", "b.rs"] {
-        std::fs::write(root.join(file), "fn keep() {}\n").unwrap();
-    }
-    std::fs::create_dir(root.join("tests")).unwrap();
-    std::fs::write(root.join("tests/t.rs"), "#[test]\nfn keep() {}\n").unwrap();
-    common::fixtures::commit_tree(root);
     let products = [("a.rs::keep", "a.rs"), ("b.rs::keep", "b.rs")];
     let with_test = [products[0], products[1], ("tests/t.rs::keep", "tests/t.rs")];
     // (the tests filter, the test hits it hides, the candidates it lists)
@@ -269,18 +295,15 @@ fn graph_around_a_term_with_many_sites_counts_the_tests_show_hides() {
             let args = [&["graph", flag.as_str(), "keep"][..], &filter[..]].concat();
             common::cli::run_rigger_ok(root, &args)
         });
-        let label = show_out.lines().next().unwrap_or_default().to_string();
+        let label = common::cli::label_and_answer(&show_out).0.to_string();
         let counted =
             rigger::code_view::tests_hidden_line(hidden).map_or(String::new(), |l| l + "\n");
         assert_eq!(
-            (label.starts_with("describes "), [around_out, show_out]),
-            (
-                true,
-                ["around", "show"].map(|verb| format!(
-                    "{label}\n{counted}{}",
-                    common::cli::ambiguous_answer(verb, "keep", cands)
-                ))
-            ),
+            [around_out, show_out],
+            ["around", "show"].map(|verb| format!(
+                "{label}\n{counted}{}",
+                common::cli::ambiguous_answer(verb, "keep", cands)
+            )),
             "{tests:?}: around prints show's label, hidden-tests line and candidates, under `around`"
         );
         let [around, show] = ["around", "show"].map(|verb| {
@@ -294,9 +317,6 @@ fn graph_around_a_term_with_many_sites_counts_the_tests_show_hides() {
         let mut walked_nothing = show.clone();
         walked_nothing["nodes"] = serde_json::json!([]);
         walked_nothing["edges"] = serde_json::json!([]);
-        let listed: Vec<_> = (cands.iter())
-            .map(|(id, file)| serde_json::json!({"id": id, "file": file}))
-            .collect();
         assert_eq!(
             (
                 &show["status"],
@@ -306,7 +326,7 @@ fn graph_around_a_term_with_many_sites_counts_the_tests_show_hides() {
             ),
             (
                 &serde_json::json!("many"),
-                &serde_json::json!(listed),
+                &candidates_json(cands),
                 &serde_json::json!(hidden),
                 &walked_nothing
             ),
@@ -327,16 +347,13 @@ fn graph_around_a_term_with_many_sites_counts_the_tests_show_hides() {
 #[cfg(feature = "symbols")]
 #[test]
 fn graph_around_a_term_with_no_site_answers_not_found() {
-    let dir = temp_project();
-    let root = dir.path();
-    common::cli::init_event_log(root);
-    std::fs::write(root.join("a.rs"), "fn alpha() {}\n").unwrap();
-    std::fs::create_dir(root.join("tests")).unwrap();
-    std::fs::write(root.join("tests/t.rs"), "#[test]\nfn only_tested() {}\n").unwrap();
-    common::fixtures::commit_tree(root);
+    let dir = around_project(&[
+        ("a.rs", "fn alpha() {}\n"),
+        ("tests/t.rs", "#[test]\nfn only_tested() {}\n"),
+    ]);
     let hidden = rigger::code_view::tests_hidden_line(1).unwrap();
     // (the term, the lines under the label, the tool's answer but for its label)
-    let cases = [
+    let cases = vec![
         (
             "alpga",
             vec![
@@ -357,23 +374,7 @@ fn graph_around_a_term_with_no_site_answers_not_found() {
             serde_json::json!({"status": "none", "tests_hidden": 1, "nodes": [], "edges": []}),
         ),
     ];
-    let mut mcp = common::mcp::McpSession::start(root);
-    for (term, under_label, mut tool) in cases {
-        let out = common::cli::run_rigger_ok(root, &["graph", "--around", term]);
-        let (label, rest) = out.split_once('\n').unwrap_or((out.as_str(), ""));
-        let answer = mcp.graph_tool(serde_json::json!({"around": term}));
-        tool["label"] = serde_json::json!(label);
-        assert_eq!(
-            (
-                label.starts_with("describes "),
-                rest.lines().collect::<Vec<_>>(),
-                answer
-            ),
-            (true, under_label, tool),
-            "{term}: around answers show's not-found under the label on both surfaces"
-        );
-    }
-    mcp.finish_cleanly();
+    assert_around_answers(dir.path(), cases);
 }
 
 /// NONE face of `--around` an alias (spec 152, AN EMPTY WALK): GIVEN a built tree holding the
@@ -387,13 +388,11 @@ fn graph_around_a_term_with_no_site_answers_not_found() {
 #[cfg(feature = "symbols")]
 #[test]
 fn graph_around_an_alias_with_no_site_counts_its_ids_hidden_tests_and_names_the_alias() {
-    let dir = temp_project();
+    let dir = around_project(&[
+        ("b.rs", "fn beta() {}\n"),
+        ("tests/u.rs", "#[test]\nfn proven() {}\n"),
+    ]);
     let root = dir.path();
-    common::cli::init_event_log(root);
-    std::fs::write(root.join("b.rs"), "fn beta() {}\n").unwrap();
-    std::fs::create_dir(root.join("tests")).unwrap();
-    std::fs::write(root.join("tests/u.rs"), "#[test]\nfn proven() {}\n").unwrap();
-    common::fixtures::commit_tree(root);
     drop(common::cli::open_graph(root));
     let hidden = rigger::code_view::tests_hidden_line(1).unwrap();
     // (the alias, its canonical id, the lines under the label, the tool's answer but for its label)
@@ -423,30 +422,10 @@ fn graph_around_an_alias_with_no_site_counts_its_ids_hidden_tests_and_names_the_
     for (alias, canonical, ..) in &cases {
         common::cli::define_alias(root, alias, canonical);
     }
-    let mut mcp = common::mcp::McpSession::start(root);
-    let (mut answered, mut expected) = (Vec::new(), Vec::new());
-    for (alias, _, under_label, mut tool) in cases {
-        let out = common::cli::run_rigger_ok(root, &["graph", "--around", alias]);
-        let (label, rest) = out.split_once('\n').unwrap_or((out.as_str(), ""));
-        tool["label"] = serde_json::json!(label);
-        answered.push((
-            alias,
-            label.starts_with("describes "),
-            rest.lines().map(str::to_string).collect::<Vec<_>>(),
-            mcp.graph_tool(serde_json::json!({"around": alias})),
-        ));
-        expected.push((
-            alias,
-            true,
-            under_label.into_iter().map(str::to_string).collect(),
-            tool,
-        ));
-    }
-    mcp.finish_cleanly();
-    assert_eq!(
-        answered, expected,
-        "an alias whose walk holds no node counts its id's hidden tests and names the alias as typed"
-    );
+    let rows = (cases.into_iter())
+        .map(|(alias, _, under_label, tool)| (alias, under_label, tool))
+        .collect();
+    assert_around_answers(root, rows);
 }
 
 /// DEGRADE face at a stored definition: GIVEN a `graph.db` whose record half holds a named code
@@ -527,7 +506,6 @@ fn graph_around_a_file_lists_its_members_and_a_member_its_file_with_no_contains(
     let dir = temp_project();
     let root = dir.path();
     drop(planted_graph(root, &member_graph()));
-    common::cli::init_event_log(root);
     let printed = |seed: &str, depth: i64, nodes: &[(&str, &str)]| {
         let mut out = format!("subgraph around {seed:?} (depth {depth}):\n");
         for (id, kind) in nodes {
@@ -573,21 +551,16 @@ fn graph_around_a_file_lists_its_members_and_a_member_its_file_with_no_contains(
             "--around {seed} at depth {depth}"
         );
     }
+    common::cli::init_event_log(root);
     let mut mcp = common::mcp::McpSession::start(root);
     let tool = mcp.around_answer(file_half(FILELESS_MEMBER));
     mcp.finish_cleanly();
     assert_eq!(
-        (
-            &tool["status"],
-            &tool["seed"],
-            &tool["nodes"][0]["id"],
-            tool["nodes"].as_array().map(Vec::len)
-        ),
+        (&tool["status"], &tool["seed"], common::mcp::node_ids(&tool)),
         (
             &serde_json::json!("one"),
             &serde_json::json!(file_half(FILELESS_MEMBER)),
-            &serde_json::json!(FILELESS_MEMBER),
-            Some(1)
+            vec![FILELESS_MEMBER]
         ),
         "the tool walks the path no node holds as typed and names it as its seed; answer: {tool}"
     );

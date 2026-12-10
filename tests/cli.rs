@@ -32111,9 +32111,7 @@ fn graph_around_an_alias_walks_its_canonical_id_on_both_surfaces() {
     mcp.finish_cleanly();
     let (out, err, ok) = run_around(root, GOVERNED_ALIAS, 1);
 
-    let mut ids: Vec<&str> = (answer["nodes"].as_array().into_iter().flatten())
-        .filter_map(|n| n["id"].as_str())
-        .collect();
+    let mut ids = common::mcp::node_ids(&answer);
     ids.sort_unstable();
     assert_eq!(
         (&answer["seed"], ids),
