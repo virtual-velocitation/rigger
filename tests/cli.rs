@@ -16840,6 +16840,7 @@ fn setup_writes_a_machine_independent_gitignore_under_a_hostile_global_config() 
             ".rigger/dash.marker",
             ".rigger/dash.attempt",
             ".rigger/driver.out",
+            ".rigger/keeper.out",
             ".rigger/store.conn",
             ".rigger/store",
             ".rigger/*.bak-*",

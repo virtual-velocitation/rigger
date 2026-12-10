@@ -53,6 +53,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// The file under [`RIGGER_DIR`] a relaunched driver's stdout and stderr go to.
 pub(crate) const DRIVER_OUTPUT_FILE: &str = "driver.out";
 
+/// The file under [`RIGGER_DIR`] a session's keeper appends what its end left running to, when it
+/// could not tell its driver.
+pub(crate) const KEEPER_OUTPUT_FILE: &str = "keeper.out";
+
 /// How long a relaunch is given to take the step lock before a check reads it as never started.
 const GRACE: Duration = Duration::from_secs(30);
 /// How long a relaunched driver must live for its death to be relaunched again: a driver that
