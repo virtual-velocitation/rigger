@@ -26117,8 +26117,11 @@ fn shared_build_cache_pair(root: &str) -> (String, String) {
 /// [`scratch_root_of`] answers the root `scratch_root_from_env` resolves for them, and
 /// [`shared_build_cache_paths_of`] answers the shared build cache's pair under that same root.
 /// Spec 155, THE SITES READ THE HOME: a run whose repo is the row's resolves the same root
-/// through [`RunCtx::scratch_root`]. The repo is a directory inside one temporary directory, so the relative row's root
-/// (`<repo>/../scratch`) lands beside it; the absolute rows name a second one.
+/// through [`RunCtx::scratch_root`]. Each of the three creates the root it answers, as each site
+/// that places a directory under it relies on: the row's root with `RIGGER_TMPDIR` unset is
+/// removed before each runs, so one that only names the root fails. The repo is a directory
+/// inside one temporary directory, so the relative row's root (`<repo>/../scratch`) lands beside
+/// it; the absolute rows name a second one.
 #[test]
 fn the_scratch_root_has_one_home() {
     let parent = tempfile::tempdir().unwrap();
@@ -26135,16 +26138,32 @@ fn the_scratch_root_has_one_home() {
     for (case, workdir, repo) in rows {
         let mut cfg = Config::default();
         cfg.workflow.defaults.workdir = workdir.to_string();
+        // Inside this test's temporary directories, so removing it touches nothing else.
+        let own = crate::worktree::scratch_root_path_with(repo, workdir, None, None, None);
+        let removed = || {
+            let _ = std::fs::remove_dir(&own);
+            assert!(!Path::new(&own).exists(), "{case}: {own} is removed");
+        };
+        removed();
+        let root_of = scratch_root_of(&cfg, repo);
+        assert!(
+            Path::new(&root_of).is_dir(),
+            "{case}: scratch_root_of creates the root it answers"
+        );
         let root = crate::worktree::scratch_root_from_env(repo, workdir);
         assert_eq!(
-            scratch_root_of(&cfg, repo),
-            root,
+            root_of, root,
             "{case}: scratch_root_of answers scratch_root_from_env's root"
         );
+        removed();
         assert_eq!(
             shared_build_cache_paths_of(&cfg, repo),
             shared_build_cache_pair(&root),
             "{case}: the shared build cache's pair sits under that root"
+        );
+        assert!(
+            Path::new(&root).is_dir(),
+            "{case}: shared_build_cache_paths_of creates that root"
         );
         let st = Store::open(":memory:").unwrap();
         let driver = Stub::new();
@@ -26152,8 +26171,14 @@ fn the_scratch_root_has_one_home() {
             repo: repo.to_string(),
             ..stub_deps(&st, &driver, Vec::new())
         };
+        removed();
+        let method_root = RunCtx::for_test(&cfg, &deps).scratch_root();
+        assert!(
+            Path::new(&method_root).is_dir(),
+            "{case}: RunCtx::scratch_root creates the root it answers"
+        );
         assert_eq!(
-            RunCtx::for_test(&cfg, &deps).scratch_root(),
+            method_root,
             scratch_root_of(&cfg, &deps.repo),
             "{case}: RunCtx::scratch_root answers scratch_root_of over the run's own repo"
         );
