@@ -124,7 +124,7 @@ mod tests {
             assert_eq!(
                 produced.get(),
                 row.produced,
-                "{}: the entries produced are the kept ones and the refused one that ended the walk",
+                "{}: the entries produced are the kept ones and the refused one that ended the walk, when one did",
                 row.name
             );
         }
