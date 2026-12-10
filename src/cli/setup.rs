@@ -4284,7 +4284,7 @@ mod tests {
     /// its class, and none of the project's configuration, which stays tracked. Each row is a
     /// path and the `.gitignore` pattern git reports ignoring it, as written, or `None` for a
     /// path no rule ignores. The scratch fallback's, the playbook pool's and the keeper output's
-    /// rows are built from the names the code that writes them reads, so renaming any of them
+    /// rows are built from the constants the code reads for those paths, so renaming any of them
     /// turns its row red.
     #[test]
     fn a_new_project_ignores_riggers_runtime_files_by_class_and_keeps_its_configuration() {

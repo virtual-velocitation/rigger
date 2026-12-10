@@ -17332,8 +17332,9 @@ fn a_run_that_lands_its_own_definition_edit_relaunches_without_drift() {
 /// RIGGER STATUS PRINTS AND REMOVES THEM: over a store whose `.rigger/keeper.out` holds what
 /// session keepers left running, the readable `rigger status` prints each line on stdout where it
 /// prints the same store with nothing there, after a held run's HELD line and its detail and ahead
-/// of every other line, and removes the file, so a second status prints neither; a status inside a spawn, `--json` and `--line` take nothing and leave
-/// the file as it was; and a path no take can read is named in THE UNREAD LINE.
+/// of every other line, and removes the file, so a second status prints neither; a status inside
+/// a spawn, `--json` and `--line` take nothing and leave the file as it was; and a path no take
+/// can read is named in THE UNREAD LINE.
 #[cfg(target_os = "linux")]
 #[test]
 fn status_prints_and_removes_what_a_sessions_keeper_left_running() {

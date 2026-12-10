@@ -6,14 +6,14 @@
 //!
 //! The driver holds two pipes to the keeper, passed by descriptor number, and may hand it, ahead of
 //! them, the file it appends what its end left running to where it cannot tell its driver
-//! ([`LEFT_RUNNING`]). The keeper writes
-//! [`Record`]s on the status pipe, one a line, and reads the control pipe, which is the driver's
-//! whole say over the tree: the pipe's end, a close by the driver and the driver's death alike,
-//! asks the keeper to end the tree. A TERM to the keeper ends the tree at once, asking no member
-//! to exit first, so a sweep that sends the keeper its TERM ends the whole tree within the sweep's
-//! grace. INT, HUP and QUIT, which a terminal sends its whole foreground group, leave the keeper
-//! running, so the driver's own handling of them decides. The keeper puts `/dev/null` over its
-//! standard streams once the main holds them, so it keeps none of the session's streams open.
+//! ([`LEFT_RUNNING`]). The keeper writes [`Record`]s on the status pipe, one a line, and reads the
+//! control pipe, which is the driver's whole say over the tree: the pipe's end, a close by the
+//! driver and the driver's death alike, asks the keeper to end the tree. A TERM to the keeper ends
+//! the tree at once, asking no member to exit first, so a sweep that sends the keeper its TERM ends
+//! the whole tree within the sweep's grace. INT, HUP and QUIT, which a terminal sends its whole
+//! foreground group, leave the keeper running, so the driver's own handling of them decides. The
+//! keeper puts `/dev/null` over its standard streams once the main holds them, so it keeps none of
+//! the session's streams open.
 
 use super::{line_channel, Contain, Containment, Hold, ReapedChild, Why};
 use crate::reap::{self, EndReport, HeldApart, Identity, Leftover, END_BOUND};
@@ -1357,8 +1357,8 @@ mod tests {
         assert_eq!(asked(&args), expected, "{args:?}");
     }
 
-    /// A keep of `sh -c x` over the status descriptor 3 and the control descriptor 4, handed
-    /// `left`, as [`asked`] answers it.
+    /// A keep of `sh` run with `rest` over the status descriptor 3 and the control descriptor 4,
+    /// handed `left`, as [`asked`] answers it.
     fn a_keep<'a>(left: Option<&'a Path>, rest: &'a [OsString]) -> Asked<'a> {
         Asked::Keep {
             left,
