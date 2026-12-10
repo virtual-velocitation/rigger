@@ -1832,6 +1832,89 @@ fn each_scratch_root_from_env_reference_is_reported_by_file_and_item() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Rule 2, beside it: the run-branch naming audit
+// ---------------------------------------------------------------------------------------------
+
+/// Spec 156, ONLY THE CALLERS AND THE KEPT READERS NAME RUN_BRANCH: under `src/` the constant is
+/// named only at its definition, by the callers that hand it to the readers and by the readers
+/// kept on the current run, so a reader that names the run branch names the one it is handed.
+#[test]
+fn only_the_callers_and_the_kept_readers_name_run_branch() {
+    assert_eq!(
+        list_drift(
+            &[
+                "src/cli/mod.rs:<top level>",
+                "src/cli/run.rs:run_cli",
+                "src/cli/observe.rs:cmd_watch",
+                "src/cli/mod.rs:reap_dead_run_branch",
+                "src/cli/observe.rs:status_over",
+                "src/cli/dashboard.rs:cmd_dash",
+                "src/cli/hygiene.rs:close_landed_units",
+            ],
+            &run_branch_sites(&repo_root())
+        ),
+        (vec![], vec![]),
+        "the sites naming RUN_BRANCH differ from its callers and kept readers: hand each new site \
+         (the first set) the branch it reads as a parameter, and delete each vanished site (the \
+         second set) from this list"
+    );
+}
+
+#[test]
+fn each_run_branch_naming_is_reported_by_file_and_item() {
+    /// (case, file, its source, the sites it holds)
+    type Case = (
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static [&'static str],
+    );
+    let cases: &[Case] = &[
+        (
+            "a function in another file naming it as a value",
+            "src/cli/other.rs",
+            "fn hand() {\n    let tip = tip_of(&repo, RUN_BRANCH);\n}\n",
+            &["src/cli/other.rs:hand"],
+        ),
+        (
+            "a function naming it only inside a format string",
+            "src/cli/other.rs",
+            "fn say() {\n    eprintln!(\"landed on {RUN_BRANCH:?}\");\n}\n",
+            &["src/cli/other.rs:say"],
+        ),
+        (
+            "a function naming it only in a comment",
+            "src/cli/other.rs",
+            "fn quiet() {\n    // reads RUN_BRANCH\n    let tip = tip_of(&repo, branch);\n}\n",
+            &[],
+        ),
+        (
+            "its definition, at the top level",
+            "src/cli/mod.rs",
+            "const RUN_BRANCH: &str = \"rigger-run\";\n",
+            &["src/cli/mod.rs:<top level>"],
+        ),
+        (
+            "a string spelling it with no brace, or its value",
+            "src/cli/other.rs",
+            "fn plain() {\n    let a = \"RUN_BRANCH\";\n    let b = \"rigger-run\";\n}\n",
+            &[],
+        ),
+        (
+            "a function outside src naming it as a value",
+            "crates/rigger-conductor/src/lib.rs",
+            "fn hand() {\n    let tip = tip_of(&repo, RUN_BRANCH);\n}\n",
+            &[],
+        ),
+    ];
+    for (case, file, source, sites) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(dir.path(), file, source);
+        assert_eq!(run_branch_sites(dir.path()), site_set(sites), "{case}");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Rule 3: the principle lints carry no exemption
 // ---------------------------------------------------------------------------------------------
 
