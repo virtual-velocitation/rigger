@@ -11,8 +11,8 @@ use serde_json::{json, Value};
 
 use crate::contextgraph::query::whole_graph_degree;
 use crate::contextgraph::{
-    answer_unowed, answered_or_why, entity_site, site_fields, wired, ContextGraph, EntitySite,
-    Fold, Located, OpenGraph, RecordFold,
+    answer_unowed, answered_or_why, entity_site, site_fields, wired, Around, AroundAnswer,
+    Candidate, ContextGraph, EntitySite, Fold, Located, OpenGraph, RecordFold,
 };
 use crate::eventstore::{Event, EventStore, ExpectedRevision};
 use crate::grounder::Grounder;
@@ -572,7 +572,9 @@ impl<'a> Server<'a> {
     /// answers as text, an entity's test referrers listed only when the call's `tests` is include
     /// or only. `around` and `show` read the graph [`with_context`](Server::with_context)
     /// opens, under the call's `tests` filter - `around` serves [`crate::contextgraph::around`]
-    /// (the graph's subgraph plus the seed's callers), `show` its `locate` - and each answers its
+    /// (the graph's subgraph plus the seed's callers), or show's candidates when several
+    /// definitions answer its term and show's not-found when its walk holds no node, `show` its
+    /// `locate` - and each answers its
     /// honesty `label` (6.1) as a field. Both render a node through [`site_object`] (spec 119, SHOW
     /// IS ONE RENDERER): `show` the located site whole, `around` every node of the loaded `Graph`
     /// by [`entity_site`] at its edge count there, less the [`AROUND_OMITTED`] `summary` entry.
@@ -614,10 +616,15 @@ impl<'a> Server<'a> {
     }
 
     /// `rigger_graph`'s `show` or `around` answer from `graph`: where `show` is defined when it is
-    /// asked, else the neighbourhood within `depth` hops of `around`. Each carries `tests_hidden`:
-    /// for a show the test hits the `tests` filter hid ([`crate::contextgraph::show_tests_hidden`]),
-    /// for a neighbourhood the hidden test entities calling the nodes shown
-    /// ([`crate::contextgraph::Around::tests_hidden`]).
+    /// asked, else what [`crate::contextgraph::around_answer`] answers for `around`: the
+    /// neighbourhood within `depth` hops of the id walked, the one definition the term locates,
+    /// else the term it resolves, which the reply names as its `seed` beside `"status": "one"`.
+    /// When the term locates several definitions, `around` walks nothing and answers show's
+    /// candidates ([`many_answer`]) with empty `nodes` and `edges`. When its walk holds no node,
+    /// `around` answers show's not-found ([`none_answer`]) with empty `nodes` and `edges`. Each carries
+    /// `tests_hidden`: for a show, a candidates or a not-found answer the test hits the `tests`
+    /// filter hid ([`crate::contextgraph::show_tests_hidden`]), for a neighbourhood the hidden
+    /// test entities calling the nodes shown ([`crate::contextgraph::Around::tests_hidden`]).
     fn graph_answer(
         &self,
         graph: &dyn ContextGraph,
@@ -644,27 +651,9 @@ impl<'a> Server<'a> {
                         "note": crate::sidecar::LOGGED_SITE_NOTE,
                         "tests_hidden": tests_hidden,
                     }),
-                    None => {
-                        let mut none =
-                            json!({"label": label, "status": "none", "tests_hidden": tests_hidden});
-                        // What the term is nearest to, as the CLI's not-found note names it, when
-                        // no hidden test answers it.
-                        if tests_hidden == 0 {
-                            if let Some(near) = rigger_grounder::lookup::nearest(show, graph)
-                                .map_err(|e| e.to_string())?
-                            {
-                                none["nearest"] = json!(near);
-                            }
-                        }
-                        none
-                    }
+                    None => none_answer(graph, show, label, tests_hidden)?,
                 },
-                Located::Many(cands) => json!({
-                    "label": label,
-                    "status": "many",
-                    "candidates": cands.iter().map(|c| json!({"id": c.id, "file": c.file})).collect::<Vec<_>>(),
-                    "tests_hidden": tests_hidden,
-                }),
+                Located::Many(cands) => many_answer(label, &cands, tests_hidden),
                 Located::One(site) => json!({
                     "label": label,
                     "status": "one",
@@ -673,28 +662,51 @@ impl<'a> Server<'a> {
                 }),
             });
         }
-        let crate::contextgraph::Around {
-            graph: g,
-            tests_hidden,
-        } = crate::contextgraph::around(graph, &[around.to_string()], depth)
-            .map_err(|e| e.to_string())?;
-        // Each loaded node through the one renderer, its degree its edges in this merged graph
-        // (`whole_graph_degree` over it): no node is read a second time from the store.
-        Ok(json!({
-            "label": graph.stamp_label().to_string(),
-            "tests_hidden": tests_hidden,
-            "nodes": g
-                .nodes
-                .iter()
-                .map(|n| {
-                    site_object(
-                        &entity_site(n, whole_graph_degree(&g, &n.id)),
-                        &AROUND_OMITTED,
-                    )
-                })
-                .collect::<Vec<_>>(),
-            "edges": g.edges.iter().map(|e| json!({"from": e.from, "rel": e.rel, "to": e.to})).collect::<Vec<_>>(),
-        }))
+        let answer =
+            crate::contextgraph::around_answer(graph, around, depth).map_err(|e| e.to_string())?;
+        // The label heads the answer (6.1), counting what the reads above withheld.
+        let label = graph.stamp_label().to_string();
+        let mut walked_nothing = match answer {
+            AroundAnswer::Candidates {
+                candidates,
+                tests_hidden,
+            } => many_answer(label, &candidates, tests_hidden),
+            AroundAnswer::NotFound { tests_hidden } => {
+                none_answer(graph, around, label, tests_hidden)?
+            }
+            AroundAnswer::Walked {
+                seed,
+                around:
+                    Around {
+                        graph: g,
+                        tests_hidden,
+                    },
+                ..
+            } => {
+                // Each loaded node through the one renderer, its degree its edges in this merged
+                // graph (`whole_graph_degree` over it): no node is read a second time from the store.
+                return Ok(json!({
+                    "label": label,
+                    "status": "one",
+                    "seed": seed,
+                    "tests_hidden": tests_hidden,
+                    "nodes": g
+                        .nodes
+                        .iter()
+                        .map(|n| {
+                            site_object(
+                                &entity_site(n, whole_graph_degree(&g, &n.id)),
+                                &AROUND_OMITTED,
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                    "edges": g.edges.iter().map(|e| json!({"from": e.from, "rel": e.rel, "to": e.to})).collect::<Vec<_>>(),
+                }));
+            }
+        };
+        walked_nothing["nodes"] = json!([]);
+        walked_nothing["edges"] = json!([]);
+        Ok(walked_nothing)
     }
 
     /// The tools THIS instance advertises: the spawn-bound surface (spec 104, `--spawn <id>`)
@@ -1174,6 +1186,39 @@ fn site_object(site: &EntitySite, omitted: &[&str]) -> Value {
             .map(|(entry, value)| (entry.to_string(), value)),
     );
     Value::Object(object)
+}
+
+/// The `rigger_graph` tool's answer for a term several definitions answer, on `show` and on
+/// `around`: its honesty `label`, `"status": "many"`, the `candidates` as `id` and `file` in their
+/// order, never a guess among them, and `tests_hidden`.
+fn many_answer(label: String, cands: &[Candidate], tests_hidden: usize) -> Value {
+    json!({
+        "label": label,
+        "status": "many",
+        "candidates": cands.iter().map(|c| json!({"id": c.id, "file": c.file})).collect::<Vec<_>>(),
+        "tests_hidden": tests_hidden,
+    })
+}
+
+/// The `rigger_graph` tool's answer for a `term` no entity in `graph` answers, on `show` and on
+/// `around`: its honesty `label`, `"status": "none"` and `tests_hidden`, plus what the term is
+/// `nearest` to, as the CLI's not-found note names it, when no hidden test answers it. The label is
+/// read before `nearest` is.
+fn none_answer(
+    graph: &dyn ContextGraph,
+    term: &str,
+    label: String,
+    tests_hidden: usize,
+) -> Result<Value, ToolError> {
+    let mut none = json!({"label": label, "status": "none", "tests_hidden": tests_hidden});
+    if tests_hidden == 0 {
+        if let Some(near) =
+            rigger_grounder::lookup::nearest(term, graph).map_err(|e| e.to_string())?
+        {
+            none["nearest"] = json!(near);
+        }
+    }
+    Ok(none)
 }
 
 #[cfg(test)]

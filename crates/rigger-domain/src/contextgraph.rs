@@ -531,19 +531,21 @@ pub struct CallGraph {
 /// The resolution of a `rigger graph --show <entity>` query (spec 58, the TEXT half of lookup). A
 /// domain-owned type, so [`ContextGraph::locate`] returns the same kind of type every sibling
 /// `ContextGraph` method does, never a concrete adapter's own type:
-/// [`crate::composed::locate`] resolves the query for the show surfaces (`rigger graph --show` and `rigger_graph`'s `show`) - a full `<file>::<path>` node id,
+/// [`crate::composed::locate`] resolves the query for the show surfaces (`rigger graph --show` and
+/// `rigger_graph`'s `show`) and the around surfaces' seed - a full `<file>::<path>` node id,
 /// a bare name matched as a definition's leaf, a path by its id suffix or a flat `<file>::<name>`
-/// as a leaf in that file (spec 119, A BARE SHOW FINDS A LEAF OR PATH), where an `--around` seed is
-/// an exact id or an alias resolved to its canonical id (spec 117), never a bare name looked up by
-/// its leaf - and returns one of three honest outcomes, never a guess among candidates.
+/// as a leaf in that file (spec 119, A BARE SHOW FINDS A LEAF OR PATH), where an `--around` term
+/// is first resolved from an alias to its canonical id (spec 117) and then located the same way
+/// ([`locate_seed`]) - and returns one of three honest outcomes, never a guess among candidates.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Located {
     /// Exactly one entity resolved: its definition site and graph facts, from which the CLI reads
     /// the line-numbered body out of the working tree.
     One(EntitySite),
     /// An ambiguous query (several definitions answer one bare name, path or flat
-    /// `<file>::<name>`): the SORTED candidate sites the caller picks from. The show surface
-    /// prints these and NO body (the call-views honesty rule).
+    /// `<file>::<name>`): the SORTED candidate sites the caller picks from. The show surfaces
+    /// print these and NO body, and the around surfaces these and NO walk ([`around_answer`])
+    /// (the call-views honesty rule).
     Many(Vec<Candidate>),
     /// Nothing in the graph matched the query.
     None,
@@ -1129,7 +1131,8 @@ pub trait ContextGraph: Send + Sync {
     fn resolve(&self, mention: &str) -> Result<Option<String>, Error>;
 
     /// Resolve `entity` by name/id in the CURRENT tree (spec 92, criterion 4's fix round): the
-    /// `graph --show <entity>` / `rigger_graph`'s `show` selector lookup, put on the trait so a
+    /// `graph --show <entity>` / `rigger_graph`'s `show` selector lookup, and the around surfaces'
+    /// seed lookup through [`locate_seed`], put on the trait so a
     /// caller holding only `&dyn ContextGraph` (the MCP server, the CLI) serves it without
     /// reaching for a concrete adapter across the crate boundary. A full `<file>::<path>` id resolves directly (a nameless code entity's or artifact's only once
     /// nothing else does); else a bare name matches as a definition's leaf, a path (`Struct.field`)
@@ -1431,7 +1434,8 @@ pub struct Rows {
 /// hides tests, each counted once: the hidden tests the query names, by the rule
 /// [`crate::composed::locate`] names a shown definition by, and those proving the one node it
 /// locates ([`ContextGraph::hidden_provers`]). What `rigger graph --show` and the `rigger_graph` tool's
-/// `show` count under their label; none when tests are shown.
+/// `show` count under their label, as do `rigger graph --around` and the tool's `around` when they
+/// answer a term's candidates or show's not-found; none when tests are shown.
 pub fn show_tests_hidden(
     graph: &dyn ContextGraph,
     entity: &str,
@@ -1456,9 +1460,81 @@ pub struct Around {
     /// callers walk reaches through a placeholder from a node it steps from
     /// ([`ContextGraph::hidden_placeholder_callers`]). The walk never steps from a hidden test,
     /// so a test reaching a shown node only through another hidden test is not counted. What
-    /// `rigger graph --around` and the `rigger_graph` tool's `around` count under their label;
-    /// none when tests are shown.
+    /// `rigger graph --around` and the `rigger_graph` tool's `around` count under their label
+    /// when they answer a subgraph; none when tests are shown.
     pub tests_hidden: usize,
+}
+
+/// The seed [`around_answer`] locates for `term`: the term's canonical id when an alias names it
+/// ([`ContextGraph::resolve`]), else the term as typed, paired with what [`ContextGraph::locate`]
+/// finds for that string.
+pub fn locate_seed(graph: &dyn ContextGraph, term: &str) -> Result<(String, Located), Error> {
+    let seed = graph.resolve(term)?.unwrap_or_else(|| term.to_string());
+    let located = graph.locate(&seed)?;
+    Ok((seed, located))
+}
+
+/// What `rigger graph --around` and the `rigger_graph` tool's `around` answer for a term
+/// ([`around_answer`]); each surface renders it under the label it reads after.
+#[derive(Debug)]
+pub enum AroundAnswer {
+    /// The seed locates several definitions: show's candidates, and no walk.
+    Candidates {
+        /// The candidates [`ContextGraph::locate`] answers for the seed.
+        candidates: Vec<Candidate>,
+        /// [`show_tests_hidden`] over the seed.
+        tests_hidden: usize,
+    },
+    /// The walk holds no node: show's not-found.
+    NotFound {
+        /// [`show_tests_hidden`] over the seed and what it locates.
+        tests_hidden: usize,
+    },
+    /// The walk holds a node: the neighbourhood of the id walked.
+    Walked {
+        /// The id walked: the one site's id when the seed locates one, else the seed.
+        seed: String,
+        /// The one site's [`EntitySite::unresolved`] leaves; none when the seed locates nothing.
+        unresolved: Vec<String>,
+        /// The neighbourhood [`around`] answers from `seed`.
+        around: Around,
+    },
+}
+
+/// What `rigger graph --around` and the `rigger_graph` tool's `around` answer for `term` at
+/// `depth` (spec 152): the seed [`locate_seed`] finds is walked by [`around`] from the one site's
+/// id when it locates one, else from the seed itself; when it locates several it is not walked
+/// and the answer is show's candidates; and when the walk holds no node the answer is show's
+/// not-found. Both count [`show_tests_hidden`] over the seed, never over the term as typed.
+pub fn around_answer(
+    graph: &dyn ContextGraph,
+    term: &str,
+    depth: i64,
+) -> Result<AroundAnswer, Error> {
+    let (seed, located) = locate_seed(graph, term)?;
+    let walk = match &located {
+        Located::One(site) => Some((site.id.clone(), site.unresolved.clone())),
+        Located::None => Some((seed.clone(), Vec::new())),
+        Located::Many(_) => None,
+    };
+    if let Some((walked, unresolved)) = walk {
+        let neighbourhood = around(graph, std::slice::from_ref(&walked), depth)?;
+        if !neighbourhood.graph.nodes.is_empty() {
+            return Ok(AroundAnswer::Walked {
+                seed: walked,
+                unresolved,
+                around: neighbourhood,
+            });
+        }
+    }
+    let tests_hidden = show_tests_hidden(graph, &seed, &located)?;
+    Ok(match located {
+        Located::Many(candidates) => AroundAnswer::Candidates {
+            candidates,
+            tests_hidden,
+        },
+        _ => AroundAnswer::NotFound { tests_hidden },
+    })
 }
 
 /// The neighborhood `rigger graph --around` and the `rigger_graph` tool's `around` serve: the
@@ -2588,6 +2664,151 @@ mod around_neighborhood {
             vec![(Direction::Up, 2, TIER_INFERRED.to_string())],
             "the callers walk runs up to the neighborhood's depth at the resolvable tier floor"
         );
+    }
+}
+
+/// Spec 152: what [`around_answer`] answers for a term, the one rule both around surfaces render.
+#[cfg(test)]
+mod around_answers {
+    use super::*;
+    use crate::test_support::plain as node;
+    use std::sync::Mutex;
+
+    /// A graph whose terms reach each arm: `open` locates one site with an unresolved leaf,
+    /// `dup` two candidates, `lalias` and `alias` are aliases of `loose`, which locates nothing,
+    /// and of `x.rs::gone`, which locates one site; only `s.rs::open` and `loose` walk to a node.
+    /// It records every walk it is asked for.
+    struct SeedGraph {
+        walks: Mutex<Vec<(String, i64)>>,
+    }
+
+    impl ContextGraph for SeedGraph {
+        crate::context_graph_holds_no_tree!();
+        fn nodes_of_kind(&self, _kind: &str) -> Result<Vec<Node>, Error> {
+            Ok(Vec::new())
+        }
+        fn resolve(&self, mention: &str) -> Result<Option<String>, Error> {
+            let canonical = match mention {
+                "alias" => Some("x.rs::gone"),
+                "lalias" => Some("loose"),
+                _ => None,
+            };
+            Ok(canonical.map(str::to_string))
+        }
+        fn locate(&self, entity: &str) -> Result<Located, Error> {
+            let site = |id: &str, unresolved: &[&str]| {
+                Located::One(EntitySite {
+                    unresolved: unresolved.iter().map(|leaf| leaf.to_string()).collect(),
+                    ..entity_site(&node(id, KIND_CODE_ENTITY), 0)
+                })
+            };
+            Ok(match entity {
+                "open" => site("s.rs::open", &["helper"]),
+                "x.rs::gone" => site("x.rs::gone", &[]),
+                "dup" => Located::Many(
+                    (["a.rs", "b.rs"].into_iter())
+                        .map(|file| Candidate {
+                            id: format!("{file}::dup"),
+                            file: file.to_string(),
+                        })
+                        .collect(),
+                ),
+                _ => Located::None,
+            })
+        }
+        fn subgraph(&self, seed: &[String], depth: i64) -> Result<Graph, Error> {
+            let seed = seed.join(",");
+            let held: &[&str] = match seed.as_str() {
+                "s.rs::open" => &["s.rs", "s.rs::open"],
+                "loose" => &["loose"],
+                _ => &[],
+            };
+            self.walks.lock().unwrap().push((seed, depth));
+            Ok(Graph {
+                nodes: (held.iter()).map(|id| node(id, KIND_CODE_ENTITY)).collect(),
+                edges: Vec::new(),
+            })
+        }
+        fn hidden_tests_named(&self, name: &str) -> Result<Vec<Node>, Error> {
+            let held: &[&str] = match name {
+                "gone" => &["x.rs::tests::gone"],
+                "dup" => &["t.rs::dup"],
+                "nothing" => &["t.rs::nothing"],
+                _ => &[],
+            };
+            Ok((held.iter()).map(|id| node(id, KIND_CODE_ENTITY)).collect())
+        }
+        fn hidden_provers(&self, ids: &[String]) -> Result<Vec<String>, Error> {
+            Ok((ids.iter())
+                .filter_map(|id| match id.as_str() {
+                    "s.rs::open" => Some("t.rs::proves_open".to_string()),
+                    "x.rs::gone" => Some("t.rs::proves_gone".to_string()),
+                    _ => None,
+                })
+                .collect())
+        }
+    }
+
+    /// `answer` as one line: its arm and every value it carries.
+    fn seen(answer: &AroundAnswer) -> String {
+        match answer {
+            AroundAnswer::Candidates {
+                candidates,
+                tests_hidden,
+            } => {
+                let ids: Vec<&str> = candidates.iter().map(|c| c.id.as_str()).collect();
+                format!("candidates {ids:?}, {tests_hidden} hidden")
+            }
+            AroundAnswer::NotFound { tests_hidden } => format!("not found, {tests_hidden} hidden"),
+            AroundAnswer::Walked {
+                seed,
+                unresolved,
+                around,
+            } => {
+                let ids: Vec<&str> = (around.graph.nodes.iter()).map(|n| n.id.as_str()).collect();
+                let hidden = around.tests_hidden;
+                format!("walked {seed} {unresolved:?}: {ids:?}, {hidden} hidden")
+            }
+        }
+    }
+
+    /// ONE walks the site's id with its unresolved leaves, NONE the resolved term, MANY walks
+    /// nothing and answers the candidates, and a walk that holds no node answers not-found; the
+    /// candidates and not-found count the hidden tests of the resolved term, not of the term as
+    /// typed (`alias` as typed names none and the site `x.rs::gone` names one).
+    #[test]
+    fn around_answer_walks_what_locate_seed_finds_else_answers_what_show_answers() {
+        let rows: [(&str, &[&str], &str); 5] = [
+            (
+                "open",
+                &["s.rs::open"],
+                r#"walked s.rs::open ["helper"]: ["s.rs", "s.rs::open"], 1 hidden"#,
+            ),
+            (
+                "lalias",
+                &["loose"],
+                r#"walked loose []: ["loose"], 0 hidden"#,
+            ),
+            (
+                "dup",
+                &[],
+                r#"candidates ["a.rs::dup", "b.rs::dup"], 1 hidden"#,
+            ),
+            ("alias", &["x.rs::gone"], "not found, 2 hidden"),
+            ("nothing", &["nothing"], "not found, 1 hidden"),
+        ];
+        for (term, walked, answered) in rows {
+            let graph = SeedGraph {
+                walks: Mutex::new(Vec::new()),
+            };
+            let answer = around_answer(&graph, term, 3).unwrap();
+            let walks: Vec<(String, i64)> = (walked.iter()).map(|s| (s.to_string(), 3)).collect();
+            assert_eq!(
+                (seen(&answer), graph.walks.into_inner().unwrap()),
+                (answered.to_string(), walks),
+                "{term}: the answer and the walks it asked for"
+            );
+        }
     }
 }
 

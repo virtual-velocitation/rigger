@@ -19,6 +19,14 @@
 //!   - ARG EDGE: `graph` with neither `--around` nor `--show` errors and names BOTH selectors.
 //!   - MEMBERS (spec 119, THE MEMBER RULE): `--around` a file prints its named code entities one
 //!     hop on and `--around` one of them its file, over a store no `CONTAINS` edge reaches.
+//!   - ONE SITE (spec 152): `--around` a bare name one definition answers walks from that
+//!     definition, on the CLI and the `rigger_graph` tool alike.
+//!   - MANY SITES (spec 152): `--around` a bare name several definitions answer walks nothing and
+//!     answers the candidates show lists, and the test hits show counts as hidden, on the CLI and
+//!     the `rigger_graph` tool alike.
+//!   - NO SITE (spec 152): `--around` a term whose walk holds no node answers show's not-found, its
+//!     nearest names or its hidden-tests count, on the CLI and the `rigger_graph` tool alike; an
+//!     alias counts the tests its canonical id hides and is named, with its nearest, as typed.
 //!
 //! Code entities come from the code store, which only the `symbols` lane keeps, so every face that
 //! shows a definition from the tree is gated to it; the none/no-store/arg faces, and a definition a
@@ -44,9 +52,10 @@ use common::fixtures::{
 };
 use rigger::contextgraph::{KIND_ARTIFACT, KIND_CODE_ENTITY, KIND_FILE};
 
-/// NONE face: an unknown query is not an error. The show surface prints a one-line not-found note
-/// (never guessing, never a stack trace), prints NO body, and EXITS SUCCESS - mirroring
-/// `--around`'s empty result. Guards `cmd_graph_show`'s `Located::None` arm through the real CLI.
+/// NONE face: an unknown query is not an error. The show surface prints a not-found note (never
+/// guessing, never a stack trace), prints NO body, and EXITS SUCCESS - the same not-found an
+/// `--around` whose walk holds no node answers. Guards `cmd_graph_show`'s `Located::None` arm
+/// through the real CLI.
 /// Lane-independent (resolution is always compiled).
 #[test]
 fn graph_show_unknown_entity_reports_not_found() {
@@ -75,7 +84,7 @@ fn graph_show_unknown_entity_reports_not_found() {
     );
     assert!(
         out.contains("no such entity"),
-        "prints a one-line not-found note; got:\n{out}"
+        "prints a not-found note; got:\n{out}"
     );
     assert!(
         out.contains("does_not_exist"),
@@ -124,6 +133,301 @@ fn graph_show_a_miss_names_what_the_term_is_nearest_to() {
     }
 }
 
+/// The `k.rs` of spec 152's `--around` trees: the struct `K` whose one method is `k.rs::K::keep`.
+#[cfg(feature = "symbols")]
+const K_RS: &str = "struct K {}\nimpl K { fn keep(&self) {} }\n";
+
+/// A project with an event log whose committed tree holds `files`, each (root-relative path,
+/// text): the tree a spec 152 `--around` face walks.
+#[cfg(feature = "symbols")]
+fn around_project(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let dir = temp_project();
+    common::cli::init_event_log(dir.path());
+    common::fixtures::write_files(dir.path(), files);
+    common::fixtures::commit_tree(dir.path());
+    dir
+}
+
+/// The `candidates` a `rigger_graph` answer lists for `cands`, each (id, file), in their order.
+#[cfg(feature = "symbols")]
+fn candidates_json(cands: &[(&str, &str)]) -> serde_json::Value {
+    (cands.iter())
+        .map(|(id, file)| serde_json::json!({"id": id, "file": file}))
+        .collect()
+}
+
+/// Spec 152's NO SITE probe over `rows`, each (the term, the lines `rigger graph --around` prints
+/// under its label, the `rigger_graph` tool's `around` answer but for its label): in `root` the
+/// CLI's around of each term prints those lines under its label, and an MCP client's around of it
+/// answers that tool answer under the same label.
+#[cfg(feature = "symbols")]
+fn assert_around_answers(root: &std::path::Path, rows: Vec<(&str, Vec<&str>, serde_json::Value)>) {
+    let mut mcp = common::mcp::McpSession::start(root);
+    for (term, under_label, mut tool) in rows {
+        let out = common::cli::run_rigger_ok(root, &["graph", "--around", term]);
+        let (label, rest) = common::cli::label_and_answer(&out);
+        tool["label"] = serde_json::json!(label);
+        assert_eq!(
+            (
+                rest.lines().collect::<Vec<_>>(),
+                mcp.graph_tool(serde_json::json!({"around": term}))
+            ),
+            (under_label, tool),
+            "{term}: around answers show's not-found under the label on both surfaces"
+        );
+    }
+    mcp.finish_cleanly();
+}
+
+/// ONE face of `--around` (spec 152, A TERM WITH ONE SITE IS WALKED FROM IT): GIVEN a built tree
+/// whose one definition named `keep` is the method `k.rs::K::keep`, WHEN the operator runs `rigger
+/// graph --around keep --depth 0` and an MCP client calls `rigger_graph` with `around` `keep` at
+/// depth 0, THEN both walk from that definition: the CLI's header names `k.rs::K::keep` above that
+/// node's line alone, and the tool answers `status` `one`, `seed` `k.rs::K::keep` and that one node.
+#[cfg(feature = "symbols")]
+#[test]
+fn graph_around_a_term_with_one_site_walks_from_it() {
+    let dir = around_project(&[("k.rs", K_RS)]);
+    let root = dir.path();
+    let (out, err, ok) = run_around(root, "keep", 0);
+    let mut mcp = common::mcp::McpSession::start(root);
+    let answer = mcp.graph_tool(serde_json::json!({"around": "keep", "depth": 0}));
+    mcp.finish_cleanly();
+
+    assert!(ok, "stderr: {err}");
+    assert_eq!(
+        out.lines().collect::<Vec<_>>(),
+        [
+            "subgraph around \"k.rs::K::keep\" (depth 0):",
+            "  node k.rs::K::keep            code-entity",
+        ],
+        "the CLI walks the one definition `keep` names"
+    );
+    assert_eq!(
+        (
+            &answer["status"],
+            &answer["seed"],
+            common::mcp::node_ids(&answer)
+        ),
+        (
+            &serde_json::json!("one"),
+            &serde_json::json!("k.rs::K::keep"),
+            vec!["k.rs::K::keep"]
+        ),
+        "the tool walks the one definition `keep` names; answer: {answer}"
+    );
+}
+
+/// MANY face of `--around` (spec 152, A TERM WITH MANY SITES ANSWERS SHOW'S CANDIDATES): GIVEN a
+/// built tree whose two definitions named `keep` are the function `j.rs::keep` and the method
+/// `k.rs::K::keep`, WHEN the operator runs `rigger graph --around keep` and an MCP client calls
+/// `rigger_graph` with `around` `keep`, THEN neither walks: the CLI prints under the label the
+/// candidates show lists, under `around`, and nothing else, and the tool answers `status` `many`,
+/// the candidates its `show` of `keep` answers and empty `nodes` and `edges`.
+#[cfg(feature = "symbols")]
+#[test]
+fn graph_around_a_term_with_many_sites_answers_its_candidates() {
+    let dir = around_project(&[("k.rs", K_RS), ("j.rs", "fn keep() {}\n")]);
+    let root = dir.path();
+    let out = common::cli::graph_ok(root, &["graph", "--around", "keep"]);
+    let mut mcp = common::mcp::McpSession::start(root);
+    let around = mcp.graph_tool(serde_json::json!({"around": "keep"}));
+    let show = mcp.graph_tool(serde_json::json!({"show": "keep"}));
+    mcp.finish_cleanly();
+
+    let cands = [("j.rs::keep", "j.rs"), ("k.rs::K::keep", "k.rs")];
+    assert_eq!(
+        out,
+        common::cli::ambiguous_answer("around", "keep", &cands),
+        "the CLI lists the two definitions `keep` names and walks nothing"
+    );
+    assert_eq!(
+        show["candidates"],
+        candidates_json(&cands),
+        "fixture sanity: the tool's show lists both definitions; show: {show}"
+    );
+    assert_eq!(
+        (
+            &around["status"],
+            &around["candidates"],
+            &around["nodes"],
+            &around["edges"]
+        ),
+        (
+            &serde_json::json!("many"),
+            &show["candidates"],
+            &serde_json::json!([]),
+            &serde_json::json!([])
+        ),
+        "the tool answers show's candidates and walks nothing; answer: {around}"
+    );
+}
+
+/// MANY face of `--around` beside a hidden test (spec 152, A TERM WITH MANY SITES ANSWERS SHOW'S
+/// CANDIDATES): GIVEN a built tree whose product definitions named `keep` are `a.rs::keep` and
+/// `b.rs::keep` and whose test `tests/t.rs::keep` shares the name, WHEN the operator runs `rigger
+/// graph --around keep` and `--show keep`, and an MCP client calls `rigger_graph` with `around` and
+/// `show` of `keep`, under the default tests filter and under `include`, THEN around answers what
+/// show answers under the same label: by default the line under the label counts the one hidden
+/// test above the two product candidates, under `include` nothing is counted and the test is a
+/// third candidate, and the tool's around is its show plus empty `nodes` and `edges`.
+#[cfg(feature = "symbols")]
+#[test]
+fn graph_around_a_term_with_many_sites_counts_the_tests_show_hides() {
+    let dir = around_project(&[
+        ("a.rs", "fn keep() {}\n"),
+        ("b.rs", "fn keep() {}\n"),
+        ("tests/t.rs", "#[test]\nfn keep() {}\n"),
+    ]);
+    let root = dir.path();
+    let products = [("a.rs::keep", "a.rs"), ("b.rs::keep", "b.rs")];
+    let with_test = [products[0], products[1], ("tests/t.rs::keep", "tests/t.rs")];
+    // (the tests filter, the test hits it hides, the candidates it lists)
+    let cases = [
+        (None, 1, &products[..]),
+        (Some("include"), 0, &with_test[..]),
+    ];
+    let mut mcp = common::mcp::McpSession::start(root);
+    for (tests, hidden, cands) in cases {
+        let filter = tests.map_or(Vec::new(), |t| vec!["--tests", t]);
+        let [around_out, show_out] = ["around", "show"].map(|verb| {
+            let flag = format!("--{verb}");
+            let args = [&["graph", flag.as_str(), "keep"][..], &filter[..]].concat();
+            common::cli::run_rigger_ok(root, &args)
+        });
+        let label = common::cli::label_and_answer(&show_out).0.to_string();
+        let counted =
+            rigger::code_view::tests_hidden_line(hidden).map_or(String::new(), |l| l + "\n");
+        assert_eq!(
+            [around_out, show_out],
+            ["around", "show"].map(|verb| format!(
+                "{label}\n{counted}{}",
+                common::cli::ambiguous_answer(verb, "keep", cands)
+            )),
+            "{tests:?}: around prints show's label, hidden-tests line and candidates, under `around`"
+        );
+        let [around, show] = ["around", "show"].map(|verb| {
+            let mut args = serde_json::json!({});
+            args[verb] = serde_json::json!("keep");
+            if let Some(t) = tests {
+                args["tests"] = serde_json::json!(t);
+            }
+            mcp.graph_tool(args)
+        });
+        let mut walked_nothing = show.clone();
+        walked_nothing["nodes"] = serde_json::json!([]);
+        walked_nothing["edges"] = serde_json::json!([]);
+        assert_eq!(
+            (
+                &show["status"],
+                &show["candidates"],
+                &show["tests_hidden"],
+                &around
+            ),
+            (
+                &serde_json::json!("many"),
+                &candidates_json(cands),
+                &serde_json::json!(hidden),
+                &walked_nothing
+            ),
+            "{tests:?}: the tool's around is its show plus empty nodes and edges; show: {show}"
+        );
+    }
+    mcp.finish_cleanly();
+}
+
+/// NONE face of `--around` (spec 152, A TERM WITH NO SITE ANSWERS SHOW'S NOT-FOUND): GIVEN a built
+/// tree holding the function `a.rs::alpha` and the test `tests/t.rs::only_tested`, WHEN the
+/// operator runs `rigger graph --around` on the misspelling `alpga` and on `only_tested`, and an
+/// MCP client calls `rigger_graph` with `around` of each, THEN neither walk holds a node and both
+/// surfaces answer show's not-found: under the label the CLI prints the not-found line and the
+/// name `alpga` is nearest to, or for the hidden test the hidden-tests line alone, and the tool
+/// answers `status` `none` with `nearest` for `alpga` and `tests_hidden` 1 with no `nearest` for
+/// `only_tested`, each with empty `nodes` and `edges`.
+#[cfg(feature = "symbols")]
+#[test]
+fn graph_around_a_term_with_no_site_answers_not_found() {
+    let dir = around_project(&[
+        ("a.rs", "fn alpha() {}\n"),
+        ("tests/t.rs", "#[test]\nfn only_tested() {}\n"),
+    ]);
+    let hidden = rigger::code_view::tests_hidden_line(1).unwrap();
+    // (the term, the lines under the label, the tool's answer but for its label)
+    let cases = vec![
+        (
+            "alpga",
+            vec![
+                "around \"alpga\": no such entity in the graph (has it been built? try `rigger graph build`)",
+                "  nearest: a.rs::alpha",
+            ],
+            serde_json::json!({
+                "status": "none",
+                "tests_hidden": 0,
+                "nearest": ["a.rs::alpha"],
+                "nodes": [],
+                "edges": [],
+            }),
+        ),
+        (
+            "only_tested",
+            vec![hidden.as_str()],
+            serde_json::json!({"status": "none", "tests_hidden": 1, "nodes": [], "edges": []}),
+        ),
+    ];
+    assert_around_answers(dir.path(), cases);
+}
+
+/// NONE face of `--around` an alias (spec 152, AN EMPTY WALK): GIVEN a built tree holding the
+/// function `b.rs::beta` and the test `tests/u.rs::proven`, whose graph aliases `betx` to `gone.rs`,
+/// an id no node holds, and `was_proven` to the test's id, WHEN the operator runs `rigger graph
+/// --around` on each alias and an MCP client calls `rigger_graph` with `around` of each, THEN
+/// neither walk holds a node and both surfaces answer show's not-found, counting the hidden tests
+/// the alias's id names and naming the alias as typed: `was_proven` answers the hidden-tests line
+/// alone and `tests_hidden` 1, and `betx` the not-found line quoting `betx` and the name `betx`,
+/// not `gone.rs`, is nearest to.
+#[cfg(feature = "symbols")]
+#[test]
+fn graph_around_an_alias_with_no_site_counts_its_ids_hidden_tests_and_names_the_alias() {
+    let dir = around_project(&[
+        ("b.rs", "fn beta() {}\n"),
+        ("tests/u.rs", "#[test]\nfn proven() {}\n"),
+    ]);
+    let root = dir.path();
+    drop(common::cli::open_graph(root));
+    let hidden = rigger::code_view::tests_hidden_line(1).unwrap();
+    // (the alias, its canonical id, the lines under the label, the tool's answer but for its label)
+    let cases = [
+        (
+            "betx",
+            "gone.rs",
+            vec![
+                "around \"betx\": no such entity in the graph (has it been built? try `rigger graph build`)",
+                "  nearest: b.rs::beta",
+            ],
+            serde_json::json!({
+                "status": "none",
+                "tests_hidden": 0,
+                "nearest": ["b.rs::beta"],
+                "nodes": [],
+                "edges": [],
+            }),
+        ),
+        (
+            "was_proven",
+            "tests/u.rs::proven",
+            vec![hidden.as_str()],
+            serde_json::json!({"status": "none", "tests_hidden": 1, "nodes": [], "edges": []}),
+        ),
+    ];
+    for (alias, canonical, ..) in &cases {
+        common::cli::define_alias(root, alias, canonical);
+    }
+    let rows = (cases.into_iter())
+        .map(|(alias, _, under_label, tool)| (alias, under_label, tool))
+        .collect();
+    assert_around_answers(root, rows);
+}
+
 /// DEGRADE face at a stored definition: GIVEN a `graph.db` whose record half holds a named code
 /// entity with a line - as a file folded under a fold rule before the records-only one does until
 /// `rigger setup` rebuilds it, and which every graph read serves as it stands - and the committed
@@ -164,7 +468,7 @@ fn graph_show_a_stored_definition_prints_its_body_or_without_a_grammar_the_note_
 }
 
 /// NO STORE face: a project set up before any run exists (a `.rigger/` but no event log) is not an
-/// error either - both graph verbs answer from the project's own `.rigger/`, print their
+/// error either - both graph verbs answer from the project's own `.rigger/`, print show's
 /// not-found note and EXIT SUCCESS, never a "no rigger store found" refusal.
 #[test]
 fn graph_show_and_around_with_no_store_print_the_not_found_note() {
@@ -181,8 +485,8 @@ fn graph_show_and_around_with_no_store_print_the_not_found_note() {
     let (out, err, ok) = run_rigger(root, &["graph", "--around", "a.rs"]);
     assert!(ok, "--around with no store exits SUCCESS; stderr: {err}");
     assert!(
-        out.contains("nothing found"),
-        "--around with no store prints its not-found note; got:\n{out}"
+        out.contains("no such entity") && out.contains("rigger graph build"),
+        "--around with no store prints show's not-found note naming `rigger graph build`; got:\n{out}"
     );
 }
 
@@ -194,8 +498,9 @@ fn graph_show_and_around_with_no_store_print_the_not_found_note() {
 /// file-mate too; and the placeholder, the bare parent and the artifact reach no file at depth 2,
 /// nor a member whose file the store holds no node for at depth 1, while that file's path, which
 /// no node holds and so resolves to nothing, seeds the walk as typed and reaches the member at
-/// depth 1 (spec 117). Lane-independent: the rows are written straight into the store the binary
-/// reads.
+/// depth 1 (spec 117), where the `rigger_graph` tool's `around` answers `status` `one` and that
+/// path as its `seed` (spec 152). Lane-independent: the rows are written straight into the store
+/// the binary reads.
 #[test]
 fn graph_around_a_file_lists_its_members_and_a_member_its_file_with_no_contains() {
     let dir = temp_project();
@@ -246,6 +551,19 @@ fn graph_around_a_file_lists_its_members_and_a_member_its_file_with_no_contains(
             "--around {seed} at depth {depth}"
         );
     }
+    common::cli::init_event_log(root);
+    let mut mcp = common::mcp::McpSession::start(root);
+    let tool = mcp.around_answer(file_half(FILELESS_MEMBER));
+    mcp.finish_cleanly();
+    assert_eq!(
+        (&tool["status"], &tool["seed"], common::mcp::node_ids(&tool)),
+        (
+            &serde_json::json!("one"),
+            &serde_json::json!(file_half(FILELESS_MEMBER)),
+            vec![FILELESS_MEMBER]
+        ),
+        "the tool walks the path no node holds as typed and names it as its seed; answer: {tool}"
+    );
 }
 
 /// ARG EDGE: `graph` with neither `--around` nor `--show` is a usage error whose message names

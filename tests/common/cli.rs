@@ -157,6 +157,17 @@ pub fn rigger_db(root: &Path, name: &str) -> rusqlite::Connection {
     rusqlite::Connection::open(rigger_file(root, name)).unwrap()
 }
 
+/// Plant in `root`'s graph, whose schema exists, the row naming `alias` an alias of the id
+/// `canonical`.
+pub fn define_alias(root: &Path, alias: &str, canonical: &str) {
+    rigger_db(root, "graph.db")
+        .execute(
+            "INSERT INTO aliases (alias, canonical_id) VALUES (?1, ?2)",
+            rusqlite::params![alias, canonical],
+        )
+        .unwrap();
+}
+
 /// Run `rigger <args...>` in `cwd` and return (stdout, stderr, success).
 pub fn run_rigger(cwd: &Path, args: &[&str]) -> (String, String, bool) {
     run_rigger_envs(cwd, args, &[])
@@ -464,16 +475,23 @@ pub fn graph_ok(root: &Path, args: &[&str]) -> String {
     past_label(&run_rigger_ok(root, args))
 }
 
-/// A graph answer's stdout past the honesty label block that heads it (6.1): the label, which
-/// `around_prints_the_label_first` pins, and the hidden-test line placed under it when the tests
-/// filter hid tests proving the answer, which `around_and_show_count_the_hidden_tests_proving_what_they_show`
-/// pins.
-pub fn past_label(out: &str) -> String {
+/// A graph answer's stdout split at the end of its first line: the honesty label (6.1), asserted
+/// to open with `describes `, and everything under it.
+pub fn label_and_answer(out: &str) -> (&str, &str) {
     let (label, answer) = out.split_once('\n').unwrap_or((out, ""));
     assert!(
         label.starts_with("describes "),
         "a graph answer opens with its honesty label; stdout:\n{out}"
     );
+    (label, answer)
+}
+
+/// A graph answer's stdout past the honesty label block that heads it (6.1): the label, which
+/// `around_prints_the_label_first` pins, and the hidden-test line placed under it when the tests
+/// filter hid tests proving the answer, which `around_and_show_count_the_hidden_tests_proving_what_they_show`
+/// pins.
+pub fn past_label(out: &str) -> String {
+    let answer = label_and_answer(out).1;
     let (first, rest) = answer.split_once('\n').unwrap_or((answer, ""));
     let counted = first
         .split_once(' ')
@@ -1691,7 +1709,8 @@ pub fn planted_graph(root: &Path, graph: &rigger::contextgraph::Graph) -> Projec
 /// The file the one decision a [`governed_project`] holds governs.
 pub const GOVERNED_FILE: &str = "src/reader.rs";
 
-/// An alias the CLI's failing-read tests define of [`GOVERNED_FILE`].
+/// An alias the CLI's around tests each write into a [`governed_project`]'s `aliases` table: one
+/// naming [`GOVERNED_FILE`], walked on both surfaces, and one naming an id that cannot be read.
 pub const GOVERNED_ALIAS: &str = "src/aka.rs";
 
 /// A [`temp_project`] whose own graph holds one decision governing [`GOVERNED_FILE`].
@@ -1729,10 +1748,18 @@ pub fn around_fails_after(sql: &str, seed: &str) -> String {
 }
 
 /// The stdout `rigger graph --show <query>` prints when several definitions answer `query`: the
-/// candidate count, then each `(id, file)` of `cands` on its own line, in their order, and no body.
+/// candidate count, then each `(id, file)` of `cands` on its own line, in their order, and no body
+/// ([`ambiguous_answer`] for `show`).
 pub fn ambiguous_show(query: &str, cands: &[(&str, &str)]) -> String {
+    ambiguous_answer("show", query, cands)
+}
+
+/// The stdout `rigger graph --<verb> <query>` prints past its label when several definitions
+/// answer `query`: the candidate count, then each `(id, file)` of `cands` on its own line, in their
+/// order, and nothing else.
+pub fn ambiguous_answer(verb: &str, query: &str, cands: &[(&str, &str)]) -> String {
     let mut out = format!(
-        "show \"{query}\": {} candidates - the name is ambiguous, re-run --show on one id:\n",
+        "{verb} \"{query}\": {} candidates - the name is ambiguous, re-run --{verb} on one id:\n",
         cands.len()
     );
     for (id, file) in cands {

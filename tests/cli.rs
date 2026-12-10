@@ -32094,6 +32094,47 @@ fn graph_around_fails_on_an_unreadable_alias() {
     );
 }
 
+/// Spec 152, A TERM WITH ONE SITE IS WALKED FROM IT: GIVEN a graph holding a decision governing
+/// `src/reader.rs` and the alias `src/aka.rs` of that file, WHEN an MCP client calls `rigger_graph`
+/// with `around` `src/aka.rs` at depth 1 and the operator runs `rigger graph --around src/aka.rs
+/// --depth 1`, THEN both walk the alias's canonical id: the tool's `seed` is `src/reader.rs` and
+/// its nodes hold `d-reader`, and the CLI's header names `src/reader.rs` above the `d-reader` line.
+#[test]
+fn graph_around_an_alias_walks_its_canonical_id_on_both_surfaces() {
+    use common::cli::{GOVERNED_ALIAS, GOVERNED_FILE};
+    let dir = common::cli::governed_project();
+    let root = dir.path();
+    common::cli::define_alias(root, GOVERNED_ALIAS, GOVERNED_FILE);
+    common::cli::init_event_log(root);
+    let mut mcp = McpSession::start(root);
+    let answer = mcp.around_answer(GOVERNED_ALIAS);
+    mcp.finish_cleanly();
+    let (out, err, ok) = run_around(root, GOVERNED_ALIAS, 1);
+
+    let mut ids = common::mcp::node_ids(&answer);
+    ids.sort_unstable();
+    assert_eq!(
+        (&answer["seed"], ids),
+        (
+            &serde_json::json!(GOVERNED_FILE),
+            vec!["d-reader", GOVERNED_FILE]
+        ),
+        "the tool walks the alias's canonical id; answer: {answer}"
+    );
+    assert!(ok, "stderr: {err}");
+    assert_eq!(
+        out.lines().collect::<Vec<_>>(),
+        [
+            "subgraph around \"src/reader.rs\" (depth 1):",
+            "  node src/reader.rs            artifact",
+            "",
+            "  1 governing decision(s)/finding(s) (newest 1 shown):",
+            "  node d-reader                 decision",
+        ],
+        "the CLI's header names the canonical id it walks"
+    );
+}
+
 /// GIVEN a graph holding a decision governing `src/reader.rs`, WHEN an edge's tier cannot be read
 /// and the operator runs `rigger graph --around src/reader.rs`, THEN the command fails naming the
 /// unreadable column, never printing an empty subgraph.
@@ -32306,25 +32347,28 @@ fn rigger_setup_rebuilds_a_rule_3_graph_db_folding_a_line_citation_about_its_fil
     );
 }
 
-/// Spec 119, A BARE SHOW FINDS A LEAF OR PATH: GIVEN a project, WHEN the operator runs `rigger
-/// graph --around new`, a bare name where a seed is an exact id or an alias of one (spec 117),
-/// THEN the empty answer's note names that seed form, `<file>::<path>` or its alias, and `rigger
-/// graph --show`, which resolves a bare name.
+/// Spec 152, A TERM WITH NO SITE ANSWERS SHOW'S NOT-FOUND: GIVEN a project whose graph holds no
+/// node, WHEN the operator runs `rigger graph --around new`, THEN past the label it answers the
+/// not-found line show answers, followed in the `symbols` lane by the line saying the graph holds
+/// no near name and in the light lane, whose graph is near nothing, by nothing.
 #[test]
-fn graph_around_a_bare_name_notes_the_seed_form_and_show() {
+fn graph_around_a_term_nothing_answers_says_so_as_show_does() {
     let dir = temp_project();
     let root = dir.path();
     common::cli::seed_rigger_dir(root);
+    let not_found =
+        "around \"new\": no such entity in the graph (has it been built? try `rigger graph build`)";
+    let expected: &[&str] = if cfg!(feature = "symbols") {
+        &[not_found, "  the graph holds no near name"]
+    } else {
+        &[not_found]
+    };
     assert_eq!(
         common::cli::graph_ok(root, &["graph", "--around", "new"])
             .lines()
             .collect::<Vec<_>>(),
-        [
-            "subgraph around \"new\" (depth 2):",
-            "  (nothing found; a seed is an exact id, `<file>::<path>`, or an alias of one, and \
-             `rigger graph --show <name>` resolves a bare name; has `rigger run` been run yet?)",
-        ],
-        "an empty around names the seed form and --show"
+        expected,
+        "an around nothing answers says so as show does"
     );
 }
 
