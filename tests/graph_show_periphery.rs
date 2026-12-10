@@ -419,16 +419,9 @@ fn graph_around_an_alias_with_no_site_counts_its_ids_hidden_tests_and_names_the_
             serde_json::json!({"status": "none", "tests_hidden": 1, "nodes": [], "edges": []}),
         ),
     ];
-    let aliases = common::cli::rigger_db(root, "graph.db");
     for (alias, canonical, ..) in &cases {
-        aliases
-            .execute(
-                "INSERT INTO aliases (alias, canonical_id) VALUES (?1, ?2)",
-                rusqlite::params![alias, canonical],
-            )
-            .unwrap();
+        common::cli::define_alias(root, alias, canonical);
     }
-    drop(aliases);
     let mut mcp = common::mcp::McpSession::start(root);
     let (mut answered, mut expected) = (Vec::new(), Vec::new());
     for (alias, _, under_label, mut tool) in cases {

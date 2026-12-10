@@ -157,6 +157,17 @@ pub fn rigger_db(root: &Path, name: &str) -> rusqlite::Connection {
     rusqlite::Connection::open(rigger_file(root, name)).unwrap()
 }
 
+/// Plant in `root`'s graph, whose schema exists, the row naming `alias` an alias of the id
+/// `canonical`.
+pub fn define_alias(root: &Path, alias: &str, canonical: &str) {
+    rigger_db(root, "graph.db")
+        .execute(
+            "INSERT INTO aliases (alias, canonical_id) VALUES (?1, ?2)",
+            rusqlite::params![alias, canonical],
+        )
+        .unwrap();
+}
+
 /// Run `rigger <args...>` in `cwd` and return (stdout, stderr, success).
 pub fn run_rigger(cwd: &Path, args: &[&str]) -> (String, String, bool) {
     run_rigger_envs(cwd, args, &[])

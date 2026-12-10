@@ -32104,12 +32104,7 @@ fn graph_around_an_alias_walks_its_canonical_id_on_both_surfaces() {
     use common::cli::{GOVERNED_ALIAS, GOVERNED_FILE};
     let dir = common::cli::governed_project();
     let root = dir.path();
-    common::cli::rigger_db(root, "graph.db")
-        .execute(
-            "INSERT INTO aliases (alias, canonical_id) VALUES (?1, ?2)",
-            rusqlite::params![GOVERNED_ALIAS, GOVERNED_FILE],
-        )
-        .unwrap();
+    common::cli::define_alias(root, GOVERNED_ALIAS, GOVERNED_FILE);
     common::cli::init_event_log(root);
     let mut mcp = McpSession::start(root);
     let answer = mcp.around_answer(GOVERNED_ALIAS);
