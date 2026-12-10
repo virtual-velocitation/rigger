@@ -996,4 +996,137 @@ mod tests {
         a_residue_record_with_a_word_for_its_pid_is_no_record: refused("residue sh -c x");
         a_tag_in_capitals_is_no_record: refused("SPAWNED 12");
     }
+
+    /// An end that sent its end to one process, signalled one it could not end, never signalled
+    /// another, left one to its unit, was refused once and signalled by pid.
+    fn an_end_leaving_processes_running() -> EndReport {
+        EndReport {
+            sent: vec![leftover(5, "sh")],
+            residue: vec![leftover(7, "sleep 30")],
+            skipped: vec![leftover(9, "cat")],
+            held_apart: vec![held(13, "conmon", "run-r9.scope")],
+            faults: vec!["opening one fails here".to_string()],
+            by_pid_because: Some("why".to_string()),
+        }
+    }
+
+    /// An end that sent its end to one process and was refused once, and left nothing running.
+    fn an_end_leaving_nothing_running() -> EndReport {
+        EndReport {
+            sent: vec![leftover(5, "sh")],
+            faults: vec!["opening one fails here".to_string()],
+            ..EndReport::default()
+        }
+    }
+
+    /// What the keeper of main 42 tells of `report` ([`tell_the_end`]), on a status pipe whose
+    /// reading end is kept where `heard`, handed a file in a temporary directory where `handed`:
+    /// the lines the reading end reads, and what the file holds, `None` where there is no file.
+    fn the_end_told(report: EndReport, heard: bool, handed: bool) -> (Vec<String>, Option<String>) {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let file = dir.path().join("keeper.out");
+        let (reader, writer) = io::pipe().expect("a status pipe");
+        let reader = heard.then_some(reader);
+        let mut status = File::from(OwnedFd::from(writer));
+        tell_the_end(&mut status, report, handed.then_some(file.as_path()), 42);
+        drop(status);
+        let read = reader.map_or_else(Vec::new, |mut reader| {
+            let mut text = String::new();
+            reader
+                .read_to_string(&mut text)
+                .expect("the status pipe read");
+            text.lines().map(str::to_string).collect()
+        });
+        (read, held_in(&file))
+    }
+
+    /// What `file` holds, `None` where there is no file.
+    fn held_in(file: &Path) -> Option<String> {
+        match std::fs::read_to_string(file) {
+            Ok(text) => Some(text),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => panic!("{} could not be read: {error}", file.display()),
+        }
+    }
+
+    // GIVEN a keeper's end, WHEN it tells its driver what the end did, THEN a driver that hears it
+    // reads every record in order and no file is made, and a keeper its driver cannot hear appends
+    // to the file it was handed only the lines naming what the end left running.
+    crate::test_cases! {
+        a_keeper_its_driver_cannot_hear_appends_what_its_end_left_running: assert_eq!(
+            the_end_told(an_end_leaving_processes_running(), false, true),
+            (
+                vec![],
+                Some(
+                    "rigger: a keeper that could not tell its driver (main pid 42): the end of \
+                     the session left 1 process running that a service manager holds apart, each \
+                     in a unit of its own: 13 (conmon) in run-r9.scope\n\
+                     rigger: a keeper that could not tell its driver (main pid 42): the end of \
+                     the session left processes running; 1 it signalled and could not end: 7 \
+                     (sleep 30); 1 left running, never signalled: 9 (cat)\n"
+                        .to_string()
+                )
+            )
+        );
+        a_keeper_its_driver_hears_tells_each_record_in_order_and_makes_no_file: assert_eq!(
+            the_end_told(an_end_leaving_processes_running(), true, true),
+            (
+                [
+                    "bypid why",
+                    "sent 5 sh",
+                    "residue 7 sleep 30",
+                    "skipped 9 cat",
+                    "left 13 conmon run-r9.scope",
+                    "ended",
+                ]
+                .map(str::to_string)
+                .to_vec(),
+                None
+            )
+        );
+        a_keeper_whose_end_left_nothing_running_makes_no_file: assert_eq!(
+            the_end_told(an_end_leaving_nothing_running(), false, true),
+            (vec![], None)
+        );
+        a_keeper_handed_no_file_makes_none: assert_eq!(
+            the_end_told(an_end_leaving_processes_running(), false, false),
+            (vec![], None)
+        );
+    }
+
+    /// `lines` as the owned lines an append takes.
+    fn owned(lines: &[&str]) -> Vec<String> {
+        lines.iter().map(|line| line.to_string()).collect()
+    }
+
+    /// What the file at a path in a temporary directory holds once `append` has run over it,
+    /// `None` where there is no file.
+    fn appended(append: impl FnOnce(&Path) -> io::Result<()>) -> Option<String> {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let file = dir.path().join("keeper.out");
+        append(&file).expect("the appends");
+        held_in(&file)
+    }
+
+    // GIVEN the file a keeper appends to, WHEN lines are appended, THEN each append's lines follow
+    // the last, and an append through a handle to a file a take has since removed writes a new
+    // file at the path.
+    crate::test_cases! {
+        two_appends_leave_the_lines_of_both_in_order: assert_eq!(
+            appended(|file| {
+                append_left_running(file, &owned(&["first a", "first b"]))?;
+                append_left_running(file, &owned(&["second"]))
+            }),
+            Some("first a\nfirst b\nsecond\n".to_string())
+        );
+        an_append_through_a_handle_to_a_removed_file_writes_a_new_file_at_the_path: assert_eq!(
+            appended(|file| {
+                append_left_running(file, &owned(&["taken"]))?;
+                let opened = open_to_append(file)?;
+                std::fs::remove_file(file)?;
+                append_through(opened, file, &owned(&["after the take"]))
+            }),
+            Some("after the take\n".to_string())
+        );
+    }
 }
