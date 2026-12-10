@@ -22,7 +22,8 @@
 //!   - ONE SITE (spec 152): `--around` a bare name one definition answers walks from that
 //!     definition, on the CLI and the `rigger_graph` tool alike.
 //!   - MANY SITES (spec 152): `--around` a bare name several definitions answer walks nothing and
-//!     answers the candidates show lists, on the CLI and the `rigger_graph` tool alike.
+//!     answers the candidates show lists, and the test hits show counts as hidden, on the CLI and
+//!     the `rigger_graph` tool alike.
 //!
 //! Code entities come from the code store, which only the `symbols` lane keeps, so every face that
 //! shows a definition from the tree is gated to it; the none/no-store/arg faces, and a definition a
@@ -227,6 +228,88 @@ fn graph_around_a_term_with_many_sites_answers_its_candidates() {
         ),
         "the tool answers show's candidates and walks nothing; answer: {around}"
     );
+}
+
+/// MANY face of `--around` beside a hidden test (spec 152, A TERM WITH MANY SITES ANSWERS SHOW'S
+/// CANDIDATES): GIVEN a built tree whose product definitions named `keep` are `a.rs::keep` and
+/// `b.rs::keep` and whose test `tests/t.rs::keep` shares the name, WHEN the operator runs `rigger
+/// graph --around keep` and `--show keep`, and an MCP client calls `rigger_graph` with `around` and
+/// `show` of `keep`, under the default tests filter and under `include`, THEN around answers what
+/// show answers under the same label: by default the line under the label counts the one hidden
+/// test above the two product candidates, under `include` nothing is counted and the test is a
+/// third candidate, and the tool's around is its show plus empty `nodes` and `edges`.
+#[cfg(feature = "symbols")]
+#[test]
+fn graph_around_a_term_with_many_sites_counts_the_tests_show_hides() {
+    let dir = temp_project();
+    let root = dir.path();
+    common::cli::init_event_log(root);
+    for file in ["a.rs", "b.rs"] {
+        std::fs::write(root.join(file), "fn keep() {}\n").unwrap();
+    }
+    std::fs::create_dir(root.join("tests")).unwrap();
+    std::fs::write(root.join("tests/t.rs"), "#[test]\nfn keep() {}\n").unwrap();
+    common::fixtures::commit_tree(root);
+    let products = [("a.rs::keep", "a.rs"), ("b.rs::keep", "b.rs")];
+    let with_test = [products[0], products[1], ("tests/t.rs::keep", "tests/t.rs")];
+    // (the tests filter, the test hits it hides, the candidates it lists)
+    let cases = [
+        (None, 1, &products[..]),
+        (Some("include"), 0, &with_test[..]),
+    ];
+    let mut mcp = common::mcp::McpSession::start(root);
+    for (tests, hidden, cands) in cases {
+        let filter = tests.map_or(Vec::new(), |t| vec!["--tests", t]);
+        let [around_out, show_out] = ["around", "show"].map(|verb| {
+            let flag = format!("--{verb}");
+            let args = [&["graph", flag.as_str(), "keep"][..], &filter[..]].concat();
+            common::cli::run_rigger_ok(root, &args)
+        });
+        let label = show_out.lines().next().unwrap_or_default().to_string();
+        let counted =
+            rigger::code_view::tests_hidden_line(hidden).map_or(String::new(), |l| l + "\n");
+        assert_eq!(
+            (label.starts_with("describes "), [around_out, show_out]),
+            (
+                true,
+                ["around", "show"].map(|verb| format!(
+                    "{label}\n{counted}{}",
+                    common::cli::ambiguous_answer(verb, "keep", cands)
+                ))
+            ),
+            "{tests:?}: around prints show's label, hidden-tests line and candidates, under `around`"
+        );
+        let [around, show] = ["around", "show"].map(|verb| {
+            let mut args = serde_json::json!({});
+            args[verb] = serde_json::json!("keep");
+            if let Some(t) = tests {
+                args["tests"] = serde_json::json!(t);
+            }
+            mcp.graph_tool(args)
+        });
+        let mut walked_nothing = show.clone();
+        walked_nothing["nodes"] = serde_json::json!([]);
+        walked_nothing["edges"] = serde_json::json!([]);
+        let listed: Vec<_> = (cands.iter())
+            .map(|(id, file)| serde_json::json!({"id": id, "file": file}))
+            .collect();
+        assert_eq!(
+            (
+                &show["status"],
+                &show["candidates"],
+                &show["tests_hidden"],
+                &around
+            ),
+            (
+                &serde_json::json!("many"),
+                &serde_json::json!(listed),
+                &serde_json::json!(hidden),
+                &walked_nothing
+            ),
+            "{tests:?}: the tool's around is its show plus empty nodes and edges; show: {show}"
+        );
+    }
+    mcp.finish_cleanly();
 }
 
 /// DEGRADE face at a stored definition: GIVEN a `graph.db` whose record half holds a named code
