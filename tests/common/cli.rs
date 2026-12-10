@@ -788,8 +788,11 @@ pub fn temp_store_project() -> tempfile::TempDir {
 pub enum KeeperOutput {
     /// Nothing is at the path.
     Nothing,
-    /// A file holding this text.
+    /// A file holding this text that its owner can write.
     File(String),
+    /// A file holding this text that its owner cannot write, which a take, opening it to read and
+    /// to write, cannot open.
+    ReadOnly(String),
     /// A directory, which no take can read.
     Directory,
 }
@@ -800,12 +803,20 @@ pub fn keeper_output_path(root: &Path) -> PathBuf {
 }
 
 /// Places `at` at `root`'s `.rigger/keeper.out`, as keepers that could not tell their driver
-/// would have left it.
+/// would have left it, a [`KeeperOutput::ReadOnly`] then made read-only.
 pub fn seed_keeper_output(root: &Path, at: &KeeperOutput) {
     let path = keeper_output_path(root);
     match at {
         KeeperOutput::Nothing => {}
         KeeperOutput::File(text) => std::fs::write(&path, text).expect("seed keeper.out"),
+        KeeperOutput::ReadOnly(text) => {
+            std::fs::write(&path, text).expect("seed keeper.out");
+            let mut permissions = std::fs::metadata(&path)
+                .expect("stat keeper.out")
+                .permissions();
+            permissions.set_readonly(true);
+            std::fs::set_permissions(&path, permissions).expect("make keeper.out read-only");
+        }
         KeeperOutput::Directory => std::fs::create_dir(&path).expect("seed a keeper.out directory"),
     }
 }
@@ -817,6 +828,14 @@ pub fn keeper_output(root: &Path) -> KeeperOutput {
         return KeeperOutput::Directory;
     }
     match std::fs::read_to_string(&path) {
+        Ok(text)
+            if std::fs::metadata(&path)
+                .expect("stat keeper.out")
+                .permissions()
+                .readonly() =>
+        {
+            KeeperOutput::ReadOnly(text)
+        }
         Ok(text) => KeeperOutput::File(text),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => KeeperOutput::Nothing,
         Err(error) => panic!("{} could not be read: {error}", path.display()),

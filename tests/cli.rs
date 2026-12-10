@@ -17301,7 +17301,8 @@ fn a_run_that_lands_its_own_definition_edit_relaunches_without_drift() {
 /// of every other line, and removes the file, so a second status prints neither; over a run store
 /// it cannot read it does the same before it fails as it fails with nothing at the path, since it
 /// takes them before it reads the store; a status inside a spawn, `--json` and `--line` take
-/// nothing and leave the file as it was; and a path no take can read is named in THE UNREAD LINE.
+/// nothing and leave the file as it was; and a path no take can open to read and to write, a
+/// directory or a file its owner cannot write, is named in THE UNREAD LINE and stays as it was.
 #[cfg(target_os = "linux")]
 #[test]
 fn status_prints_and_removes_what_a_sessions_keeper_left_running() {
@@ -17310,9 +17311,18 @@ fn status_prints_and_removes_what_a_sessions_keeper_left_running() {
         INSIDE_A_SPAWN, KEEPER_LINES,
     };
     let file = || KeeperOutput::File(KEEPER_LINES.to_string());
+    let read_only = || KeeperOutput::ReadOnly(KEEPER_LINES.to_string());
     let both: Vec<&str> = KEEPER_LINES.lines().collect();
     let status: RiggerCall = (&["status"], &[]);
-    let rows: [TakeRow; 8] = [
+    let unread = |why: &str| {
+        format!(
+            "rigger: what a session's keeper left running stays in {{path}}, which could not be \
+             read and removed ({why})"
+        )
+    };
+    let a_directory = unread("Is a directory (os error 21)");
+    let not_writable = unread("Permission denied (os error 13)");
+    let rows: [TakeRow; 9] = [
         (
             "status prints both lines and removes the file",
             |_| (None, None),
@@ -17398,12 +17408,18 @@ fn status_prints_and_removes_what_a_sessions_keeper_left_running() {
             |_| (None, None),
             KeeperOutput::Directory,
             vec![status],
-            &[
-                "rigger: what a session's keeper left running stays in {path}, which could not be \
-               read and removed (Is a directory (os error 21))",
-            ],
+            &[a_directory.as_str()],
             0,
             KeeperOutput::Directory,
+        ),
+        (
+            "a file its owner cannot write is named in the unread line",
+            |_| (None, None),
+            read_only(),
+            vec![status],
+            &[not_writable.as_str()],
+            0,
+            read_only(),
         ),
     ];
     rows.into_iter().for_each(assert_the_take);
