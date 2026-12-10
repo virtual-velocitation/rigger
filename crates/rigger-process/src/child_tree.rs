@@ -85,42 +85,69 @@ std::cfg_select! {
 }
 
 // The one spelling of the OS set for a held tree: Linux holds a tree in a keeper process, Windows
-// in a job object, and every other OS watches it, naming why.
+// in a job object, and every other OS watches it, naming why. Only Linux's keeper outlives its
+// driver, so only Linux's take of what a keeper left running reads a file.
 std::cfg_select! {
     target_os = "linux" => {
         mod linux;
         use linux::{detect, held, serve_if_asked};
-    }
-    target_os = "windows" => {
-        mod windows;
-        use windows::{detect, held, serve_if_asked};
+        pub use linux::take_left_running;
     }
     _ => {
-        /// The containment a tree is held in here: a watch, naming why, whatever the keeper.
-        fn detect(_keeper: &Path) -> Containment {
-            Containment::Watch(NO_KEEPER)
+        /// The lines a session's keeper appended to `file` naming what its end left running: none
+        /// here, where no keeper outlives its driver to append them, and `file` is left as it is.
+        pub fn take_left_running(_file: &Path) -> io::Result<Vec<String>> {
+            Ok(Vec::new())
         }
-
-        /// A tree held as `how`, which this OS holds no tree as.
-        fn held(how: &Containment, _program: &OsStr) -> io::Result<(Command, Box<dyn Contain>)> {
-            Err(unavailable(how))
-        }
-
-        /// No keeper runs here, so this process serves none.
-        fn serve_if_asked() {}
 
         std::cfg_select! {
-            target_os = "macos" => {
-                /// Why a tree is watched here: macOS offers no containment a process can hold a
-                /// tree in.
-                const NO_KEEPER: Why = Why::NoPublicContainment;
+            target_os = "windows" => {
+                mod windows;
+                use windows::{detect, held, serve_if_asked};
             }
             _ => {
-                /// Why a tree is watched here: this OS is none this crate holds a tree on.
-                const NO_KEEPER: Why = Why::Unsupported;
+                /// The containment a tree is held in here: a watch, naming why, whatever the
+                /// keeper.
+                fn detect(_keeper: &Path) -> Containment {
+                    Containment::Watch(NO_KEEPER)
+                }
+
+                /// A tree held as `how`, which this OS holds no tree as.
+                fn held(
+                    how: &Containment,
+                    _program: &OsStr,
+                ) -> io::Result<(Command, Box<dyn Contain>)> {
+                    Err(unavailable(how))
+                }
+
+                /// No keeper runs here, so this process serves none.
+                fn serve_if_asked() {}
+
+                std::cfg_select! {
+                    target_os = "macos" => {
+                        /// Why a tree is watched here: macOS offers no containment a process can
+                        /// hold a tree in.
+                        const NO_KEEPER: Why = Why::NoPublicContainment;
+                    }
+                    _ => {
+                        /// Why a tree is watched here: this OS is none this crate holds a tree on.
+                        const NO_KEEPER: Why = Why::Unsupported;
+                    }
+                }
             }
         }
     }
+}
+
+/// The file this process hands each keeper it starts, to append what its end left running to where
+/// it cannot tell its driver ([`report_left_running_to`]).
+static LEFT_RUNNING_FILE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Keep `file` as the one each keeper this process starts from here on is handed, to append what
+/// its end left running to where it cannot tell its driver; only Linux's keeper outlives its
+/// driver, so only Linux reads it. The first a process keeps is the one it hands.
+pub fn report_left_running_to(file: PathBuf) {
+    let _ = LEFT_RUNNING_FILE.set(file);
 }
 
 /// The error a tree held as `how` answers where this OS holds no tree as `how`.
@@ -1419,5 +1446,25 @@ mod bounded_read {
                 "{name}: the read ended after {elapsed:?}, outside {from:?}..{below:?}"
             );
         }
+    }
+}
+
+#[cfg(all(test, not(target_os = "linux")))]
+mod left_running_elsewhere {
+    //! [`super::take_left_running`] where no keeper writes the file: it answers no line and leaves
+    //! a file at the path as it was.
+
+    #[test]
+    fn a_take_here_answers_no_line_and_leaves_the_file_as_it_was() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let file = dir.path().join("keeper.out");
+        std::fs::write(&file, "a line no keeper here wrote\n").expect("the file");
+        assert_eq!(
+            (
+                super::take_left_running(&file).expect("the take"),
+                std::fs::read_to_string(&file).expect("the file read")
+            ),
+            (vec![], "a line no keeper here wrote\n".to_string())
+        );
     }
 }

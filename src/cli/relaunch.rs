@@ -53,6 +53,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// The file under [`RIGGER_DIR`] a relaunched driver's stdout and stderr go to.
 pub(crate) const DRIVER_OUTPUT_FILE: &str = "driver.out";
 
+/// The file under [`RIGGER_DIR`] a session's keeper appends what its end left running to, when it
+/// could not tell its driver.
+pub(crate) const KEEPER_OUTPUT_FILE: &str = "keeper.out";
+
 /// How long a relaunch is given to take the step lock before a check reads it as never started.
 const GRACE: Duration = Duration::from_secs(30);
 /// How long a relaunched driver must live for its death to be relaunched again: a driver that
@@ -497,25 +501,31 @@ pub(crate) enum CheckPoint {
 }
 
 /// When the invocation `args` (the verb first) checks for a dead driver: the session start
-/// (`prime`) and `status` read by a person, neither `--line` nor `--json`, before their verb;
+/// (`prime`) and `status` read by a person ([`status_read_by_a_person`]) before their verb;
 /// `release` and `resume-unit`, which change what a relaunch does, after it; every other verb,
 /// never, so it pays nothing for the check.
 pub(crate) fn check_point(args: &[String]) -> CheckPoint {
     let rest = args.get(1..).unwrap_or_default();
     match args.first().map(String::as_str) {
         Some("prime") => CheckPoint::Before,
-        Some("status") if !rest.iter().any(|a| a == "--line" || a == "--json") => {
-            CheckPoint::Before
-        }
+        Some("status") if status_read_by_a_person(rest) => CheckPoint::Before,
         Some("release" | "resume-unit") => CheckPoint::After,
         _ => CheckPoint::Never,
     }
 }
 
+/// Whether `rigger status` run with `args`, the arguments after its verb, is read by a person:
+/// neither `--line` nor `--json`, which a machine reads. Such a status checks for a dead driver
+/// ([`check_point`]) and takes what a session's keeper left running ([`left_running_lines`]).
+pub(crate) fn status_read_by_a_person(args: &[String]) -> bool {
+    !args.iter().any(|a| a == "--line" || a == "--json")
+}
+
 /// Whether this invocation runs inside a run: any of a run's spawn (`SPAWN_ENV`), a gate's store
 /// fence (`STORE_FENCE_ENV`) or a gate's channel (`GATE_SOCKET_ENV`) is set. A relaunch checks
-/// nothing there, and `rigger prime` prints no count of what is owed and neither reads nor prints
-/// the seat.
+/// nothing there, `rigger prime` prints no count of what is owed and neither reads nor prints
+/// the seat, and what a session's keeper left running is neither printed nor removed
+/// ([`left_running_lines`]).
 pub(crate) fn inside_a_run() -> bool {
     [
         rigger::driver::SPAWN_ENV,
@@ -524,6 +534,33 @@ pub(crate) fn inside_a_run() -> bool {
     ]
     .iter()
     .any(|var| std::env::var_os(var).is_some())
+}
+
+/// The lines session keepers that could not tell their driver left in `rigger_dir`'s
+/// [`KEEPER_OUTPUT_FILE`] naming what their end left running, the file removed as they are read
+/// ([`rigger::child_tree::take_left_running`]), and none where there is no file; where the take
+/// fails, THE UNREAD LINE alone, naming the file and why. Inside a run ([`inside_a_run`]) it takes
+/// nothing and answers none, so the lines wait for the operator.
+pub(crate) fn left_running_lines(rigger_dir: &Path) -> Vec<String> {
+    if inside_a_run() {
+        return Vec::new();
+    }
+    let file = rigger_dir.join(KEEPER_OUTPUT_FILE);
+    rigger::child_tree::take_left_running(&file).unwrap_or_else(|error| {
+        vec![format!(
+            "rigger: what a session's keeper left running stays in {}, which could not be read \
+             and removed ({error})",
+            file.display()
+        )]
+    })
+}
+
+/// Prints each of `left_running`, lines a taker got from [`left_running_lines`], on stdout and
+/// empties it, so a taker that reaches this from more than one place prints each line once.
+pub(crate) fn print_left_running(left_running: &mut Vec<String>) {
+    for left in left_running.drain(..) {
+        println!("{left}");
+    }
 }
 
 /// THE RELAUNCH ENTRY: relaunch the run whose driver died in the project at `site`, the one call

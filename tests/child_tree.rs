@@ -6,9 +6,10 @@
 //! main exits, what it left holding that output; a daemon one session started ends with it under
 //! the keeper, so a sibling session waiting on its answer sees the answers end and its next
 //! request fail, and runs on, while a watched session's exited main leaves it running; the keeper
-//! holds none of the session's streams; and a keeper that is gone or deaf is reported, never
-//! trusted, and a main a gone keeper left is reported, never signalled. Every process a row starts is read through the FIFO witness
-//! (`common::witness`), and the test signals none of them.
+//! holds none of the session's streams; a keeper that is gone or deaf is reported, never trusted,
+//! and a main a gone keeper left is reported, never signalled; and the keeper run with no
+//! arguments says its usage and exits 2. Every process a row starts is read through the FIFO
+//! witness (`common::witness`), and the test signals none of them.
 
 use crate::common::fixtures::fixture_script;
 use crate::common::rigger_bin;
@@ -574,6 +575,35 @@ rigger::test_cases! {
         probes_as(PathBuf::from("/bin/true"), false);
     the_probe_of_a_missing_program_answers_a_watch:
         probes_as(PathBuf::from("/nonexistent/rigger-no-such-keeper"), false);
+}
+
+/// Given the built binary, when it is run as `rigger-keeper` with no arguments, then it says how
+/// the keeper is run on its error output, the flag that hands it a file included, writes nothing
+/// on its output and exits 2.
+#[test]
+fn a_keeper_run_with_no_arguments_says_its_usage_and_exits_2() {
+    use std::os::unix::process::CommandExt;
+
+    let out = std::process::Command::new(rigger_bin())
+        .arg0("rigger-keeper")
+        .output()
+        .expect("run the built binary as the keeper");
+
+    assert_eq!(
+        (
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            out.status.code()
+        ),
+        (
+            "rigger: rigger-keeper runs as `rigger-keeper [--left-running <file>] <status fd> \
+             <control fd> <program> [<argument>...]` or `rigger-keeper --probe <status fd>`, \
+             each fd an open descriptor above 2\n"
+                .to_string(),
+            String::new(),
+            Some(2)
+        )
+    );
 }
 
 /// The descriptors from 3 to 12 the main of a tree contained as `how` holds, read by the main

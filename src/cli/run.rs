@@ -1006,6 +1006,12 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
     // The lock keeps this driver's record ([`KeptRecord`]), emptied however the driver ends
     // short of a death, so an invocation that finds a record nobody holds relaunches the run.
     let step_record = KeptRecord::hold(acquire_step_lock(&loc.dir)?);
+    // Each session's keeper this run starts is handed the store's keeper output as an absolute
+    // path, since a keeper runs in its main's directory, to append what its end left running to
+    // where it cannot tell this driver.
+    rigger::child_tree::report_left_running_to(
+        cwd.join(&loc.dir).join(relaunch::KEEPER_OUTPUT_FILE),
+    );
     // `--relaunch-at-login` registers the run's login entry once the lock is held and before any
     // start effect, so a launch refused for the busy lock registers nothing, one the facility
     // refuses refuses here, and the record's keeper removes the entry as it returns.

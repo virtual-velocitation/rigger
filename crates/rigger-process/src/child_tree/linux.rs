@@ -4,25 +4,28 @@
 //! status the moment it exits, and ends the tree when its driver asks or is gone, walking its own
 //! descendants until no child is left ([`crate::reap::end_own_descendants`]).
 //!
-//! The driver holds two pipes to the keeper, passed by descriptor number. The keeper writes
-//! [`Record`]s on the status pipe, one a line, and reads the control pipe, which is the driver's
-//! whole say over the tree: the pipe's end, a close by the driver and the driver's death alike,
-//! asks the keeper to end the tree. A TERM to the keeper ends the tree at once, asking no member
-//! to exit first, so a sweep that sends the keeper its TERM ends the whole tree within the sweep's
-//! grace. INT, HUP and QUIT, which a terminal sends its whole foreground group, leave the keeper
-//! running, so the driver's own handling of them decides. The keeper puts `/dev/null` over its
-//! standard streams once the main holds them, so it keeps none of the session's streams open.
+//! The driver holds two pipes to the keeper, passed by descriptor number, and may hand it, ahead of
+//! them, the file it appends what its end left running to where it cannot tell its driver
+//! ([`LEFT_RUNNING`]). The keeper writes [`Record`]s on the status pipe, one a line, and reads the
+//! control pipe, which is the driver's whole say over the tree: the pipe's end, a close by the
+//! driver and the driver's death alike, asks the keeper to end the tree. A TERM to the keeper ends
+//! the tree at once, asking no member to exit first, so a sweep that sends the keeper its TERM ends
+//! the whole tree within the sweep's grace. INT, HUP and QUIT, which a terminal sends its whole
+//! foreground group, leave the keeper running, so the driver's own handling of them decides. The
+//! keeper puts `/dev/null` over its standard streams once the main holds them, so it keeps none of
+//! the session's streams open.
 
 use super::{line_channel, Contain, Containment, Hold, ReapedChild, Why};
 use crate::reap::{self, EndReport, HeldApart, Identity, Leftover, END_BOUND};
 use crate::{os_process, subprocess, whole_line};
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
-use std::io::{self, PipeReader, PipeWriter, Read};
+use std::fs::{File, OpenOptions};
+use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
@@ -34,6 +37,10 @@ const NAME: &str = "rigger-keeper";
 
 /// The keeper's first argument when it is asked only whether it can hold a tree here.
 const PROBE: &str = "--probe";
+
+/// The keeper's first argument when it is handed, as its second, the file it appends what its end
+/// left running to where it cannot tell its driver ([`tell_the_end`]).
+const LEFT_RUNNING: &str = "--left-running";
 
 /// How long, in milliseconds, the keeper waits on its control pipe before it reaps and reads its
 /// signals again, when no signal and no byte wakes it first.
@@ -57,28 +64,79 @@ pub(super) fn serve_if_asked() {
     std::process::exit(serve(&rest));
 }
 
-/// The keeper's run over its arguments after argv[0], answering its exit code: [`PROBE`] and a
-/// status descriptor probe ([`probe`]); a status descriptor, a control descriptor, a program and
-/// its arguments keep the tree whose main is that program ([`keep`]).
+/// The keeper's run over its arguments after argv[0], answering its exit code: what they ask
+/// ([`asked`]) is served when its descriptors are open, and refused with the usage otherwise.
 fn serve(args: &[OsString]) -> i32 {
-    match args {
-        [flag, status] if flag == PROBE => match descriptors([status]) {
+    match asked(args) {
+        Asked::Probe(status) => match descriptors([status]) {
             Some([status]) => probe(status),
             None => usage(),
         },
-        [status, control, program, rest @ ..] => match descriptors([status, control]) {
-            Some([status, control]) => keep(status, control, program, rest),
+        Asked::Keep {
+            left,
+            status,
+            control,
+            program,
+            rest,
+        } => match descriptors([status, control]) {
+            Some([status, control]) => {
+                keep(status, control, program, rest, left.map(Path::to_path_buf))
+            }
             None => usage(),
         },
-        _ => usage(),
+        Asked::Usage => usage(),
+    }
+}
+
+/// What a keeper's arguments after argv[0] ask of it ([`asked`]).
+#[derive(Debug, PartialEq, Eq)]
+enum Asked<'a> {
+    /// A probe whose status descriptor is this ([`probe`]).
+    Probe(&'a OsStr),
+    /// A keep of the tree whose main is `program` run with `rest` ([`keep`]), over the status and
+    /// control descriptors `status` and `control`, handed the file `left` where one is given.
+    Keep {
+        left: Option<&'a Path>,
+        status: &'a OsStr,
+        control: &'a OsStr,
+        program: &'a OsStr,
+        rest: &'a [OsString],
+    },
+    /// Nothing the keeper serves ([`usage`]).
+    Usage,
+}
+
+/// What `args`, a keeper's arguments after argv[0], ask: [`PROBE`] and a status descriptor a
+/// probe; a status descriptor, a control descriptor, a program and its arguments a keep, handed the
+/// file that [`LEFT_RUNNING`] and the file lead them with; and anything else the usage, arguments
+/// led by [`LEFT_RUNNING`] with too few after it included.
+fn asked(args: &[OsString]) -> Asked<'_> {
+    match args {
+        [flag, status] if flag == PROBE => Asked::Probe(status),
+        [flag, left, status, control, program, rest @ ..] if flag == LEFT_RUNNING => Asked::Keep {
+            left: Some(Path::new(left)),
+            status,
+            control,
+            program,
+            rest,
+        },
+        [flag, ..] if flag == LEFT_RUNNING => Asked::Usage,
+        [status, control, program, rest @ ..] => Asked::Keep {
+            left: None,
+            status,
+            control,
+            program,
+            rest,
+        },
+        _ => Asked::Usage,
     }
 }
 
 /// Says how the keeper is run, and answers the exit code of a run it refuses.
 fn usage() -> i32 {
     whole_line::say(format_args!(
-        "rigger: {NAME} runs as `{NAME} <status fd> <control fd> <program> [<argument>...]` or \
-         `{NAME} {PROBE} <status fd>`, each fd an open descriptor above 2"
+        "rigger: {NAME} runs as `{NAME} [{LEFT_RUNNING} <file>] <status fd> <control fd> <program> \
+         [<argument>...]` or `{NAME} {PROBE} <status fd>`, each fd an open descriptor above 2"
     ));
     2
 }
@@ -86,7 +144,7 @@ fn usage() -> i32 {
 /// The descriptors `fields` name, each taken as this process's own and closed on exec, so no
 /// process the keeper spawns holds one; `None` unless each is a number above the standard streams,
 /// each differs from the others, and each is open.
-fn descriptors<const N: usize>(fields: [&OsString; N]) -> Option<[File; N]> {
+fn descriptors<const N: usize>(fields: [&OsStr; N]) -> Option<[File; N]> {
     let fds = fields
         .iter()
         .map(|field| {
@@ -143,9 +201,16 @@ fn probe(mut status: File) -> i32 {
 /// Keeps the tree whose main is `program` run with `args`: becomes its child subreaper, catches
 /// its signals ([`catch_signals`]), spawns the main into this process's environment, directory
 /// and streams, writes its pid, lets go of the streams ([`let_go_of_the_streams`]) and runs
-/// ([`Keeper::run`]). A keeper that cannot be a subreaper, or cannot spawn the main, writes why
+/// ([`Keeper::run`]), appending what its end left running to `left` where it cannot tell its driver
+/// ([`tell_the_end`]). A keeper that cannot be a subreaper, or cannot spawn the main, writes why
 /// and exits, having started nothing.
-fn keep(mut status: File, control: File, program: &OsStr, args: &[OsString]) -> i32 {
+fn keep(
+    mut status: File,
+    control: File,
+    program: &OsStr,
+    args: &[OsString],
+    left: Option<PathBuf>,
+) -> i32 {
     if let Err(errno) = subreaper() {
         tell(&mut status, &Record::Unavailable(errno));
         return 1;
@@ -165,6 +230,7 @@ fn keep(mut status: File, control: File, program: &OsStr, args: &[OsString]) -> 
         status,
         control: Some(control),
         main,
+        left,
     }
     .run()
 }
@@ -225,18 +291,121 @@ fn let_go_of_the_streams() {
     }
 }
 
-/// Writes `record` on `status` as one line in one write ([`crate::whole_line::write_line`]). A
-/// failed write is dropped: a driver that is gone reads nothing, and the keeper goes on without
-/// it.
-fn tell(status: &mut File, record: &Record) {
-    let _ = whole_line::write_line(status, format_args!("{}", record.encode()));
+/// Writes `record` on `status` as one line in one write ([`crate::whole_line::write_line`]), and
+/// answers whether it was written. A failed write is not retried: a driver that is gone reads
+/// nothing, and the keeper goes on without it.
+fn tell(status: &mut File, record: &Record) -> bool {
+    whole_line::write_line(status, format_args!("{}", record.encode())).is_ok()
 }
 
-/// A keeper at work: its status pipe, its control pipe while it is open, and its main.
+/// Tells on `status` what `report`, the end of the tree whose main is `main`, did: why it
+/// signalled by pid if it did, what it was sent to, what it left running, what it never signalled
+/// and what it left to the unit a service manager holds it in, then that it ended. Where any of
+/// those could not be told and `left` names a file, appends there the lines naming what the end
+/// left running ([`append_left_running`]), each led by the keeper that could not tell its driver;
+/// what it was sent to and what was refused it are not appended, and lines that would be empty
+/// make no file. A failed append is dropped: no process is left to say it.
+fn tell_the_end(status: &mut File, report: EndReport, left: Option<&Path>, main: u32) {
+    let left_running = EndReport {
+        residue: report.residue.clone(),
+        skipped: report.skipped.clone(),
+        held_apart: report.held_apart.clone(),
+        ..EndReport::default()
+    };
+    let records = report
+        .by_pid_because
+        .map(Record::ByPid)
+        .into_iter()
+        .chain(report.sent.into_iter().map(Record::Sent))
+        .chain(report.residue.into_iter().map(Record::Residue))
+        .chain(report.skipped.into_iter().map(Record::Skipped))
+        .chain(report.held_apart.into_iter().map(Record::Left))
+        .chain([Record::Ended]);
+    let mut heard = true;
+    for record in records {
+        heard &= tell(status, &record);
+    }
+    let (false, Some(file)) = (heard, left) else {
+        return;
+    };
+    let lines = left_running.lines(&format!(
+        "rigger: a keeper that could not tell its driver (main pid {main})"
+    ));
+    if !lines.is_empty() {
+        let _ = append_left_running(file, &lines);
+    }
+}
+
+/// Appends `lines` to `file`, creating it ([`append_through`]).
+fn append_left_running(file: &Path, lines: &[String]) -> io::Result<()> {
+    append_through(open_to_append(file)?, file, lines)
+}
+
+/// `file` opened to append, created where it is not there.
+fn open_to_append(file: &Path) -> io::Result<File> {
+    OpenOptions::new().append(true).create(true).open(file)
+}
+
+/// Appends `lines`, each ending in a newline, in one write to `opened`, the file at `file`, once
+/// it holds the file's lock ([`locked_and_linked`]); where a take removed the file while this
+/// waited, opens `file` again and starts over, so the lines land in the file at the path. The lock
+/// goes with the handle.
+fn append_through(mut opened: File, file: &Path, lines: &[String]) -> io::Result<()> {
+    while !locked_and_linked(&opened)? {
+        opened = open_to_append(file)?;
+    }
+    let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    opened.write_all(text.as_bytes())
+}
+
+/// The lines keepers that could not tell their driver appended to `file` naming what their end left
+/// running, `file` removed as they are read ([`take_through`]): no line, and nothing made, where
+/// there is no file.
+pub fn take_left_running(file: &Path) -> io::Result<Vec<String>> {
+    match open_to_take(file) {
+        Ok(opened) => take_through(opened, file),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error),
+    }
+}
+
+/// `file` opened to read, and to write though a take writes nothing to it: a network filesystem
+/// emulates [`File::lock`] with a POSIX lock, which is exclusive only on a handle open to write.
+fn open_to_take(file: &Path) -> io::Result<File> {
+    OpenOptions::new().read(true).write(true).open(file)
+}
+
+/// The lines of `opened`, the file at `file`, once it holds the file's lock
+/// ([`locked_and_linked`]), decoded lossily, `file` removed before the lock goes with the handle,
+/// so each line appended is read by exactly one take: no line where another take removed the file
+/// while this waited.
+fn take_through(mut opened: File, file: &Path) -> io::Result<Vec<String>> {
+    if !locked_and_linked(&opened)? {
+        return Ok(Vec::new());
+    }
+    let mut bytes = Vec::new();
+    opened.read_to_end(&mut bytes)?;
+    std::fs::remove_file(file)?;
+    Ok(String::from_utf8_lossy(&bytes)
+        .lines()
+        .map(str::to_string)
+        .collect())
+}
+
+/// Takes `opened`'s lock, waiting for it ([`File::lock`]), and answers whether the file it holds is
+/// still linked: a file no longer linked was removed by a take while this waited.
+fn locked_and_linked(opened: &File) -> io::Result<bool> {
+    opened.lock()?;
+    Ok(opened.metadata()?.nlink() != 0)
+}
+
+/// A keeper at work: its status pipe, its control pipe while it is open, its main, and the file
+/// it appends what its end left running to where it cannot tell its driver ([`tell_the_end`]).
 struct Keeper {
     status: File,
     control: Option<File>,
     main: u32,
+    left: Option<PathBuf>,
 }
 
 impl Keeper {
@@ -301,47 +470,49 @@ impl Keeper {
     }
 
     /// Ends the tree ([`crate::reap::end_own_descendants`]), asking each member to exit first when
-    /// `graceful` and reaping as it walks, then writes why it signalled by pid if it did, what the
-    /// end was sent to, what it left running, what it never signalled and what it left to the unit
-    /// a service manager holds it in, then that it ended.
+    /// `graceful` and reaping as it walks, then tells what the end did ([`tell_the_end`]).
     fn end(mut self, graceful: bool) -> i32 {
         let report = reap::end_own_descendants(graceful, || self.reap_ready());
-        let records = report
-            .by_pid_because
-            .map(Record::ByPid)
-            .into_iter()
-            .chain(report.sent.into_iter().map(Record::Sent))
-            .chain(report.residue.into_iter().map(Record::Residue))
-            .chain(report.skipped.into_iter().map(Record::Skipped))
-            .chain(report.held_apart.into_iter().map(Record::Left))
-            .chain([Record::Ended]);
-        for record in records {
-            tell(&mut self.status, &record);
-        }
+        tell_the_end(&mut self.status, report, self.left.as_deref(), self.main);
         0
     }
 }
 
 /// The command a tree held as `how` starts through, and its start: on Linux a tree is held by a
-/// keeper ([`kept`]), and any other containment is unavailable here.
+/// keeper ([`kept`]), handed the file this process reports what a keeper left running to
+/// ([`super::report_left_running_to`]) where it keeps one, and any other containment is
+/// unavailable here.
 pub(super) fn held(how: &Containment, program: &OsStr) -> io::Result<(Command, Box<dyn Contain>)> {
     match how {
-        Containment::Keeper(keeper) => kept(keeper, program),
+        Containment::Keeper(keeper) => kept(
+            keeper,
+            program,
+            super::LEFT_RUNNING_FILE.get().map(PathBuf::as_path),
+        ),
         _ => Err(super::unavailable(how)),
     }
 }
 
-/// The keeper `keeper` over the main `program`, given its ends of a new status pipe and a new
-/// control pipe: every argument added to the command after this is the main's, and the command's
-/// environment, directory and streams are the keeper's, which the main inherits.
-fn kept(keeper: &Path, program: &OsStr) -> io::Result<(Command, Box<dyn Contain>)> {
+/// The keeper `keeper` over the main `program`, handed `left` after [`LEFT_RUNNING`] where it is
+/// given, then its ends of a new status pipe and a new control pipe: every argument added to the
+/// command after this is the main's, and the command's environment, directory and streams are the
+/// keeper's, which the main inherits.
+fn kept(
+    keeper: &Path,
+    program: &OsStr,
+    left: Option<&Path>,
+) -> io::Result<(Command, Box<dyn Contain>)> {
     let (status, status_end) = io::pipe()?;
     let (control_end, control) = io::pipe()?;
     let keeper_ends = vec![
         File::from(OwnedFd::from(status_end)),
         File::from(OwnedFd::from(control_end)),
     ];
-    let mut command = as_keeper(keeper, &[], &keeper_ends);
+    let flags = match left {
+        Some(file) => vec![OsStr::new(LEFT_RUNNING), file.as_os_str()],
+        None => Vec::new(),
+    };
+    let mut command = as_keeper(keeper, &flags, &keeper_ends);
     command.arg(program);
     let pipes = Pipes {
         status,
@@ -353,7 +524,7 @@ fn kept(keeper: &Path, program: &OsStr) -> io::Result<(Command, Box<dyn Contain>
 
 /// `keeper` run as [`NAME`] with the arguments `flags`, then the number of each of `ends`, each
 /// held open across the keeper's exec.
-fn as_keeper(keeper: &Path, flags: &[&str], ends: &[File]) -> Command {
+fn as_keeper(keeper: &Path, flags: &[&OsStr], ends: &[File]) -> Command {
     let mut command = subprocess::command(keeper);
     command.arg0(NAME).args(flags);
     for end in ends {
@@ -668,7 +839,7 @@ fn say_once_if_units_untold() {
 fn probe_keeper(keeper: &Path) -> io::Result<Option<Record>> {
     let (status, status_end) = io::pipe()?;
     let ends = vec![File::from(OwnedFd::from(status_end))];
-    let mut command = as_keeper(keeper, &[PROBE], &ends);
+    let mut command = as_keeper(keeper, &[OsStr::new(PROBE)], &ends);
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -995,5 +1166,378 @@ mod tests {
         a_residue_record_with_no_pid_is_no_record: refused("residue");
         a_residue_record_with_a_word_for_its_pid_is_no_record: refused("residue sh -c x");
         a_tag_in_capitals_is_no_record: refused("SPAWNED 12");
+    }
+
+    /// An end that sent its end to one process, signalled one it could not end, never signalled
+    /// another, left one to its unit, was refused once and signalled by pid.
+    fn an_end_leaving_processes_running() -> EndReport {
+        EndReport {
+            sent: vec![leftover(5, "sh")],
+            residue: vec![leftover(7, "sleep 30")],
+            skipped: vec![leftover(9, "cat")],
+            held_apart: vec![held(13, "conmon", "run-r9.scope")],
+            faults: vec!["opening one fails here".to_string()],
+            by_pid_because: Some("why".to_string()),
+        }
+    }
+
+    /// An end that sent its end to one process and was refused once, and left nothing running.
+    fn an_end_leaving_nothing_running() -> EndReport {
+        EndReport {
+            sent: vec![leftover(5, "sh")],
+            faults: vec!["opening one fails here".to_string()],
+            ..EndReport::default()
+        }
+    }
+
+    /// How a keeper's driver stands to its status pipe as the keeper tells its end
+    /// ([`the_end_told`]).
+    #[derive(Clone, Copy)]
+    enum Driver {
+        /// It reads every record.
+        Hearing,
+        /// It is gone: its reading end is dropped once the pipe is full, so every tell fails, even
+        /// where a process another test thread forks holds a copy of that end: the tell then waits
+        /// for the copy to close.
+        Gone,
+        /// It has fallen behind: the pipe has room for this many bytes alone, and a write that
+        /// does not fit fails rather than waits.
+        Behind(usize),
+    }
+
+    /// What the keeper of main 42 tells of `report` ([`tell_the_end`]) to a driver standing as
+    /// `driver` does, handed a file in a temporary directory where `handed`: the lines the driver
+    /// reads past what filled its pipe, and what the file holds, `None` where there is no file.
+    fn the_end_told(
+        report: EndReport,
+        driver: Driver,
+        handed: bool,
+    ) -> (Vec<String>, Option<String>) {
+        over_a_file(|file| {
+            let (reader, writer) = io::pipe()?;
+            let mut status = File::from(OwnedFd::from(writer));
+            let reading = match driver {
+                Driver::Hearing => Some((reader, 0)),
+                Driver::Gone => {
+                    fill(&mut status, 0)?;
+                    drop(reader);
+                    None
+                }
+                Driver::Behind(room) => {
+                    let filled = fill(&mut status, room)?;
+                    rustix::io::ioctl_fionbio(&status, true)?;
+                    Some((reader, filled))
+                }
+            };
+            tell_the_end(&mut status, report, handed.then_some(file), 42);
+            drop(status);
+            let Some((mut reader, filled)) = reading else {
+                return Ok(Vec::new());
+            };
+            let mut bytes = Vec::new();
+            reader.read_to_end(&mut bytes)?;
+            Ok(String::from_utf8_lossy(&bytes[filled..])
+                .lines()
+                .map(str::to_string)
+                .collect())
+        })
+    }
+
+    /// Fills the pipe `status` writes to until `room` bytes are left in it, and answers how many
+    /// bytes that took.
+    fn fill(status: &mut File, room: usize) -> io::Result<usize> {
+        // SAFETY: one `fcntl` query on the descriptor `status` holds open, passing no memory.
+        let capacity = unsafe { libc::fcntl(status.as_raw_fd(), libc::F_GETPIPE_SZ) };
+        let filled = usize::try_from(capacity).map_err(|_| io::Error::last_os_error())? - room;
+        status.write_all(&vec![0; filled])?;
+        Ok(filled)
+    }
+
+    /// What the keeper of main 42 appends of [`an_end_leaving_processes_running`] where it could
+    /// not tell its driver: the lines naming what the end left running.
+    const LEFT_BY_THE_END: &str = "rigger: a keeper that could not tell its driver (main pid 42): \
+        the end of the session left 1 process running that a service manager holds apart, each \
+        in a unit of its own: 13 (conmon) in run-r9.scope\n\
+        rigger: a keeper that could not tell its driver (main pid 42): the end of the session \
+        left processes running; 1 it signalled and could not end: 7 (sleep 30); 1 left running, \
+        never signalled: 9 (cat)\n";
+
+    /// What `file` holds, `None` where there is no file.
+    fn held_in(file: &Path) -> Option<String> {
+        match std::fs::read_to_string(file) {
+            Ok(text) => Some(text),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => panic!("{} could not be read: {error}", file.display()),
+        }
+    }
+
+    // GIVEN a keeper's end, WHEN it tells its driver what the end did, THEN a driver that hears it
+    // reads every record in order and no file is made, and a keeper whose driver cannot hear any
+    // one of its tells appends to the file it was handed only the lines naming what the end left
+    // running.
+    crate::test_cases! {
+        a_keeper_its_driver_cannot_hear_appends_what_its_end_left_running: assert_eq!(
+            the_end_told(an_end_leaving_processes_running(), Driver::Gone, true),
+            (vec![], Some(LEFT_BY_THE_END.to_string()))
+        );
+        a_keeper_its_driver_stops_hearing_after_the_first_record_appends_what_its_end_left_running:
+            assert_eq!(
+                the_end_told(
+                    an_end_leaving_processes_running(),
+                    Driver::Behind("bypid why\n".len()),
+                    true
+                ),
+                (owned(&["bypid why"]), Some(LEFT_BY_THE_END.to_string()))
+            );
+        a_keeper_whose_driver_hears_only_its_last_record_appends_what_its_end_left_running:
+            assert_eq!(
+                the_end_told(
+                    an_end_leaving_processes_running(),
+                    Driver::Behind("ended\n".len()),
+                    true
+                ),
+                (owned(&["ended"]), Some(LEFT_BY_THE_END.to_string()))
+            );
+        a_keeper_its_driver_hears_tells_each_record_in_order_and_makes_no_file: assert_eq!(
+            the_end_told(an_end_leaving_processes_running(), Driver::Hearing, true),
+            (
+                [
+                    "bypid why",
+                    "sent 5 sh",
+                    "residue 7 sleep 30",
+                    "skipped 9 cat",
+                    "left 13 conmon run-r9.scope",
+                    "ended",
+                ]
+                .map(str::to_string)
+                .to_vec(),
+                None
+            )
+        );
+        a_keeper_whose_end_left_nothing_running_makes_no_file: assert_eq!(
+            the_end_told(an_end_leaving_nothing_running(), Driver::Gone, true),
+            (vec![], None)
+        );
+        a_keeper_handed_no_file_makes_none: assert_eq!(
+            the_end_told(an_end_leaving_processes_running(), Driver::Gone, false),
+            (vec![], None)
+        );
+    }
+
+    /// `lines` as the owned lines an append takes.
+    fn owned(lines: &[&str]) -> Vec<String> {
+        lines.iter().map(|line| line.to_string()).collect()
+    }
+
+    /// What `run` answers over the path of a file in a temporary directory, and what the file
+    /// holds once it has run, `None` where there is no file.
+    fn over_a_file<T>(run: impl FnOnce(&Path) -> io::Result<T>) -> (T, Option<String>) {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let file = dir.path().join("keeper.out");
+        let answer = run(&file).expect("the run over the file");
+        (answer, held_in(&file))
+    }
+
+    /// What the file at a path in a temporary directory holds once `append` has run over it,
+    /// `None` where there is no file ([`over_a_file`]).
+    fn appended(append: impl FnOnce(&Path) -> io::Result<()>) -> Option<String> {
+        over_a_file(append).1
+    }
+
+    // GIVEN the file a keeper appends to, WHEN lines are appended, THEN each append's lines follow
+    // the last, and an append through a handle to a file a take has since removed writes a new
+    // file at the path.
+    crate::test_cases! {
+        two_appends_leave_the_lines_of_both_in_order: assert_eq!(
+            appended(|file| {
+                append_left_running(file, &owned(&["first a", "first b"]))?;
+                append_left_running(file, &owned(&["second"]))
+            }),
+            Some("first a\nfirst b\nsecond\n".to_string())
+        );
+        an_append_through_a_handle_to_a_removed_file_writes_a_new_file_at_the_path: assert_eq!(
+            appended(|file| {
+                append_left_running(file, &owned(&["taken"]))?;
+                let opened = open_to_append(file)?;
+                std::fs::remove_file(file)?;
+                append_through(opened, file, &owned(&["after the take"]))
+            }),
+            Some("after the take\n".to_string())
+        );
+    }
+
+    // GIVEN the file a keeper appends to, WHEN it is taken, THEN the take answers every line
+    // appended since the last take and removes the file, a take of a file that is not there, or
+    // that another take removed, answers no line and makes nothing, a take that cannot open the
+    // file answers why and leaves what is there, a handle that takes the file's lock holds it
+    // against every other handle, even one that would share it, until it goes, and a take opens
+    // the file to write as well as to read, as a network filesystem's exclusive lock needs.
+    crate::test_cases! {
+        a_take_of_a_missing_file_answers_no_line_and_makes_nothing: assert_eq!(
+            over_a_file(take_left_running),
+            (vec![], None)
+        );
+        a_take_answers_the_lines_of_two_appends_in_order_and_removes_the_file: assert_eq!(
+            over_a_file(|file| {
+                append_left_running(file, &owned(&["first a", "first b"]))?;
+                append_left_running(file, &owned(&["second"]))?;
+                take_left_running(file)
+            }),
+            (owned(&["first a", "first b", "second"]), None)
+        );
+        a_second_take_answers_no_line: assert_eq!(
+            over_a_file(|file| {
+                append_left_running(file, &owned(&["taken once"]))?;
+                take_left_running(file)?;
+                take_left_running(file)
+            }),
+            (vec![], None)
+        );
+        a_take_through_a_handle_to_a_file_another_take_removed_answers_no_line: assert_eq!(
+            over_a_file(|file| {
+                append_left_running(file, &owned(&["taken by the other"]))?;
+                let opened = open_to_take(file)?;
+                take_left_running(file)?;
+                take_through(opened, file)
+            }),
+            (vec![], None)
+        );
+        a_last_line_cut_inside_a_multibyte_character_is_answered_lossily_and_removed: assert_eq!(
+            over_a_file(|file| {
+                std::fs::write(file, b"whole\ncut \xe2\x82")?;
+                take_left_running(file)
+            }),
+            (owned(&["whole", "cut \u{FFFD}"]), None)
+        );
+        a_take_that_cannot_open_the_file_answers_why_and_leaves_what_is_there: assert_eq!(
+            over_a_file(|file| {
+                std::fs::write(file, "not a directory\n")?;
+                Ok(take_left_running(&file.join("keeper.out")).map_err(|error| error.kind()))
+            }),
+            (
+                Err(io::ErrorKind::NotADirectory),
+                Some("not a directory\n".to_string())
+            )
+        );
+        a_handle_that_takes_the_lock_holds_it_against_every_other_handle: assert_eq!(
+            over_a_file(|file| {
+                append_left_running(file, &owned(&["held"]))?;
+                let opened = open_to_take(file)?;
+                Ok((
+                    locked_and_linked(&opened)?,
+                    File::open(file)?
+                        .try_lock_shared()
+                        .map_err(|error| io::Error::from(error).kind()),
+                ))
+            }),
+            ((true, Err(io::ErrorKind::WouldBlock)), Some("held\n".to_string()))
+        );
+        a_take_opens_the_file_to_read_and_to_write: assert_eq!(
+            over_a_file(|file| {
+                append_left_running(file, &owned(&["opened"]))?;
+                let opened = open_to_take(file)?;
+                // SAFETY: one `fcntl` query on the descriptor `opened` holds open, passing no
+                // memory.
+                let flags = unsafe { libc::fcntl(opened.as_raw_fd(), libc::F_GETFL) };
+                Ok(flags & libc::O_ACCMODE)
+            }),
+            (libc::O_RDWR, Some("opened\n".to_string()))
+        );
+    }
+
+    /// `args` as the arguments a keeper is run with after its argv[0].
+    fn os(args: &[&str]) -> Vec<OsString> {
+        args.iter().map(OsString::from).collect()
+    }
+
+    /// `args`, the arguments a keeper is run with after its argv[0], ask `expected` ([`asked`]).
+    fn asks(args: &[&str], expected: Asked<'_>) {
+        let args = os(args);
+        assert_eq!(asked(&args), expected, "{args:?}");
+    }
+
+    /// A keep of `sh` run with `rest` over the status descriptor 3 and the control descriptor 4,
+    /// handed `left`, as [`asked`] answers it.
+    fn a_keep<'a>(left: Option<&'a Path>, rest: &'a [OsString]) -> Asked<'a> {
+        Asked::Keep {
+            left,
+            status: OsStr::new("3"),
+            control: OsStr::new("4"),
+            program: OsStr::new("sh"),
+            rest,
+        }
+    }
+
+    // GIVEN a keeper's arguments, WHEN it reads what they ask, THEN the probe's two arguments ask
+    // a probe, a status, a control, a program and its arguments ask a keep, led by the flag and
+    // its file a keep handed that file, and anything else, the flag with too few after it
+    // included, the usage.
+    crate::test_cases! {
+        the_probes_two_arguments_ask_a_probe:
+            asks(&["--probe", "3"], Asked::Probe(OsStr::new("3")));
+        a_status_a_control_a_program_and_its_arguments_ask_a_keep_handed_no_file: asks(
+            &["3", "4", "sh", "-c", "x"],
+            a_keep(None, &os(&["-c", "x"]))
+        );
+        the_same_led_by_the_flag_and_its_file_ask_a_keep_handed_that_file: asks(
+            &["--left-running", "/p/keeper.out", "3", "4", "sh", "-c", "x"],
+            a_keep(Some(Path::new("/p/keeper.out")), &os(&["-c", "x"]))
+        );
+        the_flag_and_its_file_before_a_program_with_no_argument_ask_a_keep: asks(
+            &["--left-running", "/p/keeper.out", "3", "4", "sh"],
+            a_keep(Some(Path::new("/p/keeper.out")), &[])
+        );
+        no_argument_asks_the_usage: asks(&[], Asked::Usage);
+        a_lone_flag_asks_the_usage: asks(&["--left-running"], Asked::Usage);
+        the_flag_and_its_file_alone_ask_the_usage:
+            asks(&["--left-running", "/p/keeper.out"], Asked::Usage);
+        the_flag_and_its_file_then_one_argument_ask_the_usage:
+            asks(&["--left-running", "/p/keeper.out", "3"], Asked::Usage);
+        the_flag_and_its_file_then_two_arguments_ask_the_usage:
+            asks(&["--left-running", "/p/keeper.out", "3", "4"], Asked::Usage);
+    }
+
+    /// The arguments of the command [`kept`] answers for the keeper `/k` over the main `main`,
+    /// handed `left`, each naming a descriptor open in this process written `<fd>`.
+    fn kept_args(left: Option<&Path>) -> Vec<OsString> {
+        let (command, _pipes) =
+            kept(Path::new("/k"), OsStr::new("main"), left).expect("the keeper's command");
+        command
+            .get_args()
+            .map(|arg| {
+                let open = arg
+                    .to_str()
+                    .and_then(digits)
+                    .is_some_and(|fd| Path::new(&format!("/proc/self/fd/{fd}")).exists());
+                if open {
+                    OsString::from("<fd>")
+                } else {
+                    arg.to_os_string()
+                }
+            })
+            .collect()
+    }
+
+    // GIVEN a keeper's command, WHEN it is handed a file, THEN the flag and the file lead the two
+    // descriptor numbers, a name that is not UTF-8 passed whole, and otherwise the numbers lead.
+    crate::test_cases! {
+        a_keeper_handed_a_file_is_run_with_the_flag_and_the_file_before_its_descriptors: {
+            use std::os::unix::ffi::OsStrExt;
+            let file = Path::new(OsStr::from_bytes(b"/p/keeper\xff.out"));
+            assert_eq!(
+                kept_args(Some(file)),
+                [
+                    OsStr::new("--left-running"),
+                    file.as_os_str(),
+                    OsStr::new("<fd>"),
+                    OsStr::new("<fd>"),
+                    OsStr::new("main"),
+                ]
+            );
+        };
+        a_keeper_handed_no_file_is_run_with_its_descriptors_first: assert_eq!(
+            kept_args(None),
+            ["<fd>", "<fd>", "main"]
+        );
     }
 }

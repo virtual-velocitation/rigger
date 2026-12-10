@@ -28,10 +28,13 @@ use runscope::{superseded_edge_boundary, superseded_graph_nodes};
 /// `--runs`, `--build-cache` and `--scratch-orphans` have run, because a sibling mode with no
 /// backend dependency of its own is never dropped by it (spec 77, criterion 4) - so `reset --runs
 /// --derived` on a server-backed project prunes the graph, reports it, and then refuses the
-/// compaction. Each mode's own mutation is atomic (each is one transaction over one file), and the
-/// modes run in order: if a prune fails on a genuine IO or lock fault after an earlier one
-/// committed, the earlier prune HAS happened and is reported on stdout above the error. That is the
-/// honest statement of the composition, and it is deliberately not called all-or-nothing: two files
+/// compaction. Each mode's own prune is atomic (one transaction over one file), and the modes run
+/// in order: if a prune fails on a genuine IO or lock fault after an earlier one committed, the
+/// earlier prune HAS happened and is reported on stdout above the error. `--runs` also removes
+/// files besides pruning its graph (what a session's keeper left running, a rebuild's stale pruned
+/// copy and a relaunched driver's output), each a step of its own taken before the prune: a later
+/// failure leaves each such removal done, and said on stdout above the error. That is the honest
+/// statement of the composition, and it is deliberately not called all-or-nothing: two files
 /// cannot be committed together, and claiming otherwise would tell an operator not to look.
 pub(crate) fn cmd_reset(args: &[String]) -> Res {
     if args.is_empty() {
@@ -896,6 +899,10 @@ fn live_driver_registrations(
 /// and cross-run history stay intact - only the graph the grounder reads is pruned (there is
 /// no way to shed the noise today short of wiping `graph.db` wholesale).
 ///
+/// Before anything else it prints and removes what a session's keeper left running
+/// (`.rigger/keeper.out`, [`relaunch::left_running_lines`]), whether or not a driver holds the
+/// step lock, so a reset that refuses later still takes it; inside a run it takes nothing.
+///
 /// WHAT THE COMMAND AROUND IT DOES WRITE TO THE LOG, stated here because this function's own
 /// report used to promise an untouched log and no longer can: [`cmd_reset`] runs the one-time
 /// spec-09 identity migration before EITHER mode, so on a store still filed under the legacy
@@ -916,9 +923,10 @@ fn live_driver_registrations(
 /// node-id lookup (the index-keying contract `run_attribution` documents - a filtered slice
 /// would misattribute); the derived node ids are then handed to the prune.
 fn reset_runs(loc: &StoreLocation, selection: &StoreSelection, env: &ResetEnv) -> Res {
+    relaunch::print_left_running(&mut relaunch::left_running_lines(&loc.dir));
     // The private pruned copy a rebuild's stopped swap left is a graph file with no other reaper
-    // but the next rebuild: removed first, whether or not the graph goes on to refuse the prune,
-    // and kept, naming the lock's holder, while another holds the rebuild lock (spec 101).
+    // but the next rebuild: removed before the prune, whether or not the graph goes on to refuse
+    // it, and kept, naming the lock's holder, while another holds the rebuild lock (spec 101).
     let graph_db = loc.file("graph.db");
     let copy = contextgraph::sqlite::pruned_copy("graph.db");
     match Projector::forget_stale_copy(&graph_db)? {

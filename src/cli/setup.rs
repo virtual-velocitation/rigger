@@ -421,6 +421,8 @@ fn print_orientation() {
 ///   breadcrumbs, which a run rewrites as it starts its dash.
 /// - `.rigger/driver.out`: the output of the driver a check last relaunched, which each relaunch
 ///   rewrites.
+/// - `.rigger/keeper.out`: the lines a session's keeper appends when it could not tell its driver
+///   what its end left running, which `rigger status` and `rigger reset --runs` print and remove.
 /// - `.rigger/store.conn`: the store resolver's secret file, which carries the connection
 ///   string's credentials, so they never ride a commit.
 /// - `.rigger/store`: the code store's snapshots and facts memo, a projection of the tree each
@@ -430,7 +432,7 @@ fn print_orientation() {
 ///   build cache) when it falls back to the repository, with no cache home to key it on.
 /// - `.rigger/playbooks`: the playbook pool, a projection of the log
 ///   `rigger playbooks --rebuild` remakes.
-const RUNTIME_IGNORES: [&str; 15] = [
+const RUNTIME_IGNORES: [&str; 16] = [
     ".claude",
     ".rigger/*.db",
     ".rigger/*.db-wal",
@@ -441,6 +443,7 @@ const RUNTIME_IGNORES: [&str; 15] = [
     ".rigger/dash.marker",
     ".rigger/dash.attempt",
     ".rigger/driver.out",
+    ".rigger/keeper.out",
     ".rigger/store.conn",
     ".rigger/store",
     ".rigger/*.bak-*",
@@ -4236,6 +4239,11 @@ mod tests {
         /// rewritten at every relaunch, so `rigger init`/`setup` ignores it like the dash's.
         init_project_gitignores_the_relaunched_driver_output_idempotently:
             assert_init_gitignores_idempotently(&[".rigger/driver.out"]);
+        /// The lines a session's keeper appends when it could not tell its driver what its end
+        /// left running are per-machine runtime state, so `rigger init`/`setup` ignores them
+        /// like the relaunched driver's output.
+        init_project_gitignores_the_keeper_output_idempotently:
+            assert_init_gitignores_idempotently(&[".rigger/keeper.out"]);
     }
 
     /// What `git check-ignore --verbose --non-matching` answers for each of `paths` in the
@@ -4275,8 +4283,9 @@ mod tests {
     /// project's own `.gitignore` ignores each file rigger writes at run time by the line naming
     /// its class, and none of the project's configuration, which stays tracked. Each row is a
     /// path and the `.gitignore` pattern git reports ignoring it, as written, or `None` for a
-    /// path no rule ignores. The scratch fallback's and the playbook pool's rows are built from
-    /// the names the code that writes them reads, so renaming either directory turns its row red.
+    /// path no rule ignores. The scratch fallback's, the playbook pool's and the keeper output's
+    /// rows are built from the constants the code reads for those paths, so renaming any of them
+    /// turns its row red.
     #[test]
     fn a_new_project_ignores_riggers_runtime_files_by_class_and_keeps_its_configuration() {
         let scratch = format!(
@@ -4285,7 +4294,8 @@ mod tests {
         );
         let pool = format!("{RIGGER_DIR}/{}", rigger::playbooks::POOL_SUBDIR);
         let (in_scratch, in_pool) = (format!("{scratch}/x"), format!("{pool}/x"));
-        let rows: [(&str, Option<&str>); 27] = [
+        let keeper_output = format!("{RIGGER_DIR}/{}", relaunch::KEEPER_OUTPUT_FILE);
+        let rows: [(&str, Option<&str>); 28] = [
             (".claude/settings.json", Some(".claude")),
             (".rigger/events.db", Some(".rigger/*.db")),
             (".rigger/events.db-wal", Some(".rigger/*.db-wal")),
@@ -4301,6 +4311,7 @@ mod tests {
             (".rigger/dash.marker", Some(".rigger/dash.marker")),
             (".rigger/dash.attempt", Some(".rigger/dash.attempt")),
             (".rigger/driver.out", Some(".rigger/driver.out")),
+            (&keeper_output, Some(&keeper_output)),
             (".rigger/store.conn", Some(".rigger/store.conn")),
             (".rigger/events.db.bak-x", Some(".rigger/*.bak-*")),
             (".rigger/events.db.bak", Some(".rigger/*.db.*")),

@@ -973,7 +973,9 @@ fn render_reset_store_skill(_ctx: &DocsContext) -> String {
              run's stamp is older than the idle window; a courier's \
              (`emit`, `result`, `progress`) discovery refresh never counts as a driver, so your \
              own courier just before the reset never holds it back. It also removes the output a \
-             relaunched driver left (`.rigger/driver.out`) once no driver holds the step lock.",
+             relaunched driver left (`.rigger/driver.out`) once no driver holds the step lock. \
+             It prints and removes what a session's keeper left running \
+             (`.rigger/keeper.out`).",
                 stop = DRIVER_STOP_RULE
             ),
             "- `rigger reset --derived` deletes every derived event of `events.db` in one \

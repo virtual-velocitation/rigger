@@ -825,6 +825,69 @@ fn reset_runs_reaps_a_relaunched_drivers_output_only_while_no_driver_runs() {
     }
 }
 
+/// RIGGER RESET --RUNS PRINTS AND REMOVES THEM: over a store whose `.rigger/keeper.out` holds
+/// lines session keepers left running, `rigger reset --runs` prints them on stdout ahead of what it
+/// prints with nothing at the path, and removes the file, whether or not a driver holds the step
+/// lock; a reset that refuses on its stale pruned copy, a directory at `.rigger/graph.db.pruned`
+/// that no removal of a file can take, does the same before it fails as it fails with nothing at
+/// the path, since it takes them first; inside a spawn it takes nothing and leaves the file as it
+/// was.
+#[cfg(target_os = "linux")]
+#[test]
+fn reset_runs_prints_and_removes_what_a_sessions_keeper_left_running() {
+    use common::cli::{
+        assert_the_take, hold_step_lock, refusal_line, rigger_file, KeeperOutput, RiggerCall,
+        TakeRow, INSIDE_A_SPAWN, KEEPER_LINES,
+    };
+    let file = || KeeperOutput::File(KEEPER_LINES.to_string());
+    let both: Vec<&str> = KEEPER_LINES.lines().collect();
+    let reset: RiggerCall = (&["reset", "--runs"], &[]);
+    let rows: [TakeRow; 4] = [
+        (
+            "the step lock is free",
+            |_| (None, None),
+            file(),
+            vec![reset],
+            &both,
+            0,
+            KeeperOutput::Nothing,
+        ),
+        (
+            "a driver holds the step lock",
+            |root| (Some(hold_step_lock(root)), None),
+            file(),
+            vec![reset],
+            &both,
+            0,
+            KeeperOutput::Nothing,
+        ),
+        (
+            "a reset refusing on its stale copy still prints and removes them",
+            |root| {
+                let copy = rigger_file(root, "graph.db.pruned");
+                std::fs::create_dir(&copy).unwrap();
+                let refused = common::fixtures::directory_refusal(copy.display());
+                (None, Some(refusal_line(&refused)))
+            },
+            file(),
+            vec![reset],
+            &both,
+            0,
+            KeeperOutput::Nothing,
+        ),
+        (
+            "inside a spawn the file stays as it was",
+            |_| (None, None),
+            file(),
+            vec![(&["reset", "--runs"], INSIDE_A_SPAWN)],
+            &[],
+            0,
+            file(),
+        ),
+    ];
+    rows.into_iter().for_each(assert_the_take);
+}
+
 /// How many superseded structural edges [`bloated_graph_project`] seeds.
 const BLOATED_SUPERSEDED: usize = 8_000;
 
@@ -3722,10 +3785,8 @@ fn assert_a_real_worktree_sha(
 #[cfg(unix)]
 #[test]
 fn run_hosts_its_agents_granting_each_launch_its_bound_tools() {
-    let dir = temp_git_project_with_commit();
+    let (dir, scratch) = a_project_to_run();
     let root = dir.path();
-    write_workflow_fixture(root, &LIVENESS_WORKFLOW);
-    let scratch = tempfile::tempdir().unwrap();
     let (out, err, ok, fake) = run_recording(root, &["run"], scratch.path());
     assert!(ok, "the run succeeds; stderr: {err}\nstdout: {out}");
     let argv = recorded_argv(&fake.path().join("bin/argv"));
@@ -3748,6 +3809,59 @@ fn run_hosts_its_agents_granting_each_launch_its_bound_tools() {
         }),
         "the spawn's bound server runs the running executable, its tools loaded up front"
     );
+}
+
+/// A git project with a commit whose workflow is [`LIVENESS_WORKFLOW`], and a scratch root to run
+/// it under, each kept alive while held.
+#[cfg(unix)]
+fn a_project_to_run() -> (tempfile::TempDir, tempfile::TempDir) {
+    let dir = temp_git_project_with_commit();
+    write_workflow_fixture(dir.path(), &LIVENESS_WORKFLOW);
+    (dir, tempfile::tempdir().unwrap())
+}
+
+/// The `Do the unit.` implementer arm that records, beside the fake as `keeper`, the command line
+/// of its nearest ancestor whose argv[0] is `rigger-keeper`, read from `/proc` as its NUL-separated
+/// arguments, then writes the change a merging stage lands.
+#[cfg(target_os = "linux")]
+const KEEPER_RECORDING_ARM: &str = r#"  *"Do the unit."*)
+    pid=$$
+    while [ "$pid" -gt 1 ]; do
+        if [ "$(tr '\0' '\n' < /proc/$pid/cmdline | head -n 1)" = rigger-keeper ]; then
+            cat /proc/$pid/cmdline > "$here/keeper"
+            break
+        fi
+        pid=$(awk '/^PPid:/ { print $2 }' /proc/$pid/status)
+    done
+    echo "pub fn work() {}" > work.rs
+    ;;
+"#;
+
+/// Spec 151's THE HAND-OFF, end to end: given a project, when the operator runs `rigger run` and
+/// the run holds its sessions in keepers, then the keeper of each session it launches is handed
+/// the project's `.rigger/keeper.out`, as an absolute path, after the `--left-running` flag.
+#[cfg(target_os = "linux")]
+#[test]
+fn run_hands_each_sessions_keeper_the_projects_keeper_output() {
+    let (dir, scratch) = a_project_to_run();
+    let root = dir.path();
+
+    let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), KEEPER_RECORDING_ARM);
+
+    assert!(ok, "the run succeeds; stderr: {err}\nstdout: {out}");
+    if let rigger::child_tree::Containment::Keeper(_) = common::session_containment() {
+        let keeper = recorded_argv(&fake.path().join("bin/keeper"));
+        let file = common::cli::keeper_output_path(&std::fs::canonicalize(root).unwrap());
+        assert_eq!(
+            keeper[..3],
+            [
+                "rigger-keeper".to_string(),
+                "--left-running".to_string(),
+                file.to_string_lossy().into_owned()
+            ],
+            "the session's keeper is run as {keeper:?}"
+        );
+    }
 }
 
 /// Given a project, when the operator runs `rigger run` with a stand-in `claude` first on PATH
@@ -16840,6 +16954,7 @@ fn setup_writes_a_machine_independent_gitignore_under_a_hostile_global_config() 
             ".rigger/dash.marker",
             ".rigger/dash.attempt",
             ".rigger/driver.out",
+            ".rigger/keeper.out",
             ".rigger/store.conn",
             ".rigger/store",
             ".rigger/*.bak-*",
@@ -17178,6 +17293,136 @@ fn a_run_that_lands_its_own_definition_edit_relaunches_without_drift() {
         !ok && err.contains("definition drift"),
         "a hand edit from outside the run still halts on drift; stdout: {out}\nstderr: {err}"
     );
+}
+
+/// RIGGER STATUS PRINTS AND REMOVES THEM: over a store whose `.rigger/keeper.out` holds what
+/// session keepers left running, the readable `rigger status` prints each line on stdout where it
+/// prints the same store with nothing there, after a held run's HELD line and its detail and ahead
+/// of every other line, and removes the file, so a second status prints neither; over a run store
+/// it cannot read it does the same before it fails as it fails with nothing at the path, since it
+/// takes them before it reads the store; a status inside a spawn, `--json` and `--line` take
+/// nothing and leave the file as it was; and a path no take can open to read and to write, a
+/// directory or a file its owner cannot write, is named in THE UNREAD LINE and stays as it was.
+#[cfg(target_os = "linux")]
+#[test]
+fn status_prints_and_removes_what_a_sessions_keeper_left_running() {
+    use common::cli::{
+        assert_the_take, corrupt_the_store, refusal_line, KeeperOutput, RiggerCall, TakeRow,
+        INSIDE_A_SPAWN, KEEPER_LINES,
+    };
+    let file = || KeeperOutput::File(KEEPER_LINES.to_string());
+    let read_only = || KeeperOutput::ReadOnly(KEEPER_LINES.to_string());
+    let both: Vec<&str> = KEEPER_LINES.lines().collect();
+    let status: RiggerCall = (&["status"], &[]);
+    let unread = |why: &str| {
+        format!(
+            "rigger: what a session's keeper left running stays in {{path}}, which could not be \
+             read and removed ({why})"
+        )
+    };
+    let a_directory = unread("Is a directory (os error 21)");
+    let not_writable = unread("Permission denied (os error 13)");
+    let rows: [TakeRow; 9] = [
+        (
+            "status prints both lines and removes the file",
+            |_| (None, None),
+            file(),
+            vec![status],
+            &both,
+            0,
+            KeeperOutput::Nothing,
+        ),
+        (
+            "a held run's status prints both lines after its held line and detail",
+            |root| {
+                seed_a_run_held_by(root, None);
+                common::cli::seed_on_the_run(
+                    root,
+                    common::fixtures::run_held_event(&common::fixtures::host_hold(
+                        SEEDED_HOLD_CAUSE,
+                        "the hold's first detail line\nthe hold's second detail line",
+                        "wait it out",
+                        false,
+                        "",
+                    )),
+                );
+                (None, None)
+            },
+            file(),
+            vec![status],
+            &both,
+            3,
+            KeeperOutput::Nothing,
+        ),
+        (
+            "a second status prints neither",
+            |_| (None, None),
+            file(),
+            vec![status, status],
+            &[],
+            0,
+            KeeperOutput::Nothing,
+        ),
+        (
+            "a status that cannot read its run store still prints and removes both lines",
+            |root| {
+                corrupt_the_store(root);
+                let unread = format!("event store: {}", common::fixtures::NOT_A_DATABASE);
+                (None, Some(refusal_line(&unread)))
+            },
+            file(),
+            vec![status],
+            &both,
+            0,
+            KeeperOutput::Nothing,
+        ),
+        (
+            "status inside a spawn leaves the file as it was",
+            |_| (None, None),
+            file(),
+            vec![(&["status"], INSIDE_A_SPAWN)],
+            &[],
+            0,
+            file(),
+        ),
+        (
+            "status --json leaves the file as it was",
+            |_| (None, None),
+            file(),
+            vec![(&["status", "--json"], &[])],
+            &[],
+            0,
+            file(),
+        ),
+        (
+            "status --line leaves the file as it was",
+            |_| (None, None),
+            file(),
+            vec![(&["status", "--line"], &[])],
+            &[],
+            0,
+            file(),
+        ),
+        (
+            "a directory at the path is named in the unread line",
+            |_| (None, None),
+            KeeperOutput::Directory,
+            vec![status],
+            &[a_directory.as_str()],
+            0,
+            KeeperOutput::Directory,
+        ),
+        (
+            "a file its owner cannot write is named in the unread line",
+            |_| (None, None),
+            read_only(),
+            vec![status],
+            &[not_writable.as_str()],
+            0,
+            read_only(),
+        ),
+    ];
+    rows.into_iter().for_each(assert_the_take);
 }
 
 /// What `rigger status` says of a relaunched driver that ended before its run did.

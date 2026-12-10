@@ -321,7 +321,9 @@ branch work is landed on rigger-run, appending the\n                            
 UnitIntegrated a hand landing never recorded; a dead run's\n                              \
 hung spawn (answered only by its liveness fault)\n                              \
 keeps them open and is named with its remedy,\n                              \
-`rigger result <id>`. It removes a stale graph.db.pruned,\n                              \
+`rigger result <id>`. It prints and removes what a\n                              \
+session's keeper left running (`.rigger/keeper.out`).\n                              \
+It removes a stale graph.db.pruned,\n                              \
 the pruned copy a rebuild's stopped swap\n                              \
 left, unless another `rigger setup` or `rigger reset` holds graph.db.lock\n  \
 rigger reset --derived      delete every derived event of the EVENT LOG in one\n                              \
