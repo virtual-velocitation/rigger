@@ -17,8 +17,9 @@
 //!    (`crates/rigger-dash/src/mcpserver.rs:449`), handed `conductor::STREAM` at
 //!    `src/cli/dashboard.rs:852`, is reached through `cmd_mcp`'s graph open. THE SPAWN AUDIT
 //!    lists, the same way, every production `Command::new`, which only the base constructor
-//!    calls, and THE SCRATCH-ROOT AUDIT lists every call under `crates/rigger-conductor/src` of
-//!    the scratch root's two resolvers, which only their home in `conductor/build_env.rs` makes.
+//!    calls, and THE SCRATCH-ROOT AUDIT lists every site under `crates/rigger-conductor/src`
+//!    whose code names `scratch_root_from_env` or `scratch_root_of` (a call, a value or a `use`),
+//!    which only their home in `conductor/build_env.rs` holds.
 //! 3. THE PRINCIPLE LINTS CARRY NO EXEMPTION. No item opts out of a lint the root manifest
 //!    denies.
 //! 4. THE CORE NAMES NO GATE. A gate is a command a project's workflow wires into a stage, so no
@@ -44,8 +45,9 @@ use std::path::{Path, PathBuf};
 mod source_audit;
 use source_audit::{
     assert_real_tree_clean, called_at, cfg_test_ranges, close_of, enclosing_fn_line, fn_sig_lines,
-    gate_name_in, holds_whole_word, imported_names, in_ranges, qualifier_before, ref_punct,
-    ref_token, tokenize, write_file, Finding, RawKind, RawTok, GATE_WORD,
+    gate_name_in, holds_whole_word, imported_names, in_ranges, is_definition_site,
+    qualifier_before, ref_punct, ref_token, tokenize, write_file, Finding, RawKind, RawTok,
+    GATE_WORD,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -1719,11 +1721,13 @@ fn an_unlisted_command_construction_is_new_and_a_vanished_one_is_named() {
 // Rule 2, beside it: the scratch-root audit
 // ---------------------------------------------------------------------------------------------
 
-/// The production sites under `root`'s `crates/rigger-conductor/src/` that call `name`, as
-/// `file:item`. Each file's production part is read through [`ProductionFile::tokens`], so a
-/// call spelled in a comment or a string literal, or on a `#[cfg(test)]` item's line, is none,
-/// and a definition `fn name(` is no call; a call in another crate or in the `rigger` binary is
-/// none either, since spec 155 holds only the conductor's reads to one home.
+/// The production sites under `root`'s `crates/rigger-conductor/src/` whose code names `name`, as
+/// `file:item`: a call, the function named as a value, or a `use` of it, which is where a call
+/// under a name the `use` renames it to is reported. Each file's production part is read through
+/// [`ProductionFile::tokens`], so a name spelled in a comment or a string literal, or on a
+/// `#[cfg(test)]` item's line, is none, and a definition `fn name(` names nothing; a site in
+/// another crate or in the `rigger` binary is none either, since spec 155 holds only the
+/// conductor's reads to one home.
 fn conductor_sites_naming(root: &Path, name: &str) -> BTreeSet<String> {
     let sources = production_sources(root);
     let conductor = sources
@@ -1731,12 +1735,14 @@ fn conductor_sites_naming(root: &Path, name: &str) -> BTreeSet<String> {
         .filter(|(rel, _)| rel.starts_with("crates/rigger-conductor/src/"));
     token_sites(conductor, |toks| {
         (0..toks.len())
-            .filter(|&at| called_at(toks, at) == Some(name))
+            .filter(|&at| {
+                ref_token(toks.get(at), RawKind::Ident, name) && !is_definition_site(toks, at)
+            })
             .collect()
     })
 }
 
-/// Spec 155, THE SITES READ THE HOME: the conductor calls the scratch root's precedence,
+/// Spec 155, THE SITES READ THE HOME: the conductor names the scratch root's precedence,
 /// `scratch_root_from_env`, only in `scratch_root_of`, and `scratch_root_of` only in the run's
 /// method and the shared build cache's resolver, so a change to what keys the root has one
 /// place to change.
@@ -1760,7 +1766,7 @@ fn the_conductor_resolves_the_scratch_root_only_at_its_home() {
         assert_eq!(
             list_drift(listed, &conductor_sites_naming(&root, name)),
             (vec![], vec![]),
-            "the conductor's calls of {name} differ from its home: resolve each new site (the \
+            "the conductor's sites naming {name} differ from its home: resolve each new site (the \
              first set) through RunCtx::scratch_root, and delete each vanished site (the second \
              set) from this list"
         );
