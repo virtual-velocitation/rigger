@@ -1,12 +1,14 @@
-//! [`GitTreeSource`]: the code store's tree source over a git repository. Every answer is read
-//! from git's objects - the checked-out commit's tree, its listing and the blobs themselves - so
-//! a tree's facts never depend on what the worktree holds, and no read writes a worktree's index.
+//! [`GitTreeSource`]: the code store's tree source over a git repository. Every answer about a
+//! tree is read from git's objects - the checked-out commit's tree, its listing and the blobs
+//! themselves - so a tree's facts never depend on what the worktree holds. The three methods that
+//! read the worktree, [`TreeSource::changed_against_worktree`], [`TreeSource::read_worktree`] and
+//! [`TreeSource::text_files`], read it as it stands, and no read writes a worktree's index.
 
 use crate::discover::{discover, Repository};
 use crate::subprocess::git_in;
 use crate::worktree::{finish_git, finish_git_query, start_command, GitOutput};
 use rigger_domain::code_facts::Tip;
-use rigger_domain::code_view::{Entry, TreeSource, WorktreeDiff};
+use rigger_domain::code_view::{in_scope, Entry, TreeSource, WorktreeDiff};
 use std::borrow::Cow;
 use std::fs::File;
 use std::io::ErrorKind;
@@ -17,6 +19,20 @@ use tempfile::TempDir;
 /// The file modes a listing keeps: regular files, executable or not. Symlinks and submodules
 /// hold no bytes of their own to read facts from.
 const FILE_MODES: [&str; 2] = ["100644", "100755"];
+
+/// The untracked listing: the files of the whole checkout its index does not hold, less those a
+/// `.gitignore`, `.git/info/exclude` or git's global excludes file ignores, named from its top
+/// from whichever of its directories git runs in. An untracked nested repository is named as
+/// its directory, none of its files.
+const UNTRACKED: [&str; 7] = [
+    "ls-files",
+    "--others",
+    "--exclude-standard",
+    "-z",
+    "--full-name",
+    "--",
+    ":/",
+];
 
 /// The variable naming the index a git run reads in place of its worktree's.
 const INDEX_FILE: &str = "GIT_INDEX_FILE";
@@ -255,17 +271,8 @@ impl TreeSource for GitTreeSource {
             "--no-relative",
             tree,
         ];
-        let listing = [
-            "ls-files",
-            "--others",
-            "--exclude-standard",
-            "-z",
-            "--full-name",
-            "--",
-            ":/",
-        ];
         let checkout = self.checkout_of(worktree)?;
-        let listing_started = read_git(worktree).and_then(|git| start_command(git, &listing));
+        let listing_started = read_git(worktree).and_then(|git| start_command(git, &UNTRACKED));
         let status = IndexCopy::of(&checkout).and_then(|copy| {
             let started = read_git(worktree).and_then(|mut git| {
                 git.env(INDEX_FILE, copy.path());
@@ -273,7 +280,7 @@ impl TreeSource for GitTreeSource {
             });
             Self::finish(worktree, &diff, started)
         });
-        let others = Self::finish(worktree, &listing, listing_started);
+        let others = Self::finish(worktree, &UNTRACKED, listing_started);
         let (status, others) = (status?, others?);
         let mut out = WorktreeDiff::default();
         let mut status = fields(&status);
@@ -356,6 +363,38 @@ impl TreeSource for GitTreeSource {
             sink(blob, &bytes);
         }
         Ok(())
+    }
+
+    /// Two listings started at once in `worktree`: the index's (`ls-files --cached`: committed
+    /// and added), whose paths are the project's own and are kept whatever their names, and the
+    /// untracked listing ([`UNTRACKED`]), whose paths are kept only when [`in_scope`] keeps them,
+    /// so an untracked `.env` stays unread. A kept path must be a regular file under the top of
+    /// the checkout ([`regular`]), which drops a symlink, a submodule, a nested repository, a
+    /// deleted file and a sparse checkout's absent entry. A name that is not UTF-8 is dropped,
+    /// and the paths are sorted and deduplicated, since the index names an unmerged path once
+    /// per stage. A listing that fails fails the call.
+    fn text_files(&self, worktree: &Path) -> Result<Vec<String>, String> {
+        let indexed = ["ls-files", "--cached", "-z", "--full-name", "--", ":/"];
+        let checkout = self.checkout_of(worktree)?;
+        let start = |args: &[&str]| read_git(worktree).and_then(|git| start_command(git, args));
+        let (indexed_started, others_started) = (start(&indexed), start(&UNTRACKED));
+        let held = Self::finish(worktree, &indexed, indexed_started);
+        let others = Self::finish(worktree, &UNTRACKED, others_started);
+        let (held, others) = (held?, others?);
+        let names = |out: &[u8]| -> Vec<String> {
+            fields(out)
+                .filter_map(|p| std::str::from_utf8(p).ok())
+                .map(str::to_owned)
+                .collect()
+        };
+        let mut files: Vec<String> = names(&held)
+            .into_iter()
+            .chain(names(&others).into_iter().filter(|path| in_scope(path)))
+            .filter(|path| regular(&checkout.toplevel.join(path)))
+            .collect();
+        files.sort();
+        files.dedup();
+        Ok(files)
     }
 }
 

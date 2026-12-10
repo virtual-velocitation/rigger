@@ -112,6 +112,13 @@ impl TreeSource for DirTreeSource {
         self.remembered(tree)
     }
 
+    fn text_files(&self, _: &Path) -> Result<Vec<String>, String> {
+        Err(format!(
+            "the directory source of {} lists no text files",
+            self.root.display()
+        ))
+    }
+
     fn changed_against_worktree(
         &self,
         tree: &str,

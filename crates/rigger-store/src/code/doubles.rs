@@ -271,6 +271,10 @@ impl TreeSource for MemSource {
             .ok_or_else(|| format!("no tree {tree}"))
     }
 
+    fn text_files(&self, _: &Path) -> Result<Vec<String>, String> {
+        Err("a memory source lists no text files".into())
+    }
+
     fn changed_against_worktree(&self, tree: &str, _: &Path) -> Result<WorktreeDiff, String> {
         let worktree = self.worktree.lock().map_err(|e| e.to_string())?;
         let files = worktree.as_ref().ok_or("a memory source has no worktree")?;
