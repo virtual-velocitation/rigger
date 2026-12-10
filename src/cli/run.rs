@@ -609,12 +609,13 @@ pub(crate) fn remove_agent_area_entries(scratch_root: &Path, takes: impl Fn(&str
 fn warn_on_run_branch_divergence(
     cmd: &str,
     setup: RunBranchSetup,
+    run_branch: &str,
     base: &str,
     base_explicit: bool,
 ) {
     match setup {
         RunBranchSetup::CreatedFromHead => rigger::whole_line::say(format_args!(
-            "{cmd}: base {base:?} did not resolve, so the run branch {RUN_BRANCH:?} was anchored \
+            "{cmd}: base {base:?} did not resolve, so the run branch {run_branch:?} was anchored \
              on the current HEAD instead (unit isolation is intact, but not anchored on {base:?}). \
              Fetch the base or pass an existing ref as --base to anchor there."
         )),
@@ -623,19 +624,19 @@ fn warn_on_run_branch_divergence(
         // that got ignored (because re-anchoring would orphan integrated work) is worth a
         // word, so the operator is not left thinking their re-anchor took effect.
         RunBranchSetup::Reused if base_explicit => rigger::whole_line::say(format_args!(
-            "{cmd}: the run branch {RUN_BRANCH:?} already exists and was reused (its \
+            "{cmd}: the run branch {run_branch:?} already exists and was reused (its \
              integrated work is preserved); --base {base:?} was NOT applied. Re-anchoring an existing \
              run branch would discard integrated units; to anchor a run on {base:?}, start it on a \
-             repo without {RUN_BRANCH:?} (or delete that branch first)."
+             repo without {run_branch:?} (or delete that branch first)."
         )),
         RunBranchSetup::Reused | RunBranchSetup::CreatedFromBase => {}
     }
 }
 
-/// Anchor the run branch off `base` before a run entry drives the conductor, so every
-/// unit worktree branches off [`RUN_BRANCH`] and integration merges never land on the
+/// Anchor the run branch `run_branch` off `base` before a run entry drives the conductor, so
+/// every unit worktree branches off `run_branch` and integration merges never land on the
 /// operator's own branch (spec 18, criterion 6 threads `--base` here). Creates and checks
-/// out [`RUN_BRANCH`] off `base` (or off HEAD when `base` does not resolve), reusing an
+/// out `run_branch` off `base` (or off HEAD when `base` does not resolve), reusing an
 /// existing run branch untouched. `cmd` labels the
 /// command in the error and the divergence advisory. A failure aborts the run with an
 /// actionable error rather than driving the conductor on the wrong branch - isolation is a
@@ -643,14 +644,20 @@ fn warn_on_run_branch_divergence(
 /// skips run-branch setup entirely). The missing-files base check (criterion 7) runs BEFORE
 /// this, gated on [`Worktree::planned_run_branch_setup`], so a wrong-base run is refused
 /// without ever creating a branch to anchor here.
-fn anchor_run_branch(repo: &str, cmd: &str, base: &str, base_explicit: bool) -> Res {
-    let setup = Worktree::ensure_run_branch(repo, RUN_BRANCH, base).map_err(|e| {
+fn anchor_run_branch(
+    repo: &str,
+    run_branch: &str,
+    cmd: &str,
+    base: &str,
+    base_explicit: bool,
+) -> Res {
+    let setup = Worktree::ensure_run_branch(repo, run_branch, base).map_err(|e| {
         format!(
-            "{cmd}: could not prepare the run branch {RUN_BRANCH:?} (base {base:?}): {e}. \
+            "{cmd}: could not prepare the run branch {run_branch:?} (base {base:?}): {e}. \
              The run did not start; resolve the git state (e.g. commit or stash a dirty tree) and retry."
         )
     })?;
-    warn_on_run_branch_divergence(cmd, setup, base, base_explicit);
+    warn_on_run_branch_divergence(cmd, setup, run_branch, base, base_explicit);
     Ok(())
 }
 
@@ -1024,6 +1031,7 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
         refuse_an_adoption_it_cannot_make(
             &AdoptionSite {
                 repo: &repo,
+                run_branch: RUN_BRANCH,
                 loc: &loc,
                 selection: &selection,
                 site: &site,
@@ -1078,9 +1086,9 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
         // Loop-readiness gate (spec 38, criterion 2): refuse a run with no reachable base (an
         // unresolvable base AND no HEAD to fall back to) loudly rather than minting a run branch
         // that branches from nowhere.
-        refuse_when_base_unreachable(&repo, command, &base, planned)?;
-        refuse_when_base_lacks_spec_paths(&repo, command, &base, planned, &criteria)?;
-        anchor_run_branch(&repo, command, &base, base_explicit)?;
+        refuse_when_base_unreachable(&repo, RUN_BRANCH, command, &base, planned)?;
+        refuse_when_base_lacks_spec_paths(&repo, RUN_BRANCH, command, &base, planned, &criteria)?;
+        anchor_run_branch(&repo, RUN_BRANCH, command, &base, base_explicit)?;
         base_tip = rigger::worktree::branch_tip(&repo, RUN_BRANCH).unwrap_or_default();
     }
     // The host values every spawn of this run carries, resolved once, after the run-branch
@@ -1118,7 +1126,7 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
     // run that halts on drift still reclaims its integrated worktrees.
     let sweep_root = scratch.as_deref().filter(|_| !repo.is_empty());
     if let Some(root) = sweep_root {
-        sweep_terminal_at_start(&repo, root, &cfg.workflow, &store);
+        sweep_terminal_at_start(&repo, RUN_BRANCH, root, &cfg.workflow, &store);
     }
     // `--fresh`: begin a NEW run before driving, so the conductor's own `ensure_started`
     // adopts this just-minted boundary instead of the (possibly wedged) latest run. See
@@ -1308,7 +1316,7 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
             )
             .0
         });
-    print_run_state(&rs, &release_base);
+    print_run_state(&rs, RUN_BRANCH, &release_base);
     if let Some(line) = halted_line(&rs) {
         println!("{line}");
     }
@@ -1341,6 +1349,7 @@ fn declared_unit_branches(workflow: &config::Workflow) -> std::collections::Hash
 /// Best-effort: a failure warns and never blocks the run.
 fn sweep_terminal_at_start(
     repo: &str,
+    run_branch: &str,
     root: &str,
     workflow: &config::Workflow,
     store: &dyn EventStore,
@@ -1356,7 +1365,7 @@ fn sweep_terminal_at_start(
     match rigger::worktree::sweep_terminal(
         repo,
         root,
-        RUN_BRANCH,
+        run_branch,
         &live_branches,
         &declared_unit_branches(workflow),
         &fence_events,
@@ -1503,10 +1512,12 @@ fn fresh_run_if_requested(
     )
 }
 
-/// Where an adopting start reads what it refuses on: the checkout `repo` (`""` for none), and the
-/// run store at `loc` under `selection`, its identity read from `site`.
+/// Where an adopting start reads what it refuses on: the checkout `repo` (`""` for none), the
+/// branch `run_branch` that checkout must be on, and the run store at `loc` under `selection`, its
+/// identity read from `site`.
 struct AdoptionSite<'a> {
     repo: &'a str,
+    run_branch: &'a str,
     loc: &'a StoreLocation,
     selection: &'a StoreSelection,
     site: &'a Site,
@@ -1533,15 +1544,16 @@ fn refuse_an_adoption_it_cannot_make(
                 e.0
             )
         })?;
-        if on.as_deref() != Some(RUN_BRANCH) {
+        if on.as_deref() != Some(at.run_branch) {
             let on = on.map_or_else(
                 || "a detached HEAD".to_string(),
                 |b| format!("branch {b:?}"),
             );
             return Err(format!(
                 "{command}: --adopt {wanted}: the checkout is on {on}, not the run branch \
-                 {RUN_BRANCH:?}, so it refuses and changed nothing; check out {RUN_BRANCH:?} and \
-                 start it again"
+                 {run_branch:?}, so it refuses and changed nothing; check out {run_branch:?} and \
+                 start it again",
+                run_branch = at.run_branch,
             )
             .into());
         }
@@ -2189,7 +2201,7 @@ fn fold_recorded_result(
     }
 }
 
-fn print_run_state(rs: &RunState, base: &str) {
+fn print_run_state(rs: &RunState, run_branch: &str, base: &str) {
     println!("run state:");
     for (name, u) in &rs.units {
         println!("  {:<20} {}", name, u.status.as_str());
@@ -2203,7 +2215,7 @@ fn print_run_state(rs: &RunState, base: &str) {
     // branch, the release-target base, the integrated-unit count, and the exact PR command
     // the human runs to open the release PR - the same one-authority render `rigger status`
     // shows. The loop STOPS here: it surfaces the handoff, it never merges to the base.
-    if let Some(rr) = rs.release_ready(RUN_BRANCH, base) {
+    if let Some(rr) = rs.release_ready(run_branch, base) {
         for line in rr.lines() {
             println!("{line}");
         }
@@ -2644,6 +2656,73 @@ mod tests {
         }
     }
 
+    /// Each reader handed the branch `item-x` names `item-x` where it named the run branch:
+    /// `anchor_run_branch` leaves the checkout on `item-x` with no `rigger-run` branch made, and
+    /// an adoption from a checkout on a `rigger-run` branch refuses, naming `"item-x"` as the run
+    /// branch, and leaves the checkout where it was.
+    #[test]
+    fn the_readers_name_the_branch_they_are_handed() {
+        type Reader = fn(&str, &str) -> Res;
+        let anchor: Reader =
+            |repo, run_branch| anchor_run_branch(repo, run_branch, "rigger run", "HEAD", false);
+        let adopt: Reader = |repo, run_branch| {
+            let dir = Path::new(repo);
+            refuse_an_adoption_it_cannot_make(
+                &AdoptionSite {
+                    repo,
+                    run_branch,
+                    loc: &StoreLocation::at(dir.join(".rigger")),
+                    selection: &StoreSelection::Sqlite,
+                    site: &Site::of(dir),
+                },
+                &[],
+                false,
+                "run-1",
+                "rigger run",
+            )
+        };
+        for (reader, checkout, read, want) in [
+            (
+                "anchor_run_branch",
+                None,
+                anchor,
+                (Ok(()), Some("item-x"), false),
+            ),
+            (
+                "refuse_an_adoption_it_cannot_make",
+                Some(RUN_BRANCH),
+                adopt,
+                (
+                    Err(
+                        "rigger run: --adopt run-1: the checkout is on branch \"rigger-run\", not \
+                         the run branch \"item-x\", so it refuses and changed nothing; check out \
+                         \"item-x\" and start it again",
+                    ),
+                    Some("rigger-run"),
+                    true,
+                ),
+            ),
+        ] {
+            let dir = crate::test_support::temp_git_project_with_commit();
+            let repo = dir.path().to_str().unwrap();
+            if let Some(branch) = checkout {
+                crate::test_support::git_ok(dir.path(), &["checkout", "-q", "-b", branch]);
+            }
+            let got = read(repo, "item-x").map_err(|e| e.to_string());
+            let on = rigger::worktree::current_branch(repo).unwrap();
+            let (result, branch, run_branch_made) = want;
+            assert_eq!(
+                (got, on, rigger::worktree::branch_exists(repo, RUN_BRANCH)),
+                (
+                    result.map_err(str::to_string),
+                    branch.map(str::to_string),
+                    run_branch_made
+                ),
+                "{reader}: handed item-x, it names item-x as the run branch"
+            );
+        }
+    }
+
     /// The run-start sweeps, in the order `run_cli` runs them, keep a unit tree git marks
     /// `prunable` while its dir is still there (its link lost, or a remove git did not finish):
     /// its files and its registration survive, while a merged tree beside it is still swept.
@@ -2672,7 +2751,7 @@ mod tests {
         std::fs::remove_file(prunable.join(".git")).unwrap();
         let store = Store::open(":memory:").unwrap();
         let workflow = config::Workflow::default();
-        sweep_terminal_at_start(repo, repo, &workflow, &store);
+        sweep_terminal_at_start(repo, RUN_BRANCH, repo, &workflow, &store);
         reclaim_orphans_at_start(repo, repo, &workflow, &store, &mut |_| {});
         let listed = git_out(&root, &["worktree", "list", "--porcelain"]);
         let registered = |dir: &std::path::Path| {

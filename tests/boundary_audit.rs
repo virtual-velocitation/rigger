@@ -19,7 +19,10 @@
 //!    lists, the same way, every production `Command::new`, which only the base constructor
 //!    calls, and THE SCRATCH-ROOT AUDIT lists every site under `crates/rigger-conductor/src`
 //!    whose code names `scratch_root_from_env` or `scratch_root_of` (a call, a value or a `use`),
-//!    which only their home in `conductor/build_env.rs` holds.
+//!    which only their home in `conductor/build_env.rs` holds. THE RUN-BRANCH NAMING AUDIT lists
+//!    every site under `src/` whose code names `RUN_BRANCH` (an identifier, its definition
+//!    included, or a string literal holding `{RUN_BRANCH`), which only its definition, the
+//!    callers that hand it to the readers and the readers kept on the current run hold.
 //! 3. THE PRINCIPLE LINTS CARRY NO EXEMPTION. No item opts out of a lint the root manifest
 //!    denies.
 //! 4. THE CORE NAMES NO GATE. A gate is a command a project's workflow wires into a stage, so no
@@ -27,9 +30,9 @@
 //!
 //! Rules 1 and 2 each carry an allowlist of today's offenders that may only shrink: an entry that no
 //! longer matches an offender fails the suite until it is deleted, so the list is the follow-up
-//! work queue and never outlives the work. The appender audit's two lists, the spawn audit's list
-//! and the scratch-root audit's two lists are no offender queue: each is the whole set of its
-//! family's sites, compared both ways.
+//! work queue and never outlives the work. The appender audit's two lists, the spawn audit's list,
+//! the scratch-root audit's two lists and the run-branch naming audit's list are no offender
+//! queue: each is the whole set of its family's sites, compared both ways.
 
 mod common;
 use common::repo::{
@@ -1249,6 +1252,24 @@ fn list_drift(listed: &[&str], found: &BTreeSet<String>) -> (Vec<String>, Vec<St
     )
 }
 
+/// One fixture row of a site reader's table: (case, file, its source, the sites it holds).
+type SiteCase = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static [&'static str],
+);
+
+/// Writes each of `cases`' file into a fresh tree of its own and expects `reader` over that tree
+/// to report exactly the row's sites.
+fn assert_site_cases(reader: impl Fn(&Path) -> BTreeSet<String>, cases: &[SiteCase]) {
+    for (case, file, source, sites) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(dir.path(), file, source);
+        assert_eq!(reader(dir.path()), site_set(sites), "{case}");
+    }
+}
+
 /// The names whose call appends when its argument list names the project stream's constant, in
 /// every call form, free, path or method; `append` does too, as a method `.append(` only.
 const APPEND_CALLS: &[&str] = &["append_and_fold", "append_entry_and_fold", "emit_event"];
@@ -1642,14 +1663,7 @@ fn every_production_child_is_built_by_the_base_constructor() {
 
 #[test]
 fn each_command_construction_is_reported_by_file_and_item() {
-    /// (case, file, its source, the sites it holds)
-    type Case = (
-        &'static str,
-        &'static str,
-        &'static str,
-        &'static [&'static str],
-    );
-    let cases: &[Case] = &[
+    let cases: &[SiteCase] = &[
         (
             "a call under Command's own name",
             "src/lib.rs",
@@ -1688,11 +1702,7 @@ fn each_command_construction_is_reported_by_file_and_item() {
             &[],
         ),
     ];
-    for (case, file, source, sites) in cases {
-        let dir = tempfile::tempdir().unwrap();
-        write_file(dir.path(), file, source);
-        assert_eq!(spawn_sites(dir.path()), site_set(sites), "{case}");
-    }
+    assert_site_cases(spawn_sites, cases);
 }
 
 /// Given a tree holding a construction the list lacks and a list naming a site the tree no
@@ -1729,16 +1739,22 @@ fn an_unlisted_command_construction_is_new_and_a_vanished_one_is_named() {
 /// another crate or in the `rigger` binary is none either, since spec 155 holds only the
 /// conductor's reads to one home.
 fn conductor_sites_naming(root: &Path, name: &str) -> BTreeSet<String> {
+    sites_under(root, "crates/rigger-conductor/src/", |toks, at| {
+        ref_token(toks.get(at), RawKind::Ident, name) && !is_definition_site(toks, at)
+    })
+}
+
+/// The `file:item` sites ([`token_sites`]) of the production files under `root` whose path starts
+/// with `prefix`, at each index of a file's tokens `pick` keeps.
+fn sites_under(
+    root: &Path,
+    prefix: &str,
+    pick: impl Fn(&[RawTok], usize) -> bool,
+) -> BTreeSet<String> {
     let sources = production_sources(root);
-    let conductor = sources
-        .iter()
-        .filter(|(rel, _)| rel.starts_with("crates/rigger-conductor/src/"));
-    token_sites(conductor, |toks| {
-        (0..toks.len())
-            .filter(|&at| {
-                ref_token(toks.get(at), RawKind::Ident, name) && !is_definition_site(toks, at)
-            })
-            .collect()
+    let under = sources.iter().filter(|(rel, _)| rel.starts_with(prefix));
+    token_sites(under, |toks| {
+        (0..toks.len()).filter(|&at| pick(toks, at)).collect()
     })
 }
 
@@ -1775,14 +1791,7 @@ fn the_conductor_resolves_the_scratch_root_only_at_its_home() {
 
 #[test]
 fn each_scratch_root_from_env_reference_is_reported_by_file_and_item() {
-    /// (case, file, its source, the sites it holds)
-    type Case = (
-        &'static str,
-        &'static str,
-        &'static str,
-        &'static [&'static str],
-    );
-    let cases: &[Case] = &[
+    let cases: &[SiteCase] = &[
         (
             "a call in another conductor file's function",
             "crates/rigger-conductor/src/conductor.rs",
@@ -1820,15 +1829,110 @@ fn each_scratch_root_from_env_reference_is_reported_by_file_and_item() {
             &[],
         ),
     ];
-    for (case, file, source, sites) in cases {
-        let dir = tempfile::tempdir().unwrap();
-        write_file(dir.path(), file, source);
-        assert_eq!(
-            conductor_sites_naming(dir.path(), "scratch_root_from_env"),
-            site_set(sites),
-            "{case}"
-        );
-    }
+    assert_site_cases(
+        |root| conductor_sites_naming(root, "scratch_root_from_env"),
+        cases,
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Rule 2, beside it: the run-branch naming audit
+// ---------------------------------------------------------------------------------------------
+
+/// The constant spec 156's naming audit reads.
+const RUN_BRANCH_NAME: &str = "RUN_BRANCH";
+
+/// The production sites under `root`'s `src/` that name [`RUN_BRANCH_NAME`], as `file:item`: an
+/// identifier spelling it, its definition included, or a string literal holding `{RUN_BRANCH`, as
+/// a format argument names it. The literal is matched on that text alone, so an escaped
+/// `{{RUN_BRANCH}}` or a longer name such as `{RUN_BRANCH_X}` is a site too. Each file's production
+/// part is read through [`ProductionFile::tokens`], so a name spelled in a comment, in a literal
+/// without the brace or on a `#[cfg(test)]` item's line is none, and so is a site outside `src/`.
+fn run_branch_sites(root: &Path) -> BTreeSet<String> {
+    let in_format = format!("{{{RUN_BRANCH_NAME}");
+    sites_under(root, "src/", |toks, at| {
+        let tok = &toks[at];
+        ref_token(Some(tok), RawKind::Ident, RUN_BRANCH_NAME)
+            || (tok.kind == RawKind::Lit && tok.text.contains(&in_format))
+    })
+}
+
+/// Spec 156, ONLY THE CALLERS AND THE KEPT READERS NAME RUN_BRANCH: under `src/` the constant is
+/// named only at its definition, by the callers that hand it to the readers and by the readers
+/// kept on the current run. The audit reads the name only: a reader reaching the branch through
+/// another name or spelling `"rigger-run"` is no site, and a site is a `file:item`, so another
+/// top-level item of `src/cli/mod.rs` naming the constant folds into its definition's
+/// `<top level>`.
+#[test]
+fn only_the_callers_and_the_kept_readers_name_run_branch() {
+    assert_eq!(
+        list_drift(
+            &[
+                "src/cli/mod.rs:<top level>",
+                "src/cli/run.rs:run_cli",
+                "src/cli/observe.rs:cmd_watch",
+                "src/cli/mod.rs:reap_dead_run_branch",
+                "src/cli/observe.rs:status_over",
+                "src/cli/dashboard.rs:cmd_dash",
+                "src/cli/hygiene.rs:close_landed_units",
+            ],
+            &run_branch_sites(&repo_root())
+        ),
+        (vec![], vec![]),
+        "the sites naming RUN_BRANCH differ from its callers and kept readers: hand each new site \
+         (the first set) the branch it reads as a parameter, and delete each vanished site (the \
+         second set) from this list"
+    );
+}
+
+#[test]
+fn each_run_branch_naming_is_reported_by_file_and_item() {
+    let cases: &[SiteCase] = &[
+        (
+            "a function in another file naming it as a value",
+            "src/cli/other.rs",
+            "fn hand() {\n    let tip = tip_of(&repo, RUN_BRANCH);\n}\n",
+            &["src/cli/other.rs:hand"],
+        ),
+        (
+            "a function naming it only inside a format string",
+            "src/cli/other.rs",
+            "fn say() {\n    eprintln!(\"landed on {RUN_BRANCH:?}\");\n}\n",
+            &["src/cli/other.rs:say"],
+        ),
+        (
+            "a function naming it only in a comment",
+            "src/cli/other.rs",
+            "fn quiet() {\n    // reads RUN_BRANCH\n    let tip = tip_of(&repo, branch);\n}\n",
+            &[],
+        ),
+        (
+            "its definition, at the top level",
+            "src/cli/mod.rs",
+            "const RUN_BRANCH: &str = \"rigger-run\";\n",
+            &["src/cli/mod.rs:<top level>"],
+        ),
+        (
+            "a string spelling it with no brace, or its value",
+            "src/cli/other.rs",
+            "fn plain() {\n    let a = \"RUN_BRANCH\";\n    let b = \"rigger-run\";\n}\n",
+            &[],
+        ),
+        (
+            "an escaped brace, or a longer name after the brace, in a format string",
+            "src/cli/other.rs",
+            "fn escaped() {\n    println!(\"{{RUN_BRANCH}}\");\n}\n\
+             fn longer() {\n    println!(\"{RUN_BRANCH_X}\");\n}\n",
+            &["src/cli/other.rs:escaped", "src/cli/other.rs:longer"],
+        ),
+        (
+            "a function outside src naming it as a value",
+            "crates/rigger-conductor/src/lib.rs",
+            "fn hand() {\n    let tip = tip_of(&repo, RUN_BRANCH);\n}\n",
+            &[],
+        ),
+    ];
+    assert_site_cases(run_branch_sites, cases);
 }
 
 // ---------------------------------------------------------------------------------------------

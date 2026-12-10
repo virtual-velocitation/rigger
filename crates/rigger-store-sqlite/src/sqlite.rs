@@ -3,16 +3,28 @@
 //! Every SQLite store this crate keeps (the event log, the graph projection) opens its file
 //! here, so the connection settings they all rely on are applied once: write-ahead logging, so
 //! readers never block the one writer, and a busy timeout, so a writer that meets a lock queues
-//! instead of failing at once. Each store then applies its own schema to the connection. The
-//! truncating checkpoint every store ends a whole-file rewrite with is here too.
+//! instead of failing at once, the opener's own switch into write-ahead logging included. Each
+//! store then applies its own schema to the connection. The truncating checkpoint every store
+//! ends a whole-file rewrite with is here too.
 
 use rusqlite::Connection;
 
 /// Open (creating if needed) the SQLite file at `path` (`":memory:"` in tests) with the settings
 /// every store connection shares.
+///
+/// The switch into write-ahead logging upgrades a read lock to a write lock, which SQLite answers
+/// busy at once rather than through the busy timeout, as when two processes first open a fresh
+/// file together. So a busy switch waits for the file's lock through the busy timeout, lets go of
+/// it and asks again; a wait still busy past the timeout is the error.
 pub fn open_connection(path: &str) -> rusqlite::Result<Connection> {
     let conn = Connection::open(path)?;
-    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;")?;
+    conn.execute_batch("PRAGMA busy_timeout=5000;")?;
+    while let Err(e) = conn.execute_batch("PRAGMA journal_mode=WAL;") {
+        if e.sqlite_error_code() != Some(rusqlite::ErrorCode::DatabaseBusy) {
+            return Err(e);
+        }
+        conn.execute_batch("BEGIN EXCLUSIVE; ROLLBACK;")?;
+    }
     Ok(conn)
 }
 
@@ -67,6 +79,63 @@ mod tests {
             .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
             .unwrap();
         assert_eq!((journal.as_str(), timeout), ("wal", 5000));
+    }
+
+    /// A switch into write-ahead logging that another connection's lock holds up waits for that
+    /// lock through the busy timeout instead of failing at once, as a second first-opener of a
+    /// fresh file meets the first: let go within the timeout, the open answers in write-ahead
+    /// logging; held past it, the open is refused busy, and no sooner than the timeout.
+    #[test]
+    fn a_held_up_switch_into_write_ahead_logging_waits_through_the_busy_timeout() {
+        use rusqlite::ErrorCode::DatabaseBusy;
+        use std::time::{Duration, Instant};
+
+        // (case, when the holder lets go - `None`: once the open has answered - what the open
+        // answers, and whether it answered no sooner than the busy timeout)
+        let cases: [(&str, Option<Duration>, Result<&str, _>, bool); 2] = [
+            (
+                "let go within the timeout",
+                Some(Duration::from_millis(100)),
+                Ok("wal"),
+                false,
+            ),
+            ("held past the timeout", None, Err(Some(DatabaseBusy)), true),
+        ];
+        for (case, let_go, answer, waited_out) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("store.db");
+            let path = path.to_str().unwrap();
+            // A file still in rollback journaling whose write lock another connection holds.
+            let holder = Connection::open(path).unwrap();
+            holder
+                .execute_batch("CREATE TABLE t (x); BEGIN IMMEDIATE;")
+                .unwrap();
+            let (answered, waited) = std::thread::scope(|s| {
+                let (opened, answered) = std::sync::mpsc::channel::<()>();
+                s.spawn(move || {
+                    match let_go {
+                        Some(after) => std::thread::sleep(after),
+                        None => answered.recv().unwrap(),
+                    }
+                    holder.execute_batch("ROLLBACK;").unwrap();
+                });
+                let start = Instant::now();
+                let journal = open_connection(path)
+                    .and_then(|c| c.query_row("PRAGMA journal_mode", [], |r| r.get(0)));
+                let waited = start.elapsed();
+                let _ = opened.send(());
+                (journal, waited)
+            });
+            let answered: Result<String, _> = answered;
+            assert_eq!(
+                (
+                    answered.as_deref().map_err(|e| e.sqlite_error_code()),
+                    waited >= Duration::from_millis(5000)
+                ),
+                (answer, waited_out),
+                "{case}: waited {waited:?}"
+            );
+        }
     }
 
     /// The truncation empties the write-ahead log beside an idle connection, and declines,

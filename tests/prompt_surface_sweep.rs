@@ -431,7 +431,7 @@ const ALLOW_LIST: &[Allowed] = &[
             "it holds commits {RUN_BRANCH} lacks (tip {tip}), and its run",
             "rigger run: orphan sweep: deleted branch {branch} of earlier",
             "rigger run: orphan sweep: deleted branch {branch} of abandon",
-            "{cmd}: no reachable base for the run branch {RUN_BRANCH:?}:",
+            "{cmd}: no reachable base for the run branch {run_branch:?}:",
             "{cmd}: the spec's criteria reference {n} path(s) - e.g. {fir",
             "{cmd}: {n} spec-referenced path(s) are absent from the base",
             "# Rigger: no runs recorded yet (run `rigger run` to start a",
