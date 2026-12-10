@@ -107,10 +107,7 @@ impl RunCtx<'_> {
         st: &Stage,
         lane: u32,
     ) -> Result<Worktree, Error> {
-        let scratch = crate::worktree::scratch_root_from_env(
-            &self.deps.repo,
-            &self.cfg.workflow.defaults.workdir,
-        );
+        let scratch = self.scratch_root();
         let dir = worktree::lane_name(&unit_worktree_dir(&scratch, &st.name), lane);
         let branch = worktree::lane_name(&unit_branch(&st.name), lane);
         git_step(Worktree::create(&self.deps.repo, &dir, &branch, &scratch))

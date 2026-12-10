@@ -5068,10 +5068,7 @@ impl RunCtx<'_> {
         unit: &str,
         named_spawn_id: &str,
     ) -> Result<bool, Error> {
-        let scratch = crate::worktree::scratch_root_from_env(
-            &self.deps.repo,
-            &self.cfg.workflow.defaults.workdir,
-        );
+        let scratch = self.scratch_root();
         Ok(liveness::spawn_is_halted(
             events,
             &scratch,
@@ -6688,10 +6685,7 @@ impl RunCtx<'_> {
     /// ([`Self::integrate_and_emit`]) read it here, so the root reclaimed is always the root
     /// handed.
     fn postmerge_unit_dir(&self, unit: &str) -> String {
-        let scratch = crate::worktree::scratch_root_from_env(
-            &self.deps.repo,
-            &self.cfg.workflow.defaults.workdir,
-        );
+        let scratch = self.scratch_root();
         unit_worktree_dir(&scratch, unit)
     }
 
@@ -6759,10 +6753,7 @@ impl RunCtx<'_> {
         // call site in this file already computes (spec 79 round-2 fix): threaded through
         // to `reclaim_worktree_on_branch` so its reap-before-removal is authorized against
         // the real root, never a re-derivation from the lingering worktree's own dir.
-        let scratch = crate::worktree::scratch_root_from_env(
-            &self.deps.repo,
-            &self.cfg.workflow.defaults.workdir,
-        );
+        let scratch = self.scratch_root();
         for u in rs.units.values() {
             if u.status == ledger::Status::Integrated {
                 // Prefer the branch recorded on the unit's `UnitStarted`; fall back to
@@ -7363,10 +7354,7 @@ impl RunCtx<'_> {
             // derives the unit's gate scratch root), and that worktree - dir and branch both - is
             // reaped the moment the gate suite ends, pass or fail, never left for a later step
             // to find.
-            let scratch = crate::worktree::scratch_root_from_env(
-                &self.deps.repo,
-                &self.cfg.workflow.defaults.workdir,
-            );
+            let scratch = self.scratch_root();
             let (pm_dir, pm_branch) =
                 Throwaway::POSTMERGE.dir_and_branch(&scratch, &st.name, attempt);
             // This dir/branch carry no durable checkpoint (unlike the unit's own `rigger/u/*`
@@ -8446,10 +8434,7 @@ impl RunCtx<'_> {
         // with prior commits (check it out, reusing the work), adopt-or-prune of a stale
         // registration whose dir was deleted, and self-heal of a populated leftover dir at
         // the deterministic path (deregister/remove it, then re-add).
-        let scratch = crate::worktree::scratch_root_from_env(
-            &self.deps.repo,
-            &self.cfg.workflow.defaults.workdir,
-        );
+        let scratch = self.scratch_root();
         let dir = unit_worktree_dir(&scratch, &st.name);
         let wt = git_step(Worktree::create(
             &self.deps.repo,
@@ -8477,10 +8462,7 @@ impl RunCtx<'_> {
         if self.deps.repo.is_empty() {
             return Ok(None);
         }
-        let scratch = crate::worktree::scratch_root_from_env(
-            &self.deps.repo,
-            &self.cfg.workflow.defaults.workdir,
-        );
+        let scratch = self.scratch_root();
         // A throwaway branch (NOT the deterministic unit branch): this worktree is
         // read-only scaffolding, never a checkpoint, so its branch must not collide with -
         // or survive as - a unit's durable branch.

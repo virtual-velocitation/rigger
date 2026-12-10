@@ -43,7 +43,7 @@ pub(crate) fn reviewer_carries_build_cache(build_env: &gate::BuildEnv, dir: &str
 }
 
 /// The run's scratch root for the project at `repo` under `cfg`: the one resolution
-/// [`shared_build_cache_paths_of`] reads.
+/// [`RunCtx::scratch_root`] and [`shared_build_cache_paths_of`] share.
 pub(super) fn scratch_root_of(cfg: &Config, repo: &str) -> String {
     crate::worktree::scratch_root_from_env(repo, &cfg.workflow.defaults.workdir)
 }
@@ -191,5 +191,10 @@ impl RunCtx<'_> {
     /// path the guard protects, wherever RIGGER_TMPDIR or `defaults.workdir` puts it.
     pub(super) fn shared_build_cache_paths(&self) -> (String, String) {
         shared_build_cache_paths_of(self.cfg, &self.deps.repo)
+    }
+
+    /// The run's scratch root: [`scratch_root_of`] over this run's config and repo.
+    pub(super) fn scratch_root(&self) -> String {
+        scratch_root_of(self.cfg, &self.deps.repo)
     }
 }
