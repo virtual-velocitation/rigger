@@ -1729,16 +1729,22 @@ fn an_unlisted_command_construction_is_new_and_a_vanished_one_is_named() {
 /// another crate or in the `rigger` binary is none either, since spec 155 holds only the
 /// conductor's reads to one home.
 fn conductor_sites_naming(root: &Path, name: &str) -> BTreeSet<String> {
+    sites_under(root, "crates/rigger-conductor/src/", |toks, at| {
+        ref_token(toks.get(at), RawKind::Ident, name) && !is_definition_site(toks, at)
+    })
+}
+
+/// The `file:item` sites ([`token_sites`]) of the production files under `root` whose path starts
+/// with `prefix`, at each index of a file's tokens `pick` keeps.
+fn sites_under(
+    root: &Path,
+    prefix: &str,
+    pick: impl Fn(&[RawTok], usize) -> bool,
+) -> BTreeSet<String> {
     let sources = production_sources(root);
-    let conductor = sources
-        .iter()
-        .filter(|(rel, _)| rel.starts_with("crates/rigger-conductor/src/"));
-    token_sites(conductor, |toks| {
-        (0..toks.len())
-            .filter(|&at| {
-                ref_token(toks.get(at), RawKind::Ident, name) && !is_definition_site(toks, at)
-            })
-            .collect()
+    let under = sources.iter().filter(|(rel, _)| rel.starts_with(prefix));
+    token_sites(under, |toks| {
+        (0..toks.len()).filter(|&at| pick(toks, at)).collect()
     })
 }
 
@@ -1834,6 +1840,23 @@ fn each_scratch_root_from_env_reference_is_reported_by_file_and_item() {
 // ---------------------------------------------------------------------------------------------
 // Rule 2, beside it: the run-branch naming audit
 // ---------------------------------------------------------------------------------------------
+
+/// The constant spec 156's naming audit reads.
+const RUN_BRANCH_NAME: &str = "RUN_BRANCH";
+
+/// The production sites under `root`'s `src/` that name [`RUN_BRANCH_NAME`], as `file:item`: an
+/// identifier spelling it, its definition included, or a string literal holding it as a format
+/// argument (`{RUN_BRANCH`). Each file's production part is read through
+/// [`ProductionFile::tokens`], so a name spelled in a comment, in a literal without the brace or on
+/// a `#[cfg(test)]` item's line is none, and so is a site outside `src/`.
+fn run_branch_sites(root: &Path) -> BTreeSet<String> {
+    let in_format = format!("{{{RUN_BRANCH_NAME}");
+    sites_under(root, "src/", |toks, at| {
+        let tok = &toks[at];
+        ref_token(Some(tok), RawKind::Ident, RUN_BRANCH_NAME)
+            || (tok.kind == RawKind::Lit && tok.text.contains(&in_format))
+    })
+}
 
 /// Spec 156, ONLY THE CALLERS AND THE KEPT READERS NAME RUN_BRANCH: under `src/` the constant is
 /// named only at its definition, by the callers that hand it to the readers and by the readers
