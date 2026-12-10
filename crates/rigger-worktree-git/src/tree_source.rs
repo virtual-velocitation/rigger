@@ -175,6 +175,11 @@ fn fields(out: &[u8]) -> impl Iterator<Item = &[u8]> {
     out.split(|b| *b == 0).filter(|f| !f.is_empty())
 }
 
+/// The paths of an `ls-files -z` listing ([`fields`]), less any whose name is not UTF-8.
+fn names(out: &[u8]) -> impl Iterator<Item = &str> {
+    fields(out).filter_map(|p| std::str::from_utf8(p).ok())
+}
+
 /// Whether `file` is a regular file, not followed through a symlink: the worktree's side of a
 /// file a listing keeps.
 fn regular(file: &Path) -> bool {
@@ -300,9 +305,7 @@ impl TreeSource for GitTreeSource {
             };
             side.push(path.to_owned());
         }
-        let others: Vec<&str> = fields(&others)
-            .filter_map(|p| std::str::from_utf8(p).ok())
-            .collect();
+        let others: Vec<&str> = names(&others).collect();
         if !others.is_empty() {
             let top = &checkout.toplevel;
             let new = others.into_iter().filter(|path| regular(&top.join(path)));
@@ -381,16 +384,10 @@ impl TreeSource for GitTreeSource {
         let held = Self::finish(worktree, &indexed, indexed_started);
         let others = Self::finish(worktree, &UNTRACKED, others_started);
         let (held, others) = (held?, others?);
-        let names = |out: &[u8]| -> Vec<String> {
-            fields(out)
-                .filter_map(|p| std::str::from_utf8(p).ok())
-                .map(str::to_owned)
-                .collect()
-        };
         let mut files: Vec<String> = names(&held)
-            .into_iter()
-            .chain(names(&others).into_iter().filter(|path| in_scope(path)))
+            .chain(names(&others).filter(|path| in_scope(path)))
             .filter(|path| regular(&checkout.toplevel.join(path)))
+            .map(str::to_owned)
             .collect();
         files.sort();
         files.dedup();
