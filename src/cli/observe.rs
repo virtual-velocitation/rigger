@@ -225,8 +225,10 @@ const NO_RUN_RECORDED_LINE: &str = "no run recorded; start one with `rigger run 
 /// the same command `rigger setup` registers as the editor's status bar); the default is a
 /// readable table. Read-only over the run store, the separate progress store, and the
 /// liveness markers. Once it has found a run's store, and before it reads the run store, the
-/// readable path prints and removes what a session's keeper left running
-/// ([`relaunch::left_running_lines`]).
+/// readable path takes what a session's keeper left running ([`relaunch::left_running_lines`]),
+/// so a status that cannot read the run store still takes it; it prints those lines after a held
+/// run's HELD line and its detail, ahead of every other line ([`status_over`]), or ahead of the
+/// error it ends on.
 pub(crate) fn cmd_status(args: &[String]) -> Res {
     let mut json = false;
     // Spec 94, criterion 5 (THE STATUSLINE COMMAND): `--line` prints ONLY the core's
@@ -273,15 +275,38 @@ pub(crate) fn cmd_status(args: &[String]) -> Res {
         println!("{}", if json { "[]" } else { NO_RUN_RECORDED_LINE });
         return Ok(());
     };
-    if !json && !line {
-        for left in relaunch::left_running_lines(&loc.dir) {
-            println!("{left}");
-        }
+    let mut left_running = if !json && !line {
+        relaunch::left_running_lines(&loc.dir)
+    } else {
+        Vec::new()
+    };
+    let shown = status_over(&loc, &selection, json, line, &mut left_running);
+    print_left_running(&mut left_running);
+    shown
+}
+
+/// Prints and empties `left_running`, the lines [`cmd_status`] took of what a session's keeper left
+/// running, so each prints once whichever of its paths reaches here first.
+fn print_left_running(left_running: &mut Vec<String>) {
+    for left in left_running.drain(..) {
+        println!("{left}");
     }
+}
+
+/// [`cmd_status`] over the run store it found at `loc`: `json` and `line` choose its output, and
+/// `left_running`, the lines it took of what a session's keeper left running, print right after
+/// any HELD line and its detail.
+fn status_over(
+    loc: &StoreLocation,
+    selection: &StoreSelection,
+    json: bool,
+    line: bool,
+    left_running: &mut Vec<String>,
+) -> Res {
     let now = std::time::SystemTime::now();
 
     // The current run's slice of the run stream, and its id.
-    let (run_slice, run_id) = over_the_run_store_at(&loc, &selection, |run_store| {
+    let (run_slice, run_id) = over_the_run_store_at(loc, selection, |run_store| {
         Ok(runscope::read::read_current_run(
             run_store,
             conductor::STREAM,
@@ -297,7 +322,7 @@ pub(crate) fn cmd_status(args: &[String]) -> Res {
     // second independently-composed copy, so a repeated poll can never drift from `rigger
     // status`'s own statusline.
     if line {
-        let (_, max_retries) = scratch_defaults(&loc);
+        let (_, max_retries) = scratch_defaults(loc);
         let console_state = console::fold(run_events, max_retries)?;
         println!("{}", console_state.statusline);
         return Ok(());
@@ -317,7 +342,7 @@ pub(crate) fn cmd_status(args: &[String]) -> Res {
     // escalates that unit at) for every other. An age reads through the run's hold intervals, so an
     // age read after a released hold counts only the time outside it and a held spawn never
     // reads as a dead one (spec 105 LIVENESS).
-    let (workdir, max_retries) = scratch_defaults(&loc);
+    let (workdir, max_retries) = scratch_defaults(loc);
     let wave = spawn::step_result(run_events)?.wave;
     let liveness_ages: std::collections::HashMap<String, u64> = liveness_ages_for_wave(
         run_events,
@@ -345,7 +370,7 @@ pub(crate) fn cmd_status(args: &[String]) -> Res {
     // carries the same truth as the human table (round 2: the prior placement after the
     // `--json` return left `--json` structurally unable to compute it at all).
     let dash_marker = dash::DashMarker::read(Path::new(&loc.file(DASH_MARKER_FILE)));
-    let dash_status = dash::dash_status(recorded_dash_url(&loc), dash_marker, dash::dash_answer_on);
+    let dash_status = dash::dash_status(recorded_dash_url(loc), dash_marker, dash::dash_answer_on);
 
     if json {
         // The dashboard truth is APPENDED to the in-flight-agent array rather than wrapping
@@ -396,6 +421,8 @@ pub(crate) fn cmd_status(args: &[String]) -> Res {
             println!("  {line}");
         }
     }
+    // What a session's keeper left running comes next (spec 151), first where no hold stands.
+    print_left_running(left_running);
 
     // The auto-started dash's URL for this run (spec 19b, unit 1 discoverability): shown
     // whenever a driver recorded one, even for an otherwise-quiet run, so an operator can
