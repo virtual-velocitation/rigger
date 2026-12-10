@@ -432,6 +432,45 @@ fn a_scan_reads_the_listed_files_alone() {
     }
 }
 
+/// Each count stands alone: a binary file searched for two terms counts once and no file
+/// unreadable, and a directory counts unreadable and no file binary, the skip line stating each
+/// count in its own place.
+#[test]
+fn each_count_of_files_not_searched_whole_stands_alone() {
+    let dir = tree(&[("b.bin", "alpha\0")]);
+    std::fs::create_dir(dir.path().join("d")).unwrap();
+    let terms = ["alpha", "Alpha"];
+    // (the listing, binary, unreadable, the line after the scope line)
+    let rows: &[(&str, usize, usize, &str)] = &[
+        (
+            "b.bin",
+            1,
+            0,
+            "not searched whole: 1 binary (the search stopped at a NUL byte), 0 unreadable",
+        ),
+        (
+            "d",
+            0,
+            1,
+            "not searched whole: 0 binary (the search stopped at a NUL byte), 1 unreadable",
+        ),
+    ];
+    for (listed, binary, unreadable, skip) in rows {
+        let found = text::scan(dir.path(), &[listed.to_string()], &terms).unwrap();
+        assert_eq!(
+            (found.binary, found.unreadable),
+            (*binary, *unreadable),
+            "the counts of {listed}"
+        );
+        let reply = budget::reply(&terms, Err("x".into()), Ok(found), Err("x".into()));
+        assert_eq!(
+            section(&reply, "text").lines().nth(1),
+            Some(*skip),
+            "the text section's line after its scope line for {listed}"
+        );
+    }
+}
+
 // --- the prose half ------------------------------------------------------------------------
 
 /// The (kind, place) of each ranked hit.
