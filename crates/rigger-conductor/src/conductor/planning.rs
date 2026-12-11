@@ -65,15 +65,17 @@ impl RunCtx<'_> {
     /// own `plan/implementer#0`, so a driver parks it or answers it from the log exactly
     /// like any other spawn. A re-plan whose
     /// record the emit guard refused re-runs once as `plan/replan#<critique-attempt>~retry1`,
-    /// told why ([`rerun_once_on_refusal`]); a second refusal is the gate's error, unmarked. The
-    /// planner (`isolation: none`) runs in the project cwd like its first-wave spawn. Its revised
-    /// `UnitProposed` emits land in the log; the caller re-harvests them into the DAG.
+    /// told why ([`rerun_once_on_refusal`]); a second refusal is the gate's error, unmarked. An
+    /// isolated planner re-plans in the gate's review tree (`review_dir`), one with
+    /// `isolation: none` in the driver's directory. Its revised `UnitProposed` emits land in the
+    /// log; the caller re-harvests them into the DAG.
     pub(super) fn re_plan(
         &self,
         plan_name: &str,
         plan_st: &Stage,
         critique_attempt: u32,
         feedback: &str,
+        review_dir: &str,
     ) -> Result<(), Error> {
         let agent_def = self.cfg.agents.get(&plan_st.agent).ok_or_else(|| {
             Error(format!(
@@ -83,6 +85,11 @@ impl RunCtx<'_> {
         })?;
         let prompt = format!("{}{}", re_plan_lead(feedback), self.build_prompt(plan_st)?);
         let build_env = self.build_env()?;
+        let dir = if self.agent_isolated(&plan_st.agent) {
+            review_dir
+        } else {
+            ""
+        };
         rerun_once_on_refusal(review_retry_window(0), |retry, refused| {
             let id = spawn_retry_id(plan_name, ROLE_REPLAN, critique_attempt, retry);
             // spec 72 round-2 REJECT fix (adv-u72c1-metaspawn-remedy-viable-but-undercosted):
@@ -100,15 +107,13 @@ impl RunCtx<'_> {
                     ],
                 )
             };
-            // The planner opts out of isolation (`isolation: none`), so - like its first-wave
-            // spawn in `run_single_stage` - it runs in the project cwd; only an ISOLATED agent
-            // must carry a worktree dir (asserted there, not here). An isolated planner would
-            // be a misconfiguration the first-wave spawn already rejects.
+            // The planner runs where `dir` points: the gate's review tree when it is isolated,
+            // the driver's directory (empty) when it is not.
             //
             // The ONE build-environment authority, routed through `spawn_env` like every other
-            // spawn: the planner's own `dir` is always empty (no worktree, `isolation: none`),
-            // so it has no unit sibling and a `{build_cache}` variable is left out.
-            let site = self.spawn_env(&build_env, "", crate::worktree::UNIT_CACHE_PREFIX);
+            // spawn: a review tree or an empty dir has no unit sibling, so a `{build_cache}`
+            // variable is left out.
+            let site = self.spawn_env(&build_env, dir, crate::worktree::UNIT_CACHE_PREFIX);
             self.deps
                 .driver
                 .spawn(
@@ -116,7 +121,7 @@ impl RunCtx<'_> {
                     &refused.task(&prompt),
                     &SpawnOpts {
                         system_prompt: self.build_system_prompt(agent_def),
-                        dir: String::new(),
+                        dir: dir.to_string(),
                         isolation: false,
                         parallel: false,
                         blast_radius: self.grounded_seed(plan_st),
@@ -183,9 +188,9 @@ impl RunCtx<'_> {
     /// scheduler does not express - while the fan-out stays gated on its release. Returns how
     /// the gate ended ([`GateEnd`]): the caller runs the implement waves only when it released
     /// the fan-out (an adjudicator approve), and halts the step before the coverage check when
-    /// it stopped on a spec defect. The reviewers run in a throwaway read-only
-    /// worktree (like a standalone review stage) so a stray Bash/Edit never touches the
-    /// main checkout; it is torn down on every exit path.
+    /// it stopped on a spec defect. The reviewers run in a throwaway worktree (like a
+    /// standalone review stage) so a stray Bash/Edit never touches the main checkout; it is
+    /// recreated around each re-plan and torn down on each exit but a park.
     pub(super) fn run_plan_critique_gate(
         &self,
         gate_name: &str,
@@ -197,7 +202,8 @@ impl RunCtx<'_> {
     ) -> Result<GateEnd, Error> {
         let gate_st = stages[gate_name].clone();
         // Seed the review worktree at the folded attempt so a resumed step recomputes the
-        // same deterministic path (mirrors `run_fan_out_stage`).
+        // same deterministic path (mirrors `run_fan_out_stage`); the loop opens at it and keys
+        // each recreate on it.
         let seeded = self.prior_attempts.get(gate_name).copied().unwrap_or(0);
         let review_wt = self.review_only_worktree(&gate_st, seeded)?;
         let dir = review_wt
@@ -205,7 +211,7 @@ impl RunCtx<'_> {
             .map(|w| w.dir.clone())
             .unwrap_or_default();
         let result = self.plan_critique_loop(
-            &gate_st, plan_name, &dir, stages, proposed, integrated, terminal,
+            &gate_st, plan_name, &dir, seeded, stages, proposed, integrated, terminal,
         );
         // Spec 64 criterion 1: the adversary or adjudicator can PARK mid-review (a
         // driver's unrecorded frontier) and resumes in a LATER conductor process, in this
@@ -223,26 +229,28 @@ impl RunCtx<'_> {
 
     /// The plan-critique review + planner-remediation loop, factored out of
     /// [`run_plan_critique_gate`](Self::run_plan_critique_gate) so the throwaway review
-    /// worktree is torn down on EVERY exit path (the `?` early-returns here are caught by
-    /// the wrapper). `dir` is the read-only worktree the reviewers run in (empty only on a
-    /// repo-less run). The attempt counter is seeded from the prior log so the escalation
-    /// bound ACCUMULATES across steps and a replay parks at the next unrecorded frontier
-    /// (mirrors `run_fan_out_review_loop`).
+    /// worktree is torn down on each exit but a park (the `?` early-returns here are caught by
+    /// the wrapper). `dir` is the worktree the reviewers and an isolated re-planner run in
+    /// (empty only on a repo-less run). The attempt counter opens at `seeded`, the wrapper's
+    /// read of the prior log, so the escalation bound ACCUMULATES across steps and a replay
+    /// parks at the next unrecorded frontier (mirrors `run_fan_out_review_loop`).
     ///
     /// Round `k` critiques at attempt `k`; its reject records `UnitFailed` under
     /// [`failed_key`] at `k` and returns to the round head at attempt `k + 1`. The round head
     /// decides, in order (spec 112, criterion 5): the spec-defect stop
     /// ([`stopped_on_spec_defect`](Self::stopped_on_spec_defect)); else, for a reject this call
-    /// recorded, the remediation decision - escalate, or re-plan at the new attempt and
-    /// harvest; then the critique. On entry the attempt is the seeded one, so a step re-entering
-    /// after a crash mid-stop completes the stop without spawning, and a round a later step
-    /// enters re-plans nothing.
+    /// recorded, the remediation decision - escalate, or recreate the tree, re-plan at the new
+    /// attempt, harvest and recreate the tree; then the critique. Each recreate keys the tree
+    /// on `seeded`, as the wrapper did, so `dir` stays its path. On entry the attempt is
+    /// `seeded`, so a step re-entering after a crash mid-stop completes the stop without
+    /// spawning, and a round a later step enters re-plans nothing.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn plan_critique_loop(
         &self,
         gate_st: &Stage,
         plan_name: &str,
         dir: &str,
+        seeded: u32,
         stages: &mut BTreeMap<String, Stage>,
         proposed: &mut HashSet<String>,
         integrated: &mut HashSet<String>,
@@ -270,14 +278,10 @@ impl RunCtx<'_> {
             // actually resolves on this attempt (spec 10 unit 4's ladder).
             &[(
                 META_MODEL_ALIAS,
-                &self.agent_model(
-                    gate_st,
-                    &gate_st.adjudicator,
-                    self.prior_attempts.get(&gate_name).copied().unwrap_or(0),
-                ),
+                &self.agent_model(gate_st, &gate_st.adjudicator, seeded),
             )],
         )?;
-        let mut attempts = self.prior_attempts.get(&gate_name).copied().unwrap_or(0);
+        let mut attempts = seeded;
         // Gap 61: a round entered in a LATER process than the reject it retries (its re-plan
         // parked across a step) opens with that reject read back from the log, exactly as the
         // in-process retry round below does.
@@ -319,9 +323,14 @@ impl RunCtx<'_> {
                     return Ok(GateEnd::Held);
                 }
                 // Retry: feed the rejection back to the planner (bounded by remediation
-                // depth) and re-harvest its revised DAG for this round's critique.
-                self.re_plan(plan_name, &plan_st, attempts, &prior_reason)?;
+                // depth) and re-harvest its revised DAG for this round's critique. The review
+                // tree is recreated off the run branch HEAD at the seeded attempt's path before
+                // the re-plan, so the re-planner reads nothing the reject's reviewers left, and
+                // again after it, so the next round reads nothing the re-planner left.
+                self.review_only_worktree(gate_st, seeded)?;
+                self.re_plan(plan_name, &plan_st, attempts, &prior_reason, dir)?;
                 self.harvest_proposed(stages, proposed, integrated, terminal)?;
+                self.review_only_worktree(gate_st, seeded)?;
             }
             // ...then the critique.
             // Ground each not-yet-run unit and surface the pairs that share a blast radius
@@ -351,7 +360,7 @@ impl RunCtx<'_> {
             // TIER 2: the adversary reviews the DAG and emits its findings to the graph
             // (the review_protocol), so the adjudicator - grounding after it - reads them.
             // `None`: like `run_fan_out_review_loop`, this gate reviews in a throwaway
-            // read-only worktree of the DAG under critique, never a durable unit
+            // worktree of the DAG under critique, never a durable unit
             // worktree - outside ensure-on-park's (spec 64 criterion 3) blast radius.
             if !gate_st.adversary.is_empty() {
                 self.run_reviewer(

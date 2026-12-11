@@ -12904,11 +12904,6 @@ fn every_spawn_runs_in_a_worktree_never_the_main_repo_checkout() {
     };
     run_isolated(&cfg, &deps).unwrap();
 
-    // The canonical repo root, so a worktree dir under it is still rejected if it
-    // resolves to the root (it never should - worktrees live in temp_dir()).
-    let canon_repo = std::fs::canonicalize(&repo_path)
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or(repo_path.clone());
     for agent_id in ["worker", "lensA", "lensB", "adversary", "adj"] {
         let dirs = driver.dirs_for(agent_id);
         assert!(
@@ -12916,27 +12911,43 @@ fn every_spawn_runs_in_a_worktree_never_the_main_repo_checkout() {
             "{agent_id} must have been spawned at least once"
         );
         for dir in &dirs {
-            assert!(
-                !dir.is_empty(),
-                "{agent_id} ran with an EMPTY cwd - it would inherit the driver's \
-                 cwd = the main repo checkout (the isolation bug)"
-            );
-            assert!(
-                !same_path(dir, &repo_path) && !same_path(dir, &canon_repo),
-                "{agent_id} ran directly in the main repo checkout ({dir:?}); \
-                 it must run in its worktree"
-            );
-            // The cwd is a rigger worktree under the temp dir, not the repo tree.
-            let name = std::path::Path::new(dir)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or_default();
-            assert!(
-                name.starts_with("rigger-wt-") || name.starts_with("rigger-review-"),
-                "{agent_id}'s cwd must be a rigger worktree, got {dir:?}"
-            );
+            assert_runs_in_a_rigger_worktree(agent_id, dir, &repo_path);
         }
     }
+}
+
+/// `agent_id`'s spawn ran at `dir`, a rigger worktree of the run over `repo_path`: never an
+/// empty cwd (the driver's own, the main checkout) and never the repo root itself.
+fn assert_runs_in_a_rigger_worktree(agent_id: &str, dir: &str, repo_path: &str) {
+    // The canonical repo root, so a worktree dir is still rejected if it resolves to the
+    // root (it never should - the cwd is a rigger worktree, not the repo root).
+    let canon_repo = std::fs::canonicalize(repo_path)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or(repo_path.to_string());
+    assert!(
+        !dir.is_empty(),
+        "{agent_id} ran with an EMPTY cwd - it would inherit the driver's \
+         cwd = the main repo checkout (the isolation bug)"
+    );
+    assert!(
+        !same_path(dir, repo_path) && !same_path(dir, &canon_repo),
+        "{agent_id} ran directly in the main repo checkout ({dir:?}); \
+         it must run in its worktree"
+    );
+    // The cwd is a rigger worktree, not the repo root.
+    let name = dir_name(dir);
+    assert!(
+        name.starts_with("rigger-wt-") || name.starts_with("rigger-review-"),
+        "{agent_id}'s cwd must be a rigger worktree, got {dir:?}"
+    );
+}
+
+/// The last component of `dir`, or "" when it has none.
+fn dir_name(dir: &str) -> &str {
+    Path::new(dir)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
 }
 
 /// A single-agent config with a review panel over a real repo, at the given
@@ -27089,10 +27100,10 @@ fn the_gate_evidence_block_lists_only_the_units_gates_on_the_commit_under_review
 /// launches. Each review tier reads the reviewer discipline once, followed by the build-cache
 /// sentence. A spawn with no unit sibling carries the declared variables that need no cache
 /// and no `B`, and its prompt names no cache. Those spawns are: a standalone review stage's
-/// reviewers in their review-only worktree; the planner at the empty dir of a re-plan, where
-/// its first spawn, in the plan stage's own worktree, builds into that worktree's unit cache;
-/// and the plan-critique reviewers. A workflow that declares no variable over the build cache
-/// hands no spawn a cache, and no reviewer's prompt names one. Each `(agent, caches,
+/// reviewers in their review-only worktree; the planner re-planning in the plan-critique review
+/// tree, where its first spawn, in the plan stage's own worktree, builds into that worktree's
+/// unit cache; and the plan-critique reviewers. A workflow that declares no variable over the
+/// build cache hands no spawn a cache, and no reviewer's prompt names one. Each `(agent, caches,
 /// discipline, cache sentence)` row reads as: the agent spawns once per entry of `caches`, in
 /// order, each spawn's environment carrying `B` over its entry's sibling of the scratch root
 /// (no `B` when the entry is `None`) followed by the row's other declared pairs, its request
@@ -43075,15 +43086,25 @@ fn widget_split() -> Vec<(String, Value)> {
 /// project whose one file names [`WIDGET_CRITERION`] - two such steps over ONE store model
 /// a resumed `rigger run`.
 fn critique_step(st: &Store, driver: &dyn AgentDriver) -> RunState {
-    critique_step_under(&critique_cfg(), st, driver).unwrap()
+    critique_step_under(&critique_cfg(), st, driver, "").unwrap()
 }
 
-/// [`critique_step`] for the workflow `cfg` over any `store`: the step's own result.
+/// [`critique_step`] for the workflow `cfg` over any `store` and the run's `repo` (empty for
+/// none; a non-empty one keeps the run's worktrees under its own scratch workdir): the step's
+/// own result.
 fn critique_step_under(
     cfg: &Config,
     store: &dyn EventStore,
     driver: &dyn AgentDriver,
+    repo: &str,
 ) -> Result<RunState, Error> {
+    let mut cfg = cfg.clone();
+    if !repo.is_empty() {
+        cfg.workflow.defaults.workdir = crate::test_support::scratch_cfg(repo)
+            .workflow
+            .defaults
+            .workdir;
+    }
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
         dir.path().join("feature.rs"),
@@ -43095,9 +43116,11 @@ fn critique_step_under(
     };
     let deps = Deps {
         grounder: Some(&grep),
+        repo: repo.into(),
+        run_branch: branch_of(repo),
         ..stub_deps(store, driver, vec![WIDGET_CRITERION.to_string()])
     };
-    run_isolated(cfg, &deps)
+    run_isolated(&cfg, &deps)
 }
 
 #[test]
@@ -43197,6 +43220,96 @@ fn reject_then_approve_critique(park_replan: bool) -> Stub {
         ]),
         park_spawn_ids: park_replan.then_some(replan).into_iter().collect(),
         ..Stub::new()
+    }
+}
+
+/// A re-plan runs in a fresh review tree (spec 159): an isolated planner re-plans in the
+/// plan-critique gate's review tree, recreated off the run branch HEAD before the re-plan and
+/// again before the next round, so the re-planner reads nothing the rejecting adjudicator
+/// committed there, the next round's adversary and the fan-out's worker read nothing the
+/// re-planner committed, and the tree is gone once the run returns. A planner with
+/// `isolation: none`, or a run with no repo, re-plans at an empty dir as before.
+#[test]
+fn a_re_plan_runs_in_a_fresh_review_tree() {
+    let adjudicated = spawn_id("plan-critique", ROLE_ADJUDICATOR, 0);
+    let replan = spawn_id("plan", ROLE_REPLAN, 1);
+    let commit_all = |name: &str| {
+        vec![
+            ["add", "-A"].map(String::from).to_vec(),
+            ["commit", "-q", "-m", name].map(String::from).to_vec(),
+        ]
+    };
+    // (row, the planner's `isolation`, whether the run has a repo); the isolated planner over
+    // a repo runs last, so every other row's assertions hold before it.
+    for (row, isolation, with_repo) in [
+        ("a planner with isolation none over a repo", "none", true),
+        ("an isolated planner with no repo", "", false),
+        ("an isolated planner over a repo", "", true),
+    ] {
+        let repo = with_repo.then(temp_git_project_with_commit);
+        let repo_path = repo
+            .as_ref()
+            .map(|r| r.path().to_str().unwrap().to_string())
+            .unwrap_or_default();
+        let mut cfg = critique_cfg();
+        cfg.agents.get_mut("planner").unwrap().isolation = isolation.into();
+        let driver = Stub {
+            write_files_by_spawn_id: HashMap::from([
+                (adjudicated.clone(), vec!["reviewed".to_string()]),
+                (replan.clone(), vec!["replanned".to_string()]),
+            ]),
+            git_by_spawn_id: HashMap::from([
+                (adjudicated.clone(), commit_all("reviewed")),
+                (replan.clone(), commit_all("replanned")),
+            ]),
+            read_file_by_agent: HashMap::from([
+                ("planner".to_string(), "reviewed".to_string()),
+                ("adversary".to_string(), "replanned".to_string()),
+                ("worker".to_string(), "replanned".to_string()),
+            ]),
+            ..reject_then_approve_critique(false)
+        };
+        let st = Store::open(":memory:").unwrap();
+        critique_step_under(&cfg, &st, &driver, &repo_path).unwrap();
+
+        let path = driver.dirs_for("judge")[0].clone();
+        if with_repo {
+            assert_runs_in_a_rigger_worktree("judge", &path, &repo_path);
+            assert!(
+                dir_name(&path).starts_with("rigger-review-"),
+                "{row}: the round-0 adjudicator runs in the gate's review tree, got {path:?}"
+            );
+            assert_eq!(
+                driver.dirs_for("adversary")[1],
+                path,
+                "{row}: the round-1 adversary runs at the review tree's one path"
+            );
+            assert!(
+                !Path::new(&path).exists(),
+                "{row}: the review tree at {path:?} is gone once the run returns"
+            );
+        }
+        assert!(
+            !driver.dirs_for("worker").is_empty(),
+            "{row}: the approved DAG fans out to the worker"
+        );
+        let read = driver.read_results.lock().unwrap().clone();
+        assert_eq!(
+            ["planner", "adversary", "worker"].map(|a| read.get(a).cloned()),
+            [None, None, None],
+            "{row}: the re-planner reads nothing the adjudicator committed, and the next \
+             round's adversary and the worker read nothing the re-planner committed"
+        );
+        let expected = if isolation.is_empty() {
+            path.clone()
+        } else {
+            String::new()
+        };
+        assert_eq!(
+            driver.dirs_for("planner")[1],
+            expected,
+            "{row}: the re-planner's dir"
+        );
     }
 }
 
@@ -43374,7 +43487,7 @@ fn re_planner_refused() -> RefusedAuthor {
         driver: || reject_then_approve_critique(false),
         run: |driver| {
             let st = Store::open(":memory:").unwrap();
-            let rs = critique_step_under(&critique_cfg(), &st, driver);
+            let rs = critique_step_under(&critique_cfg(), &st, driver, "");
             (rs, run_log(&st))
         },
         seat: ("plan", ROLE_REPLAN, 1),
@@ -43973,7 +44086,7 @@ fn stopped_run() -> (Store, Stub, RunState) {
 fn stopped_run_under(cfg: &Config) -> (Store, Stub, RunState) {
     let st = launched_on_stop_spec(&[WIDGET_CRITERION.to_string()]);
     let driver = rejecting_twice_for_spec_ambiguity();
-    let rs = critique_step_under(cfg, &st, &driver).unwrap();
+    let rs = critique_step_under(cfg, &st, &driver, "").unwrap();
     (st, driver, rs)
 }
 
@@ -44274,6 +44387,7 @@ fn a_stop_whose_lesson_append_fails_records_nothing_after_it_and_the_next_step_c
         &critique_cfg(),
         &failing,
         &rejecting_twice_for_spec_ambiguity(),
+        "",
     ) else {
         panic!("a stop whose lesson append failed must fail its step");
     };
@@ -44721,7 +44835,7 @@ fn a_plan_critique_spawn_the_api_refuses_holds_the_run_for_the_orchestrator() {
     let st = Store::open(":memory:").unwrap();
     let inner = ParkingGateDriver::refusing(widget_split());
     let held = crate::held::HeldDriver::new(&inner, &st, &|| {});
-    critique_step_under(&critique_cfg(), &st, &held).expect("a refused gate spawn parks");
+    critique_step_under(&critique_cfg(), &st, &held, "").expect("a refused gate spawn parks");
     assert_eq!(
         (
             occurrences(&inner.calls, "adversary"),
@@ -44801,7 +44915,7 @@ fn a_plan_critique_halt_reaches_the_operator_unmarked_and_holds_the_run() {
             ]),
             ..Stub::new()
         };
-        let Err(err) = critique_step_under(&critique_cfg(), &st, &driver) else {
+        let Err(err) = critique_step_under(&critique_cfg(), &st, &driver, "") else {
             panic!("{row}: the gate's halt halts the run");
         };
         assert!(

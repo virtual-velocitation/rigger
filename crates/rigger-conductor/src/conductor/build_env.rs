@@ -24,7 +24,7 @@ pub(super) fn build_budget_of(cfg: &Config) -> BuildBudget {
 
 /// The build environment a spawn at `dir` carries: `build_env` resolved at `dir`'s `cache`
 /// sibling ([`worktree::unit_sibling`]), or at no cache when `dir` has none - a review-only
-/// worktree, `re_plan`'s planner's empty dir, a canary's. The ONE derivation both
+/// worktree, whoever runs in it, a canary's. The ONE derivation both
 /// [`RunCtx::spawn_env`] and [`reviewer_carries_build_cache`] read, so a reviewer's prompt names
 /// a build cache exactly when its environment carries one.
 pub(super) fn spawn_site(build_env: &gate::BuildEnv, dir: &str, cache: &str) -> gate::SiteEnv {
