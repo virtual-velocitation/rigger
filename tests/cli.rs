@@ -14365,20 +14365,6 @@ fn branch_at_the_first_commit(root: &Path, name: &str) {
     git_ok(root, &["checkout", "-q", "-b", name, &first]);
 }
 
-/// `rigger run` with `args` in `root` with no `RIGGER_TMPDIR`, so its scratch root is the
-/// workflow's `defaults.workdir`: (stdout, stderr, success).
-fn start_with_no_scratch_override(root: &Path, args: &[&str]) -> (String, String, bool) {
-    let state = tempfile::tempdir().expect("a temp XDG_STATE_HOME for the run");
-    let child = common::cli::rigger_command(root, args, &[], state.path())
-        .env_remove(rigger::worktree::SCRATCH_ROOT_ENV)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("spawn the rigger binary");
-    common::cli::rigger_outcome(child)
-}
-
 /// THE START REFUSES AN ANCHOR THAT WOULD CHANGE ITS CONFIGURATION (spec 158): a `rigger run`
 /// whose anchor would check out a commit holding a `.rigger` other than `HEAD`'s - the reused
 /// `rigger-run`, or the base a new run branch is created from - fails on one refusal naming that
@@ -14545,7 +14531,12 @@ fn the_start_refuses_an_anchor_that_would_change_its_configuration() {
         for (n, start) in starts.iter().enumerate() {
             let what = format!("{row}, start {}", n + 1);
             (start.before)(root, dirs.path());
-            let output = start_with_no_scratch_override(root, start.args);
+            // No `RIGGER_TMPDIR`, so the start's scratch root is the workflow's workdir.
+            let output = common::cli::run_rigger_without(
+                root,
+                start.args,
+                &[rigger::worktree::SCRATCH_ROOT_ENV],
+            );
             let (_, err, ok) = &output;
             match start.ends {
                 Refused(named) => {
