@@ -8446,12 +8446,13 @@ impl RunCtx<'_> {
         Ok(Some(wt))
     }
 
-    /// A throwaway read-only worktree of the base HEAD for a STANDALONE review stage
-    /// (one that integrates no code and so has no unit worktree). Its reviewers run IN
-    /// it - reading the integrated code under review - so they never run in the live
+    /// A throwaway worktree of the base HEAD for a STANDALONE review stage (one that
+    /// integrates no code and so has no unit worktree) and for the plan-critique gate. A
+    /// standalone stage's reviewers, and the gate's reviewers and isolated re-planner, run IN
+    /// it - reading the code or DAG under review - so they never run in the live
     /// main checkout (where a stray Bash/Edit would corrupt the repo). Unlike the unit
     /// worktree, this carries NO durable checkpoint: it is created off a throwaway branch
-    /// and removed (dir + branch) when the stage ends. A repo-less run has no checkout to
+    /// and removed (dir + branch) when the stage or gate ends. A repo-less run has no checkout to
     /// protect, so it returns None (reviewers run in the project cwd, which is the
     /// workspace; `assert_isolated_cwd` is a no-op there).
     ///
@@ -8464,9 +8465,9 @@ impl RunCtx<'_> {
             return Ok(None);
         }
         let scratch = self.scratch_root();
-        // A throwaway branch (NOT the deterministic unit branch): this worktree is
-        // read-only scaffolding, never a checkpoint, so its branch must not collide with -
-        // or survive as - a unit's durable branch.
+        // A throwaway branch (NOT the deterministic unit branch): this worktree carries no
+        // durable checkpoint and may be written by an isolated re-planner, so its branch must
+        // not collide with - or survive as - a unit's durable branch.
         let (dir, branch) = Throwaway::REVIEW.dir_and_branch(&scratch, &st.name, attempt);
         // A review worktree must reflect the CURRENT base HEAD. Since it carries no durable
         // work, DISCARD any deterministic leftover (a crashed prior review step left the
@@ -11139,19 +11140,22 @@ fn quarantined_branch(
     })
 }
 
-/// A THROWAWAY scratch worktree kind: read-only scaffolding that carries no durable checkpoint
-/// and never survives its own stage, so its dir and branch derive DETERMINISTICALLY from the
-/// owning id and attempt (no per-process uuid) - a resumed step recomputes the same pair and
-/// reclaims it instead of leaking a fresh worktree each process. The kind's tag names both.
+/// A THROWAWAY scratch worktree kind: it carries no durable checkpoint, may be written by an
+/// isolated re-planner, and never survives its own stage, so its dir and branch derive
+/// DETERMINISTICALLY from the owning id and attempt (no per-process uuid) - a resumed step
+/// recomputes the same pair and reclaims it instead of leaking a fresh worktree each process.
+/// The kind's tag names both.
 #[derive(Clone, Copy)]
 struct Throwaway(&'static str);
 
 impl Throwaway {
-    /// A STANDALONE review stage's worktree (spec 06), keyed by the stage id and the review
-    /// attempt. [`RunCtx::review_only_worktree`] discards any leftover and recreates it off the
-    /// current HEAD (never adopting a stale checkout); [`RunCtx::run_fan_out_stage`] removes both
-    /// the dir and its branch when the stage ends. Its branch is NOT a unit's durable `rigger/u/*`
-    /// checkpoint, so it must never collide with, or survive as, a unit branch.
+    /// The worktree a STANDALONE review stage's reviewers (spec 06), or the plan-critique gate's
+    /// reviewers and isolated re-planner, run in, keyed by the stage id and the review attempt.
+    /// [`RunCtx::review_only_worktree`] discards any leftover and recreates it off the current
+    /// HEAD (never adopting a stale checkout); [`RunCtx::run_fan_out_stage`] and
+    /// [`RunCtx::run_plan_critique_gate`] remove both the dir and its branch when the stage or
+    /// gate ends. Its branch is NOT a unit's durable `rigger/u/*` checkpoint, so it must never
+    /// collide with, or survive as, a unit branch.
     const REVIEW: Throwaway = Throwaway("review");
 
     /// A unit's post-merge re-gate worktree (spec 12, unit 5 / spec 103, criterion 7), keyed by

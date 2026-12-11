@@ -27095,10 +27095,10 @@ fn the_gate_evidence_block_lists_only_the_units_gates_on_the_commit_under_review
 /// launches. Each review tier reads the reviewer discipline once, followed by the build-cache
 /// sentence. A spawn with no unit sibling carries the declared variables that need no cache
 /// and no `B`, and its prompt names no cache. Those spawns are: a standalone review stage's
-/// reviewers in their review-only worktree; the planner at the empty dir of a re-plan, where
-/// its first spawn, in the plan stage's own worktree, builds into that worktree's unit cache;
-/// and the plan-critique reviewers. A workflow that declares no variable over the build cache
-/// hands no spawn a cache, and no reviewer's prompt names one. Each `(agent, caches,
+/// reviewers in their review-only worktree; the planner re-planning in the plan-critique review
+/// tree, where its first spawn, in the plan stage's own worktree, builds into that worktree's
+/// unit cache; and the plan-critique reviewers. A workflow that declares no variable over the
+/// build cache hands no spawn a cache, and no reviewer's prompt names one. Each `(agent, caches,
 /// discipline, cache sentence)` row reads as: the agent spawns once per entry of `caches`, in
 /// order, each spawn's environment carrying `B` over its entry's sibling of the scratch root
 /// (no `B` when the entry is `None`) followed by the row's other declared pairs, its request

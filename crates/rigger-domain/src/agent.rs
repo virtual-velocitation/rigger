@@ -154,7 +154,7 @@ pub struct SpawnOpts {
     /// the current dir.
     pub dir: String,
     /// Whether this spawn runs in an isolated git worktree (§6). False when the
-    /// agent runs in the current dir (no repo, or `isolation: none`).
+    /// spawn does not run in its own unit worktree.
     pub isolation: bool,
     /// Whether this spawn is one of several running concurrently in a fan-out
     /// stage (§6). False for a single-worker stage.
