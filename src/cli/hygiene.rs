@@ -1628,6 +1628,75 @@ mod tests {
         assert_eq!(live_writer_reasons(false, &[], 1).len(), 1);
     }
 
+    /// Spec 143, IN RESET --RUNS: the episode move is refused by a whole line naming why - a
+    /// server-backed log first, whatever its liveness, then a live run with every reason it is
+    /// live joined by `; ` - and is let through, `None`, exactly when the log is the embedded one
+    /// and nothing drives the run.
+    #[test]
+    fn episode_move_refusal_names_each_reason() {
+        const SERVER: &str = "reset --runs: the episode move removes rows of the event log, a \
+                              mechanic of the embedded .rigger/events.db store, so this \
+                              server-backed log keeps its episodes";
+        let live = |reasons: &str| {
+            Some(format!(
+                "reset --runs: moved no episode row, since a run is live: {reasons}"
+            ))
+        };
+        let facts =
+            |step_lock_held: bool, spawns: &[&str], driver_registrations: usize| LiveWriterFacts {
+                step_lock_held,
+                live_spawns: spawns.iter().map(|id| live_spawn(id, 12, 300)).collect(),
+                driver_registrations,
+            };
+        let server = StoreSelection::Server("esdb://127.0.0.1:2113?tls=false".to_string());
+        let sqlite = StoreSelection::Sqlite;
+        let registration = live_writer_reasons(false, &[], 1).remove(0);
+        let spawn =
+            live_writer_reasons(false, &[live_spawn("a/implementer#0", 12, 300)], 0).remove(0);
+        let cases = [
+            (
+                "server, quiet",
+                &server,
+                facts(false, &[], 0),
+                Some(SERVER.to_string()),
+            ),
+            (
+                "server, live",
+                &server,
+                facts(true, &[], 1),
+                Some(SERVER.to_string()),
+            ),
+            (
+                "sqlite, step lock",
+                &sqlite,
+                facts(true, &[], 0),
+                live(STEP_LOCK_REASON),
+            ),
+            (
+                "sqlite, live spawn",
+                &sqlite,
+                facts(false, &["a/implementer#0"], 0),
+                live(&spawn),
+            ),
+            (
+                "sqlite, registration",
+                &sqlite,
+                facts(false, &[], 1),
+                live(&registration),
+            ),
+            (
+                "sqlite, lock and registration",
+                &sqlite,
+                facts(true, &[], 1),
+                live(&format!("{STEP_LOCK_REASON}; {registration}")),
+            ),
+            ("sqlite, quiet", &sqlite, facts(false, &[], 0), None),
+        ];
+        for (case, selection, facts, expected) in cases {
+            assert_eq!(episode_move_refusal(selection, &facts), expected, "{case}");
+        }
+    }
+
     /// A held step lock is named by exactly what it is, and the refusal points at the override -
     /// with a phrase that OWNS the risk, not merely the bare flag token (spec 71: "an explicit
     /// override flag whose help text owns the risk").

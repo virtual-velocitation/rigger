@@ -707,6 +707,56 @@ mod tests {
         .unwrap()
     }
 
+    /// The episode cut (spec 143, THE CUT) reads positions alone: the current run is the id of
+    /// the highest-position `RunStarted`, and the cut is the lowest position of that id's starts,
+    /// wherever the slice order puts them; no `RunStarted` answers `None`.
+    #[test]
+    fn episode_cut_is_the_current_runs_first_start() {
+        let at = |run: &str, position: Position| {
+            let mut e = if run.is_empty() {
+                Event::new(TYPE_DECISION_MADE, b"{}".to_vec())
+            } else {
+                run_started(run, &[])
+            };
+            e.position = position;
+            e
+        };
+        let cases: [(&str, Vec<Event>, Option<Position>); 6] = [
+            ("no RunStarted", vec![at("", 1), at("", 2)], None),
+            ("one run", vec![at("", 1), at("r1", 5), at("", 6)], Some(5)),
+            (
+                "three runs",
+                vec![
+                    at("r1", 1),
+                    at("", 2),
+                    at("r2", 4),
+                    at("", 5),
+                    at("r3", 7),
+                    at("", 8),
+                ],
+                Some(7),
+            ),
+            (
+                "the current id started twice, in revision order",
+                vec![at("r1", 1), at("r3", 3), at("", 4), at("r3", 8), at("", 9)],
+                Some(3),
+            ),
+            (
+                "the current id started twice, out of revision order",
+                vec![at("r3", 6), at("r3", 10), at("r2", 4), at("", 11)],
+                Some(6),
+            ),
+            (
+                "the current id started before another run",
+                vec![at("r3", 2), at("", 3), at("r2", 5), at("r3", 9)],
+                Some(2),
+            ),
+        ];
+        for (case, events, cut) in cases {
+            assert_eq!(episode_cut(&events), cut, "{case}");
+        }
+    }
+
     /// The terminal-for-adoption rule (spec 112, *Relaunch*): a latest run whose plan-critique
     /// gate stopped on a spec defect - a unit escalated with a reason, still escalated in the
     /// fold of the run's slice - is never adopted by a command naming a spec, which begins a new

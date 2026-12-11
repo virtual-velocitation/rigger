@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub mod cli;
+pub mod episodes;
 pub mod fixtures;
 pub mod git;
 pub mod lens;
