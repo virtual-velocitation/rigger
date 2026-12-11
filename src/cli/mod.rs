@@ -12804,6 +12804,73 @@ mod tests {
         );
     }
 
+    /// spec 143, THE READERS: `with_archived_episodes` answers the live read unchanged, opening
+    /// no archive and creating none, when that read is empty, when the log is server-backed or
+    /// when no `episodes.db` file stands beside the log; and an `episodes.db` that is no database
+    /// fails the read with an error naming it and how to read the log alone.
+    #[test]
+    fn with_archived_episodes_reads_only_an_archive_file_beside_a_sqlite_log() {
+        const NOT_A_DATABASE: &[u8] = b"this file is not a sqlite database\n";
+        let live = || vec![Event::new("Live", b"{}".to_vec())];
+        let server = StoreSelection::Server("esdb://localhost:2113".to_string());
+        // (row, the live read, the selection, the archive's bytes, if a file, and the answer:
+        // the types read, or the error with `{archive}` for the archive's path)
+        let cases = [
+            (
+                "an empty live read",
+                vec![],
+                &StoreSelection::Sqlite,
+                Some(NOT_A_DATABASE),
+                Ok(vec![]),
+            ),
+            (
+                "a server-backed log",
+                live(),
+                &server,
+                Some(NOT_A_DATABASE),
+                Ok(vec!["Live"]),
+            ),
+            (
+                "no archive file",
+                live(),
+                &StoreSelection::Sqlite,
+                None,
+                Ok(vec!["Live"]),
+            ),
+            (
+                "an archive that is no database",
+                live(),
+                &StoreSelection::Sqlite,
+                Some(NOT_A_DATABASE),
+                Err(
+                    "the episode archive {archive} could not be read: event store: file is not a \
+                     database; move it aside with its -wal and -shm to read the log alone",
+                ),
+            ),
+        ];
+        for (case, read, selection, archive_bytes, expected) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let db = dir.path().join("events.db");
+            let archive = dir.path().join("episodes.db");
+            if let Some(bytes) = archive_bytes {
+                std::fs::write(&archive, bytes).unwrap();
+            }
+            let answer = with_archived_episodes(db.to_str().unwrap(), selection, read)
+                .map(|events| events.iter().map(|e| e.type_.clone()).collect::<Vec<_>>())
+                .map_err(|e| e.to_string());
+            let expected = expected
+                .map(|types| types.into_iter().map(String::from).collect::<Vec<_>>())
+                .map_err(|e| e.replace("{archive}", &archive.display().to_string()));
+            assert_eq!(answer, expected, "{case}");
+            assert_eq!(
+                archive.exists(),
+                archive_bytes.is_some(),
+                "{case}: no archive is created"
+            );
+            assert!(!db.exists(), "{case}: no log is created");
+        }
+    }
+
     /// `stats_lines` against an existing db whose namespaced `run` stream is empty
     /// returns `None`. This is the db-exists-but-no-run edge: another command (or
     /// another project sharing the backend) created the file, but this project has no

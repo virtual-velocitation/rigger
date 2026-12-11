@@ -14634,7 +14634,7 @@ fn a_run_yields_nonempty_gate_and_review_sections_in_stats() {
     let dir = temp_repoless_project();
     let root = dir.path();
     write_gated_reviewed_workflow(root);
-    drive_baseline_run(root);
+    drive_baseline_run(root, &["run"]);
 
     // `rigger stats` folds that recorded run and prints BOTH sections populated.
     let (stats, err, ok) = run_rigger(root, &["stats"]);
@@ -14692,14 +14692,15 @@ const BASELINE_ARMS: &str = r#"  *"Implement the unit."*)
 "#;
 
 /// Drive the offline single-unit baseline run of `write_gated_reviewed_workflow` through
-/// `rigger run` to its `on_pass: none` end, the unit verified and approved but never merged (the
-/// implementer reports, the gate passes, the adjudicator approves),
-/// recording a REAL trajectory (SpawnResults + a passing GateVerdict + the unit lifecycle) in
-/// this project's run stream. Shared by the replay tests, which then re-drive that trajectory.
-fn drive_baseline_run(root: &Path) {
+/// `rigger <args>` (`run`, or `run --fresh` to start another run rather than adopt the latest) to
+/// its `on_pass: none` end, the unit verified and approved but never merged (the implementer
+/// reports, the gate passes, the adjudicator approves), recording a REAL trajectory (SpawnResults +
+/// a passing GateVerdict + the unit lifecycle) in this project's run stream. Shared by the replay
+/// tests, which then re-drive that trajectory.
+fn drive_baseline_run(root: &Path, args: &[&str]) {
     let (out, err, ok, _fake) = run_on_arms(
         root,
-        &["run"],
+        args,
         &common::default_scratch_root(root),
         BASELINE_ARMS,
     );
@@ -14746,7 +14747,7 @@ fn replay_re_drives_the_trajectory_and_diffs_stats_without_touching_the_real_str
     let root = dir.path();
     write_gated_reviewed_workflow(root);
 
-    drive_baseline_run(root);
+    drive_baseline_run(root, &["run"]);
 
     // Make the config readable at a git rev (HEAD == the config the run used). Add only the
     // config, never the runtime events.db, so the checkout `--against` loads is clean.
@@ -14836,7 +14837,7 @@ fn replay_against_a_committed_candidate(candidate: &str) -> String {
     let dir = temp_repoless_project();
     let root = dir.path();
     write_gated_reviewed_workflow(root);
-    drive_baseline_run(root);
+    drive_baseline_run(root, &["run"]);
 
     git_ok(root, &["init", "-q"]);
     git_ok(root, &["config", "user.email", "t@example.com"]);
@@ -15041,7 +15042,7 @@ fn replay_leaves_no_sqlite_artifact_in_the_scratch_root() {
     let dir = temp_repoless_project();
     let root = dir.path();
     write_gated_reviewed_workflow(root);
-    drive_baseline_run(root);
+    drive_baseline_run(root, &["run"]);
 
     git_ok(root, &["init", "-q"]);
     git_ok(root, &["config", "user.email", "t@example.com"]);
@@ -15088,7 +15089,7 @@ fn replay_resolves_a_configured_workdir_from_an_agents_less_owning_root() {
     let dir = temp_repoless_project();
     let root = dir.path();
     write_gated_reviewed_workflow(root);
-    drive_baseline_run(root);
+    drive_baseline_run(root, &["run"]);
 
     git_ok(root, &["init", "-q"]);
     git_ok(root, &["config", "user.email", "t@example.com"]);
@@ -15137,6 +15138,105 @@ fn replay_resolves_a_configured_workdir_from_an_agents_less_owning_root() {
         "rigger replay must resolve the CONFIGURED workdir (read without requiring a loadable \
          agents fleet there), never silently fall back to the crate's default scratch root \
          because a full config load failed - the configured scratch root was never created"
+    );
+}
+
+/// spec 143, THE READERS ANSWER THE SAME: once `rigger reset --runs` has moved an earlier run's
+/// episodes (its spawn requests and gate verdicts among them) to `.rigger/episodes.db`,
+/// `rigger stats --all` and `rigger replay <that run>` read the archive beside the log and answer
+/// as they did before the move: after the move, after a rerun that moves nothing, and after an
+/// identity migration renames the log's stream while the archive keeps the bare stream name. The
+/// first run is driven, then a second with `--fresh`, since a plain second `rigger run` adopts the
+/// first and leaves no earlier run to move.
+#[test]
+fn stats_and_replay_answer_the_same() {
+    let dir = temp_repoless_project();
+    let root = dir.path();
+    write_gated_reviewed_workflow(root);
+    drive_baseline_run(root, &["run"]);
+    let first = common::cli::current_run_id_of(root).expect("the first run has an id");
+    drive_baseline_run(root, &["run", "--fresh"]);
+    assert_ne!(
+        common::cli::current_run_id_of(root),
+        Some(first.clone()),
+        "the --fresh run starts a run of its own"
+    );
+
+    git_ok(root, &["init", "-q"]);
+    git_ok(root, &["config", "user.email", "t@example.com"]);
+    git_ok(root, &["config", "user.name", "t"]);
+    git_ok(root, &["add", ".rigger/workflow.yml", ".rigger/agents"]);
+    git_ok(root, &["commit", "-q", "-m", "config"]);
+
+    // An empty registry: no driver is registered, so the move is not refused as live.
+    let state = tempfile::tempdir().expect("create an empty state home");
+    let envs = [("XDG_STATE_HOME", state.path().to_str().unwrap())];
+    let answers = |when: &str| {
+        let (stats, err, ok) = run_rigger_envs(root, &["stats", "--all"], &envs);
+        assert!(ok, "{when}: stats --all succeeds; stderr: {err}");
+        let (diff, err, ok) =
+            run_rigger_envs(root, &["replay", &first, "--against", "HEAD"], &envs);
+        assert!(ok, "{when}: the replay succeeds; stderr: {err}\n{diff}");
+        (
+            stats,
+            replay_diff_values(&diff, "review approved"),
+            replay_diff_values(&diff, "gate runs"),
+        )
+    };
+    let reset = |when: &str| {
+        let (out, err, ok) = run_rigger_envs(root, &["reset", "--runs"], &envs);
+        assert!(ok, "{when}: the reset succeeds; stderr: {err}\n{out}");
+        (out, err)
+    };
+
+    let before = answers("before the reset");
+    assert_eq!(
+        (before.1.clone(), before.2.clone()),
+        (
+            vec!["1".to_string(), "1".to_string()],
+            vec!["1".to_string(), "1".to_string()]
+        ),
+        "before the reset the first run replays its one approve and its one gate run; got:\n{}",
+        before.0
+    );
+
+    let log = read_run_events(root);
+    let cut = rigger::run::episode_cut(&log).expect("two runs started");
+    let due = log
+        .iter()
+        .filter(|e| {
+            e.position < cut && rigger::retention::EPISODIC_TYPES.contains(&e.type_.as_str())
+        })
+        .count();
+    assert!(due > 0, "the first run holds episodic rows below the cut");
+    let (out, _) = reset("the first reset");
+    assert!(
+        out.lines().any(|l| l == common::episodes::moved(due, due)),
+        "the first reset moves the first run's {due} episodic row(s); got:\n{out}"
+    );
+    assert_eq!(answers("after the reset"), before, "after the reset");
+
+    reset("the second reset");
+    assert_eq!(
+        answers("after a second reset"),
+        before,
+        "after a second reset"
+    );
+
+    assert!(
+        !common::cli::rigger_file(root, "project.id").exists(),
+        "the project's identity is still its legacy basename"
+    );
+    pin_identity(root, "readers-pinned");
+    let (_, err) = reset("the third reset");
+    assert!(
+        err.contains("migrated project identity"),
+        "the third reset migrates the log to the pinned identity; stderr: {err}"
+    );
+    assert_eq!(
+        answers("after the identity migration"),
+        before,
+        "after pin_identity and a third reset"
     );
 }
 

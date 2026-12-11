@@ -3,7 +3,8 @@
 //! earlier runs and the current run, each with episodic and kept rows; whose registry is empty;
 //! whose earlier episodic payloads each exceed a sqlite page, so moving them frees overflow pages
 //! a reclamation can measure; and whose `.rigger/progress.db` holds the current run's
-//! `progress/<run id>` stream.
+//! `progress/<run id>` stream. Beside it, the line the move prints ([`moved`]), which every suite
+//! reading a move's report compares against.
 
 use super::cli::{
     real_result_body, rigger_file, run_stream_identity, seed_a_supervisor_beat, seed_run_events,
@@ -46,6 +47,13 @@ impl Episodes {
             self.state.path().to_str().expect("a utf-8 state path"),
         )]
     }
+}
+
+/// The line `rigger reset --runs` prints when it moved `moved` of `due` episode rows.
+pub fn moved(moved: usize, due: usize) -> String {
+    format!(
+        "reset --runs: moved {moved} of {due} episode row(s) of earlier runs to .rigger/episodes.db"
+    )
 }
 
 /// A spawn's request whose prompt is `prompt_bytes` long.

@@ -252,8 +252,8 @@ mod tests {
     use crate::ingest::DERIVED_INDEX_TYPES;
     use crate::retention::{GenerationIngested, TYPE_GENERATION_INGESTED};
     use crate::test_support::{
-        ev, positions_of, run_started, types_of, CountedRead, HandBuiltLog, ReadCountingStore,
-        ReadsFailWhenArmed, SilentStore, ONE_SHOT_PERCEPTION_TYPES,
+        ev, ev_at, positions_of, run_started, types_of, CountedRead, HandBuiltLog,
+        ReadCountingStore, ReadsFailWhenArmed, SilentStore, ONE_SHOT_PERCEPTION_TYPES,
     };
     use std::sync::atomic::AtomicBool;
 
@@ -653,6 +653,59 @@ mod tests {
                 read_current_hold(store, STREAM).unwrap_err().to_string(),
                 error,
                 "{name}"
+            );
+        }
+    }
+
+    /// THE READERS' MERGE (spec 143): two reads, each in position order, merged into one in
+    /// position order with one event per position, the first read's copy kept where both hold a
+    /// position, as a reader keeps the log's copy over the episode archive's.
+    #[test]
+    fn merged_by_position_keeps_the_logs_copy() {
+        let log = |position| ev_at(position, "Log", serde_json::json!({}));
+        let archive = |position| ev_at(position, "Archive", serde_json::json!({}));
+        // (row, the log's read, the archive's read, the merge as (position, type))
+        let cases = [
+            (
+                "interleaved inputs",
+                vec![log(2), log(5)],
+                vec![archive(1), archive(3), archive(6)],
+                vec![
+                    (1, "Archive"),
+                    (2, "Log"),
+                    (3, "Archive"),
+                    (5, "Log"),
+                    (6, "Archive"),
+                ],
+            ),
+            (
+                "an overlap the log's copy wins",
+                vec![log(2), log(4)],
+                vec![archive(1), archive(2), archive(4)],
+                vec![(1, "Archive"), (2, "Log"), (4, "Log")],
+            ),
+            (
+                "an empty archive",
+                vec![log(3), log(7)],
+                vec![],
+                vec![(3, "Log"), (7, "Log")],
+            ),
+            (
+                "an empty log",
+                vec![],
+                vec![archive(1), archive(4)],
+                vec![(1, "Archive"), (4, "Archive")],
+            ),
+        ];
+        for (case, preferred, other, expected) in cases {
+            let merged = merged_by_position(preferred, other);
+            assert_eq!(
+                merged
+                    .iter()
+                    .map(|e| (e.position, e.type_.as_str()))
+                    .collect::<Vec<_>>(),
+                expected,
+                "{case}"
             );
         }
     }

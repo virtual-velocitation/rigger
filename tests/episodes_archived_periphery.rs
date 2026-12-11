@@ -14,7 +14,7 @@
 use crate::common;
 
 use common::cli::{hold_step_lock, read_run_events, rigger_file, run_rigger_envs};
-use common::episodes::{seed_episodes, Episodes};
+use common::episodes::{moved, seed_episodes, Episodes};
 
 /// The prune's own line with every digit run masked as `#` ([`masked`]).
 const PRUNE: &str = "reset --runs: pruned # dead-run node(s) and reclaimed # superseded edge(s) \
@@ -48,13 +48,6 @@ const STOPPED: (&str, &str) = (
     ". Each due row is in the log, in .rigger/episodes.db or in both, and rerunning the reset \
      once the fault named above is cleared completes the move",
 );
-
-/// The moved line for `moved` of `due` rows.
-fn moved(moved: usize, due: usize) -> String {
-    format!(
-        "reset --runs: moved {moved} of {due} episode row(s) of earlier runs to .rigger/episodes.db"
-    )
-}
 
 /// `line` with every run of ASCII digits replaced by one `#`.
 fn masked(line: &str) -> String {
