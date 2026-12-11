@@ -753,12 +753,11 @@ impl RunCtx<'_> {
             // gate uses (self.taxonomy) - one fault earns one demotion policy
             // regardless of gate SITE.
             // The runner's dir is the run's checkout, but the deferred gate runs for no
-            // unit worktree, so the dir it hands `emit_gate_verdict` stays "" and there is
-            // no per-tree address to compute (dir "" -> empty digest): it keeps its
-            // once-per-run replay semantics and is NOT content-addressed by unit 1
-            // (the owning unit is empty and the cache is untouched at an empty
-            // digest). Its verdict still records normally, on no commit, the run's note beside
-            // its evidence.
+            // unit worktree, so the digest it hands `emit_gate_verdict` stays "" (no
+            // per-tree address to compute): it keeps its once-per-run replay semantics and
+            // is NOT content-addressed by unit 1 (the owning unit is empty and the cache is
+            // untouched at an empty digest). Its verdict still records normally, on no
+            // commit, the run's note beside its evidence.
             let recorded_evidence = format!("{why_rerun}{}{}", res.note, res.evidence);
             let row = VerdictRow {
                 replay_key: &key,
