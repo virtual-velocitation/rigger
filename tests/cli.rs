@@ -16115,14 +16115,13 @@ fn validate_reports_footprint_by_category_and_flags_a_dead_share_breach() {
 /// `rigger reset --runs` leaves (`episodes.db` with its `-wal`), when the operator runs
 /// `rigger validate`, then its footprint reports an `episode archive` category at the two files'
 /// summed size, the `store` line reads as it did with no archive, and no advisory names the
-/// archive, since rigger never deletes it. The archive's sizes stay below a KiB, so the summed
-/// line is byte-exact and an archive counted in the store would move the store line's last digit.
+/// archive, since rigger never deletes it. The archive's two files sum to 1020 bytes, below a
+/// KiB, so the category's line is byte-exact, and an archive counted in the store would move the
+/// store line by 1.0K.
 #[test]
 fn validate_reports_the_episode_archive_outside_the_store_and_never_flags_it() {
-    let dir = committed_scaffold_project();
+    let (dir, scratch, cache_home) = footprint_project(&[]);
     let root = dir.path();
-    seed_store(root);
-    let (scratch, cache_home) = footprint_roots(root);
     let line = |out: &str, category: &str| {
         let head = format!("footprint: {category} ");
         out.lines()
