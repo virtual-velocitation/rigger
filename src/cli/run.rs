@@ -1088,6 +1088,9 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
         // that branches from nowhere.
         refuse_when_base_unreachable(&repo, RUN_BRANCH, command, &base, planned)?;
         refuse_when_base_lacks_spec_paths(&repo, RUN_BRANCH, command, &base, planned, &criteria)?;
+        // The configuration above was read from this checkout's `.rigger`, so refuse an anchor
+        // whose checkout would change it (spec 158), before any branch is created.
+        refuse_when_anchor_changes_configuration(&repo, RUN_BRANCH, command, &base, planned)?;
         anchor_run_branch(&repo, RUN_BRANCH, command, &base, base_explicit)?;
         base_tip = rigger::worktree::branch_tip(&repo, RUN_BRANCH).unwrap_or_default();
     }
