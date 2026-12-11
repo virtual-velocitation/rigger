@@ -766,7 +766,7 @@ mod tests {
             ),
             (
                 "the current id started twice, out of revision order",
-                vec![at("r3", 6), at("r3", 10), at("r2", 4), at("", 11)],
+                vec![at("r3", 10), at("r3", 6), at("r2", 4), at("", 11)],
                 Some(6),
             ),
             (
