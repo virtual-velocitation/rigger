@@ -12,7 +12,8 @@ use std::time::SystemTime;
 /// identity and `.rigger/events.db` path, then delegate to [`stats_lines`], which opens
 /// the db via [`Store`], wraps it in the per-project [`Namespaced`] decorator, reads the
 /// conductor's run stream ([`conductor::STREAM`]) forward - the same stream and boundary
-/// the conductor itself replays its run state from - and folds it through the pure
+/// the conductor itself replays its run state from, with `--all` merged with the episode
+/// archive beside the db ([`with_archived_episodes`]) - and folds it through the pure
 /// [`metrics::project`] read-model.
 ///
 /// Both no-run edges (absent db, empty namespaced run stream) come back from
@@ -20,7 +21,7 @@ use std::time::SystemTime;
 /// an empty table or a panic (decision `d-stats-absent-guard`); see that function for
 /// the per-edge rationale.
 ///
-/// `rigger stats` takes no arguments; any extra argument is a clear error.
+/// `rigger stats` takes no argument, `--all` or `--canary`; any other argument is a clear error.
 pub(crate) fn cmd_stats(args: &[String]) -> Res {
     // `rigger stats` reports the LATEST run; `rigger stats --all` reports the historical
     // aggregate over every run in the store (spec 06, unit 1); `rigger stats --canary`

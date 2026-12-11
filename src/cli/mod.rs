@@ -2436,6 +2436,35 @@ fn read_project_stream(
     })
 }
 
+/// The run stream's read `live` from the log at `db`, merged with the rows `rigger reset --runs`
+/// moved to the episode archive beside it ([`rigger::retention::EPISODE_ARCHIVE`], spec 143), the
+/// log's copy kept where both hold a position ([`runscope::read::merged_by_position`]). `live`
+/// comes back unchanged when it is empty, when `selection` is not the embedded sqlite store, or
+/// when no archive file stands beside `db`, checked before any open, since [`open_sqlite_store`]
+/// creates a missing file. The archive is read with no [`Namespaced`] view: its rows carry the bare
+/// stream name, as the log's rows do once a namespaced read strips them. An archive that cannot be
+/// opened or read fails the read, naming the file and how to read the log alone.
+fn with_archived_episodes(
+    db: &str,
+    selection: &StoreSelection,
+    live: Vec<Event>,
+) -> Result<Vec<Event>, Box<dyn std::error::Error>> {
+    let archive = Path::new(db).with_file_name(rigger::retention::EPISODE_ARCHIVE);
+    if live.is_empty() || !selection.is_sqlite() || !archive.is_file() {
+        return Ok(live);
+    }
+    let archived = open_sqlite_store(&archive.to_string_lossy())
+        .and_then(|store| Ok(store.read_stream(conductor::STREAM, 0, Direction::Forward)?))
+        .map_err(|e| {
+            format!(
+                "the episode archive {} could not be read: {e}; move it aside with its -wal and \
+                 -shm to read the log alone",
+                archive.display()
+            )
+        })?;
+    Ok(runscope::read::merged_by_position(live, archived))
+}
+
 /// `read` over `project`'s namespaced view of the store `sel` resolves at `path` - `None` when
 /// that store is an embedded sqlite file that does not exist yet, checked BEFORE [`Store::open`],
 /// which would otherwise create the file and mask a never-run project as an empty one.
@@ -2609,7 +2638,8 @@ fn refuse_when_anchor_changes_configuration(
 }
 
 /// The pure read-model core of `rigger stats`: open the embedded `events.db` at `path`,
-/// read `project`'s `run` stream through the per-project [`Namespaced`] decorator, and
+/// read `project`'s `run` stream through the per-project [`Namespaced`] decorator (with `all`,
+/// merged with the episode archive beside it, [`with_archived_episodes`]), and
 /// fold it into the printable metric lines - returning `None` for the two "no runs yet"
 /// edges so [`cmd_stats`] prints one clear message for both (decision `d-stats-read-seam`).
 ///
@@ -2641,8 +2671,14 @@ fn stats_lines(
     }
 
     // Default to the LATEST run's slice; `--all` folds the whole stream for the
-    // historical aggregate (spec 06, unit 1). `metrics::project` stays a pure fold over
+    // historical aggregate (spec 06, unit 1), the earlier runs' episodes `reset --runs` moved
+    // to the archive included (spec 143). `metrics::project` stays a pure fold over
     // whichever slice it is handed - the run choice lives here, at the read boundary.
+    let events = if all {
+        with_archived_episodes(path, sel, events)?
+    } else {
+        events
+    };
     let scoped = if all {
         &events[..]
     } else {
@@ -3040,7 +3076,8 @@ fn read_model_drift(
 ///
 /// ISOLATION (never the real project streams): the re-drive writes to a FRESH sqlite file
 /// under the scratch root, opened as a distinct [`Namespaced`] project - the real
-/// `.rigger/events.db` is only ever READ (to lift the baseline) and never opened for write.
+/// `.rigger/events.db`, and the episode archive beside it ([`with_archived_episodes`]), are only
+/// ever READ (to lift the baseline) and never appended to.
 /// The candidate config is read from a throwaway detached `git worktree` of `<rev>` that is
 /// removed after loading. Both scratch artifacts live under the project scratch root, never
 /// the OS temp partition.
@@ -3062,8 +3099,9 @@ pub(crate) fn cmd_replay(args: &[String]) -> Res {
     let (loc, selection) = store_to_read_in(&site)?;
     let repo = loc.repo_root();
 
-    // 1. Lift the baseline: read (never write) this project's run stream and slice the
-    //    requested run. `metrics::project` folds it into the recorded baseline.
+    // 1. Lift the baseline: read (never write) this project's run stream, with the episodes
+    //    `reset --runs` moved to the archive beside the log, and slice the requested run.
+    //    `metrics::project` folds it into the recorded baseline.
     let db = loc.file("events.db");
     if selection.log_absent(&db) {
         return Err(format!(
@@ -3073,7 +3111,11 @@ pub(crate) fn cmd_replay(args: &[String]) -> Res {
     }
     let backend = resolve_store(&selection, &db)?;
     let real = Namespaced::new(backend.as_ref(), &loc.identity()?);
-    let events = real.read_stream(conductor::STREAM, 0, Direction::Forward)?;
+    let events = with_archived_episodes(
+        &db,
+        &selection,
+        real.read_stream(conductor::STREAM, 0, Direction::Forward)?,
+    )?;
     let baseline = baseline_run_slice(&events, &run_id).ok_or_else(|| {
         format!(
             "rigger replay: no run {run_id:?} in this project's stream (use a run id from \
