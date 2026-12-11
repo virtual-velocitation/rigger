@@ -828,8 +828,8 @@ impl LiveWriterFacts {
 /// [`LiveWriterFacts`] as [`live_writer_facts`] probed them, with the step lock the probe took.
 /// The lock is HELD for as long as the probe lives, so the probe's verdict that no `rigger run`
 /// is running stays true while the caller acts on it: a run started meanwhile refuses with
-/// [`STEP_BUSY_TOKEN`] until the operator re-runs it, so none runs against the close, the compaction or the
-/// rebuild the caller makes under the probe.
+/// [`STEP_BUSY_TOKEN`] until the operator re-runs it, so none runs against the close, the episode
+/// move, the compaction or the rebuild the caller makes under the probe.
 struct LiveWriterProbe {
     facts: LiveWriterFacts,
     /// The step lock this probe holds; `None` exactly when a `rigger run` already held it (`facts.step_lock_held`).
@@ -941,10 +941,11 @@ fn live_driver_registrations(
 /// of zero dead-run nodes - the silent no-op the migration is there to prevent, moved from one
 /// mode to the other.
 ///
-/// This is pure orchestration over two single authorities: the disposition comes from the
+/// This is pure orchestration over single authorities: the disposition comes from the
 /// run-attribution primitive ([`superseded_graph_nodes`] over `run::run_attribution` +
-/// `run::current_run_id`), and the deletion is the graph-mutation primitive
-/// ([`Projector::prune`]). ONE whole-stream forward read feeds the attribution AND the
+/// `run::current_run_id`), the deletion is the graph-mutation primitive ([`Projector::prune`]),
+/// and the move is the log's own
+/// ([`Store::archive_episodes`](rigger::eventstore::sqlite::Store::archive_episodes)). ONE whole-stream forward read feeds the attribution AND the
 /// node-id lookup (the index-keying contract `run_attribution` documents - a filtered slice
 /// would misattribute); the derived node ids are then handed to the prune, and the episode move's
 /// cut is read from the same read.

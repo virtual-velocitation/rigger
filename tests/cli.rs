@@ -986,7 +986,8 @@ fn live_keep_edge_count(conn: &rusqlite::Connection, id: &str) -> i64 {
 /// and proves the file actually SHRINKS: seed a bloated `graph.db`
 /// (thousands of SUPERSEDED structural edges retired before the active run's boundary, plus ONE
 /// LIVE edge), run `rigger reset --runs`, then assert the on-disk `graph.db` is STRICTLY smaller,
-/// the live edge survived, and the event log is byte-for-byte the same length. Seeded directly
+/// the live edge survived, and the event log, holding no earlier run's episode for the move to
+/// take, is byte-for-byte the same length. Seeded directly
 /// through the graph's own edge table (thousands of `rigger emit`s would be far slower) after
 /// `Projector::open` lays down the canonical, fully-migrated schema so the binary re-opens it
 /// with every migration a no-op. Owns the reset COMPACTION (it does NOT own the operator
@@ -1045,11 +1046,13 @@ fn reset_runs_compacts_the_on_disk_graph_after_reclaiming_superseded_rows() {
     drop(conn);
 
     // The event log is UNTOUCHED - the compaction rewrites only the graph projection file, never the
-    // store: the seeded RunStarted is still the one and only event.
+    // store, and the log holds no earlier run's episode for the move to take: the seeded
+    // RunStarted is still the one and only event.
     assert_eq!(
         common::cli::read_run_events(root).len(),
         1,
-        "reset --runs must not touch the event log - the seeded RunStarted is still the only event"
+        "reset --runs must not touch an event log holding no earlier run's episode - the seeded \
+         RunStarted is still the only event"
     );
 }
 
@@ -1134,11 +1137,13 @@ fn reset_runs_reports_nonzero_bytes_reclaimed_then_a_second_pass_is_an_idempoten
     drop(conn);
 
     // The event log is byte-for-byte the same length after both passes: compaction rewrites only
-    // the projection file, never the store (the seeded RunStarted is still the one and only event).
+    // the projection file, never the store, and the log holds no earlier run's episode for the
+    // move to take (the seeded RunStarted is still the one and only event).
     assert_eq!(
         common::cli::read_run_events(root).len(),
         1,
-        "two reset --runs passes must not touch the event log - the seeded RunStarted is still the only event"
+        "two reset --runs passes must not touch an event log holding no earlier run's episode - \
+         the seeded RunStarted is still the only event"
     );
 }
 

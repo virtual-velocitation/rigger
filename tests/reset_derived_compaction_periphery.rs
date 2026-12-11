@@ -989,7 +989,7 @@ fn each_reset_mode_sheds_only_its_own_accumulation_and_composing_them_does_exact
         "the three fixtures must start from an identical graph"
     );
 
-    // `--runs` PRUNES THE GRAPH AND ONLY THE GRAPH. Its prune's report promises it deletes no
+    // `--runs` PRUNES THE GRAPH, and here ONLY THE GRAPH. Its prune's report promises it deletes no
     // event, and this seed holds no earlier run's episode for its episode move to take, so every
     // row keeps its bytes AND its numbering: a row that survived but was renumbered or
     // repositioned is not an untouched log. This project is already under its minted identity, so
