@@ -12852,7 +12852,7 @@ mod tests {
     /// fails the read with an error naming it and how to read the log alone.
     #[test]
     fn with_archived_episodes_reads_only_an_archive_file_beside_a_sqlite_log() {
-        const NOT_A_DATABASE: &[u8] = b"this file is not a sqlite database\n";
+        use crate::test_support::{unreadable_archive, NOT_A_DATABASE, NOT_A_DATABASE_BYTES};
         let live = || vec![Event::new("Live", b"{}".to_vec())];
         let server = StoreSelection::Server("esdb://localhost:2113".to_string());
         // (row, the live read, the selection, the archive's bytes, if a file, and the answer:
@@ -12862,14 +12862,14 @@ mod tests {
                 "an empty live read",
                 vec![],
                 &StoreSelection::Sqlite,
-                Some(NOT_A_DATABASE),
+                Some(NOT_A_DATABASE_BYTES),
                 Ok(vec![]),
             ),
             (
                 "a server-backed log",
                 live(),
                 &server,
-                Some(NOT_A_DATABASE),
+                Some(NOT_A_DATABASE_BYTES),
                 Ok(vec!["Live"]),
             ),
             (
@@ -12883,11 +12883,8 @@ mod tests {
                 "an archive that is no database",
                 live(),
                 &StoreSelection::Sqlite,
-                Some(NOT_A_DATABASE),
-                Err(
-                    "the episode archive {archive} could not be read: event store: file is not a \
-                     database; move it aside with its -wal and -shm to read the log alone",
-                ),
+                Some(NOT_A_DATABASE_BYTES),
+                Err(unreadable_archive("{archive}", NOT_A_DATABASE)),
             ),
         ];
         for (case, read, selection, archive_bytes, expected) in cases {

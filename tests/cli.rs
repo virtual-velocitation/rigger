@@ -15240,6 +15240,65 @@ fn stats_and_replay_answer_the_same() {
     );
 }
 
+/// spec 143, THE READERS, at the binary: `rigger stats --all` beside no archive creates none, and
+/// a `.rigger/episodes.db` that is no database fails the two readers that merge the archive,
+/// `rigger stats --all` and `rigger replay`, each with nothing on stdout and its last stderr line
+/// naming the file and how to read the log alone, while `rigger stats`, which folds the latest run
+/// only, answers as it did before the file was there.
+#[test]
+fn an_unreadable_episode_archive_fails_the_readers_that_merge_it_and_names_it() {
+    let dir = temp_repoless_project();
+    let root = dir.path();
+    write_gated_reviewed_workflow(root);
+    drive_baseline_run(root, &["run"]);
+    // A replay needs a repo, and refuses the archive before it reads any rev.
+    git_ok(root, &["init", "-q"]);
+
+    let archive = common::cli::rigger_file(root, "episodes.db");
+    let (latest, err, ok) = run_rigger(root, &["stats"]);
+    assert!(
+        ok,
+        "stats succeeds before the archive is written; stderr: {err}"
+    );
+    let (_, err, ok) = run_rigger(root, &["stats", "--all"]);
+    assert!(
+        ok && !archive.exists(),
+        "stats --all beside no archive succeeds and creates none; stderr: {err}"
+    );
+    std::fs::write(&archive, common::fixtures::NOT_A_DATABASE_BYTES).unwrap();
+    let refused = common::cli::refusal_line(&common::fixtures::unreadable_archive(
+        archive.display(),
+        common::fixtures::NOT_A_DATABASE,
+    ));
+
+    // (row, the command, its stdout and the line its stderr ends with when it fails)
+    let cases = [
+        (
+            "stats folds the latest run only",
+            &["stats"] as &[&str],
+            (latest.as_str(), None),
+        ),
+        (
+            "stats --all merges the archive",
+            &["stats", "--all"],
+            ("", Some(refused.as_str())),
+        ),
+        (
+            "replay merges the archive",
+            &["replay", "latest", "--against", "HEAD"],
+            ("", Some(refused.as_str())),
+        ),
+    ];
+    for (case, args, expected) in cases {
+        let (out, err, ok) = run_rigger(root, args);
+        assert_eq!(
+            (out.as_str(), common::cli::failure_line(ok, &err).as_deref()),
+            expected,
+            "{case}; stderr: {err}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // `rigger validate` install-drift + uncommitted-.rigger advisories (spec 05:55)
 // ---------------------------------------------------------------------------

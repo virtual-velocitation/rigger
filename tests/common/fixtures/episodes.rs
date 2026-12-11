@@ -23,3 +23,16 @@ pub const EPISODE_SEEDS: [(&str, &str, bool); 10] = [
 
 /// The index in [`EPISODE_SEEDS`] of the row whose position is the episode move's cut.
 pub const EPISODE_CUT_AT: usize = 7;
+
+/// The bytes of an episode archive that is no database.
+pub const NOT_A_DATABASE_BYTES: &[u8] = b"this file is not a sqlite database\n";
+
+/// The error a reader of the episode archive at `archive` fails on when SQLite answers `sqlite`
+/// for it (the shared `NOT_A_DATABASE` for a file holding [`NOT_A_DATABASE_BYTES`]): the file
+/// named, and how to read the log alone.
+pub fn unreadable_archive(archive: impl std::fmt::Display, sqlite: &str) -> String {
+    format!(
+        "the episode archive {archive} could not be read: event store: {sqlite}; move it aside \
+         with its -wal and -shm to read the log alone"
+    )
+}
