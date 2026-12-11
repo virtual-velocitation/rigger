@@ -12935,14 +12935,19 @@ fn assert_runs_in_a_rigger_worktree(agent_id: &str, dir: &str, repo_path: &str) 
          it must run in its worktree"
     );
     // The cwd is a rigger worktree, not the repo root.
-    let name = std::path::Path::new(dir)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or_default();
+    let name = dir_name(dir);
     assert!(
         name.starts_with("rigger-wt-") || name.starts_with("rigger-review-"),
         "{agent_id}'s cwd must be a rigger worktree, got {dir:?}"
     );
+}
+
+/// The last component of `dir`, or "" when it has none.
+fn dir_name(dir: &str) -> &str {
+    Path::new(dir)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
 }
 
 /// A single-agent config with a review panel over a real repo, at the given
@@ -43228,7 +43233,7 @@ fn reject_then_approve_critique(park_replan: bool) -> Stub {
 fn a_re_plan_runs_in_a_fresh_review_tree() {
     let adjudicated = spawn_id("plan-critique", ROLE_ADJUDICATOR, 0);
     let replan = spawn_id("plan", ROLE_REPLAN, 1);
-    let write_and_commit = |name: &str| {
+    let commit_all = |name: &str| {
         vec![
             ["add", "-A"].map(String::from).to_vec(),
             ["commit", "-q", "-m", name].map(String::from).to_vec(),
@@ -43254,8 +43259,8 @@ fn a_re_plan_runs_in_a_fresh_review_tree() {
                 (replan.clone(), vec!["replanned".to_string()]),
             ]),
             git_by_spawn_id: HashMap::from([
-                (adjudicated.clone(), write_and_commit("reviewed")),
-                (replan.clone(), write_and_commit("replanned")),
+                (adjudicated.clone(), commit_all("reviewed")),
+                (replan.clone(), commit_all("replanned")),
             ]),
             read_file_by_agent: HashMap::from([
                 ("planner".to_string(), "reviewed".to_string()),
@@ -43270,12 +43275,8 @@ fn a_re_plan_runs_in_a_fresh_review_tree() {
         let path = driver.dirs_for("judge")[0].clone();
         if with_repo {
             assert_runs_in_a_rigger_worktree("judge", &path, &repo_path);
-            let name = Path::new(&path)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or_default();
             assert!(
-                name.starts_with("rigger-review-"),
+                dir_name(&path).starts_with("rigger-review-"),
                 "{row}: the round-0 adjudicator runs in the gate's review tree, got {path:?}"
             );
             assert_eq!(
