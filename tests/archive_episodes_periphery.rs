@@ -12,7 +12,7 @@
 
 use crate::common;
 
-use common::fixtures::{ev, placed_positions};
+use common::fixtures::{ev, placed_positions, EPISODE_CUT_AT as CUT_AT, EPISODE_SEEDS as SEEDS};
 use rigger::eventstore::namespace::Namespaced;
 use rigger::eventstore::sqlite::{Archived, Store};
 use rigger::eventstore::{Direction, Event, EventStore, ExpectedRevision, Position};
@@ -58,26 +58,6 @@ type Case = (&'static str, fn(&Seeded) -> Position, Vec<Step>);
 /// moves nothing, and a cut at the first due event finds nothing due and makes no file.
 #[test]
 fn an_archived_episode_reads_back_through_the_event_interface_as_the_owners_view_read_it() {
-    use rigger::contextgraph::{TYPE_DECISION_MADE, TYPE_GATE_VERDICT};
-    use rigger::progress::TYPE_AGENT_PROGRESS;
-    use rigger::run::TYPE_RUN_STARTED;
-    use rigger::spawn::TYPE_SPAWN_REQUESTED;
-
-    // (project, type, due) in log order; the cut is the position of SEEDS[CUT_AT].
-    const SEEDS: [(&str, &str, bool); 10] = [
-        ("alpha", TYPE_RUN_STARTED, false),
-        ("alpha", TYPE_SPAWN_REQUESTED, true),
-        ("beta", TYPE_SPAWN_REQUESTED, false),
-        ("alpha", TYPE_DECISION_MADE, false),
-        ("alpha", TYPE_AGENT_PROGRESS, true),
-        ("beta", TYPE_GATE_VERDICT, false),
-        ("alpha", TYPE_GATE_VERDICT, true),
-        ("alpha", TYPE_SPAWN_REQUESTED, false),
-        ("alpha", TYPE_AGENT_PROGRESS, false),
-        ("beta", TYPE_SPAWN_REQUESTED, false),
-    ];
-    const CUT_AT: usize = 7;
-
     let all: fn(&Seeded) -> Archived = |s| Archived {
         moved: s.due.len(),
         due: s.due.len(),

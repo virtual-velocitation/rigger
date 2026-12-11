@@ -2810,26 +2810,8 @@ mod tests {
     /// project's run stream stay in the log.
     #[test]
     fn archive_episodes_moves_each_due_row_once() {
-        use crate::contextgraph::{TYPE_DECISION_MADE, TYPE_GATE_VERDICT};
         use crate::eventstore::namespace::Namespaced;
-        use crate::progress::TYPE_AGENT_PROGRESS;
-        use crate::run::TYPE_RUN_STARTED;
-        use crate::spawn::TYPE_SPAWN_REQUESTED;
-
-        // (project, type, due) in log order; the cut is the position of SEEDS[CUT_AT].
-        const SEEDS: [(&str, &str, bool); 10] = [
-            ("alpha", TYPE_RUN_STARTED, false),
-            ("alpha", TYPE_SPAWN_REQUESTED, true),
-            ("beta", TYPE_SPAWN_REQUESTED, false),
-            ("alpha", TYPE_DECISION_MADE, false),
-            ("alpha", TYPE_AGENT_PROGRESS, true),
-            ("beta", TYPE_GATE_VERDICT, false),
-            ("alpha", TYPE_GATE_VERDICT, true),
-            ("alpha", TYPE_SPAWN_REQUESTED, false),
-            ("alpha", TYPE_DECISION_MADE, false),
-            ("beta", TYPE_SPAWN_REQUESTED, false),
-        ];
-        const CUT_AT: usize = 7;
+        use crate::test_support::{EPISODE_CUT_AT as CUT_AT, EPISODE_SEEDS as SEEDS};
 
         let moved_all: MoveStep = MoveStep {
             first: |_| {},
