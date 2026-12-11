@@ -126,6 +126,10 @@ pub const EPISODIC_TYPES: [&str; 21] = [
     crate::ledger::TYPE_DAG_RECORDED,
 ];
 
+/// The file beside the event log, in the same `.rigger/` directory, that `rigger reset --runs`
+/// moves the earlier runs' rows of [`EPISODIC_TYPES`] to (spec 143).
+pub const EPISODE_ARCHIVE: &str = "episodes.db";
+
 /// What the log does with an event of a type, as far as any caller branches on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Class {

@@ -188,12 +188,13 @@ fn run_log(root: &Path) -> Vec<String> {
 }
 
 /// Asserts `after` still holds every event of `before`, in order, as its prefix - the reset
-/// deletes and rewrites nothing.
+/// rewrites nothing, and deletes nothing beyond the earlier runs' episodes its move takes, which
+/// `before` leaves out.
 fn assert_prefix_kept(before: &[String], after: &[String]) {
     assert_eq!(
         &after[..before.len()],
         before,
-        "reset --runs must delete or alter no event of the log"
+        "reset --runs must keep every event of the log its episode move does not take, unaltered"
     );
 }
 
@@ -395,14 +396,17 @@ fn reset_runs_leaves_a_landed_run_open_while_a_spawn_awaits_its_result() {
 
 /// Only a spawn of the CURRENT run awaits a result the close must wait for: a prior run's spawn,
 /// left unanswered when that run was abandoned, sits before this run's `RunStarted` and no
-/// relaunched driver of this run resumes it, so the dead run's landed unit is closed.
+/// relaunched driver of this run resumes it, so the dead run's landed unit is closed. That spawn's
+/// request, an episode of an earlier run, is the one row the reset's episode move takes.
 #[test]
 fn reset_runs_closes_a_dead_landed_run_whatever_a_prior_run_left_unanswered() {
     let dir = project(true, true);
     let root = dir.path();
     let events: Vec<(&str, &str)> = PRIOR_RUN.iter().chain(DEAD_RUN).copied().collect();
     let (before, after, _) = reset_runs_over(root, &events, QUIET);
-    assert_checkin_closed(root, &before, &after);
+    let moved = format!("{} {}", PRIOR_RUN[2].0, PRIOR_RUN[2].1);
+    let kept: Vec<String> = before.into_iter().filter(|row| *row != moved).collect();
+    assert_checkin_closed(root, &kept, &after);
 }
 
 /// The close waits for EVERY spawn of the run, not only the landed unit's own: unit `b`, never

@@ -4931,7 +4931,7 @@ fn after_rebuilt(out: &str) -> Option<String> {
 /// names the graph it pruned.
 fn reset_runs_pruned(out: &str) -> Option<String> {
     out.lines()
-        .find(|l| l.starts_with("reset --runs: "))
+        .find(|l| l.starts_with("reset --runs: pruned "))
         .and_then(|l| l.split(" from the context graph").next())
         .map(str::to_string)
 }
