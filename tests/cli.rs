@@ -14298,6 +14298,301 @@ fn run_reuses_the_run_branch_and_warns_when_explicit_base_is_ignored() {
     );
 }
 
+/// How one start of [`the_start_refuses_an_anchor_that_would_change_its_configuration`] ends.
+#[derive(Clone, Copy, Debug)]
+enum AnchorStartEnds {
+    /// It fails, its last stderr line the anchor refusal naming this ref.
+    Refused(&'static str),
+    /// It gets past its run start and stops at the grounder ([`assert_stopped_at_the_grounder`]).
+    AtTheGrounder,
+}
+
+/// One `rigger run` of a row of [`the_start_refuses_an_anchor_that_would_change_its_configuration`]
+/// and what holds once it ends.
+struct AnchorStart {
+    /// What the row does to the repository at `root` before this start; the row's workdirs are
+    /// named under the second path.
+    before: fn(&Path, &Path),
+    args: &'static [&'static str],
+    ends: AnchorStartEnds,
+    /// The branch the checkout is on once the start ends.
+    on: &'static str,
+    /// Whether the `rigger-run` branch exists once the start ends.
+    run_branch: bool,
+    /// Each workdir the row reads, by its name under the row's directory, and whether it exists.
+    workdirs: &'static [(&'static str, bool)],
+    /// The workdir the working tree's workflow names once the start ends, when the row reads it.
+    workflow_names: Option<&'static str>,
+    /// A file outside `.rigger` the checkout holds once the start ends, when the row reads one.
+    holds: Option<&'static str>,
+}
+
+/// Write `root`'s `.rigger` as the anchor table's rows hold it: [`REVIEWLESS_GIT_UNIT_WORKFLOW`]
+/// stopping at the grounder, its `defaults.workdir` the directory `workdir` under `dirs`.
+fn name_the_workdir(root: &Path, dirs: &Path, workdir: &str) {
+    let workflow = &REVIEWLESS_GIT_UNIT_WORKFLOW;
+    write_scaffold(
+        root,
+        &[("worker", workflow.worker)],
+        &stopping_at_the_grounder(workflow.body),
+    );
+    declare_default(root, &workdir_line(dirs, workdir));
+}
+
+/// The `defaults` entry naming the directory `workdir` under `dirs` the workdir.
+fn workdir_line(dirs: &Path, workdir: &str) -> String {
+    format!("workdir: \"{}\"", dirs.join(workdir).display())
+}
+
+/// [`name_the_workdir`], committed on the branch the checkout is on by its paths, so no file a
+/// start leaves under `.rigger` is committed with it.
+fn commit_the_workdir(root: &Path, dirs: &Path, workdir: &str) {
+    name_the_workdir(root, dirs, workdir);
+    git_ok(root, &["add", ".rigger/workflow.yml", ".rigger/agents"]);
+    git_ok(root, &["commit", "-q", "-m", workdir]);
+}
+
+/// Commit, on the branch the checkout is on, the `.rigger` the ref `from` commits, which holds
+/// the paths the branch's own `.rigger` does.
+fn commit_the_rigger_of(root: &Path, from: &str) {
+    git_ok(root, &["checkout", "-q", from, "--", ".rigger"]);
+    git_ok(root, &["commit", "-q", "-m", from]);
+}
+
+/// Check out the new branch `name` at the repository's first commit.
+fn branch_at_the_first_commit(root: &Path, name: &str) {
+    let first = common::git::git_out(root, &["rev-list", "--max-parents=0", "HEAD"]);
+    git_ok(root, &["checkout", "-q", "-b", name, &first]);
+}
+
+/// THE START REFUSES AN ANCHOR THAT WOULD CHANGE ITS CONFIGURATION (spec 158): a `rigger run`
+/// whose anchor would check out a commit holding a `.rigger` other than `HEAD`'s - the reused
+/// `rigger-run`, or the base a new run branch is created from - fails on one refusal naming that
+/// ref, the checkout left where it was and no run branch created; once the operator's branch
+/// commits the reused branch's `.rigger`, or the base commits the operator's, the same start
+/// anchors. Where the two trees agree the start anchors as before, carrying the
+/// working tree's uncommitted `.rigger` edit across the checkout, so the run drives it.
+#[test]
+fn the_start_refuses_an_anchor_that_would_change_its_configuration() {
+    use AnchorStartEnds::{AtTheGrounder, Refused};
+    let run: &[&str] = &["run"];
+    let on_y: &[&str] = &["run", "--base", "Y"];
+    let rows: [(&str, &[AnchorStart]); 6] = [
+        (
+            "rigger-run commits another workdir",
+            &[
+                AnchorStart {
+                    before: |root, dirs| {
+                        git_ok(root, &["checkout", "-q", "-b", "rigger-run"]);
+                        commit_the_workdir(root, dirs, "B");
+                        branch_at_the_first_commit(root, "X");
+                        commit_the_workdir(root, dirs, "A");
+                    },
+                    args: run,
+                    ends: Refused("rigger-run"),
+                    on: "X",
+                    run_branch: true,
+                    workdirs: &[("B", false)],
+                    workflow_names: None,
+                    holds: None,
+                },
+                AnchorStart {
+                    before: |root, _| commit_the_rigger_of(root, "rigger-run"),
+                    args: run,
+                    ends: AtTheGrounder,
+                    on: "rigger-run",
+                    run_branch: true,
+                    workdirs: &[("B", true)],
+                    workflow_names: None,
+                    holds: None,
+                },
+            ],
+        ),
+        (
+            "the base of a new run branch commits another workdir",
+            &[
+                AnchorStart {
+                    before: |root, dirs| {
+                        git_ok(root, &["checkout", "-q", "-b", "Y"]);
+                        commit_the_workdir(root, dirs, "E");
+                        branch_at_the_first_commit(root, "X");
+                        commit_the_workdir(root, dirs, "A");
+                    },
+                    args: on_y,
+                    ends: Refused("Y"),
+                    on: "X",
+                    run_branch: false,
+                    workdirs: &[("E", false)],
+                    workflow_names: None,
+                    holds: None,
+                },
+                AnchorStart {
+                    before: |root, _| {
+                        git_ok(root, &["checkout", "-q", "Y"]);
+                        commit_the_rigger_of(root, "X");
+                        git_ok(root, &["checkout", "-q", "X"]);
+                    },
+                    args: on_y,
+                    ends: AtTheGrounder,
+                    on: "rigger-run",
+                    run_branch: true,
+                    workdirs: &[("A", true)],
+                    workflow_names: None,
+                    holds: None,
+                },
+            ],
+        ),
+        (
+            "rigger-run commits one more .rigger file",
+            &[AnchorStart {
+                before: |root, dirs| {
+                    git_ok(root, &["checkout", "-q", "-b", "rigger-run"]);
+                    commit_the_workdir(root, dirs, "B");
+                    let instructions = root.join(".rigger/instructions");
+                    std::fs::create_dir_all(&instructions).unwrap();
+                    std::fs::write(instructions.join("extra.md"), "An extra instruction.\n")
+                        .unwrap();
+                    git_ok(root, &["add", ".rigger/instructions/extra.md"]);
+                    git_ok(root, &["commit", "-q", "-m", "extra"]);
+                    branch_at_the_first_commit(root, "X");
+                    commit_the_workdir(root, dirs, "B");
+                },
+                args: run,
+                ends: Refused("rigger-run"),
+                on: "X",
+                run_branch: true,
+                workdirs: &[],
+                workflow_names: None,
+                holds: None,
+            }],
+        ),
+        (
+            "the checkout's .rigger is untracked",
+            &[AnchorStart {
+                before: |root, dirs| {
+                    git_ok(root, &["checkout", "-q", "-b", "rigger-run"]);
+                    commit_the_workdir(root, dirs, "B");
+                    branch_at_the_first_commit(root, "X");
+                    name_the_workdir(root, dirs, "C");
+                },
+                args: run,
+                ends: Refused("rigger-run"),
+                on: "X",
+                run_branch: true,
+                workdirs: &[],
+                workflow_names: None,
+                holds: None,
+            }],
+        ),
+        (
+            "the base commits the checkout's .rigger, edited and uncommitted in the checkout",
+            &[AnchorStart {
+                before: |root, dirs| {
+                    git_ok(root, &["checkout", "-q", "-b", "X"]);
+                    commit_the_workdir(root, dirs, "C");
+                    git_ok(root, &["checkout", "-q", "-b", "Y"]);
+                    std::fs::write(root.join("y.txt"), "Y's file.\n").unwrap();
+                    git_ok(root, &["add", "y.txt"]);
+                    git_ok(root, &["commit", "-q", "-m", "Y's file"]);
+                    git_ok(root, &["checkout", "-q", "X"]);
+                    name_the_workdir(root, dirs, "D");
+                },
+                args: on_y,
+                ends: AtTheGrounder,
+                on: "rigger-run",
+                run_branch: true,
+                workdirs: &[("D", true), ("C", false)],
+                workflow_names: Some("D"),
+                holds: Some("y.txt"),
+            }],
+        ),
+        (
+            "the checkout is on rigger-run with an uncommitted edit",
+            &[AnchorStart {
+                before: |root, dirs| {
+                    git_ok(root, &["checkout", "-q", "-b", "rigger-run"]);
+                    commit_the_workdir(root, dirs, "B");
+                    name_the_workdir(root, dirs, "D");
+                },
+                args: run,
+                ends: AtTheGrounder,
+                on: "rigger-run",
+                run_branch: true,
+                workdirs: &[("D", true)],
+                workflow_names: None,
+                holds: None,
+            }],
+        ),
+    ];
+    for (row, starts) in rows {
+        let project = temp_git_project_with_commit();
+        let root = project.path();
+        let dirs = tempfile::tempdir().unwrap();
+        for (n, start) in starts.iter().enumerate() {
+            let what = format!("{row}, start {}", n + 1);
+            (start.before)(root, dirs.path());
+            // No `RIGGER_TMPDIR`, so the start's scratch root is the workflow's workdir.
+            let output = common::cli::run_rigger_without(
+                root,
+                start.args,
+                &[rigger::worktree::SCRATCH_ROOT_ENV],
+            );
+            let (_, err, ok) = &output;
+            match start.ends {
+                Refused(named) => {
+                    let opening = common::cli::refusal_line(&format!(
+                        "rigger run: the run branch's checkout would change the project's \
+                         .rigger: {named:?}"
+                    ));
+                    assert_eq!(
+                        common::cli::failure_line(*ok, err)
+                            .map(|line| line.chars().take(opening.chars().count()).collect()),
+                        Some(opening),
+                        "{what}: the refusal naming {named}; stderr: {err}"
+                    );
+                }
+                AtTheGrounder => assert_stopped_at_the_grounder(&output, &what),
+            }
+            let workdirs: Vec<(&str, bool)> = start
+                .workdirs
+                .iter()
+                .map(|(workdir, _)| (*workdir, dirs.path().join(workdir).exists()))
+                .collect();
+            let workflow = std::fs::read_to_string(root.join(".rigger/workflow.yml")).unwrap();
+            assert_eq!(
+                (
+                    git_answer(root, &["symbolic-ref", "--short", "-q", "HEAD"]),
+                    git_answer(
+                        root,
+                        &["rev-parse", "--verify", "--quiet", "refs/heads/rigger-run"]
+                    )
+                    .is_some(),
+                    workdirs,
+                    start.workflow_names.map(|_| {
+                        workflow
+                            .lines()
+                            .find(|line| line.trim_start().starts_with("workdir:"))
+                            .map(str::trim_start)
+                            .map(str::to_string)
+                    }),
+                    start.holds.map(|file| root.join(file).is_file()),
+                ),
+                (
+                    Some(start.on.to_string()),
+                    start.run_branch,
+                    start.workdirs.to_vec(),
+                    start
+                        .workflow_names
+                        .map(|workdir| Some(workdir_line(dirs.path(), workdir))),
+                    start.holds.map(|_| true),
+                ),
+                "{what}: the checkout's branch, the run branch, the workdirs, the working tree's \
+                 workflow and the base's file; stderr: {err}"
+            );
+        }
+    }
+}
+
 /// Scaffold a single-unit workflow whose unit runs a REAL inline gate and reviews itself
 /// through an adjudicator - the two event kinds `rigger stats` reports as its gate and
 /// review-verdict sections. It is offline and deterministic: the `nop` grounder does no

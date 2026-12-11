@@ -1878,13 +1878,20 @@ fn ref_present(repo: &str, r: &str) -> Result<bool, Error> {
     ref_commit(repo, r).map(|commit| commit.is_some())
 }
 
-/// The commit `r` resolves to in `repo`, read fail-closed: `Ok(None)` only when git answers that
-/// it resolves to none, and an error when git cannot answer (it cannot start, `repo` cannot be
-/// entered or holds no repository, or git ends any other way), so a caller about to clear what
-/// sits at a path never reads a failed read as absence.
+/// The commit `r` resolves to in `repo`, read fail-closed through [`object_id`]: `Ok(None)` only
+/// when git answers that it resolves to none, and an error when git cannot answer (it cannot
+/// start, `repo` cannot be entered or holds no repository, or git ends any other way), so a caller
+/// about to clear what sits at a path never reads a failed read as absence.
 fn ref_commit(repo: &str, r: &str) -> Result<Option<String>, Error> {
-    let commit = format!("{r}^{{commit}}");
-    let args = ["rev-parse", "--verify", "--quiet", commit.as_str()];
+    object_id(repo, &format!("{r}^{{commit}}"))
+}
+
+/// The id of the object git names `object` in `repo` (`git rev-parse --verify --quiet`), read
+/// fail-closed: `Ok(Some(id))` when git names one, `Ok(None)` when git answers that it names no
+/// such object, and an error naming the arguments when git cannot answer (it cannot start, `repo`
+/// cannot be entered or holds no repository, or git ends any other way).
+pub fn object_id(repo: &str, object: &str) -> Result<Option<String>, Error> {
+    let args = ["rev-parse", "--verify", "--quiet", object];
     finish_git_query(start_git(repo, &args))
         .map(|answer| answer.map(|out| String::from_utf8_lossy(&out).trim().to_string()))
         .map_err(|out| git_failed(&args, String::from_utf8_lossy(&out).trim()))

@@ -2566,6 +2566,48 @@ fn refuse_when_base_lacks_spec_paths(
     Ok(())
 }
 
+/// Before a run anchors, REFUSE an anchor whose checkout would change the project's
+/// [`RIGGER_DIR`]: the run read its configuration, its store and its project id from the
+/// checkout's `.rigger` before the anchor, so an anchored commit holding another `.rigger` would
+/// drive that tree with this one's configuration. The commit the anchor checks out is
+/// `refs/heads/<run_branch>` for a would-be [`RunBranchSetup::Reused`] and `base` for a would-be
+/// [`RunBranchSetup::CreatedFromBase`]; a would-be [`RunBranchSetup::CreatedFromHead`] checks out
+/// `HEAD` itself, so it is never refused. The project is the repository's root, so its `.rigger`
+/// is each commit's top-level entry, compared by object id ([`rigger::worktree::object_id`]):
+/// no `.rigger` tracked (an untracked one, an unborn `HEAD`) is an answer, equal to itself and
+/// unequal to a tracked one, and a git read that fails refuses. Where the two agree, the checkout
+/// changes no `.rigger` path, so the run drives the bytes it read, uncommitted and untracked edits
+/// included.
+///
+/// Gates on the side-effect-free PLANNED anchor and read-only object reads, like
+/// [`refuse_when_base_unreachable`] and [`refuse_when_base_lacks_spec_paths`], so a refused run
+/// creates no branch and checks nothing out, and a retry reads the checkout afresh. `cmd` labels
+/// the command in the refusal.
+fn refuse_when_anchor_changes_configuration(
+    repo: &str,
+    run_branch: &str,
+    cmd: &str,
+    base: &str,
+    setup: RunBranchSetup,
+) -> Res {
+    let (anchored, named) = match setup {
+        RunBranchSetup::Reused => (format!("refs/heads/{run_branch}"), run_branch),
+        RunBranchSetup::CreatedFromBase => (base.to_string(), base),
+        RunBranchSetup::CreatedFromHead => return Ok(()),
+    };
+    let tree = |commit: &str| rigger::worktree::object_id(repo, &format!("{commit}:{RIGGER_DIR}"));
+    if tree("HEAD")? == tree(&anchored)? {
+        return Ok(());
+    }
+    Err(format!(
+        "{cmd}: the run branch's checkout would change the project's {RIGGER_DIR}: {named:?} holds \
+         a {RIGGER_DIR} other than HEAD's. No run branch was created and nothing was checked out; \
+         check out {named}, or bring the {RIGGER_DIR} change onto it (commit it there, or for a new \
+         run branch onto the base, or pass --base <a ref that holds it>), then re-run."
+    )
+    .into())
+}
+
 /// The pure read-model core of `rigger stats`: open the embedded `events.db` at `path`,
 /// read `project`'s `run` stream through the per-project [`Namespaced`] decorator, and
 /// fold it into the printable metric lines - returning `None` for the two "no runs yet"

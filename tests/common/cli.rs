@@ -540,7 +540,14 @@ pub fn edge_lines(out: &str) -> Vec<(String, String, String)> {
 /// (stdout, stderr, success).
 pub fn run_rigger_envs(cwd: &Path, args: &[&str], envs: &[(&str, &str)]) -> (String, String, bool) {
     // Bound to `_state` so the dir lives until after the command runs.
-    let (_state, child) = spawn_rigger(cwd, args, envs);
+    let (_state, child) = spawn_rigger(cwd, args, envs, &[]);
+    rigger_outcome(child)
+}
+
+/// Run `rigger <args...>` in `cwd` with each variable named in `unset` removed from the
+/// environment it inherits, and return (stdout, stderr, success).
+pub fn run_rigger_without(cwd: &Path, args: &[&str], unset: &[&str]) -> (String, String, bool) {
+    let (_state, child) = spawn_rigger(cwd, args, &[], unset);
     rigger_outcome(child)
 }
 
@@ -670,7 +677,7 @@ pub fn run_rigger_within(
     tries: u32,
     mut meanwhile: impl FnMut(u32),
 ) -> Option<(String, String, bool)> {
-    let (_state, child) = spawn_rigger(cwd, args, envs);
+    let (_state, child) = spawn_rigger(cwd, args, envs, &[]);
     let pid = child.id();
     let mut child = OwnedChild::new(child);
     let ended = super::fixtures::wait_until_for(tries, || {
@@ -683,12 +690,22 @@ pub fn run_rigger_within(
     Some(rigger_outcome(child.into_child()))
 }
 
-/// `rigger <args...>` in `cwd` with extra environment `envs` ([`rigger_command`]) spawned under a
-/// fresh `XDG_STATE_HOME`, its stdin closed and its stdout and stderr piped as `Command::output`
-/// runs a command; the state dir is returned beside the child, which it must outlive.
-fn spawn_rigger(cwd: &Path, args: &[&str], envs: &[(&str, &str)]) -> (tempfile::TempDir, Child) {
+/// `rigger <args...>` in `cwd` with extra environment `envs` ([`rigger_command`]) and each variable
+/// named in `unset` removed, spawned under a fresh `XDG_STATE_HOME`, its stdin closed and its
+/// stdout and stderr piped as `Command::output` runs a command; the state dir is returned beside
+/// the child, which it must outlive.
+fn spawn_rigger(
+    cwd: &Path,
+    args: &[&str],
+    envs: &[(&str, &str)],
+    unset: &[&str],
+) -> (tempfile::TempDir, Child) {
     let state = tempfile::tempdir().expect("create a temp XDG_STATE_HOME for the rigger run");
-    let child = rigger_command(cwd, args, envs, state.path())
+    let mut command = rigger_command(cwd, args, envs, state.path());
+    for name in unset {
+        command.env_remove(name);
+    }
+    let child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -3226,7 +3243,7 @@ pub fn a_run_ended_mid_units(
     let (fakebin, path_env) = install_fake_claude(arms);
     let mut all = fake_claude_env(&path_env, scratch).to_vec();
     all.extend_from_slice(envs);
-    let (state, child) = spawn_rigger(cwd, args, &all);
+    let (state, child) = spawn_rigger(cwd, args, &all, &[]);
     let mut owned = OwnedChild::new(child);
     let marks: Vec<PathBuf> = started
         .iter()
