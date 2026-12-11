@@ -698,7 +698,7 @@ fn spawn_rigger(cwd: &Path, args: &[&str], envs: &[(&str, &str)]) -> (tempfile::
 }
 
 /// The (stdout, stderr, success) of the rigger run `child` ([`spawn_rigger`]), read once it ends.
-fn rigger_outcome(child: Child) -> (String, String, bool) {
+pub fn rigger_outcome(child: Child) -> (String, String, bool) {
     let out = child
         .wait_with_output()
         .expect("wait for the rigger run to end");
