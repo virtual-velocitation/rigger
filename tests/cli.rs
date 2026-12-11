@@ -14382,9 +14382,9 @@ fn start_with_no_scratch_override(root: &Path, args: &[&str]) -> (String, String
 /// THE START REFUSES AN ANCHOR THAT WOULD CHANGE ITS CONFIGURATION (spec 158): a `rigger run`
 /// whose anchor would check out a commit holding a `.rigger` other than `HEAD`'s - the reused
 /// `rigger-run`, or the base a new run branch is created from - fails on one refusal naming that
-/// ref, the checkout left where it was, no run branch created and the anchored tree's workdir never
-/// made; once the operator's branch, or the base, commits the anchored commit's `.rigger`, the
-/// same start anchors. Where the two trees agree the start anchors as before, carrying the
+/// ref, the checkout left where it was and no run branch created; once the operator's branch
+/// commits the reused branch's `.rigger`, or the base commits the operator's, the same start
+/// anchors. Where the two trees agree the start anchors as before, carrying the
 /// working tree's uncommitted `.rigger` edit across the checkout, so the run drives it.
 #[test]
 fn the_start_refuses_an_anchor_that_would_change_its_configuration() {
