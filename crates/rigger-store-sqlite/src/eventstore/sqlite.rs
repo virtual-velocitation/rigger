@@ -275,14 +275,17 @@ impl Store {
 
     /// How many rows of the derived types ([`crate::retention::DERIVED_TYPES`]) `stream` holds:
     /// the rows [`Store::delete_derived`] deletes, read through the same predicate
-    /// ([`derived_rows`]), so the count never drifts from the delete. `stream` is one stream's
+    /// ([`typed_rows`]), so the count never drifts from the delete. `stream` is one stream's
     /// whole name, matched exactly: a stream whose name only starts with it is never counted. It
     /// writes nothing.
     pub fn count_derived(&self, stream: &str) -> Result<usize, Error> {
         let guard = self.conn.lock().unwrap();
         guard
             .query_row(
-                &format!("SELECT COUNT(*) FROM events WHERE {}", derived_rows()),
+                &format!(
+                    "SELECT COUNT(*) FROM events WHERE {}",
+                    typed_rows(&crate::retention::DERIVED_TYPES)
+                ),
                 params![stream],
                 |r| r.get::<_, i64>(0),
             )
@@ -290,7 +293,7 @@ impl Store {
             .map_err(be)
     }
 
-    /// Delete every row of the derived types `stream` holds ([`derived_rows`]), in one immediate
+    /// Delete every row of the derived types `stream` holds ([`typed_rows`]), in one immediate
     /// transaction, and answer how many: the code store re-derives each of them from the tree, so
     /// no fold reads one and nothing derived is kept. A failure rolls the whole of it back. Every
     /// other row keeps its position, stream, revision and bytes; deleting from a stream leaves
@@ -302,12 +305,64 @@ impl Store {
             .map_err(be)?;
         let deleted = tx
             .execute(
-                &format!("DELETE FROM events WHERE {}", derived_rows()),
+                &format!(
+                    "DELETE FROM events WHERE {}",
+                    typed_rows(&crate::retention::DERIVED_TYPES)
+                ),
                 params![stream],
             )
             .map_err(be)?;
         tx.commit().map_err(be)?;
         Ok(deleted)
+    }
+
+    /// Move `project`'s episodic rows ([`crate::retention::EPISODIC_TYPES`]) of `stream` positioned
+    /// below `cut` out of the log into the sqlite file `archive`, which carries them under the bare
+    /// name `stream`, and answer how many moved of how many were due (spec 143, THE MOVE). Nothing
+    /// due answers zero of zero and creates no file; else [`Store::open`] creates the archive with
+    /// the log's schema and the log's connection attaches it, holding the connection's lock to the
+    /// detach.
+    ///
+    /// TWO ORDERED COMMITS, since sqlite commits each write-ahead-logged file of a transaction
+    /// alone: a deferred transaction copies the due rows into the archive, ignoring one whose
+    /// position or revision the archive already holds, and counts them in the same snapshot; then
+    /// an immediate one deletes from the log each due row the archive holds at its position with
+    /// its id, counted as moved. Stopped anywhere, each due row is in the log, in the archive or in
+    /// both, and a rerun completes the move; an archive row the move did not write at a due row's
+    /// position or revision keeps that row in the log, so `moved` falls short of `due`. The
+    /// archive is detached on every path, the error paths included.
+    pub fn archive_episodes(
+        &self,
+        archive: &str,
+        project: &str,
+        stream: &str,
+        cut: Position,
+    ) -> Result<Archived, Error> {
+        let scoped = format!(
+            "{}{stream}",
+            super::namespace::Namespaced::prefix_for(project)
+        );
+        let due_rows = format!(
+            "{} AND position < ?2",
+            typed_rows(&crate::retention::EPISODIC_TYPES)
+        );
+        let count = format!("SELECT COUNT(*) FROM main.events WHERE {due_rows}");
+        let cut = cut as i64;
+        let mut guard = self.conn.lock().unwrap();
+        let due: i64 = guard
+            .query_row(&count, params![scoped, cut], |r| r.get(0))
+            .map_err(be)?;
+        if due == 0 {
+            return Ok(Archived { moved: 0, due: 0 });
+        }
+        drop(Store::open(archive)?);
+        guard
+            .execute("ATTACH DATABASE ?1 AS archive", params![archive])
+            .map_err(be)?;
+        let archived = move_attached(&mut guard, &due_rows, &count, &scoped, cut, stream);
+        let detached = guard.execute_batch("DETACH DATABASE archive").map_err(be);
+        let archived = archived?;
+        detached.map(|()| archived)
     }
 
     /// The bytes this store's log occupies on disk: the main file plus its write-ahead log, which
@@ -558,13 +613,69 @@ fn stream_head(conn: &Connection, stream: &str) -> Result<Option<Position>, Erro
     .map_err(be)
 }
 
-/// THE ONE PREDICATE over the derived rows of one stream, its whole name bound as `?1`: every
-/// type of [`crate::retention::DERIVED_TYPES`], the stream matched exactly.
-fn derived_rows() -> String {
+/// THE ONE PREDICATE over the rows of `types` in one stream, its whole name bound as `?1`, the
+/// stream matched exactly: the derived rows over [`crate::retention::DERIVED_TYPES`], the episode
+/// move's over [`crate::retention::EPISODIC_TYPES`].
+fn typed_rows(types: &[&str]) -> String {
     format!(
         "stream = ?1 AND type IN ({})",
-        type_list(&crate::retention::DERIVED_TYPES.map(String::from))
+        type_list(&types.iter().map(|t| t.to_string()).collect::<Vec<_>>())
     )
+}
+
+/// What [`Store::archive_episodes`] did: the rows it deleted from the log once the archive held
+/// them (`moved`), of the rows due, counted in the snapshot it copied them from (`due`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Archived {
+    pub moved: usize,
+    pub due: usize,
+}
+
+/// Steps 3 and 4 of [`Store::archive_episodes`] over `conn`, the archive attached as `archive`:
+/// the due rows (`due_rows`, counted by `count`, bound to `scoped` and `cut`) copied in one
+/// committed deferred transaction under the bare `stream` (`?3` in place of the stream column),
+/// then deleted from the log, where the archive holds each at its position with its id, in one
+/// committed immediate transaction. Both transactions are over when it returns, whatever it
+/// answers, so the caller's detach finds none open.
+fn move_attached(
+    conn: &mut Connection,
+    due_rows: &str,
+    count: &str,
+    scoped: &str,
+    cut: i64,
+    stream: &str,
+) -> Result<Archived, Error> {
+    let copy = conn.transaction().map_err(be)?;
+    copy.execute(
+        &format!(
+            "INSERT OR IGNORE INTO archive.events ({COLS}) SELECT {} FROM main.events \
+             WHERE {due_rows}",
+            COLS.replacen("stream", "?3", 1)
+        ),
+        params![scoped, cut, stream],
+    )
+    .map_err(be)?;
+    let due: i64 = copy
+        .query_row(count, params![scoped, cut], |r| r.get(0))
+        .map_err(be)?;
+    copy.commit().map_err(be)?;
+    let delete = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(be)?;
+    let moved = delete
+        .execute(
+            &format!(
+                "DELETE FROM main.events WHERE {due_rows} AND EXISTS (SELECT 1 FROM \
+                 archive.events a WHERE a.position = events.position AND a.id = events.id)"
+            ),
+            params![scoped, cut],
+        )
+        .map_err(be)?;
+    delete.commit().map_err(be)?;
+    Ok(Archived {
+        moved,
+        due: due as usize,
+    })
 }
 
 /// What the live selection sets aside and re-dates, decided by [`plan_derived_prune`].
