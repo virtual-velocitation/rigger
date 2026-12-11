@@ -28351,6 +28351,9 @@ fn validate_acyclic_detects_a_cycle() {
 struct RecordingRunner {
     /// The gate ids run, in invocation order.
     calls: Mutex<Vec<String>>,
+    /// The working directory (`dir`) handed to each run, in invocation order - lets a test
+    /// assert where a gate ran, such as the deferred gate in the run's checkout (spec 157).
+    dirs: Mutex<Vec<String>>,
     /// The site cache (`target_dir`) handed to each run, in invocation order -
     /// lets a test assert two units' gate environments never share a target (Gap 19).
     targets: Mutex<Vec<String>>,
@@ -28412,6 +28415,7 @@ impl RecordingRunner {
     fn new(fail: &[&str]) -> Self {
         RecordingRunner {
             calls: Mutex::new(Vec::new()),
+            dirs: Mutex::new(Vec::new()),
             targets: Mutex::new(Vec::new()),
             gate_scratches: Mutex::new(Vec::new()),
             build_envs: Mutex::new(Vec::new()),
@@ -28442,6 +28446,9 @@ impl RecordingRunner {
     }
     fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
+    }
+    fn dirs(&self) -> Vec<String> {
+        self.dirs.lock().unwrap().clone()
     }
     fn targets(&self) -> Vec<String> {
         self.targets.lock().unwrap().clone()
@@ -28477,6 +28484,7 @@ impl gate::Runner for RecordingRunner {
             calls.push(g.id.clone());
             calls.len() - 1
         };
+        self.dirs.lock().unwrap().push(dir.to_string());
         self.targets.lock().unwrap().push(target.to_string());
         self.gate_scratches
             .lock()
@@ -38477,8 +38485,15 @@ fn integrate_conflict_records_regenerate_pending_before_the_accept_incoming_muta
 /// Run one stage `s` (agent `a`) gated by a passing inline gate and a deferred gate running
 /// `deferred_run`, under `runner`: the unit integrates on its INLINE gate alone (the deferred
 /// gate plays no part in the unit's own lifecycle decision - a deferred failure is a
-/// run-level concern). Returns the run state and the log.
-fn deferred_gate_run(deferred_run: &str, runner: &dyn gate::Runner) -> (RunState, Vec<Event>) {
+/// run-level concern). The run is over `repo`, or over no repo when `repo` is empty; over a
+/// repo the agent writes `feature.rs` so the unit lands a commit, and the scratch workdir
+/// nests inside the repo as [`crate::test_support::scratch_cfg`] nests it. Returns the run
+/// state and the log.
+fn deferred_gate_run(
+    deferred_run: &str,
+    runner: &dyn gate::Runner,
+    repo: &str,
+) -> (RunState, Vec<Event>) {
     let mut cfg = Config::default();
     cfg.agents.insert("a".into(), agent("a"));
     cfg.workflow.gates.insert("inline".into(), gate_def("true"));
@@ -38502,11 +38517,19 @@ fn deferred_gate_run(deferred_run: &str, runner: &dyn gate::Runner) -> (RunState
         },
     );
     let st = Store::open(":memory:").unwrap();
-    let driver = Stub::new();
-    let deps = Deps {
-        gates: runner,
-        ..stub_deps(&st, &driver, Vec::new())
+    let driver = if repo.is_empty() {
+        Stub::new()
+    } else {
+        cfg.workflow.defaults.workdir = crate::test_support::scratch_cfg(repo)
+            .workflow
+            .defaults
+            .workdir;
+        Stub {
+            write_file: Some("feature.rs".into()),
+            ..Stub::new()
+        }
     };
+    let deps = crate::test_support::bare_deps(&st, &driver, runner, repo);
     let rs = run_isolated(&cfg, &deps).unwrap();
     assert_eq!(rs.units["s"].status, ledger::Status::Integrated);
     let events = st
@@ -38527,7 +38550,7 @@ fn a_deferred_gate_runs_once_at_the_phase_boundary_not_inline() {
     // its inline gate alone - and must run EXACTLY ONCE at the run's end-of-run
     // phase boundary, after the unit has integrated.
     let runner = RecordingRunner::new(&[]);
-    let (rs, events) = deferred_gate_run("true", &runner);
+    let (rs, events) = deferred_gate_run("true", &runner, "");
 
     // The deferred gate ran exactly once, and it ran AFTER the inline gate - i.e.
     // at the phase boundary, never inline per unit.
@@ -38568,6 +38591,37 @@ fn a_deferred_gate_runs_once_at_the_phase_boundary_not_inline() {
     );
 }
 
+/// The deferred gate runs in the run's checkout: the one run of the `deferred` gate is
+/// handed the repo's path as its `dir` in a run over a repo, and the empty dir in a run with
+/// no repo (spec 157).
+#[test]
+fn the_deferred_gates_run_in_the_runs_checkout() {
+    for (case, with_repo) in [("a run over a repo", true), ("a run with no repo", false)] {
+        let repo = with_repo.then(temp_git_project_with_commit);
+        let repo_path = repo
+            .as_ref()
+            .map(|r| r.path().to_str().unwrap().to_string())
+            .unwrap_or_default();
+        let runner = RecordingRunner::new(&[]);
+        deferred_gate_run("true", &runner, &repo_path);
+        let calls = runner.calls();
+        let deferred: Vec<usize> = (0..calls.len())
+            .filter(|&i| calls[i] == "deferred")
+            .collect();
+        assert_eq!(
+            deferred.len(),
+            1,
+            "{case}: the deferred gate must run exactly once; calls: {calls:?}"
+        );
+        assert_eq!(
+            runner.dirs()[deferred[0]],
+            repo_path,
+            "{case}: the deferred gate must run in the run's checkout; dirs: {:?}",
+            runner.dirs()
+        );
+    }
+}
+
 #[test]
 fn a_failing_deferred_gate_is_surfaced_and_the_run_is_not_done() {
     // A failing DEFERRED gate must be surfaced truthfully: a DeferredGateFailed
@@ -38575,7 +38629,7 @@ fn a_failing_deferred_gate_is_surfaced_and_the_run_is_not_done() {
     // unit itself integrated on its (passing) inline gate. A deferred failure must
     // NOT silently pass as success.
     // The deferred gate fails; the inline gate passes.
-    let (rs, events) = deferred_gate_run("false", &RecordingRunner::new(&["deferred"]));
+    let (rs, events) = deferred_gate_run("false", &RecordingRunner::new(&["deferred"]), "");
     // The failure is recorded as an event naming the gate...
     assert!(
         names_the_deferred_gate(&events, TYPE_DEFERRED_GATE_FAILED),
@@ -38650,7 +38704,7 @@ fn a_default_infra_fault_at_a_deferred_gate_does_not_demote() {
         fail: "deferred".into(),
         evidence: "FAIL\nno space left on device".into(),
     };
-    let (_rs, events) = deferred_gate_run("false", &runner);
+    let (_rs, events) = deferred_gate_run("false", &runner, "");
     // The deferred failure is still surfaced truthfully...
     assert!(
         names_the_deferred_gate(&events, TYPE_DEFERRED_GATE_FAILED),
@@ -38980,7 +39034,7 @@ fn a_gates_note_is_recorded_beside_its_evidence_and_never_classified() {
 /// does.
 #[test]
 fn a_deferred_gates_note_is_recorded_beside_its_evidence() {
-    let (_rs, events) = deferred_gate_run("true", &Noted(true));
+    let (_rs, events) = deferred_gate_run("true", &Noted(true), "");
     assert_eq!(
         events
             .iter()

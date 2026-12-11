@@ -612,7 +612,7 @@ impl RunCtx<'_> {
     ///
     /// We collect the UNIQUE deferred gate ids referenced by ANY stage in the
     /// (possibly planner-extended) workflow, in deterministic stage/gate order, then
-    /// run each once via the gate runner (in the base repo, dir ""). Each run emits a
+    /// run each once via the gate runner in the run's checkout (`deps.repo`). Each run emits a
     /// GateVerdict carrying its compact evidence (the same record an inline gate
     /// produces, so the ledger and graph see deferred verdicts too). A FAILING
     /// deferred gate is surfaced TRUTHFULLY: it emits a DeferredGateFailed event
@@ -708,7 +708,7 @@ impl RunCtx<'_> {
                 autonomy: gate::Autonomy::Manual,
                 history: Vec::new(),
             };
-            // The deferred gate runs in the base repo (the fully integrated tree).
+            // The deferred gate runs in the run's checkout (the fully integrated tree).
             // It measures the ONE integrated tree, so its site cache is the shared
             // build cache (empty target_dir) - a per-unit cache would be wrong here
             // (Gap 19). It carries the ONE build-environment authority's declared
@@ -718,8 +718,8 @@ impl RunCtx<'_> {
             // for a slot exactly like every inline gate does. It carries
             // `$RIGGER_RUN_BASE` through that same `build_env`, never a second copy.
             let build_env = self.build_env()?;
-            // The deferred gate measures the ONE integrated tree with no worktree
-            // dir (empty `target_dir`, matching `run_gates`'s own "empty target"
+            // The deferred gate measures the ONE integrated tree with no unit
+            // worktree (empty `target_dir`, matching `run_gates`'s own "empty target"
             // shared-cache case) - so it holds the SAME shared build-cache guard
             // every other ambient-cache gate build holds AND resolves `{build_cache}`
             // to the SAME dir that guard protects (spec 77 criterion 5). It runs for no unit, so
@@ -735,7 +735,7 @@ impl RunCtx<'_> {
                 .gates
                 .run(
                     &g,
-                    "",
+                    &self.deps.repo,
                     "",
                     "",
                     &cache_dir,
@@ -752,12 +752,12 @@ impl RunCtx<'_> {
             // folded through the SAME single classification authority the inline
             // gate uses (self.taxonomy) - one fault earns one demotion policy
             // regardless of gate SITE.
-            // A deferred gate runs in the BASE repo with no worktree dir, so there is
-            // no per-tree address to compute (dir "" -> empty digest): it keeps its
-            // once-per-run replay semantics and is NOT content-addressed by unit 1
-            // (the owning unit is empty and the cache is untouched at an empty
-            // digest). Its verdict still records normally, on no commit, the run's note beside
-            // its evidence.
+            // The runner's dir is the run's checkout, but the deferred gate runs for no
+            // unit worktree, so the digest it hands `emit_gate_verdict` stays "" (no
+            // per-tree address to compute): it keeps its once-per-run replay semantics and
+            // is NOT content-addressed by unit 1 (the owning unit is empty and the cache is
+            // untouched at an empty digest). Its verdict still records normally, on no
+            // commit, the run's note beside its evidence.
             let recorded_evidence = format!("{why_rerun}{}{}", res.note, res.evidence);
             let row = VerdictRow {
                 replay_key: &key,
