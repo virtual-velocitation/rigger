@@ -184,6 +184,11 @@ fn reset_runs_moves_earlier_runs_episodes() {
         let due = kept_rows(root, &seeded)
             .len()
             .abs_diff(log_rows(root).len());
+        assert_eq!(
+            due, 6,
+            "{case}: the episodic rows seeded below the cut, two spawn requests in each of the \
+             prelude and the two earlier runs"
+        );
         let reset = || run_rigger_envs(root, &["reset", "--runs"], &seeded.envs());
         let _lock = match around {
             Around::StepLock => Some(hold_step_lock(root)),
