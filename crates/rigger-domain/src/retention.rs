@@ -136,7 +136,9 @@ pub enum Class {
     /// A type of [`DERIVED_TYPES`], which the code store re-derives from the tree and no store
     /// accepts in an append.
     Derived,
-    /// Every other type, kept live: knowledge, a run's episodes and a type no list names.
+    /// Every other type, which every store accepts: knowledge, a run's episodes (which `rigger
+    /// reset --runs` moves to [`EPISODE_ARCHIVE`] once their run is over) and a type no list
+    /// names.
     Kept,
 }
 

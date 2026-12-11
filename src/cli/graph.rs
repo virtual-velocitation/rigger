@@ -248,7 +248,7 @@ const SHOW_MAX_BODY_LINES: u32 = 60;
 /// The decision, lesson or finding `id` names, read from the run store's log by its id alone
 /// ([`Sidecar::logged_site`], which keeps an obligation `rigger peers` leaves out), for an id the
 /// graph no longer holds: a `rigger reset --runs` prune drops a superseded run's records from the
-/// graph and deletes no event. A project
+/// graph, and the log keeps every decision, lesson and finding. A project
 /// with no store yet holds no such record. The store is the one `site` resolves.
 fn logged_site(
     site: &Site,

@@ -411,8 +411,9 @@ fn print_orientation() {
 /// `project.id` and `docs-overlay.yml` match no line and stay tracked.
 ///
 /// - `.claude`: the machine-local Claude Code install.
-/// - `.rigger/*.db`, `.rigger/*.db-wal`, `.rigger/*.db-shm`: a store (the event log, the graph,
-///   the progress store) and its write-ahead log and shared memory.
+/// - `.rigger/*.db`, `.rigger/*.db-wal`, `.rigger/*.db-shm`: a store (the event log, the episode
+///   archive `rigger reset --runs` moves earlier runs' episodes to, the graph, the progress store)
+///   and its write-ahead log and shared memory.
 /// - `.rigger/*.db.*`: a store file's sidecar, named `<store file>.<role>` (the graph's rebuild
 ///   shadow `graph.db.rebuild` and swap copy `graph.db.pruned`), and the sidecar's own
 ///   write-ahead log and shared memory.

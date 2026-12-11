@@ -638,9 +638,9 @@ impl<'a> Server<'a> {
                 .map_err(|e| e.to_string())?;
             let label = graph.stamp_label().to_string();
             return Ok(match located {
-                // A record the graph no longer holds (pruned by `rigger reset --runs`, which
-                // deletes no event) is read from the run store's log by its id alone, an
-                // obligation included, which `rigger peers` leaves out.
+                // A record the graph no longer holds (pruned by `rigger reset --runs`, whose log
+                // keeps every decision, lesson and finding) is read from the run store's log by its
+                // id alone, an obligation included, which `rigger peers` leaves out.
                 Located::None => match Sidecar::logged_site(self.store, &self.stream, show)
                     .map_err(|e| e.to_string())?
                 {
