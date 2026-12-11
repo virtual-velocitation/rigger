@@ -8457,9 +8457,10 @@ impl RunCtx<'_> {
     /// workspace; `assert_isolated_cwd` is a no-op there).
     ///
     /// Both the dir and the throwaway branch derive DETERMINISTICALLY from the stage id
-    /// AND the review `attempt` (Gap 12, spec 06) - no per-process UUID - so a resumed
-    /// review step recomputes the same path and reclaims it instead of leaking a fresh
-    /// worktree each process.
+    /// AND `attempt` (Gap 12, spec 06): the attempt the caller's step or call opened at,
+    /// seeded from the prior log, so its later rounds review in the same tree. No
+    /// per-process UUID: a resumed review step recomputes the same path and reclaims it
+    /// instead of leaking a fresh worktree each process.
     fn review_only_worktree(&self, st: &Stage, attempt: u32) -> Result<Option<Worktree>, Error> {
         if self.deps.repo.is_empty() {
             return Ok(None);
@@ -11150,7 +11151,8 @@ struct Throwaway(&'static str);
 
 impl Throwaway {
     /// The worktree a STANDALONE review stage's reviewers (spec 06), or the plan-critique gate's
-    /// reviewers and isolated re-planner, run in, keyed by the stage id and the review attempt.
+    /// reviewers and isolated re-planner, run in, keyed by the stage id and the attempt the
+    /// stage's step or the gate's call opened at, so its later rounds run in the same tree.
     /// [`RunCtx::review_only_worktree`] discards any leftover and recreates it off the current
     /// HEAD (never adopting a stale checkout); [`RunCtx::run_fan_out_stage`] and
     /// [`RunCtx::run_plan_critique_gate`] remove both the dir and its branch when the stage or
