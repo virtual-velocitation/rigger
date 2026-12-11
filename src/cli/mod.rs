@@ -8436,23 +8436,31 @@ mod tests {
         write_file(&rigger_dir.join("events.db.bak-20260810"), &[0u8; 200]);
         write_file(&rigger_dir.join("events.db.bak-20260810-wal"), &[0u8; 20]);
         write_file(&rigger_dir.join("workflow.yml"), &[0u8; 7]); // neither category
+        let archive = rigger::retention::EPISODE_ARCHIVE;
+        write_file(&rigger_dir.join(archive), &[0u8; 40]);
+        write_file(&rigger_dir.join(format!("{archive}-wal")), &[0u8; 4]);
 
-        let (store, backups) = store_and_backup_bytes(rigger_dir);
+        let (store, backups, episodes) = store_and_backup_bytes(rigger_dir);
 
         assert_eq!(
             store,
             100 + 10 + 50 + 5 + 3 + 2,
             "every store file + sidecar, the relaunched driver's output and the keeper output, \
-             no backups"
+             no backups and no episode archive"
         );
         assert_eq!(backups, 200 + 20, "every .bak- file, no live store files");
+        assert_eq!(
+            episodes,
+            40 + 4,
+            "the episode archive and its write-ahead log, outside the store total"
+        );
     }
 
     #[test]
     fn store_and_backup_bytes_is_zero_on_a_missing_directory() {
         let dir = tempfile::tempdir().unwrap();
-        let (store, backups) = store_and_backup_bytes(&dir.path().join("does-not-exist"));
-        assert_eq!((store, backups), (0, 0));
+        let totals = store_and_backup_bytes(&dir.path().join("does-not-exist"));
+        assert_eq!(totals, (0, 0, 0));
     }
 
     #[test]
@@ -8536,6 +8544,9 @@ mod tests {
         let rigger_dir = root.path().join(".rigger");
         write_file(&rigger_dir.join("events.db"), &[0u8; 100]);
         write_file(&rigger_dir.join("events.db.bak-1"), &[0u8; 30]);
+        let archive = rigger::retention::EPISODE_ARCHIVE;
+        write_file(&rigger_dir.join(archive), &[0u8; 60]);
+        write_file(&rigger_dir.join(format!("{archive}-wal")), &[0u8; 6]);
         let memo = rigger_store::code::Store::new(root.path()).memo_dir();
         write_file(&memo.join("a.facts"), &[0u8; 25]);
 
@@ -8571,12 +8582,23 @@ mod tests {
 
         assert_eq!(
             categories.len(),
-            8,
-            "the six Design-named categories plus 'unowned agent scratch' and 'code facts memo', \
-             no more no less"
+            9,
+            "the six Design-named categories plus 'unowned agent scratch', 'code facts memo' and \
+             'episode archive', no more no less"
         );
         let by_name = |n: &str| categories.iter().find(|c| c.name == n).unwrap().clone();
         assert_eq!(by_name("store").total_bytes, 100);
+        let episodes = by_name("episode archive");
+        assert_eq!(
+            (
+                episodes.total_bytes,
+                episodes.dead_bytes,
+                episodes.reclaim_hint
+            ),
+            (60 + 6, 0, None),
+            "the archive and its write-ahead log, with no dead bytes and no reclaim hint"
+        );
+        assert_eq!(episodes.reclaimable.len(), 0);
         assert_eq!(by_name("code facts memo").total_bytes, 25);
         assert_eq!(by_name("code facts memo").dead_bytes, 0);
         assert_eq!(by_name("backups").total_bytes, 30);

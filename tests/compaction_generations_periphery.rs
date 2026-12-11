@@ -6061,17 +6061,9 @@ fn a_graph_db_lock_that_cannot_be_opened_is_named_by_setup_and_by_reset_runs_ove
             .collect::<Vec<_>>(),
     );
     // The usage goes to stderr.
-    let (_, help, help_ok) = run_rigger(root, &["--help"]);
-    let help = (
-        help_ok,
-        help.lines()
-            .skip_while(|l| !l.trim_start().starts_with("rigger reset --runs"))
-            .take_while(|l| !l.trim_start().starts_with("rigger reset --derived"))
-            .map(str::trim)
-            .collect::<Vec<_>>()
-            .split_last()
-            .map(|(last, _)| last.to_string()),
-    );
+    let (help_ok, help) =
+        common::cli::usage_entry_lines(root, "rigger reset --runs", "rigger reset --derived");
+    let help = (help_ok, help.split_last().map(|(last, _)| last.clone()));
     let named = |lock: &Path| {
         common::cli::refusal_line(&common::fixtures::directory_refusal(lock.display()))
     };
