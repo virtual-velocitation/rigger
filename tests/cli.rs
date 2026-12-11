@@ -16111,6 +16111,59 @@ fn validate_reports_footprint_by_category_and_flags_a_dead_share_breach() {
     );
 }
 
+/// Spec 143, THE OPERATOR IS TOLD: given a project whose `.rigger` holds the episode archive
+/// `rigger reset --runs` leaves (`episodes.db` with its `-wal`), when the operator runs
+/// `rigger validate`, then its footprint reports an `episode archive` category at the two files'
+/// summed size, the `store` line reads as it did with no archive, and no advisory names the
+/// archive, since rigger never deletes it. The archive's sizes stay below a KiB, so the summed
+/// line is byte-exact and an archive counted in the store would move the store line's last digit.
+#[test]
+fn validate_reports_the_episode_archive_outside_the_store_and_never_flags_it() {
+    let dir = committed_scaffold_project();
+    let root = dir.path();
+    seed_store(root);
+    let (scratch, cache_home) = footprint_roots(root);
+    let line = |out: &str, category: &str| {
+        let head = format!("footprint: {category} ");
+        out.lines()
+            .find(|l| l.starts_with(&head))
+            .map(str::to_owned)
+    };
+    // The first validate advances the code store; the second is the footprint with no archive.
+    validate_footprint_advisories(root, &scratch, &cache_home);
+    let (before, _) = validate_footprint_advisories(root, &scratch, &cache_home);
+    let archive = root
+        .join(".rigger")
+        .join(rigger::retention::EPISODE_ARCHIVE);
+    seed_bytes(archive.clone(), 1000);
+    seed_bytes(PathBuf::from(format!("{}-wal", archive.display())), 20);
+
+    let (after, err) = validate_footprint_advisories(root, &scratch, &cache_home);
+
+    let store = Some(line(&before, "store").expect("validate reports the store's total"));
+    assert_eq!(
+        (
+            line(&before, "episode archive"),
+            line(&after, "episode archive"),
+            line(&after, "store"),
+        ),
+        (
+            Some("footprint: episode archive 0B".to_string()),
+            Some("footprint: episode archive 1020B".to_string()),
+            store.clone(),
+        ),
+        "the archive and its write-ahead log are their own category, outside the store \
+         ({store:?}); stdout before:\n{before}\nstdout after:\n{after}"
+    );
+    assert_eq!(
+        err.lines()
+            .filter(|l| l.contains("episode archive"))
+            .collect::<Vec<_>>(),
+        Vec::<&str>::new(),
+        "the episode archive is never flagged for reclaim; stderr:\n{err}"
+    );
+}
+
 /// Spec 77 criterion 6 round 2 (`adj-u77c6-verdict-reject-unflaggable-highest-stakes-
 /// category`): "registered scratch roots" - the ONE category the spec's own Problem
 /// statement names as the worst observed leak - must be able to flag a dead-share breach
