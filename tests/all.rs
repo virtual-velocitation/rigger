@@ -31,6 +31,7 @@ mod adoption_keys_on_criterion_periphery;
 mod agent_fallback_model_config_periphery;
 mod architecture_current_surface;
 mod architecture_integrity;
+mod archive_episodes_periphery;
 mod batched_fold_cadence;
 mod build_watch_paths;
 #[cfg(feature = "symbols")]
