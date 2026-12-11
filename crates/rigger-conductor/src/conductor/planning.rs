@@ -202,7 +202,8 @@ impl RunCtx<'_> {
     ) -> Result<GateEnd, Error> {
         let gate_st = stages[gate_name].clone();
         // Seed the review worktree at the folded attempt so a resumed step recomputes the
-        // same deterministic path (mirrors `run_fan_out_stage`).
+        // same deterministic path (mirrors `run_fan_out_stage`); the loop opens at it and keys
+        // each recreate on it.
         let seeded = self.prior_attempts.get(gate_name).copied().unwrap_or(0);
         let review_wt = self.review_only_worktree(&gate_st, seeded)?;
         let dir = review_wt
@@ -210,7 +211,7 @@ impl RunCtx<'_> {
             .map(|w| w.dir.clone())
             .unwrap_or_default();
         let result = self.plan_critique_loop(
-            &gate_st, plan_name, &dir, stages, proposed, integrated, terminal,
+            &gate_st, plan_name, &dir, seeded, stages, proposed, integrated, terminal,
         );
         // Spec 64 criterion 1: the adversary or adjudicator can PARK mid-review (a
         // driver's unrecorded frontier) and resumes in a LATER conductor process, in this
@@ -230,9 +231,9 @@ impl RunCtx<'_> {
     /// [`run_plan_critique_gate`](Self::run_plan_critique_gate) so the throwaway review
     /// worktree is torn down on each exit but a park (the `?` early-returns here are caught by
     /// the wrapper). `dir` is the worktree the reviewers and an isolated re-planner run in
-    /// (empty only on a repo-less run). The attempt counter is seeded from the prior log so the
-    /// escalation bound ACCUMULATES across steps and a replay parks at the next unrecorded
-    /// frontier (mirrors `run_fan_out_review_loop`).
+    /// (empty only on a repo-less run). The attempt counter opens at `seeded`, the wrapper's
+    /// read of the prior log, so the escalation bound ACCUMULATES across steps and a replay
+    /// parks at the next unrecorded frontier (mirrors `run_fan_out_review_loop`).
     ///
     /// Round `k` critiques at attempt `k`; its reject records `UnitFailed` under
     /// [`failed_key`] at `k` and returns to the round head at attempt `k + 1`. The round head
@@ -240,15 +241,16 @@ impl RunCtx<'_> {
     /// ([`stopped_on_spec_defect`](Self::stopped_on_spec_defect)); else, for a reject this call
     /// recorded, the remediation decision - escalate, or recreate the tree, re-plan at the new
     /// attempt, harvest and recreate the tree; then the critique. Each recreate keys the tree
-    /// on the seeded attempt, so `dir` stays its path. On entry the attempt is the seeded one,
-    /// so a step re-entering after a crash mid-stop completes the stop without spawning, and a
-    /// round a later step enters re-plans nothing.
+    /// on `seeded`, as the wrapper did, so `dir` stays its path. On entry the attempt is
+    /// `seeded`, so a step re-entering after a crash mid-stop completes the stop without
+    /// spawning, and a round a later step enters re-plans nothing.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn plan_critique_loop(
         &self,
         gate_st: &Stage,
         plan_name: &str,
         dir: &str,
+        seeded: u32,
         stages: &mut BTreeMap<String, Stage>,
         proposed: &mut HashSet<String>,
         integrated: &mut HashSet<String>,
@@ -276,14 +278,9 @@ impl RunCtx<'_> {
             // actually resolves on this attempt (spec 10 unit 4's ladder).
             &[(
                 META_MODEL_ALIAS,
-                &self.agent_model(
-                    gate_st,
-                    &gate_st.adjudicator,
-                    self.prior_attempts.get(&gate_name).copied().unwrap_or(0),
-                ),
+                &self.agent_model(gate_st, &gate_st.adjudicator, seeded),
             )],
         )?;
-        let seeded = self.prior_attempts.get(&gate_name).copied().unwrap_or(0);
         let mut attempts = seeded;
         // Gap 61: a round entered in a LATER process than the reject it retries (its re-plan
         // parked across a step) opens with that reject read back from the log, exactly as the
