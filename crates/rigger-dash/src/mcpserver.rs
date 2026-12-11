@@ -920,8 +920,8 @@ pub const PEER_SUMMARY_BYTES: usize = 480;
 /// `files`, then the newest), EXACTLY as the MCP tool returns them - `{"records": [...]}`, one
 /// [`peer_line`] each, best first. Both paths call this so the CLI and the MCP surface stay
 /// identical. The records kept are the best-ranked prefix under ONE budget for the whole reply,
-/// [`PEERS_REPLY_BUDGET_BYTES`], taken through the conductor's one
-/// [`within_budget`](crate::conductor::within_budget) rule. When records are left out, a
+/// [`PEERS_REPLY_BUDGET_BYTES`], taken through the one
+/// [`within_budget`](rigger_domain::reply::within_budget) rule. When records are left out, a
 /// `left_out` object counts them per kind and carries the one-line `note` naming how to
 /// narrow the call or read a left-out record by id ([`RECORD_RECOVERY`](rigger_conductor::prompt_surface::RECORD_RECOVERY)),
 /// and the budget holds with that object in the reply.
@@ -931,7 +931,7 @@ pub fn peers_json(peers: &Sidecar, files: &[String], caller: Option<&str>) -> Va
     // The reply's size with no record kept and every record counted out: the most the envelope
     // and the `left_out` object can take, since a count never has more digits than its total.
     let reserve = peers_reply(Vec::new(), totals).to_string().len();
-    let kept = crate::conductor::within_budget(
+    let kept = rigger_domain::reply::within_budget(
         ranked.iter(),
         usize::MAX,
         PEERS_REPLY_BUDGET_BYTES.saturating_sub(reserve),
