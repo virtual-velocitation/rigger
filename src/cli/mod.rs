@@ -1580,10 +1580,10 @@ fn main_worktree_or_refuse(site: &Site, command: &str) -> Result<String, String>
 }
 
 /// The whole name the run stream of the project `identity` scopes has in the store's file - the
-/// one spelling a read below the namespacing interface ([`Namespaced`]) names it by: the identity's
-/// prefix, then [`conductor::STREAM`].
+/// name a read below the namespacing interface names it by: [`Namespaced::scoped_name`] of
+/// [`conductor::STREAM`].
 fn run_stream_of(identity: &str) -> String {
-    format!("{}{}", Namespaced::prefix_for(identity), conductor::STREAM)
+    Namespaced::scoped_name(identity, conductor::STREAM)
 }
 
 /// A resolved rigger store, as a store-opening COURIER (`emit`/`result`/`peers`) must see
@@ -2441,9 +2441,12 @@ fn read_project_stream(
 /// log's copy kept where both hold a position ([`runscope::read::merged_by_position`]). `live`
 /// comes back unchanged when it is empty, when `selection` is not the embedded sqlite store, or
 /// when no archive file stands beside `db`, checked before any open, since [`open_sqlite_store`]
-/// creates a missing file. The archive is read with no [`Namespaced`] view: its rows carry the bare
-/// stream name, as the log's rows do once a namespaced read strips them. An archive that cannot be
-/// opened or read fails the read, naming the file and how to read the log alone.
+/// creates a missing file. The read creates no archive and appends to neither file; opening an
+/// archive file that holds no events table (a move stopped before its schema committed leaves an
+/// empty one) writes that table and its indexes into it. The archive is read with no
+/// [`Namespaced`] view: its rows carry the bare stream name, as the log's rows do once a
+/// namespaced read strips them. An archive that cannot be opened or read fails the read, naming
+/// the file and how to read the log alone.
 fn with_archived_episodes(
     db: &str,
     selection: &StoreSelection,
@@ -3076,8 +3079,9 @@ fn read_model_drift(
 ///
 /// ISOLATION (never the real project streams): the re-drive writes to a FRESH sqlite file
 /// under the scratch root, opened as a distinct [`Namespaced`] project - the real
-/// `.rigger/events.db`, and the episode archive beside it ([`with_archived_episodes`]), are only
-/// ever READ (to lift the baseline) and never appended to.
+/// `.rigger/events.db`, and the episode archive beside it ([`with_archived_episodes`]), are READ
+/// (to lift the baseline) and never appended to: the read creates no archive, and only an archive
+/// file holding no events table is written, with that table and its indexes.
 /// The candidate config is read from a throwaway detached `git worktree` of `<rev>` that is
 /// removed after loading. Both scratch artifacts live under the project scratch root, never
 /// the OS temp partition.

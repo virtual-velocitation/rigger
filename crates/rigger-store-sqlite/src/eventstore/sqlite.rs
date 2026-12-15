@@ -338,10 +338,7 @@ impl Store {
         stream: &str,
         cut: Position,
     ) -> Result<Archived, Error> {
-        let scoped = format!(
-            "{}{stream}",
-            super::namespace::Namespaced::prefix_for(project)
-        );
+        let scoped = super::namespace::Namespaced::scoped_name(project, stream);
         let due_rows = format!(
             "{} AND position < ?2",
             typed_rows(&crate::retention::EPISODIC_TYPES)

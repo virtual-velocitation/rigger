@@ -1578,11 +1578,7 @@ pub fn obligation_line_at_printed_age(
 
 /// `root`'s run stream as the compiled binary names it inside `events.db`.
 pub fn scoped_run_stream(root: &Path) -> String {
-    format!(
-        "{}{}",
-        Namespaced::prefix_for(&run_stream_identity(root)),
-        rigger::conductor::STREAM
-    )
+    Namespaced::scoped_name(&run_stream_identity(root), rigger::conductor::STREAM)
 }
 
 /// Date the well-shaped obligation [`obligation`](super::fixtures::obligation) `id` of `summary`

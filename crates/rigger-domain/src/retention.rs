@@ -137,8 +137,8 @@ pub enum Class {
     /// accepts in an append.
     Derived,
     /// Every other type, which every store accepts: knowledge, a run's episodes (which `rigger
-    /// reset --runs` moves to [`EPISODE_ARCHIVE`] once their run is over) and a type no list
-    /// names.
+    /// reset --runs` moves to [`EPISODE_ARCHIVE`] once a later run has started) and a type no
+    /// list names.
     Kept,
 }
 

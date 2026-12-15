@@ -245,12 +245,9 @@ fn discipline_body(ctx: &DocsContext) -> String {
          live query reads, so the file grows on disk without bound even though the live \
          graph the loop grounds on does not. Keep it lean before a large run with `rigger \
          reset --runs`, which prunes that dead-run accumulation and reclaims the disk it \
-         held; a very stale graph should be pruned this way first. With no driver alive, on the \
-         embedded store, `rigger reset --runs` also moves the event log's episodic rows of every \
-         run before the current one (its spawn requests, gate verdicts, progress and the rest of \
-         a run's mechanics) to `.rigger/episodes.db` and reclaims the space they held in \
-         events.db; rigger never deletes that archive, so delete it, with its -wal and -shm, \
-         once you no longer want those runs' mechanics. This is PRE-RUN hygiene: \
+         held; a very stale graph should be pruned this way first. {EPISODE_MOVE}; rigger never \
+         deletes that archive, so delete it, with its -wal and -shm, once you no longer want \
+         those runs' mechanics. {EPISODE_MOVE_COST} This is PRE-RUN hygiene: \
          `rigger reset --runs` is a one-shot prune you run BEFORE launching the loop, never \
          against a live one.\n"
     );
@@ -495,7 +492,10 @@ easy-but-wrong implementation is rejected by the text, not by attempt 4's advers
   the command line. A name ending in `_` (`TYPE_`) matches its whole family; when that family
   is wide, name the constants the unit touches instead.
 Type shapes, tables, long detail: a non-criteria Notes section. Two behaviors joined by "and":
-two checkboxes.
+two checkboxes. A Landing order orders criteria and never bundles two into one unit: a plan
+critique reads a unit carrying two criteria as a bundled criterion and blocks it. Where one
+criterion's code has its only caller in another's, the Landing order lands the callee first and
+says that until the caller lands, a test is its only caller.
 
 **6. Carry the project's own Global constraints.** State them once in the spec; every unit
 inherits them: no new event type unless the spec's whole point is one; fallback stated for any
@@ -931,9 +931,24 @@ pub const DRIVER_STOP_RULE: &str = "A hold (`rigger hold --reason <text>`) stops
      and `rigger resume-unit` do, each invoked from the main checkout, and as the next login does \
      for a run started with `--relaunch-at-login`; no other command relaunches it.";
 
+/// What `rigger reset --runs` does with earlier runs' episodes (spec 143), the clause the
+/// reset-store skill and the using-rigger skill each say the move in before going on in its own
+/// words.
+const EPISODE_MOVE: &str = "With no driver alive, on the embedded sqlite store, `rigger reset \
+     --runs` also moves the event log's episodic rows of every run before the current one (spawn \
+     requests, gate verdicts and the rest of a run's mechanics) from `events.db` to \
+     `.rigger/episodes.db` and reclaims the space they held";
+
+/// What the episode move costs (spec 143), the sentence both skills say after the move's.
+const EPISODE_MOVE_COST: &str = "The move needs about twice the moved rows' size free on disk, \
+     for the archive and its write-ahead log, and the reclamation after it is the rewrite of \
+     `events.db` that `rigger reset --derived` runs, at the cost in memory and disk the \
+     using-rigger skill names under WHAT IT COSTS TO RUN.";
+
 /// Render the `rigger-reset-store` skill (spec 68, criterion 2): store hygiene for the
-/// four files under `.rigger/`, the episode archive among them (spec 143). `ctx` is accepted only to match the registry's uniform
-/// signature; nothing here is drift-prone enough to interpolate from it.
+/// four files under `.rigger/`, the episode archive among them (spec 143). `ctx` is accepted
+/// only to match the registry's uniform signature; nothing here is drift-prone enough to
+/// interpolate from it.
 fn render_reset_store_skill(_ctx: &DocsContext) -> String {
     render_operation_skill(
         "rigger-reset-store",
@@ -945,13 +960,15 @@ fn render_reset_store_skill(_ctx: &DocsContext) -> String {
              durable:\n",
             "- `events.db` - the event log. This IS the truth: every decision, finding, lesson \
              and run milestone rigger has ever recorded, in the order it happened, and each \
-             run's mechanics (spawn requests, gate verdicts, progress) until `rigger reset \
+             run's mechanics (spawn requests, gate verdicts) until `rigger reset \
              --runs` moves an earlier run's to the episode archive. Nothing else derives it; it \
              derives everything else.",
             "- `episodes.db` - the episode archive: the mechanics of the runs before the current \
              one, which `rigger reset --runs` moved there out of `events.db`. Nothing in rigger \
              deletes it: once you no longer want those runs' mechanics, delete it whole, \
-             `episodes.db` with its `episodes.db-wal` and `episodes.db-shm`. It is valid only \
+             `episodes.db` with its `episodes.db-wal` and `episodes.db-shm`; `rigger replay` and \
+             `rigger stats --all` read those runs' mechanics from it, and once it is deleted \
+             they read `events.db` alone. It is valid only \
              beside the log that wrote it: whoever deletes `events.db` deletes it too, and \
              whoever restores `events.db` from a backup first moves `episodes.db`, \
              `episodes.db-wal` and `episodes.db-shm` aside.",
@@ -978,12 +995,9 @@ fn render_reset_store_skill(_ctx: &DocsContext) -> String {
              real result, it also closes the current run's units whose branch work is already \
              landed on `rigger-run`: a unit landed by hand gets the `UnitIntegrated` only the \
              conductor mints, so `rigger status` stops reporting the finished run as working. \
-             With no driver alive, on the embedded sqlite store, it also moves the event log's \
-             episodic rows of every run before the current one (spawn requests, gate verdicts, \
-             progress and the rest of a run's mechanics) from `events.db` to \
-             `.rigger/episodes.db` and reclaims the space they held; a server-backed log keeps \
-             its episodes, and with a run live the reset moves none and says why. Besides that \
-             move it only appends; a live run is left untouched, so stop its driver first: \
+             {EPISODE_MOVE}; a server-backed log keeps its episodes, and with a run live the \
+             reset moves none and says why. {EPISODE_MOVE_COST} Besides that move it only \
+             appends; a live run is left untouched, so stop its driver first: \
              {stop} A \
              spawn answered only by its liveness \
              fault has not ended - the run halts on it and a relaunched driver re-parks it - so \

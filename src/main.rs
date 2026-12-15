@@ -311,13 +311,13 @@ rigger reset --runs         drop every superseded / dead run's decisions and\n  
 findings from the context graph, keeping every lesson and\n                              \
 the active run's own decisions/findings. Sheds dead-run\n                              \
 grounding noise without wiping the store: its prune\n                              \
-deletes no event. reset itself does write the log once, on a store\n                              \
-still under the legacy basename namespace: the one-time\n                              \
-identity migration renames those streams and records one\n                              \
-DecisionMade before either mode prunes. When no driver is\n                              \
-alive and every spawn of the run has ended on a real\n                              \
-result, it also closes the current run's units whose\n                              \
-branch work is landed on rigger-run, appending the\n                              \
+deletes no event. reset itself does write the log once,\n                              \
+on a store still under the legacy basename namespace: the\n                              \
+one-time identity migration renames those streams and\n                              \
+records one DecisionMade before either mode prunes. When\n                              \
+no driver is alive and every spawn of the run has ended\n                              \
+on a real result, it also closes the current run's units\n                              \
+whose branch work is landed on rigger-run, appending the\n                              \
 UnitIntegrated a hand landing never recorded; a dead run's\n                              \
 hung spawn (answered only by its liveness fault)\n                              \
 keeps them open and is named with its remedy,\n                              \

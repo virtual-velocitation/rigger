@@ -131,4 +131,4 @@ A note's kind is read by keyword, the same way every run: a finding whose id nam
 
 ## Known departure
 
-The script reads the event store and the progress store by opening their SQLite files directly, in read-only mode with `query_only` set, rather than through a rigger verb. That ties it to the stores' table layout (`events`: `position`, `stream`, `type`, `data`, `meta`, `recorded_at`), which no contract fixes. The clean fix is a read-only export verb in the binary that prints a run's events, which the script would read in place of the tables.
+The script reads the event store, the episode archive beside it and the progress store by opening their SQLite files directly, in read-only mode with `query_only` set, rather than through a rigger verb. That ties it to the stores' table layout (`events`: `position`, `stream`, `type`, `data`, `meta`, `recorded_at`), which no contract fixes, and to the bare run stream name the archive's rows carry. The clean fix is a read-only export verb in the binary that prints a run's events, which the script would read in place of the tables.

@@ -15,7 +15,7 @@ use super::{
 /// Namespaced wraps an EventStore so all of its data is scoped to one project.
 pub struct Namespaced<'a> {
     inner: Inner<'a>,
-    prefix: String,
+    project: String,
 }
 
 /// The store a [`Namespaced`] scopes: borrowed for the wrapper's life ([`Namespaced::new`]), or
@@ -56,7 +56,7 @@ impl<'a> Namespaced<'a> {
     fn scoping(inner: Inner<'a>, project: &str) -> Self {
         Namespaced {
             inner,
-            prefix: Self::prefix_for(project),
+            project: project.to_string(),
         }
     }
 
@@ -99,8 +99,16 @@ impl<'a> Namespaced<'a> {
         format!("proj-{project}-")
     }
 
+    /// The whole name `project`'s stream `stream` has in the store: [`Namespaced::prefix_for`],
+    /// then the stream. Every write and read through this decorator names its stream so, and a
+    /// read below it (a store's maintenance, a test's look at the raw rows) takes the name from
+    /// here rather than composing it.
+    pub fn scoped_name(project: &str, stream: &str) -> String {
+        format!("{}{stream}", Self::prefix_for(project))
+    }
+
     fn scoped(&self, stream: &str) -> String {
-        format!("{}{stream}", self.prefix)
+        Self::scoped_name(&self.project, stream)
     }
 
     /// Force the project namespace, composing it with any caller prefix
@@ -108,13 +116,14 @@ impl<'a> Namespaced<'a> {
     fn scope_filter(&self, filter: &Filter) -> Filter {
         let caller = filter.stream_prefix.as_deref().unwrap_or("");
         Filter {
-            stream_prefix: Some(format!("{}{caller}", self.prefix)),
+            stream_prefix: Some(self.scoped(caller)),
         }
     }
 
     fn strip(&self, mut events: Vec<Event>) -> Vec<Event> {
+        let prefix = Self::prefix_for(&self.project);
         for e in &mut events {
-            if let Some(rest) = e.stream.strip_prefix(&self.prefix) {
+            if let Some(rest) = e.stream.strip_prefix(&prefix) {
                 e.stream = rest.to_string();
             }
         }
@@ -174,12 +183,12 @@ impl EventStore for Namespaced<'_> {
 
     fn subscribe_all(&self, from: Position, filter: &Filter) -> Result<Subscription, Error> {
         let inner = self.inner.subscribe_all(from, &self.scope_filter(filter))?;
-        Ok(strip_subscription(inner, self.prefix.clone()))
+        Ok(strip_subscription(inner, Self::prefix_for(&self.project)))
     }
 
     fn subscribe_stream(&self, stream: &str, from: Revision) -> Result<Subscription, Error> {
         let inner = self.inner.subscribe_stream(&self.scoped(stream), from)?;
-        Ok(strip_subscription(inner, self.prefix.clone()))
+        Ok(strip_subscription(inner, Self::prefix_for(&self.project)))
     }
 
     fn last_position(&self, stream: &str, event_type: &str) -> Result<Option<Revision>, Error> {

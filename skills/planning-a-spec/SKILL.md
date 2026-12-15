@@ -53,7 +53,10 @@ easy-but-wrong implementation is rejected by the text, not by attempt 4's advers
   the command line. A name ending in `_` (`TYPE_`) matches its whole family; when that family
   is wide, name the constants the unit touches instead.
 Type shapes, tables, long detail: a non-criteria Notes section. Two behaviors joined by "and":
-two checkboxes.
+two checkboxes. A Landing order orders criteria and never bundles two into one unit: a plan
+critique reads a unit carrying two criteria as a bundled criterion and blocks it. Where one
+criterion's code has its only caller in another's, the Landing order lands the callee first and
+says that until the caller lands, a test is its only caller.
 
 **6. Carry the project's own Global constraints.** State them once in the spec; every unit
 inherits them: no new event type unless the spec's whole point is one; fallback stated for any
