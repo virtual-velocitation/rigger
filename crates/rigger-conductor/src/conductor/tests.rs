@@ -23,6 +23,7 @@ use crate::test_support::git_ok_with_identity;
 use crate::test_support::git_out;
 use crate::test_support::has_status_marker as has_status;
 use crate::test_support::holds_in;
+use crate::test_support::init_repo;
 use crate::test_support::one_gated_stage_cfg;
 use crate::test_support::repo_review_panel;
 use crate::test_support::run_at;
@@ -25336,18 +25337,13 @@ fn a_worktree_less_stage_gate_inherits_the_shared_target() {
     // the ambient/shared CARGO_TARGET_DIR - the runner must be handed the empty (inherit)
     // target, never a `cargo-target-<slug>` override. (`unit_cache_sibling("")` is None.)
     let repo = temp_git_project_with_commit();
-    let store = Store::open(":memory:").unwrap();
-    let runner = RecordingRunner::new(&[]);
-    ran_one_stage_in(
+    let (_, runner, _) = gated_one_stage_in(
         repo.path().to_str().unwrap(),
         AgentDef {
             id: "rev".into(),
             isolation: "none".into(),
             ..Default::default()
         },
-        Stage::default(),
-        &runner,
-        &store,
     );
     assert_eq!(
         runner.targets(),
@@ -43339,29 +43335,36 @@ fn gated_one_stage_in(repo: &str, def: AgentDef) -> (Stub, RecordingRunner, Vec<
         .read_all(0, Direction::Forward, &Filter::default())
         .unwrap()
         .iter()
-        .filter(|e| e.type_ == contextgraph::TYPE_GATE_VERDICT && !is_settle_record(e))
+        .filter(|e| is_gate_verdict_row(e))
         .map(|e| e.meta.get(META_INPUT_DIGEST).cloned().unwrap_or_default())
         .collect();
     (driver, runner, digests)
 }
 
-/// THE SESSION WORKS IN THE CHECKOUT WHEN IT HAS NO UNIT TREE (spec 160): a child the
-/// conductor spawns with no unit tree (its `dir` empty) works in the run's checkout
-/// (`deps.repo`), never in whatever directory the driver process runs in. Each row drives a
-/// conductor over a temporary repository that is not the test process's directory and answers
-/// `(what, got, want)` triples over the Stub's recorded spawns.
+/// THE SESSION WORKS IN THE CHECKOUT WHEN IT HAS NO UNIT TREE, and THE GATE OF A STAGE WITH NO
+/// UNIT TREE RUNS IN THE CHECKOUT (spec 160): a child the conductor spawns, or a stage gate it
+/// runs, with no unit tree (its `dir` empty) works in the run's checkout (`deps.repo`), never in
+/// whatever directory the driver process runs in, while the gate's inputs keep the stage's empty
+/// `dir`; a stage with a unit tree runs its gate in that tree. Each row drives a conductor over a
+/// temporary repository that is not the test process's directory and answers
+/// `(what, got, want)` triples over what the run recorded: the Stub's spawns, the gate runner's
+/// runs and the recorded gate verdicts.
 #[test]
 fn a_child_with_no_unit_tree_works_in_the_runs_checkout() {
     type Checks = Vec<(&'static str, Vec<String>, Vec<String>)>;
     type Row = (&'static str, fn(&str) -> Checks);
-    let rows: [Row; 4] = [
+    /// The agent of a stage with no unit tree.
+    fn unisolated_worker() -> AgentDef {
+        AgentDef {
+            id: "worker".into(),
+            isolation: "none".into(),
+            ..Default::default()
+        }
+    }
+    let rows: [Row; 5] = [
         ("unisolated stage spawn", |repo| {
             let st = Store::open(":memory:").unwrap();
-            let worker = AgentDef {
-                id: "worker".into(),
-                isolation: "none".into(),
-                ..Default::default()
-            };
+            let worker = unisolated_worker();
             let driver = ran_one_stage_in(repo, worker, Stage::default(), &ExecRunner, &st);
             vec![
                 (
@@ -43401,12 +43404,7 @@ fn a_child_with_no_unit_tree_works_in_the_runs_checkout() {
             )]
         }),
         ("unisolated stage gate", |repo| {
-            let worker = AgentDef {
-                id: "worker".into(),
-                isolation: "none".into(),
-                ..Default::default()
-            };
-            let (_, runner, digests) = gated_one_stage_in(repo, worker);
+            let (_, runner, digests) = gated_one_stage_in(repo, unisolated_worker());
             vec![
                 (
                     "the gate's target (the shared cache)",
@@ -43425,6 +43423,23 @@ fn a_child_with_no_unit_tree_works_in_the_runs_checkout() {
                 ),
             ]
         }),
+        (
+            "unisolated stage gate in a checkout named as a unit tree",
+            |repo| {
+                // Inputs resolved from this checkout, not from the stage's empty `dir`, would
+                // answer the unit build cache a tree of this name has.
+                let named = Path::new(repo).join("rigger-wt-run");
+                std::fs::create_dir(&named).unwrap();
+                init_repo(&named);
+                let (_, runner, _) =
+                    gated_one_stage_in(named.to_str().unwrap(), unisolated_worker());
+                vec![(
+                    "the gate's target (the shared cache)",
+                    runner.targets(),
+                    vec![String::new()],
+                )]
+            },
+        ),
     ];
     for (case, drive) in rows {
         let repo = temp_git_project_with_commit();
