@@ -12,10 +12,11 @@ use common::cli::{cargo_project, loaded_config, run_rigger};
 use common::fixtures::{
     container_labels_and_host_ports, with_kurrentdb_container, TEST_CONTAINER_LABEL,
 };
-use common::git::{build_unit_branch, commit_files, init_repo, unit_branch_repo};
+use common::git::{build_unit_branch, commit_files, init_repo, unit_branch_repo, RunBranch};
 use common::repo::{repo_root, run_gate_script, run_sh, stub_path};
 #[cfg(unix)]
 use common::shell_outcome;
+use rigger::spawn::RUN_BRANCH_ENV;
 #[cfg(unix)]
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -156,6 +157,58 @@ fn red_before_green_passes(lib: &str, commits: &[(&str, &str, &str)]) {
 fn red_before_green_fails_naming(lib: &str, commits: &[(&str, &str, &str)], offender: usize) {
     let (dir, shas) = unit_branch_repo(lib, commits);
     assert_fails_naming(run_red_before_green(dir.path()), &shas, commits, offender);
+}
+
+/// The shipped red-before-green gate script run on the unit branch whose first commit is a source
+/// commit with no test, then a test commit and a source commit, with `RIGGER_RUN_BRANCH` naming
+/// the run branch `branch` arranges: answers exactly `expected`. The default `rigger-run` fails
+/// the first commit, so only a script that reads the variable passes the row that names the
+/// branch at it.
+fn red_before_green_reads_the_run_branch(branch: RunBranch, expected: (bool, String)) {
+    let (dir, shas) = unit_branch_repo(
+        LIB,
+        &[
+            ("src/lib.rs", LIB_WITH_G, "green without red"),
+            ("tests/g.rs", TEST_FILE, "red"),
+            ("src/lib.rs", &with_an_edited_test(LIB_WITH_G), "green"),
+        ],
+    );
+    branch.arrange(dir.path(), &shas[0]);
+    assert_eq!(
+        run_gate_script(
+            dir.path(),
+            "red-before-green.sh",
+            &[],
+            &[(RUN_BRANCH_ENV, RunBranch::NAME.as_ref())],
+        ),
+        expected
+    );
+}
+
+/// The gate's whole output when `RIGGER_RUN_BRANCH` names a branch with no merge base with HEAD.
+fn refuses_the_run_branch() -> (bool, String) {
+    (
+        false,
+        format!(
+            "error[red-before-green]: {RUN_BRANCH_ENV}='{}' shares no merge base with HEAD (it \
+             names no commit, or one sharing no history with HEAD), so there is no unit to \
+             check; refusing\n",
+            RunBranch::NAME
+        ),
+    )
+}
+
+// GIVEN a unit branch whose first commit is a source commit with no test, WHEN the shipped
+// red-before-green gate runs with RIGGER_RUN_BRANCH naming a branch at that commit, THEN the unit
+// starts after it and the gate passes; and a name the repository lacks or an orphan branch exits
+// 1 naming the variable and its value, never "nothing to check".
+rigger::test_cases! {
+    red_before_green_reads_the_run_branch_the_variable_names:
+        red_before_green_reads_the_run_branch(RunBranch::AtFirstUnitCommit, (true, String::new()));
+    red_before_green_refuses_a_run_branch_the_repository_lacks:
+        red_before_green_reads_the_run_branch(RunBranch::Missing, refuses_the_run_branch());
+    red_before_green_refuses_an_orphan_run_branch:
+        red_before_green_reads_the_run_branch(RunBranch::Orphan, refuses_the_run_branch());
 }
 
 /// A source file holding one function and no test.

@@ -51,6 +51,39 @@ pub fn unit_branch_repo(
     (dir, shas)
 }
 
+/// The run's branch as a spec 162 row names it through `RIGGER_RUN_BRANCH`: a name other than
+/// `rigger-run`, and what the repository holds under it.
+#[derive(Clone, Copy)]
+pub enum RunBranch {
+    /// A branch at the unit's first commit, so the range a script reads starts after it.
+    AtFirstUnitCommit,
+    /// No branch of that name.
+    Missing,
+    /// A root commit of its own, sharing no history with HEAD.
+    Orphan,
+}
+
+impl RunBranch {
+    /// The name the row hands the script, whatever the repository holds under it.
+    pub const NAME: &'static str = "spec-162-run";
+
+    /// Makes `repo` hold this branch, `first` being the unit's first commit.
+    pub fn arrange(self, repo: &Path, first: &str) {
+        match self {
+            Self::AtFirstUnitCommit => {
+                git_ok(repo, &["branch", Self::NAME, first]);
+            }
+            Self::Missing => {}
+            Self::Orphan => {
+                // A root commit of git's empty tree.
+                let empty_tree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+                let root = git_out(repo, &["commit-tree", empty_tree, "-m", "other"]);
+                git_ok(repo, &["branch", Self::NAME, &root]);
+            }
+        }
+    }
+}
+
 /// A git-LINKED worktree `name` nested under `root` (which must hold a commit) at
 /// `root/.rigger/tmp/<name>` ([`linked_worktree`]) - the pre-relocation shape a run still spawns
 /// its unit worktrees in when no cache home resolves. Its own `git rev-parse --show-toplevel` is

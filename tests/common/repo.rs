@@ -7,18 +7,21 @@ use std::process::{Command, Output};
 
 pub use super::fixtures::table_lines;
 use super::fixtures::{exec_hook, recorded_argv, recorded_task};
+use rigger::spawn::RUN_BRANCH_ENV;
 
 /// The repository root (the package's manifest directory).
 pub fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// `sh` run with `args` from `repo`, with each `(name, value)` of `envs` set. Returns (passed,
-/// output).
+/// `sh` run with `args` from `repo`, with each `(name, value)` of `envs` set and the run's branch
+/// ([`RUN_BRANCH_ENV`]) removed from what it inherits unless a row sets it, so a gate's own
+/// `cargo test` cannot hand its run's branch to a fixture repository. Returns (passed, output).
 pub fn run_sh(repo: &Path, args: &[&OsStr], envs: &[(&str, &OsStr)]) -> (bool, String) {
     super::shell_outcome(
         &Command::new("sh")
             .args(args)
+            .env_remove(RUN_BRANCH_ENV)
             .envs(envs.iter().copied())
             .current_dir(repo)
             .output()
