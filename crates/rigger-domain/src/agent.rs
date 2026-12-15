@@ -155,7 +155,8 @@ pub struct SpawnOpts {
     pub dir: String,
     /// The run's checkout (the repository root the run integrates into): the working
     /// directory of a spawn with no tree of its own, read only through
-    /// [`SpawnOpts::working_dir`]. Empty for a run over no repository.
+    /// [`SpawnOpts::working_dir`]. Empty for a run over no repository and for a spawn no run
+    /// makes (`rigger canary`, `rigger critique`).
     pub checkout: String,
     /// Whether this spawn runs in its own unit worktree (§6), a speculation lane's
     /// included. False when it does not, as in a review tree or the run's checkout.
@@ -303,8 +304,8 @@ impl SpawnOpts {
     }
 
     /// The directory the agent runs in: its own tree, `dir`, else the run's `checkout`. Empty
-    /// when it has neither, so the child inherits the directory the driver runs in, which only
-    /// a run over no repository does.
+    /// when it has neither, so the child inherits the directory the driver runs in: a spawn of
+    /// a run over no repository, or a `rigger canary` reviewer.
     pub fn working_dir(&self) -> &str {
         if self.dir.is_empty() {
             &self.checkout

@@ -4717,10 +4717,11 @@ impl RunCtx<'_> {
     /// fix): an agent NEVER runs in the live main-repo checkout. A spawn's `dir`
     /// becomes the agent's working directory (a process host's `current_dir`, the
     /// Agent SDK's `cwd`); an EMPTY `dir` makes the agent work in the run's checkout
-    /// ([`SpawnOpts::working_dir`]), which IS the main checkout. With `bypassPermissions` on, the agent can then edit the live repo,
-    /// so the implementer's edits (and any reviewer that writes via Bash/Edit) land
-    /// in the checkout the gates and review never look at, and the unit can never
-    /// converge. This guard makes that impossible BY CONSTRUCTION: whenever a repo is
+    /// ([`SpawnOpts::working_dir`]), which IS the main checkout. With
+    /// `bypassPermissions` on, the agent can then edit the live repo, so the
+    /// implementer's edits (and any reviewer that writes via Bash/Edit) land in the
+    /// checkout the gates and review never look at, and the unit can never converge.
+    /// This guard makes that impossible BY CONSTRUCTION: whenever a repo is
     /// configured, every lifecycle spawn must carry a non-empty `dir` that is a
     /// worktree, never the repo toplevel itself. (A repo-less run has no checkout to
     /// corrupt, so an empty `dir` - the project cwd - is allowed there.)
