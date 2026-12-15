@@ -1431,28 +1431,25 @@ impl<'v> Resolver<'v> {
     }
 
     /// The ids of the definitions of `leaf`, of every kind, that `qualifier` keeps ([`Self::kept`]),
-    /// sorted and deduplicated (spec 161, A QUALIFIED TERM LOCATES WHAT ITS QUALIFIER KEEPS): the product ones
-    /// judged among the product candidates, as a product mention's are, and the test ones among
-    /// every candidate, as a test mention's are; none when it keeps none, the unqualified rule
-    /// never taken.
+    /// sorted and deduplicated (spec 161, A QUALIFIED TERM LOCATES WHAT ITS QUALIFIER KEEPS): each
+    /// judged in the pool its own test-ness names ([`Pool::of`]), among the candidates that pool
+    /// admits, so the product ones among the product candidates, as a product mention's are, and
+    /// the test ones among every candidate, as a test mention's are; none when it keeps none, the
+    /// unqualified rule never taken. [`Self::candidates`] holds each id once, so sorting leaves
+    /// none twice.
     pub fn qualified_ids(&self, qualifier: &str, leaf: &str) -> Vec<String> {
         let candidates = self.candidates(leaf);
-        let product = self.kept(
-            qualifier,
-            Pool::Product,
-            candidates.iter().filter(|c| !c.test),
-        );
-        let tests = (self
-            .kept(qualifier, Pool::All, candidates.iter())
-            .into_iter())
-        .filter(|c| c.test);
-        let mut ids: Vec<String> = product
-            .into_iter()
-            .chain(tests)
-            .map(|c| c.id.clone())
-            .collect();
+        let mut ids = Vec::new();
+        for test in [false, true] {
+            let pool = Pool::of(test);
+            let admitted = candidates.iter().filter(|c| pool.admits(c.test));
+            ids.extend(
+                (self.kept(qualifier, pool, admitted).into_iter())
+                    .filter(|c| c.test == test)
+                    .map(|c| c.id.clone()),
+            );
+        }
         ids.sort();
-        ids.dedup();
         ids
     }
 
