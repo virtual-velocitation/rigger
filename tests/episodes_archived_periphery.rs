@@ -314,11 +314,13 @@ const MOVE: &str =
                     requests, gate verdicts and the rest of a run's mechanics) from `events.db` to \
                     `.rigger/episodes.db` and reclaims the space they held";
 
-/// The sentence both skills say what the move costs in, after the move's.
+/// The sentence both skills say what the move costs in, after the move's. It names the derived
+/// reset by its flag alone: each skill keeps the line naming `rigger reset --derived` to that
+/// reset's own paragraph.
 const MOVE_COST: &str = "The move needs about twice the moved rows' size free on disk, for the \
                          archive and its write-ahead log, and the reclamation after it is the \
-                         rewrite of `events.db` that `rigger reset --derived` runs, at the cost in \
-                         memory and disk the using-rigger skill names under WHAT IT COSTS TO RUN.";
+                         rewrite of `events.db` that `--derived` runs, at the cost in memory and \
+                         disk the using-rigger skill names under WHAT IT COSTS TO RUN.";
 
 /// What the reset-store skill's `rigger reset --runs` bullet says of the move and its cost.
 fn reset_store_move() -> String {
