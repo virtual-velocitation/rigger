@@ -221,13 +221,14 @@ impl RunCtx<'_> {
     /// `reclaim_shared_build_cache` (`src/cli/mod.rs`) name theirs
     /// ([`worktree::shared_build_cache_guard_path`] plus the shared
     /// [`worktree::SHARED_BUILD_CACHE_NAME`] constant, the ONE naming authority for each). Reset
-    /// keys its pair on the store's owning root as spelled, and this pair on [`scratch_key`]'s
-    /// answer, the physical main checkout for a worktree's top. An absolute root (`RIGGER_TMPDIR`
-    /// or `defaults.workdir`) keys on neither, and a relative one names one directory for either
-    /// spelling of one checkout, while the cache-home default parts for any two spellings that
-    /// differ. Where the owning root is a linked worktree, a relative root parts too unless it
-    /// resolves to one directory from both checkouts, and there `rigger reset --build-cache`
-    /// neither guards nor reclaims the cache a gate build here uses. Both derived from ONE
+    /// keys its own pair on the store's owning root as spelled; this pair keys on
+    /// [`scratch_key`]'s answer, the physical main checkout for a worktree's top. An absolute
+    /// root (`RIGGER_TMPDIR` or `defaults.workdir`) keys on neither, a relative one names one
+    /// directory for either spelling of one checkout, and the cache-home default parts for any
+    /// two spellings that differ. Where the owning root is a linked worktree, a relative root
+    /// parts too unless it resolves to one directory from both checkouts. Wherever the two keys
+    /// name different directories, `rigger reset --build-cache` neither guards nor reclaims the
+    /// cache a gate build here uses. Both derived from ONE
     /// [`scratch_root_of`] call, just like [`build_env`] (Self::build_env)
     /// and [`build_budget`](Self::build_budget) - never a second, independently-spelled copy.
     /// Returned together (not as two separate methods) so a caller can never thread one
