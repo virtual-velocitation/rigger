@@ -159,6 +159,27 @@ fn candidates_json(cands: &[(&str, &str)]) -> serde_json::Value {
         .collect()
 }
 
+/// The `rigger_graph` tool's `verb` answer of `term` over `mcp`, under the tests filter `tests`
+/// when given and walking `depth` hops when given, else the tool's defaults.
+#[cfg(feature = "symbols")]
+fn graph_verb(
+    mcp: &mut common::mcp::McpSession,
+    verb: &str,
+    term: &str,
+    tests: Option<&str>,
+    depth: Option<u64>,
+) -> serde_json::Value {
+    let mut args = serde_json::json!({});
+    args[verb] = serde_json::json!(term);
+    if let Some(d) = depth {
+        args["depth"] = serde_json::json!(d);
+    }
+    if let Some(t) = tests {
+        args["tests"] = serde_json::json!(t);
+    }
+    mcp.graph_tool(args)
+}
+
 /// Spec 152's NO SITE probe over `rows`, each (the term, the lines `rigger graph --around` prints
 /// under its label, the `rigger_graph` tool's `around` answer but for its label): in `root` the
 /// CLI's around of each term prints those lines under its label, and an MCP client's around of it
@@ -309,14 +330,8 @@ fn graph_around_a_term_with_many_sites_counts_the_tests_show_hides() {
             )),
             "{tests:?}: around prints show's label, hidden-tests line and candidates, under `around`"
         );
-        let [around, show] = ["around", "show"].map(|verb| {
-            let mut args = serde_json::json!({});
-            args[verb] = serde_json::json!("keep");
-            if let Some(t) = tests {
-                args["tests"] = serde_json::json!(t);
-            }
-            mcp.graph_tool(args)
-        });
+        let [around, show] =
+            ["around", "show"].map(|verb| graph_verb(&mut mcp, verb, "keep", tests, None));
         let mut walked_nothing = show.clone();
         walked_nothing["nodes"] = serde_json::json!([]);
         walked_nothing["edges"] = serde_json::json!([]);
@@ -472,17 +487,8 @@ fn a_qualified_term_answers_what_its_qualifier_keeps_under_every_filter() {
     let mut mcp = common::mcp::McpSession::start(root);
     let (mut got, mut want) = (Vec::new(), Vec::new());
     for (term, tests, status, ids, hidden) in rows {
-        let [show, around] = ["show", "around"].map(|verb| {
-            let mut args = serde_json::json!({});
-            args[verb] = serde_json::json!(term);
-            if verb == "around" {
-                args["depth"] = serde_json::json!(0);
-            }
-            if let Some(t) = tests {
-                args["tests"] = serde_json::json!(t);
-            }
-            mcp.graph_tool(args)
-        });
+        let [show, around] = ["show", "around"]
+            .map(|verb| graph_verb(&mut mcp, verb, term, tests, (verb == "around").then_some(0)));
         let (site, candidates) = match status {
             "one" => (serde_json::json!(ids[0]), serde_json::Value::Null),
             "many" => {

@@ -517,6 +517,13 @@ pub fn past_label(out: &str) -> String {
     }
 }
 
+/// The lines of a lookup reply from the `### <term>` heading that opens `term`'s block on; none
+/// when no line is that heading.
+pub fn from_lookup_heading<'a>(reply: &'a str, term: &str) -> impl Iterator<Item = &'a str> {
+    let heading = format!("### {term}");
+    reply.lines().skip_while(move |l| *l != heading)
+}
+
 /// Every printed `node <id> <kind>` line of a `rigger graph --around` transcript, parsed into its
 /// id, so an assertion is exact (never a substring match against an edge line).
 pub fn graph_node_ids(out: &str) -> Vec<String> {

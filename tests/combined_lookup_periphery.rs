@@ -223,9 +223,7 @@ fn a_qualified_lookup_names_what_its_qualifier_keeps() {
     ];
     let _ = mcp.finish();
     let under = |reply: &str, term: &str| {
-        let heading = format!("### {term}");
-        (section(reply, "graph").lines())
-            .skip_while(|l| *l != heading)
+        (common::cli::from_lookup_heading(section(reply, "graph"), term))
             .nth(1)
             .map(str::to_string)
     };
