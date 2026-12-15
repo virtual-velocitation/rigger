@@ -8,8 +8,8 @@
 # It is wired to no stage - .rigger/workflow.yml declares it as the `evaluate` gate, `check`
 # alone, so `rigger gate evaluate` can run the format check - and the operator runs it after a
 # landing and before the next `rigger run`, so it can never block or undo a landing. It opens the
-# event store and the progress store read-only (SQLite's read-only mode, with query_only set on
-# top), writes only the run file under docs/evaluation/ and its own scratch under
+# event store, its episode archive and the progress store read-only (SQLite's read-only mode, with
+# query_only set on top), writes only the run file under docs/evaluation/ and its own scratch under
 # .rigger/tmp/evaluate/ (removed after use and again before every `run`), commits nothing, runs no
 # test (so it does not source container-env.sh), and sends no process signal.
 #
@@ -35,11 +35,13 @@
 #                        change touches; re-emitting updates it. With none adopted, record nothing.
 #   run [run]            measure, then the evaluator through $EVALUATE_AGENT, then check.
 # [run] is `latest` (the default: the last RunStarted on the run stream), a run id, or a unique
-# prefix of one.
+# prefix of one. measure, evidence and run refuse a run whose rows `rigger reset --runs` moved to
+# episodes.db beside the event store, naming the run and that archive.
 #
 # Environment:
 #   EVALUATE_DB        the event store (default: .rigger/events.db beside the main checkout). While
-#                      a run is live, a copy of the store files (database, -wal and -shm together).
+#                      a run is live, a copy of the store files (database, -wal and -shm together,
+#                      and episodes.db with its -wal and -shm beside it).
 #   EVALUATE_PROGRESS  the progress store, the source of grep_fallbacks (default:
 #                      .rigger/progress.db beside the event store).
 #   EVALUATE_STREAM    the run stream, when the store holds more than one.
@@ -642,6 +644,19 @@ def folded(wanted):
     for event in slice_events(con, stream, lo, hi):
         fold.add(*event)
     con.close()
+    # `rigger reset --runs` moves earlier runs' episodic rows to episodes.db beside the log, under
+    # the bare stream name, so a bounded slice holding one there would be measured short. An open
+    # slice starts at the log's cut, which no move reaches.
+    archive = Path(os.environ["EVALUATE_DB"]).with_name("episodes.db")
+    if archive.is_file() and hi is not None:
+        moved = open_read_only(archive)
+        found = moved.execute(
+            "SELECT 1 FROM events WHERE stream = 'run' AND position >= ? AND position < ? LIMIT 1",
+            (lo, hi)).fetchone()
+        moved.close()
+        if found:
+            refuse(f"run {run} is archived in {archive}; if another log wrote it, move it aside "
+                   "with its -wal and -shm")
     return fold, run, stream, lo, hi
 
 

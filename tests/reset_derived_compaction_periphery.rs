@@ -943,7 +943,8 @@ fn graph_show_reads_a_pruned_record_from_the_event_log() {
 }
 
 /// `rigger reset` drives TWO modes over TWO stores, and each one tells the operator it left the
-/// other alone: `reset --runs` prints that it deletes no event from the log, and the shipped
+/// other alone: `reset --runs` prints that its prune deletes no event from the log (its episode
+/// move takes only an earlier run's episodes, and these seeds hold none), and the shipped
 /// `--derived` guidance says it writes nothing to graph.db. Both claims are load-bearing
 /// precisely BECAUSE the modes compose - an operator who runs them together has no way to
 /// attribute a loss to one of them, so each has to be safe for the other's store on its own.
@@ -988,8 +989,9 @@ fn each_reset_mode_sheds_only_its_own_accumulation_and_composing_them_does_exact
         "the three fixtures must start from an identical graph"
     );
 
-    // `--runs` PRUNES THE GRAPH AND ONLY THE GRAPH. Its own report promises it deletes no event,
-    // so every row keeps its bytes AND its numbering: a row that survived but was renumbered or
+    // `--runs` PRUNES THE GRAPH, and here ONLY THE GRAPH. Its prune's report promises it deletes no
+    // event, and this seed holds no earlier run's episode for its episode move to take, so every
+    // row keeps its bytes AND its numbering: a row that survived but was renumbered or
     // repositioned is not an untouched log. This project is already under its minted identity, so
     // the identity migration `cmd_reset` runs first is a no-op here and the log really is
     // byte-for-byte identical; the one store class where it is NOT is pinned by
@@ -999,7 +1001,8 @@ fn each_reset_mode_sheds_only_its_own_accumulation_and_composing_them_does_exact
     let after_runs_log = raw_rows(&rigger_file(runs_only.path(), "events.db"));
     assert!(
         after_runs_log == seed_log,
-        "reset --runs reports that it deletes no event, so every row must survive \
+        "reset --runs reports that its prune deletes no event and this log holds no earlier \
+         run's episode to move, so every row must survive \
          byte-for-byte, position and revision included; the log differs at {}, and the command \
          said: {out:?}",
         first_difference(&row_marks(&after_runs_log), &row_marks(&seed_log))
@@ -1268,15 +1271,16 @@ fn reset_runs_alone_migrates_a_legacy_store_and_its_report_says_what_that_wrote(
         .collect();
     assert!(
         after.starts_with(&carried),
-        "reset --runs deletes no event: every row must survive with its position, type, id, \
+        "reset --runs deletes no event of a log holding no earlier run's episode: every row \
+         must survive with its position, type, id, \
          payload and revision, renamed into the minted namespace and nothing more. It differs at \
          {}; the command said: {out:?}",
         first_difference(&row_marks(&after), &row_marks(&carried))
     );
 
     // AND EXACTLY ONE EVENT WAS APPENDED: the migration's record of itself, in the minted
-    // namespace. One, not zero (the migration really did fire on this store) and not two (nothing
-    // else about `--runs` writes the log).
+    // namespace. One, not zero (the migration really did fire on this store) and not two (the
+    // graph prune writes none, and this log holds no earlier run's episode for the move to take).
     let appended = &after[carried.len()..];
     assert_eq!(
         appended.len(),

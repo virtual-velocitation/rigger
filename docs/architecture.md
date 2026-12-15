@@ -609,8 +609,10 @@ Two orders coexist on every event: **position**, the store's own global append o
 within its own stream (also store-assigned, as `MAX(revision) + 1` at append time). On a
 stream that has only ever been appended to, the two always agree - whichever event lands at
 a later position also holds a higher revision. The delete of the derived events (`rigger reset
---derived`, which `rigger setup` also runs once its migrated graph is in place) is the one thing
-that deletes rows from a live stream, and deleting rows opens
+--derived`, which `rigger setup` also runs once its migrated graph is in place) and the episode
+move of `rigger reset --runs` (which deletes earlier runs' episodic rows from the log once
+`.rigger/episodes.db` holds them) are the two things that delete rows from a live stream, and
+deleting rows opens
 **revision holes**: numbers a surviving row no longer occupies. A write that computes its
 next revision from something other than the stream's current maximum (a build predating the
 `MAX(revision)` cursor, for example) can land in one of those holes - the insert satisfies

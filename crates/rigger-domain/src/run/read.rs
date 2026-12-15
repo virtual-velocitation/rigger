@@ -57,6 +57,8 @@ pub const HOLD_TYPES: [&str; 3] = [TYPE_RUN_STARTED, TYPE_RUN_HELD, TYPE_RUN_REL
 /// of the run up to the slice's head plus the carried-over events before the boundary: an event
 /// appended between the two reads is in the slice, never missing beside a later one.
 ///
+/// The two reads are merged by [`merged_by_position`].
+///
 /// The run slice starts at the boundary's POSITION ([`EventStore::read_stream_typed`] anchors
 /// `from` on the event at that revision), so a row a stale writer reissued after the boundary at a
 /// low revision is read where the log recorded it, and a fold over this sees the disorder. A
@@ -70,15 +72,25 @@ pub fn read_run(store: &dyn EventStore, stream: &str) -> Result<Vec<Event>, Erro
     let Some(boundary) = store.last_position(stream, TYPE_RUN_STARTED)? else {
         return store.read_stream_typed(stream, 0, TypeSelection::Except(&PERCEPTION_TYPES));
     };
-    let mut events = store.read_stream_typed(stream, 0, TypeSelection::Only(&CARRY_OVER_TYPES))?;
-    events.extend(store.read_stream_typed(
-        stream,
-        boundary,
-        TypeSelection::Except(&PERCEPTION_TYPES),
-    )?);
+    let carried = store.read_stream_typed(stream, 0, TypeSelection::Only(&CARRY_OVER_TYPES))?;
+    let slice =
+        store.read_stream_typed(stream, boundary, TypeSelection::Except(&PERCEPTION_TYPES))?;
+    Ok(merged_by_position(carried, slice))
+}
+
+/// Two reads of one stream merged into one, in position order with one event per position:
+/// where both hold a position, `preferred`'s copy is kept. [`read_run`] merges its carried-over
+/// knowledge with its run slice through it, and `rigger replay` and `rigger stats --all` the log's
+/// read (preferred) with the episode archive's, so a row both files hold after a move stopped
+/// between its two commits is read once.
+pub fn merged_by_position(preferred: Vec<Event>, other: Vec<Event>) -> Vec<Event> {
+    let mut events = preferred;
+    events.extend(other);
+    // A stable sort keeps `preferred`'s copy ahead of `other`'s at a shared position, and the
+    // dedup keeps the first of each run of equal positions.
     events.sort_by_key(|e| e.position);
     events.dedup_by_key(|e| e.position);
-    Ok(events)
+    events
 }
 
 /// [`read_run`]'s read and the newest revision in it, `None` on an empty stream: the head a
@@ -252,8 +264,8 @@ mod tests {
     use crate::ingest::DERIVED_INDEX_TYPES;
     use crate::retention::{GenerationIngested, TYPE_GENERATION_INGESTED};
     use crate::test_support::{
-        ev, positions_of, run_started, types_of, CountedRead, HandBuiltLog, ReadCountingStore,
-        ReadsFailWhenArmed, SilentStore, ONE_SHOT_PERCEPTION_TYPES,
+        ev, ev_at, positions_of, run_started, types_of, CountedRead, HandBuiltLog,
+        ReadCountingStore, ReadsFailWhenArmed, SilentStore, ONE_SHOT_PERCEPTION_TYPES,
     };
     use std::sync::atomic::AtomicBool;
 
@@ -653,6 +665,59 @@ mod tests {
                 read_current_hold(store, STREAM).unwrap_err().to_string(),
                 error,
                 "{name}"
+            );
+        }
+    }
+
+    /// THE READERS' MERGE (spec 143): two reads, each in position order, merged into one in
+    /// position order with one event per position, the first read's copy kept where both hold a
+    /// position, as a reader keeps the log's copy over the episode archive's.
+    #[test]
+    fn merged_by_position_keeps_the_logs_copy() {
+        let log = |position| ev_at(position, "Log", serde_json::json!({}));
+        let archive = |position| ev_at(position, "Archive", serde_json::json!({}));
+        // (row, the log's read, the archive's read, the merge as (position, type))
+        let cases = [
+            (
+                "interleaved inputs",
+                vec![log(2), log(5)],
+                vec![archive(1), archive(3), archive(6)],
+                vec![
+                    (1, "Archive"),
+                    (2, "Log"),
+                    (3, "Archive"),
+                    (5, "Log"),
+                    (6, "Archive"),
+                ],
+            ),
+            (
+                "an overlap the log's copy wins",
+                vec![log(2), log(4)],
+                vec![archive(1), archive(2), archive(4)],
+                vec![(1, "Archive"), (2, "Log"), (4, "Log")],
+            ),
+            (
+                "an empty archive",
+                vec![log(3), log(7)],
+                vec![],
+                vec![(3, "Log"), (7, "Log")],
+            ),
+            (
+                "an empty log",
+                vec![],
+                vec![archive(1), archive(4)],
+                vec![(1, "Archive"), (4, "Archive")],
+            ),
+        ];
+        for (case, preferred, other, expected) in cases {
+            let merged = merged_by_position(preferred, other);
+            assert_eq!(
+                merged
+                    .iter()
+                    .map(|e| (e.position, e.type_.as_str()))
+                    .collect::<Vec<_>>(),
+                expected,
+                "{case}"
             );
         }
     }

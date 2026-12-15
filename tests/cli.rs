@@ -687,13 +687,14 @@ fn reset_runs_prunes_dead_runs_from_the_graph_keeping_lessons_active_run_and_reu
         );
     }
 
-    // The event log is UNTOUCHED - `rigger peers` (which re-projects the stream, not graph.db)
-    // still surfaces the superseded decision. reset sheds GRAPH noise, it never wipes history.
+    // The log keeps every decision - the episode move takes only earlier runs' episodes - so
+    // `rigger peers` (which re-projects the stream, not graph.db) still surfaces the superseded
+    // decision. reset sheds GRAPH noise, never a decision.
     let (peers, err, ok) = run_rigger(root, &["peers", file]);
     assert!(ok, "peers must succeed after reset; stderr: {err}");
     assert!(
         peers.contains("decision r1-d"),
-        "reset --runs must not wipe the event log - the superseded decision is still in the \
+        "reset --runs keeps every decision in the log - the superseded decision is still in the \
          stream; got: {peers:?}"
     );
 }
@@ -986,7 +987,8 @@ fn live_keep_edge_count(conn: &rusqlite::Connection, id: &str) -> i64 {
 /// and proves the file actually SHRINKS: seed a bloated `graph.db`
 /// (thousands of SUPERSEDED structural edges retired before the active run's boundary, plus ONE
 /// LIVE edge), run `rigger reset --runs`, then assert the on-disk `graph.db` is STRICTLY smaller,
-/// the live edge survived, and the event log is byte-for-byte the same length. Seeded directly
+/// the live edge survived, and the event log, holding no earlier run's episode for the move to
+/// take, is byte-for-byte the same length. Seeded directly
 /// through the graph's own edge table (thousands of `rigger emit`s would be far slower) after
 /// `Projector::open` lays down the canonical, fully-migrated schema so the binary re-opens it
 /// with every migration a no-op. Owns the reset COMPACTION (it does NOT own the operator
@@ -1045,11 +1047,13 @@ fn reset_runs_compacts_the_on_disk_graph_after_reclaiming_superseded_rows() {
     drop(conn);
 
     // The event log is UNTOUCHED - the compaction rewrites only the graph projection file, never the
-    // store: the seeded RunStarted is still the one and only event.
+    // store, and the log holds no earlier run's episode for the move to take: the seeded
+    // RunStarted is still the one and only event.
     assert_eq!(
         common::cli::read_run_events(root).len(),
         1,
-        "reset --runs must not touch the event log - the seeded RunStarted is still the only event"
+        "reset --runs must not touch an event log holding no earlier run's episode - the seeded \
+         RunStarted is still the only event"
     );
 }
 
@@ -1134,11 +1138,13 @@ fn reset_runs_reports_nonzero_bytes_reclaimed_then_a_second_pass_is_an_idempoten
     drop(conn);
 
     // The event log is byte-for-byte the same length after both passes: compaction rewrites only
-    // the projection file, never the store (the seeded RunStarted is still the one and only event).
+    // the projection file, never the store, and the log holds no earlier run's episode for the
+    // move to take (the seeded RunStarted is still the one and only event).
     assert_eq!(
         common::cli::read_run_events(root).len(),
         1,
-        "two reset --runs passes must not touch the event log - the seeded RunStarted is still the only event"
+        "two reset --runs passes must not touch an event log holding no earlier run's episode - \
+         the seeded RunStarted is still the only event"
     );
 }
 
@@ -14629,7 +14635,7 @@ fn a_run_yields_nonempty_gate_and_review_sections_in_stats() {
     let dir = temp_repoless_project();
     let root = dir.path();
     write_gated_reviewed_workflow(root);
-    drive_baseline_run(root);
+    drive_baseline_run(root, &["run"]);
 
     // `rigger stats` folds that recorded run and prints BOTH sections populated.
     let (stats, err, ok) = run_rigger(root, &["stats"]);
@@ -14687,14 +14693,15 @@ const BASELINE_ARMS: &str = r#"  *"Implement the unit."*)
 "#;
 
 /// Drive the offline single-unit baseline run of `write_gated_reviewed_workflow` through
-/// `rigger run` to its `on_pass: none` end, the unit verified and approved but never merged (the
-/// implementer reports, the gate passes, the adjudicator approves),
-/// recording a REAL trajectory (SpawnResults + a passing GateVerdict + the unit lifecycle) in
-/// this project's run stream. Shared by the replay tests, which then re-drive that trajectory.
-fn drive_baseline_run(root: &Path) {
+/// `rigger <args>` (`run`, or `run --fresh` to start another run rather than adopt the latest) to
+/// its `on_pass: none` end, the unit verified and approved but never merged (the implementer
+/// reports, the gate passes, the adjudicator approves), recording a REAL trajectory (SpawnResults +
+/// a passing GateVerdict + the unit lifecycle) in this project's run stream. Shared by the replay
+/// tests, which then re-drive that trajectory.
+fn drive_baseline_run(root: &Path, args: &[&str]) {
     let (out, err, ok, _fake) = run_on_arms(
         root,
-        &["run"],
+        args,
         &common::default_scratch_root(root),
         BASELINE_ARMS,
     );
@@ -14741,7 +14748,7 @@ fn replay_re_drives_the_trajectory_and_diffs_stats_without_touching_the_real_str
     let root = dir.path();
     write_gated_reviewed_workflow(root);
 
-    drive_baseline_run(root);
+    drive_baseline_run(root, &["run"]);
 
     // Make the config readable at a git rev (HEAD == the config the run used). Add only the
     // config, never the runtime events.db, so the checkout `--against` loads is clean.
@@ -14831,7 +14838,7 @@ fn replay_against_a_committed_candidate(candidate: &str) -> String {
     let dir = temp_repoless_project();
     let root = dir.path();
     write_gated_reviewed_workflow(root);
-    drive_baseline_run(root);
+    drive_baseline_run(root, &["run"]);
 
     git_ok(root, &["init", "-q"]);
     git_ok(root, &["config", "user.email", "t@example.com"]);
@@ -15036,7 +15043,7 @@ fn replay_leaves_no_sqlite_artifact_in_the_scratch_root() {
     let dir = temp_repoless_project();
     let root = dir.path();
     write_gated_reviewed_workflow(root);
-    drive_baseline_run(root);
+    drive_baseline_run(root, &["run"]);
 
     git_ok(root, &["init", "-q"]);
     git_ok(root, &["config", "user.email", "t@example.com"]);
@@ -15083,7 +15090,7 @@ fn replay_resolves_a_configured_workdir_from_an_agents_less_owning_root() {
     let dir = temp_repoless_project();
     let root = dir.path();
     write_gated_reviewed_workflow(root);
-    drive_baseline_run(root);
+    drive_baseline_run(root, &["run"]);
 
     git_ok(root, &["init", "-q"]);
     git_ok(root, &["config", "user.email", "t@example.com"]);
@@ -15133,6 +15140,170 @@ fn replay_resolves_a_configured_workdir_from_an_agents_less_owning_root() {
          agents fleet there), never silently fall back to the crate's default scratch root \
          because a full config load failed - the configured scratch root was never created"
     );
+}
+
+/// Make `root` a git repository whose one commit holds its workflow and agents, the config a
+/// replay `--against HEAD` reads.
+fn commit_the_config(root: &Path) {
+    git_ok(root, &["init", "-q"]);
+    git_ok(root, &["config", "user.email", "t@example.com"]);
+    git_ok(root, &["config", "user.name", "t"]);
+    git_ok(root, &["add", ".rigger/workflow.yml", ".rigger/agents"]);
+    git_ok(root, &["commit", "-q", "-m", "config"]);
+}
+
+/// spec 143, THE READERS ANSWER THE SAME: once `rigger reset --runs` has moved an earlier run's
+/// episodes (its spawn requests and gate verdicts among them) to `.rigger/episodes.db`,
+/// `rigger stats --all` and `rigger replay <that run>` read the archive beside the log and answer
+/// as they did before the move: after the move, after a rerun that moves nothing, and after an
+/// identity migration renames the log's stream while the archive keeps the bare stream name. The
+/// first run is driven, then a second with `--fresh`, since a plain second `rigger run` adopts the
+/// first and leaves no earlier run to move.
+#[test]
+fn stats_and_replay_answer_the_same() {
+    let dir = temp_repoless_project();
+    let root = dir.path();
+    write_gated_reviewed_workflow(root);
+    drive_baseline_run(root, &["run"]);
+    let first = common::cli::current_run_id_of(root).expect("the first run has an id");
+    drive_baseline_run(root, &["run", "--fresh"]);
+    assert_ne!(
+        common::cli::current_run_id_of(root),
+        Some(first.clone()),
+        "the --fresh run starts a run of its own"
+    );
+
+    commit_the_config(root);
+
+    // An empty registry: no driver is registered, so the move is not refused as live.
+    let state = tempfile::tempdir().expect("create an empty state home");
+    let envs = [("XDG_STATE_HOME", state.path().to_str().unwrap())];
+    let answers = |when: &str| {
+        let (stats, err, ok) = run_rigger_envs(root, &["stats", "--all"], &envs);
+        assert!(ok, "{when}: stats --all succeeds; stderr: {err}");
+        let (diff, err, ok) =
+            run_rigger_envs(root, &["replay", &first, "--against", "HEAD"], &envs);
+        assert!(ok, "{when}: the replay succeeds; stderr: {err}\n{diff}");
+        (
+            stats,
+            replay_diff_values(&diff, "review approved"),
+            replay_diff_values(&diff, "gate runs"),
+        )
+    };
+    let reset = |when: &str| {
+        let (out, err, ok) = run_rigger_envs(root, &["reset", "--runs"], &envs);
+        assert!(ok, "{when}: the reset succeeds; stderr: {err}\n{out}");
+        (out, err)
+    };
+
+    let before = answers("before the reset");
+    assert_eq!(
+        (before.1.clone(), before.2.clone()),
+        (
+            vec!["1".to_string(), "1".to_string()],
+            vec!["1".to_string(), "1".to_string()]
+        ),
+        "before the reset the first run replays its one approve and its one gate run; got:\n{}",
+        before.0
+    );
+
+    let log = read_run_events(root);
+    let cut = rigger::run::episode_cut(&log).expect("two runs started");
+    let due = log
+        .iter()
+        .filter(|e| {
+            e.position < cut && rigger::retention::EPISODIC_TYPES.contains(&e.type_.as_str())
+        })
+        .count();
+    assert!(due > 0, "the first run holds episodic rows below the cut");
+    let (out, _) = reset("the first reset");
+    assert!(
+        out.lines().any(|l| l == common::episodes::moved(due, due)),
+        "the first reset moves the first run's {due} episodic row(s); got:\n{out}"
+    );
+    assert_eq!(answers("after the reset"), before, "after the reset");
+
+    reset("the second reset");
+    assert_eq!(
+        answers("after a second reset"),
+        before,
+        "after a second reset"
+    );
+
+    assert!(
+        !common::cli::rigger_file(root, "project.id").exists(),
+        "the project's identity is still its legacy basename"
+    );
+    pin_identity(root, "readers-pinned");
+    let (_, err) = reset("the third reset");
+    assert!(
+        err.contains("migrated project identity"),
+        "the third reset migrates the log to the pinned identity; stderr: {err}"
+    );
+    assert_eq!(
+        answers("after the identity migration"),
+        before,
+        "after pin_identity and a third reset"
+    );
+}
+
+/// spec 143, THE READERS, at the binary: `rigger stats --all` beside no archive creates none, and
+/// a `.rigger/episodes.db` that is no database fails the two readers that merge the archive,
+/// `rigger stats --all` and `rigger replay`, each with nothing on stdout and its last stderr line
+/// naming the file and how to read the log alone, while `rigger stats`, which folds the latest run
+/// only, answers as it did before the file was there.
+#[test]
+fn an_unreadable_episode_archive_fails_the_readers_that_merge_it_and_names_it() {
+    let dir = temp_repoless_project();
+    let root = dir.path();
+    write_gated_reviewed_workflow(root);
+    drive_baseline_run(root, &["run"]);
+    // A replay needs a repo, and refuses the archive before it reads any rev.
+    git_ok(root, &["init", "-q"]);
+
+    let archive = common::cli::rigger_file(root, "episodes.db");
+    let (latest, err, ok) = run_rigger(root, &["stats"]);
+    assert!(
+        ok,
+        "stats succeeds before the archive is written; stderr: {err}"
+    );
+    let (_, err, ok) = run_rigger(root, &["stats", "--all"]);
+    assert!(
+        ok && !archive.exists(),
+        "stats --all beside no archive succeeds and creates none; stderr: {err}"
+    );
+    std::fs::write(&archive, common::fixtures::NOT_A_DATABASE_BYTES).unwrap();
+    let refused = common::cli::refusal_line(&common::fixtures::unreadable_archive(
+        archive.display(),
+        common::fixtures::NOT_A_DATABASE,
+    ));
+
+    // (row, the command, its stdout and the line its stderr ends with when it fails)
+    let cases = [
+        (
+            "stats folds the latest run only",
+            &["stats"] as &[&str],
+            (latest.as_str(), None),
+        ),
+        (
+            "stats --all merges the archive",
+            &["stats", "--all"],
+            ("", Some(refused.as_str())),
+        ),
+        (
+            "replay merges the archive",
+            &["replay", "latest", "--against", "HEAD"],
+            ("", Some(refused.as_str())),
+        ),
+    ];
+    for (case, args, expected) in cases {
+        let (out, err, ok) = run_rigger(root, args);
+        assert_eq!(
+            (out.as_str(), common::cli::failure_line(ok, &err).as_deref()),
+            expected,
+            "{case}; stderr: {err}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -16103,6 +16274,58 @@ fn validate_reports_footprint_by_category_and_flags_a_dead_share_breach() {
     assert!(
         !err.contains("store is") && !err.contains("backups is"),
         "store/backups must never be flagged for reclaim; stderr:\n{err}"
+    );
+}
+
+/// Spec 143, THE OPERATOR IS TOLD: given a project whose `.rigger` holds the episode archive
+/// `rigger reset --runs` leaves (`episodes.db` with its `-wal`), when the operator runs
+/// `rigger validate`, then its footprint reports an `episode archive` category at the two files'
+/// summed size, the `store` line reads as it did with no archive, and no advisory names the
+/// archive, since rigger never deletes it. The archive's two files sum to 1020 bytes, below a
+/// KiB, so the category's line is byte-exact, and an archive counted in the store would move the
+/// store line by 1.0K.
+#[test]
+fn validate_reports_the_episode_archive_outside_the_store_and_never_flags_it() {
+    let (dir, scratch, cache_home) = footprint_project(&[]);
+    let root = dir.path();
+    let line = |out: &str, category: &str| {
+        let head = format!("footprint: {category} ");
+        out.lines()
+            .find(|l| l.starts_with(&head))
+            .map(str::to_owned)
+    };
+    // The first validate advances the code store; the second is the footprint with no archive.
+    validate_footprint_advisories(root, &scratch, &cache_home);
+    let (before, _) = validate_footprint_advisories(root, &scratch, &cache_home);
+    let archive = root
+        .join(".rigger")
+        .join(rigger::retention::EPISODE_ARCHIVE);
+    seed_bytes(archive.clone(), 1000);
+    seed_bytes(PathBuf::from(format!("{}-wal", archive.display())), 20);
+
+    let (after, err) = validate_footprint_advisories(root, &scratch, &cache_home);
+
+    let store = Some(line(&before, "store").expect("validate reports the store's total"));
+    assert_eq!(
+        (
+            line(&before, "episode archive"),
+            line(&after, "episode archive"),
+            line(&after, "store"),
+        ),
+        (
+            Some("footprint: episode archive 0B".to_string()),
+            Some("footprint: episode archive 1020B".to_string()),
+            store.clone(),
+        ),
+        "the archive and its write-ahead log are their own category, outside the store \
+         ({store:?}); stdout before:\n{before}\nstdout after:\n{after}"
+    );
+    assert_eq!(
+        err.lines()
+            .filter(|l| l.contains("episode archive"))
+            .collect::<Vec<_>>(),
+        Vec::<&str>::new(),
+        "the episode archive is never flagged for reclaim; stderr:\n{err}"
     );
 }
 

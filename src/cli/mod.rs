@@ -1580,10 +1580,10 @@ fn main_worktree_or_refuse(site: &Site, command: &str) -> Result<String, String>
 }
 
 /// The whole name the run stream of the project `identity` scopes has in the store's file - the
-/// one spelling a read below the namespacing interface ([`Namespaced`]) names it by: the identity's
-/// prefix, then [`conductor::STREAM`].
+/// name a read below the namespacing interface names it by: [`Namespaced::scoped_name`] of
+/// [`conductor::STREAM`].
 fn run_stream_of(identity: &str) -> String {
-    format!("{}{}", Namespaced::prefix_for(identity), conductor::STREAM)
+    Namespaced::scoped_name(identity, conductor::STREAM)
 }
 
 /// A resolved rigger store, as a store-opening COURIER (`emit`/`result`/`peers`) must see
@@ -2436,6 +2436,38 @@ fn read_project_stream(
     })
 }
 
+/// The run stream's read `live` from the log at `db`, merged with the rows `rigger reset --runs`
+/// moved to the episode archive beside it ([`rigger::retention::EPISODE_ARCHIVE`], spec 143), the
+/// log's copy kept where both hold a position ([`runscope::read::merged_by_position`]). `live`
+/// comes back unchanged when it is empty, when `selection` is not the embedded sqlite store, or
+/// when no archive file stands beside `db`, checked before any open, since [`open_sqlite_store`]
+/// creates a missing file. The read creates no archive and appends to neither file; opening an
+/// archive file that holds no events table (a move stopped before its schema committed leaves an
+/// empty one) writes that table and its indexes into it. The archive is read with no
+/// [`Namespaced`] view: its rows carry the bare stream name, as the log's rows do once a
+/// namespaced read strips them. An archive that cannot be opened or read fails the read, naming
+/// the file and how to read the log alone.
+fn with_archived_episodes(
+    db: &str,
+    selection: &StoreSelection,
+    live: Vec<Event>,
+) -> Result<Vec<Event>, Box<dyn std::error::Error>> {
+    let archive = Path::new(db).with_file_name(rigger::retention::EPISODE_ARCHIVE);
+    if live.is_empty() || !selection.is_sqlite() || !archive.is_file() {
+        return Ok(live);
+    }
+    let archived = open_sqlite_store(&archive.to_string_lossy())
+        .and_then(|store| Ok(store.read_stream(conductor::STREAM, 0, Direction::Forward)?))
+        .map_err(|e| {
+            format!(
+                "the episode archive {} could not be read: {e}; move it aside with its -wal and \
+                 -shm to read the log alone",
+                archive.display()
+            )
+        })?;
+    Ok(runscope::read::merged_by_position(live, archived))
+}
+
 /// `read` over `project`'s namespaced view of the store `sel` resolves at `path` - `None` when
 /// that store is an embedded sqlite file that does not exist yet, checked BEFORE [`Store::open`],
 /// which would otherwise create the file and mask a never-run project as an empty one.
@@ -2609,7 +2641,8 @@ fn refuse_when_anchor_changes_configuration(
 }
 
 /// The pure read-model core of `rigger stats`: open the embedded `events.db` at `path`,
-/// read `project`'s `run` stream through the per-project [`Namespaced`] decorator, and
+/// read `project`'s `run` stream through the per-project [`Namespaced`] decorator (with `all`,
+/// merged with the episode archive beside it, [`with_archived_episodes`]), and
 /// fold it into the printable metric lines - returning `None` for the two "no runs yet"
 /// edges so [`cmd_stats`] prints one clear message for both (decision `d-stats-read-seam`).
 ///
@@ -2641,8 +2674,14 @@ fn stats_lines(
     }
 
     // Default to the LATEST run's slice; `--all` folds the whole stream for the
-    // historical aggregate (spec 06, unit 1). `metrics::project` stays a pure fold over
+    // historical aggregate (spec 06, unit 1), the earlier runs' episodes `reset --runs` moved
+    // to the archive included (spec 143). `metrics::project` stays a pure fold over
     // whichever slice it is handed - the run choice lives here, at the read boundary.
+    let events = if all {
+        with_archived_episodes(path, sel, events)?
+    } else {
+        events
+    };
     let scoped = if all {
         &events[..]
     } else {
@@ -3040,7 +3079,9 @@ fn read_model_drift(
 ///
 /// ISOLATION (never the real project streams): the re-drive writes to a FRESH sqlite file
 /// under the scratch root, opened as a distinct [`Namespaced`] project - the real
-/// `.rigger/events.db` is only ever READ (to lift the baseline) and never opened for write.
+/// `.rigger/events.db`, and the episode archive beside it ([`with_archived_episodes`]), are READ
+/// (to lift the baseline) and never appended to: the read creates no archive, and only an archive
+/// file holding no events table is written, with that table and its indexes.
 /// The candidate config is read from a throwaway detached `git worktree` of `<rev>` that is
 /// removed after loading. Both scratch artifacts live under the project scratch root, never
 /// the OS temp partition.
@@ -3062,8 +3103,9 @@ pub(crate) fn cmd_replay(args: &[String]) -> Res {
     let (loc, selection) = store_to_read_in(&site)?;
     let repo = loc.repo_root();
 
-    // 1. Lift the baseline: read (never write) this project's run stream and slice the
-    //    requested run. `metrics::project` folds it into the recorded baseline.
+    // 1. Lift the baseline: read (never write) this project's run stream, with the episodes
+    //    `reset --runs` moved to the archive beside the log, and slice the requested run.
+    //    `metrics::project` folds it into the recorded baseline.
     let db = loc.file("events.db");
     if selection.log_absent(&db) {
         return Err(format!(
@@ -3073,7 +3115,11 @@ pub(crate) fn cmd_replay(args: &[String]) -> Res {
     }
     let backend = resolve_store(&selection, &db)?;
     let real = Namespaced::new(backend.as_ref(), &loc.identity()?);
-    let events = real.read_stream(conductor::STREAM, 0, Direction::Forward)?;
+    let events = with_archived_episodes(
+        &db,
+        &selection,
+        real.read_stream(conductor::STREAM, 0, Direction::Forward)?,
+    )?;
     let baseline = baseline_run_slice(&events, &run_id).ok_or_else(|| {
         format!(
             "rigger replay: no run {run_id:?} in this project's stream (use a run id from \
@@ -4850,21 +4896,25 @@ fn scratch_footprint(
     )
 }
 
-/// The `store` and `backups` categories' total bytes: every regular file directly under
-/// `rigger_dir` (the `.rigger` store directory) whose name contains `.bak` is a BACKUP
-/// (spec 77 Design, "the store and its backups"; every backup this codebase creates names
-/// itself `<store-file>.bak-<suffix>`), and every other file whose name starts with
-/// `events.db`, `graph.db`, or `progress.db` (covering each store file's own `-shm`/`-wal`
-/// sidecars) is the live STORE, as is the relaunched driver's output
+/// The `store`, `backups` and `episode archive` categories' total bytes: every regular file
+/// directly under `rigger_dir` (the `.rigger` store directory) whose name contains `.bak` is a
+/// BACKUP (spec 77 Design, "the store and its backups"; every backup this codebase creates names
+/// itself `<store-file>.bak-<suffix>`), every other file whose name starts with
+/// [`rigger::retention::EPISODE_ARCHIVE`] (the archive `rigger reset --runs` moves earlier runs'
+/// episodes to, with its `-wal` and `-shm`) is the EPISODE ARCHIVE, and every other file whose
+/// name starts with `events.db`, `graph.db`, or `progress.db` (covering each store file's own
+/// `-shm`/`-wal` sidecars) is the live STORE, as is the relaunched driver's output
 /// ([`relaunch::DRIVER_OUTPUT_FILE`], which each relaunch overwrites and `rigger reset --runs`
-/// removes) and the keeper output ([`relaunch::KEEPER_OUTPUT_FILE`]). Neither category has a
+/// removes) and the keeper output ([`relaunch::KEEPER_OUTPUT_FILE`]). No category has a
 /// `dead_bytes` split or a reclaim command - spec 77 Global Constraint 4 forbids rigger from ever
-/// auto-deleting either, so accounting only reports their size.
-fn store_and_backup_bytes(rigger_dir: &Path) -> (u64, u64) {
+/// auto-deleting the store or a backup, and nothing in rigger deletes the archive (spec 143), so
+/// accounting only reports their size.
+fn store_and_backup_bytes(rigger_dir: &Path) -> (u64, u64, u64) {
     let mut store = 0u64;
     let mut backups = 0u64;
+    let mut episodes = 0u64;
     let Ok(entries) = std::fs::read_dir(rigger_dir) else {
-        return (0, 0);
+        return (0, 0, 0);
     };
     for entry in entries.flatten() {
         let Ok(ft) = entry.file_type() else { continue };
@@ -4875,6 +4925,8 @@ fn store_and_backup_bytes(rigger_dir: &Path) -> (u64, u64) {
         let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
         if name.contains(".bak") {
             backups += size;
+        } else if name.starts_with(rigger::retention::EPISODE_ARCHIVE) {
+            episodes += size;
         } else if name.starts_with("events.db")
             || name.starts_with("graph.db")
             || name.starts_with("progress.db")
@@ -4884,7 +4936,7 @@ fn store_and_backup_bytes(rigger_dir: &Path) -> (u64, u64) {
             store += size;
         }
     }
-    (store, backups)
+    (store, backups, episodes)
 }
 
 /// Paths, each with its size in bytes.
@@ -5018,7 +5070,9 @@ fn classify_agent_scratch(
 /// ([`classify_agent_scratch`]). The registered scratch roots category is `agent-scratch`
 /// alone. An eighth, "code facts memo", is the code store's facts memo under the project's
 /// `.rigger/store/code/`, which the store reaps within its cap and `rigger reset --derived`
-/// clears; none of it is dead.
+/// clears; none of it is dead. A ninth, "episode archive", is the file `rigger reset --runs`
+/// moves earlier runs' episodes to, with its `-wal` and `-shm` (spec 143); the operator deletes
+/// it, so it has no dead bytes and no reclaim hint.
 ///
 /// Pure over its filesystem reads (every call is a plain `read_dir`/`metadata` walk with
 /// no side effect), so a fixture tree with seeded files/dirs drives this directly in a
@@ -5033,7 +5087,7 @@ fn footprint_report(
     live_spawn_leaf_names: &std::collections::HashSet<String>,
     live_critiques: &critique::LiveCritiques,
 ) -> Vec<FootprintCategory> {
-    let (store_bytes, backup_bytes) = store_and_backup_bytes(rigger_dir);
+    let (store_bytes, backup_bytes, episode_bytes) = store_and_backup_bytes(rigger_dir);
     let (worktrees, unit_caches, build_cache) =
         scratch_footprint(scratch_root, live_slugs, dead_slugs);
     // Registered scratch roots (spec 34 `agent-scratch`): a spawn-keyed category, so its
@@ -5120,6 +5174,13 @@ fn footprint_report(
             reclaim_hint: Some(FOOTPRINT_RECLAIM_HINT_CODE_FACTS_MEMO),
             reclaimable: Vec::new(),
         },
+        FootprintCategory {
+            name: "episode archive",
+            total_bytes: episode_bytes,
+            dead_bytes: 0,
+            reclaim_hint: None,
+            reclaimable: Vec::new(),
+        },
     ]
 }
 
@@ -5127,7 +5188,8 @@ fn footprint_report(
 /// its dead share (`dead_bytes / total_bytes`) reaches
 /// [`FOOTPRINT_DEAD_SHARE_THRESHOLD_PCT`], naming the reclaiming command. Advisory tone -
 /// never changes validate's exit status - and a category with no reclaim command at all
-/// (`reclaim_hint: None` - store, backups) is never flagged regardless of its dead share,
+/// (`reclaim_hint: None` - store, backups, episode archive) is never flagged regardless of its
+/// dead share,
 /// matching spec 77 Global Constraint 4 (never auto-deleted, reported only). An empty
 /// category (`total_bytes == 0`) is silent, not a divide-by-zero: nothing to flag.
 fn footprint_advisories(categories: &[FootprintCategory]) -> Vec<String> {
@@ -8436,23 +8498,37 @@ mod tests {
         write_file(&rigger_dir.join("events.db.bak-20260810"), &[0u8; 200]);
         write_file(&rigger_dir.join("events.db.bak-20260810-wal"), &[0u8; 20]);
         write_file(&rigger_dir.join("workflow.yml"), &[0u8; 7]); // neither category
+        let archive = rigger::retention::EPISODE_ARCHIVE;
+        write_file(&rigger_dir.join(archive), &[0u8; 40]);
+        write_file(&rigger_dir.join(format!("{archive}-wal")), &[0u8; 4]);
+        write_file(&rigger_dir.join(format!("{archive}-shm")), &[0u8; 1]);
+        write_file(&rigger_dir.join(format!("{archive}.bak-1")), &[0u8; 7]);
 
-        let (store, backups) = store_and_backup_bytes(rigger_dir);
+        let (store, backups, episodes) = store_and_backup_bytes(rigger_dir);
 
         assert_eq!(
             store,
             100 + 10 + 50 + 5 + 3 + 2,
             "every store file + sidecar, the relaunched driver's output and the keeper output, \
-             no backups"
+             no backups and no episode archive"
         );
-        assert_eq!(backups, 200 + 20, "every .bak- file, no live store files");
+        assert_eq!(
+            backups,
+            200 + 20 + 7,
+            "every .bak- file, a backup of the episode archive included, no live store files"
+        );
+        assert_eq!(
+            episodes,
+            40 + 4 + 1,
+            "the episode archive with its -wal and -shm, outside the store total and no backup"
+        );
     }
 
     #[test]
     fn store_and_backup_bytes_is_zero_on_a_missing_directory() {
         let dir = tempfile::tempdir().unwrap();
-        let (store, backups) = store_and_backup_bytes(&dir.path().join("does-not-exist"));
-        assert_eq!((store, backups), (0, 0));
+        let totals = store_and_backup_bytes(&dir.path().join("does-not-exist"));
+        assert_eq!(totals, (0, 0, 0));
     }
 
     #[test]
@@ -8536,6 +8612,9 @@ mod tests {
         let rigger_dir = root.path().join(".rigger");
         write_file(&rigger_dir.join("events.db"), &[0u8; 100]);
         write_file(&rigger_dir.join("events.db.bak-1"), &[0u8; 30]);
+        let archive = rigger::retention::EPISODE_ARCHIVE;
+        write_file(&rigger_dir.join(archive), &[0u8; 60]);
+        write_file(&rigger_dir.join(format!("{archive}-wal")), &[0u8; 6]);
         let memo = rigger_store::code::Store::new(root.path()).memo_dir();
         write_file(&memo.join("a.facts"), &[0u8; 25]);
 
@@ -8571,12 +8650,23 @@ mod tests {
 
         assert_eq!(
             categories.len(),
-            8,
-            "the six Design-named categories plus 'unowned agent scratch' and 'code facts memo', \
-             no more no less"
+            9,
+            "the six Design-named categories plus 'unowned agent scratch', 'code facts memo' and \
+             'episode archive', no more no less"
         );
         let by_name = |n: &str| categories.iter().find(|c| c.name == n).unwrap().clone();
         assert_eq!(by_name("store").total_bytes, 100);
+        let episodes = by_name("episode archive");
+        assert_eq!(
+            (
+                episodes.total_bytes,
+                episodes.dead_bytes,
+                episodes.reclaim_hint
+            ),
+            (60 + 6, 0, None),
+            "the archive and its write-ahead log, with no dead bytes and no reclaim hint"
+        );
+        assert_eq!(episodes.reclaimable.len(), 0);
         assert_eq!(by_name("code facts memo").total_bytes, 25);
         assert_eq!(by_name("code facts memo").dead_bytes, 0);
         assert_eq!(by_name("backups").total_bytes, 30);
@@ -12802,6 +12892,112 @@ mod tests {
             "stats_lines",
             "no runs",
         );
+    }
+
+    /// spec 143, THE READERS: `with_archived_episodes` answers the live read unchanged, opening
+    /// no archive and creating none, when that read is empty, when the log is server-backed or
+    /// when no `episodes.db` file stands beside the log, a directory at that path included; an
+    /// archive store's run stream rows merge into the live read by position, the live row kept
+    /// where both hold one; and an `episodes.db` that is no database fails the read with an error
+    /// naming it and how to read the log alone.
+    #[test]
+    fn with_archived_episodes_reads_only_an_archive_file_beside_a_sqlite_log() {
+        use crate::test_support::{unreadable_archive, NOT_A_DATABASE, NOT_A_DATABASE_BYTES};
+        /// What stands at the archive's path before the read.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Setup {
+            /// Nothing.
+            Absent,
+            /// A file holding [`NOT_A_DATABASE_BYTES`].
+            NotADatabase,
+            /// A directory.
+            Directory,
+            /// A store whose run stream holds `Overlapped` at position 1 and `Archived` at 2.
+            Store,
+        }
+        let live = || {
+            vec![Event {
+                position: 1,
+                ..Event::new("Live", b"{}".to_vec())
+            }]
+        };
+        let server = StoreSelection::Server("esdb://localhost:2113".to_string());
+        // (row, the live read, the selection, what stands at the archive's path, and the
+        // answer: the types read, or the error with `{archive}` for the archive's path)
+        let cases = [
+            (
+                "an empty live read",
+                vec![],
+                &StoreSelection::Sqlite,
+                Setup::NotADatabase,
+                Ok(vec![]),
+            ),
+            (
+                "a server-backed log",
+                live(),
+                &server,
+                Setup::NotADatabase,
+                Ok(vec!["Live"]),
+            ),
+            (
+                "no archive file",
+                live(),
+                &StoreSelection::Sqlite,
+                Setup::Absent,
+                Ok(vec!["Live"]),
+            ),
+            (
+                "a directory at the archive's path",
+                live(),
+                &StoreSelection::Sqlite,
+                Setup::Directory,
+                Ok(vec!["Live"]),
+            ),
+            (
+                "an archive store sharing a position with the live read",
+                live(),
+                &StoreSelection::Sqlite,
+                Setup::Store,
+                Ok(vec!["Live", "Archived"]),
+            ),
+            (
+                "an archive that is no database",
+                live(),
+                &StoreSelection::Sqlite,
+                Setup::NotADatabase,
+                Err(unreadable_archive("{archive}", NOT_A_DATABASE)),
+            ),
+        ];
+        for (case, read, selection, setup, expected) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let db = dir.path().join("events.db");
+            let archive = dir.path().join("episodes.db");
+            match setup {
+                Setup::Absent => {}
+                Setup::NotADatabase => std::fs::write(&archive, NOT_A_DATABASE_BYTES).unwrap(),
+                Setup::Directory => std::fs::create_dir(&archive).unwrap(),
+                Setup::Store => {
+                    let events = ["Overlapped", "Archived"].map(|t| Event::new(t, b"{}".to_vec()));
+                    open_sqlite_store(archive.to_str().unwrap())
+                        .unwrap()
+                        .append(conductor::STREAM, ExpectedRevision::Any, &events)
+                        .unwrap();
+                }
+            }
+            let answer = with_archived_episodes(db.to_str().unwrap(), selection, read)
+                .map(|events| events.iter().map(|e| e.type_.clone()).collect::<Vec<_>>())
+                .map_err(|e| e.to_string());
+            let expected = expected
+                .map(|types| types.into_iter().map(String::from).collect::<Vec<_>>())
+                .map_err(|e| e.replace("{archive}", &archive.display().to_string()));
+            assert_eq!(answer, expected, "{case}");
+            assert_eq!(
+                archive.exists(),
+                setup != Setup::Absent,
+                "{case}: no archive is created"
+            );
+            assert!(!db.exists(), "{case}: no log is created");
+        }
     }
 
     /// `stats_lines` against an existing db whose namespaced `run` stream is empty

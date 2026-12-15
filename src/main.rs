@@ -310,19 +310,25 @@ alone\n  \
 rigger reset --runs         drop every superseded / dead run's decisions and\n                              \
 findings from the context graph, keeping every lesson and\n                              \
 the active run's own decisions/findings. Sheds dead-run\n                              \
-grounding noise without wiping the store: it deletes no\n                              \
-event. reset itself does write the log once, on a store\n                              \
-still under the legacy basename namespace: the one-time\n                              \
-identity migration renames those streams and records one\n                              \
-DecisionMade before either mode prunes. When no driver is\n                              \
-alive and every spawn of the run has ended on a real\n                              \
-result, it also closes the current run's units whose\n                              \
-branch work is landed on rigger-run, appending the\n                              \
+grounding noise without wiping the store: its prune\n                              \
+deletes no event. reset itself does write the log once,\n                              \
+on a store still under the legacy basename namespace: the\n                              \
+one-time identity migration renames those streams and\n                              \
+records one DecisionMade before either mode prunes. When\n                              \
+no driver is alive and every spawn of the run has ended\n                              \
+on a real result, it also closes the current run's units\n                              \
+whose branch work is landed on rigger-run, appending the\n                              \
 UnitIntegrated a hand landing never recorded; a dead run's\n                              \
 hung spawn (answered only by its liveness fault)\n                              \
 keeps them open and is named with its remedy,\n                              \
 `rigger result <id>`. It prints and removes what a\n                              \
 session's keeper left running (`.rigger/keeper.out`).\n                              \
+With no driver alive, on the embedded store, it moves\n                              \
+the log's episodic rows of every run before the current\n                              \
+one to .rigger/episodes.db and reclaims the space they\n                              \
+held; rigger never deletes that file, so delete it,\n                              \
+with its -wal and -shm, once you no longer want those\n                              \
+runs' mechanics.\n                              \
 It removes a stale graph.db.pruned,\n                              \
 the pruned copy a rebuild's stopped swap\n                              \
 left, unless another `rigger setup` or `rigger reset` holds graph.db.lock\n  \

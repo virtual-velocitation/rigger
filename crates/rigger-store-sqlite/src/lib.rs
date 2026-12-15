@@ -50,6 +50,10 @@ use rigger_domain::test_cases;
 extern crate self as rigger;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 #[allow(dead_code, unused_imports)]
+#[path = "../../../tests/common/fixtures/episodes.rs"]
+mod episode_fixtures;
+#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
+#[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/events.rs"]
 mod event_fixtures;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
@@ -66,6 +70,7 @@ mod spawn_fixtures;
 mod sqlite_fixtures;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 mod test_support {
+    pub use crate::episode_fixtures::*;
     pub use crate::event_fixtures::*;
     pub use crate::kurrentdb_fixtures::*;
     pub use crate::spawn_fixtures::*;

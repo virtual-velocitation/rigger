@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::contextgraph::{TYPE_DECISION_MADE, TYPE_LESSON_LEARNED, TYPE_REVIEW_FINDING};
-use crate::eventstore::Event;
+use crate::eventstore::{Event, Position};
 
 /// The one read a one-shot command folds (spec 101): the run from its boundary and the
 /// carried-over knowledge by type, through the store interface. Gated with [`crate::retention`],
@@ -262,6 +262,29 @@ pub fn current_run_start(events: &[Event]) -> Option<&Event> {
     current_run(events)
         .first()
         .filter(|e| e.type_ == TYPE_RUN_STARTED)
+}
+
+/// Where `rigger reset --runs` cuts the log's episodes (spec 143, THE CUT), read from positions
+/// alone, never from the order of `events`: the current run is the id of the highest-position
+/// [`TYPE_RUN_STARTED`], and the cut is the lowest position of that id's starts, so every row
+/// below it belongs to an earlier run or to none. `None` when no run has started.
+pub fn episode_cut(events: &[Event]) -> Option<Position> {
+    let starts = || {
+        events
+            .iter()
+            .filter(|e| e.type_ == TYPE_RUN_STARTED)
+            .map(|e| {
+                (
+                    e.position,
+                    e.decode::<RunStarted>().map(|r| r.run).unwrap_or_default(),
+                )
+            })
+    };
+    let (_, current) = starts().max_by_key(|(position, _)| *position)?;
+    starts()
+        .filter(|(_, run)| *run == current)
+        .map(|(position, _)| position)
+        .min()
 }
 
 /// The id of the current (latest) run, or `None` when no run has started.
@@ -705,6 +728,56 @@ mod tests {
         }
         .to_event()
         .unwrap()
+    }
+
+    /// The episode cut (spec 143, THE CUT) reads positions alone: the current run is the id of
+    /// the highest-position `RunStarted`, and the cut is the lowest position of that id's starts,
+    /// wherever the slice order puts them; no `RunStarted` answers `None`.
+    #[test]
+    fn episode_cut_is_the_current_runs_first_start() {
+        let at = |run: &str, position: Position| {
+            let mut e = if run.is_empty() {
+                Event::new(TYPE_DECISION_MADE, b"{}".to_vec())
+            } else {
+                run_started(run, &[])
+            };
+            e.position = position;
+            e
+        };
+        let cases: [(&str, Vec<Event>, Option<Position>); 6] = [
+            ("no RunStarted", vec![at("", 1), at("", 2)], None),
+            ("one run", vec![at("", 1), at("r1", 5), at("", 6)], Some(5)),
+            (
+                "three runs",
+                vec![
+                    at("r1", 1),
+                    at("", 2),
+                    at("r2", 4),
+                    at("", 5),
+                    at("r3", 7),
+                    at("", 8),
+                ],
+                Some(7),
+            ),
+            (
+                "the current id started twice, in revision order",
+                vec![at("r1", 1), at("r3", 3), at("", 4), at("r3", 8), at("", 9)],
+                Some(3),
+            ),
+            (
+                "the current id started twice, out of revision order",
+                vec![at("r3", 10), at("r3", 6), at("r2", 4), at("", 11)],
+                Some(6),
+            ),
+            (
+                "the current id started before another run",
+                vec![at("r3", 2), at("", 3), at("r2", 5), at("r3", 9)],
+                Some(2),
+            ),
+        ];
+        for (case, events, cut) in cases {
+            assert_eq!(episode_cut(&events), cut, "{case}");
+        }
     }
 
     /// The terminal-for-adoption rule (spec 112, *Relaunch*): a latest run whose plan-critique

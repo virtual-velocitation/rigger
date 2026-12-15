@@ -3,8 +3,9 @@
 //! the built `rigger reset --runs`.
 //!
 //! OWNED HERE: the fold over [`read_run`] of the real store keeping an obligation opened before the
-//! latest `RunStarted`, and `reset --runs`, which prunes the graph alone, leaving what the fold
-//! returns unchanged while it drops the obligation's dead-run node from the graph.
+//! latest `RunStarted`, and `reset --runs`, which keeps every decision in the log (its episode
+//! move takes only earlier runs' episodes), leaving what the fold returns unchanged while it drops
+//! the obligation's dead-run node from the graph.
 //!
 //! NOT OWNED HERE: the fold's rows over hand-built events (`rigger-domain`'s `obligations.rs`
 //! tests) and printing an obligation (spec 138's THE AGE BOUND MARKS OVERDUE).

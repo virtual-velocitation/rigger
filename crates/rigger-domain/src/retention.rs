@@ -126,13 +126,19 @@ pub const EPISODIC_TYPES: [&str; 21] = [
     crate::ledger::TYPE_DAG_RECORDED,
 ];
 
+/// The file beside the event log, in the same `.rigger/` directory, that `rigger reset --runs`
+/// moves the earlier runs' rows of [`EPISODIC_TYPES`] to (spec 143).
+pub const EPISODE_ARCHIVE: &str = "episodes.db";
+
 /// What the log does with an event of a type, as far as any caller branches on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Class {
     /// A type of [`DERIVED_TYPES`], which the code store re-derives from the tree and no store
     /// accepts in an append.
     Derived,
-    /// Every other type, kept live: knowledge, a run's episodes and a type no list names.
+    /// Every other type, which every store accepts: knowledge, a run's episodes (which `rigger
+    /// reset --runs` moves to [`EPISODE_ARCHIVE`] once a later run has started) and a type no
+    /// list names.
     Kept,
 }
 

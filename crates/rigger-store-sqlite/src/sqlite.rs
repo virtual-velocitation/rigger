@@ -67,18 +67,39 @@ pub fn truncate_bound() -> String {
 mod tests {
     use super::*;
 
+    /// A store connection is in write-ahead logging with the busy timeout, and commits with
+    /// `synchronous` FULL (2) on its own file and on a write-ahead-logged file attached to it as
+    /// `archive`, so a commit is durable before the next one starts (spec 143's two commits).
     #[test]
     fn a_store_connection_uses_write_ahead_logging_and_waits_on_a_lock() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("store.db");
         let conn = open_connection(path.to_str().unwrap()).unwrap();
-        let journal: String = conn
-            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        let archive = dir.path().join("archive.db");
+        open_connection(archive.to_str().unwrap())
+            .unwrap()
+            .execute_batch("CREATE TABLE t (x);")
             .unwrap();
-        let timeout: i64 = conn
-            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+        conn.execute("ATTACH DATABASE ?1 AS archive", [archive.to_str().unwrap()])
             .unwrap();
-        assert_eq!((journal.as_str(), timeout), ("wal", 5000));
+        let text = |pragma: &str| -> String {
+            conn.query_row(&format!("PRAGMA {pragma}"), [], |r| r.get(0))
+                .unwrap()
+        };
+        let number = |pragma: &str| -> i64 {
+            conn.query_row(&format!("PRAGMA {pragma}"), [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(
+            (
+                text("journal_mode"),
+                number("busy_timeout"),
+                number("synchronous"),
+                text("archive.journal_mode"),
+                number("archive.synchronous"),
+            ),
+            ("wal".to_string(), 5000, 2, "wal".to_string(), 2)
+        );
     }
 
     /// A switch into write-ahead logging that another connection's lock holds up waits for that

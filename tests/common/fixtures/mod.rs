@@ -94,6 +94,8 @@ mod critique;
 #[cfg(any(feature = "store", not(feature = "core")))]
 mod cursor;
 #[cfg(any(feature = "store", not(feature = "core")))]
+mod episodes;
+#[cfg(any(feature = "store", not(feature = "core")))]
 mod fold;
 #[cfg(any(feature = "store", not(feature = "core")))]
 mod ingest;
@@ -121,6 +123,8 @@ pub use conductor::*;
 pub use critique::*;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use cursor::*;
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub use episodes::*;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use fold::*;
 #[cfg(any(feature = "store", not(feature = "core")))]

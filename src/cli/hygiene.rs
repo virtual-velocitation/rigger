@@ -6,7 +6,9 @@ use runscope::{superseded_edge_boundary, superseded_graph_nodes};
 /// Each mode sheds a DIFFERENT pile, so they name themselves explicitly and compose in one
 /// invocation.
 ///
-///   - `--runs` (spec 21, unit 2) prunes the CONTEXT GRAPH: see [`reset_runs`].
+///   - `--runs` (spec 21, unit 2) prunes the CONTEXT GRAPH, and with no driver alive first moves
+///     the earlier runs' episodes from the EVENT LOG to `.rigger/episodes.db` (spec 143): see
+///     [`reset_runs`].
 ///   - `--derived` deletes the EVENT LOG's derived events: see [`reset_derived`]. Once the delete
 ///     has run it clears the code store's facts memo ([`clear_code_facts_memo`]), so a refused
 ///     `--derived` removes nothing.
@@ -33,9 +35,12 @@ use runscope::{superseded_edge_boundary, superseded_graph_nodes};
 /// earlier prune HAS happened and is reported on stdout above the error. `--runs` also removes
 /// files besides pruning its graph (what a session's keeper left running, a rebuild's stale pruned
 /// copy and a relaunched driver's output), each a step of its own taken before the prune: a later
-/// failure leaves each such removal done, and said on stdout above the error. That is the honest
-/// statement of the composition, and it is deliberately not called all-or-nothing: two files
-/// cannot be committed together, and claiming otherwise would tell an operator not to look.
+/// failure leaves each such removal done, and said on stdout above the error. Its episode move,
+/// also before the prune, is two commits over two files ([`move_episodes`]): a move that stops
+/// ends the reset before the prune, saying what it left and that a rerun completes it. That is
+/// the honest statement of the composition, and it is deliberately not called all-or-nothing:
+/// two files cannot be committed together, and claiming otherwise would tell an operator not to
+/// look.
 pub(crate) fn cmd_reset(args: &[String]) -> Res {
     if args.is_empty() {
         let (loc, selection) = require_store_dir()?;
@@ -562,14 +567,18 @@ pub(super) fn delete_derived_events(
         n => format!("reset --derived: deleted {n} derived event(s) from the event log"),
     };
     Ok(std::iter::once(deleted)
-        .chain(reclamation_lines(&store.reclaim_space(on_disk_before)))
+        .chain(reclamation_lines(
+            "reset --derived",
+            &store.reclaim_space(on_disk_before),
+        ))
         .collect())
 }
 
-/// The lines `rigger reset --derived` prints for what reclaiming the log's space did, a pure
-/// function of the [`Reclamation`](rigger::eventstore::sqlite::Reclamation): one rendering per
-/// state the store tells apart, because four of the five are unreachable from a happy-path run of
-/// the binary and each exists to be READ correctly by an operator.
+/// The lines a reset prints for what reclaiming the log's space did, each opening with `label`
+/// (`reset --derived` after its delete, `reset --runs` after its episode move, [`move_episodes`]),
+/// a pure function of the [`Reclamation`](rigger::eventstore::sqlite::Reclamation): one rendering
+/// per state the store tells apart, because four of the five are unreachable from a happy-path run
+/// of the binary and each exists to be READ correctly by an operator.
 ///
 /// The command's own change has committed before any of this is decided, so none of them is a
 /// failure of the command:
@@ -585,7 +594,10 @@ pub(super) fn delete_derived_events(
 ///   - the database has no file behind it at all: there was never a before-measurement to take.
 ///     Read from `on_disk_measured`, never folded into the declined-checkpoint arm, which would
 ///     name a concurrent reader this function was not handed.
-fn reclamation_lines(reclamation: &rigger::eventstore::sqlite::Reclamation) -> Vec<String> {
+fn reclamation_lines(
+    label: &str,
+    reclamation: &rigger::eventstore::sqlite::Reclamation,
+) -> Vec<String> {
     match (
         &reclamation.compaction_error,
         reclamation.compaction_ran,
@@ -593,32 +605,31 @@ fn reclamation_lines(reclamation: &rigger::eventstore::sqlite::Reclamation) -> V
         reclamation.on_disk_measured,
     ) {
         (Some(err), _, _, _) => vec![
-            format!("reset --derived: the log file could NOT be compacted: {err}"),
-            "reset --derived: what this run changed is committed and durable, so re-running the \
-             command is safe - and it retries the reclamation, because the space this run could \
-             not reclaim is still free in the file"
-                .to_string(),
+            format!("{label}: the log file could NOT be compacted: {err}"),
+            format!(
+                "{label}: what this run changed is committed and durable, so re-running the \
+                 command is safe - and it retries the reclamation, because the space this run \
+                 could not reclaim is still free in the file"
+            ),
         ],
-        (None, false, _, _) => vec![
-            "reset --derived: the log file holds no reclaimable free page, so it was left as it \
-             stands rather than rewritten to reclaim nothing"
-                .to_string(),
-        ],
+        (None, false, _, _) => vec![format!(
+            "{label}: the log file holds no reclaimable free page, so it was left as it stands \
+             rather than rewritten to reclaim nothing"
+        )],
         (None, true, Some(bytes), _) => vec![format!(
-            "reset --derived: compacted the log file and reclaimed {bytes} byte(s) on disk"
+            "{label}: compacted the log file and reclaimed {bytes} byte(s) on disk"
         )],
         (None, true, None, true) => vec![format!(
-            "reset --derived: compacted the log file, but the freed pages could not be folded \
+            "{label}: compacted the log file, but the freed pages could not be folded \
              back into it: a concurrent reader held the write-ahead log through {}, so they land \
              at the next checkpoint and this run reclaimed an unmeasured amount",
             rigger::sqlite::truncate_bound()
         )],
-        (None, true, None, false) => vec![
-            "reset --derived: compacted the log, which has no file behind it (an in-memory or \
-             temporary database): there are no bytes on disk to have been reclaimed, so the \
-             reclamation is unmeasured rather than zero"
-                .to_string(),
-        ],
+        (None, true, None, false) => vec![format!(
+            "{label}: compacted the log, which has no file behind it (an in-memory or temporary \
+             database): there are no bytes on disk to have been reclaimed, so the reclamation is \
+             unmeasured rather than zero"
+        )],
     }
 }
 
@@ -775,12 +786,13 @@ pub(super) fn refuse_if_live(
     if probe.facts.driver_dead() {
         return Ok(probe.step_lock);
     }
-    Err(refusal(&probe.facts.reasons().join("; ")).into())
+    Err(refusal(&probe.facts.joined_reasons()).into())
 }
 
 /// The three facts [`live_writer_reasons`] composes, gathered once so every consumer reads the
 /// same liveness: the live-run refusal ([`refuse_if_live`]) of `reset --derived` and of `rigger
-/// setup`'s new rebuild, and `reset --runs`'s dead-driver test ([`close_landed_units`]).
+/// setup`'s new rebuild, and `reset --runs`'s dead-driver test, which both its close
+/// ([`close_landed_units`]) and its episode move ([`episode_move_refusal`]) pass on.
 struct LiveWriterFacts {
     step_lock_held: bool,
     live_spawns: Vec<rigger::liveness::LiveSpawn>,
@@ -796,11 +808,18 @@ impl LiveWriterFacts {
         )
     }
 
+    /// Every [`reasons`](Self::reasons) entry in one clause, joined by `; `: what a line refusing
+    /// on a live run names.
+    fn joined_reasons(&self) -> String {
+        self.reasons().join("; ")
+    }
+
     /// Nothing is driving the run: none of the facts that make it live holds - the one
     /// definition the live-run refusal ([`refuse_if_live`]) passes on and `reset --runs` closes
-    /// by ([`close_landed_units`]). A non-terminal unit, a spawn with no marker, or a
-    /// spawn whose marker has outlived its bound (whether it has no result or only its
-    /// liveness fault) is not a driver - it is exactly what a dead driver leaves behind.
+    /// ([`close_landed_units`]) and moves episodes ([`episode_move_refusal`]) by. A non-terminal
+    /// unit, a spawn with no marker, or a spawn whose marker has outlived its bound (whether it
+    /// has no result or only its liveness fault) is not a driver - it is exactly what a dead
+    /// driver leaves behind.
     fn driver_dead(&self) -> bool {
         self.reasons().is_empty()
     }
@@ -809,8 +828,8 @@ impl LiveWriterFacts {
 /// [`LiveWriterFacts`] as [`live_writer_facts`] probed them, with the step lock the probe took.
 /// The lock is HELD for as long as the probe lives, so the probe's verdict that no `rigger run`
 /// is running stays true while the caller acts on it: a run started meanwhile refuses with
-/// [`STEP_BUSY_TOKEN`] until the operator re-runs it, so none runs against the close, the compaction or the
-/// rebuild the caller makes under the probe.
+/// [`STEP_BUSY_TOKEN`] until the operator re-runs it, so none runs against the close, the episode
+/// move, the compaction or the rebuild the caller makes under the probe.
 struct LiveWriterProbe {
     facts: LiveWriterFacts,
     /// The step lock this probe holds; `None` exactly when a `rigger run` already held it (`facts.step_lock_held`).
@@ -895,33 +914,41 @@ fn live_driver_registrations(
 /// `rigger reset --runs` (spec 21, unit 2) - drop the decisions and findings of every
 /// SUPERSEDED / dead run from the context graph, PRESERVING every `LessonLearned` and the
 /// active run's decisions and findings. It is the supported way to shed dead-run noise
-/// without deleting the whole store: this prune DELETES NO EVENT, so `rigger stats`, replay,
-/// and cross-run history stay intact - only the graph the grounder reads is pruned (there is
-/// no way to shed the noise today short of wiping `graph.db` wholesale).
+/// without deleting the whole store: this prune DELETES NO EVENT - only the graph the grounder
+/// reads is pruned (there is no way to shed the noise today short of wiping `graph.db` wholesale).
+///
+/// THE EPISODE MOVE (spec 143), before the prune and while the probe's step lock is held: with no
+/// driver alive and an embedded log, every episodic row of the run stream below the current run's
+/// first start ([`runscope::episode_cut`]) moves to `.rigger/episodes.db` and the log's file
+/// gives back the space they held ([`move_episodes`]); every lesson, decision and finding, and
+/// the whole current run, stay in the log. A live run, or a server-backed log, moves nothing and
+/// says why ([`episode_move_refusal`]), and the prune goes on either way.
 ///
 /// Before anything else it prints and removes what a session's keeper left running
 /// (`.rigger/keeper.out`, [`relaunch::left_running_lines`]), whether or not a driver holds the
 /// step lock, so a reset that refuses later still takes it; inside a run it takes nothing.
 ///
-/// WHAT THE COMMAND AROUND IT DOES WRITE TO THE LOG, stated here because this function's own
-/// report used to promise an untouched log and no longer can: [`cmd_reset`] runs the one-time
-/// spec-09 identity migration before EITHER mode, so on a store still filed under the legacy
-/// basename namespace that migration renames its streams to the minted identity and appends one
-/// `DecisionMade` recording the rename. No event is dropped, reordered, or altered in content by
-/// it, and it prints its own line when it fires - but "the event log is untouched" is not true of
-/// a `rigger reset --runs` on the one class of store the migration exists for, so the printed
-/// report says what IS true instead. The migration is deliberately not gated on `--derived`:
+/// WHAT THE COMMAND AROUND IT DOES WRITE TO THE LOG besides the move, stated here because this
+/// function's own report used to promise an untouched log and no longer can: [`cmd_reset`] runs
+/// the one-time spec-09 identity migration before EITHER mode, so on a store still filed under the
+/// legacy basename namespace that migration renames its streams to the minted identity and appends
+/// one `DecisionMade` recording the rename. No event is dropped, reordered, or altered in content
+/// by it, and it prints its own line when it fires - but an untouched log is not what a `rigger
+/// reset --runs` leaves on the one class of store the migration exists for, so the printed report
+/// says what IS true instead. The migration is deliberately not gated on `--derived`:
 /// `reset_runs` reads the run store [`over_the_run_store_at`] opens, scoped by `loc.identity()`,
 /// so skipping it on an unmigrated store would read an empty stream and report a confident prune
 /// of zero dead-run nodes - the silent no-op the migration is there to prevent, moved from one
 /// mode to the other.
 ///
-/// This is pure orchestration over two single authorities: the disposition comes from the
+/// This is pure orchestration over single authorities: the disposition comes from the
 /// run-attribution primitive ([`superseded_graph_nodes`] over `run::run_attribution` +
-/// `run::current_run_id`), and the deletion is the graph-mutation primitive
-/// ([`Projector::prune`]). ONE whole-stream forward read feeds the attribution AND the
+/// `run::current_run_id`), the deletion is the graph-mutation primitive ([`Projector::prune`]),
+/// and the move is the log's own
+/// ([`Store::archive_episodes`](rigger::eventstore::sqlite::Store::archive_episodes)). ONE whole-stream forward read feeds the attribution AND the
 /// node-id lookup (the index-keying contract `run_attribution` documents - a filtered slice
-/// would misattribute); the derived node ids are then handed to the prune.
+/// would misattribute); the derived node ids are then handed to the prune, and the episode move's
+/// cut is read from the same read.
 fn reset_runs(loc: &StoreLocation, selection: &StoreSelection, env: &ResetEnv) -> Res {
     relaunch::print_left_running(&mut relaunch::left_running_lines(&loc.dir));
     // The private pruned copy a rebuild's stopped swap left is a graph file with no other reaper
@@ -950,9 +977,9 @@ fn reset_runs(loc: &StoreLocation, selection: &StoreSelection, env: &ResetEnv) -
         let boundary = superseded_edge_boundary(&events);
 
         let graph = open_graph(loc, &loc.identity()?, selection, "reset --runs")?;
-        // The probe's step lock is held until the close returns, so no `rigger run` starts against
-        // a run this reset is closing; the graph prune below takes no part in
-        // it.
+        // The probe's step lock is held until the close and the episode move return, so no `rigger
+        // run` starts against a run this reset is closing or a log it is moving rows of; the graph
+        // prune below takes no part in it.
         let probe = live_writer_facts(loc, selection, env, &events)?;
         // A driver holding the step lock may be the relaunched one still writing its output.
         if !probe.facts.step_lock_held && relaunch::forget_driver_output(&loc.dir)? {
@@ -962,13 +989,21 @@ fn reset_runs(loc: &StoreLocation, selection: &StoreSelection, env: &ResetEnv) -
             );
         }
         close_landed_units(loc, store, &graph, &events, &probe.facts)?;
+        let moved = match episode_move_refusal(selection, &probe.facts) {
+            Some(refusal) => vec![refusal],
+            None => match runscope::episode_cut(&events) {
+                Some(cut) => move_episodes(loc, cut)?,
+                None => Vec::new(),
+            },
+        };
+        moved.iter().for_each(|line| println!("{line}"));
         std::mem::drop(probe);
         let removed = graph.prune(&drop, boundary)?;
         // Compact the projection file so the prune reclaims DISK, not just rows (spec 46, criterion
         // 3): the deletes free pages inside graph.db that SQLite retains on a freelist, so without
         // a VACUUM the file stays as LARGE on disk as before even though the dead rows are gone.
         // VACUUM reclaims disk ONLY - it changes no query result and gives no query or fold
-        // speedup; it rebuilds only the rebuildable projection and the event log is untouched.
+        // speedup; it rebuilds only the rebuildable projection, never the event log.
         let reclaimed = match graph.compact()? {
             Some(bytes) => format!("reclaimed {bytes} byte(s) on disk"),
             None => format!(
@@ -979,9 +1014,9 @@ fn reset_runs(loc: &StoreLocation, selection: &StoreSelection, env: &ResetEnv) -
         };
         println!(
             "reset --runs: {} from the context graph, then compacted the graph file ({reclaimed}) \
-             - every \
-             lesson, the active run, and every live edge are preserved; this prune deletes no event \
-             from the log. The one thing `rigger reset` writes there is the one-time identity \
+             - every lesson, the active run, and every live edge are preserved. Besides the \
+             episode move, which prints its own lines, this prune deletes no event from the log. \
+             The one other thing `rigger reset` writes there is the one-time identity \
              migration it runs first: on a store still under the legacy basename namespace that \
              renames its streams and records one DecisionMade, and it prints its own line when it \
              does",
@@ -989,6 +1024,66 @@ fn reset_runs(loc: &StoreLocation, selection: &StoreSelection, env: &ResetEnv) -
         );
         Ok(())
     })
+}
+
+/// Why `reset --runs` moves no episode row, or `None` when it may: a server-backed log keeps its
+/// episodes, since the move removes rows of the embedded store's file, and with that store a run
+/// some fact of [`LiveWriterFacts`] shows live keeps them, named by each fact that holds.
+fn episode_move_refusal(selection: &StoreSelection, facts: &LiveWriterFacts) -> Option<String> {
+    if let StoreSelection::Server(_) = selection {
+        return Some(format!(
+            "reset --runs: the episode move removes rows of the event log, a mechanic of the \
+             embedded {RIGGER_DIR}/events.db store, so this server-backed log keeps its episodes"
+        ));
+    }
+    (!facts.driver_dead()).then(|| {
+        format!(
+            "reset --runs: moved no episode row, since a run is live: {}",
+            facts.joined_reasons()
+        )
+    })
+}
+
+/// Move the episodic rows of the run stream below `cut`, the current run's first start
+/// ([`runscope::episode_cut`]), from the log to its [`EPISODE_ARCHIVE`] file
+/// ([`Store::archive_episodes`](rigger::eventstore::sqlite::Store::archive_episodes)), then
+/// reclaim the space the log's file holds free against its size on disk before the move, and
+/// answer the moved line and [`reclamation_lines`]. A move that stops is the error that ends the
+/// reset, naming what it left and that a rerun completes it.
+///
+/// [`EPISODE_ARCHIVE`]: rigger::retention::EPISODE_ARCHIVE
+fn move_episodes(
+    loc: &StoreLocation,
+    cut: rigger::eventstore::Position,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let store = open_sqlite_store(&loc.file("events.db"))?;
+    let before = store.bytes_on_disk();
+    let archived = store
+        .archive_episodes(
+            &loc.file(rigger::retention::EPISODE_ARCHIVE),
+            &loc.identity()?,
+            conductor::STREAM,
+            cut,
+        )
+        .map_err(|e| {
+            format!(
+                "reset --runs: the episode move stopped: {e}. Each due row is in the log, in \
+                 {RIGGER_DIR}/{} or in both, and rerunning the reset once the fault named above \
+                 is cleared completes the move",
+                rigger::retention::EPISODE_ARCHIVE
+            )
+        })?;
+    Ok(std::iter::once(format!(
+        "reset --runs: moved {} of {} episode row(s) of earlier runs to {RIGGER_DIR}/{}",
+        archived.moved,
+        archived.due,
+        rigger::retention::EPISODE_ARCHIVE
+    ))
+    .chain(reclamation_lines(
+        "reset --runs",
+        &store.reclaim_space(before),
+    ))
+    .collect())
 }
 
 /// What a run-closure prune removed, in the one set of words both of its reports use: `rigger
@@ -1462,9 +1557,14 @@ mod tests {
         );
     }
 
-    // --- Spec 107, criterion 16: what `rigger reset --derived` SAYS about the reclamation ---
+    // --- Spec 107, criterion 16, and spec 143: what a reset SAYS about the reclamation ---
 
-    /// The lines [`reclamation_lines`] renders for a hand-built reclamation in the given state.
+    /// The two resets whose reclamation [`reclamation_lines`] renders, each line opening with
+    /// the one the operator ran.
+    const LABELS: [&str; 2] = ["reset --derived", "reset --runs"];
+
+    /// The lines [`reclamation_lines`] renders under `label` for a hand-built reclamation in the
+    /// given state.
     ///
     /// `compaction_ran` and `on_disk_measured` are parameters of their own rather than inferred
     /// from `reclaimed`, as the lines read them rather than inferring them: a file that was not
@@ -1472,17 +1572,21 @@ mod tests {
     /// declined to let land and one over a database with no file are both a rewritten file with
     /// no number.
     fn lines_of(
+        label: &str,
         compaction_ran: bool,
         reclaimed: Option<u64>,
         on_disk_measured: bool,
         failure: Option<&str>,
     ) -> Vec<String> {
-        reclamation_lines(&rigger::eventstore::sqlite::Reclamation {
-            reclaimed_bytes: reclaimed,
-            compaction_ran,
-            on_disk_measured,
-            compaction_error: failure.map(str::to_string),
-        })
+        reclamation_lines(
+            label,
+            &rigger::eventstore::sqlite::Reclamation {
+                reclaimed_bytes: reclaimed,
+                compaction_ran,
+                on_disk_measured,
+                compaction_error: failure.map(str::to_string),
+            },
+        )
     }
 
     /// A compaction that failed AFTER the delete committed is reported, not swallowed into an
@@ -1490,26 +1594,38 @@ mod tests {
     /// the ordering - what the run changed is durable and a re-run is safe and retries.
     #[test]
     fn a_compaction_that_failed_after_the_deletes_is_reported_beside_the_counts() {
-        assert_eq!(
-            lines_of(true, None, true, Some("database or disk is full")),
-            [
-                "reset --derived: the log file could NOT be compacted: database or disk is full",
-                "reset --derived: what this run changed is committed and durable, so re-running \
-                 the command is safe - and it retries the reclamation, because the space this \
-                 run could not reclaim is still free in the file",
-            ]
-        );
+        for label in LABELS {
+            assert_eq!(
+                lines_of(label, true, None, true, Some("database or disk is full")),
+                [
+                    format!(
+                        "{label}: the log file could NOT be compacted: database or disk is full"
+                    ),
+                    format!(
+                        "{label}: what this run changed is committed and durable, so re-running \
+                         the command is safe - and it retries the reclamation, because the space \
+                         this run could not reclaim is still free in the file"
+                    ),
+                ],
+                "{label}"
+            );
+        }
     }
 
     /// A file holding no free page is said to have been left as it stands: zero bytes is the
     /// measurement there, never a rewrite that reclaimed nothing.
     #[test]
     fn a_prune_that_shed_nothing_is_justified_by_this_log_not_by_when_it_was_written() {
-        assert_eq!(
-            lines_of(false, Some(0), true, None),
-            ["reset --derived: the log file holds no reclaimable free page, so it was left as it \
-              stands rather than rewritten to reclaim nothing"]
-        );
+        for label in LABELS {
+            assert_eq!(
+                lines_of(label, false, Some(0), true, None),
+                [format!(
+                    "{label}: the log file holds no reclaimable free page, so it was left as it \
+                     stands rather than rewritten to reclaim nothing"
+                )],
+                "{label}"
+            );
+        }
     }
 
     /// "The file was left alone" is a statement about THE REWRITE, not about the row count: a
@@ -1517,10 +1633,15 @@ mod tests {
     /// file was left as it stands.
     #[test]
     fn a_pass_that_deleted_nothing_but_reclaimed_space_reports_the_reclamation() {
-        assert_eq!(
-            lines_of(true, Some(8192), true, None),
-            ["reset --derived: compacted the log file and reclaimed 8192 byte(s) on disk"]
-        );
+        for label in LABELS {
+            assert_eq!(
+                lines_of(label, true, Some(8192), true, None),
+                [format!(
+                    "{label}: compacted the log file and reclaimed 8192 byte(s) on disk"
+                )],
+                "{label}"
+            );
+        }
     }
 
     /// An unmeasured reclamation has TWO causes, and the lines name only the one they were told
@@ -1528,28 +1649,29 @@ mod tests {
     /// with no file behind it, where there were never bytes on disk to measure.
     #[test]
     fn an_unmeasurable_database_is_not_reported_as_a_checkpoint_a_reader_declined() {
-        assert_eq!(
-            (
-                lines_of(true, None, false, None),
-                lines_of(true, None, true, None)
-            ),
-            (
-                vec![
-                    "reset --derived: compacted the log, which has no file behind it (an \
-                     in-memory or temporary database): there are no bytes on disk to have been \
-                     reclaimed, so the reclamation is unmeasured rather than zero"
-                        .to_string()
-                ],
-                vec![
-                    "reset --derived: compacted the log file, but the freed pages could not be \
-                     folded back into it: a concurrent reader held the write-ahead log through \
-                     the checkpoint's 5 asks 50 ms apart, its bound (TRUNCATE_ATTEMPTS, \
-                     TRUNCATE_BACKOFF), so they land at the next checkpoint and this run \
-                     reclaimed an unmeasured amount"
-                        .to_string()
-                ],
-            )
-        );
+        for label in LABELS {
+            assert_eq!(
+                (
+                    lines_of(label, true, None, false, None),
+                    lines_of(label, true, None, true, None)
+                ),
+                (
+                    vec![format!(
+                        "{label}: compacted the log, which has no file behind it (an in-memory \
+                         or temporary database): there are no bytes on disk to have been \
+                         reclaimed, so the reclamation is unmeasured rather than zero"
+                    )],
+                    vec![format!(
+                        "{label}: compacted the log file, but the freed pages could not be \
+                         folded back into it: a concurrent reader held the write-ahead log \
+                         through the checkpoint's 5 asks 50 ms apart, its bound \
+                         (TRUNCATE_ATTEMPTS, TRUNCATE_BACKOFF), so they land at the next \
+                         checkpoint and this run reclaimed an unmeasured amount"
+                    )],
+                ),
+                "{label}"
+            );
+        }
     }
 
     /// A writer racing `reset --derived`'s clear of the code facts memo can leave it partial, and
@@ -1626,6 +1748,75 @@ mod tests {
             1
         );
         assert_eq!(live_writer_reasons(false, &[], 1).len(), 1);
+    }
+
+    /// Spec 143, IN RESET --RUNS: the episode move is refused by a whole line naming why - a
+    /// server-backed log first, whatever its liveness, then a live run with every reason it is
+    /// live joined by `; ` - and is let through, `None`, exactly when the log is the embedded one
+    /// and nothing drives the run.
+    #[test]
+    fn episode_move_refusal_names_each_reason() {
+        const SERVER: &str = "reset --runs: the episode move removes rows of the event log, a \
+                              mechanic of the embedded .rigger/events.db store, so this \
+                              server-backed log keeps its episodes";
+        let live = |reasons: &str| {
+            Some(format!(
+                "reset --runs: moved no episode row, since a run is live: {reasons}"
+            ))
+        };
+        let facts =
+            |step_lock_held: bool, spawns: &[&str], driver_registrations: usize| LiveWriterFacts {
+                step_lock_held,
+                live_spawns: spawns.iter().map(|id| live_spawn(id, 12, 300)).collect(),
+                driver_registrations,
+            };
+        let server = StoreSelection::Server("esdb://127.0.0.1:2113?tls=false".to_string());
+        let sqlite = StoreSelection::Sqlite;
+        let registration = live_writer_reasons(false, &[], 1).remove(0);
+        let spawn =
+            live_writer_reasons(false, &[live_spawn("a/implementer#0", 12, 300)], 0).remove(0);
+        let cases = [
+            (
+                "server, quiet",
+                &server,
+                facts(false, &[], 0),
+                Some(SERVER.to_string()),
+            ),
+            (
+                "server, live",
+                &server,
+                facts(true, &[], 1),
+                Some(SERVER.to_string()),
+            ),
+            (
+                "sqlite, step lock",
+                &sqlite,
+                facts(true, &[], 0),
+                live(STEP_LOCK_REASON),
+            ),
+            (
+                "sqlite, live spawn",
+                &sqlite,
+                facts(false, &["a/implementer#0"], 0),
+                live(&spawn),
+            ),
+            (
+                "sqlite, registration",
+                &sqlite,
+                facts(false, &[], 1),
+                live(&registration),
+            ),
+            (
+                "sqlite, lock and registration",
+                &sqlite,
+                facts(true, &[], 1),
+                live(&format!("{STEP_LOCK_REASON}; {registration}")),
+            ),
+            ("sqlite, quiet", &sqlite, facts(false, &[], 0), None),
+        ];
+        for (case, selection, facts, expected) in cases {
+            assert_eq!(episode_move_refusal(selection, &facts), expected, "{case}");
+        }
     }
 
     /// A held step lock is named by exactly what it is, and the refusal points at the override -

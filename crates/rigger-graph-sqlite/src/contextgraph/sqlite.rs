@@ -2985,14 +2985,16 @@ fn fold_event(tx: &Transaction, e: &Event, project: &str) -> Result<(), Error> {
         TYPE_FILE_TOUCHED => {
             // De-noise (spec 43): `agent --TOUCHES--> file` is run machinery, not the target
             // project's structure, so this arm is a graph no-op. The FileTouched event stays in
-            // the log (metrics and the run-tree read it); it just no longer projects a KIND_AGENT
+            // the log (metrics and the run-tree read it) until `rigger reset --runs` moves an
+            // earlier run's to the episode archive; it just no longer projects a KIND_AGENT
             // node or a REL_TOUCHES edge. The file's node, when it is one, is created by the code
             // structure folds and by the decisions/findings that GOVERN / are ABOUT it.
         }
         TYPE_GATE_VERDICT => {
             // De-noise (spec 43): a gate is run machinery, not the target project, so this arm is
             // a graph no-op - no KIND_GATE node, no REL_GATED_BY edge. The GateVerdict event stays
-            // in the log, where metrics (per-gate remediation counts) and the run-tree read it.
+            // in the log, where metrics (per-gate remediation counts) and the run-tree read it,
+            // until `rigger reset --runs` moves an earlier run's to the episode archive.
         }
         TYPE_UNIT_STARTED => {
             // De-noise (spec 43): a unit is run machinery, not the target project, so this arm is

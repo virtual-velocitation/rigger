@@ -50,8 +50,9 @@ that feeds that injection:
 
 ### 2.1 The log is the source of truth for knowledge and the tree for structure; the graph is a rebuildable projection
 Every context-management operation - expiry, dedup, consolidation, KG folding - mutates the
-**graph/projection only**, never the knowledge the event log holds. `reset --runs` already
-states this ("the event log is untouched"). The log is the source of truth for KNOWLEDGE: what
+**graph/projection only**, never the knowledge the event log holds. `reset --runs` keeps this:
+its prune touches the graph alone, and its episode move takes only earlier runs' mechanics to
+`.rigger/episodes.db`, so the log keeps every decision, lesson and finding. The log is the source of truth for KNOWLEDGE: what
 the project decided, learned and did. The tree is the source of truth for STRUCTURE: the code
 entities, document concepts and links an ingest extracts from the project's files, of which the
 log keeps one ledger entry per ingested file generation (`GenerationIngested`: the file, its
