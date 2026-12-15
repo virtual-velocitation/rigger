@@ -334,7 +334,7 @@ pub const BESIDE_A_GATE_CHANNEL: &[(&str, &str)] =
 pub fn corrupt_the_store(root: &Path) {
     std::fs::write(
         rigger_file(root, "events.db"),
-        b"not a database, deliberately corrupted",
+        super::fixtures::NOT_A_DATABASE_BYTES,
     )
     .unwrap();
 }

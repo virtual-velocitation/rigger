@@ -8497,6 +8497,8 @@ mod tests {
         let archive = rigger::retention::EPISODE_ARCHIVE;
         write_file(&rigger_dir.join(archive), &[0u8; 40]);
         write_file(&rigger_dir.join(format!("{archive}-wal")), &[0u8; 4]);
+        write_file(&rigger_dir.join(format!("{archive}-shm")), &[0u8; 1]);
+        write_file(&rigger_dir.join(format!("{archive}.bak-1")), &[0u8; 7]);
 
         let (store, backups, episodes) = store_and_backup_bytes(rigger_dir);
 
@@ -8506,11 +8508,15 @@ mod tests {
             "every store file + sidecar, the relaunched driver's output and the keeper output, \
              no backups and no episode archive"
         );
-        assert_eq!(backups, 200 + 20, "every .bak- file, no live store files");
+        assert_eq!(
+            backups,
+            200 + 20 + 7,
+            "every .bak- file, a backup of the episode archive included, no live store files"
+        );
         assert_eq!(
             episodes,
-            40 + 4,
-            "the episode archive and its write-ahead log, outside the store total"
+            40 + 4 + 1,
+            "the episode archive with its -wal and -shm, outside the store total and no backup"
         );
     }
 
@@ -12886,51 +12892,93 @@ mod tests {
 
     /// spec 143, THE READERS: `with_archived_episodes` answers the live read unchanged, opening
     /// no archive and creating none, when that read is empty, when the log is server-backed or
-    /// when no `episodes.db` file stands beside the log; and an `episodes.db` that is no database
-    /// fails the read with an error naming it and how to read the log alone.
+    /// when no `episodes.db` file stands beside the log, a directory at that path included; an
+    /// archive store's run stream rows merge into the live read by position, the live row kept
+    /// where both hold one; and an `episodes.db` that is no database fails the read with an error
+    /// naming it and how to read the log alone.
     #[test]
     fn with_archived_episodes_reads_only_an_archive_file_beside_a_sqlite_log() {
         use crate::test_support::{unreadable_archive, NOT_A_DATABASE, NOT_A_DATABASE_BYTES};
-        let live = || vec![Event::new("Live", b"{}".to_vec())];
+        /// What stands at the archive's path before the read.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Setup {
+            /// Nothing.
+            Absent,
+            /// A file holding [`NOT_A_DATABASE_BYTES`].
+            NotADatabase,
+            /// A directory.
+            Directory,
+            /// A store whose run stream holds `Overlapped` at position 1 and `Archived` at 2.
+            Store,
+        }
+        let live = || {
+            vec![Event {
+                position: 1,
+                ..Event::new("Live", b"{}".to_vec())
+            }]
+        };
         let server = StoreSelection::Server("esdb://localhost:2113".to_string());
-        // (row, the live read, the selection, the archive's bytes, if a file, and the answer:
-        // the types read, or the error with `{archive}` for the archive's path)
+        // (row, the live read, the selection, what stands at the archive's path, and the
+        // answer: the types read, or the error with `{archive}` for the archive's path)
         let cases = [
             (
                 "an empty live read",
                 vec![],
                 &StoreSelection::Sqlite,
-                Some(NOT_A_DATABASE_BYTES),
+                Setup::NotADatabase,
                 Ok(vec![]),
             ),
             (
                 "a server-backed log",
                 live(),
                 &server,
-                Some(NOT_A_DATABASE_BYTES),
+                Setup::NotADatabase,
                 Ok(vec!["Live"]),
             ),
             (
                 "no archive file",
                 live(),
                 &StoreSelection::Sqlite,
-                None,
+                Setup::Absent,
                 Ok(vec!["Live"]),
+            ),
+            (
+                "a directory at the archive's path",
+                live(),
+                &StoreSelection::Sqlite,
+                Setup::Directory,
+                Ok(vec!["Live"]),
+            ),
+            (
+                "an archive store sharing a position with the live read",
+                live(),
+                &StoreSelection::Sqlite,
+                Setup::Store,
+                Ok(vec!["Live", "Archived"]),
             ),
             (
                 "an archive that is no database",
                 live(),
                 &StoreSelection::Sqlite,
-                Some(NOT_A_DATABASE_BYTES),
+                Setup::NotADatabase,
                 Err(unreadable_archive("{archive}", NOT_A_DATABASE)),
             ),
         ];
-        for (case, read, selection, archive_bytes, expected) in cases {
+        for (case, read, selection, setup, expected) in cases {
             let dir = tempfile::tempdir().unwrap();
             let db = dir.path().join("events.db");
             let archive = dir.path().join("episodes.db");
-            if let Some(bytes) = archive_bytes {
-                std::fs::write(&archive, bytes).unwrap();
+            match setup {
+                Setup::Absent => {}
+                Setup::NotADatabase => std::fs::write(&archive, NOT_A_DATABASE_BYTES).unwrap(),
+                Setup::Directory => std::fs::create_dir(&archive).unwrap(),
+                Setup::Store => {
+                    let events = ["Overlapped", "Archived"].map(|t| Event::new(t, b"{}".to_vec()));
+                    open_sqlite_store(archive.to_str().unwrap())
+                        .unwrap()
+                        .append(conductor::STREAM, ExpectedRevision::Any, &events)
+                        .unwrap();
+                }
             }
             let answer = with_archived_episodes(db.to_str().unwrap(), selection, read)
                 .map(|events| events.iter().map(|e| e.type_.clone()).collect::<Vec<_>>())
@@ -12941,7 +12989,7 @@ mod tests {
             assert_eq!(answer, expected, "{case}");
             assert_eq!(
                 archive.exists(),
-                archive_bytes.is_some(),
+                setup != Setup::Absent,
                 "{case}: no archive is created"
             );
             assert!(!db.exists(), "{case}: no log is created");

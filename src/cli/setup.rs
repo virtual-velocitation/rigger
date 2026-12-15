@@ -4286,7 +4286,8 @@ mod tests {
     /// path and the `.gitignore` pattern git reports ignoring it, as written, or `None` for a
     /// path no rule ignores. The scratch fallback's, the playbook pool's, the keeper output's and
     /// the episode archive's rows are built from the constants the code reads for those paths, so
-    /// renaming any of them turns its row red.
+    /// renaming any of the first three turns its row red, and the archive's rows turn red when a
+    /// rename takes the file out of the `.db` class.
     #[test]
     fn a_new_project_ignores_riggers_runtime_files_by_class_and_keeps_its_configuration() {
         let scratch = format!(

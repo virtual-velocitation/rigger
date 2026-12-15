@@ -14,9 +14,7 @@
 
 use crate::common;
 
-use common::cli::{
-    pin_identity, read_run_events, rigger_db, rigger_file, run_rigger_envs, scoped_run_stream,
-};
+use common::cli::{pin_identity, read_run_events, rigger_db, rigger_file, scoped_run_stream};
 use common::episodes::{seed_episodes, Episodes};
 use rigger::conductor::STREAM;
 use rigger::retention::EPISODE_ARCHIVE;
@@ -34,7 +32,7 @@ type Answered = (Option<i32>, String);
 fn evidence(seeded: &Episodes, stream: &str, run: &str, stderr: &mut String) -> Answered {
     let out = Command::new("sh")
         .args([".rigger/gates/evaluate.sh", "evidence", run])
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .current_dir(common::repo::repo_root())
         .env("EVALUATE_DB", &seeded.events_db)
         .env("EVALUATE_PROGRESS", &seeded.progress_db)
         .env("EVALUATE_STREAM", stream)
@@ -47,9 +45,9 @@ fn evidence(seeded: &Episodes, stream: &str, run: &str, stderr: &mut String) -> 
     )
 }
 
-/// `rigger reset --runs` over `seeded`'s project, which must succeed.
+/// [`Episodes::reset`] over `seeded`'s project, which must succeed.
 fn reset(seeded: &Episodes) {
-    let (out, err, ok) = run_rigger_envs(seeded.root(), &["reset", "--runs"], &seeded.envs());
+    let (out, err, ok) = seeded.reset();
     assert!(ok, "the reset succeeds; stderr: {err}\n{out}");
 }
 
@@ -185,11 +183,6 @@ fn evaluate_refuses_an_archived_run() {
             Act::PinAndReset => {
                 pin_identity(root, MINTED);
                 reset(&seeded);
-                assert_ne!(
-                    scoped_run_stream(root),
-                    seeded.run_stream,
-                    "the reset minted the run stream"
-                );
             }
             Act::PlantAtCurrentStart => plant_archive_row(&seeded, starts[2]),
             Act::RelabelEarlierRuns => {

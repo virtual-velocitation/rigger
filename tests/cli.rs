@@ -687,13 +687,14 @@ fn reset_runs_prunes_dead_runs_from_the_graph_keeping_lessons_active_run_and_reu
         );
     }
 
-    // The event log is UNTOUCHED - `rigger peers` (which re-projects the stream, not graph.db)
-    // still surfaces the superseded decision. reset sheds GRAPH noise, it never wipes history.
+    // The log keeps every decision - the episode move takes only earlier runs' episodes - so
+    // `rigger peers` (which re-projects the stream, not graph.db) still surfaces the superseded
+    // decision. reset sheds GRAPH noise, never a decision.
     let (peers, err, ok) = run_rigger(root, &["peers", file]);
     assert!(ok, "peers must succeed after reset; stderr: {err}");
     assert!(
         peers.contains("decision r1-d"),
-        "reset --runs must not wipe the event log - the superseded decision is still in the \
+        "reset --runs keeps every decision in the log - the superseded decision is still in the \
          stream; got: {peers:?}"
     );
 }
@@ -15141,6 +15142,16 @@ fn replay_resolves_a_configured_workdir_from_an_agents_less_owning_root() {
     );
 }
 
+/// Make `root` a git repository whose one commit holds its workflow and agents, the config a
+/// replay `--against HEAD` reads.
+fn commit_the_config(root: &Path) {
+    git_ok(root, &["init", "-q"]);
+    git_ok(root, &["config", "user.email", "t@example.com"]);
+    git_ok(root, &["config", "user.name", "t"]);
+    git_ok(root, &["add", ".rigger/workflow.yml", ".rigger/agents"]);
+    git_ok(root, &["commit", "-q", "-m", "config"]);
+}
+
 /// spec 143, THE READERS ANSWER THE SAME: once `rigger reset --runs` has moved an earlier run's
 /// episodes (its spawn requests and gate verdicts among them) to `.rigger/episodes.db`,
 /// `rigger stats --all` and `rigger replay <that run>` read the archive beside the log and answer
@@ -15162,11 +15173,7 @@ fn stats_and_replay_answer_the_same() {
         "the --fresh run starts a run of its own"
     );
 
-    git_ok(root, &["init", "-q"]);
-    git_ok(root, &["config", "user.email", "t@example.com"]);
-    git_ok(root, &["config", "user.name", "t"]);
-    git_ok(root, &["add", ".rigger/workflow.yml", ".rigger/agents"]);
-    git_ok(root, &["commit", "-q", "-m", "config"]);
+    commit_the_config(root);
 
     // An empty registry: no driver is registered, so the move is not refused as live.
     let state = tempfile::tempdir().expect("create an empty state home");

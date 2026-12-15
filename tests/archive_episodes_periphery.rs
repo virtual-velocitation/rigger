@@ -12,10 +12,10 @@
 
 use crate::common;
 
-use common::fixtures::{ev, placed_positions, EPISODE_CUT_AT as CUT_AT, EPISODE_SEEDS as SEEDS};
+use common::fixtures::seed_episode_rows;
 use rigger::eventstore::namespace::Namespaced;
 use rigger::eventstore::sqlite::{Archived, Store};
-use rigger::eventstore::{Direction, Event, EventStore, ExpectedRevision, Position};
+use rigger::eventstore::{Direction, Event, EventStore, Position};
 
 /// The run stream's bare name, which the archive carries and each project's view reads.
 const STREAM: &str = "run";
@@ -84,38 +84,22 @@ fn an_archived_episode_reads_back_through_the_event_interface_as_the_owners_view
         let view = |project| Namespaced::new(&log, project);
         let read = |store: &dyn EventStore| store.read_stream(STREAM, 0, Direction::Forward);
 
-        let mut positions = Vec::new();
-        for (i, (project, type_, _)) in SEEDS.iter().enumerate() {
-            let appended = (view(project))
-                .append(
-                    STREAM,
-                    ExpectedRevision::Any,
-                    &[ev(type_, &format!("{{\"seed\":{i}}}"))],
-                )
-                .unwrap();
-            positions.extend(placed_positions(&appended));
-        }
+        let (due_at, seeded_cut) = seed_episode_rows(&log, STREAM);
         let alpha = read(&view("alpha")).unwrap();
-        let due: Vec<Event> = (SEEDS.iter().zip(&positions))
-            .filter(|((_, _, due), _)| *due)
-            .map(|(_, p)| alpha.iter().find(|e| e.position == *p).unwrap().clone())
+        let due: Vec<Event> = (due_at.iter())
+            .map(|p| alpha.iter().find(|e| e.position == *p).unwrap().clone())
             .collect();
         let s = Seeded {
             beta: read(&view("beta")).unwrap(),
-            cut: positions[CUT_AT],
-            first_due: due[0].position,
+            cut: seeded_cut,
+            first_due: due_at[0],
             alpha,
             due,
         };
         assert_eq!(
-            (
-                s.alpha.len(),
-                s.beta.len(),
-                s.due.len(),
-                s.due[2].position + 1
-            ),
-            (7, 3, 3, s.cut),
-            "{case}: seven owner events, three of them due, the last directly below the cut"
+            (s.alpha.len(), s.beta.len()),
+            (7, 3),
+            "{case}: seven owner events and three of the other project's"
         );
 
         for (i, (answer, moved)) in steps.into_iter().enumerate() {

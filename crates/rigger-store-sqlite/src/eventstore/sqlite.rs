@@ -2761,11 +2761,11 @@ mod tests {
             Some(rows)
         }
 
-        /// An archive row no move wrote, at `position` and `revision`, its id `foreign`.
-        fn foreign(&self, position: i64, revision: i64) -> Row {
+        /// An archive row no move wrote, at `position` and `revision`, its id `id`.
+        fn foreign(&self, position: i64, id: &str, revision: i64) -> Row {
             let mut row = self.archived(&[], None).unwrap()[0].clone();
             row.0 = position;
-            row.3 = "foreign".to_string();
+            row.3 = id.to_string();
             row.8 = revision;
             row
         }
@@ -2806,12 +2806,12 @@ mod tests {
     /// stream rows below the cut to the archive file under the bare stream name, each once, and
     /// whatever stops it leaves each due row in the log, in the archive or in both, the archive
     /// never left attached. An archive row the move did not write at a due row's position or
-    /// revision keeps that due row in the log. Kept types, rows at or above the cut and another
-    /// project's run stream stay in the log.
+    /// revision keeps that due row in the log, the due row's own id at another position included.
+    /// Kept types, rows at or above the cut and another project's run stream stay in the log, a
+    /// kept row the archive holds a copy of included.
     #[test]
     fn archive_episodes_moves_each_due_row_once() {
-        use crate::eventstore::namespace::Namespaced;
-        use crate::test_support::{EPISODE_CUT_AT as CUT_AT, EPISODE_SEEDS as SEEDS};
+        use crate::test_support::seed_episode_rows;
 
         let moved_all: MoveStep = MoveStep {
             first: |_| {},
@@ -2831,7 +2831,7 @@ mod tests {
             archive: |m| m.archived(&[], None),
         };
         // (case, the cut the move is handed, the steps in order)
-        let cases: [MoveCase; 7] = [
+        let cases: [MoveCase; 8] = [
             ("a fresh move", |m| m.cut, vec![moved_all]),
             (
                 "a rerun changes neither file",
@@ -2871,7 +2871,7 @@ mod tests {
                 "an archive row at a due position with another id",
                 |m| m.cut,
                 vec![MoveStep {
-                    first: |m| m.plant(m.foreign(m.first_due as i64, 1000)),
+                    first: |m| m.plant(m.foreign(m.first_due as i64, "foreign", 1000)),
                     answer: |m| {
                         Ok(Archived {
                             moved: m.due.len() - 1,
@@ -2882,16 +2882,16 @@ mod tests {
                     archive: |m| {
                         m.archived(
                             &[m.first_due as i64],
-                            Some(m.foreign(m.first_due as i64, 1000)),
+                            Some(m.foreign(m.first_due as i64, "foreign", 1000)),
                         )
                     },
                 }],
             ),
             (
-                "an archive row at a due row's revision with another position",
+                "an archive row at a due row's revision with its id and another position",
                 |m| m.cut,
                 vec![MoveStep {
-                    first: |m| m.plant(m.foreign(1_000_000, m.due[0].8)),
+                    first: |m| m.plant(m.foreign(1_000_000, &m.due[0].3, m.due[0].8)),
                     answer: |m| {
                         Ok(Archived {
                             moved: m.due.len() - 1,
@@ -2902,9 +2902,18 @@ mod tests {
                     archive: |m| {
                         m.archived(
                             &[m.first_due as i64],
-                            Some(m.foreign(1_000_000, m.due[0].8)),
+                            Some(m.foreign(1_000_000, &m.due[0].3, m.due[0].8)),
                         )
                     },
+                }],
+            ),
+            (
+                "an archive row copying a kept row below the cut",
+                |m| m.cut,
+                vec![MoveStep {
+                    first: |m| m.plant(m.before[0].clone()),
+                    archive: |m| m.archived(&[], Some(m.before[0].clone())),
+                    ..moved_all
                 }],
             ),
             (
@@ -2937,31 +2946,19 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let log = dir.path().join("events.db");
             let s = Store::open(log.to_str().unwrap()).unwrap();
-            let mut positions = Vec::new();
-            for (i, (project, type_, _)) in SEEDS.iter().enumerate() {
-                let stream = format!("{}run", Namespaced::prefix_for(project));
-                let event = Event::new(*type_, format!("{{\"seed\":{i}}}").into_bytes());
-                let appended = s.append(&stream, ExpectedRevision::Any, &[event]).unwrap();
-                positions.push(appended.last().unwrap() as i64);
-            }
+            let (due_at, seeded_cut) = seed_episode_rows(&s, "run");
             let before = rows_of(&log);
-            let due: Vec<Row> = (SEEDS.iter().zip(&positions))
-                .filter(|((_, _, due), _)| *due)
-                .map(|(_, p)| before.iter().find(|r| r.0 == *p).unwrap().clone())
+            let due: Vec<Row> = (due_at.iter())
+                .map(|p| before.iter().find(|r| r.0 == *p as i64).unwrap().clone())
                 .collect();
             let m = Moving {
                 archive: dir.path().join("episodes.db"),
                 log,
-                first_due: due[0].0 as Position,
-                cut: positions[CUT_AT] as Position,
+                first_due: due_at[0],
+                cut: seeded_cut,
                 before,
                 due,
             };
-            assert_eq!(
-                (m.due.len(), m.due[2].0 + 1),
-                (3, m.cut as i64),
-                "{case}: three rows seeded due, the last directly below the cut"
-            );
             for (i, step) in steps.iter().enumerate() {
                 (step.first)(&m);
                 let answer = s

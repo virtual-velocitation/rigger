@@ -1557,10 +1557,14 @@ mod tests {
         );
     }
 
-    // --- Spec 107, criterion 16: what `rigger reset --derived` SAYS about the reclamation ---
+    // --- Spec 107, criterion 16, and spec 143: what a reset SAYS about the reclamation ---
 
-    /// The lines [`reclamation_lines`] renders under `reset --derived` for a hand-built
-    /// reclamation in the given state.
+    /// The two resets whose reclamation [`reclamation_lines`] renders, each line opening with
+    /// the one the operator ran.
+    const LABELS: [&str; 2] = ["reset --derived", "reset --runs"];
+
+    /// The lines [`reclamation_lines`] renders under `label` for a hand-built reclamation in the
+    /// given state.
     ///
     /// `compaction_ran` and `on_disk_measured` are parameters of their own rather than inferred
     /// from `reclaimed`, as the lines read them rather than inferring them: a file that was not
@@ -1568,13 +1572,14 @@ mod tests {
     /// declined to let land and one over a database with no file are both a rewritten file with
     /// no number.
     fn lines_of(
+        label: &str,
         compaction_ran: bool,
         reclaimed: Option<u64>,
         on_disk_measured: bool,
         failure: Option<&str>,
     ) -> Vec<String> {
         reclamation_lines(
-            "reset --derived",
+            label,
             &rigger::eventstore::sqlite::Reclamation {
                 reclaimed_bytes: reclaimed,
                 compaction_ran,
@@ -1589,26 +1594,38 @@ mod tests {
     /// the ordering - what the run changed is durable and a re-run is safe and retries.
     #[test]
     fn a_compaction_that_failed_after_the_deletes_is_reported_beside_the_counts() {
-        assert_eq!(
-            lines_of(true, None, true, Some("database or disk is full")),
-            [
-                "reset --derived: the log file could NOT be compacted: database or disk is full",
-                "reset --derived: what this run changed is committed and durable, so re-running \
-                 the command is safe - and it retries the reclamation, because the space this \
-                 run could not reclaim is still free in the file",
-            ]
-        );
+        for label in LABELS {
+            assert_eq!(
+                lines_of(label, true, None, true, Some("database or disk is full")),
+                [
+                    format!(
+                        "{label}: the log file could NOT be compacted: database or disk is full"
+                    ),
+                    format!(
+                        "{label}: what this run changed is committed and durable, so re-running \
+                         the command is safe - and it retries the reclamation, because the space \
+                         this run could not reclaim is still free in the file"
+                    ),
+                ],
+                "{label}"
+            );
+        }
     }
 
     /// A file holding no free page is said to have been left as it stands: zero bytes is the
     /// measurement there, never a rewrite that reclaimed nothing.
     #[test]
     fn a_prune_that_shed_nothing_is_justified_by_this_log_not_by_when_it_was_written() {
-        assert_eq!(
-            lines_of(false, Some(0), true, None),
-            ["reset --derived: the log file holds no reclaimable free page, so it was left as it \
-              stands rather than rewritten to reclaim nothing"]
-        );
+        for label in LABELS {
+            assert_eq!(
+                lines_of(label, false, Some(0), true, None),
+                [format!(
+                    "{label}: the log file holds no reclaimable free page, so it was left as it \
+                     stands rather than rewritten to reclaim nothing"
+                )],
+                "{label}"
+            );
+        }
     }
 
     /// "The file was left alone" is a statement about THE REWRITE, not about the row count: a
@@ -1616,10 +1633,15 @@ mod tests {
     /// file was left as it stands.
     #[test]
     fn a_pass_that_deleted_nothing_but_reclaimed_space_reports_the_reclamation() {
-        assert_eq!(
-            lines_of(true, Some(8192), true, None),
-            ["reset --derived: compacted the log file and reclaimed 8192 byte(s) on disk"]
-        );
+        for label in LABELS {
+            assert_eq!(
+                lines_of(label, true, Some(8192), true, None),
+                [format!(
+                    "{label}: compacted the log file and reclaimed 8192 byte(s) on disk"
+                )],
+                "{label}"
+            );
+        }
     }
 
     /// An unmeasured reclamation has TWO causes, and the lines name only the one they were told
@@ -1627,28 +1649,29 @@ mod tests {
     /// with no file behind it, where there were never bytes on disk to measure.
     #[test]
     fn an_unmeasurable_database_is_not_reported_as_a_checkpoint_a_reader_declined() {
-        assert_eq!(
-            (
-                lines_of(true, None, false, None),
-                lines_of(true, None, true, None)
-            ),
-            (
-                vec![
-                    "reset --derived: compacted the log, which has no file behind it (an \
-                     in-memory or temporary database): there are no bytes on disk to have been \
-                     reclaimed, so the reclamation is unmeasured rather than zero"
-                        .to_string()
-                ],
-                vec![
-                    "reset --derived: compacted the log file, but the freed pages could not be \
-                     folded back into it: a concurrent reader held the write-ahead log through \
-                     the checkpoint's 5 asks 50 ms apart, its bound (TRUNCATE_ATTEMPTS, \
-                     TRUNCATE_BACKOFF), so they land at the next checkpoint and this run \
-                     reclaimed an unmeasured amount"
-                        .to_string()
-                ],
-            )
-        );
+        for label in LABELS {
+            assert_eq!(
+                (
+                    lines_of(label, true, None, false, None),
+                    lines_of(label, true, None, true, None)
+                ),
+                (
+                    vec![format!(
+                        "{label}: compacted the log, which has no file behind it (an in-memory \
+                         or temporary database): there are no bytes on disk to have been \
+                         reclaimed, so the reclamation is unmeasured rather than zero"
+                    )],
+                    vec![format!(
+                        "{label}: compacted the log file, but the freed pages could not be \
+                         folded back into it: a concurrent reader held the write-ahead log \
+                         through the checkpoint's 5 asks 50 ms apart, its bound \
+                         (TRUNCATE_ATTEMPTS, TRUNCATE_BACKOFF), so they land at the next \
+                         checkpoint and this run reclaimed an unmeasured amount"
+                    )],
+                ),
+                "{label}"
+            );
+        }
     }
 
     /// A writer racing `reset --derived`'s clear of the code facts memo can leave it partial, and

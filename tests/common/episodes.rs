@@ -7,9 +7,12 @@
 //! reading a move's report compares against.
 
 use super::cli::{
-    real_result_body, rigger_file, run_stream_identity, seed_a_supervisor_beat, seed_run_events,
-    temp_project,
+    real_result_body, rigger_file, run_rigger_envs, scoped_run_stream, seed_a_supervisor_beat,
+    seed_run_events, temp_project,
 };
+use rigger::contextgraph::TYPE_DECISION_MADE;
+use rigger::run::TYPE_RUN_STARTED;
+use rigger::spawn::{TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT};
 use std::path::{Path, PathBuf};
 
 /// The ids of the two runs before the current one, in the order they started.
@@ -46,6 +49,11 @@ impl Episodes {
             "XDG_STATE_HOME",
             self.state.path().to_str().expect("a utf-8 state path"),
         )]
+    }
+
+    /// `rigger reset --runs` over the project under [`Episodes::envs`]: (stdout, stderr, success).
+    pub fn reset(&self) -> (String, String, bool) {
+        run_rigger_envs(self.root(), &["reset", "--runs"], &self.envs())
     }
 }
 
@@ -86,18 +94,18 @@ pub fn seed_episodes() -> Episodes {
     const OVER_A_PAGE: usize = 6_000;
     let project = temp_project();
     let root = project.path();
-    let mut rows: Vec<(String, String)> = Vec::new();
+    let mut rows: Vec<(&str, String)> = Vec::new();
     let mut part = |start: Option<&str>, name: &str, prompt: usize| {
         if let Some(run) = start {
-            rows.push(("RunStarted".into(), run_started(run)));
+            rows.push((TYPE_RUN_STARTED, run_started(run)));
         }
         rows.push((
-            "SpawnRequested".into(),
+            TYPE_SPAWN_REQUESTED,
             spawn_requested(&format!("{name}/a#0"), prompt),
         ));
-        rows.push(("DecisionMade".into(), decision(&format!("d-{name}"))));
+        rows.push((TYPE_DECISION_MADE, decision(&format!("d-{name}"))));
         rows.push((
-            "SpawnRequested".into(),
+            TYPE_SPAWN_REQUESTED,
             spawn_requested(&format!("{name}/b#0"), prompt),
         ));
     };
@@ -108,22 +116,18 @@ pub fn seed_episodes() -> Episodes {
     part(Some(CURRENT_RUN), CURRENT_RUN, 10);
     for spawn in ["a", "b"] {
         rows.push((
-            "SpawnResult".into(),
+            TYPE_SPAWN_RESULT,
             real_result_body(&format!("{CURRENT_RUN}/{spawn}#0")),
         ));
     }
-    let rows: Vec<(&str, &str)> = rows.iter().map(|(t, b)| (t.as_str(), b.as_str())).collect();
+    let rows: Vec<(&str, &str)> = rows.iter().map(|(t, b)| (*t, b.as_str())).collect();
     seed_run_events(root, &rows);
     seed_a_supervisor_beat(root);
     Episodes {
         state: tempfile::tempdir().expect("create an empty state home"),
         events_db: rigger_file(root, "events.db"),
         progress_db: rigger_file(root, "progress.db"),
-        run_stream: format!(
-            "{}{}",
-            rigger::eventstore::namespace::Namespaced::prefix_for(&run_stream_identity(root)),
-            rigger::conductor::STREAM
-        ),
+        run_stream: scoped_run_stream(root),
         earlier_runs: EARLIER_RUNS.map(String::from),
         current_run: CURRENT_RUN.to_string(),
         project,

@@ -1,7 +1,7 @@
 //! `rigger reset --runs` moves earlier runs' episodes out of the log (spec 143, RESET --RUNS
 //! MOVES WHEN NO DRIVER IS ALIVE).
 //!
-//! The problem: a run's mechanics (its spawn requests, gate verdicts, progress) are read by no
+//! The problem: a run's mechanics (its spawn requests, gate verdicts and the like) are read by no
 //! fold once the run is over, yet they stay in `.rigger/events.db` for ever and grow it run on run.
 //! With no driver alive, `reset --runs` moves every episodic row below the current run's first
 //! start to `.rigger/episodes.db` and reclaims the space they held, keeping every other row of
@@ -10,13 +10,18 @@
 //!
 //! These drive the COMPILED binary over the project [`common::episodes::seed_episodes`] seeds,
 //! since the contract is the log and the files the operator is left with. The operator is told
-//! where the episodes went in the usage text and the two committed skills
-//! ([`the_docs_name_the_episode_archive`], spec 143, THE OPERATOR IS TOLD).
+//! where the episodes went, and the skills what the move costs and what reads the archive, in the
+//! usage text and the two committed skills ([`the_docs_name_the_episode_archive`], spec 143, THE
+//! OPERATOR IS TOLD).
 
 use crate::common;
 
-use common::cli::{hold_step_lock, read_run_events, rigger_file, run_rigger_envs};
+use common::cli::{
+    hold_step_lock, read_run_events, refusal_line, rigger_db, rigger_file, run_rigger_envs,
+};
 use common::episodes::{moved, seed_episodes, Episodes};
+use rigger::retention::EPISODE_ARCHIVE;
+use rigger::run::TYPE_RUN_STARTED;
 
 /// The prune's own line with every digit run masked as `#` ([`masked`]).
 const PRUNE: &str = "reset --runs: pruned # dead-run node(s) and reclaimed # superseded edge(s) \
@@ -44,12 +49,18 @@ const NOTHING_TO_RECLAIM: &str = "reset --runs: the log file holds no reclaimabl
 const LIVE: &str = "reset --runs: moved no episode row, since a run is live: a `rigger run` is \
                     running right now (it holds .rigger/step.lock)";
 
-/// The stopped line's words either side of the store's own error.
-const STOPPED: (&str, &str) = (
-    "rigger: reset --runs: the episode move stopped: ",
-    ". Each due row is in the log, in .rigger/episodes.db or in both, and rerunning the reset \
-     once the fault named above is cleared completes the move",
-);
+/// The line a move that could not open the archive at `archive` ends stderr with: the store's own
+/// error for that path between the stopped line's words.
+fn stopped_line(archive: &std::path::Path) -> String {
+    let fault = rigger::eventstore::sqlite::Store::open(archive.to_str().unwrap())
+        .err()
+        .expect("the archive path opens no store");
+    refusal_line(&format!(
+        "reset --runs: the episode move stopped: {fault}. Each due row is in the log, in \
+         .rigger/episodes.db or in both, and rerunning the reset once the fault named above is \
+         cleared completes the move"
+    ))
+}
 
 /// `line` with every run of ASCII digits replaced by one `#`.
 fn masked(line: &str) -> String {
@@ -83,7 +94,7 @@ fn kept_rows(root: &std::path::Path, seeded: &Episodes) -> Vec<Row> {
     let cut = read_run_events(root)
         .into_iter()
         .find(|e| {
-            e.type_ == "RunStarted"
+            e.type_ == TYPE_RUN_STARTED
                 && e.decode::<rigger::run::RunStarted>().map(|r| r.run)
                     == Some(seeded.current_run.clone())
         })
@@ -108,6 +119,8 @@ enum Around {
     StepLock,
     /// `.rigger/episodes.db` is a directory, so the move cannot open it.
     ArchiveIsADirectory,
+    /// The log holds no `RunStarted`, so it has no cut and nothing is due.
+    NoRun,
 }
 
 /// What the log is left holding.
@@ -134,7 +147,7 @@ type Case = (
 
 #[test]
 fn reset_runs_moves_earlier_runs_episodes() {
-    let cases: [Case; 4] = [
+    let cases: [Case; 5] = [
         (
             "first reset",
             Around::Quiet,
@@ -171,11 +184,20 @@ fn reset_runs_moves_earlier_runs_episodes() {
             Log::Unchanged,
             false,
         ),
+        (
+            "a log with no run started",
+            Around::NoRun,
+            vec![PRUNE],
+            None,
+            true,
+            Log::Unchanged,
+            false,
+        ),
     ];
     for (case, around, stdout, moved_all, ok, log, archive_file) in cases {
         let seeded = seed_episodes();
         let root = seeded.root();
-        let archive = rigger_file(root, "episodes.db");
+        let archive = rigger_file(root, EPISODE_ARCHIVE);
         let due = kept_rows(root, &seeded)
             .len()
             .abs_diff(log_rows(root).len());
@@ -184,16 +206,21 @@ fn reset_runs_moves_earlier_runs_episodes() {
             "{case}: the episodic rows seeded below the cut, two spawn requests in each of the \
              prelude and the two earlier runs"
         );
-        let reset = || run_rigger_envs(root, &["reset", "--runs"], &seeded.envs());
         let _lock = match around {
             Around::StepLock => Some(hold_step_lock(root)),
             Around::Rerun => {
-                let (out, err, ok) = reset();
+                let (out, err, ok) = seeded.reset();
                 assert!(ok, "{case}: the first reset succeeds; stderr: {err}\n{out}");
                 None
             }
             Around::ArchiveIsADirectory => {
                 std::fs::create_dir(&archive).unwrap();
+                None
+            }
+            Around::NoRun => {
+                rigger_db(root, "events.db")
+                    .execute("DELETE FROM events WHERE type = ?1", [TYPE_RUN_STARTED])
+                    .unwrap();
                 None
             }
             Around::Quiet => None,
@@ -204,7 +231,7 @@ fn reset_runs_moves_earlier_runs_episodes() {
             Log::Unchanged => before.clone(),
         };
 
-        let (out, err, exited_ok) = reset();
+        let (out, err, exited_ok) = seeded.reset();
 
         let lines: Vec<&str> = out.lines().collect();
         assert_eq!(
@@ -228,9 +255,9 @@ fn reset_runs_moves_earlier_runs_episodes() {
         }
         assert_eq!(exited_ok, ok, "{case}: exit status; stderr: {err}");
         if !ok {
-            let stopped = err.lines().last().unwrap_or_default();
-            assert!(
-                stopped.starts_with(STOPPED.0) && stopped.ends_with(STOPPED.1),
+            assert_eq!(
+                err.lines().last(),
+                Some(stopped_line(&archive).as_str()),
                 "{case}: the stopped line ends stderr; stderr: {err}"
             );
         }
@@ -255,7 +282,7 @@ fn reset_runs_keeps_a_server_logs_episodes() {
             (
                 out.lines().map(masked).collect::<Vec<_>>(),
                 ok,
-                rigger_file(root, "episodes.db").exists()
+                rigger_file(root, EPISODE_ARCHIVE).exists()
             ),
             (
                 vec![
@@ -280,37 +307,53 @@ const HELP_MOVE: &str = "With no driver alive, on the embedded store, it moves t
                          it, with its -wal and -shm, once you no longer want those runs' \
                          mechanics.";
 
-/// The sentence the reset-store skill's `rigger reset --runs` bullet says of the move.
-const RESET_STORE_MOVE: &str = "With no driver alive, on the embedded sqlite store, it also moves \
-                                the event log's episodic rows of every run before the current one \
-                                (spawn requests, gate verdicts, progress and the rest of a run's \
-                                mechanics) from `events.db` to `.rigger/episodes.db` and reclaims \
-                                the space they held; a server-backed log keeps its episodes, and \
-                                with a run live the reset moves none and says why.";
+/// The clause both skills say the move in, each going on in its own words.
+const MOVE: &str =
+    "With no driver alive, on the embedded sqlite store, `rigger reset --runs` also \
+                    moves the event log's episodic rows of every run before the current one (spawn \
+                    requests, gate verdicts and the rest of a run's mechanics) from `events.db` to \
+                    `.rigger/episodes.db` and reclaims the space they held";
+
+/// The sentence both skills say what the move costs in, after the move's.
+const MOVE_COST: &str = "The move needs about twice the moved rows' size free on disk, for the \
+                         archive and its write-ahead log, and the reclamation after it is the \
+                         rewrite of `events.db` that `rigger reset --derived` runs, at the cost in \
+                         memory and disk the using-rigger skill names under WHAT IT COSTS TO RUN.";
+
+/// What the reset-store skill's `rigger reset --runs` bullet says of the move and its cost.
+fn reset_store_move() -> String {
+    format!(
+        "{MOVE}; a server-backed log keeps its episodes, and with a run live the reset moves none \
+         and says why. {MOVE_COST}"
+    )
+}
 
 /// The reset-store skill's store-list bullet for the archive, whole.
 const ARCHIVE_BULLET: &str = "- `episodes.db` - the episode archive: the mechanics of the runs \
                               before the current one, which `rigger reset --runs` moved there out \
                               of `events.db`. Nothing in rigger deletes it: once you no longer \
                               want those runs' mechanics, delete it whole, `episodes.db` with its \
-                              `episodes.db-wal` and `episodes.db-shm`. It is valid only beside \
+                              `episodes.db-wal` and `episodes.db-shm`; `rigger replay` and `rigger \
+                              stats --all` read those runs' mechanics from it, and once it is \
+                              deleted they read `events.db` alone. It is valid only beside \
                               the log that wrote it: whoever deletes `events.db` deletes it too, \
                               and whoever restores `events.db` from a backup first moves \
                               `episodes.db`, `episodes.db-wal` and `episodes.db-shm` aside.";
 
-/// The sentence the using-rigger skill's graph-hygiene section says of the move.
-const USING_MOVE: &str = "With no driver alive, on the embedded store, `rigger reset --runs` also \
-                          moves the event log's episodic rows of every run before the current one \
-                          (its spawn requests, gate verdicts, progress and the rest of a run's \
-                          mechanics) to `.rigger/episodes.db` and reclaims the space they held in \
-                          events.db; rigger never deletes that archive, so delete it, with its \
-                          -wal and -shm, once you no longer want those runs' mechanics.";
+/// What the using-rigger skill's graph-hygiene section says of the move and its cost.
+fn using_move() -> String {
+    format!(
+        "{MOVE}; rigger never deletes that archive, so delete it, with its -wal and -shm, once you \
+         no longer want those runs' mechanics. {MOVE_COST}"
+    )
+}
 
 /// The operator is told where the episodes went: `rigger --help`'s `reset --runs` entry, the
 /// committed `rigger-reset-store` skill and the committed `using-rigger` skill each name
-/// `.rigger/episodes.db` in the sentence saying the move, and the reset-store skill's store list
-/// carries the archive's bullet, saying to delete it whole and to move it aside when restoring
-/// `events.db`. The skills are read from the bytes an operator opens, with no render in the loop.
+/// `.rigger/` and [`EPISODE_ARCHIVE`] in the sentence saying the move, each skill then says what
+/// the move costs, and the reset-store skill's store list carries the archive's bullet, saying to
+/// delete it whole, what reads it, and to move it aside when restoring `events.db`. The skills are
+/// read from the bytes an operator opens, with no render in the loop.
 #[test]
 fn the_docs_name_the_episode_archive() {
     let dir = common::cli::temp_project();
@@ -318,23 +361,25 @@ fn the_docs_name_the_episode_archive() {
         common::cli::usage_entry_lines(dir.path(), "rigger reset --runs", "rigger reset --derived");
     let reset_store = common::repo::repo_text("skills/rigger-reset-store/SKILL.md");
     let using = common::repo::repo_text("skills/using-rigger/SKILL.md");
-    let surfaces: [(&str, String, &str); 3] = [
+    let archive = format!(".rigger/{EPISODE_ARCHIVE}");
+    let surfaces: [(&str, String, String); 3] = [
         (
             "rigger --help's reset --runs entry",
             entry.join(" "),
-            HELP_MOVE,
+            HELP_MOVE.to_string(),
         ),
         (
             "the reset-store skill",
             reset_store.clone(),
-            RESET_STORE_MOVE,
+            reset_store_move(),
         ),
-        ("the using-rigger skill", using, USING_MOVE),
+        ("the using-rigger skill", using, using_move()),
     ];
     for (surface, text, sentence) in surfaces {
-        assert!(
-            text.contains(sentence),
-            "{surface} says the move to .rigger/episodes.db ({sentence:?}); got {text:?}"
+        assert_eq!(
+            (text.contains(&sentence), sentence.contains(&archive)),
+            (true, true),
+            "{surface} says the move to {archive} ({sentence:?}); got {text:?}"
         );
     }
     assert_eq!(
@@ -347,7 +392,7 @@ fn the_docs_name_the_episode_archive() {
         ),
         (true, vec![ARCHIVE_BULLET]),
         "rigger --help succeeds, and the reset-store skill's one line naming the archive's file is \
-         its store-list bullet, saying to delete it whole and to move it aside when restoring \
-         events.db"
+         its store-list bullet, saying to delete it whole, what reads it, and to move it aside when \
+         restoring events.db"
     );
 }
