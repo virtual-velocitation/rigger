@@ -199,13 +199,14 @@ impl RunCtx<'_> {
     }
 
     /// The shared gate build cache's DIR and guard-lock PATH (spec 77 criterion 5, BOUNDED
-    /// SHARED CACHE), named as `src/cli/hygiene.rs`'s `reset_build_cache` and its
-    /// `reclaim_shared_build_cache` name theirs ([`worktree::shared_build_cache_guard_path`] plus
-    /// the shared [`worktree::SHARED_BUILD_CACHE_NAME`] constant, the ONE naming authority for
-    /// each). The two pairs agree only where the store's owning root is spelled physically: reset
-    /// keys its root on the owner's spelling and this pair on [`scratch_key`]'s physical main
-    /// checkout, so where the owner's spelling is not physical, `rigger reset --build-cache` does
-    /// not reclaim the cache a gate build here uses. Both derived from ONE
+    /// SHARED CACHE), named as `reset_build_cache` (`src/cli/hygiene.rs`) and
+    /// `reclaim_shared_build_cache` (`src/cli/mod.rs`) name theirs
+    /// ([`worktree::shared_build_cache_guard_path`] plus the shared
+    /// [`worktree::SHARED_BUILD_CACHE_NAME`] constant, the ONE naming authority for each). The two
+    /// pairs agree only where the store's owning root is spelled physically: reset keys its root
+    /// on the owner's spelling and this pair on [`scratch_key`]'s physical main checkout, so where
+    /// the owner's spelling is not physical, `rigger reset --build-cache` does not reclaim the
+    /// cache a gate build here uses. Both derived from ONE
     /// [`scratch_root_of`] call, just like [`build_env`] (Self::build_env)
     /// and [`build_budget`](Self::build_budget) - never a second, independently-spelled copy.
     /// Returned together (not as two separate methods) so a caller can never thread one
