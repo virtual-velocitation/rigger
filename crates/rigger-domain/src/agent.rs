@@ -846,6 +846,26 @@ mod tests {
         }
     }
 
+    /// THE SESSION WORKS IN THE CHECKOUT WHEN IT HAS NO UNIT TREE (spec 160): a spawn's working
+    /// directory is its unit tree, `dir`, and the run's checkout when `dir` is empty, and empty
+    /// when both are.
+    #[test]
+    fn working_dir_is_the_dir_else_the_checkout() {
+        let rows = [
+            ("a unit tree beside a checkout", "/t", "/r", "/t"),
+            ("no unit tree, a checkout", "", "/r", "/r"),
+            ("neither", "", "", ""),
+        ];
+        for (name, dir, checkout, want) in rows {
+            let opts = SpawnOpts {
+                dir: dir.into(),
+                checkout: checkout.into(),
+                ..SpawnOpts::new(test_spawn_host())
+            };
+            assert_eq!(opts.working_dir(), want, "{name}");
+        }
+    }
+
     /// THE INTERRUPTED MARK (spec 105): the error a launch the host closed `interrupted` returns
     /// keeps its class at the head, and stripped it reads as its message alone.
     #[test]

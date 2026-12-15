@@ -3403,6 +3403,44 @@ mod tests {
         assert_eq!(cwd, want, "child ran in the spawn's dir");
     }
 
+    /// THE SESSION WORKS IN THE CHECKOUT WHEN IT HAS NO UNIT TREE (spec 160): a launch whose
+    /// `dir` is empty starts its child in the run's `checkout`, and the write guard's first root
+    /// is that checkout; the recorded launch still says it had no unit tree.
+    #[test]
+    fn a_launch_with_no_unit_tree_starts_in_the_checkout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let checkout = std::fs::canonicalize(tmp.path()).unwrap();
+        let driver = Driver {
+            host: fixture_bin().into(),
+            rigger_bin: "rigger".to_string(),
+            ..Driver::default()
+        };
+        let store = Store::open(":memory:").unwrap();
+        let mut o = opts("u/implementer#0");
+        o.dir = String::new();
+        o.checkout = checkout.to_string_lossy().into_owned();
+
+        let mut launch = driver
+            .launch(&AgentDef::default(), "the task", &o, &store)
+            .unwrap();
+
+        let at = launch.args.iter().position(|x| x == "--settings").unwrap();
+        let settings: serde_json::Value = serde_json::from_str(&launch.args[at + 1]).unwrap();
+        assert_eq!(
+            settings["hooks"]["PreToolUse"][0]["hooks"][0]["args"][2], o.checkout,
+            "the write guard's first root is the checkout"
+        );
+        let lines = read_fixture_lines(&mut launch);
+        assert_eq!(
+            std::fs::canonicalize(&lines[0]).unwrap(),
+            checkout,
+            "the child ran in the checkout"
+        );
+        let recorded = crate::progress::read_run(&store, &o.run_id).unwrap();
+        let launched: SpawnLaunched = serde_json::from_slice(&recorded[0].data).unwrap();
+        assert_eq!(launched.dir, "", "the recorded launch had no unit tree");
+    }
+
     #[test]
     #[serial_test::serial(claude_code_ambient_env)]
     fn launch_applies_opts_env_and_inherits_the_ambient_credential_untouched() {
