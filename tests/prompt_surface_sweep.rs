@@ -396,6 +396,7 @@ const ALLOW_LIST: &[Allowed] = &[
         &[
             "{verb}: --eventstore expects sqlite|kurrentdb, got {other:?}",
             "{verb}: unexpected second positional argument {arg:?}",
+            "the episode archive {} could not be read: {e}; move it aside",
             "run: --adopt names the run to adopt, --fresh begins a new on",
             "run: {AT_LOGIN_FLAG} expects a project root",
             "run: {AT_LOGIN_FLAG} <root> is what a login entry runs, and ",
