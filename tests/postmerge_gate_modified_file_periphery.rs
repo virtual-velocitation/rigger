@@ -158,11 +158,9 @@ fn a_locally_modified_tracked_file_in_the_operators_checkout_never_reaches_the_p
     }
 
     let seen = std::fs::read_to_string(&log).unwrap();
-    let repo_physical = std::fs::canonicalize(&repo_path).unwrap();
-    let scratch = rigger::worktree::scratch_root_from_env(
-        &physical(&repo_path),
-        &cfg.workflow.defaults.workdir,
-    );
+    let repo_physical = physical(&repo_path);
+    let scratch =
+        rigger::worktree::scratch_root_from_env(&repo_physical, &cfg.workflow.defaults.workdir);
 
     let mut postmerge_lines: Vec<(&str, &str)> = Vec::new();
     for line in seen.lines() {
@@ -177,8 +175,7 @@ fn a_locally_modified_tracked_file_in_the_operators_checkout_never_reaches_the_p
              log:\n{seen}"
         );
         assert_ne!(
-            cwd,
-            repo_physical.to_str().unwrap(),
+            cwd, repo_physical,
             "no gate run may use the operator's own checkout as its cwd; log:\n{seen}"
         );
         let is_postmerge = Path::new(cwd)

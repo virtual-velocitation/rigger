@@ -34954,8 +34954,8 @@ fn the_post_merge_re_gate_runs_in_its_own_scratch_worktree_never_the_repo() {
     }
 
     let seen = std::fs::read_to_string(&log).unwrap();
-    let repo_physical = std::fs::canonicalize(&repo_path).unwrap();
-    let scratch = crate::worktree::scratch_root_from_env(&physical(&repo_path), "");
+    let repo_physical = physical(&repo_path);
+    let scratch = crate::worktree::scratch_root_from_env(&repo_physical, "");
     let gate_scratch_roots: HashSet<String> = ["unit-a", "unit-b"]
         .iter()
         .map(|u| {
@@ -34990,8 +34990,7 @@ fn the_post_merge_re_gate_runs_in_its_own_scratch_worktree_never_the_repo() {
         // No gate run - pre-merge OR post-merge - may ever use the operator's own
         // checkout as its cwd, or see its untracked file.
         assert_ne!(
-            cwd,
-            repo_physical.to_str().unwrap(),
+            cwd, repo_physical,
             "no gate run may use the operator's own checkout as its cwd; log:\n{seen}"
         );
         assert_eq!(
