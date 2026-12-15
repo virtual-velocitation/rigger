@@ -41,6 +41,17 @@ pub fn temp_git_project_with_commit() -> tempfile::TempDir {
     dir
 }
 
+/// The physical spelling of `path` (`std::fs::canonicalize`), as repository discovery answers
+/// the top of a worktree: the key a scratch root over the top of a temporary repository is
+/// keyed on.
+pub fn physical(path: impl AsRef<Path>) -> String {
+    let path = path.as_ref();
+    std::fs::canonicalize(path)
+        .unwrap_or_else(|e| panic!("canonicalize {}: {e}", path.display()))
+        .to_string_lossy()
+        .into_owned()
+}
+
 /// A `git -C <dir> <args...>` command, not yet run.
 fn git_command(dir: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new("git");

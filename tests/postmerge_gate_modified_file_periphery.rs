@@ -36,7 +36,7 @@ use crate::common;
 use common::git::git_ok;
 
 use common::fixtures::test_spawn_host;
-use common::fixtures::{MergeBreakDriver, MERGE_BREAK_BASE};
+use common::fixtures::{physical, MergeBreakDriver, MERGE_BREAK_BASE};
 
 use std::path::Path;
 
@@ -159,8 +159,10 @@ fn a_locally_modified_tracked_file_in_the_operators_checkout_never_reaches_the_p
 
     let seen = std::fs::read_to_string(&log).unwrap();
     let repo_physical = std::fs::canonicalize(&repo_path).unwrap();
-    let scratch =
-        rigger::worktree::scratch_root_from_env(&repo_path, &cfg.workflow.defaults.workdir);
+    let scratch = rigger::worktree::scratch_root_from_env(
+        &physical(&repo_path),
+        &cfg.workflow.defaults.workdir,
+    );
 
     let mut postmerge_lines: Vec<(&str, &str)> = Vec::new();
     for line in seen.lines() {
