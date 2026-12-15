@@ -939,11 +939,13 @@ const EPISODE_MOVE: &str = "With no driver alive, on the embedded sqlite store, 
      requests, gate verdicts and the rest of a run's mechanics) from `events.db` to \
      `.rigger/episodes.db` and reclaims the space they held";
 
-/// What the episode move costs (spec 143), the sentence both skills say after the move's.
+/// What the episode move costs (spec 143), the sentence both skills say after the move's. It
+/// names the derived reset by its flag alone: each skill keeps its one line naming
+/// `rigger reset --derived` for that reset's own paragraph.
 const EPISODE_MOVE_COST: &str = "The move needs about twice the moved rows' size free on disk, \
      for the archive and its write-ahead log, and the reclamation after it is the rewrite of \
-     `events.db` that `rigger reset --derived` runs, at the cost in memory and disk the \
-     using-rigger skill names under WHAT IT COSTS TO RUN.";
+     `events.db` that `--derived` runs, at the cost in memory and disk the using-rigger skill \
+     names under WHAT IT COSTS TO RUN.";
 
 /// Render the `rigger-reset-store` skill (spec 68, criterion 2): store hygiene for the
 /// four files under `.rigger/`, the episode archive among them (spec 143). `ctx` is accepted
