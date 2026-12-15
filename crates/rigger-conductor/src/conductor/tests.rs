@@ -23,6 +23,7 @@ use crate::test_support::git_ok_with_identity;
 use crate::test_support::git_out;
 use crate::test_support::has_status_marker as has_status;
 use crate::test_support::holds_in;
+use crate::test_support::init_repo;
 use crate::test_support::one_gated_stage_cfg;
 use crate::test_support::repo_review_panel;
 use crate::test_support::run_at;
@@ -2037,10 +2038,13 @@ struct Stub {
     last_prompt: Mutex<String>,
     /// Per-agent (isolation, parallel) the conductor passed at each spawn.
     opts_by_agent: Mutex<HashMap<String, (bool, bool)>>,
-    /// Every working dir (SpawnOpts.dir = the agent's cwd) each agent was spawned
+    /// Every SpawnOpts.dir (the spawn's unit tree, or "" for none) each agent was spawned
     /// with, in order, keyed by agent id. Used to prove the worktree-isolation
-    /// invariant: every spawn's cwd is its worktree, never empty / the repo root.
+    /// invariant: every isolated spawn's dir is its worktree, never empty / the repo root.
     dirs_by_agent: Mutex<HashMap<String, Vec<String>>>,
+    /// Every working directory ([`SpawnOpts::working_dir`]) each agent was spawned with, in
+    /// order, keyed by agent id: its unit tree, or the run's checkout when it has none.
+    working_dirs_by_agent: Mutex<HashMap<String, Vec<String>>>,
     /// The persona (system prompt) the conductor threaded into SpawnOpts for each
     /// agent at spawn time - used to assert every driver path receives the agent's
     /// role, not just the cli path's own arg-building.
@@ -2179,6 +2183,7 @@ impl Stub {
             last_prompt: Mutex::new(String::new()),
             opts_by_agent: Mutex::new(HashMap::new()),
             dirs_by_agent: Mutex::new(HashMap::new()),
+            working_dirs_by_agent: Mutex::new(HashMap::new()),
             system_prompt_by_agent: Mutex::new(HashMap::new()),
             titles_by_agent: Mutex::new(HashMap::new()),
             reviews_by_agent: Mutex::new(HashMap::new()),
@@ -2233,9 +2238,16 @@ impl Stub {
         cached(&self.targets_by_agent, agent_id).unwrap_or_default()
     }
 
-    /// Every working dir (cwd) the named agent was spawned with, in spawn order.
+    /// Each spawn's SpawnOpts.dir of the named agent, its unit tree or "" for none, in spawn
+    /// order.
     fn dirs_for(&self, agent_id: &str) -> Vec<String> {
         cached(&self.dirs_by_agent, agent_id).unwrap_or_default()
+    }
+
+    /// Each spawn's working directory ([`SpawnOpts::working_dir`]) of the named agent, in spawn
+    /// order.
+    fn working_dirs_for(&self, agent_id: &str) -> Vec<String> {
+        cached(&self.working_dirs_by_agent, agent_id).unwrap_or_default()
     }
 
     /// The persona (system prompt) the conductor threaded to the driver for the
@@ -2304,6 +2316,12 @@ impl AgentDriver for Stub {
             .entry(a.id.clone())
             .or_default()
             .push(opts.dir.clone());
+        self.working_dirs_by_agent
+            .lock()
+            .unwrap()
+            .entry(a.id.clone())
+            .or_default()
+            .push(opts.working_dir().to_string());
         self.system_prompt_by_agent
             .lock()
             .unwrap()
@@ -12864,7 +12882,7 @@ fn every_spawn_runs_in_a_worktree_never_the_main_repo_checkout() {
     // The worktree-isolation invariant (the headline fix): with a repo configured,
     // EVERY spawned agent in a unit's lifecycle - the implementer AND all three
     // review tiers - must run with its cwd (SpawnOpts.dir) set to the unit's
-    // throwaway worktree, NEVER empty (which inherits the driver's cwd = the live
+    // throwaway worktree, NEVER empty (which works in the run's checkout = the live
     // main checkout) and NEVER the repo root itself. This is what stops the
     // implementer's edits / remediation fixes - and any reviewer's stray Bash/Edit -
     // from landing in the checkout the gates and review never inspect.
@@ -12917,7 +12935,8 @@ fn every_spawn_runs_in_a_worktree_never_the_main_repo_checkout() {
 }
 
 /// `agent_id`'s spawn ran at `dir`, a rigger worktree of the run over `repo_path`: never an
-/// empty cwd (the driver's own, the main checkout) and never the repo root itself.
+/// empty dir (which works in the run's checkout, the main checkout) and never the repo root
+/// itself.
 fn assert_runs_in_a_rigger_worktree(agent_id: &str, dir: &str, repo_path: &str) {
     // The canonical repo root, so a worktree dir is still rejected if it resolves to the
     // root (it never should - the cwd is a rigger worktree, not the repo root).
@@ -12926,8 +12945,8 @@ fn assert_runs_in_a_rigger_worktree(agent_id: &str, dir: &str, repo_path: &str) 
         .unwrap_or(repo_path.to_string());
     assert!(
         !dir.is_empty(),
-        "{agent_id} ran with an EMPTY cwd - it would inherit the driver's \
-         cwd = the main repo checkout (the isolation bug)"
+        "{agent_id} ran with an EMPTY dir - it would work in the run's \
+         checkout = the main repo checkout (the isolation bug)"
     );
     assert!(
         !same_path(dir, repo_path) && !same_path(dir, &canon_repo),
@@ -15781,7 +15800,7 @@ fn escalation_reason_of(events: &[Event], unit: &str) -> String {
 #[test]
 fn assert_isolated_cwd_refuses_empty_or_repo_root_with_a_repo() {
     // The guard that makes "run in the main repo" structurally impossible: with a
-    // repo configured, an empty cwd (inherits the driver's cwd = the repo) and the
+    // repo configured, an empty dir (works in the run's checkout = the repo) and the
     // repo root itself are both refused; only a distinct worktree dir is allowed. A
     // repo-less run has no checkout to protect, so an empty cwd is fine there.
     let repo = temp_git_project_with_commit();
@@ -21261,10 +21280,16 @@ fn manual_stage_pauses_while_an_auto_stage_integrates() {
     );
 }
 
-/// Run the one gated stage `s` (run by `def`, `stage` overriding the rest) in a fresh repo;
-/// returns the driver, which recorded the SpawnOpts the conductor passed.
-fn spawned_in_a_repo(def: AgentDef, stage: Stage) -> Stub {
-    let repo = temp_git_project_with_commit();
+/// Run the one stage `s` (run by `def`, `stage` overriding the rest), gated by `ok` = `true`,
+/// over the run checkout `repo`, its gates run by `gates` and its events in `store`; returns the
+/// driver, which recorded the SpawnOpts the conductor passed.
+fn ran_one_stage_in(
+    repo: &str,
+    def: AgentDef,
+    stage: Stage,
+    gates: &dyn gate::Runner,
+    store: &Store,
+) -> Stub {
     let mut cfg = Config::default();
     let stage = Stage {
         name: "s".into(),
@@ -21275,21 +21300,29 @@ fn spawned_in_a_repo(def: AgentDef, stage: Stage) -> Stub {
     cfg.agents.insert(def.id.clone(), def);
     cfg.workflow.gates.insert("ok".into(), gate_def("true"));
     cfg.workflow.stages.insert("s".into(), stage);
-    let st = Store::open(":memory:").unwrap();
     let driver = Stub::new();
     let deps = Deps {
-        run_branch: branch_of(repo.path().to_str().unwrap()),
-        repo: repo.path().to_str().unwrap().to_string(),
-        ..stub_deps(&st, &driver, Vec::new())
+        gates,
+        run_branch: branch_of(repo),
+        repo: repo.to_string(),
+        ..stub_deps(store, &driver, Vec::new())
     };
     run_isolated(&cfg, &deps).unwrap();
     drop(deps);
     driver
 }
 
+/// Run the one gated stage `s` (run by `def`, `stage` overriding the rest) in a fresh repo;
+/// returns the driver, which recorded the SpawnOpts the conductor passed.
+fn spawned_in_a_repo(def: AgentDef, stage: Stage) -> Stub {
+    let repo = temp_git_project_with_commit();
+    let st = Store::open(":memory:").unwrap();
+    ran_one_stage_in(repo.path().to_str().unwrap(), def, stage, &ExecRunner, &st)
+}
+
 #[test]
 fn isolation_none_agent_gets_no_worktree_even_with_a_repo() {
-    // An agent declaring `isolation: none` runs in the current dir (no
+    // An agent declaring `isolation: none` runs in the run's checkout (no
     // worktree) even when a repo is configured (§3.1, §6). The Stub records the
     // SpawnOpts the conductor passed; isolation must be false.
     let driver = spawned_in_a_repo(
@@ -25304,45 +25337,14 @@ fn a_worktree_less_stage_gate_inherits_the_shared_target() {
     // the ambient/shared CARGO_TARGET_DIR - the runner must be handed the empty (inherit)
     // target, never a `cargo-target-<slug>` override. (`unit_cache_sibling("")` is None.)
     let repo = temp_git_project_with_commit();
-    let repo_path = repo.path().to_str().unwrap().to_string();
-    let mut cfg = Config::default();
-    cfg.agents.insert(
-        "rev".into(),
+    let (_, runner, _) = gated_one_stage_in(
+        repo.path().to_str().unwrap(),
         AgentDef {
             id: "rev".into(),
             isolation: "none".into(),
             ..Default::default()
         },
     );
-    cfg.workflow.gates.insert("ok".into(), gate_def("true"));
-    cfg.workflow.stages.insert(
-        "s".into(),
-        Stage {
-            name: "s".into(),
-            agent: "rev".into(),
-            gates: vec!["ok".into()],
-            ..Default::default()
-        },
-    );
-    let store = Store::open(":memory:").unwrap();
-    let driver = Stub::new();
-    let runner = RecordingRunner::new(&[]);
-    let deps = Deps {
-        store: &store,
-        driver: &driver,
-        gates: &runner,
-        run_branch: branch_of(&repo_path),
-        repo: repo_path,
-        grounder: None,
-        graph: None,
-        criteria: Vec::new(),
-        log: &|_| {},
-        check_emit: &crate::contextgraph::check_emit,
-        spawn_host: test_spawn_host(),
-        code_store: None,
-        context: None,
-    };
-    run_isolated(&cfg, &deps).unwrap();
     assert_eq!(
         runner.targets(),
         vec![String::new()],
@@ -28228,7 +28230,7 @@ fn fan_out_lens_does_not_integrate() {
         git_head(&repo_path),
         "a review lens must not produce any commit in the base repo"
     );
-    // The lens wrote into the current dir, never a worktree path: no integration
+    // The lens ran outside any unit worktree, so it has no branch to merge: no integration
     // event ever carried a real commit for it.
     let events = st
         .read_all(0, Direction::Forward, &Filter::default())
@@ -43223,14 +43225,11 @@ fn reject_then_approve_critique(park_replan: bool) -> Stub {
     }
 }
 
-/// A re-plan runs in a fresh review tree (spec 159): an isolated planner re-plans in the
-/// plan-critique gate's review tree, recreated off the run branch HEAD before the re-plan and
-/// again before the next round, so the re-planner reads nothing the rejecting adjudicator
-/// committed there, the next round's adversary and the fan-out's worker read nothing the
-/// re-planner committed, and the tree is gone once the run returns. A planner with
-/// `isolation: none`, or a run with no repo, re-plans at an empty dir as before.
-#[test]
-fn a_re_plan_runs_in_a_fresh_review_tree() {
+/// Drive a plan-critique round that rejects then approves, its planner declaring `isolation`,
+/// over the run checkout `repo` ("" for none): the round-0 adjudicator and the re-planner each
+/// commit a file in their tree, and the planner, the adversary and the worker each read one
+/// back. Returns the driver, which recorded every spawn.
+fn re_planned_over(isolation: &str, repo: &str) -> Stub {
     let adjudicated = spawn_id("plan-critique", ROLE_ADJUDICATOR, 0);
     let replan = spawn_id("plan", ROLE_REPLAN, 1);
     let commit_all = |name: &str| {
@@ -43239,6 +43238,37 @@ fn a_re_plan_runs_in_a_fresh_review_tree() {
             ["commit", "-q", "-m", name].map(String::from).to_vec(),
         ]
     };
+    let mut cfg = critique_cfg();
+    cfg.agents.get_mut("planner").unwrap().isolation = isolation.into();
+    let driver = Stub {
+        write_files_by_spawn_id: HashMap::from([
+            (adjudicated.clone(), vec!["reviewed".to_string()]),
+            (replan.clone(), vec!["replanned".to_string()]),
+        ]),
+        git_by_spawn_id: HashMap::from([
+            (adjudicated, commit_all("reviewed")),
+            (replan, commit_all("replanned")),
+        ]),
+        read_file_by_agent: HashMap::from([
+            ("planner".to_string(), "reviewed".to_string()),
+            ("adversary".to_string(), "replanned".to_string()),
+            ("worker".to_string(), "replanned".to_string()),
+        ]),
+        ..reject_then_approve_critique(false)
+    };
+    let st = Store::open(":memory:").unwrap();
+    critique_step_under(&cfg, &st, &driver, repo).unwrap();
+    driver
+}
+
+/// A re-plan runs in a fresh review tree (spec 159): an isolated planner re-plans in the
+/// plan-critique gate's review tree, recreated off the run branch HEAD before the re-plan and
+/// again before the next round, so the re-planner reads nothing the rejecting adjudicator
+/// committed there, the next round's adversary and the fan-out's worker read nothing the
+/// re-planner committed, and the tree is gone once the run returns. A planner with
+/// `isolation: none`, or a run with no repo, re-plans at an empty dir as before.
+#[test]
+fn a_re_plan_runs_in_a_fresh_review_tree() {
     // (row, the planner's `isolation`, whether the run has a repo); the isolated planner over
     // a repo runs last, so every other row's assertions hold before it.
     for (row, isolation, with_repo) in [
@@ -43251,26 +43281,7 @@ fn a_re_plan_runs_in_a_fresh_review_tree() {
             .as_ref()
             .map(|r| r.path().to_str().unwrap().to_string())
             .unwrap_or_default();
-        let mut cfg = critique_cfg();
-        cfg.agents.get_mut("planner").unwrap().isolation = isolation.into();
-        let driver = Stub {
-            write_files_by_spawn_id: HashMap::from([
-                (adjudicated.clone(), vec!["reviewed".to_string()]),
-                (replan.clone(), vec!["replanned".to_string()]),
-            ]),
-            git_by_spawn_id: HashMap::from([
-                (adjudicated.clone(), commit_all("reviewed")),
-                (replan.clone(), commit_all("replanned")),
-            ]),
-            read_file_by_agent: HashMap::from([
-                ("planner".to_string(), "reviewed".to_string()),
-                ("adversary".to_string(), "replanned".to_string()),
-                ("worker".to_string(), "replanned".to_string()),
-            ]),
-            ..reject_then_approve_critique(false)
-        };
-        let st = Store::open(":memory:").unwrap();
-        critique_step_under(&cfg, &st, &driver, &repo_path).unwrap();
+        let driver = re_planned_over(isolation, &repo_path);
 
         let path = driver.dirs_for("judge")[0].clone();
         if with_repo {
@@ -43310,6 +43321,136 @@ fn a_re_plan_runs_in_a_fresh_review_tree() {
             expected,
             "{row}: the re-planner's dir"
         );
+    }
+}
+
+/// Run one stage `s` gated by one gate, run by `def`, in the run checkout `repo` under a fresh
+/// [`RecordingRunner`]; returns the driver, the runner, and the input digest each gate's recorded
+/// `GateVerdict` (a settle record apart) carries ("" for a verdict addressing no commit).
+fn gated_one_stage_in(repo: &str, def: AgentDef) -> (Stub, RecordingRunner, Vec<String>) {
+    let store = Store::open(":memory:").unwrap();
+    let runner = RecordingRunner::new(&[]);
+    let driver = ran_one_stage_in(repo, def, Stage::default(), &runner, &store);
+    let digests = store
+        .read_all(0, Direction::Forward, &Filter::default())
+        .unwrap()
+        .iter()
+        .filter(|e| is_gate_verdict_row(e))
+        .map(|e| e.meta.get(META_INPUT_DIGEST).cloned().unwrap_or_default())
+        .collect();
+    (driver, runner, digests)
+}
+
+/// THE SESSION WORKS IN THE CHECKOUT WHEN IT HAS NO UNIT TREE, and THE GATE OF A STAGE WITH NO
+/// UNIT TREE RUNS IN THE CHECKOUT (spec 160): a child the conductor spawns, or a stage gate it
+/// runs, with no unit tree (its `dir` empty) works in the run's checkout (`deps.repo`), never in
+/// whatever directory the driver process runs in, while the gate's inputs keep the stage's empty
+/// `dir`; a stage with a unit tree runs its gate in that tree. Each row drives a conductor over a
+/// temporary repository that is not the test process's directory and answers
+/// `(what, got, want)` triples over what the run recorded: the Stub's spawns, the gate runner's
+/// runs and the recorded gate verdicts.
+#[test]
+fn a_child_with_no_unit_tree_works_in_the_runs_checkout() {
+    type Checks = Vec<(&'static str, Vec<String>, Vec<String>)>;
+    type Row = (&'static str, fn(&str) -> Checks);
+    /// The agent of a stage with no unit tree.
+    fn unisolated_worker() -> AgentDef {
+        AgentDef {
+            id: "worker".into(),
+            isolation: "none".into(),
+            ..Default::default()
+        }
+    }
+    let rows: [Row; 5] = [
+        ("unisolated stage spawn", |repo| {
+            let st = Store::open(":memory:").unwrap();
+            let worker = unisolated_worker();
+            let driver = ran_one_stage_in(repo, worker, Stage::default(), &ExecRunner, &st);
+            vec![
+                (
+                    "the worker's working directory",
+                    driver.working_dirs_for("worker"),
+                    vec![repo.to_string()],
+                ),
+                (
+                    "the worker's dir",
+                    driver.dirs_for("worker"),
+                    vec![String::new()],
+                ),
+            ]
+        }),
+        ("`isolation: none` re-planner", |repo| {
+            let driver = re_planned_over("none", repo);
+            let second = |all: Vec<String>| all.into_iter().skip(1).take(1).collect();
+            vec![
+                (
+                    "the planner's second working directory",
+                    second(driver.working_dirs_for("planner")),
+                    vec![repo.to_string()],
+                ),
+                (
+                    "the planner's second dir",
+                    second(driver.dirs_for("planner")),
+                    vec![String::new()],
+                ),
+            ]
+        }),
+        ("isolated stage gate", |repo| {
+            let (driver, runner, _) = gated_one_stage_in(repo, agent("a"));
+            vec![(
+                "the directory the gate ran in",
+                runner.dirs(),
+                vec![driver.dirs_for("a")[0].clone()],
+            )]
+        }),
+        ("unisolated stage gate", |repo| {
+            let (_, runner, digests) = gated_one_stage_in(repo, unisolated_worker());
+            vec![
+                (
+                    "the gate's target (the shared cache)",
+                    runner.targets(),
+                    vec![String::new()],
+                ),
+                (
+                    "the recorded verdict's digest",
+                    digests,
+                    vec![String::new()],
+                ),
+                (
+                    "the directory the gate ran in",
+                    runner.dirs(),
+                    vec![repo.to_string()],
+                ),
+            ]
+        }),
+        (
+            "unisolated stage gate in a checkout named as a unit tree",
+            |repo| {
+                // Inputs resolved from this checkout, not from the stage's empty `dir`, would
+                // answer the unit build cache a tree of this name has.
+                let named = Path::new(repo).join("rigger-wt-run");
+                std::fs::create_dir(&named).unwrap();
+                init_repo(&named);
+                let (_, runner, _) =
+                    gated_one_stage_in(named.to_str().unwrap(), unisolated_worker());
+                vec![(
+                    "the gate's target (the shared cache)",
+                    runner.targets(),
+                    vec![String::new()],
+                )]
+            },
+        ),
+    ];
+    for (case, drive) in rows {
+        let repo = temp_git_project_with_commit();
+        assert_ne!(
+            repo.path().canonicalize().unwrap(),
+            std::env::current_dir().unwrap().canonicalize().unwrap(),
+            "{case}: the run's checkout is not the test process's directory"
+        );
+        for (what, got, want) in drive(repo.path().to_str().unwrap()) {
+            assert_eq!(got, want, "{case}: {what}");
+        }
     }
 }
 

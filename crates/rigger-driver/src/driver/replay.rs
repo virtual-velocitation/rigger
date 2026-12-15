@@ -402,7 +402,7 @@ mod tests {
 
     #[test]
     fn a_worktree_less_spawn_parks_without_assigning_scratch() {
-        // An `isolation: none` spawn runs in the project cwd and gets no worktree (empty
+        // An `isolation: none` spawn runs in the run's checkout and gets no worktree (empty
         // `dir`), so there is no run scratch root to key a per-spawn dir on: parking must
         // still succeed and must not panic deriving a parent of the empty path.
         let store = Store::open(":memory:").unwrap();

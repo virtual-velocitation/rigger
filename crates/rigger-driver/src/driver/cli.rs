@@ -78,7 +78,7 @@ impl Driver {
         let spawn_error = |e| Error(format!("cli driver: spawn agent {:?}: {e}", agent.id));
         let mut tree = self
             .host
-            .tree_in(&opts.dir, &self.containment)
+            .tree_in(opts.working_dir(), &self.containment)
             .map_err(spawn_error)?;
         let cmd = tree.command_mut();
         cmd.args(build_args(
@@ -625,6 +625,38 @@ thinking out loud, not json\n\
                 "{name}: the rigger-named variable is not passed on: {out:?}"
             );
         }
+    }
+
+    /// THE SESSION WORKS IN THE CHECKOUT WHEN IT HAS NO UNIT TREE (spec 160): a spawn whose
+    /// `dir` is empty runs its agent in the run's `checkout`; the fake agent prints its
+    /// directory first.
+    #[cfg(unix)]
+    #[test]
+    fn a_spawn_with_no_unit_tree_runs_in_the_checkout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let checkout = std::fs::canonicalize(tmp.path()).unwrap();
+        let driver = Driver {
+            host: crate::test_support::fixture_script("claude-code-echo-agent.sh").into(),
+            ..Driver::default()
+        };
+        let opts = SpawnOpts {
+            dir: String::new(),
+            checkout: checkout.to_string_lossy().into_owned(),
+            ..SpawnOpts::new(test_spawn_host())
+        };
+        let agent = AgentDef {
+            id: "e".into(),
+            ..Default::default()
+        };
+        let emit = |_: &str, _: Value| Ok(());
+        let result = driver.spawn(&agent, "task", &opts, &emit).unwrap();
+        let printed = result.output.lines().next().unwrap_or_default();
+        assert_eq!(
+            std::fs::canonicalize(printed).ok(),
+            Some(checkout),
+            "the agent ran in the checkout: {:?}",
+            result.output
+        );
     }
 
     #[cfg(unix)]

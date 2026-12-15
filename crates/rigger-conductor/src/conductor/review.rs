@@ -152,7 +152,7 @@ impl RunCtx<'_> {
             // session to continue.
             resumed_from: String::new(),
             resume_task: String::new(),
-            ..SpawnOpts::new(self.spawn_host())
+            ..self.spawn_opts()
         })
     }
 

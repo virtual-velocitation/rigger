@@ -3897,6 +3897,17 @@ impl RunCtx<'_> {
         self.deps.spawn_host.clone()
     }
 
+    /// The options every spawn of this run starts from: its [`Self::spawn_host`] and the run's
+    /// checkout ([`Deps::repo`]), so a spawn with no tree of its own works in the checkout. The
+    /// conductor module builds a spawn's options here alone, which
+    /// `tests/working_directory_audit.rs` holds.
+    fn spawn_opts(&self) -> SpawnOpts {
+        SpawnOpts {
+            checkout: self.deps.repo.clone(),
+            ..SpawnOpts::new(self.spawn_host())
+        }
+    }
+
     /// The definition the run checkout holds now, hashed exactly as a launch of this run hashes
     /// it ([`config_store::definition_hash`] over the project the config was loaded from, folding
     /// the helper copies the checkout holds), or None where there is no checkout or no on-disk
@@ -4705,12 +4716,12 @@ impl RunCtx<'_> {
     /// The cwd-isolation invariant for EVERY spawned agent (the worktree-isolation
     /// fix): an agent NEVER runs in the live main-repo checkout. A spawn's `dir`
     /// becomes the agent's working directory (a process host's `current_dir`, the
-    /// Agent SDK's `cwd`); an EMPTY `dir` makes the agent inherit the driver's own
-    /// cwd, which - for a driver run from the repo root - IS the main
-    /// checkout. With `bypassPermissions` on, the agent can then edit the live repo,
-    /// so the implementer's edits (and any reviewer that writes via Bash/Edit) land
-    /// in the checkout the gates and review never look at, and the unit can never
-    /// converge. This guard makes that impossible BY CONSTRUCTION: whenever a repo is
+    /// Agent SDK's `cwd`); an EMPTY `dir` makes the agent work in the run's checkout
+    /// ([`SpawnOpts::working_dir`]), which IS the main checkout. With
+    /// `bypassPermissions` on, the agent can then edit the live repo, so the
+    /// implementer's edits (and any reviewer that writes via Bash/Edit) land in the
+    /// checkout the gates and review never look at, and the unit can never converge.
+    /// This guard makes that impossible BY CONSTRUCTION: whenever a repo is
     /// configured, every lifecycle spawn must carry a non-empty `dir` that is a
     /// worktree, never the repo toplevel itself. (A repo-less run has no checkout to
     /// corrupt, so an empty `dir` - the project cwd - is allowed there.)
@@ -4721,8 +4732,8 @@ impl RunCtx<'_> {
         }
         if dir.is_empty() {
             return Err(Error(format!(
-                "{role} {agent_id:?} would run in the main repo checkout (empty cwd \
-                 inherits the driver's cwd = the repo root); a worktree dir is required"
+                "{role} {agent_id:?} would run in the main repo checkout (empty dir: a \
+                 spawn with no unit tree works in the run's checkout); a worktree dir is required"
             )));
         }
         if same_path(dir, &self.deps.repo) {
@@ -5492,7 +5503,7 @@ impl RunCtx<'_> {
                 // an empty/repo-root dir there would let its edits and remediation fixes
                 // land in the checkout the gates and review never inspect, so the unit
                 // could never converge - the exact bug this guard closes. An agent that
-                // DELIBERATELY opted out (`isolation: none`) runs in the project cwd by
+                // DELIBERATELY opted out (`isolation: none`) runs in the run's checkout by
                 // design (§3.1, §6), so it is exempt. A guard failure is a spawn error
                 // (never the unit's code, so never charged) - the discipline a mid-spawn
                 // crash gets.
@@ -5552,7 +5563,7 @@ impl RunCtx<'_> {
                         },
                         None => TreeDuty::None,
                     },
-                    ..SpawnOpts::new(self.spawn_host())
+                    ..self.spawn_opts()
                 };
                 let opts = match missed_session.as_deref().filter(|s| !s.is_empty()) {
                     Some(session) => resume_missed(fresh, session, &handover),
@@ -6234,7 +6245,7 @@ impl RunCtx<'_> {
                             tree_duty: TreeDuty::Checkpoint {
                                 branch: wt.branch.clone(),
                             },
-                            ..SpawnOpts::new(self.spawn_host())
+                            ..self.spawn_opts()
                         },
                         &emit,
                     )
@@ -8333,7 +8344,7 @@ impl RunCtx<'_> {
                 tree_duty: TreeDuty::Checkpoint {
                     branch: wt.branch.clone(),
                 },
-                ..SpawnOpts::new(self.spawn_host())
+                ..self.spawn_opts()
             },
             &emit,
         );
@@ -8414,7 +8425,7 @@ impl RunCtx<'_> {
         if self.deps.repo.is_empty() || st.agent.is_empty() {
             return Ok(None);
         }
-        // An agent declaring `isolation: none` runs in the current dir, no
+        // An agent declaring `isolation: none` runs in the run's checkout, no
         // worktree, even when a repo is set (§3.1, §6).
         if !self.agent_isolated(&st.agent) {
             return Ok(None);
@@ -10717,7 +10728,8 @@ fn recorded_review_round_start_sha(events: &[Event], unit: &str, attempt: u32) -
 
 /// The session `role`'s latest spawn on `unit` at an attempt before `attempt` ran as, read
 /// from its [`STATUS_SPAWN_SESSION`] mark; `None` when no such spawn recorded one. Only a
-/// spawn that ran in `dir` counts: a session is the persona's memory of one worktree, so one
+/// spawn recorded at `dir`, its unit tree or empty for none, counts: a session is the persona's
+/// memory of one tree, so one
 /// that ran elsewhere (a speculation lane's worktree, a worktree since reclaimed) is never
 /// continued here - Claude Code would resume it from any cwd, so the check is this one.
 fn recorded_session(

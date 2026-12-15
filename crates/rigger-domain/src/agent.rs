@@ -150,11 +150,16 @@ pub struct SpawnOpts {
     /// consumes the same persona source and cannot diverge: a process host writes it to the
     /// file `--system-prompt-file` names. Empty when the agent declared no body.
     pub system_prompt: String,
-    /// The working directory the agent runs in: an isolated worktree, or "" for
-    /// the current dir.
+    /// The spawn's own tree: its isolated worktree or the review tree it reads, or "" when it
+    /// has none. The agent runs in [`SpawnOpts::working_dir`], this tree when there is one.
     pub dir: String,
+    /// The run's checkout (the repository root the run integrates into): the working
+    /// directory of a spawn with no tree of its own, read only through
+    /// [`SpawnOpts::working_dir`]. Empty for a run over no repository and for a spawn no run
+    /// makes (`rigger canary`, `rigger critique`).
+    pub checkout: String,
     /// Whether this spawn runs in its own unit worktree (§6), a speculation lane's
-    /// included. False when it does not, as in a review tree or the current dir.
+    /// included. False when it does not, as in a review tree or the run's checkout.
     pub isolation: bool,
     /// Whether this spawn is one of several running concurrently in a fan-out
     /// stage (§6). False for a single-worker stage.
@@ -280,6 +285,7 @@ impl SpawnOpts {
             attempt: 0,
             system_prompt: String::new(),
             dir: String::new(),
+            checkout: String::new(),
             isolation: false,
             parallel: false,
             blast_radius: Vec::new(),
@@ -294,6 +300,17 @@ impl SpawnOpts {
             resume_task: String::new(),
             relaunch_task: String::new(),
             tree_duty: TreeDuty::None,
+        }
+    }
+
+    /// The directory the agent runs in: its own tree, `dir`, else the run's `checkout`. Empty
+    /// when it has neither, so the child inherits the directory the driver runs in: a spawn of
+    /// a run over no repository, or a `rigger canary` reviewer.
+    pub fn working_dir(&self) -> &str {
+        if self.dir.is_empty() {
+            &self.checkout
+        } else {
+            &self.dir
         }
     }
 }
@@ -843,6 +860,26 @@ mod tests {
         ];
         for (name, error, want) in rows {
             assert_eq!(failure_class(&error), want, "{name}");
+        }
+    }
+
+    /// THE SESSION WORKS IN THE CHECKOUT WHEN IT HAS NO UNIT TREE (spec 160): a spawn's working
+    /// directory is its unit tree, `dir`, and the run's checkout when `dir` is empty, and empty
+    /// when both are.
+    #[test]
+    fn working_dir_is_the_dir_else_the_checkout() {
+        let rows = [
+            ("a unit tree beside a checkout", "/t", "/r", "/t"),
+            ("no unit tree, a checkout", "", "/r", "/r"),
+            ("neither", "", "", ""),
+        ];
+        for (name, dir, checkout, want) in rows {
+            let opts = SpawnOpts {
+                dir: dir.into(),
+                checkout: checkout.into(),
+                ..SpawnOpts::new(test_spawn_host())
+            };
+            assert_eq!(opts.working_dir(), want, "{name}");
         }
     }
 

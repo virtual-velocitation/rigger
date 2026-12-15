@@ -533,8 +533,11 @@ impl RunCtx<'_> {
             // unit 2): a clean pass; a flaky/infra failure that reran and PASSED (a
             // FlakyVerdict pass-with-warning); or a real failure (product/flaky demote,
             // infra hold). A failed guard probe is the halt instead, before any verdict.
+            // A stage with no unit tree (`dir` empty) runs its gate in the run's checkout; the
+            // digest, `inputs` and `start` keep the stage's own `dir`.
+            let run_dir = if dir.is_empty() { &self.deps.repo } else { dir };
             let (pass, flaky, ratchet, evidence, note) =
-                run_gate_with_taxonomy(self.deps.gates, &self.taxonomy, &g, dir, &inputs)
+                run_gate_with_taxonomy(self.deps.gates, &self.taxonomy, &g, run_dir, &inputs)
                     .map_err(probe_fault_halt)?;
             // A run that edited the tracked tree it began on addresses no commit: a non-pass with
             // no digest, so it answers no later gate, and no ratchet move, since it neither proves

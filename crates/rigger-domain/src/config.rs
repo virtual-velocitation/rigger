@@ -1133,7 +1133,7 @@ pub struct Stage {
 
 impl AgentDef {
     /// Whether this agent runs in an isolated git worktree when a repo is set:
-    /// `isolation: none` opts out (run in the current dir even with a repo);
+    /// `isolation: none` opts out (run in the run's checkout even with a repo);
     /// empty or `worktree` opts in (§3.1, §6).
     pub fn isolated(&self) -> bool {
         !self.isolation.eq_ignore_ascii_case("none")

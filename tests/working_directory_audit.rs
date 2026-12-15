@@ -2,8 +2,9 @@
 //! root through the one resolver, never from the directory it happens to run in. The resolver
 //! reads the working directory once, in `Site::of`, and resolves every root from that site; the
 //! writer resolver alone spells the root's store relative to the working directory, at the root
-//! itself. Two shapes in production code under `src/` and `crates/` fail the suite, naming file
-//! and line:
+//! itself, and a run's spawn finds its working directory in the run's checkout, which only
+//! `RunCtx::spawn_opts` puts on it. Three shapes in production code under `src/` and `crates/`
+//! fail the suite, naming file and line:
 //!
 //! 1. A WORKING DIRECTORY READ: a call to `current_dir` as a free function (`std::env::current_dir()`)
 //!    or to the `cwd()` helper, so a command anchors at the directory it runs in.
@@ -11,9 +12,14 @@
 //!    constant, passed whole as an argument to a function (not a method, so `root.join(RIGGER_DIR)`
 //!    stays anchored at `root`), so a store, a configuration or a root is opened relative to the
 //!    directory the command runs in.
+//! 3. A RUN SPAWN BUILT PAST ITS HELPER: `SpawnOpts::new(` spelled in the conductor module
+//!    (`crates/rigger-conductor/src/conductor.rs` and the files under `conductor/`) outside
+//!    `RunCtx::spawn_opts`, so a spawn with no unit tree misses the run's checkout and works in
+//!    whatever directory the driver runs in.
 //!
-//! The allow-list holds the resolver alone, each entry with its reason. A command builder's
-//! `.current_dir(root)` sets a child's directory and reads nothing, so it is never flagged.
+//! Each shape has one allow-list, each entry with its reason: the resolver for the first two,
+//! the run's spawn helper for the third. A command builder's `.current_dir(root)` sets a child's
+//! directory and reads nothing, so it is never flagged.
 
 use crate::common;
 
@@ -22,7 +28,7 @@ use std::path::Path;
 use crate::source_audit;
 use source_audit::{
     cfg_test_ranges, enclosing_fn_line, fn_sig_lines, in_ranges, is_definition_site, ref_punct,
-    tokenize, Finding, RawKind, RawTok,
+    ref_token, tokenize, Finding, RawKind, RawTok,
 };
 
 /// The functions that may read the working directory or spell a path relative to it: the
@@ -42,6 +48,15 @@ const RESOLVER: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// The one function of the conductor module that may build a spawn's options from scratch, as
+/// `(file, function, reason)`.
+const SPAWN_HELPER: &[(&str, &str, &str)] = &[(
+    "crates/rigger-conductor/src/conductor.rs",
+    "spawn_opts",
+    "RunCtx::spawn_opts is the one builder of a run's SpawnOpts, so every spawn carries the \
+     run's checkout",
+)];
+
 /// The literals a working-directory-relative path is spelled with.
 const RELATIVE_LITERALS: &[&str] = &["\".\"", "\".rigger\""];
 
@@ -50,6 +65,22 @@ const STORE_DIR: &str = "RIGGER_DIR";
 
 const CWD_READ: &str = "working directory read outside the resolver";
 const CWD_PATH: &str = "working-directory-relative path outside the resolver";
+const RUN_SPAWN: &str = "run spawn built past RunCtx::spawn_opts";
+
+/// Whether `rel` is a file of the conductor module, whose spawns are a run's.
+fn in_conductor_module(rel: &str) -> bool {
+    rel == "crates/rigger-conductor/src/conductor.rs"
+        || rel.starts_with("crates/rigger-conductor/src/conductor/")
+}
+
+/// Whether `toks[i]` opens the call `SpawnOpts::new(`.
+fn builds_spawn_opts_at(toks: &[RawTok], i: usize) -> bool {
+    ref_token(toks.get(i), RawKind::Ident, "SpawnOpts")
+        && ref_punct(toks.get(i + 1), ":")
+        && ref_punct(toks.get(i + 2), ":")
+        && ref_token(toks.get(i + 3), RawKind::Ident, "new")
+        && ref_punct(toks.get(i + 4), "(")
+}
 
 /// Whether `toks[i]` calls the working directory: `current_dir` called as a path (`env::current_dir()`,
 /// never the builder method `.current_dir(dir)`), or the `cwd()` helper called.
@@ -128,15 +159,17 @@ fn scan_file(rel: &str, content: &str) -> Vec<Finding> {
         if in_ranges(at, &tests) {
             continue;
         }
-        let shape = if reads_cwd_at(&toks, i) {
-            CWD_READ
+        let (shape, allowed) = if reads_cwd_at(&toks, i) {
+            (CWD_READ, RESOLVER)
         } else if relative_path_at(&toks, i) {
-            CWD_PATH
+            (CWD_PATH, RESOLVER)
+        } else if in_conductor_module(rel) && builds_spawn_opts_at(&toks, i) {
+            (RUN_SPAWN, SPAWN_HELPER)
         } else {
             continue;
         };
         let within = enclosing_fn_line(&lines, &sigs, at).map(|s| fn_name(lines[s]));
-        if RESOLVER
+        if allowed
             .iter()
             .any(|(file, function, _)| *file == rel && Some(*function) == within)
         {
@@ -277,13 +310,26 @@ mod tests {
             "fn of() -> PathBuf { std::env::current_dir().unwrap() }\n",
             CWD_READ,
         );
+        a_run_spawn_built_past_its_helper_is_caught: caught_as(
+            "crates/rigger-conductor/src/conductor/planning.rs",
+            "impl RunCtx<'_> {\n    fn re_plan(&self) -> SpawnOpts {\n        SpawnOpts {\n            \
+             id: self.id(),\n            ..SpawnOpts::new(self.spawn_host())\n        }\n    }\n}\n",
+            RUN_SPAWN,
+        );
+        a_spawn_helper_name_in_another_conductor_file_is_caught: caught_as(
+            "crates/rigger-conductor/src/conductor/review.rs",
+            "fn spawn_opts(host: Host) -> SpawnOpts { SpawnOpts::new(host) }\n",
+            RUN_SPAWN,
+        );
         /// The real `src/` and `crates/` trees, resolved from `CARGO_MANIFEST_DIR`, read the
-        /// working directory and spell a path relative to it only in the resolver.
+        /// working directory and spell a path relative to it only in the resolver, and build a
+        /// run's spawn options only in `RunCtx::spawn_opts`.
         the_real_tree_reads_the_working_directory_only_in_the_resolver:
             source_audit::assert_real_tree_clean(
                 scan_tree,
                 "the working directory audit",
-                "working-directory read(s) or relative path(s) outside the resolver",
+                "working-directory read(s) or relative path(s) outside the resolver, or run \
+                 spawn(s) built past RunCtx::spawn_opts",
             );
     }
 }
