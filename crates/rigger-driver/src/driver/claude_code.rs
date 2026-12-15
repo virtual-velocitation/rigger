@@ -361,7 +361,7 @@ impl Driver<'_> {
         liveness::touch_marker(
             liveness::marker_path(&self.scratch_root, &opts.run_id, &opts.id).as_deref(),
         );
-        let roots = write_roots(&opts.dir, container.as_deref())?;
+        let roots = write_roots(opts.working_dir(), container.as_deref())?;
         // The persona travels as a file in the spawn's scratch, never as an argv string (see
         // [`SystemPromptFile`]); the spawn's terminus reclaims that scratch.
         let persona = system_prompt_file(&opts.system_prompt, container)?;
@@ -406,7 +406,7 @@ impl Driver<'_> {
         let launch_error = |e| Error(format!("claude_code driver: launch {:?}: {e}", opts.id));
         let mut tree = self
             .host
-            .tree_in(&opts.dir, self.containment)
+            .tree_in(opts.working_dir(), self.containment)
             .map_err(launch_error)?;
         let cmd = tree.command_mut();
         cmd.args(&args);
@@ -457,7 +457,8 @@ impl Driver<'_> {
     /// alone, so a failed read launches nothing. It takes the next ordinal of `opts.id` among its
     /// records in this run ([`progress_store::launch_records`], [`progress::latest_launch_of`],
     /// [`progress::next_launch_after`]). When that latest launch ended `interrupted`, whichever
-    /// site closed it, it is a relaunch ([`LaunchSession::relaunch`]) in `opts.dir`, a fork of
+    /// site closed it, it is a relaunch ([`LaunchSession::relaunch`]) in the spawn's
+    /// [`SpawnOpts::working_dir`], a fork of
     /// the session that launch's close names under a minted id, charged no attempt, sent the
     /// [`Driver::interruption_note`], then the [`SpawnOpts::relaunch_task`] unless what
     /// [`LaunchSession::task`] sends already holds it, then that task, the

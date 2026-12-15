@@ -67,7 +67,7 @@ impl RunCtx<'_> {
     /// record the emit guard refused re-runs once as `plan/replan#<critique-attempt>~retry1`,
     /// told why ([`rerun_once_on_refusal`]); a second refusal is the gate's error, unmarked. An
     /// isolated planner re-plans in the gate's review tree (`review_dir`), one with
-    /// `isolation: none` in the driver's directory. Its revised `UnitProposed` emits land in the
+    /// `isolation: none` in the run's checkout. Its revised `UnitProposed` emits land in the
     /// log; the caller re-harvests them into the DAG.
     pub(super) fn re_plan(
         &self,
@@ -108,7 +108,7 @@ impl RunCtx<'_> {
                 )
             };
             // The planner runs where `dir` points: the gate's review tree when it is isolated,
-            // the driver's directory (empty) when it is not.
+            // empty, so it works in the run's checkout, when it is not.
             //
             // The ONE build-environment authority, routed through `spawn_env` like every other
             // spawn: a review tree or an empty dir has no unit sibling, so a `{build_cache}`
@@ -147,7 +147,7 @@ impl RunCtx<'_> {
                         settings_json: String::new(),
                         resumed_from: String::new(),
                         resume_task: String::new(),
-                        ..SpawnOpts::new(self.spawn_host())
+                        ..self.spawn_opts()
                     },
                     &emit,
                 )

@@ -604,8 +604,7 @@ pub struct SpawnRequest {
     /// cannot spawn sub-agents (§3.1, §6).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<String>,
-    /// The working dir the agent runs in: an isolated worktree, or empty for the
-    /// current dir.
+    /// The spawn's unit tree, its isolated worktree, or empty when it has none.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub dir: String,
     /// The agent's blast-radius - the grounded seed files this spawn is scoped to

@@ -78,7 +78,7 @@ impl Driver {
         let spawn_error = |e| Error(format!("cli driver: spawn agent {:?}: {e}", agent.id));
         let mut tree = self
             .host
-            .tree_in(&opts.dir, &self.containment)
+            .tree_in(opts.working_dir(), &self.containment)
             .map_err(spawn_error)?;
         let cmd = tree.command_mut();
         cmd.args(build_args(

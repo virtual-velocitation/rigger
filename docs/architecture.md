@@ -918,7 +918,8 @@ pub trait AgentDriver: Send + Sync {
     ) -> Result<AgentResult, Error>;
 }
 pub struct SpawnOpts {
-    pub dir: String,               // the working dir (an isolated worktree, or "")
+    pub dir: String,               // the spawn's unit tree (an isolated worktree), or "" for none
+    pub checkout: String,          // the run's checkout: where a spawn with no unit tree works
     pub isolation: bool,           // whether this spawn runs in an isolated worktree
     pub parallel: bool,            // whether it is one of several concurrent in a fan-out stage
     pub blast_radius: Vec<String>, // the grounded seed files this spawn is scoped to
