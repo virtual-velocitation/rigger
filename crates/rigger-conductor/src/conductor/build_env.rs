@@ -3,14 +3,20 @@ use rigger_worktree_git::discover::{discover, Location};
 
 /// The build environment every gate and spawn of `cfg` carries: the workflow's declared
 /// `build.env`, checked by [`gate::BuildEnv::declared`], with `run_base` as
-/// [`crate::spawn::RUN_BASE_ENV`] (empty adds nothing). The one resolution [`RunCtx::build_env`]
-/// and [`GateInputs::resolve`] share, so every gate and every spawn of a run carries the same
-/// declaration and run base, and [`RunCtx::reviewer_has_build_cache`] reads with no run base;
-/// its `Err` is the declaration's refusal.
-pub(super) fn build_env_of(cfg: &Config, run_base: &str) -> Result<gate::BuildEnv, Error> {
+/// [`crate::spawn::RUN_BASE_ENV`] and then `run_branch` as [`crate::spawn::RUN_BRANCH_ENV`]
+/// (empty adds nothing). The one resolution [`RunCtx::build_env`] and [`GateInputs::resolve`]
+/// share, so every gate and every spawn of a run carries the same declaration, run base and run
+/// branch, and [`RunCtx::reviewer_has_build_cache`] reads with neither; its `Err` is the
+/// declaration's refusal.
+pub(super) fn build_env_of(
+    cfg: &Config,
+    run_base: &str,
+    run_branch: &str,
+) -> Result<gate::BuildEnv, Error> {
     Ok(gate::BuildEnv::declared(&cfg.workflow.build)
         .map_err(Error)?
-        .with_var(crate::spawn::RUN_BASE_ENV, run_base))
+        .with_var(crate::spawn::RUN_BASE_ENV, run_base)
+        .with_var(crate::spawn::RUN_BRANCH_ENV, run_branch))
 }
 
 /// The machine-wide build budget of `cfg` (spec 65): `build.max_concurrent` slots in the OS-wide
@@ -94,7 +100,8 @@ pub(super) fn run_base_of(events: &[Event]) -> String {
 impl RunCtx<'_> {
     /// The build environment for this run (the ONE build-environment authority): the
     /// workflow's declared `build.env` and `build.jobs` with the run's recorded base
-    /// ([`run_base_env`](Self::run_base_env), folded once from the store) - a single resolver,
+    /// ([`run_base_env`](Self::run_base_env), folded once from the store) and its branch
+    /// ([`run_branch_env`](Self::run_branch_env)) - a single resolver,
     /// called from every site that needs it, so a gate build
     /// ([`run_gates`](Self::run_gates), [`run_deferred_gates`](Self::run_deferred_gates)) and an
     /// agent-spawn build (every `SpawnOpts.env`) can never derive two disagreeing copies.
@@ -106,24 +113,26 @@ impl RunCtx<'_> {
     /// PROPAGATES the refusal, so a library caller gets the identical loud failure a CLI caller
     /// does.
     pub(super) fn build_env(&self) -> Result<gate::BuildEnv, Error> {
-        build_env_of(self.cfg, self.run_base_env())
+        build_env_of(self.cfg, self.run_base_env(), self.run_branch_env())
     }
 
     /// Whether a reviewer spawned at `dir` carries the unit's review cache
-    /// ([`reviewer_carries_build_cache`]), read over the workflow's declaration with no run base:
-    /// a site's cache rests on a declared `{build_cache}` variable alone, never on the run base
-    /// [`build_env`](Self::build_env) layers on, so the flag reads no event stream and still
-    /// agrees with the cache the reviewer's spawn carries.
+    /// ([`reviewer_carries_build_cache`]), read over the workflow's declaration with no run base
+    /// and no run branch: a site's cache rests on a declared `{build_cache}` variable alone,
+    /// never on the run base or branch [`build_env`](Self::build_env) layers on, so the flag
+    /// reads no event stream and still agrees with the cache the reviewer's spawn carries.
     pub(super) fn reviewer_has_build_cache(&self, dir: &str) -> Result<bool, Error> {
         Ok(reviewer_carries_build_cache(
-            &build_env_of(self.cfg, "")?,
+            &build_env_of(self.cfg, "", "")?,
             dir,
         ))
     }
 
     /// The run's own `$RIGGER_RUN_BASE`: the SINGLE resolution the one build environment
     /// ([`build_env`](Self::build_env), and through [`GateInputs::resolve`] every gate) carries
-    /// to every gate and every spawn - never a second, independently re-derived copy. Folded
+    /// to every gate and every spawn, beside the run's branch
+    /// ([`run_branch_env`](Self::run_branch_env)) - never a second, independently re-derived
+    /// copy. Folded
     /// once, when this context is built, from the run's own `RunStarted` by
     /// [`crate::run::current_run_base_tip`]: the run branch's tip commit sha AT THE MOMENT this
     /// run started, persisted once at mint (`RunStarted::base_tip`) and never re-resolved live -
@@ -139,6 +148,15 @@ impl RunCtx<'_> {
         &self.run_base
     }
 
+    /// The run's own `$RIGGER_RUN_BRANCH`: the branch the run integrates onto
+    /// ([`Deps::run_branch`]), which the one build environment ([`build_env`](Self::build_env),
+    /// and through [`GateInputs::resolve`] every gate) carries beside
+    /// [`run_base_env`](Self::run_base_env) to every gate and every spawn. Empty (so
+    /// [`gate::BuildEnv::with_var`] injects nothing) for a run that names no branch.
+    pub(super) fn run_branch_env(&self) -> &str {
+        self.deps.run_branch.as_deref().unwrap_or("")
+    }
+
     /// What a spawn's OWN process carries: `build_env` resolved at the spawn's site
     /// ([`spawn_site`]) - the vars the workflow's `build.env` exports there, and the site cache a
     /// `{build_cache}` variable rests on, which the spawn's request builds into - PLUS the gate
@@ -151,7 +169,7 @@ impl RunCtx<'_> {
     /// variable is left out and every other declared variable is still exported.
     ///
     /// The SINGLE place every `SpawnOpts.env` is assembled from `build_env`, so every spawn
-    /// carries `$RIGGER_RUN_BASE` beside every gate: the five spawn call sites
+    /// carries `$RIGGER_RUN_BASE` and `$RIGGER_RUN_BRANCH` beside every gate: the five spawn call sites
     /// ([`reviewer_spawn_opts`](Self::reviewer_spawn_opts) - and through it
     /// [`spawn_sdet_author`](Self::spawn_sdet_author) - the single-lane implementer in
     /// [`run_single_stage`](Self::run_single_stage), each lane in

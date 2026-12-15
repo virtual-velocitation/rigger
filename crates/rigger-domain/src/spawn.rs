@@ -862,6 +862,11 @@ impl SpawnEventBody for SpawnResult {
 /// it, so every gate and every spawn of a run that recorded a base carries it.
 pub const RUN_BASE_ENV: &str = "RIGGER_RUN_BASE";
 
+/// The environment variable that names the run's branch: the branch the run integrates onto
+/// (`Deps::run_branch` in the conductor). The conductor's one build environment sets it beside
+/// [`RUN_BASE_ENV`], so every gate and every spawn of a run that names a branch carries it.
+pub const RUN_BRANCH_ENV: &str = "RIGGER_RUN_BRANCH";
+
 /// The environment variable a worker reads the spawn it runs as from: the host exports the
 /// spawn's id under it, and the worker's own `rigger emit` stamps that id as the record's author
 /// when no `--spawn` names one, exactly as the spawn-bound MCP server stamps a `rigger_emit`
