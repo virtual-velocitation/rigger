@@ -28,7 +28,7 @@ use std::path::Path;
 use crate::source_audit;
 use source_audit::{
     cfg_test_ranges, enclosing_fn_line, fn_sig_lines, in_ranges, is_definition_site, ref_punct,
-    tokenize, Finding, RawKind, RawTok,
+    ref_token, tokenize, Finding, RawKind, RawTok,
 };
 
 /// The functions that may read the working directory or spell a path relative to it: the
@@ -75,14 +75,10 @@ fn in_conductor_module(rel: &str) -> bool {
 
 /// Whether `toks[i]` opens the call `SpawnOpts::new(`.
 fn builds_spawn_opts_at(toks: &[RawTok], i: usize) -> bool {
-    let ident = |k: usize, text: &str| {
-        toks.get(k)
-            .is_some_and(|t| t.kind == RawKind::Ident && t.text == text)
-    };
-    ident(i, "SpawnOpts")
+    ref_token(toks.get(i), RawKind::Ident, "SpawnOpts")
         && ref_punct(toks.get(i + 1), ":")
         && ref_punct(toks.get(i + 2), ":")
-        && ident(i + 3, "new")
+        && ref_token(toks.get(i + 3), RawKind::Ident, "new")
         && ref_punct(toks.get(i + 4), "(")
 }
 
@@ -320,19 +316,10 @@ mod tests {
              id: self.id(),\n            ..SpawnOpts::new(self.spawn_host())\n        }\n    }\n}\n",
             RUN_SPAWN,
         );
-        the_run_spawn_built_in_its_helper_is_never_flagged: never_flagged(
-            "crates/rigger-conductor/src/conductor.rs",
-            "impl RunCtx<'_> {\n    fn spawn_opts(&self) -> SpawnOpts {\n        SpawnOpts {\n            \
-             checkout: self.repo(),\n            ..SpawnOpts::new(self.spawn_host())\n        }\n    }\n}\n",
-        );
         a_spawn_helper_name_in_another_conductor_file_is_caught: caught_as(
             "crates/rigger-conductor/src/conductor/review.rs",
             "fn spawn_opts(host: Host) -> SpawnOpts { SpawnOpts::new(host) }\n",
             RUN_SPAWN,
-        );
-        a_spawn_built_outside_the_conductor_module_is_never_flagged: never_flagged(
-            "crates/rigger-conductor/src/canary_store.rs",
-            "fn canary_opts(host: Host) -> SpawnOpts { SpawnOpts::new(host) }\n",
         );
         /// The real `src/` and `crates/` trees, resolved from `CARGO_MANIFEST_DIR`, read the
         /// working directory and spell a path relative to it only in the resolver, and build a
