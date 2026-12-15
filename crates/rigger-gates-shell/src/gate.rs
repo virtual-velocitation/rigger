@@ -11,7 +11,8 @@ use crate::subprocess::{find_executable, inherit_on_exec, session_dir, shell_com
 
 pub use rigger_domain::gate::*;
 
-/// Runner runs a gate command in a working directory (`dir`, "" = current dir) with the
+/// Runner runs a gate command in a working directory (`dir`, "" = this process's own
+/// directory; the conductor hands a stage with no unit tree the run's checkout instead) with the
 /// declared [`BuildEnv`] resolved at the gate's site build cache ([`gate_site_cache`]): its
 /// unit's `target_dir` when set, else the shared gate cache `build_cache_dir`, "" for none.
 /// The default/empty `BuildEnv` sets nothing, so the gate inherits the runner's environment.
