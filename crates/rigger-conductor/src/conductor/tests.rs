@@ -30468,10 +30468,11 @@ impl AgentDriver for DetourDriver {
     }
 }
 
-/// A gate verdict is replayed only when every input the gate reads is unchanged, save the
-/// run's branch (sound while every run drives `rigger-run`), and a gate may read commit
-/// history (red-before-green walks it; the content gates diff from the run-branch ref): GIVEN attempt 1 reproduces attempt 0's tree through a different
-/// history, WHEN its gate runs, THEN the digests differ and the gate runs again.
+/// A gate verdict may be replayed only when every input the gate reads is unchanged, and a gate
+/// may read commit history (red-before-green walks it; the content gates diff from the
+/// run-branch ref); one input the address does not cover is the run's branch: GIVEN attempt 1
+/// reproduces attempt 0's tree through a different history, WHEN its gate runs, THEN the digests
+/// differ and the gate runs again.
 #[test]
 fn an_identical_tree_reached_through_different_history_is_not_replayed() {
     let repo = temp_git_project_with_commit();

@@ -52,8 +52,9 @@ pub(crate) fn reviewer_carries_build_cache(build_env: &gate::BuildEnv, dir: &str
 /// The path the scratch root of the project at `repo` is keyed on: the physical main checkout
 /// (`Repository::main_root`) when `repo` is the top of a worktree, the main checkout's own or a
 /// linked one, however spelled; `repo` as spelled when it lies in no repository (an empty `repo`
-/// names none) or below the top of a worktree. `Err` is a line naming `repo` and git's words
-/// where git refuses the repository `repo` lies in.
+/// names none) or below the top of a worktree. Where [`discover`] fails, as when git refuses the
+/// repository `repo` lies in, `Err` names `repo` and then that failure, whose text may hold git's
+/// stderr on lines of its own.
 pub(super) fn scratch_key(repo: &str) -> Result<String, String> {
     match discover(Path::new(repo)) {
         Ok(Some(found)) if found.answer(Location::Prefix).is_empty() => {
@@ -101,10 +102,10 @@ impl RunCtx<'_> {
     /// The build environment for this run (the ONE build-environment authority): the
     /// workflow's declared `build.env` and `build.jobs` with the run's recorded base
     /// ([`run_base_env`](Self::run_base_env), folded once from the store) and its branch
-    /// ([`run_branch_env`](Self::run_branch_env)) - a single resolver,
-    /// called from every site that needs it, so a gate build
-    /// ([`run_gates`](Self::run_gates), [`run_deferred_gates`](Self::run_deferred_gates)) and an
-    /// agent-spawn build (every `SpawnOpts.env`) can never derive two disagreeing copies.
+    /// ([`run_branch_env`](Self::run_branch_env)), resolved by the one [`build_env_of`] that a
+    /// gate build also reaches through [`GateInputs::resolve`] ([`run_gates`](Self::run_gates)),
+    /// so a deferred gate ([`run_deferred_gates`](Self::run_deferred_gates)), an agent-spawn
+    /// build (every `SpawnOpts.env`) and every other gate can never derive two disagreeing copies.
     ///
     /// A refused declaration is caught by `Config::validate` at run start for the ordinary CLI
     /// entry points (`config::load` calls it before `self.cfg` can exist), but [`run`] is a
@@ -132,8 +133,7 @@ impl RunCtx<'_> {
     /// ([`build_env`](Self::build_env), and through [`GateInputs::resolve`] every gate) carries
     /// to every gate and every spawn, beside the run's branch
     /// ([`run_branch_env`](Self::run_branch_env)) - never a second, independently re-derived
-    /// copy. Folded
-    /// once, when this context is built, from the run's own `RunStarted` by
+    /// copy. Folded once, when this context is built, from the run's own `RunStarted` by
     /// [`crate::run::current_run_base_tip`]: the run branch's tip commit sha AT THE MOMENT this
     /// run started, persisted once at mint (`RunStarted::base_tip`) and never re-resolved live -
     /// so a unit that lands mid-run never shifts what a LATER gate diffs against, and the check-in
@@ -169,8 +169,8 @@ impl RunCtx<'_> {
     /// variable is left out and every other declared variable is still exported.
     ///
     /// The SINGLE place every `SpawnOpts.env` is assembled from `build_env`, so every spawn
-    /// carries `$RIGGER_RUN_BASE` and `$RIGGER_RUN_BRANCH` beside every gate: the five spawn call sites
-    /// ([`reviewer_spawn_opts`](Self::reviewer_spawn_opts) - and through it
+    /// carries `$RIGGER_RUN_BASE` and `$RIGGER_RUN_BRANCH` beside every gate: the five spawn
+    /// call sites ([`reviewer_spawn_opts`](Self::reviewer_spawn_opts) - and through it
     /// [`spawn_sdet_author`](Self::spawn_sdet_author) - the single-lane implementer in
     /// [`run_single_stage`](Self::run_single_stage), each lane in
     /// [`run_speculation`](Self::run_speculation), [`re_plan`](Self::re_plan) and
@@ -220,11 +220,14 @@ impl RunCtx<'_> {
     /// SHARED CACHE), named as `reset_build_cache` (`src/cli/hygiene.rs`) and
     /// `reclaim_shared_build_cache` (`src/cli/mod.rs`) name theirs
     /// ([`worktree::shared_build_cache_guard_path`] plus the shared
-    /// [`worktree::SHARED_BUILD_CACHE_NAME`] constant, the ONE naming authority for each). The two
-    /// pairs agree only where the store's owning root is spelled physically: reset keys its root
-    /// on the owner's spelling and this pair on [`scratch_key`]'s physical main checkout, so where
-    /// the owner's spelling is not physical, `rigger reset --build-cache` does not reclaim the
-    /// cache a gate build here uses. Both derived from ONE
+    /// [`worktree::SHARED_BUILD_CACHE_NAME`] constant, the ONE naming authority for each). Reset
+    /// keys its pair on the store's owning root as spelled, and this pair on [`scratch_key`]'s
+    /// answer, the physical main checkout for a worktree's top. An absolute root (`RIGGER_TMPDIR`
+    /// or `defaults.workdir`) keys on neither, and a relative one names one directory for either
+    /// spelling of one checkout, while the cache-home default parts for any two spellings that
+    /// differ. Where the owning root is a linked worktree, a relative root parts too unless it
+    /// resolves to one directory from both checkouts, and there `rigger reset --build-cache`
+    /// neither guards nor reclaims the cache a gate build here uses. Both derived from ONE
     /// [`scratch_root_of`] call, just like [`build_env`] (Self::build_env)
     /// and [`build_budget`](Self::build_budget) - never a second, independently-spelled copy.
     /// Returned together (not as two separate methods) so a caller can never thread one
