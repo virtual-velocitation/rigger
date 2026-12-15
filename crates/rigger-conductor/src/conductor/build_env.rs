@@ -1,4 +1,5 @@
 use super::*;
+use rigger_worktree_git::discover::{discover, Location};
 
 /// The build environment every gate and spawn of `cfg` carries: the workflow's declared
 /// `build.env`, checked by [`gate::BuildEnv::declared`], with `run_base` as
@@ -42,10 +43,36 @@ pub(crate) fn reviewer_carries_build_cache(build_env: &gate::BuildEnv, dir: &str
         .is_empty()
 }
 
-/// The run's scratch root for the project at `repo` under `cfg`: the one resolution
-/// [`RunCtx::scratch_root`] and [`shared_build_cache_paths_of`] share.
+/// The path the scratch root of the project at `repo` is keyed on: the physical main checkout
+/// (`Repository::main_root`) when `repo` is the top of a worktree, the main checkout's own or a
+/// linked one, however spelled; `repo` as spelled when it lies in no repository (an empty `repo`
+/// names none) or below the top of a worktree. `Err` is a line naming `repo` and git's words
+/// where git refuses the repository `repo` lies in.
+pub(super) fn scratch_key(repo: &str) -> Result<String, String> {
+    match discover(Path::new(repo)) {
+        Ok(Some(found)) if found.answer(Location::Prefix).is_empty() => {
+            Ok(found.main_root().to_string_lossy().into_owned())
+        }
+        Ok(_) => Ok(repo.to_string()),
+        Err(why) => Err(format!(
+            "rigger: the scratch root of {repo} keys on that spelling, as git refuses it: {why}"
+        )),
+    }
+}
+
+/// The run's scratch root for the project at `repo` under `cfg`, keyed on [`scratch_key`]'s
+/// answer: the one resolution [`RunCtx::scratch_root`] and [`shared_build_cache_paths_of`]
+/// share.
 pub(super) fn scratch_root_of(cfg: &Config, repo: &str) -> String {
-    crate::worktree::scratch_root_from_env(repo, &cfg.workflow.defaults.workdir)
+    let key = match scratch_key(repo) {
+        Ok(key) => key,
+        // A repository that broke keys on the caller's spelling, as no repository does.
+        Err(line) => {
+            rigger_process::whole_line::say(format_args!("{line}"));
+            repo.to_string()
+        }
+    };
+    crate::worktree::scratch_root_from_env(&key, &cfg.workflow.defaults.workdir)
 }
 
 /// The shared gate build cache's DIR and guard-lock PATH for the project at `repo` (spec 77
@@ -172,11 +199,13 @@ impl RunCtx<'_> {
     }
 
     /// The shared gate build cache's DIR and guard-lock PATH (spec 77 criterion 5, BOUNDED
-    /// SHARED CACHE) - the SAME pair `main.rs`'s `reset_build_cache`/`reclaim_shared_build_cache`
-    /// resolve ([`worktree::shared_build_cache_guard_path`] plus the shared
-    /// [`worktree::SHARED_BUILD_CACHE_NAME`] constant, the ONE naming authority for each), so a
-    /// gate build here and an operator's `rigger reset --build-cache` can never disagree about
-    /// which directory is "the shared cache" or which file guards it. Both derived from ONE
+    /// SHARED CACHE), named as `src/cli/hygiene.rs`'s `reset_build_cache` and its
+    /// `reclaim_shared_build_cache` name theirs ([`worktree::shared_build_cache_guard_path`] plus
+    /// the shared [`worktree::SHARED_BUILD_CACHE_NAME`] constant, the ONE naming authority for
+    /// each). The two pairs agree only where the store's owning root is spelled physically: reset
+    /// keys its root on the owner's spelling and this pair on [`scratch_key`]'s physical main
+    /// checkout, so where the owner's spelling is not physical, `rigger reset --build-cache` does
+    /// not reclaim the cache a gate build here uses. Both derived from ONE
     /// [`scratch_root_of`] call, just like [`build_env`] (Self::build_env)
     /// and [`build_budget`](Self::build_budget) - never a second, independently-spelled copy.
     /// Returned together (not as two separate methods) so a caller can never thread one
