@@ -26,18 +26,21 @@ const GATE: &str = "envgate";
 
 /// Drive one full `conductor::run` onto `store` with `build` configured: ONE stage whose one
 /// gate of kind `gate_kind` runs `gate_cmd` through a REAL `ExecRunner`, and whose one agent
-/// is a `RealDriverSpy` wrapping the REAL `cli::Driver` (spawning `agent_bin`). Returns the
-/// gate's recorded evidence and every real agent-subprocess stdout the run produced.
+/// is a `RealDriverSpy` wrapping the REAL `cli::Driver` (spawning `agent_bin`), the run naming
+/// `run_branch` as its branch. Returns the gate's recorded evidence and every real
+/// agent-subprocess stdout the run produced.
 pub fn run_real_gate_and_agent(
     store: &Store,
     build: BuildConfig,
     gate_kind: &str,
     gate_cmd: &str,
     agent_bin: &Path,
+    run_branch: Option<&str>,
 ) -> (String, Vec<String>) {
     let cfg = one_gate_workflow(build, gate_kind, gate_cmd);
     let driver = RealDriverSpy::new(agent_bin);
-    run(&cfg, &deps(store, &driver)).expect("the run must complete: a real agent and a real gate");
+    run(&cfg, &deps(store, &driver, run_branch))
+        .expect("the run must complete: a real agent and a real gate");
 
     let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
     let gate_evidence = events
@@ -64,7 +67,7 @@ pub fn refused_run(build: BuildConfig, must_fail: &str) -> String {
 
     // `RunState` (the `Ok` type) does not implement `Debug`, so `expect_err` cannot be used
     // here - match explicitly instead.
-    let err = match run(&cfg, &deps(&store, &driver)) {
+    let err = match run(&cfg, &deps(&store, &driver, None)) {
         Err(e) => e,
         Ok(_) => panic!("{must_fail}"),
     };
@@ -142,14 +145,14 @@ fn one_gate_workflow(build: BuildConfig, gate_kind: &str, gate_cmd: &str) -> Con
     cfg
 }
 
-/// The run's dependencies: `store`, `driver` for every agent and the REAL `ExecRunner` for
-/// every gate.
-fn deps<'a>(store: &'a Store, driver: &'a RealDriverSpy) -> Deps<'a> {
+/// The run's dependencies: `store`, `driver` for every agent, the REAL `ExecRunner` for every
+/// gate, no repository and `run_branch` as the run's branch, a pairing only a test builds.
+fn deps<'a>(store: &'a Store, driver: &'a RealDriverSpy, run_branch: Option<&str>) -> Deps<'a> {
     Deps {
         store,
         driver,
         gates: &ExecRunner,
-        run_branch: None,
+        run_branch: run_branch.map(str::to_string),
         repo: String::new(),
         grounder: None,
         graph: None,

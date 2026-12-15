@@ -308,6 +308,7 @@ fn one_run_hands_its_real_gate_and_its_real_agent_the_declaration_resolved_at_ea
             "core",
             &env_to(&gate_seen),
             &agent_bin,
+            None,
         );
         assert_eq!(evidence, "PASS", "{why}: the gate is green");
         assert_eq!(

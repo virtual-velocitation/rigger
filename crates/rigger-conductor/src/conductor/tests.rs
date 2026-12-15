@@ -22167,10 +22167,11 @@ type RecordedEnvs = Vec<Vec<(String, String)>>;
 /// ONE BUILD-ENVIRONMENT AUTHORITY: a unit's gate build and its implementer's spawn both
 /// carry exactly what the workflow's `build.env` declares, each over the unit's own cache
 /// (the gate's site cache is its per-unit target, the spawn's its unit sibling - one
-/// directory), and nothing when nothing is declared.
+/// directory), followed by the run's branch as `RIGGER_RUN_BRANCH`, and only that branch when
+/// nothing is declared.
 #[test]
 fn one_build_environment_authority_reaches_both_a_gate_build_and_an_agent_spawn() {
-    fn run_once(build: config::BuildConfig) -> (RecordedEnvs, RecordedEnvs, String) {
+    fn run_once(build: config::BuildConfig) -> (RecordedEnvs, RecordedEnvs, String, String) {
         let repo = temp_git_project_with_commit();
         let repo_path = repo.path().to_str().unwrap().to_string();
         let mut cfg = Config::default();
@@ -22190,9 +22191,10 @@ fn one_build_environment_authority_reaches_both_a_gate_build_and_an_agent_spawn(
         let store = Store::open(":memory:").unwrap();
         let driver = EnvRecordingDriver::new();
         let runner = RecordingRunner::new(&[]);
+        let branch = branch_of(&repo_path).expect("the repository holds a branch");
         let deps = Deps {
             gates: &runner,
-            run_branch: branch_of(&repo_path),
+            run_branch: Some(branch.clone()),
             repo: repo_path.clone(),
             ..stub_deps(&store, &driver, Vec::new())
         };
@@ -22203,11 +22205,17 @@ fn one_build_environment_authority_reaches_both_a_gate_build_and_an_agent_spawn(
         let scratch = crate::worktree::scratch_root_from_env(&physical(&repo_path), "");
         let target = crate::worktree::unit_cache_sibling(&unit_worktree_dir(&scratch, "solo"))
             .expect("a unit worktree dir must derive a cache sibling");
-        (snapshot(&runner.build_envs), snapshot(&driver.envs), target)
+        (
+            snapshot(&runner.build_envs),
+            snapshot(&driver.envs),
+            target,
+            branch,
+        )
     }
 
     // Each row: why, the declaration, `build.jobs`, whether `B` lands over the unit's cache,
-    // then the other pairs every gate build and every spawn carries after it.
+    // then the other declared pairs every gate build and every spawn carries after it, before
+    // the run's branch.
     type Row<'a> = (
         &'a str,
         &'a [(&'a str, &'a str)],
@@ -22233,7 +22241,7 @@ fn one_build_environment_authority_reaches_both_a_gate_build_and_an_agent_spawn(
         ),
     ];
     for (why, declared, jobs, b_over_cache, others) in rows {
-        let (gate_envs, spawn_envs, target) = run_once(build_declaring(declared, jobs));
+        let (gate_envs, spawn_envs, target, branch) = run_once(build_declaring(declared, jobs));
         let want: Vec<(String, String)> = b_over_cache
             .then(|| ("B".to_string(), format!("{target}/x")))
             .into_iter()
@@ -22242,6 +22250,7 @@ fn one_build_environment_authority_reaches_both_a_gate_build_and_an_agent_spawn(
                     .iter()
                     .map(|(name, value)| (name.to_string(), value.to_string())),
             )
+            .chain([(crate::spawn::RUN_BRANCH_ENV.to_string(), branch)])
             .collect();
         assert!(!gate_envs.is_empty(), "{why}: the gate must have run");
         assert_eq!(
@@ -22426,69 +22435,174 @@ impl AgentDriver for IdEnvRecordingDriver {
     }
 }
 
+/// The run base and the run's branch reach an agent the way they reach a gate: through
+/// `build_env`, the one build-environment authority every spawn's and every gate's environment
+/// is built from. A run whose `RunStarted` carries a `base_tip` hands `RIGGER_RUN_BASE` set to
+/// it to the implementer, the check-in stage's agent and every gate; a run with an empty
+/// `base_tip` hands it to none of them. A run in a repository naming its branch
+/// ([`Deps::run_branch`]) hands `RIGGER_RUN_BRANCH` set to that branch to the same spawns and
+/// every gate; a run with no repository names none and hands it to none of them. [`gate_once`]
+/// hands a gate the branch it is handed, and nothing for `""`. Each row reads the variables
+/// from the environments the entry recorded, never the test process's own.
 #[test]
 fn every_spawn_and_every_gate_carries_the_run_base_from_the_one_build_environment() {
-    // The run base reaches an agent the way it reaches a gate: through `build_env`, the
-    // one build-environment authority every spawn's and every gate's environment is built
-    // from. A run whose `RunStarted` carries a `base_tip` hands `RIGGER_RUN_BASE` set to
-    // it to the implementer, the check-in stage's agent and every gate; a run with an
-    // empty `base_tip` hands it to none of them.
+    /// Which entry runs the row's gates and spawns: a whole run, or [`gate_once`] alone.
+    #[derive(Clone, Copy, Debug)]
+    enum Entry {
+        Run,
+        GateOnce,
+    }
+    struct Case {
+        why: &'static str,
+        entry: Entry,
+        base_tip: &'static str,
+        want_base: Option<&'static str>,
+        /// Whether the row runs in a temporary repository.
+        repo: bool,
+        /// Whether the entry is handed that repository's branch as the run's branch, which
+        /// every gate and spawn must then carry; otherwise it is handed none and they carry none.
+        branch: bool,
+    }
+    let cases = [
+        Case {
+            why: "a run with no repository that recorded a base",
+            entry: Entry::Run,
+            base_tip: "base-sha",
+            want_base: Some("base-sha"),
+            repo: false,
+            branch: false,
+        },
+        Case {
+            why: "a run with no repository that recorded no base",
+            entry: Entry::Run,
+            base_tip: "",
+            want_base: None,
+            repo: false,
+            branch: false,
+        },
+        Case {
+            why: "a run in a repository on its branch",
+            entry: Entry::Run,
+            base_tip: "base-sha",
+            want_base: Some("base-sha"),
+            repo: true,
+            branch: true,
+        },
+        Case {
+            why: "gate_once handed a branch",
+            entry: Entry::GateOnce,
+            base_tip: "base-sha",
+            want_base: Some("base-sha"),
+            repo: true,
+            branch: true,
+        },
+        Case {
+            why: "gate_once handed no branch",
+            entry: Entry::GateOnce,
+            base_tip: "base-sha",
+            want_base: Some("base-sha"),
+            repo: true,
+            branch: false,
+        },
+    ];
     let criterion = "the slice lands";
-    for (base_tip, want) in [("base-sha", Some("base-sha")), ("", None)] {
+    let var = |env: &[(String, String)], name: &str| {
+        env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone())
+    };
+    for case in cases {
+        let why = case.why;
+        let repo = case.repo.then(temp_git_project_with_commit);
+        let repo_path = repo
+            .as_ref()
+            .map(|r| r.path().to_str().unwrap().to_string())
+            .unwrap_or_default();
+        let branch = case
+            .branch
+            .then(|| branch_of(&repo_path).expect("the repository holds a branch"));
         let cfg = fan_out_checkin_cfg("unit-check", "sweep");
-        let st = Store::open(":memory:").unwrap();
-        st.append(
-            STREAM,
-            ExpectedRevision::Any,
-            &[Event::new(
-                crate::run::TYPE_RUN_STARTED,
-                serde_json::to_vec(&json!({
-                    "run": "run-base-fixture",
-                    "criteria": [criterion],
-                    "base_tip": base_tip,
-                }))
-                .unwrap(),
-            )],
-        )
-        .unwrap();
-        let driver = IdEnvRecordingDriver {
-            spawns: Mutex::new(Vec::new()),
-        };
         let runner = RecordingRunner::new(&[]);
-        let deps = Deps {
-            gates: &runner,
-            ..stub_deps(&st, &driver, vec![criterion.to_string()])
+        let spawns: Vec<IdEnv> = match case.entry {
+            Entry::Run => {
+                let st = Store::open(":memory:").unwrap();
+                st.append(
+                    STREAM,
+                    ExpectedRevision::Any,
+                    &[Event::new(
+                        crate::run::TYPE_RUN_STARTED,
+                        serde_json::to_vec(&json!({
+                            "run": "run-base-fixture",
+                            "criteria": [criterion],
+                            "base_tip": case.base_tip,
+                        }))
+                        .unwrap(),
+                    )],
+                )
+                .unwrap();
+                let driver = IdEnvRecordingDriver {
+                    spawns: Mutex::new(Vec::new()),
+                };
+                let deps = Deps {
+                    gates: &runner,
+                    repo: repo_path.clone(),
+                    run_branch: branch.clone(),
+                    ..stub_deps(&st, &driver, vec![criterion.to_string()])
+                };
+                let rs = run_isolated(&cfg, &deps).unwrap();
+                assert_eq!(
+                    rs.units["checkin"].status,
+                    ledger::Status::Integrated,
+                    "{why}"
+                );
+                let spawns = snapshot(&driver.spawns);
+                let implementer = spawn_id(&unit_slug(1, criterion), ROLE_IMPLEMENTER, 0);
+                let checkin = spawn_id("checkin", ROLE_IMPLEMENTER, 0);
+                [implementer, checkin]
+                    .iter()
+                    .map(|id| {
+                        spawns
+                            .iter()
+                            .find(|(spawned, _)| spawned == id)
+                            .cloned()
+                            .unwrap_or_else(|| panic!("{why}: {id} must have spawned: {spawns:?}"))
+                    })
+                    .collect()
+            }
+            Entry::GateOnce => {
+                let taxonomy = cfg.workflow.failure_taxonomy().unwrap();
+                let run = gate_once(
+                    &cfg,
+                    &runner,
+                    &taxonomy,
+                    &repo_path,
+                    &repo_path,
+                    "sweep",
+                    case.base_tip,
+                    branch.as_deref().unwrap_or(""),
+                )
+                .unwrap();
+                assert!(run.pass, "{why}: the gate passes: {}", run.evidence);
+                assert_eq!(snapshot(&runner.calls), vec!["sweep".to_string()], "{why}");
+                Vec::new()
+            }
         };
-        let rs = run_isolated(&cfg, &deps).unwrap();
-        assert_eq!(rs.units["checkin"].status, ledger::Status::Integrated);
-        let run_base = |env: &[(String, String)]| {
-            env.iter()
-                .find(|(k, _)| k == crate::spawn::RUN_BASE_ENV)
-                .map(|(_, v)| v.clone())
-        };
-        let spawns = snapshot(&driver.spawns);
-        let implementer = spawn_id(&unit_slug(1, criterion), ROLE_IMPLEMENTER, 0);
-        let checkin = spawn_id("checkin", ROLE_IMPLEMENTER, 0);
-        for id in [&implementer, &checkin] {
-            let (_, env) = spawns
-                .iter()
-                .find(|(spawned, _)| spawned == id)
-                .unwrap_or_else(|| panic!("{id} must have spawned: {spawns:?}"));
-            assert_eq!(
-                run_base(env).as_deref(),
-                want,
-                "base_tip {base_tip:?}: spawn {id} must carry the run base exactly when \
-                 the run recorded one: {env:?}"
-            );
-        }
         let gate_envs = snapshot(&runner.build_envs);
-        assert!(!gate_envs.is_empty(), "the gates must have run");
-        for env in &gate_envs {
+        assert!(!gate_envs.is_empty(), "{why}: the gates must have run");
+        let recorded = spawns
+            .iter()
+            .map(|(id, env)| (format!("spawn {id}"), env))
+            .chain(gate_envs.iter().map(|env| ("a gate".to_string(), env)));
+        for (who, env) in recorded {
             assert_eq!(
-                run_base(env).as_deref(),
-                want,
-                "base_tip {base_tip:?}: every gate must carry the run base exactly when \
-                 the run recorded one: {env:?}"
+                var(env, crate::spawn::RUN_BASE_ENV).as_deref(),
+                case.want_base,
+                "{why}: {who} must carry the run base exactly when the run recorded one: \
+                 {env:?}"
+            );
+            assert_eq!(
+                var(env, crate::spawn::RUN_BRANCH_ENV),
+                branch,
+                "{why}: {who} must carry the run's branch exactly when it is handed one: \
+                 {env:?}"
             );
         }
     }
@@ -27172,7 +27286,8 @@ fn the_gate_evidence_block_lists_only_the_units_gates_on_the_commit_under_review
 /// build cache hands no spawn a cache, and no reviewer's prompt names one. Each `(agent, caches,
 /// discipline, cache sentence)` row reads as: the agent spawns once per entry of `caches`, in
 /// order, each spawn's environment carrying `B` over its entry's sibling of the scratch root
-/// (no `B` when the entry is `None`) followed by the row's other declared pairs, its request
+/// (no `B` when the entry is `None`) followed by the row's other declared pairs and then the
+/// run's branch as `RIGGER_RUN_BRANCH`, its request
 /// building into that sibling, and each spawn's prompt carrying [`REVIEWER_DISCIPLINE`]
 /// `discipline` times and [`REVIEWER_BUILD_CACHE`] `cache sentence` times, always right after
 /// the discipline.
@@ -27316,8 +27431,9 @@ fn each_spawn_builds_into_the_cache_its_tree_carries_and_a_tree_with_no_unit_sib
         let (mut cfg, driver) = setup();
         cfg.workflow.build = build_declaring(declared, 3);
         let st = Store::open(":memory:").unwrap();
+        let branch = branch_of(&repo_path).expect("the repository holds a branch");
         let deps = Deps {
-            run_branch: branch_of(&repo_path),
+            run_branch: Some(branch.clone()),
             repo: repo_path.clone(),
             ..stub_deps(&st, &driver, Vec::new())
         };
@@ -27357,6 +27473,10 @@ fn each_spawn_builds_into_the_cache_its_tree_carries_and_a_tree_with_no_unit_sib
                                         .chain(others.iter().map(|(name, value)| {
                                             (name.to_string(), value.to_string())
                                         }))
+                                        .chain([(
+                                            crate::spawn::RUN_BRANCH_ENV.to_string(),
+                                            branch.clone(),
+                                        )])
                                         .collect();
                                 (env, at)
                             })
@@ -30329,9 +30449,9 @@ impl AgentDriver for DetourDriver {
     }
 }
 
-/// A gate verdict is replayed only when every input the gate reads is unchanged, and a
-/// gate may read commit history (red-before-green walks it; the content gates diff from
-/// the run-branch ref): GIVEN attempt 1 reproduces attempt 0's tree through a different
+/// A gate verdict is replayed only when every input the gate reads is unchanged, save the
+/// run's branch (sound while every run drives `rigger-run`), and a gate may read commit
+/// history (red-before-green walks it; the content gates diff from the run-branch ref): GIVEN attempt 1 reproduces attempt 0's tree through a different
 /// history, WHEN its gate runs, THEN the digests differ and the gate runs again.
 #[test]
 fn an_identical_tree_reached_through_different_history_is_not_replayed() {

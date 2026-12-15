@@ -1,7 +1,8 @@
-//! Periphery proof that `$RIGGER_RUN_BASE` reaches a REAL gate subprocess AND a REAL agent
-//! subprocess spawned by the REAL `conductor::run` wiring: `RunCtx::run_base_env` reads
-//! `RunStarted.base_tip` off the store, and the one build environment (`build_env`) every gate
-//! command and every spawn's environment is built from carries it.
+//! Periphery proof that `$RIGGER_RUN_BASE` and `$RIGGER_RUN_BRANCH` reach a REAL gate subprocess
+//! AND a REAL agent subprocess spawned by the REAL `conductor::run` wiring:
+//! `RunCtx::run_base_env` reads `RunStarted.base_tip` off the store, `RunCtx::run_branch_env`
+//! reads the run's branch (`Deps::run_branch`), and the one build environment (`build_env`)
+//! every gate command and every spawn's environment is built from carries both.
 //!
 //! WHAT THE OTHER PERIPHERY TESTS FOR THIS DO NOT COVER.
 //!
@@ -20,9 +21,10 @@
 //!
 //! 1. `rigger_run_base_reaches_a_real_inline_gate_subprocess_and_a_real_agent_subprocess`:
 //!    seeds a `RunStarted` with a `base_tip` (via the real `rigger::run_store::start_fresh`), then
-//!    drives a full `conductor::run` with ONE inline (`core`) gate and a real agent, both
-//!    spawned as real subprocesses that echo their env - proves the gate and the agent both
-//!    see `RIGGER_RUN_BASE=<the persisted tip>`, from the SAME run.
+//!    drives a full `conductor::run` naming a branch other than `rigger-run` with ONE inline
+//!    (`core`) gate and a real agent, both spawned as real subprocesses that echo their env -
+//!    proves the gate and the agent both see `RIGGER_RUN_BASE=<the persisted tip>` and
+//!    `RIGGER_RUN_BRANCH=<the run's branch>`, from the SAME run.
 //! 2. `rigger_run_base_reaches_a_real_deferred_gate_subprocess_too`: the same proof for the
 //!    phase-boundary call site (`run_deferred_gates`) - a `deferred`-kind gate, run once the
 //!    single-stage run converges. `run_gates` and `run_deferred_gates` are two independent gate
@@ -55,20 +57,26 @@ use rigger::config::BuildConfig;
 use rigger::eventstore::sqlite::Store;
 use rigger::eventstore::Event;
 
-// `env_test_lock()` serializes every test in this file that touches the real ambient `RIGGER_RUN_BASE` process
-// env (only the "unset" test below removes it) against a concurrent thread that might
-// otherwise race it - the discipline `tests/common/mod.rs`'s `env_test_lock` documents. Every
-// OTHER test in this file never reads or writes ambient env at all: it sets `RIGGER_RUN_BASE`
-// explicitly on the child `Command` (through the production `BuildEnv` and the `SiteEnv` it
-// resolves at the gate's or the spawn's site), which always
-// wins over whatever the parent process's own environment holds, so only the one test that
-// relies on ambient absence needs the lock.
+// `env_test_lock()` serializes every test in this file that removes `RIGGER_RUN_BASE` or
+// `RIGGER_RUN_BRANCH` from the real ambient process env against a concurrent thread that might
+// otherwise race it - the discipline `tests/common/mod.rs`'s `env_test_lock` documents. A value
+// the run hands is set on the child `Command` (through the production `BuildEnv` and the
+// `SiteEnv` it resolves at the gate's or the spawn's site), which wins over whatever the parent
+// process's own environment holds; a variable the run hands nothing for is inherited. So a test
+// removes each variable whose value in a subprocess must come from the run alone: the inline
+// test removes both, the deferred test the branch, and the "unset" test, which relies on the
+// base's ambient absence, the base. The test reading the legacy event touches no env.
 
-const GATE_CMD: &str = "echo RIGGER_RUN_BASE=$RIGGER_RUN_BASE";
+const GATE_CMD: &str =
+    "echo RIGGER_RUN_BASE=$RIGGER_RUN_BASE; echo RIGGER_RUN_BRANCH=$RIGGER_RUN_BRANCH";
 
-/// A fixture "agent" in `dir` that echoes `RIGGER_RUN_BASE`, the run base every spawn's
-/// environment carries (see this file's own doc comment), with the same [`GATE_CMD`] the gate
-/// runs, written by the shared [`write_agent_running`].
+/// The run's branch the inline and the deferred test hand the run: a branch other than
+/// `rigger-run`, so a gate that finds it read it from the run, never from a default.
+const RUN_BRANCH: &str = "spec-162-run";
+
+/// A fixture "agent" in `dir` that echoes `RIGGER_RUN_BASE` and `RIGGER_RUN_BRANCH`, the run
+/// base and branch every spawn's environment carries (see this file's own doc comment), with the
+/// same [`GATE_CMD`] the gate runs, written by the shared [`write_agent_running`].
 fn write_agent_fixture(dir: &Path) -> std::path::PathBuf {
     write_agent_running(dir, GATE_CMD)
 }
@@ -78,10 +86,23 @@ fn write_agent_fixture(dir: &Path) -> std::path::PathBuf {
 /// rather than re-mints) with ONE stage/gate of the given `kind` (`"core"` exercises
 /// `run_gates`'s inline call site; `"deferred"` exercises `run_deferred_gates`'s
 /// phase-boundary call site, run once this single-stage run converges), a real `ExecRunner`
-/// gate, and a `RealDriverSpy` wrapping the real `cli::Driver`. Returns the gate's recorded
-/// evidence and every real agent-subprocess stdout the run produced.
-fn run_once(store: &Store, kind: &str, agent_bin: &Path) -> (String, Vec<String>) {
-    run_real_gate_and_agent(store, BuildConfig::default(), kind, GATE_CMD, agent_bin)
+/// gate, and a `RealDriverSpy` wrapping the real `cli::Driver`, the run naming `run_branch` as
+/// its branch. Returns the gate's recorded evidence and every real agent-subprocess stdout the
+/// run produced.
+fn run_once(
+    store: &Store,
+    kind: &str,
+    agent_bin: &Path,
+    run_branch: Option<&str>,
+) -> (String, Vec<String>) {
+    run_real_gate_and_agent(
+        store,
+        BuildConfig::default(),
+        kind,
+        GATE_CMD,
+        agent_bin,
+        run_branch,
+    )
 }
 
 #[test]
@@ -90,9 +111,11 @@ fn rigger_run_base_reaches_a_real_inline_gate_subprocess_and_a_real_agent_subpro
     // RIGGER_RUN_BASE to a suite that runs rigger in-process): the agent subprocess inherits
     // the ambient bag, so the tip it echoes must come from spawn_env, never from a value the
     // bag already held. Under a process-per-test runner no sibling's guard runs first, so the
-    // test carries its own, exactly like no_persisted_base_tip_* below.
+    // test carries its own, exactly like no_persisted_base_tip_* below. The same holds for the
+    // run's branch.
     let _guard = env_test_lock();
     std::env::remove_var("RIGGER_RUN_BASE");
+    std::env::remove_var(rigger::spawn::RUN_BRANCH_ENV);
 
     let store = Store::open(":memory:").unwrap();
     let tip = "deadbeefcafef00d91";
@@ -101,26 +124,38 @@ fn rigger_run_base_reaches_a_real_inline_gate_subprocess_and_a_real_agent_subpro
 
     let scratch = tempfile::tempdir().unwrap();
     let agent_bin = write_agent_fixture(scratch.path());
-    let (gate_evidence, agent_outputs) = run_once(&store, "core", &agent_bin);
+    let (gate_evidence, agent_outputs) = run_once(&store, "core", &agent_bin, Some(RUN_BRANCH));
 
-    assert!(
-        gate_evidence
-            .lines()
-            .any(|l| l == format!("RIGGER_RUN_BASE={tip}")),
-        "the real inline gate subprocess must see the run's persisted base_tip: {gate_evidence}"
-    );
+    let wants = [
+        format!("RIGGER_RUN_BASE={tip}"),
+        format!("RIGGER_RUN_BRANCH={RUN_BRANCH}"),
+    ];
+    for want in &wants {
+        assert!(
+            gate_evidence.lines().any(|l| l == want),
+            "the real inline gate subprocess must see {want}, the run's persisted base_tip and \
+             its branch: {gate_evidence}"
+        );
+    }
     assert!(!agent_outputs.is_empty(), "the agent must have spawned");
     for out in &agent_outputs {
-        assert!(
-            out.lines().any(|l| l == format!("RIGGER_RUN_BASE={tip}")),
-            "the real agent subprocess must see the run's persisted base_tip, the same one \
-             the gate sees, through RunCtx::spawn_env: {out}"
-        );
+        for want in &wants {
+            assert!(
+                out.lines().any(|l| l == want),
+                "the real agent subprocess must see {want}, the same base_tip and branch the \
+                 gate sees, through RunCtx::spawn_env: {out}"
+            );
+        }
     }
 }
 
 #[test]
 fn rigger_run_base_reaches_a_real_deferred_gate_subprocess_too() {
+    // The run's branch the deferred gate echoes must come from the run, never from a value
+    // this test process inherited - see `env_test_lock`'s comment above.
+    let _guard = env_test_lock();
+    std::env::remove_var(rigger::spawn::RUN_BRANCH_ENV);
+
     let store = Store::open(":memory:").unwrap();
     let tip = "feedfacecafebeef42";
     let criteria: Vec<String> = Vec::new();
@@ -128,16 +163,20 @@ fn rigger_run_base_reaches_a_real_deferred_gate_subprocess_too() {
 
     let scratch = tempfile::tempdir().unwrap();
     let agent_bin = write_agent_fixture(scratch.path());
-    let (gate_evidence, _agent_outputs) = run_once(&store, "deferred", &agent_bin);
+    let (gate_evidence, _agent_outputs) =
+        run_once(&store, "deferred", &agent_bin, Some(RUN_BRANCH));
 
-    assert!(
-        gate_evidence
-            .lines()
-            .any(|l| l == format!("RIGGER_RUN_BASE={tip}")),
-        "the real DEFERRED (phase-boundary) gate subprocess must see the same persisted \
-         base_tip run_gates's inline call site does - both read the SAME build_env, never a \
-         second, divergent copy: {gate_evidence}"
-    );
+    for want in [
+        format!("RIGGER_RUN_BASE={tip}"),
+        format!("RIGGER_RUN_BRANCH={RUN_BRANCH}"),
+    ] {
+        assert!(
+            gate_evidence.lines().any(|l| l == want),
+            "the real DEFERRED (phase-boundary) gate subprocess must see {want}, the same \
+             persisted base_tip and branch run_gates's inline call site does - both read the \
+             SAME build_env, never a second, divergent copy: {gate_evidence}"
+        );
+    }
 }
 
 #[test]
@@ -151,7 +190,7 @@ fn no_persisted_base_tip_leaves_rigger_run_base_unset_in_the_real_gate_subproces
     let store = Store::open(":memory:").unwrap();
     let scratch = tempfile::tempdir().unwrap();
     let agent_bin = write_agent_fixture(scratch.path());
-    let (gate_evidence, _agent_outputs) = run_once(&store, "core", &agent_bin);
+    let (gate_evidence, _agent_outputs) = run_once(&store, "core", &agent_bin, None);
 
     assert!(
         gate_evidence.lines().any(|l| l == "RIGGER_RUN_BASE="),
