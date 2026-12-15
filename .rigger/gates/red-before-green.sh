@@ -10,15 +10,25 @@
 # `#[cfg(test)]` on a `use`, `const`, `fn`, `impl`, `static` or a bodiless `mod name;` opens
 # none, and a file without one has no test hunk by position.
 #
-# Usage: sh .rigger/gates/red-before-green.sh [run-branch]   (default: rigger-run, then
-# origin/main). The unit's commits are those since its merge base with the run branch, oldest
-# first, first-parent, merges skipped.
+# Usage: sh .rigger/gates/red-before-green.sh [run-branch]   (default: the branch
+# $RIGGER_RUN_BRANCH names, which the conductor exports when the run names one, alone and with no
+# fallback; with it unset or empty, rigger-run, then origin/main). The unit's commits are those
+# since its merge base with the run branch, oldest first, first-parent, merges skipped. A
+# $RIGGER_RUN_BRANCH that names no commit, or one sharing no history with HEAD, exits 1.
 
-run_branch=${1:-rigger-run}
-base=$(git merge-base HEAD "$run_branch" 2>/dev/null || git merge-base HEAD origin/main 2>/dev/null)
-if [ -z "$base" ]; then
-    echo "red-before-green: no merge base with $run_branch or origin/main; nothing to check"
-    exit 0
+if [ -z "${1:-}" ] && [ -n "${RIGGER_RUN_BRANCH:-}" ]; then
+    base=$(git merge-base HEAD "$RIGGER_RUN_BRANCH" 2>/dev/null)
+    if [ -z "$base" ]; then
+        echo "error[red-before-green]: RIGGER_RUN_BRANCH='$RIGGER_RUN_BRANCH' shares no merge base with HEAD (it names no commit, or one sharing no history with HEAD), so there is no unit to check; refusing"
+        exit 1
+    fi
+else
+    run_branch=${1:-rigger-run}
+    base=$(git merge-base HEAD "$run_branch" 2>/dev/null || git merge-base HEAD origin/main 2>/dev/null)
+    if [ -z "$base" ]; then
+        echo "red-before-green: no merge base with $run_branch or origin/main; nothing to check"
+        exit 0
+    fi
 fi
 
 is_test_path() {
