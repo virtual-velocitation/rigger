@@ -29887,9 +29887,7 @@ fn the_content_script_refuses_an_unrelated_base(check: &str) {
         "pub fn f() {}\n",
         &[("src/lib.rs", "pub fn g() {}\n", "a unit commit")],
     );
-    // A root commit of git's empty tree: in the repository, sharing no history with HEAD.
-    let empty_tree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-    let unrelated = common::git::git_out(dir.path(), &["commit-tree", empty_tree, "-m", "other"]);
+    let unrelated = common::git::orphan_commit(dir.path());
     assert_eq!(
         common::repo::run_gate_script(dir.path(), "content.sh", &[check, &unrelated], &[]),
         (

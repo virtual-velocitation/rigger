@@ -71,8 +71,9 @@ const GATE_CMD: &str =
     "echo RIGGER_RUN_BASE=$RIGGER_RUN_BASE; echo RIGGER_RUN_BRANCH=$RIGGER_RUN_BRANCH";
 
 /// The run's branch the inline and the deferred test hand the run: a branch other than
-/// `rigger-run`, so a gate that finds it read it from the run, never from a default.
-const RUN_BRANCH: &str = "spec-162-run";
+/// `rigger-run` ([`common::git::RunBranch::NAME`]), so a gate that finds it read it from the run,
+/// never from a default.
+const RUN_BRANCH: &str = common::git::RunBranch::NAME;
 
 /// A fixture "agent" in `dir` that echoes `RIGGER_RUN_BASE` and `RIGGER_RUN_BRANCH`, the run
 /// base and branch every spawn's environment carries (see this file's own doc comment), with the

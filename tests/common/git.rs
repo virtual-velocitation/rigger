@@ -1,9 +1,10 @@
 //! Git fixtures for the integration suites, re-exported from [`super::fixtures`] - the one
 //! definition the crate's own unit tests share - plus the suite-only go-gitsemver fixture.
 //! The other suite-only fixtures beside it: a commit of given files, a unit branch built on a
-//! `rigger-run` base, a linked worktree nested
-//! under a project or relocated outside it, and the object database's reads - every object id it holds, the bytes of a
-//! blob - with the premise that it holds none.
+//! `rigger-run` base, a root commit sharing no history with HEAD, the run's branch a spec 162 row
+//! arranges, a linked worktree nested under a project or relocated outside it, and the object
+//! database's reads - every object id it holds, the bytes of a blob - with the premise that it
+//! holds none.
 
 #![allow(unused_imports)]
 
@@ -12,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 pub use super::fixtures::{
     commit_at_fixed_date, git_answer, git_commit_all, git_init_quiet, git_ok, git_ok_with_identity,
-    git_out, init_repo, install_refusing_hook, run_git, strand_worktree_at,
+    git_out, init_repo, install_refusing_hook, linked_worktree, run_git, strand_worktree_at,
     temp_git_project_with_commit, trimmed_stdout,
 };
 
@@ -51,6 +52,19 @@ pub fn unit_branch_repo(
     (dir, shas)
 }
 
+/// A root commit of git's empty tree in `repo`, sharing no history with HEAD. Returns its sha.
+pub fn orphan_commit(repo: &Path) -> String {
+    git_out(
+        repo,
+        &[
+            "commit-tree",
+            rigger::worktree::SHA1_EMPTY_TREE,
+            "-m",
+            "other",
+        ],
+    )
+}
+
 /// The run's branch as a spec 162 row names it through `RIGGER_RUN_BRANCH`: a name other than
 /// `rigger-run`, and what the repository holds under it.
 #[derive(Clone, Copy)]
@@ -75,10 +89,7 @@ impl RunBranch {
             }
             Self::Missing => {}
             Self::Orphan => {
-                // A root commit of git's empty tree.
-                let empty_tree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-                let root = git_out(repo, &["commit-tree", empty_tree, "-m", "other"]);
-                git_ok(repo, &["branch", Self::NAME, &root]);
+                git_ok(repo, &["branch", Self::NAME, &orphan_commit(repo)]);
             }
         }
     }
@@ -99,14 +110,6 @@ pub fn nested_worktree(root: &Path, name: &str) -> PathBuf {
 /// worktree's git common dir leads back to the owning root.
 pub fn relocated_worktree(root: &Path, name: &str) -> PathBuf {
     linked_worktree(root, super::default_scratch_root(root).join(name))
-}
-
-/// A git-LINKED worktree of `root` (which must hold a commit) added at `at`, its parent created
-/// first: `at`.
-pub fn linked_worktree(root: &Path, at: PathBuf) -> PathBuf {
-    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-    git_ok(root, &["worktree", "add", "-q", at.to_str().unwrap()]);
-    at
 }
 
 /// The id of every object the object database of the repository at `root` holds, loose or
