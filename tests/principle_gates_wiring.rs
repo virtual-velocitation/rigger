@@ -231,7 +231,8 @@ fn refuses_the_run_branch(value: &str) -> (Option<i32>, String) {
 // GIVEN a unit branch whose first commit is a source commit with no test, WHEN the shipped
 // red-before-green gate runs with RIGGER_RUN_BRANCH naming a branch at that commit, THEN the unit
 // starts after it and the gate passes, an empty argument read as none; and a name the repository
-// lacks or an orphan branch exits 1 naming the variable and its value, never "nothing to check".
+// lacks, an orphan branch or a value git would read as an option exits 1 naming the variable and
+// its value, never "nothing to check".
 // A branch handed as the argument wins over the variable and runs as with none set: one at that
 // commit passes, and one the repository lacks finds nothing to check. An empty variable is read as
 // none, so the gate reads rigger-run and fails the first commit.
@@ -256,6 +257,13 @@ rigger::test_cases! {
             &[],
             RunBranch::NAME,
             refuses_the_run_branch(RunBranch::NAME),
+        );
+    red_before_green_refuses_an_option_shaped_run_branch:
+        red_before_green_reads_the_run_branch(
+            RunBranch::Missing,
+            &[],
+            "--octopus",
+            refuses_the_run_branch("--octopus"),
         );
     red_before_green_reads_the_variable_past_an_empty_argument:
         red_before_green_reads_the_run_branch(
