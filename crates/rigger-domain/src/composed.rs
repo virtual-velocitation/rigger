@@ -485,8 +485,8 @@ pub trait CodeHalf: Neighbors {
     /// qualified name ([`CodeGraph::down_hop`]); none for any other id.
     fn down_hop(&self, id: &str) -> Option<Vec<String>>;
     /// The ids the path-qualified `term` locates by what its qualifier keeps
-    /// ([`ContextGraph::qualified_ids`]); none here, since no production locate reads a half
-    /// resolved whole.
+    /// ([`ContextGraph::qualified_ids`]); none here, since no production locate, nor the hidden
+    /// tests a show counts, reads a half resolved whole.
     fn qualified_ids(&self, _term: &str) -> Vec<String> {
         Vec::new()
     }
@@ -1078,10 +1078,10 @@ impl<'r> Composed<'r> {
 
     /// The record half `records` composed with `view` under `filter`, labelled by `honesty`, its
     /// code half resolved only near the ids it is asked about (section 6.3): the graph a reader
-    /// of a neighbourhood reads. Its answers are [`Self::new`]'s but one, a path-qualified term's
-    /// locate, which it alone answers by what the term's qualifier keeps
-    /// ([`ContextGraph::qualified_ids`]); and it alone gives a node's doc, read through `docs`
-    /// when given ([`ContextGraph::doc`]).
+    /// of a neighbourhood reads. Its answers are [`Self::new`]'s but for one fact, what a
+    /// path-qualified term's qualifier keeps ([`ContextGraph::qualified_ids`]), which it alone
+    /// answers, and the two reads of it: the term's locate and the hidden tests its show counts;
+    /// and it alone gives a node's doc, read through `docs` when given ([`ContextGraph::doc`]).
     pub fn near(
         records: &'r dyn Neighbors,
         view: &'r dyn CodeView,

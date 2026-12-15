@@ -1583,9 +1583,11 @@ mod tests {
     /// Composed over a neighbourhood answers every search as composed over the whole graph: the
     /// subgraph, the walks both ways, the referrers, the lookup of a definition by its leaf or id,
     /// the hidden tests and the hidden tests proving what a subgraph shows, the view read from its
-    /// facts, its settled rows, and its settled rows with the code half settled whole. A
-    /// qualified term's locate, the one search they answer apart, is
-    /// `a_qualified_term_locates_what_its_qualifier_keeps`'s.
+    /// facts, its settled rows, and its settled rows with the code half settled whole. They answer
+    /// apart in one fact, what a path-qualified term's qualifier keeps, and so in its two reads:
+    /// the term's locate, `a_qualified_term_locates_what_its_qualifier_keeps`'s, and the hidden
+    /// tests its show counts, `tests/graph_show_periphery.rs`'s
+    /// `a_qualified_term_answers_what_its_qualifier_keeps_under_every_filter`'s.
     #[test]
     fn composed_near_answers_every_search_as_composed_whole() {
         let view = view();
