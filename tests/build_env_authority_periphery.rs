@@ -38,9 +38,10 @@ use common::cli::{
     committed_project, declare_default, rigger_command, seed_store, short_scratch, write_workflow,
 };
 use common::fixtures::{
-    build_block_declaring, build_declaring, git_commit_all, git_ok, init_repo, physical,
-    DECLARED_BJL, REFUSED_DECLARATIONS,
+    build_block_declaring, build_declaring, git_commit_all, init_repo, physical, DECLARED_BJL,
+    REFUSED_DECLARATIONS,
 };
+use common::git::linked_worktree;
 
 #[path = "common/real_driver_spy.rs"]
 mod real_driver_spy;
@@ -212,12 +213,11 @@ fn a_gate_run_in_a_linked_worktree_builds_under_the_main_checkouts_scratch_root(
     let main_parent = tempfile::tempdir().expect("a parent for the main checkout");
     let linked_parent = tempfile::tempdir().expect("a parent for the linked worktree");
     let main = main_parent.path().join("main");
-    let linked = linked_parent.path().join("linked");
     std::fs::create_dir(&main).expect("create the main checkout");
     init_repo(&main);
     std::fs::write(main.join(".gitignore"), ".rigger/\n").unwrap();
     git_commit_all(&main, "ignore rigger's state");
-    git_ok(&main, &["worktree", "add", "-q", linked.to_str().unwrap()]);
+    let linked = linked_worktree(&main, linked_parent.path().join("linked"));
     let seen_dir = tempfile::tempdir().expect("a dir for the gate's environment");
     let seen = seen_dir.path().join("env");
     write_workflow(&linked, &workflow_writing_env_to(&DECLARED_BJL, 0, &seen));
