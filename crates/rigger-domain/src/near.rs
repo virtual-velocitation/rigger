@@ -2274,8 +2274,9 @@ mod tests {
     /// A QUALIFIED TERM LOCATES WHAT ITS QUALIFIER KEEPS (spec 161): a path-qualified term the
     /// first three steps of [`crate::composed::locate`] answer nothing for locates the definitions
     /// of its leaf its qualifier keeps, on the near half, which holds the resolver; the whole
-    /// half answers none, the declared difference. Each row, over the resolver's narrowing
-    /// fixture: the half, the filter, the term and the outcome with its ids.
+    /// half answers none, the declared difference. A member-qualified term (`T.x`) is not
+    /// path-qualified and locates none. Each row, over the resolver's narrowing fixture: the half,
+    /// the filter, the term and the outcome with its ids.
     #[test]
     fn a_qualified_term_locates_what_its_qualifier_keeps() {
         use crate::contextgraph::Located;
@@ -2309,6 +2310,7 @@ mod tests {
                 "FactsView::stamp",
                 ("none", vec![]),
             ),
+            ("near", Tests::Exclude, "FactsView.stamp", ("none", vec![])),
         ];
         let located = |half: &str, tests, term: &str| {
             let graph = (halves(&records, &view, tests).into_iter())
