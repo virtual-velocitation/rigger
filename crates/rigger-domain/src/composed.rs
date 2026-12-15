@@ -484,6 +484,12 @@ pub trait CodeHalf: Neighbors {
     /// The candidate ids the down-hop of the placeholder `id` keeps, when it is keyed by a
     /// qualified name ([`CodeGraph::down_hop`]); none for any other id.
     fn down_hop(&self, id: &str) -> Option<Vec<String>>;
+    /// The ids the path-qualified `term` locates by what its qualifier keeps
+    /// ([`ContextGraph::qualified_ids`]); none here, since no production locate, nor the hidden
+    /// tests a show counts, reads a half resolved whole.
+    fn qualified_ids(&self, _term: &str) -> Vec<String> {
+        Vec::new()
+    }
     /// Every referrer of the code entity `id`, test ones too, in path then mention order
     /// ([`crate::resolve::Resolver::referrers`]).
     fn referrers(&self, id: &str) -> Vec<Referrer>;
@@ -1072,8 +1078,10 @@ impl<'r> Composed<'r> {
 
     /// The record half `records` composed with `view` under `filter`, labelled by `honesty`, its
     /// code half resolved only near the ids it is asked about (section 6.3): the graph a reader
-    /// of a neighbourhood reads. Its answers are [`Self::new`]'s, and it alone gives a node's doc,
-    /// read through `docs` when given ([`ContextGraph::doc`]).
+    /// of a neighbourhood reads. Its answers are [`Self::new`]'s but for one fact, what a
+    /// path-qualified term's qualifier keeps ([`ContextGraph::qualified_ids`]), which it alone
+    /// answers, and the two reads of it: the term's locate and the hidden tests its show counts;
+    /// and it alone gives a node's doc, read through `docs` when given ([`ContextGraph::doc`]).
     pub fn near(
         records: &'r dyn Neighbors,
         view: &'r dyn CodeView,
@@ -1561,14 +1569,16 @@ impl<C: CodeHalf> ContextGraph for Composed<'_, C> {
         }
     }
     fn locate(&self, entity: &str) -> Result<Located, Error> {
-        Ok(match locate(self, entity)? {
-            Located::One(mut site) => {
-                site.doc_comment = self.node(&site.id)?.and_then(|node| self.doc(&node));
-                site.referrers = self.referrers(&site.id, self.tests);
-                Located::One(site)
-            }
-            other => other,
-        })
+        Ok(
+            match locate(self, entity, &|term| self.qualified_ids(term))? {
+                Located::One(mut site) => {
+                    site.doc_comment = self.node(&site.id)?.and_then(|node| self.doc(&node));
+                    site.referrers = self.referrers(&site.id, self.tests);
+                    Located::One(site)
+                }
+                other => other,
+            },
+        )
     }
     fn definition_end(&self, site: &EntitySite) -> Result<Option<u32>, Error> {
         let at = recorded_at(site).filter(|_| !self.label.compared.withholds_code());
@@ -1639,6 +1649,9 @@ impl<C: CodeHalf> ContextGraph for Composed<'_, C> {
             .into_iter()
             .filter(|n| !self.withholds_code(n))
             .collect())
+    }
+    fn qualified_ids(&self, term: &str) -> Vec<String> {
+        self.code.qualified_ids(term)
     }
     fn hidden_provers(&self, ids: &[String]) -> Result<Vec<String>, Error> {
         if self.stale {
@@ -1783,7 +1796,7 @@ fn definitions(
 }
 
 /// Whether `id` is in `file`'s `<file>::` id range, any id when no file is given.
-fn in_file(id: &str, file: Option<&str>) -> bool {
+pub(crate) fn in_file(id: &str, file: Option<&str>) -> bool {
     file.is_none_or(|f| id.starts_with(&entity_id(f, "")))
 }
 
@@ -1811,6 +1824,10 @@ struct Hop {
 /// The candidates a placeholder keyed by a qualified name keeps ([`CodeHalf::down_hop`]): none
 /// for any other id.
 type DownHop<'a> = &'a dyn Fn(&str) -> Option<Vec<String>>;
+
+/// The ids a path-qualified term locates by what its qualifier keeps
+/// ([`ContextGraph::qualified_ids`]), which [`named_by`]'s fourth step reads.
+type QualifiedIds<'a> = &'a dyn Fn(&str) -> Vec<String>;
 
 /// One DOWN hop's callee: a named call target lands on itself; any other target resolves by the
 /// leaf its id names over the call-target definitions, those a placeholder keyed by a qualified
@@ -2092,40 +2109,60 @@ fn is_bare_flat_node(node: &Node) -> bool {
         && split_id(&node.id).1.is_some()
 }
 
-/// The definitions a show query names when no exact id answers it, sorted.
-fn shown_candidates(graph: &dyn Neighbors, query: &str) -> Result<Vec<String>, Error> {
-    named_by(query, |leaf, file| {
-        definitions(graph, leaf, Admitted::Named, file)
-    })
+/// The definitions a show query names when no exact id answers it, sorted, the ids `qualified`
+/// answers for a qualified term read by [`named_by`]'s fourth step.
+fn shown_candidates(
+    graph: &dyn Neighbors,
+    query: &str,
+    qualified: QualifiedIds,
+) -> Result<Vec<String>, Error> {
+    named_by(
+        query,
+        |leaf, file| definitions(graph, leaf, Admitted::Named, file),
+        qualified,
+    )
 }
 
 /// The ids a show query names among those `named` reads by leaf (in a file's id range when one
 /// is given), sorted: the first non-empty of the query as a leaf, its path leaf filtered on the
-/// id suffix `::<query>`, and its rest half as a leaf in its file half. The one rule of what a
-/// show names, read over the shown definitions and over the hidden tests alike.
-fn named_by(
+/// id suffix `::<query>`, its rest half as a leaf in its file half, and its path leaf filtered on
+/// the ids `qualified` answers for it, those its qualifier keeps (spec 161, A QUALIFIED TERM
+/// LOCATES WHAT ITS QUALIFIER KEEPS). The one rule of what a show names, read over the shown
+/// definitions and over the hidden tests alike.
+pub(crate) fn named_by(
     query: &str,
     named: impl Fn(&str, Option<&str>) -> Result<Vec<String>, Error>,
+    qualified: QualifiedIds,
 ) -> Result<Vec<String>, Error> {
     let by_leaf = named(query, None)?;
     if !by_leaf.is_empty() {
         return Ok(by_leaf);
     }
     let suffix = entity_id("", query);
-    let by_path: Vec<String> = named(path_leaf(query), None)?
-        .into_iter()
+    let leaf_named = named(path_leaf(query), None)?;
+    let by_path: Vec<String> = (leaf_named.iter())
         .filter(|id| id.ends_with(&suffix))
+        .cloned()
         .collect();
     if !by_path.is_empty() {
         return Ok(by_path);
     }
     let (file, rest) = split_id(query);
-    named(rest.unwrap_or_default(), Some(file))
+    let by_file = named(rest.unwrap_or_default(), Some(file))?;
+    if !by_file.is_empty() {
+        return Ok(by_file);
+    }
+    let kept = qualified(query);
+    Ok(leaf_named
+        .into_iter()
+        .filter(|id| kept.contains(id))
+        .collect())
 }
 
 /// The test entities the graph's `tests` filter hides that a show of `query` names, sorted: the
 /// one whose id is the query, else those [`named_by`] names among the hidden tests, as
-/// [`locate`] names a shown definition. None when tests are shown.
+/// [`locate`] names a shown definition, a qualified term's by what the graph's
+/// [`ContextGraph::qualified_ids`] keeps. None when tests are shown.
 pub(crate) fn hidden_named(graph: &dyn ContextGraph, query: &str) -> Result<Vec<String>, Error> {
     let hidden = |leaf: &str, file: Option<&str>| -> Result<Vec<String>, Error> {
         Ok((graph.hidden_tests_named(leaf)?.into_iter())
@@ -2139,13 +2176,18 @@ pub(crate) fn hidden_named(graph: &dyn ContextGraph, query: &str) -> Result<Vec<
     if !exact.is_empty() {
         return Ok(exact);
     }
-    named_by(query, hidden)
+    named_by(query, hidden, &|term| graph.qualified_ids(term))
 }
 
 /// [`ContextGraph::locate`] over `graph`: an exact id (a bare flat node's only once no definition
-/// answers), else the definitions [`shown_candidates`] names, one a site and more the candidates.
-/// The site carries no doc and no referrer, which the composed graph's `locate` adds to it.
-pub fn locate(graph: &dyn Neighbors, entity: &str) -> Result<Located, Error> {
+/// answers), else the definitions [`shown_candidates`] names, a qualified term's among the ids
+/// `qualified` answers, one a site and more the candidates. The site carries no doc and no
+/// referrer, which the composed graph's `locate` adds to it.
+pub fn locate(
+    graph: &dyn Neighbors,
+    entity: &str,
+    qualified: QualifiedIds,
+) -> Result<Located, Error> {
     let (exact, deferred) = match graph.node(entity)? {
         Some(node) if is_bare_flat_node(&node) => (None, Some(node)),
         found => (found, None),
@@ -2153,7 +2195,7 @@ pub fn locate(graph: &dyn Neighbors, entity: &str) -> Result<Located, Error> {
     if let Some(node) = exact {
         return Ok(Located::One(site_of(graph, node)?));
     }
-    match shown_candidates(graph, entity)?.as_slice() {
+    match shown_candidates(graph, entity, qualified)?.as_slice() {
         [] => match deferred {
             Some(node) => Ok(Located::One(site_of(graph, node)?)),
             None => Ok(Located::None),

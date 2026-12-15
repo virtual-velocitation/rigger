@@ -22,10 +22,12 @@ use crate::code_view::{
     Cluster, CodeView, FileRef, Groupings, SettledHalf, Tests, ViewFilter, SETTLED_FILTER,
 };
 use crate::composed::{
-    binds_leaf, cluster_files, id_binds_leaf, ordered, provers_of, CodeHalf, Indexed,
+    binds_leaf, cluster_files, id_binds_leaf, in_file, named_by, ordered, provers_of, CodeHalf,
+    Indexed,
 };
 use crate::contextgraph::query::{
-    entity_id, leaf_of, member_file, path_leaf, placeholder_cut, placeholder_id, split_id,
+    entity_id, is_path_qualified, leaf_of, member_file, path_leaf, placeholder_cut, placeholder_id,
+    split_id, split_path,
 };
 use crate::contextgraph::{
     holds_attachment, Edge, Error, Graph, Neighbors, Node, Referrer, KIND_ARTIFACT,
@@ -358,8 +360,9 @@ struct State<'v> {
 
 /// The code half of a view under one filter, resolved only near the ids it is asked about, or
 /// read from the half the view settles whole when the filter is the default. Its answers are the
-/// whole graph's ([`Indexed::resolved`]): the reads that need every node (`of_kind`, `whole`)
-/// resolve the view whole once.
+/// whole graph's ([`Indexed::resolved`]) but one: it alone answers the ids a path-qualified term
+/// locates by what its qualifier keeps ([`CodeHalf::qualified_ids`]), which a half resolved whole
+/// leaves none. The reads that need every node (`of_kind`, `whole`) resolve the view whole once.
 pub(crate) struct Near<'v> {
     state: Mutex<State<'v>>,
     whole: OnceLock<Indexed>,
@@ -1194,6 +1197,31 @@ impl CodeHalf for Near<'_> {
     fn down_hop(&self, id: &str) -> Option<Vec<String>> {
         self.state().graph.down_hop(id)
     }
+    /// One decision per term, over every code definition of the view, shown and hidden: none
+    /// unless `term` is path-qualified and no definition's leaf, id suffix or file names it
+    /// ([`named_by`]'s first three steps), else the definitions of its leaf its qualifier keeps
+    /// ([`Resolver::qualified_ids`]).
+    fn qualified_ids(&self, term: &str) -> Vec<String> {
+        let (Some(qualifier), leaf) = split_path(term) else {
+            return Vec::new();
+        };
+        if !is_path_qualified(term) {
+            return Vec::new();
+        }
+        let state = self.state();
+        let resolver = state.graph.resolver();
+        let every = |leaf: &str, file: Option<&str>| -> Result<Vec<String>, Error> {
+            Ok((resolver.candidates(leaf).iter())
+                .map(|c| c.id.clone())
+                .filter(|id| in_file(id, file))
+                .collect())
+        };
+        if named_by(term, every, &|_| Vec::new()).is_ok_and(|named| named.is_empty()) {
+            resolver.qualified_ids(qualifier, leaf)
+        } else {
+            Vec::new()
+        }
+    }
     /// Read from the mentions of the id's leaves alone.
     fn referrers(&self, id: &str) -> Vec<Referrer> {
         self.state().graph.resolver().referrers(id)
@@ -1553,9 +1581,13 @@ mod tests {
     }
 
     /// Composed over a neighbourhood answers every search as composed over the whole graph: the
-    /// subgraph, the walks both ways, the referrers, the lookup of a definition, the hidden tests
-    /// and the hidden tests proving what a subgraph shows, the view read from its facts, its
-    /// settled rows, and its settled rows with the code half settled whole.
+    /// subgraph, the walks both ways, the referrers, the lookup of a definition by its leaf or id,
+    /// the hidden tests and the hidden tests proving what a subgraph shows, the view read from its
+    /// facts, its settled rows, and its settled rows with the code half settled whole. They answer
+    /// apart in one fact, what a path-qualified term's qualifier keeps, and so in its two reads:
+    /// the term's locate, `a_qualified_term_locates_what_its_qualifier_keeps`'s, and the hidden
+    /// tests its show counts, `tests/graph_show_periphery.rs`'s
+    /// `a_qualified_term_answers_what_its_qualifier_keeps_under_every_filter`'s.
     #[test]
     fn composed_near_answers_every_search_as_composed_whole() {
         let view = view();
@@ -2239,6 +2271,64 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A QUALIFIED TERM LOCATES WHAT ITS QUALIFIER KEEPS (spec 161): a path-qualified term the
+    /// first three steps of [`crate::composed::locate`] answer nothing for locates the definitions
+    /// of its leaf its qualifier keeps, on the near half, which holds the resolver; the whole
+    /// half answers none, the declared difference. A member-qualified term (`T.x`) is not
+    /// path-qualified and locates none. Each row, over the resolver's narrowing fixture: the half,
+    /// the filter, the term and the outcome with its ids.
+    #[test]
+    fn a_qualified_term_locates_what_its_qualifier_keeps() {
+        use crate::contextgraph::Located;
+        use crate::test_support::halves;
+        let view = narrowing_fixture();
+        let records = Indexed::default();
+        let stamp = vec!["src/code_view.rs::CodeView::stamp".to_string()];
+        let new = vec!["src/code_view.rs::FactsView::new".to_string()];
+        let cases = [
+            ("near", Tests::Exclude, "FactsView::stamp", ("one", stamp)),
+            (
+                "near",
+                Tests::Exclude,
+                "FactsView::new",
+                ("one", new.clone()),
+            ),
+            ("whole", Tests::Exclude, "FactsView::new", ("one", new)),
+            ("near", Tests::Exclude, "Composed::decode", ("none", vec![])),
+            (
+                "whole",
+                Tests::Exclude,
+                "Composed::decode",
+                ("none", vec![]),
+            ),
+            ("near", Tests::Exclude, "::new", ("none", vec![])),
+            ("whole", Tests::Exclude, "::new", ("none", vec![])),
+            ("near", Tests::Only, "FactsView::stamp", ("none", vec![])),
+            (
+                "whole",
+                Tests::Exclude,
+                "FactsView::stamp",
+                ("none", vec![]),
+            ),
+            ("near", Tests::Exclude, "FactsView.stamp", ("none", vec![])),
+        ];
+        let located = |half: &str, tests, term: &str| {
+            let graph = (halves(&records, &view, tests).into_iter())
+                .find_map(|(name, graph)| (name == half).then_some(graph))
+                .expect("a named half");
+            match graph.locate(term).unwrap() {
+                Located::One(site) => ("one", vec![site.id]),
+                Located::Many(sites) => ("many", sites.into_iter().map(|c| c.id).collect()),
+                Located::None => ("none", vec![]),
+            }
+        };
+        let got: Vec<_> = (cases.iter())
+            .map(|(half, tests, term, _)| (*half, *tests, *term, located(half, *tests, term)))
+            .collect();
+        let want: Vec<_> = cases.into_iter().collect();
+        assert_eq!(got, want);
     }
 
     /// NEAR FOLDS QUALIFIED CALLERS (spec 117, RESOLVER AT READ): a call written `Q::leaf` whose

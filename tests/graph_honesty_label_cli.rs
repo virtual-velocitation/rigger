@@ -991,9 +991,7 @@ fn lookup_prints_blocks(root: &std::path::Path, options: &[&str], cases: &[(&str
             .collect();
         let (out, err, ok) = run_rigger(root, &args);
         assert!(ok, "{term} {options:?} answers; stderr:\n{err}");
-        let heading = format!("### {term}");
-        let printed: Vec<&str> = (out.lines())
-            .skip_while(|l| *l != heading)
+        let printed: Vec<&str> = (common::cli::from_lookup_heading(&out, term))
             .take(block.len())
             .collect();
         assert_eq!(printed, *block, "{term} {options:?}:\n{out}");

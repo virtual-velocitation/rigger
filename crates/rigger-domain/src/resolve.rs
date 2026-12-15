@@ -637,7 +637,8 @@ impl<'v> Resolver<'v> {
 
     /// The `candidates` `qualifier` keeps in `pool`: those whose parent in their file is in its
     /// own tier of [`Self::parents`], else, when none is, those whose parent is in its trait
-    /// tier, in the order given. The one split [`Self::narrowed`] and [`Self::down_hop`] read.
+    /// tier, in the order given. The one split [`Self::narrowed`], [`Self::down_hop`] and
+    /// [`Self::qualified_ids`] read.
     fn kept<'c>(
         &self,
         qualifier: &str,
@@ -1427,6 +1428,29 @@ impl<'v> Resolver<'v> {
                 .cloned()
                 .collect()),
         })
+    }
+
+    /// The ids of the definitions of `leaf`, of every kind, that `qualifier` keeps ([`Self::kept`]),
+    /// sorted and deduplicated (spec 161, A QUALIFIED TERM LOCATES WHAT ITS QUALIFIER KEEPS): each
+    /// judged in the pool its own test-ness names ([`Pool::of`]), among the candidates that pool
+    /// admits, so the product ones among the product candidates, as a product mention's are, and
+    /// the test ones among every candidate, as a test mention's are; none when it keeps none, the
+    /// unqualified rule never taken. [`Self::candidates`] holds each id once, so sorting leaves
+    /// none twice.
+    pub fn qualified_ids(&self, qualifier: &str, leaf: &str) -> Vec<String> {
+        let candidates = self.candidates(leaf);
+        let mut ids = Vec::new();
+        for test in [false, true] {
+            let pool = Pool::of(test);
+            let admitted = candidates.iter().filter(|c| pool.admits(c.test));
+            ids.extend(
+                (self.kept(qualifier, pool, admitted).into_iter())
+                    .filter(|c| c.test == test)
+                    .map(|c| c.id.clone()),
+            );
+        }
+        ids.sort();
+        ids
     }
 
     /// The ids a call edge landing on `to` reaches in `pool`: `to` itself when it is a
