@@ -43328,6 +43328,23 @@ fn a_re_plan_runs_in_a_fresh_review_tree() {
     }
 }
 
+/// Run one stage `s` gated by one gate, run by `def`, in the run checkout `repo` under a fresh
+/// [`RecordingRunner`]; returns the driver, the runner, and the input digest each gate's recorded
+/// `GateVerdict` (a settle record apart) carries ("" for a verdict addressing no commit).
+fn gated_one_stage_in(repo: &str, def: AgentDef) -> (Stub, RecordingRunner, Vec<String>) {
+    let store = Store::open(":memory:").unwrap();
+    let runner = RecordingRunner::new(&[]);
+    let driver = ran_one_stage_in(repo, def, Stage::default(), &runner, &store);
+    let digests = store
+        .read_all(0, Direction::Forward, &Filter::default())
+        .unwrap()
+        .iter()
+        .filter(|e| e.type_ == contextgraph::TYPE_GATE_VERDICT && !is_settle_record(e))
+        .map(|e| e.meta.get(META_INPUT_DIGEST).cloned().unwrap_or_default())
+        .collect();
+    (driver, runner, digests)
+}
+
 /// THE SESSION WORKS IN THE CHECKOUT WHEN IT HAS NO UNIT TREE (spec 160): a child the
 /// conductor spawns with no unit tree (its `dir` empty) works in the run's checkout
 /// (`deps.repo`), never in whatever directory the driver process runs in. Each row drives a
@@ -43337,7 +43354,7 @@ fn a_re_plan_runs_in_a_fresh_review_tree() {
 fn a_child_with_no_unit_tree_works_in_the_runs_checkout() {
     type Checks = Vec<(&'static str, Vec<String>, Vec<String>)>;
     type Row = (&'static str, fn(&str) -> Checks);
-    let rows: [Row; 2] = [
+    let rows: [Row; 4] = [
         ("unisolated stage spawn", |repo| {
             let st = Store::open(":memory:").unwrap();
             let worker = AgentDef {
@@ -43372,6 +43389,39 @@ fn a_child_with_no_unit_tree_works_in_the_runs_checkout() {
                     "the planner's second dir",
                     second(driver.dirs_for("planner")),
                     vec![String::new()],
+                ),
+            ]
+        }),
+        ("isolated stage gate", |repo| {
+            let (driver, runner, _) = gated_one_stage_in(repo, agent("a"));
+            vec![(
+                "the directory the gate ran in",
+                runner.dirs(),
+                vec![driver.dirs_for("a")[0].clone()],
+            )]
+        }),
+        ("unisolated stage gate", |repo| {
+            let worker = AgentDef {
+                id: "worker".into(),
+                isolation: "none".into(),
+                ..Default::default()
+            };
+            let (_, runner, digests) = gated_one_stage_in(repo, worker);
+            vec![
+                (
+                    "the gate's target (the shared cache)",
+                    runner.targets(),
+                    vec![String::new()],
+                ),
+                (
+                    "the recorded verdict's digest",
+                    digests,
+                    vec![String::new()],
+                ),
+                (
+                    "the directory the gate ran in",
+                    runner.dirs(),
+                    vec![repo.to_string()],
                 ),
             ]
         }),
