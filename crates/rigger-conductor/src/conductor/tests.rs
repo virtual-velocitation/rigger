@@ -24,6 +24,7 @@ use crate::test_support::git_out;
 use crate::test_support::has_status_marker as has_status;
 use crate::test_support::holds_in;
 use crate::test_support::init_repo;
+use crate::test_support::linked_worktree;
 use crate::test_support::one_gated_stage_cfg;
 use crate::test_support::physical;
 use crate::test_support::repo_review_panel;
@@ -26254,9 +26255,10 @@ fn shared_build_cache_pair(root: &str) -> (String, String) {
 /// Spec 162, THE SCRATCH ROOT IS KEYED ON THE MAIN CHECKOUT: `keyed` is what [`scratch_key`]
 /// answers, read with no scratch-root variable. A linked worktree, in a child of one temporary
 /// directory, keys on its main checkout's physical top, in a child of another, so
-/// `<repo>/../scratch` and `<keyed>/../scratch` differ. A repository git refuses (a `.git` file
-/// naming a git directory that does not exist) answers a line naming the repo and git's words,
-/// and keys on the repo as spelled. The rows assume no git ceiling hides the temporary
+/// `<repo>/../scratch` and `<keyed>/../scratch` differ. A directory below the main checkout's top
+/// keys on itself as spelled. A repository git refuses (a `.git` file naming a git directory that
+/// does not exist) answers exactly scratch_key's line over git's own refusal, which carries git's
+/// words, and keys on the repo as spelled. The rows assume no git ceiling hides the temporary
 /// directories.
 #[test]
 fn the_scratch_root_has_one_home() {
@@ -26276,17 +26278,19 @@ fn the_scratch_root_has_one_home() {
         .toplevel
         .to_string_lossy()
         .into_owned();
+    let below = main.join("below");
+    std::fs::create_dir(&below).unwrap();
+    let below = below.to_str().unwrap().to_string();
     let linked_parent = tempfile::tempdir().unwrap();
-    let linked = linked_parent.path().join("linked");
+    let linked = linked_worktree(&main, linked_parent.path().join("linked"));
     let linked = linked.to_str().unwrap().to_string();
-    git_ok(&main, &["worktree", "add", "-q", &linked]);
     let broken_parent = tempfile::tempdir().unwrap();
     let broken = broken_parent.path().join("broken");
     std::fs::create_dir(&broken).unwrap();
     let gone = broken_parent.path().join("gone");
     std::fs::write(broken.join(".git"), format!("gitdir: {}\n", gone.display())).unwrap();
     let broken = broken.to_str().unwrap().to_string();
-    let rows: [(&str, &str, &str, Result<&str, &str>); 5] = [
+    let rows: [(&str, &str, &str, Result<&str, &str>); 6] = [
         (
             "a workdir relative to the repo",
             "../scratch",
@@ -26300,6 +26304,12 @@ fn the_scratch_root_has_one_home() {
             "../scratch",
             &linked,
             Ok(&main_top),
+        ),
+        (
+            "a directory below a worktree's top keys on itself as spelled",
+            "../scratch",
+            &below,
+            Ok(&below),
         ),
         (
             "a repository git refuses keys on the repo as spelled",
@@ -26319,10 +26329,19 @@ fn the_scratch_root_has_one_home() {
                 keyed
             }
             Err(words) => {
-                let line = scratch_key(repo).expect_err(case);
+                let refusal =
+                    rigger_worktree_git::discover::discover(Path::new(repo)).expect_err(case);
                 assert!(
-                    line.contains(repo) && line.contains(words),
-                    "{case}: scratch_key's line names {repo} and git's {words:?}: {line}"
+                    refusal.contains(words),
+                    "{case}: git's refusal carries {words:?}: {refusal}"
+                );
+                assert_eq!(
+                    scratch_key(repo),
+                    Err(format!(
+                        "rigger: the scratch root of {repo} keys on that spelling, as git refuses \
+                         it: {refusal}"
+                    )),
+                    "{case}: scratch_key's line names {repo} and git's refusal"
                 );
                 repo
             }
