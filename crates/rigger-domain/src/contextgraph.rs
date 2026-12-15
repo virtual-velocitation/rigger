@@ -534,16 +534,17 @@ pub struct CallGraph {
 /// [`crate::composed::locate`] resolves the query for the show surfaces (`rigger graph --show` and
 /// `rigger_graph`'s `show`) and the around surfaces' seed - a full `<file>::<path>` node id,
 /// a bare name matched as a definition's leaf, a path by its id suffix or a flat `<file>::<name>`
-/// as a leaf in that file (spec 119, A BARE SHOW FINDS A LEAF OR PATH), where an `--around` term
-/// is first resolved from an alias to its canonical id (spec 117) and then located the same way
-/// ([`locate_seed`]) - and returns one of three honest outcomes, never a guess among candidates.
+/// as a leaf in that file (spec 119, A BARE SHOW FINDS A LEAF OR PATH), else a path-qualified term
+/// as the definitions of its leaf its qualifier keeps ([`ContextGraph::qualified_ids`], spec 161),
+/// where an `--around` term is first resolved from an alias to its canonical id (spec 117) and
+/// then located the same way ([`locate_seed`]) - and returns one of three honest outcomes, never a guess among candidates.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Located {
     /// Exactly one entity resolved: its definition site and graph facts, from which the CLI reads
     /// the line-numbered body out of the working tree.
     One(EntitySite),
-    /// An ambiguous query (several definitions answer one bare name, path or flat
-    /// `<file>::<name>`): the SORTED candidate sites the caller picks from. The show surfaces
+    /// An ambiguous query (several definitions answer one bare name, path, flat
+    /// `<file>::<name>` or qualified term): the SORTED candidate sites the caller picks from. The show surfaces
     /// print these and NO body, and the around surfaces these and NO walk ([`around_answer`])
     /// (the call-views honesty rule).
     Many(Vec<Candidate>),
@@ -1137,8 +1138,10 @@ pub trait ContextGraph: Send + Sync {
     /// reaching for a concrete adapter across the crate boundary. A full `<file>::<path>` id resolves directly (a nameless code entity's or artifact's only once
     /// nothing else does); else a bare name matches as a definition's leaf, a path (`Struct.field`)
     /// by its id suffix and a flat `<file>::<name>` as a leaf in that file (spec 119, A BARE SHOW
-    /// FINDS A LEAF OR PATH); and the three outcomes ([`Located`]) are never a guess among
-    /// candidates. The default returns `Located::None`, so a graph with no locate support (a test
+    /// FINDS A LEAF OR PATH), and, when none of those names a definition, a path-qualified term
+    /// (`T::new`) as the definitions of its leaf [`Self::qualified_ids`] answers (spec 161, A
+    /// QUALIFIED TERM LOCATES WHAT ITS QUALIFIER KEEPS); and the three outcomes ([`Located`]) are
+    /// never a guess among candidates. The default returns `Located::None`, so a graph with no locate support (a test
     /// double) degrades honestly rather than erroring;
     /// [`Composed`](crate::composed::Composed) overrides it ([`crate::composed::locate`]), its one
     /// site carrying the node's doc ([`Self::doc`]) and its referrers ([`Self::referrers`]) under
@@ -1233,6 +1236,17 @@ pub trait ContextGraph: Send + Sync {
         let mut nodes = self.nodes_of_kind(KIND_CODE_ENTITY)?;
         nodes.retain(|n| query::node_name(n) == Some(name));
         Ok(nodes)
+    }
+
+    /// The ids of the definitions, shown and hidden, the path-qualified `term` locates by what its
+    /// qualifier keeps ([`crate::resolve::Resolver::qualified_ids`]), when no definition's leaf,
+    /// id suffix or file names it among every definition (spec 161, A QUALIFIED TERM LOCATES WHAT
+    /// ITS QUALIFIER KEEPS): one decision per term, which [`Self::locate`] and the hidden tests a
+    /// show counts ([`show_tests_hidden`]) each read over their own definitions. The default
+    /// answers none; [`Composed`](crate::composed::Composed) answers its code half's
+    /// ([`crate::composed::CodeHalf::qualified_ids`]).
+    fn qualified_ids(&self, _term: &str) -> Vec<String> {
+        Vec::new()
     }
 
     /// The test entities named `name` the graph's `tests` filter hides: those of
@@ -2438,8 +2452,9 @@ mod asserted_fact_tests {
     }
 }
 
-/// spec 92, criterion 4's fix round: [`ContextGraph::locate`]'s DEFAULT (the sqlite `Projector`
-/// is the only implementor that overrides it) - proven against a minimal double that
+/// spec 92, criterion 4's fix round: [`ContextGraph::locate`]'s DEFAULT (the composed graph,
+/// [`crate::composed::Composed`], is the one production implementor that overrides it) - proven
+/// against a minimal double that
 /// implements only the trait's REQUIRED methods, so it inherits the default rather than
 /// re-declaring it.
 #[cfg(test)]
@@ -2448,9 +2463,9 @@ mod locate_default {
     use crate::test_support::MinimalGraph;
 
     /// A projection with no locate support degrades HONESTLY to `Located::None` rather than
-    /// erroring or panicking - the same honesty the
-    /// `rigger_graph_sqlite::contextgraph::sqlite::Projector` override promises for a genuinely
-    /// unmatched query, just for every query on a projection that never indexed definitions at all.
+    /// erroring or panicking - the same honesty the composed graph's override promises for a
+    /// genuinely unmatched query, just for every query on a projection that never indexed
+    /// definitions at all.
     #[test]
     fn a_projection_with_no_override_reports_none_never_errors() {
         assert_eq!(MinimalGraph.locate("anything").unwrap(), Located::None);

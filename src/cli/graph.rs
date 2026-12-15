@@ -294,10 +294,11 @@ fn cmd_graph_lookup(terms: &[String], tests: Tests) -> Res {
 }
 
 /// `rigger graph --show <entity>` (spec 58, criterion 1) - the TEXT half of graph lookup, beside
-/// `--around`'s structural neighborhood. It resolves the entity through [`Projector::locate`] (a
-/// full `<file>::<path>` id, a bare name matched as a definition's leaf, a path such as
-/// `Struct.field` matched by its id suffix, or a pre-spec flat `<file>::<name>` matched as a leaf
-/// in that file), then:
+/// `--around`'s structural neighborhood. It resolves the entity through the composed graph's
+/// locate ([`rigger_domain::composed::locate`]: a full `<file>::<path>` id, a bare name matched
+/// as a definition's leaf, a path such as `Struct.field` matched by its id suffix, a pre-spec
+/// flat `<file>::<name>` matched as a leaf in that file, or else a path-qualified term such as
+/// `T::new` matched as the definitions of its leaf its qualifier keeps), then:
 ///
 /// - ONE match: prints the definition SITE (`file:line`), the entity's KIND and one-hop DEGREE, its
 ///   remaining `site_fields` entries one line each ([`print_entity_site`]; a node naming no file
@@ -309,9 +310,9 @@ fn cmd_graph_lookup(terms: &[String], tests: Tests) -> Res {
 ///   a nameless node, or a build without the extraction grammar degrades to the site plus an
 ///   explicit note, never an error (the recorded graph facts are still shown; only the body is
 ///   unavailable, and the surface says so).
-/// - MANY matches (an ambiguous bare name, path or flat `<file>::<name>`): LISTS the sorted
-///   candidates, each with its file, and prints NO body - the graph's honesty rule is never to
-///   guess among candidates.
+/// - MANY matches (an ambiguous bare name, path, flat `<file>::<name>` or qualified term): LISTS
+///   the sorted candidates, each with its file, and prints NO body - the graph's honesty rule is
+///   never to guess among candidates.
 /// - NONE: a not-found note (never an error), [`print_not_found`], the same not-found an
 ///   `--around` whose walk holds no node answers.
 ///

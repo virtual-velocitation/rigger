@@ -637,7 +637,8 @@ impl<'v> Resolver<'v> {
 
     /// The `candidates` `qualifier` keeps in `pool`: those whose parent in their file is in its
     /// own tier of [`Self::parents`], else, when none is, those whose parent is in its trait
-    /// tier, in the order given. The one split [`Self::narrowed`] and [`Self::down_hop`] read.
+    /// tier, in the order given. The one split [`Self::narrowed`], [`Self::down_hop`] and
+    /// [`Self::qualified_ids`] read.
     fn kept<'c>(
         &self,
         qualifier: &str,
@@ -1427,6 +1428,32 @@ impl<'v> Resolver<'v> {
                 .cloned()
                 .collect()),
         })
+    }
+
+    /// The ids of the definitions of `leaf`, of every kind, that `qualifier` keeps ([`Self::kept`]),
+    /// sorted and deduplicated (spec 161, A QUALIFIED TERM LOCATES WHAT ITS QUALIFIER KEEPS): the product ones
+    /// judged among the product candidates, as a product mention's are, and the test ones among
+    /// every candidate, as a test mention's are; none when it keeps none, the unqualified rule
+    /// never taken.
+    pub fn qualified_ids(&self, qualifier: &str, leaf: &str) -> Vec<String> {
+        let candidates = self.candidates(leaf);
+        let product = self.kept(
+            qualifier,
+            Pool::Product,
+            candidates.iter().filter(|c| !c.test),
+        );
+        let tests = (self
+            .kept(qualifier, Pool::All, candidates.iter())
+            .into_iter())
+        .filter(|c| c.test);
+        let mut ids: Vec<String> = product
+            .into_iter()
+            .chain(tests)
+            .map(|c| c.id.clone())
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids
     }
 
     /// The ids a call edge landing on `to` reaches in `pool`: `to` itself when it is a
