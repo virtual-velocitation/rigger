@@ -173,6 +173,19 @@ pub fn run_rigger(cwd: &Path, args: &[&str]) -> (String, String, bool) {
     run_rigger_envs(cwd, args, &[])
 }
 
+/// `rigger --help` run in `cwd`: whether it succeeded, and the trimmed lines of the usage entry
+/// whose first line starts `first`, up to the line starting `next` (the usage goes to stderr).
+pub fn usage_entry_lines(cwd: &Path, first: &str, next: &str) -> (bool, Vec<String>) {
+    let (_, help, ok) = run_rigger(cwd, &["--help"]);
+    let lines = help
+        .lines()
+        .skip_while(|l| !l.trim_start().starts_with(first))
+        .take_while(|l| !l.trim_start().starts_with(next))
+        .map(|l| l.trim().to_string())
+        .collect();
+    (ok, lines)
+}
+
 /// [`run_rigger`] with the run's stdout and stderr written to files, not piped: the run is over
 /// when the rigger process exits, never when the last child it left holding its output open does,
 /// so a test reads what each such child had done by the time rigger itself exited.

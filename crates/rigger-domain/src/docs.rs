@@ -245,7 +245,12 @@ fn discipline_body(ctx: &DocsContext) -> String {
          live query reads, so the file grows on disk without bound even though the live \
          graph the loop grounds on does not. Keep it lean before a large run with `rigger \
          reset --runs`, which prunes that dead-run accumulation and reclaims the disk it \
-         held; a very stale graph should be pruned this way first. This is PRE-RUN hygiene: \
+         held; a very stale graph should be pruned this way first. With no driver alive, on the \
+         embedded store, `rigger reset --runs` also moves the event log's episodic rows of every \
+         run before the current one (its spawn requests, gate verdicts, progress and the rest of \
+         a run's mechanics) to `.rigger/episodes.db` and reclaims the space they held in \
+         events.db; rigger never deletes that archive, so delete it, with its -wal and -shm, \
+         once you no longer want those runs' mechanics. This is PRE-RUN hygiene: \
          `rigger reset --runs` is a one-shot prune you run BEFORE launching the loop, never \
          against a live one.\n"
     );
@@ -259,7 +264,7 @@ fn discipline_body(ctx: &DocsContext) -> String {
          derived event of the project's run stream, so no derived event is left behind and \
          events.db shrinks on disk. `rigger setup` runs the same delete itself once the graph it \
          rebuilds stands in place of the old one, and gives a log recorded before the record \
-         index that index; with a run live it does neither and says so. Every other event survives byte-for-byte - \
+         index that index; with a run live it does neither and says so. Every other event survives `--derived` byte-for-byte - \
          lessons, decisions, findings, gate verdicts, and the whole run history `rigger stats` \
          and replay read. It writes nothing to graph.db, so the live graph is unchanged. It \
          reports how many derived events it deleted. Run again on a cleared log it says there is \
@@ -282,7 +287,7 @@ fn discipline_body(ctx: &DocsContext) -> String {
          free in the file, re-running it is both safe and the way to reclaim that space. The two \
          flags COMPOSE \
          and each sheds its own accumulation: `rigger reset --runs --derived` sheds the dead-run \
-         graph rows and the derived index in one pass. Both are one-shot maintenance you run \
+         graph rows, earlier runs' episodes and the derived index in one pass. Both are one-shot maintenance you run \
          BETWEEN runs, never against a live one - and `--derived` ENFORCES that itself: the \
          delete leaves revision gaps by design, and a writer whose cursor was built before it \
          ran could reissue a gap and reorder the log, so it refuses while the run is live - a \
@@ -927,7 +932,7 @@ pub const DRIVER_STOP_RULE: &str = "A hold (`rigger hold --reason <text>`) stops
      for a run started with `--relaunch-at-login`; no other command relaunches it.";
 
 /// Render the `rigger-reset-store` skill (spec 68, criterion 2): store hygiene for the
-/// three files under `.rigger/`. `ctx` is accepted only to match the registry's uniform
+/// four files under `.rigger/`, the episode archive among them (spec 143). `ctx` is accepted only to match the registry's uniform
 /// signature; nothing here is drift-prone enough to interpolate from it.
 fn render_reset_store_skill(_ctx: &DocsContext) -> String {
     render_operation_skill(
@@ -936,11 +941,20 @@ fn render_reset_store_skill(_ctx: &DocsContext) -> String {
          the bloat advisory from `rigger validate`, or replay running slow. \
          Read this before running `rigger reset` or touching any store file by hand.",
         &[
-            "rigger keeps three stores under `.rigger/`, and only one of them holds anything \
+            "rigger keeps four files under `.rigger/`, and only two of them hold anything \
              durable:\n",
-            "- `events.db` - the event log. This IS the truth: every decision, finding, gate \
-             verdict, and run milestone rigger has ever recorded, in the order it happened. \
-             Nothing else derives it; it derives everything else.",
+            "- `events.db` - the event log. This IS the truth: every decision, finding, lesson \
+             and run milestone rigger has ever recorded, in the order it happened, and each \
+             run's mechanics (spawn requests, gate verdicts, progress) until `rigger reset \
+             --runs` moves an earlier run's to the episode archive. Nothing else derives it; it \
+             derives everything else.",
+            "- `episodes.db` - the episode archive: the mechanics of the runs before the current \
+             one, which `rigger reset --runs` moved there out of `events.db`. Nothing in rigger \
+             deletes it: once you no longer want those runs' mechanics, delete it whole, \
+             `episodes.db` with its `episodes.db-wal` and `episodes.db-shm`. It is valid only \
+             beside the log that wrote it: whoever deletes `events.db` deletes it too, and \
+             whoever restores `events.db` from a backup first moves `episodes.db`, \
+             `episodes.db-wal` and `episodes.db-shm` aside.",
             "- `graph.db` - the context graph. A REBUILDABLE projection of the event log and \
              the tree: rigger-build-graph regenerates it from `events.db` and the project's \
              files, so losing it loses time, never truth.",
@@ -963,8 +977,14 @@ fn render_reset_store_skill(_ctx: &DocsContext) -> String {
              has a heartbeat inside the idle window) and every spawn of the run has ended on a \
              real result, it also closes the current run's units whose branch work is already \
              landed on `rigger-run`: a unit landed by hand gets the `UnitIntegrated` only the \
-             conductor mints, so `rigger status` stops reporting the finished run as working. It \
-             only appends; a live run is left untouched, so stop its driver first: {stop} A \
+             conductor mints, so `rigger status` stops reporting the finished run as working. \
+             With no driver alive, on the embedded sqlite store, it also moves the event log's \
+             episodic rows of every run before the current one (spawn requests, gate verdicts, \
+             progress and the rest of a run's mechanics) from `events.db` to \
+             `.rigger/episodes.db` and reclaims the space they held; a server-backed log keeps \
+             its episodes, and with a run live the reset moves none and says why. Besides that \
+             move it only appends; a live run is left untouched, so stop its driver first: \
+             {stop} A \
              spawn answered only by its liveness \
              fault has not ended - the run halts on it and a relaunched driver re-parks it - so \
              a dead run with a hung spawn stays open and the reset names it: record its real \

@@ -18,7 +18,9 @@ Run these from the operator checkout, after the check-in has merged and before t
 3. Commit the file and the change on the run branch.
 4. Run `sh .rigger/gates/evaluate.sh emit <file>`. It records the adopted proposal as one decision, `eval-<run8>-adopted`, governing the file its change touches, so the next run reaches it from that file. Re-emitting updates the same decision, and with no proposal adopted it records nothing. It records no finding, so an evaluation never appears as a reviewer in the run it evaluates; the proposals not adopted stay in the committed run file, which the graph holds as a document.
 
-`measure` and `evidence` also read a run that has not landed; the scorecard's `labels.run` then reads `interim`. While a run is live, point `EVALUATE_DB` and `EVALUATE_PROGRESS` at a copy of the store files (each database with its `-wal` and `-shm`, copied together), never at the live stores.
+`measure` and `evidence` also read a run that has not landed; the scorecard's `labels.run` then reads `interim`. While a run is live, point `EVALUATE_DB` and `EVALUATE_PROGRESS` at a copy of the store files (each database with its `-wal` and `-shm`, copied together, and `episodes.db` with its own beside the copied `events.db`), never at the live stores.
+
+`measure` and `evidence` refuse by name a run that `rigger reset --runs` moved rows of to `.rigger/episodes.db`, since the log alone would measure it short; the current run is never moved. When another log wrote that archive, move `episodes.db` aside with its `-wal` and `-shm`.
 
 ## Evidence sources
 

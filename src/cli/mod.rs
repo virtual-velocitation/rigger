@@ -4892,21 +4892,25 @@ fn scratch_footprint(
     )
 }
 
-/// The `store` and `backups` categories' total bytes: every regular file directly under
-/// `rigger_dir` (the `.rigger` store directory) whose name contains `.bak` is a BACKUP
-/// (spec 77 Design, "the store and its backups"; every backup this codebase creates names
-/// itself `<store-file>.bak-<suffix>`), and every other file whose name starts with
-/// `events.db`, `graph.db`, or `progress.db` (covering each store file's own `-shm`/`-wal`
-/// sidecars) is the live STORE, as is the relaunched driver's output
+/// The `store`, `backups` and `episode archive` categories' total bytes: every regular file
+/// directly under `rigger_dir` (the `.rigger` store directory) whose name contains `.bak` is a
+/// BACKUP (spec 77 Design, "the store and its backups"; every backup this codebase creates names
+/// itself `<store-file>.bak-<suffix>`), every other file whose name starts with
+/// [`rigger::retention::EPISODE_ARCHIVE`] (the archive `rigger reset --runs` moves earlier runs'
+/// episodes to, with its `-wal` and `-shm`) is the EPISODE ARCHIVE, and every other file whose
+/// name starts with `events.db`, `graph.db`, or `progress.db` (covering each store file's own
+/// `-shm`/`-wal` sidecars) is the live STORE, as is the relaunched driver's output
 /// ([`relaunch::DRIVER_OUTPUT_FILE`], which each relaunch overwrites and `rigger reset --runs`
-/// removes) and the keeper output ([`relaunch::KEEPER_OUTPUT_FILE`]). Neither category has a
+/// removes) and the keeper output ([`relaunch::KEEPER_OUTPUT_FILE`]). No category has a
 /// `dead_bytes` split or a reclaim command - spec 77 Global Constraint 4 forbids rigger from ever
-/// auto-deleting either, so accounting only reports their size.
-fn store_and_backup_bytes(rigger_dir: &Path) -> (u64, u64) {
+/// auto-deleting the store or a backup, and nothing in rigger deletes the archive (spec 143), so
+/// accounting only reports their size.
+fn store_and_backup_bytes(rigger_dir: &Path) -> (u64, u64, u64) {
     let mut store = 0u64;
     let mut backups = 0u64;
+    let mut episodes = 0u64;
     let Ok(entries) = std::fs::read_dir(rigger_dir) else {
-        return (0, 0);
+        return (0, 0, 0);
     };
     for entry in entries.flatten() {
         let Ok(ft) = entry.file_type() else { continue };
@@ -4917,6 +4921,8 @@ fn store_and_backup_bytes(rigger_dir: &Path) -> (u64, u64) {
         let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
         if name.contains(".bak") {
             backups += size;
+        } else if name.starts_with(rigger::retention::EPISODE_ARCHIVE) {
+            episodes += size;
         } else if name.starts_with("events.db")
             || name.starts_with("graph.db")
             || name.starts_with("progress.db")
@@ -4926,7 +4932,7 @@ fn store_and_backup_bytes(rigger_dir: &Path) -> (u64, u64) {
             store += size;
         }
     }
-    (store, backups)
+    (store, backups, episodes)
 }
 
 /// Paths, each with its size in bytes.
@@ -5060,7 +5066,9 @@ fn classify_agent_scratch(
 /// ([`classify_agent_scratch`]). The registered scratch roots category is `agent-scratch`
 /// alone. An eighth, "code facts memo", is the code store's facts memo under the project's
 /// `.rigger/store/code/`, which the store reaps within its cap and `rigger reset --derived`
-/// clears; none of it is dead.
+/// clears; none of it is dead. A ninth, "episode archive", is the file `rigger reset --runs`
+/// moves earlier runs' episodes to, with its `-wal` and `-shm` (spec 143); the operator deletes
+/// it, so it has no dead bytes and no reclaim hint.
 ///
 /// Pure over its filesystem reads (every call is a plain `read_dir`/`metadata` walk with
 /// no side effect), so a fixture tree with seeded files/dirs drives this directly in a
@@ -5075,7 +5083,7 @@ fn footprint_report(
     live_spawn_leaf_names: &std::collections::HashSet<String>,
     live_critiques: &critique::LiveCritiques,
 ) -> Vec<FootprintCategory> {
-    let (store_bytes, backup_bytes) = store_and_backup_bytes(rigger_dir);
+    let (store_bytes, backup_bytes, episode_bytes) = store_and_backup_bytes(rigger_dir);
     let (worktrees, unit_caches, build_cache) =
         scratch_footprint(scratch_root, live_slugs, dead_slugs);
     // Registered scratch roots (spec 34 `agent-scratch`): a spawn-keyed category, so its
@@ -5162,6 +5170,13 @@ fn footprint_report(
             reclaim_hint: Some(FOOTPRINT_RECLAIM_HINT_CODE_FACTS_MEMO),
             reclaimable: Vec::new(),
         },
+        FootprintCategory {
+            name: "episode archive",
+            total_bytes: episode_bytes,
+            dead_bytes: 0,
+            reclaim_hint: None,
+            reclaimable: Vec::new(),
+        },
     ]
 }
 
@@ -5169,7 +5184,8 @@ fn footprint_report(
 /// its dead share (`dead_bytes / total_bytes`) reaches
 /// [`FOOTPRINT_DEAD_SHARE_THRESHOLD_PCT`], naming the reclaiming command. Advisory tone -
 /// never changes validate's exit status - and a category with no reclaim command at all
-/// (`reclaim_hint: None` - store, backups) is never flagged regardless of its dead share,
+/// (`reclaim_hint: None` - store, backups, episode archive) is never flagged regardless of its
+/// dead share,
 /// matching spec 77 Global Constraint 4 (never auto-deleted, reported only). An empty
 /// category (`total_bytes == 0`) is silent, not a divide-by-zero: nothing to flag.
 fn footprint_advisories(categories: &[FootprintCategory]) -> Vec<String> {
@@ -8478,23 +8494,31 @@ mod tests {
         write_file(&rigger_dir.join("events.db.bak-20260810"), &[0u8; 200]);
         write_file(&rigger_dir.join("events.db.bak-20260810-wal"), &[0u8; 20]);
         write_file(&rigger_dir.join("workflow.yml"), &[0u8; 7]); // neither category
+        let archive = rigger::retention::EPISODE_ARCHIVE;
+        write_file(&rigger_dir.join(archive), &[0u8; 40]);
+        write_file(&rigger_dir.join(format!("{archive}-wal")), &[0u8; 4]);
 
-        let (store, backups) = store_and_backup_bytes(rigger_dir);
+        let (store, backups, episodes) = store_and_backup_bytes(rigger_dir);
 
         assert_eq!(
             store,
             100 + 10 + 50 + 5 + 3 + 2,
             "every store file + sidecar, the relaunched driver's output and the keeper output, \
-             no backups"
+             no backups and no episode archive"
         );
         assert_eq!(backups, 200 + 20, "every .bak- file, no live store files");
+        assert_eq!(
+            episodes,
+            40 + 4,
+            "the episode archive and its write-ahead log, outside the store total"
+        );
     }
 
     #[test]
     fn store_and_backup_bytes_is_zero_on_a_missing_directory() {
         let dir = tempfile::tempdir().unwrap();
-        let (store, backups) = store_and_backup_bytes(&dir.path().join("does-not-exist"));
-        assert_eq!((store, backups), (0, 0));
+        let totals = store_and_backup_bytes(&dir.path().join("does-not-exist"));
+        assert_eq!(totals, (0, 0, 0));
     }
 
     #[test]
@@ -8578,6 +8602,9 @@ mod tests {
         let rigger_dir = root.path().join(".rigger");
         write_file(&rigger_dir.join("events.db"), &[0u8; 100]);
         write_file(&rigger_dir.join("events.db.bak-1"), &[0u8; 30]);
+        let archive = rigger::retention::EPISODE_ARCHIVE;
+        write_file(&rigger_dir.join(archive), &[0u8; 60]);
+        write_file(&rigger_dir.join(format!("{archive}-wal")), &[0u8; 6]);
         let memo = rigger_store::code::Store::new(root.path()).memo_dir();
         write_file(&memo.join("a.facts"), &[0u8; 25]);
 
@@ -8613,12 +8640,23 @@ mod tests {
 
         assert_eq!(
             categories.len(),
-            8,
-            "the six Design-named categories plus 'unowned agent scratch' and 'code facts memo', \
-             no more no less"
+            9,
+            "the six Design-named categories plus 'unowned agent scratch', 'code facts memo' and \
+             'episode archive', no more no less"
         );
         let by_name = |n: &str| categories.iter().find(|c| c.name == n).unwrap().clone();
         assert_eq!(by_name("store").total_bytes, 100);
+        let episodes = by_name("episode archive");
+        assert_eq!(
+            (
+                episodes.total_bytes,
+                episodes.dead_bytes,
+                episodes.reclaim_hint
+            ),
+            (60 + 6, 0, None),
+            "the archive and its write-ahead log, with no dead bytes and no reclaim hint"
+        );
+        assert_eq!(episodes.reclaimable.len(), 0);
         assert_eq!(by_name("code facts memo").total_bytes, 25);
         assert_eq!(by_name("code facts memo").dead_bytes, 0);
         assert_eq!(by_name("backups").total_bytes, 30);

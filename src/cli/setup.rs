@@ -411,8 +411,9 @@ fn print_orientation() {
 /// `project.id` and `docs-overlay.yml` match no line and stay tracked.
 ///
 /// - `.claude`: the machine-local Claude Code install.
-/// - `.rigger/*.db`, `.rigger/*.db-wal`, `.rigger/*.db-shm`: a store (the event log, the graph,
-///   the progress store) and its write-ahead log and shared memory.
+/// - `.rigger/*.db`, `.rigger/*.db-wal`, `.rigger/*.db-shm`: a store (the event log, the episode
+///   archive `rigger reset --runs` moves earlier runs' episodes to, the graph, the progress store)
+///   and its write-ahead log and shared memory.
 /// - `.rigger/*.db.*`: a store file's sidecar, named `<store file>.<role>` (the graph's rebuild
 ///   shadow `graph.db.rebuild` and swap copy `graph.db.pruned`), and the sidecar's own
 ///   write-ahead log and shared memory.
@@ -4283,9 +4284,9 @@ mod tests {
     /// project's own `.gitignore` ignores each file rigger writes at run time by the line naming
     /// its class, and none of the project's configuration, which stays tracked. Each row is a
     /// path and the `.gitignore` pattern git reports ignoring it, as written, or `None` for a
-    /// path no rule ignores. The scratch fallback's, the playbook pool's and the keeper output's
-    /// rows are built from the constants the code reads for those paths, so renaming any of them
-    /// turns its row red.
+    /// path no rule ignores. The scratch fallback's, the playbook pool's, the keeper output's and
+    /// the episode archive's rows are built from the constants the code reads for those paths, so
+    /// renaming any of them turns its row red.
     #[test]
     fn a_new_project_ignores_riggers_runtime_files_by_class_and_keeps_its_configuration() {
         let scratch = format!(
@@ -4295,11 +4296,16 @@ mod tests {
         let pool = format!("{RIGGER_DIR}/{}", rigger::playbooks::POOL_SUBDIR);
         let (in_scratch, in_pool) = (format!("{scratch}/x"), format!("{pool}/x"));
         let keeper_output = format!("{RIGGER_DIR}/{}", relaunch::KEEPER_OUTPUT_FILE);
-        let rows: [(&str, Option<&str>); 28] = [
+        let archive = format!("{RIGGER_DIR}/{}", rigger::retention::EPISODE_ARCHIVE);
+        let (archive_wal, archive_shm) = (format!("{archive}-wal"), format!("{archive}-shm"));
+        let rows: [(&str, Option<&str>); 31] = [
             (".claude/settings.json", Some(".claude")),
             (".rigger/events.db", Some(".rigger/*.db")),
             (".rigger/events.db-wal", Some(".rigger/*.db-wal")),
             (".rigger/events.db-shm", Some(".rigger/*.db-shm")),
+            (&archive, Some(".rigger/*.db")),
+            (&archive_wal, Some(".rigger/*.db-wal")),
+            (&archive_shm, Some(".rigger/*.db-shm")),
             (".rigger/graph.db", Some(".rigger/*.db")),
             (".rigger/graph.db.lock", Some(".rigger/*.lock")),
             (".rigger/progress.db", Some(".rigger/*.db")),
