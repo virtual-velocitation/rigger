@@ -452,7 +452,8 @@ fn graph_around_an_alias_with_no_site_counts_its_ids_hidden_tests_and_names_the_
 /// site id or those candidates and that count of hidden tests, and around answers that status
 /// with that seed or those candidates: a term the first three steps answer nothing for answers the
 /// definitions its qualifier keeps, one decision over every definition each read filters, and a
-/// test implementation (`impl Tr for U`) keeps no product definition for its qualifier.
+/// test implementation (`impl Tr for U`, `impl Tr for V`) keeps no product definition for its
+/// qualifier.
 #[cfg(feature = "symbols")]
 #[test]
 fn a_qualified_term_answers_what_its_qualifier_keeps_under_every_filter() {
@@ -468,7 +469,7 @@ fn a_qualified_term_answers_what_its_qualifier_keeps_under_every_filter() {
     let (default, include, only) = (None, Some("include"), Some("only"));
     // (the term, the filters, the status, the site or the candidates, the hidden tests)
     type Row<'a> = (&'a str, &'a [Option<&'a str>], &'a str, &'a [&'a str], u64);
-    let cases: [Row; 11] = [
+    let cases: [Row; 12] = [
         ("R::new", &[default], "many", &[q, r], 1),
         ("R::new", &[include], "many", &[q, r, t], 0),
         ("R::new", &[only], "one", &[t], 0),
@@ -480,6 +481,7 @@ fn a_qualified_term_answers_what_its_qualifier_keeps_under_every_filter() {
         ("Tr::m", &[only], "none", &[], 0),
         ("U::m", &[default], "none", &[], 1),
         ("U::m", &[include, only], "one", &[um], 0),
+        ("V::m", &[default, include, only], "none", &[], 0),
     ];
     let rows = (cases.iter()).flat_map(|(term, filters, status, ids, hidden)| {
         (filters.iter()).map(move |tests| (*term, *tests, *status, *ids, *hidden))
