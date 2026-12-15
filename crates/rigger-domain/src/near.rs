@@ -2241,6 +2241,62 @@ mod tests {
         }
     }
 
+    /// A QUALIFIED TERM LOCATES WHAT ITS QUALIFIER KEEPS (spec 161): a path-qualified term the
+    /// first three steps of [`crate::composed::locate`] answer nothing for locates the definitions
+    /// of its leaf its qualifier keeps, on the near half, which holds the resolver; the whole
+    /// half answers none, the declared difference. Each row, over the resolver's narrowing
+    /// fixture: the half, the filter, the term and the outcome with its ids.
+    #[test]
+    fn a_qualified_term_locates_what_its_qualifier_keeps() {
+        use crate::contextgraph::Located;
+        use crate::test_support::halves;
+        let view = narrowing_fixture();
+        let records = Indexed::default();
+        let stamp = vec!["src/code_view.rs::CodeView::stamp".to_string()];
+        let new = vec!["src/code_view.rs::FactsView::new".to_string()];
+        let cases = [
+            ("near", Tests::Exclude, "FactsView::stamp", ("one", stamp)),
+            (
+                "near",
+                Tests::Exclude,
+                "FactsView::new",
+                ("one", new.clone()),
+            ),
+            ("whole", Tests::Exclude, "FactsView::new", ("one", new)),
+            ("near", Tests::Exclude, "Composed::decode", ("none", vec![])),
+            (
+                "whole",
+                Tests::Exclude,
+                "Composed::decode",
+                ("none", vec![]),
+            ),
+            ("near", Tests::Exclude, "::new", ("none", vec![])),
+            ("whole", Tests::Exclude, "::new", ("none", vec![])),
+            ("near", Tests::Only, "FactsView::stamp", ("none", vec![])),
+            (
+                "whole",
+                Tests::Exclude,
+                "FactsView::stamp",
+                ("none", vec![]),
+            ),
+        ];
+        let located = |half: &str, tests, term: &str| {
+            let graph = (halves(&records, &view, tests).into_iter())
+                .find_map(|(name, graph)| (name == half).then_some(graph))
+                .expect("a named half");
+            match graph.locate(term).unwrap() {
+                Located::One(site) => ("one", vec![site.id]),
+                Located::Many(sites) => ("many", sites.into_iter().map(|c| c.id).collect()),
+                Located::None => ("none", vec![]),
+            }
+        };
+        let got: Vec<_> = (cases.iter())
+            .map(|(half, tests, term, _)| (*half, *tests, *term, located(half, *tests, term)))
+            .collect();
+        let want: Vec<_> = cases.into_iter().collect();
+        assert_eq!(got, want);
+    }
+
     /// NEAR FOLDS QUALIFIED CALLERS (spec 117, RESOLVER AT READ): a call written `Q::leaf` whose
     /// qualifier keeps one candidate lands on it EXTRACTED from any file, so `--around` that
     /// candidate ([`crate::contextgraph::around`]) over a neighbourhood ([`Composed::near`])

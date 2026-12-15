@@ -201,6 +201,43 @@ fn the_mcp_lookup_lists_test_referrers_under_the_tests_setting_the_cli_does() {
     }
 }
 
+/// GIVEN a built project holding `QUALIFIED`, WHEN `rigger graph --lookup` and `rigger_graph`'s
+/// `lookup` over `rigger mcp` read `R::new` and `new`, THEN each prints under the term's heading
+/// in its graph section the count of the entities it names: `R::new` the two product `new`s its
+/// qualifier keeps, located as the term's own (spec 161), and `new` every product `new` by name.
+#[test]
+fn a_qualified_lookup_names_what_its_qualifier_keeps() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    built(root, common::fixtures::QUALIFIED);
+    // (the term, the line under its heading)
+    let rows = [
+        ("R::new", "exact match: 2 entities"),
+        ("new", "exact match: 3 entities"),
+    ];
+    let terms: Vec<&str> = rows.iter().map(|(term, _)| *term).collect();
+    let mut mcp = McpSession::start(root);
+    let replies = [
+        ("cli", cli_lookup(root, &terms, None)),
+        ("mcp", mcp_lookup(&mut mcp, &terms, None)),
+    ];
+    let _ = mcp.finish();
+    let under = |reply: &str, term: &str| {
+        let heading = format!("### {term}");
+        (section(reply, "graph").lines())
+            .skip_while(|l| *l != heading)
+            .nth(1)
+            .map(str::to_string)
+    };
+    let got: Vec<_> = (replies.iter())
+        .flat_map(|(surface, reply)| rows.map(|(term, _)| (*surface, term, under(reply, term))))
+        .collect();
+    let want: Vec<_> = (replies.iter())
+        .flat_map(|(surface, _)| rows.map(|(term, line)| (*surface, term, Some(line.to_string()))))
+        .collect();
+    assert_eq!(got, want, "{replies:#?}");
+}
+
 /// A spawn's server, started in the spawn's worktree as its host starts it, answers the text and
 /// graph halves from that worktree, and the operator's lookup in the owning checkout from the
 /// checkout.

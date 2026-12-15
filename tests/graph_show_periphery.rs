@@ -27,6 +27,9 @@
 //!   - NO SITE (spec 152): `--around` a term whose walk holds no node answers show's not-found, its
 //!     nearest names or its hidden-tests count, on the CLI and the `rigger_graph` tool alike; an
 //!     alias counts the tests its canonical id hides and is named, with its nearest, as typed.
+//!   - QUALIFIED (spec 161): a path-qualified term no definition's leaf, id suffix or file names
+//!     answers, on the `rigger_graph` tool's show and around under every tests filter, the
+//!     definitions of its leaf its qualifier keeps, counting the hidden ones.
 //!
 //! Code entities come from the code store, which only the `symbols` lane keeps, so every face that
 //! shows a definition from the tree is gated to it; the none/no-store/arg faces, and a definition a
@@ -426,6 +429,82 @@ fn graph_around_an_alias_with_no_site_counts_its_ids_hidden_tests_and_names_the_
         .map(|(alias, _, under_label, tool)| (alias, under_label, tool))
         .collect();
     assert_around_answers(root, rows);
+}
+
+/// QUALIFIED face (spec 161, A QUALIFIED TERM LOCATES WHAT ITS QUALIFIER KEEPS): GIVEN the built
+/// tree `QUALIFIED`, WHEN an MCP client calls `rigger_graph` with `show` of each term below, and
+/// with `around` of it at depth 0, under each tests filter, THEN show answers that status, that
+/// site id or those candidates and that count of hidden tests, and around answers that status
+/// with that seed or those candidates: a term the first three steps answer nothing for answers the
+/// definitions its qualifier keeps, one decision over every definition each read filters.
+#[cfg(feature = "symbols")]
+#[test]
+fn a_qualified_term_answers_what_its_qualifier_keeps_under_every_filter() {
+    let dir = around_project(common::fixtures::QUALIFIED);
+    let root = dir.path();
+    let (q, r, t) = (
+        "q.rs::R<'q>::new",
+        "r.rs::R<'r>::new",
+        "tests/t.rs::R<'t>::new",
+    );
+    let (ts, ss, tr) = ("tests/t.rs::S::new", "s.rs::S<'s>::new", "r.rs::Tr::m");
+    let (default, include, only) = (None, Some("include"), Some("only"));
+    // (the term, the filters, the status, the site or the candidates, the hidden tests)
+    type Row<'a> = (&'a str, &'a [Option<&'a str>], &'a str, &'a [&'a str], u64);
+    let cases: [Row; 9] = [
+        ("R::new", &[default], "many", &[q, r], 1),
+        ("R::new", &[include], "many", &[q, r, t], 0),
+        ("R::new", &[only], "one", &[t], 0),
+        ("S::new", &[default], "none", &[], 1),
+        ("S::new", &[include, only], "one", &[ts], 0),
+        ("S<'s>::new", &[default, include], "one", &[ss], 0),
+        ("S<'s>::new", &[only], "none", &[], 0),
+        ("Tr::m", &[default, include], "one", &[tr], 0),
+        ("Tr::m", &[only], "none", &[], 0),
+    ];
+    let rows = (cases.iter()).flat_map(|(term, filters, status, ids, hidden)| {
+        (filters.iter()).map(move |tests| (*term, *tests, *status, *ids, *hidden))
+    });
+    let mut mcp = common::mcp::McpSession::start(root);
+    let (mut got, mut want) = (Vec::new(), Vec::new());
+    for (term, tests, status, ids, hidden) in rows {
+        let [show, around] = ["show", "around"].map(|verb| {
+            let mut args = serde_json::json!({});
+            args[verb] = serde_json::json!(term);
+            if verb == "around" {
+                args["depth"] = serde_json::json!(0);
+            }
+            if let Some(t) = tests {
+                args["tests"] = serde_json::json!(t);
+            }
+            mcp.graph_tool(args)
+        });
+        let (site, candidates) = match status {
+            "one" => (serde_json::json!(ids[0]), serde_json::Value::Null),
+            "many" => {
+                let cands: Vec<(&str, &str)> = (ids.iter())
+                    .map(|id| (*id, id.split("::").next().expect("a file")))
+                    .collect();
+                (serde_json::Value::Null, candidates_json(&cands))
+            }
+            _ => (serde_json::Value::Null, serde_json::Value::Null),
+        };
+        got.push(serde_json::json!({
+            "term": term, "tests": tests,
+            "show": {"status": show["status"], "site": show["site"]["id"],
+                     "candidates": show["candidates"], "tests_hidden": show["tests_hidden"]},
+            "around": {"status": around["status"], "seed": around["seed"],
+                       "candidates": around["candidates"]},
+        }));
+        want.push(serde_json::json!({
+            "term": term, "tests": tests,
+            "show": {"status": status, "site": site, "candidates": candidates,
+                     "tests_hidden": hidden},
+            "around": {"status": status, "seed": site, "candidates": candidates},
+        }));
+    }
+    mcp.finish_cleanly();
+    assert_eq!(got, want, "each term answers what its qualifier keeps");
 }
 
 /// DEGRADE face at a stored definition: GIVEN a `graph.db` whose record half holds a named code
