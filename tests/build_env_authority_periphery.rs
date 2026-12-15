@@ -23,6 +23,12 @@
 //! memory; only a run of the binary shows that this verb's gate builds over the shared build
 //! cache under the scratch root the main checkout keys.
 //!
+//! And it holds the periphery of spec 162 criterion 2, THE GATES AND SPAWNS ARE HANDED THE RUN'S
+//! BRANCH, at the binary's gate path that hands no branch: `rigger gate` with no driver serving,
+//! whose gate carries `RIGGER_RUN_BRANCH` only from its caller's environment. The conductor's own
+//! rows hand `gate_once` a branch or none in memory; only a run of the binary shows what this verb
+//! hands.
+//!
 //! NOT OWNED HERE: what a spawn at a unit or review sibling carries (the conductor's `spawn_env`
 //! and spawn-site tests), every refused entry's text (the gate adapter's `BuildEnv::declared`
 //! table, the config adapter's `Config::validate` table and `rigger validate`'s table in
@@ -49,15 +55,16 @@ mod real_driver_spy;
 mod real_gate_run;
 use real_gate_run::{refused_run, run_real_gate_and_agent, write_agent_running};
 use rigger::eventstore::sqlite::Store;
+use rigger::spawn::RUN_BRANCH_ENV;
 use rigger::worktree::{SCRATCH_ROOT_ENV, SHARED_BUILD_CACHE_NAME};
 
 /// The variable a build tool reads its target directory from, which rigger sets only when the
 /// workflow declares it.
 const TARGET_DIR: &str = "CARGO_TARGET_DIR";
 
-/// The variables a gate row reads back from the gate's environment: [`TARGET_DIR`] and the
-/// criterion's declared names.
-const WATCHED: [&str; 4] = [TARGET_DIR, "B", "J", "L"];
+/// The variables a gate row reads back from the gate's environment: [`TARGET_DIR`], the run's
+/// branch ([`RUN_BRANCH_ENV`]) and the criterion's declared names.
+const WATCHED: [&str; 5] = [TARGET_DIR, RUN_BRANCH_ENV, "B", "J", "L"];
 
 /// The shell command that writes its whole environment to `seen`: what a gate, or an agent, runs
 /// to show what it received.
@@ -77,13 +84,13 @@ fn workflow_writing_env_to(pairs: &[(&str, &str)], jobs: u32, seen: &Path) -> St
 
 /// `rigger gate g` in `root`, its runtime directory `runtime` and its scratch root `scratch` when
 /// `Some`, else no `RIGGER_TMPDIR`, so the workflow's `defaults.workdir` places the root; with no
-/// [`WATCHED`] variable in its environment but [`TARGET_DIR`] set to `ambient` when `Some`:
+/// [`WATCHED`] variable in its environment but the `(name, value)` pair `ambient` set when `Some`:
 /// (stdout, stderr, success).
 fn gate_g(
     root: &Path,
     runtime: &Path,
     scratch: Option<&Path>,
-    ambient: Option<&str>,
+    ambient: Option<(&str, &str)>,
 ) -> (String, String, bool) {
     let state = tempfile::tempdir().expect("a state dir for the rigger run");
     let mut cmd = rigger_command(
@@ -99,8 +106,8 @@ fn gate_g(
     for name in WATCHED {
         cmd.env_remove(name);
     }
-    if let Some(dir) = ambient {
-        cmd.env(TARGET_DIR, dir);
+    if let Some((name, value)) = ambient {
+        cmd.env(name, value);
     }
     let out = cmd
         .stdin(Stdio::null())
@@ -138,14 +145,16 @@ fn expected(sees: &[(&str, &str)], cache: &Path) -> BTreeMap<String, String> {
 /// environment (or none), WHEN `rigger gate g` runs its gate, THEN the gate sees each declared
 /// variable resolved at its site - `B` over the gate's build cache, the scratch's shared
 /// `cargo-target`, `J` the jobs cap only when `build.jobs` is above 0, `L` its literal - and
-/// rigger neither sets nor clears an undeclared `CARGO_TARGET_DIR`.
+/// rigger neither sets nor clears an undeclared `CARGO_TARGET_DIR`, nor, with no driver serving
+/// and so no run branch handed, `RIGGER_RUN_BRANCH`.
 #[test]
 fn a_gate_run_through_the_binary_sees_exactly_the_declared_build_environment() {
     struct Case {
         why: &'static str,
         declared: &'static [(&'static str, &'static str)],
         jobs: u32,
-        ambient: Option<&'static str>,
+        /// The one [`WATCHED`] variable rigger's caller holds, by name and value.
+        ambient: Option<(&'static str, &'static str)>,
         /// The watched pairs the gate sees, `{cache}` standing for the gate's build cache.
         sees: &'static [(&'static str, &'static str)],
     }
@@ -161,8 +170,15 @@ fn a_gate_run_through_the_binary_sees_exactly_the_declared_build_environment() {
             why: "nothing declared, an operator's CARGO_TARGET_DIR",
             declared: &[],
             jobs: 3,
-            ambient: Some("/operator/target"),
+            ambient: Some((TARGET_DIR, "/operator/target")),
             sees: &[(TARGET_DIR, "/operator/target")],
+        },
+        Case {
+            why: "nothing declared, an operator's RIGGER_RUN_BRANCH",
+            declared: &[],
+            jobs: 3,
+            ambient: Some((RUN_BRANCH_ENV, "operator-branch")),
+            sees: &[(RUN_BRANCH_ENV, "operator-branch")],
         },
         Case {
             why: "B, J and L with jobs 3",
