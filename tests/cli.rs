@@ -29654,20 +29654,11 @@ fn the_content_script_checks_the_whole_spec_from_a_base_and_only_the_branch_with
     );
 
     let run_gate = |run: &str| {
-        let out = Command::new("sh")
-            .arg("-c")
-            .arg(run)
-            .current_dir(repo)
-            .env_remove(RUN_BRANCH_ENV)
-            .env("RIGGER_RUN_BASE", &base)
-            .output()
-            .expect("sh must spawn");
-        let text = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        (out.status.success(), text)
+        common::repo::run_sh(
+            repo,
+            &["-c".as_ref(), run.as_ref()],
+            &[("RIGGER_RUN_BASE", base.as_ref())],
+        )
     };
     for check in ["style", "no-os-kill", "no-new-event-type"] {
         let (passed, out) = run_gate(&format!(
@@ -29775,13 +29766,13 @@ rigger::test_cases! {
 /// The shipped `.rigger/gates/content.sh style`, run by path with `base` as its arguments after
 /// `style` and `RIGGER_RUN_BRANCH` set to `value`, with the run branch `branch` arranges, on a unit
 /// branch whose first commit adds a dash, then a test commit and a clean source commit: answers
-/// exactly `(passed, output)`. The default `rigger-run` fails the first commit, so only a script
-/// that reads the variable passes the row that names the branch at it.
+/// exactly `expected`, its exit code and whole output. The default `rigger-run` fails the first
+/// commit, so only a script that reads the variable passes the row that names the branch at it.
 fn style_gate_reads_the_run_branch(
     branch: common::git::RunBranch,
     base: &[&str],
     value: &str,
-    expected: (bool, String),
+    expected: (Option<i32>, String),
 ) {
     let dash = "// a dash \u{2014} here\npub fn f() {}\n";
     let (dir, shas) = common::git::unit_branch_repo(
@@ -29795,7 +29786,7 @@ fn style_gate_reads_the_run_branch(
     branch.arrange(dir.path(), &shas[0]);
     let args = [&["style"][..], base].concat();
     assert_eq!(
-        common::repo::run_gate_script(
+        common::repo::run_gate_script_exit(
             dir.path(),
             "content.sh",
             &args,
@@ -29805,18 +29796,18 @@ fn style_gate_reads_the_run_branch(
     );
 }
 
-/// The whole output of `content.sh style` failing a diff that adds a dash.
-fn fails_the_style_check() -> (bool, String) {
+/// The exit code and whole output of `content.sh style` failing a diff that adds a dash.
+fn fails_the_style_check() -> (Option<i32>, String) {
     (
-        false,
+        Some(1),
         "style gate FAILED: an em dash (U+2014) was introduced; use a hyphen\n".to_string(),
     )
 }
 
-/// The refusal `content.sh style` prints for the run branch `reason` names.
-fn refuses_the_style_run_branch(reason: &str) -> (bool, String) {
+/// The exit code and refusal `content.sh style` prints for the run branch `reason` names.
+fn refuses_the_style_run_branch(reason: &str) -> (Option<i32>, String) {
     (
-        false,
+        Some(1),
         format!(
             "style gate: base '{}' {reason}, so there is no diff to check; refusing\n",
             common::git::RunBranch::NAME
@@ -29836,7 +29827,7 @@ rigger::test_cases! {
             common::git::RunBranch::AtFirstUnitCommit,
             &[],
             common::git::RunBranch::NAME,
-            (true, String::new()),
+            (Some(0), String::new()),
         );
     the_style_check_refuses_a_run_branch_the_repository_lacks:
         style_gate_reads_the_run_branch(
@@ -29865,7 +29856,7 @@ rigger::test_cases! {
             &[""],
             common::git::RunBranch::NAME,
             (
-                false,
+                Some(1),
                 "style gate: no run base - the run recorded no base tip, so there is no spec \
                  diff to check; refusing\n"
                     .to_string(),

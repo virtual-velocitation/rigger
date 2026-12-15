@@ -15,13 +15,15 @@ use common::fixtures::{
 use common::git::{
     build_unit_branch, commit_files, git_out, init_repo, unit_branch_repo, RunBranch,
 };
-use common::repo::{repo_root, run_gate_script, run_sh, stub_path};
+use common::repo::{
+    repo_root, run_gate_script, run_gate_script_exit, run_sh, sh_command, stub_path,
+};
 #[cfg(unix)]
 use common::shell_outcome;
 use rigger::spawn::RUN_BRANCH_ENV;
 #[cfg(unix)]
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::Path;
 #[cfg(unix)]
 use std::process::Command;
@@ -164,14 +166,14 @@ fn red_before_green_fails_naming(lib: &str, commits: &[(&str, &str, &str)], offe
 /// The shipped red-before-green gate script run with `args` on the unit branch whose first commit
 /// is a source commit with no test, then a test commit and a source commit, with
 /// `RIGGER_RUN_BRANCH` set to `value` and the run branch `branch` arranges: answers exactly
-/// `expected`, read with `{first}` as the first commit's short sha and `{base}` as the run base's.
-/// The default `rigger-run` fails the first commit, so only a script that reads the variable
-/// passes the row that names the branch at it.
+/// `expected`, its exit code and whole output, read with `{first}` as the first commit's short sha
+/// and `{base}` as the run base's. The default `rigger-run` fails the first commit, so only a
+/// script that reads the variable passes the row that names the branch at it.
 fn red_before_green_reads_the_run_branch(
     branch: RunBranch,
     args: &[&str],
     value: &str,
-    expected: (bool, String),
+    expected: (Option<i32>, String),
 ) {
     let (dir, shas) = unit_branch_repo(
         LIB,
@@ -184,7 +186,7 @@ fn red_before_green_reads_the_run_branch(
     branch.arrange(dir.path(), &shas[0]);
     let base = git_out(dir.path(), &["rev-parse", "--short", "rigger-run"]);
     assert_eq!(
-        run_gate_script(
+        run_gate_script_exit(
             dir.path(),
             "red-before-green.sh",
             args,
@@ -200,11 +202,11 @@ fn red_before_green_reads_the_run_branch(
     );
 }
 
-/// The gate's whole output when it reads `rigger-run` and fails the first commit, which no test
-/// commit precedes.
-fn fails_the_first_commit() -> (bool, String) {
+/// The gate's exit code and whole output when it reads `rigger-run` and fails the first commit,
+/// which no test commit precedes.
+fn fails_the_first_commit() -> (Option<i32>, String) {
     (
-        false,
+        Some(1),
         "error[red-before-green]: {first} green without red is this unit's first source commit \
          and no test commit precedes it - commit the failing test first (red), then the code \
          that makes it pass (green); rebuild the branch with `git reset --soft {base}` and two \
@@ -213,15 +215,15 @@ fn fails_the_first_commit() -> (bool, String) {
     )
 }
 
-/// The gate's whole output when `RIGGER_RUN_BRANCH` names a branch with no merge base with HEAD.
-fn refuses_the_run_branch() -> (bool, String) {
+/// The gate's exit code and whole output when `RIGGER_RUN_BRANCH` is `value`, which names no
+/// commit sharing a merge base with HEAD.
+fn refuses_the_run_branch(value: &str) -> (Option<i32>, String) {
     (
-        false,
+        Some(1),
         format!(
-            "error[red-before-green]: {RUN_BRANCH_ENV}='{}' shares no merge base with HEAD (it \
-             names no commit, or one sharing no history with HEAD), so there is no unit to \
-             check; refusing\n",
-            RunBranch::NAME
+            "error[red-before-green]: {RUN_BRANCH_ENV}='{value}' shares no merge base with HEAD \
+             (it names no commit, or one sharing no history with HEAD), so there is no unit to \
+             check; refusing\n"
         ),
     )
 }
@@ -239,35 +241,35 @@ rigger::test_cases! {
             RunBranch::AtFirstUnitCommit,
             &[],
             RunBranch::NAME,
-            (true, String::new()),
+            (Some(0), String::new()),
         );
     red_before_green_refuses_a_run_branch_the_repository_lacks:
         red_before_green_reads_the_run_branch(
             RunBranch::Missing,
             &[],
             RunBranch::NAME,
-            refuses_the_run_branch(),
+            refuses_the_run_branch(RunBranch::NAME),
         );
     red_before_green_refuses_an_orphan_run_branch:
         red_before_green_reads_the_run_branch(
             RunBranch::Orphan,
             &[],
             RunBranch::NAME,
-            refuses_the_run_branch(),
+            refuses_the_run_branch(RunBranch::NAME),
         );
     red_before_green_reads_the_variable_past_an_empty_argument:
         red_before_green_reads_the_run_branch(
             RunBranch::AtFirstUnitCommit,
             &[""],
             RunBranch::NAME,
-            (true, String::new()),
+            (Some(0), String::new()),
         );
     red_before_green_reads_a_handed_run_branch_over_the_variable:
         red_before_green_reads_the_run_branch(
             RunBranch::AtFirstUnitCommit,
             &[RunBranch::NAME],
             "rigger-run",
-            (true, String::new()),
+            (Some(0), String::new()),
         );
     red_before_green_finds_nothing_to_check_on_a_handed_branch_the_repository_lacks:
         red_before_green_reads_the_run_branch(
@@ -275,7 +277,7 @@ rigger::test_cases! {
             &[RunBranch::NAME],
             "rigger-run",
             (
-                true,
+                Some(0),
                 format!(
                     "red-before-green: no merge base with {} or origin/main; nothing to check\n",
                     RunBranch::NAME
@@ -289,6 +291,27 @@ rigger::test_cases! {
             "",
             fails_the_first_commit(),
         );
+}
+
+/// The `sh` a fixture's gate script runs under, built with `envs` ([`sh_command`]), sets exactly
+/// `RIGGER_RUN_BRANCH` to `expected`: `None` removes it from what the shell inherits, so a gate's
+/// own `cargo test` cannot hand its run's branch to a fixture repository.
+fn sh_sets_the_run_branch_to(envs: &[(&str, &OsStr)], expected: Option<&str>) {
+    let sh = sh_command(Path::new("."), &[], envs);
+    assert_eq!(
+        sh.get_envs().collect::<Vec<_>>(),
+        [(OsStr::new(RUN_BRANCH_ENV), expected.map(OsStr::new))]
+    );
+}
+
+// GIVEN a row that sets no run branch, WHEN its gate script's shell is built, THEN the variable is
+// removed from what it inherits; and a row that sets it hands the shell that value.
+rigger::test_cases! {
+    the_gate_shell_removes_an_inherited_run_branch: sh_sets_the_run_branch_to(&[], None);
+    the_gate_shell_carries_the_run_branch_a_row_sets: sh_sets_the_run_branch_to(
+        &[(RUN_BRANCH_ENV, RunBranch::NAME.as_ref())],
+        Some(RunBranch::NAME),
+    );
 }
 
 /// A source file holding one function and no test.
