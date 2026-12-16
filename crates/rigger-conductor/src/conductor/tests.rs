@@ -36772,8 +36772,9 @@ fn a_content_step_git_refuses_on_a_units_work_is_charged_held_and_retried_on_rel
         /// launches the next attempt with the refusal and integrates the unit.
         Retries,
     }
-    // Each row: the step, the text its refusal names, whether a lesson names the unit and
-    // that text, and how the drive goes.
+    // Each row: the step, the text its refusal names (rigger's own, never git's wording, which
+    // differs between git versions), whether a lesson names the unit and that text, and how the
+    // drive goes.
     let cases = [
         (
             Step::CheckpointHook,
@@ -36822,7 +36823,7 @@ fn a_content_step_git_refuses_on_a_units_work_is_charged_held_and_retried_on_rel
         ),
         (
             Step::HeadOffBranch,
-            "HEAD is not on the unit's branch rigger/u/unit-a (git status: HEAD detached at ",
+            "HEAD is not on the unit's branch rigger/u/unit-a (git status: ",
             true,
             Drive::Retries,
         ),
