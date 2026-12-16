@@ -25,6 +25,17 @@ pub const UNIT_WORKTREE_PREFIX: &str = "rigger-wt-";
 /// branch it is on; it is no unit's ([`UNIT_WORKTREE_PREFIX`]).
 pub const ITEM_TREE_PREFIX: &str = "rigger-item-";
 
+/// The directory name of `item`'s tree under the scratch root of the repository whose main
+/// checkout is `repo`: [`ITEM_TREE_PREFIX`] and, as 16 hex digits, FNV-1a over `repo`'s bytes, a
+/// NUL byte and the item's, so two repositories sharing one scratch root never share an item's
+/// directory, and the name stays short whatever the item is called.
+pub fn item_tree_name(repo: &str, item: &str) -> String {
+    format!(
+        "{ITEM_TREE_PREFIX}{}",
+        crate::community::fnv1a_hex(&format!("{repo}\0{item}"))
+    )
+}
+
 /// Filesystem prefix of a unit's per-unit build cache dir (`cargo-target-<slug>`), a
 /// SIBLING of its worktree under the scratch root (Gap 19). See [`UNIT_WORKTREE_PREFIX`]
 /// for why this lives here rather than in [`crate::worktree`].

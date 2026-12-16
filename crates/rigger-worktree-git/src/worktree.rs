@@ -1839,6 +1839,19 @@ pub fn branch_tip(repo: &str, branch: &str) -> Result<String, Error> {
     git(repo, &["rev-parse", &format!("refs/heads/{branch}")]).map(|s| s.trim().to_string())
 }
 
+/// Delete local branch `branch` of `repo` only while it is at `tip`, the tip a judge read: a
+/// branch at another tip, or none, is an error naming what it reads beside `tip`, and a read or
+/// a `git branch -D` git refuses (a branch a tree holds among them) is an error in git's words.
+pub fn delete_branch_at(repo: &str, branch: &str, tip: &str) -> Result<(), Error> {
+    match object_id(repo, &format!("refs/heads/{branch}"))? {
+        Some(at) if at == tip => git(repo, &["branch", "-D", branch]).map(drop),
+        found => Err(Error(format!(
+            "{branch} reads {}, not the judged tip {tip}",
+            found.as_deref().unwrap_or("no branch")
+        ))),
+    }
+}
+
 /// The tip of local branch `branch` when its work is LANDED on `run_branch`: the tip is an
 /// ancestor of `run_branch` AND differs from the commit the branch was created at (the oldest
 /// entry of its reflog), so a branch that never moved - trivially an ancestor of the branch it
@@ -2032,30 +2045,42 @@ fn reap_named(repo: &str, mut kept_refs: Vec<String>, keeps: &[Kept]) -> Result<
     Ok(())
 }
 
-/// Every ref rigger holds aside in `repo`, kept ([`KEPT_REFS`]) and orphaned ([`ORPHANED_REFS`]),
-/// each with its tip, sorted by name. Each is read by its full name and named without
-/// `refs/heads/`, never by git's short name, which grows a prefix beside a same-named tag or
-/// remote ref.
-pub fn held_refs(repo: &str) -> Result<Vec<(String, String)>, Error> {
-    let kept = format!("refs/heads/{KEPT_REFS}");
-    let orphaned = format!("refs/heads/{ORPHANED_REFS}");
-    let listed = git(
-        repo,
-        &[
-            "for-each-ref",
-            "--format=%(refname) %(objectname)",
-            &kept,
-            &orphaned,
-        ],
-    )?;
-    let mut held: Vec<(String, String)> = listed
+/// Every branch of `repo` under `refs/heads/<prefix>` for each of `prefixes` (each keeping its
+/// trailing `/`, so a branch at any depth below it is listed), each with its tip, sorted by name.
+/// Each is read by its full name and named without `refs/heads/`, never by git's short name, which
+/// grows a prefix beside a same-named tag or remote ref.
+pub fn branches_under(repo: &str, prefixes: &[&str]) -> Result<Vec<(String, String)>, Error> {
+    let patterns: Vec<String> = prefixes.iter().map(|p| format!("refs/heads/{p}")).collect();
+    let mut args = vec!["for-each-ref", "--format=%(refname) %(objectname)"];
+    args.extend(patterns.iter().map(String::as_str));
+    let listed = git(repo, &args)?;
+    let mut branches: Vec<(String, String)> = listed
         .lines()
         .filter_map(|line| line.trim().rsplit_once(' '))
         .filter_map(|(full, tip)| Some((full.strip_prefix("refs/heads/")?, tip)))
         .map(|(name, tip)| (name.to_string(), tip.to_string()))
         .collect();
-    held.sort();
-    Ok(held)
+    branches.sort();
+    Ok(branches)
+}
+
+/// Every ref rigger holds aside in `repo`, kept ([`KEPT_REFS`]) and orphaned ([`ORPHANED_REFS`]),
+/// each with its tip, sorted by name ([`branches_under`]).
+pub fn held_refs(repo: &str) -> Result<Vec<(String, String)>, Error> {
+    branches_under(repo, &[KEPT_REFS, ORPHANED_REFS])
+}
+
+/// Every item branch ([`ITEM_BRANCHES`](rigger_domain::ledger::ITEM_BRANCHES)) of `repo`, sorted
+/// by name ([`branches_under`]): what `rigger reset --runs` judges for deletion. A listing git
+/// refuses is an error.
+pub fn item_branches(repo: &str) -> Result<Vec<String>, Error> {
+    branch_names_under(repo, rigger_domain::ledger::ITEM_BRANCHES)
+}
+
+/// The names of the branches of `repo` under `prefix` ([`branches_under`]), without their tips.
+fn branch_names_under(repo: &str, prefix: &str) -> Result<Vec<String>, Error> {
+    branches_under(repo, &[prefix])
+        .map(|branches| branches.into_iter().map(|(name, _)| name).collect())
 }
 
 /// Delete every ref rigger holds aside ([`held_refs`]) whose tip `head`'s history holds, so it holds
@@ -2258,31 +2283,13 @@ impl Drop for BlobBatch {
     }
 }
 
-/// Every unit branch (`rigger/u/*`) currently present in `repo`, sorted for determinism, via
-/// `git for-each-ref`. Empty when git is unavailable or `repo` is not a repository. Used by the
+/// Every unit branch (`rigger/u/*`) currently present in `repo`, sorted for determinism
+/// ([`branches_under`]). Empty when git is unavailable or `repo` is not a repository. Used by the
 /// conductor's land-refused lesson (spec 103 criterion 8) to search every unit's branch for one
 /// whose tip already carries the content a refused landing was blocked by, and by `rigger
 /// validate`'s residue scan to flag unit branches no live unit owns.
 pub fn unit_branches(repo: impl AsRef<std::ffi::OsStr>) -> Vec<String> {
-    let out = crate::subprocess::git_in(repo).and_then(|mut git| {
-        git.args([
-            "for-each-ref",
-            "--format=%(refname:short)",
-            &format!("refs/heads/{UNIT_BRANCHES}"),
-        ])
-        .output()
-    });
-    let mut branches: Vec<String> = match out {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .map(str::to_string)
-            .collect(),
-        _ => Vec::new(),
-    };
-    branches.sort();
-    branches
+    branch_names_under(&repo.as_ref().to_string_lossy(), UNIT_BRANCHES).unwrap_or_default()
 }
 
 /// The name of the branch checked out in the tree or repository at `dir`, or `None` on a
@@ -3166,6 +3173,34 @@ pub fn remove_worktree_at(repo: &str, dir: &str, authorized_root: &str) -> Resul
     let repo_lock = repo_admin_lock(repo);
     let _repo_guard = repo_lock.lock().unwrap();
     remove_tree_or_leftover(repo, dir, authorized_root, &mut Removing::AnyTree)
+}
+
+/// Remove the worktree at `dir` only when it is clean and no process holds it, holding the
+/// repository's admin lock ([`repo_admin_lock`]) across both steps: the pids of the processes
+/// holding `dir` ([`processes_holding`](rigger_process::holders::processes_holding)), removing
+/// nothing, or else `git -c status.showUntrackedFiles=normal worktree remove <dir>` with no
+/// `--force`, answering no pid. git refuses a tree holding a modified or untracked file (the `-c`
+/// keeps a configured `no` from hiding one), a locked tree and one holding a submodule, an error
+/// in its words that removes nothing; a registration whose directory is gone loses the
+/// registration alone, and a file git ignores goes with the tree. Nothing is reaped or forced.
+pub fn remove_clean_worktree_at(repo: &str, dir: &str) -> Result<Vec<u32>, Error> {
+    let repo_lock = repo_admin_lock(repo);
+    let _repo_guard = repo_lock.lock().unwrap();
+    let holders = rigger_process::holders::processes_holding(std::path::Path::new(dir));
+    if !holders.is_empty() {
+        return Ok(holders);
+    }
+    git(
+        repo,
+        &[
+            "-c",
+            "status.showUntrackedFiles=normal",
+            "worktree",
+            "remove",
+            dir,
+        ],
+    )?;
+    Ok(Vec::new())
 }
 
 /// Remove the worktree at `dir` with `git worktree remove --force`, which deregisters it and
@@ -4586,6 +4621,26 @@ pub fn in_history(dir: &str, ancestor: &str, descendant: &str) -> Result<bool, E
     finish_git_query(start_git(dir, &args))
         .map(|answer| answer.is_some())
         .map_err(|out| git_failed(&args, String::from_utf8_lossy(&out).trim()))
+}
+
+/// Whether the work of commit `tip` is on `base` in the repository at `dir`: `true` when `base`'s
+/// history holds `tip` ([`in_history`]: a zero-commit item, a fast-forward landing), or when `git
+/// merge-tree --write-tree <base> <tip>` merges cleanly to `base`'s own tree (a squash landing).
+/// A conflict is `false`, and so is a clean merge to another tree, so a squash landing a later
+/// base commit rewrote or undid is not on it. Any other answer of git (an object the repository
+/// lacks, unrelated histories, a git too old for `--write-tree`) is an error in git's words.
+pub fn on_the_base(dir: &str, tip: &str, base: &str) -> Result<bool, Error> {
+    if in_history(dir, tip, base)? {
+        return Ok(true);
+    }
+    let args = ["merge-tree", "--write-tree", base, tip];
+    let merged = match finish_git_query(start_git(dir, &args)) {
+        Ok(Some(merged)) => merged,
+        Ok(None) => return Ok(false),
+        Err(out) => return Err(git_failed(&args, String::from_utf8_lossy(&out).trim())),
+    };
+    let base_tree = object_id(dir, &format!("{base}^{{tree}}"))?;
+    Ok(String::from_utf8_lossy(&merged).lines().next() == base_tree.as_deref())
 }
 
 /// Git's id for the empty tree in SHA-1, its default object format: what [`empty_tree`] answers

@@ -4383,6 +4383,47 @@ fn reap_dead_run_branch(
     })
 }
 
+/// Whether `rigger reset --runs` may delete `item`, a branch of the repository at `desk`, judged
+/// over `events`, the whole run stream: the item's tip, or why it is kept. Its run is the last
+/// `RunStarted` that decodes and whose spec gives `item` ([`ledger::item_branch`] of its
+/// [`ledger::spec_stem`]); that run's window ([`baseline_run_slice`]) must record a base
+/// ([`runscope::current_run_base`]) naming no item ([`ledger::names_an_item`]) that resolves in
+/// `desk`, and fold ([`ledger::project`]) to a done run; and the item's tip must be on that base
+/// ([`rigger::worktree::on_the_base`]). Every answer git gives in place of one is kept in git's
+/// words.
+fn item_landed(desk: &str, item: &str, events: &[Event]) -> Result<String, String> {
+    let run = events
+        .iter()
+        .rev()
+        .filter(|e| e.type_ == runscope::TYPE_RUN_STARTED)
+        .filter_map(|e| serde_json::from_slice::<runscope::RunStarted>(&e.data).ok())
+        .find(|start| ledger::item_branch(&ledger::spec_stem(&start.spec)) == item)
+        .map(|start| start.run)
+        .ok_or("no run in the log names it")?;
+    let window = baseline_run_slice(events, &run).unwrap_or_default();
+    let base =
+        runscope::current_run_base(window).ok_or_else(|| format!("run {run} recorded no base"))?;
+    if ledger::names_an_item(&base) {
+        return Err(format!(
+            "run {run} recorded the item {base} as its base, and a base naming an item lands nothing"
+        ));
+    }
+    let base_commit = rigger::worktree::object_id(desk, &format!("{base}^{{commit}}"))
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("the base {base} run {run} recorded does not resolve"))?;
+    let state = ledger::project(window)
+        .map_err(|e| format!("run {run}'s unit lifecycle could not be read: {e}"))?;
+    if !state.done() {
+        return Err(format!("run {run} is not done"));
+    }
+    let tip = rigger::worktree::branch_tip(desk, item).map_err(|e| e.to_string())?;
+    match rigger::worktree::on_the_base(desk, &tip, &base_commit) {
+        Ok(true) => Ok(tip),
+        Ok(false) => Err(format!("not on {base}")),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// Scan `scratch_root` (a filesystem read, no mutation) plus the given local `rigger/u/*`
 /// branches for residue no live unit owns. `live_slugs` are the `<slug>` of live units and
 /// `live_branches` their full branch names; `dead_slugs` are the `<slug>` of terminal units

@@ -247,7 +247,7 @@ fn discipline_body(ctx: &DocsContext) -> String {
          reset --runs`, which prunes that dead-run accumulation and reclaims the disk it \
          held; a very stale graph should be pruned this way first. {EPISODE_MOVE}; rigger never \
          deletes that archive, so delete it, with its -wal and -shm, once you no longer want \
-         those runs' mechanics. {EPISODE_MOVE_COST} This is PRE-RUN hygiene: \
+         those runs' mechanics. {EPISODE_MOVE_COST} {ITEM_REAP} This is PRE-RUN hygiene: \
          `rigger reset --runs` is a one-shot prune you run BEFORE launching the loop, never \
          against a live one.\n"
     );
@@ -947,6 +947,12 @@ const EPISODE_MOVE_COST: &str = "The move needs about twice the moved rows' size
      `events.db` that `--derived` runs, at the cost in memory and disk the using-rigger skill \
      names under WHAT IT COSTS TO RUN.";
 
+/// What `rigger reset --runs` does with a spec's item (spec 163), the sentence both skills say
+/// after the episode move's cost.
+const ITEM_REAP: &str = "With no driver alive, `rigger reset --runs` also deletes an item whose \
+     last run is done on the base that run recorded, with its clean, unheld tree and any file git \
+     ignores in it, and names each item it keeps and why.";
+
 /// Render the `rigger-reset-store` skill (spec 68, criterion 2): store hygiene for the
 /// four files under `.rigger/`, the episode archive among them (spec 143). `ctx` is accepted
 /// only to match the registry's uniform signature; nothing here is drift-prone enough to
@@ -998,7 +1004,7 @@ fn render_reset_store_skill(_ctx: &DocsContext) -> String {
              landed on `rigger-run`: a unit landed by hand gets the `UnitIntegrated` only the \
              conductor mints, so `rigger status` stops reporting the finished run as working. \
              {EPISODE_MOVE}; a server-backed log keeps its episodes, and with a run live the \
-             reset moves none and says why. {EPISODE_MOVE_COST} Besides that move it only \
+             reset moves none and says why. {EPISODE_MOVE_COST} {ITEM_REAP} Besides that move it only \
              appends; a live run is left untouched, so stop its driver first: \
              {stop} A \
              spawn answered only by its liveness \

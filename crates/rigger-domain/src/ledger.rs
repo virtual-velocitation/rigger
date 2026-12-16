@@ -612,6 +612,22 @@ pub fn spec_stem(spec_path: &str) -> String {
     out.trim_matches(|c: char| c == '-' || c == '.').to_string()
 }
 
+/// The item branch of the spec whose stem ([`spec_stem`]) is `stem`: `rigger/item/<stem>`
+/// ([`ITEM_BRANCHES`]), and `rigger/item/-no-spec` for an empty stem (a run with no spec), a name
+/// no spec's stem gives, since a stem never starts with `-`.
+pub fn item_branch(stem: &str) -> String {
+    let stem = if stem.is_empty() { "-no-spec" } else { stem };
+    format!("{ITEM_BRANCHES}{stem}")
+}
+
+/// Whether the ref name `base` names an item, by name alone, whether or not it resolves: it
+/// starts with [`ITEM_BRANCHES`] or holds `/` followed by it, so `refs/heads/`, `heads/`,
+/// `origin/` and `refs/remotes/origin/` before an item's name all count. A run whose recorded
+/// base names an item landed nothing `rigger reset --runs` may delete its item for.
+pub fn names_an_item(base: &str) -> bool {
+    base.starts_with(ITEM_BRANCHES) || base.contains(&format!("/{ITEM_BRANCHES}"))
+}
+
 /// The per-run-UNIQUE PR head branch name (spec 82, criterion 1, operator decision
 /// 2026-09-03): `pr/<spec-stem>-<run-short-id>`. Two runs of one spec always differ in run
 /// id, so this is unique by construction - never the live run branch itself, so a merged
