@@ -26257,8 +26257,8 @@ fn shared_build_cache_pair(root: &str) -> (String, String) {
 /// directory, keys on its main checkout's physical top, in a child of another, so
 /// `<repo>/../scratch` and `<keyed>/../scratch` differ. A directory below the main checkout's top
 /// keys on itself as spelled. A repository git refuses (a `.git` file naming a git directory that
-/// does not exist) answers exactly scratch_key's line over git's own refusal, which carries git's
-/// words, and keys on the repo as spelled. The rows assume no git ceiling hides the temporary
+/// does not exist) answers exactly scratch_key's line over git's own refusal, which carries what
+/// git itself prints when it runs that refusal's command there, and keys on the repo as spelled. The rows assume no git ceiling hides the temporary
 /// directories.
 #[test]
 fn the_scratch_root_has_one_home() {
@@ -26290,6 +26290,21 @@ fn the_scratch_root_has_one_home() {
     let gone = broken_parent.path().join("gone");
     std::fs::write(broken.join(".git"), format!("gitdir: {}\n", gone.display())).unwrap();
     let broken = broken.to_str().unwrap().to_string();
+    // git's own refusal of discover's command there, as git words it, so no row pins git's text.
+    let refused = rigger_process::subprocess::git_in(&broken)
+        .unwrap()
+        .args([
+            "rev-parse",
+            "--show-toplevel",
+            "--absolute-git-dir",
+            "--git-common-dir",
+            "--show-prefix",
+        ])
+        .output()
+        .unwrap();
+    assert!(!refused.status.success(), "git refuses {broken}");
+    let refused = String::from_utf8_lossy(&refused.stderr).trim().to_owned();
+    assert!(!refused.is_empty(), "git's refusal of {broken} says why");
     let rows: [(&str, &str, &str, Result<&str, &str>); 6] = [
         (
             "a workdir relative to the repo",
@@ -26315,7 +26330,7 @@ fn the_scratch_root_has_one_home() {
             "a repository git refuses keys on the repo as spelled",
             "../scratch",
             &broken,
-            Err("not a git repository"),
+            Err(&refused),
         ),
     ];
     for (case, workdir, repo, keyed) in rows {
@@ -36169,7 +36184,8 @@ fn a_lifecycle_git_fault_halts_with_no_lesson_and_holds_the_run() {
         /// the quarantine is recorded is refused.
         QuarantinedDelete,
     }
-    // Each row: the step git refuses, and the text of the refusal the halt names.
+    // Each row: the step git refuses, and rigger's own text the halt names for it (the git command
+    // it ran, or its own line), never git's wording, which differs between git versions.
     let cases = [
         (
             Step::Make,
@@ -36180,13 +36196,16 @@ fn a_lifecycle_git_fault_halts_with_no_lesson_and_holds_the_run() {
             "a worktree git marks `locked` is registered at",
         ),
         (Step::Discard, "branch -D"),
-        (Step::SeedBranch, "exists; cannot create"),
+        (Step::SeedBranch, "branch rigger/postmerge/unit-a-0"),
         (Step::Checkpoint, "add -A"),
         (Step::Land, "merge --ff-only"),
         (Step::BranchReset, "reset --hard"),
-        (Step::BranchTip, "unknown revision"),
-        (Step::BranchDelete, "cannot delete branch"),
-        (Step::QuarantinedDelete, "cannot delete branch"),
+        (
+            Step::BranchTip,
+            "rev-parse refs/heads/rigger/orphaned/unit-old-gone",
+        ),
+        (Step::BranchDelete, "branch -D rigger/u/unit-a"),
+        (Step::QuarantinedDelete, "branch -D rigger/u/unit-a"),
     ];
     for (step, refusal) in cases {
         let repo = temp_git_project_with_commit();
@@ -36308,7 +36327,11 @@ fn a_lifecycle_git_fault_halts_with_no_lesson_and_holds_the_run() {
         let err = assert_held_with_no_lesson(&format!("{step:?}"), halted, &events);
         assert!(
             err.contains(refusal),
-            "{step:?}: the halt names git's refusal: {err}"
+            "{step:?}: the halt names the refused step: {err}"
+        );
+        assert!(
+            err.lines().skip(1).any(|line| !line.trim().is_empty()),
+            "{step:?}: the halt carries the answer below the refused step: {err}"
         );
     }
 }
@@ -36749,8 +36772,9 @@ fn a_content_step_git_refuses_on_a_units_work_is_charged_held_and_retried_on_rel
         /// launches the next attempt with the refusal and integrates the unit.
         Retries,
     }
-    // Each row: the step, the text its refusal names, whether a lesson names the unit and
-    // that text, and how the drive goes.
+    // Each row: the step, the text its refusal names (rigger's own, never git's wording, which
+    // differs between git versions), whether a lesson names the unit and that text, and how the
+    // drive goes.
     let cases = [
         (
             Step::CheckpointHook,
@@ -36799,7 +36823,7 @@ fn a_content_step_git_refuses_on_a_units_work_is_charged_held_and_retried_on_rel
         ),
         (
             Step::HeadOffBranch,
-            "HEAD is not on the unit's branch rigger/u/unit-a (git status: HEAD detached at ",
+            "HEAD is not on the unit's branch rigger/u/unit-a (git status: ",
             true,
             Drive::Retries,
         ),

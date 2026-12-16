@@ -16229,9 +16229,15 @@ fn validate_says_when_the_refs_held_aside_cannot_be_read() {
         1,
         "validate says once that the held refs could not be read; stderr:\n{err}"
     );
+    // What git itself says reading a ref there, below rigger's line naming the command, as this
+    // git version words it.
+    let refused = rigger::worktree::git(root.to_str().unwrap(), &["for-each-ref"])
+        .expect_err("git refuses to read a ref past the corrupt packed-refs");
+    let words = rigger::wave::normalize_ws(refused.0.split_once('\n').map_or("", |(_, said)| said));
+    assert!(!words.is_empty(), "git says why it refuses");
     assert!(
-        said[0].contains("unexpected line in .git/packed-refs"),
-        "the line names git's error; stderr:\n{err}"
+        said[0].contains(&words),
+        "the line names git's error {words:?}; stderr:\n{err}"
     );
 }
 
