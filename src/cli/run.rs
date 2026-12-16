@@ -1319,7 +1319,7 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
             )
             .0
         });
-    print_run_state(&rs, RUN_BRANCH, &release_base);
+    print_run_state(&rs, deps.run_branch.as_deref(), &release_base);
     if let Some(line) = halted_line(&rs) {
         println!("{line}");
     }
@@ -2209,7 +2209,7 @@ fn fold_recorded_result(
     }
 }
 
-fn print_run_state(rs: &RunState, run_branch: &str, base: &str) {
+fn print_run_state(rs: &RunState, run_branch: Option<&str>, base: &str) {
     println!("run state:");
     for (name, u) in &rs.units {
         println!("  {:<20} {}", name, u.status.as_str());
@@ -2222,8 +2222,9 @@ fn print_run_state(rs: &RunState, run_branch: &str, base: &str) {
     // The ready-to-release handoff (spec 38, criterion 3): on a DONE run, surface the run
     // branch, the release-target base, the integrated-unit count, and the exact PR command
     // the human runs to open the release PR - the same one-authority render `rigger status`
-    // shows. The loop STOPS here: it surfaces the handoff, it never merges to the base.
-    if let Some(rr) = rs.release_ready(run_branch, base) {
+    // shows. The loop STOPS here: it surfaces the handoff, it never merges to the base. A run
+    // with no repository has no run branch (`None`), so it has nothing to hand over.
+    if let Some(rr) = run_branch.and_then(|branch| rs.release_ready(branch, base)) {
         for line in rr.lines() {
             println!("{line}");
         }
