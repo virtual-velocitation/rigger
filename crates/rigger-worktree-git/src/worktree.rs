@@ -3183,6 +3183,9 @@ pub fn remove_worktree_at(repo: &str, dir: &str, authorized_root: &str) -> Resul
 /// keeps a configured `no` from hiding one), a locked tree and one holding a submodule, an error
 /// in its words that removes nothing; a registration whose directory is gone loses the
 /// registration alone, and a file git ignores goes with the tree. Nothing is reaped or forced.
+///
+/// reap-exempt (spec 79, criterion 2): the removal runs only when no process holds `dir`, and a
+/// held tree is kept and its holders answered rather than reaped (spec 163's reap kills nothing).
 pub fn remove_clean_worktree_at(repo: &str, dir: &str) -> Result<Vec<u32>, Error> {
     let repo_lock = repo_admin_lock(repo);
     let _repo_guard = repo_lock.lock().unwrap();
