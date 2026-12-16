@@ -142,24 +142,25 @@ const QUIET: Around = Around {
     item: None,
 };
 
-/// Seeds `events` into `root`, stands up the signals `around` names, runs `rigger reset --runs`,
-/// and returns the run events before and after the reset, and what the reset printed.
+/// Stands up the signals `around` names, its item's run first so `events` continue that run,
+/// seeds `events` into `root`, runs `rigger reset --runs`, and returns the run events before and
+/// after the reset, and what the reset printed.
 fn reset_runs_over(
     root: &Path,
     events: &[(&str, &str)],
     around: Around,
 ) -> (Vec<String>, Vec<String>, String) {
-    seed_run_events(root, events);
     let scratch = tempfile::tempdir().unwrap();
     let scratch_root = scratch.path().to_str().unwrap();
+    if let Some(item) = around.item {
+        stand_up_item(root, scratch_root, item);
+    }
+    seed_run_events(root, events);
     if let Some(age) = around.marker_secs_ago {
         plant_marker(
             &rigger::liveness::marker_path(scratch_root, "r1", SPAWN_ID).unwrap(),
             age,
         );
-    }
-    if let Some(item) = around.item {
-        stand_up_item(root, scratch_root, item);
     }
     let driver_heartbeat_ms = around.heartbeat_ms_ago.map(|ago| registry::now_ms() - ago);
     let state = driver_heartbeat_ms
@@ -225,6 +226,20 @@ fn item_and_tree(root: &Path) -> (bool, bool) {
             .lines()
             .any(|line| line == "branch refs/heads/rigger/item/x"),
     )
+}
+
+/// The reap's lines in `out`, what `reset --runs` printed, in order: each of the reset's messages
+/// whole, git's words over several lines included, kept when the reap says it of an item or when
+/// it is `refusal`, git's words for an item listing it refused.
+fn reap_lines(out: &str, refusal: Option<&str>) -> Vec<String> {
+    let reap_says = ["deleted the item ", "kept the item ", "judged no item, "];
+    out.split("reset --runs: ")
+        .map(|says| says.trim_end_matches('\n'))
+        .filter(|says| {
+            reap_says.iter().any(|reap| says.starts_with(reap)) || Some(*says) == refusal
+        })
+        .map(str::to_string)
+        .collect()
 }
 
 /// The operator's own courier seconds before the reset: `rigger emit` against `root`'s store
@@ -870,17 +885,7 @@ fn reset_runs_deletes_an_item_its_done_run_landed_and_keeps_every_other() {
                 true,
             ),
         };
-        let reap_says = ["deleted the item ", "kept the item ", "judged no item, "];
-        // Each of the reset's messages whole, git's words over several lines included.
-        let lines: Vec<String> = out
-            .split("reset --runs: ")
-            .map(|says| says.trim_end_matches('\n'))
-            .filter(|says| {
-                reap_says.iter().any(|reap| says.starts_with(reap))
-                    || Some(*says) == refusal.as_deref()
-            })
-            .map(str::to_string)
-            .collect();
+        let lines = reap_lines(&out, refusal.as_deref());
         let (item_there, tree_there) = item_and_tree(repo);
         assert_eq!(
             (lines, item_there, tree_there),
@@ -888,4 +893,52 @@ fn reset_runs_deletes_an_item_its_done_run_landed_and_keeps_every_other() {
             "{row}; stdout:\n{out}"
         );
     }
+}
+
+/// Given a dead run of [`ITEM_SPEC`] whose last unit the operator landed by hand, the spec's item
+/// cut on the run branch with its tree, and a second item no run names, `rigger reset --runs`
+/// records the landed unit's `UnitIntegrated` and then reaps over the log that close just wrote:
+/// the run reads done there, so its item goes with its tree, while the item no run names is kept
+/// and named, the reap going on past it in name order. No unit branch goes.
+#[test]
+fn reset_runs_deletes_the_item_of_a_run_its_own_close_just_finished_and_keeps_an_item_no_run_names()
+{
+    let dir = project(true, true);
+    let root = dir.path();
+    git_ok(root, &["branch", "rigger/item/a"]);
+    // The item's run goes on with DEAD_RUN's units, so it reads done only once `checkin` closes.
+    let item = ItemRun {
+        base: "rigger-run",
+        done: true,
+    };
+    let (before, after, out) = reset_runs_over(
+        root,
+        &DEAD_RUN[1..],
+        Around {
+            item: Some(item),
+            ..QUIET
+        },
+    );
+    assert_checkin_closed(root, &before, &after);
+    let tip = git_out(root, &["rev-parse", "rigger-run"]);
+    let branches = git_out(
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(refname:short)",
+            "refs/heads/rigger/",
+        ],
+    );
+    assert_eq!(
+        (reap_lines(&out, None), branches, item_and_tree(root)),
+        (
+            vec![
+                "kept the item rigger/item/a: no run in the log names it".to_string(),
+                item_deleted_line(ITEM, &tip),
+            ],
+            "rigger/item/a\nrigger/u/checkin".to_string(),
+            (false, false),
+        ),
+        "stdout:\n{out}"
+    );
 }
