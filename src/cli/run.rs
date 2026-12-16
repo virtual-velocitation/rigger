@@ -2774,6 +2774,38 @@ mod tests {
         );
     }
 
+    /// The run-start orphan sweep says every line it gives through the sink it is handed, in the
+    /// order it gives them: the line keeping a tree git has on an item branch, then the count of
+    /// what it reclaimed.
+    #[test]
+    fn reclaim_orphans_at_start_says_every_line_through_the_sink_it_is_handed() {
+        use crate::test_support::{init_repo, kept_item_tree_line};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        init_repo(&root);
+        let repo = root.to_str().unwrap();
+        let item = root.join("rigger-wt-item-orphan");
+        rigger::worktree::Worktree::create(repo, item.to_str().unwrap(), "rigger/item/x", "")
+            .unwrap();
+        std::fs::create_dir(root.join("rigger-wt-dead")).unwrap();
+        let store = Store::open(":memory:").unwrap();
+        let mut lines = Vec::new();
+        reclaim_orphans_at_start(
+            repo,
+            repo,
+            &config::Workflow::default(),
+            &store,
+            &mut |line| lines.push(line.to_string()),
+        );
+        assert_eq!(
+            lines,
+            [
+                kept_item_tree_line(&item),
+                format!("rigger run: reclaimed 1 orphaned scratch entry under {repo}")
+            ]
+        );
+    }
+
     /// The run-start orphan sweep, reclaiming a stranded unit tree, deletes the branch git had
     /// checked out there when an earlier run's unit started it and either the run branch holds
     /// its tip, under any spec, or it holds commits the run branch lacks under a spec other than
