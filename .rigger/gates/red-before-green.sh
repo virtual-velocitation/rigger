@@ -17,13 +17,19 @@
 # $RIGGER_RUN_BRANCH that names no commit, or one sharing no history with HEAD, exits 1.
 
 if [ -z "${1:-}" ] && [ -n "${RIGGER_RUN_BRANCH:-}" ]; then
-    # ^{commit} turns a value spelled like an option into an unknown one, and merge-base's exit
-    # status, not its output, decides: `-h` prints its usage on stdout and exits non-zero.
-    base=$(git merge-base HEAD "$RIGGER_RUN_BRANCH^{commit}" 2>/dev/null) || base=
-    if [ -z "$base" ]; then
-        echo "error[red-before-green]: RIGGER_RUN_BRANCH='$RIGGER_RUN_BRANCH' shares no merge base with HEAD (it names no commit, or one sharing no history with HEAD), so there is no unit to check; refusing"
-        exit 1
-    fi
+    # The value reaches git only past --end-of-options, so it is never read as an option, and only
+    # a bare hex object id counts as an answer: git versions differ on what `-h` prints and exits.
+    sha=$(git rev-parse --verify --quiet --end-of-options "$RIGGER_RUN_BRANCH^{commit}" 2>/dev/null) || sha=
+    case $sha in
+        '' | *[!0123456789abcdef]*) base= ;;
+        *) base=$(git merge-base HEAD "$sha" 2>/dev/null) || base= ;;
+    esac
+    case $base in
+        '' | *[!0123456789abcdef]*)
+            echo "error[red-before-green]: RIGGER_RUN_BRANCH='$RIGGER_RUN_BRANCH' shares no merge base with HEAD (it names no commit, or one sharing no history with HEAD), so there is no unit to check; refusing"
+            exit 1
+            ;;
+    esac
 else
     run_branch=${1:-rigger-run}
     base=$(git merge-base HEAD "$run_branch" 2>/dev/null || git merge-base HEAD origin/main 2>/dev/null)
