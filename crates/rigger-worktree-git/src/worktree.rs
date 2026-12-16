@@ -8481,7 +8481,7 @@ mod tests {
             Worktree::create(&repo_path, wt_path.to_str().unwrap(), "rigger/u/plan", "").unwrap();
 
         let bogus_sha = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef".to_string();
-        let err = match wt.cherry_pick_onto_run_branch(&[bogus_sha.clone()]) {
+        let err = match wt.cherry_pick_onto_run_branch(std::slice::from_ref(&bogus_sha)) {
             Ok(CherryPickOutcome::Picked(landed)) => {
                 panic!("a nonexistent sha must never land; got Picked({landed:?})")
             }
