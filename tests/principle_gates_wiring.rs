@@ -234,8 +234,9 @@ fn refuses_the_run_branch(value: &str) -> (Option<i32>, String) {
 // lacks, an orphan branch or a value git would read as an option, a help flag git answers with its
 // usage on stdout included, exits 1 naming the variable and its value, never "nothing to check".
 // A branch handed as the argument wins over the variable and runs as with none set: one at that
-// commit passes, and one the repository lacks finds nothing to check. An empty variable is read as
-// none, so the gate reads rigger-run and fails the first commit.
+// commit passes, and one the repository lacks, a help flag git answers with its usage on stdout
+// included, finds nothing to check. An empty variable is read as none, so the gate reads
+// rigger-run and fails the first commit.
 rigger::test_cases! {
     red_before_green_reads_the_run_branch_the_variable_names:
         red_before_green_reads_the_run_branch(
@@ -297,6 +298,17 @@ rigger::test_cases! {
                     "red-before-green: no merge base with {} or origin/main; nothing to check\n",
                     RunBranch::NAME
                 ),
+            ),
+        );
+    red_before_green_finds_nothing_to_check_on_a_handed_help_flag:
+        red_before_green_reads_the_run_branch(
+            RunBranch::Missing,
+            &["-h"],
+            "rigger-run",
+            (
+                Some(0),
+                "red-before-green: no merge base with -h or origin/main; nothing to check\n"
+                    .to_string(),
             ),
         );
     red_before_green_reads_rigger_run_under_an_empty_variable:
