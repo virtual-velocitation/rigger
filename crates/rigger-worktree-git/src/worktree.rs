@@ -1839,6 +1839,19 @@ pub fn branch_tip(repo: &str, branch: &str) -> Result<String, Error> {
     git(repo, &["rev-parse", &format!("refs/heads/{branch}")]).map(|s| s.trim().to_string())
 }
 
+/// Delete local branch `branch` of `repo` only while it is at `tip`, the tip a judge read: a
+/// branch at another tip, or none, is an error naming what it reads beside `tip`, and a read or
+/// a `git branch -D` git refuses (a branch a tree holds among them) is an error in git's words.
+pub fn delete_branch_at(repo: &str, branch: &str, tip: &str) -> Result<(), Error> {
+    match object_id(repo, &format!("refs/heads/{branch}"))? {
+        Some(at) if at == tip => git(repo, &["branch", "-D", branch]).map(drop),
+        found => Err(Error(format!(
+            "{branch} reads {}, not the judged tip {tip}",
+            found.as_deref().unwrap_or("no branch")
+        ))),
+    }
+}
+
 /// The tip of local branch `branch` when its work is LANDED on `run_branch`: the tip is an
 /// ancestor of `run_branch` AND differs from the commit the branch was created at (the oldest
 /// entry of its reflog), so a branch that never moved - trivially an ancestor of the branch it
@@ -2032,30 +2045,42 @@ fn reap_named(repo: &str, mut kept_refs: Vec<String>, keeps: &[Kept]) -> Result<
     Ok(())
 }
 
-/// Every ref rigger holds aside in `repo`, kept ([`KEPT_REFS`]) and orphaned ([`ORPHANED_REFS`]),
-/// each with its tip, sorted by name. Each is read by its full name and named without
-/// `refs/heads/`, never by git's short name, which grows a prefix beside a same-named tag or
-/// remote ref.
-pub fn held_refs(repo: &str) -> Result<Vec<(String, String)>, Error> {
-    let kept = format!("refs/heads/{KEPT_REFS}");
-    let orphaned = format!("refs/heads/{ORPHANED_REFS}");
-    let listed = git(
-        repo,
-        &[
-            "for-each-ref",
-            "--format=%(refname) %(objectname)",
-            &kept,
-            &orphaned,
-        ],
-    )?;
-    let mut held: Vec<(String, String)> = listed
+/// Every branch of `repo` under `refs/heads/<prefix>` for each of `prefixes` (each keeping its
+/// trailing `/`, so a branch at any depth below it is listed), each with its tip, sorted by name.
+/// Each is read by its full name and named without `refs/heads/`, never by git's short name, which
+/// grows a prefix beside a same-named tag or remote ref.
+pub fn branches_under(repo: &str, prefixes: &[&str]) -> Result<Vec<(String, String)>, Error> {
+    let patterns: Vec<String> = prefixes.iter().map(|p| format!("refs/heads/{p}")).collect();
+    let mut args = vec!["for-each-ref", "--format=%(refname) %(objectname)"];
+    args.extend(patterns.iter().map(String::as_str));
+    let listed = git(repo, &args)?;
+    let mut branches: Vec<(String, String)> = listed
         .lines()
         .filter_map(|line| line.trim().rsplit_once(' '))
         .filter_map(|(full, tip)| Some((full.strip_prefix("refs/heads/")?, tip)))
         .map(|(name, tip)| (name.to_string(), tip.to_string()))
         .collect();
-    held.sort();
-    Ok(held)
+    branches.sort();
+    Ok(branches)
+}
+
+/// Every ref rigger holds aside in `repo`, kept ([`KEPT_REFS`]) and orphaned ([`ORPHANED_REFS`]),
+/// each with its tip, sorted by name ([`branches_under`]).
+pub fn held_refs(repo: &str) -> Result<Vec<(String, String)>, Error> {
+    branches_under(repo, &[KEPT_REFS, ORPHANED_REFS])
+}
+
+/// Every item branch ([`ITEM_BRANCHES`](rigger_domain::ledger::ITEM_BRANCHES)) of `repo`, sorted
+/// by name ([`branches_under`]): what `rigger reset --runs` judges for deletion. A listing git
+/// refuses is an error.
+pub fn item_branches(repo: &str) -> Result<Vec<String>, Error> {
+    branch_names_under(repo, rigger_domain::ledger::ITEM_BRANCHES)
+}
+
+/// The names of the branches of `repo` under `prefix` ([`branches_under`]), without their tips.
+fn branch_names_under(repo: &str, prefix: &str) -> Result<Vec<String>, Error> {
+    branches_under(repo, &[prefix])
+        .map(|branches| branches.into_iter().map(|(name, _)| name).collect())
 }
 
 /// Delete every ref rigger holds aside ([`held_refs`]) whose tip `head`'s history holds, so it holds
@@ -2258,31 +2283,13 @@ impl Drop for BlobBatch {
     }
 }
 
-/// Every unit branch (`rigger/u/*`) currently present in `repo`, sorted for determinism, via
-/// `git for-each-ref`. Empty when git is unavailable or `repo` is not a repository. Used by the
+/// Every unit branch (`rigger/u/*`) currently present in `repo`, sorted for determinism
+/// ([`branches_under`]). Empty when git is unavailable or `repo` is not a repository. Used by the
 /// conductor's land-refused lesson (spec 103 criterion 8) to search every unit's branch for one
 /// whose tip already carries the content a refused landing was blocked by, and by `rigger
 /// validate`'s residue scan to flag unit branches no live unit owns.
 pub fn unit_branches(repo: impl AsRef<std::ffi::OsStr>) -> Vec<String> {
-    let out = crate::subprocess::git_in(repo).and_then(|mut git| {
-        git.args([
-            "for-each-ref",
-            "--format=%(refname:short)",
-            &format!("refs/heads/{UNIT_BRANCHES}"),
-        ])
-        .output()
-    });
-    let mut branches: Vec<String> = match out {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .map(str::to_string)
-            .collect(),
-        _ => Vec::new(),
-    };
-    branches.sort();
-    branches
+    branch_names_under(&repo.as_ref().to_string_lossy(), UNIT_BRANCHES).unwrap_or_default()
 }
 
 /// The name of the branch checked out in the tree or repository at `dir`, or `None` on a
@@ -2314,7 +2321,7 @@ pub fn current_branch(dir: &str) -> Result<Option<String>, Error> {
 // operations) and excluded from `core`. Re-exported so this module's own ~30 call
 // sites are unaffected.
 pub use crate::spawn::{
-    unit_cache_sibling, unit_scratch_slug, unit_sibling, UNIT_CACHE_PREFIX,
+    unit_cache_sibling, unit_scratch_slug, unit_sibling, ITEM_TREE_PREFIX, UNIT_CACHE_PREFIX,
     UNIT_GATE_SCRATCH_PREFIX, UNIT_REVIEW_CACHE_PREFIX, UNIT_WORKTREE_PREFIX,
 };
 
@@ -2574,9 +2581,12 @@ pub fn spawn_fence(events: &[Event], unit: &str) -> SpawnFence {
 /// every registered worktree under `root` whose branch tip is already an ancestor of
 /// `run_branch` - integrated (or never-advanced review scaffolding), so the worktree
 /// serves no in-flight unit. Unmerged branches are in-flight checkpoints and are left
-/// alone. Returns how many worktrees were removed. This is the "the loop cleans up
-/// after itself" half of Gap 14: crashed or superseded run processes leak worktrees,
-/// and integrate-time removal alone never reclaims them.
+/// alone, and so is an ITEM's tree, as the run branch's own is: a tree whose directory name
+/// starts with [`ITEM_TREE_PREFIX`], on any branch, and a tree on a branch under
+/// [`ITEM_BRANCHES`](rigger_domain::ledger::ITEM_BRANCHES), under any name. Returns how many
+/// worktrees were removed. This is the "the loop cleans up after itself" half of Gap 14:
+/// crashed or superseded run processes leak worktrees, and integrate-time removal alone never
+/// reclaims them.
 ///
 /// Removing a UNIT worktree also reclaims its sibling per-unit build cache
 /// (`cargo-target-<slug>`, Gap 19) via [`reclaim_cache_sibling`]. This is the CRASH-recovery
@@ -2668,6 +2678,10 @@ pub fn sweep_terminal_logged(
         let owners: Vec<&str> = owner_names(branch).collect();
         if under.is_none()
             || branch == run_branch
+            || branch.starts_with(rigger_domain::ledger::ITEM_BRANCHES)
+            || std::path::Path::new(d)
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with(ITEM_TREE_PREFIX))
             || owners.iter().any(|owner| live_branches.contains(*owner))
             || !is_ancestor(repo, branch, run_branch)
         {
@@ -3159,6 +3173,37 @@ pub fn remove_worktree_at(repo: &str, dir: &str, authorized_root: &str) -> Resul
     let repo_lock = repo_admin_lock(repo);
     let _repo_guard = repo_lock.lock().unwrap();
     remove_tree_or_leftover(repo, dir, authorized_root, &mut Removing::AnyTree)
+}
+
+/// Remove the worktree at `dir` only when it is clean and no process holds it, holding the
+/// repository's admin lock ([`repo_admin_lock`]) across both steps: the pids of the processes
+/// holding `dir` ([`processes_holding`](rigger_process::holders::processes_holding)), removing
+/// nothing, or else `git -c status.showUntrackedFiles=normal worktree remove <dir>` with no
+/// `--force`, answering no pid. git refuses a tree holding a modified or untracked file (the `-c`
+/// keeps a configured `no` from hiding one), a locked tree and one holding a submodule, an error
+/// in its words that removes nothing; a registration whose directory is gone loses the
+/// registration alone, and a file git ignores goes with the tree. Nothing is reaped or forced.
+///
+/// reap-exempt (spec 79, criterion 2): the removal runs only when no process holds `dir`, and a
+/// held tree is kept and its holders answered rather than reaped (spec 163's reap kills nothing).
+pub fn remove_clean_worktree_at(repo: &str, dir: &str) -> Result<Vec<u32>, Error> {
+    let repo_lock = repo_admin_lock(repo);
+    let _repo_guard = repo_lock.lock().unwrap();
+    let holders = rigger_process::holders::processes_holding(std::path::Path::new(dir));
+    if !holders.is_empty() {
+        return Ok(holders);
+    }
+    git(
+        repo,
+        &[
+            "-c",
+            "status.showUntrackedFiles=normal",
+            "worktree",
+            "remove",
+            dir,
+        ],
+    )?;
+    Ok(Vec::new())
 }
 
 /// Remove the worktree at `dir` with `git worktree remove --force`, which deregisters it and
@@ -4581,6 +4626,26 @@ pub fn in_history(dir: &str, ancestor: &str, descendant: &str) -> Result<bool, E
         .map_err(|out| git_failed(&args, String::from_utf8_lossy(&out).trim()))
 }
 
+/// Whether the work of commit `tip` is on `base` in the repository at `dir`: `true` when `base`'s
+/// history holds `tip` ([`in_history`]: a zero-commit item, a fast-forward landing), or when `git
+/// merge-tree --write-tree <base> <tip>` merges cleanly to `base`'s own tree (a squash landing).
+/// A conflict is `false`, and so is a clean merge to another tree, so a squash landing a later
+/// base commit rewrote or undid is not on it. Any other answer of git (an object the repository
+/// lacks, unrelated histories, a git too old for `--write-tree`) is an error in git's words.
+pub fn on_the_base(dir: &str, tip: &str, base: &str) -> Result<bool, Error> {
+    if in_history(dir, tip, base)? {
+        return Ok(true);
+    }
+    let args = ["merge-tree", "--write-tree", base, tip];
+    let merged = match finish_git_query(start_git(dir, &args)) {
+        Ok(Some(merged)) => merged,
+        Ok(None) => return Ok(false),
+        Err(out) => return Err(git_failed(&args, String::from_utf8_lossy(&out).trim())),
+    };
+    let base_tree = object_id(dir, &format!("{base}^{{tree}}"))?;
+    Ok(String::from_utf8_lossy(&merged).lines().next() == base_tree.as_deref())
+}
+
 /// Git's id for the empty tree in SHA-1, its default object format: what [`empty_tree`] answers
 /// when git cannot.
 pub const SHA1_EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
@@ -5162,6 +5227,9 @@ mod tests {
     use crate::test_support::commit_at_fixed_date;
     use crate::test_support::git_commit_all;
     use crate::test_support::run_log;
+    use crate::test_support::sleeper_in;
+    use crate::test_support::wait_until;
+    use crate::test_support::OwnedChild;
 
     #[test]
     fn a_content_step_is_a_refusal_only_when_git_ran_and_exited_below_128() {
@@ -10010,6 +10078,335 @@ mod tests {
             !done_path.exists(),
             "the terminal worktree is still removed once its rooted process is reaped"
         );
+    }
+
+    /// NO ITEM'S TREE IS SWEPT: a tree whose directory is named `rigger-item-...`, on any branch,
+    /// and a tree on an item branch (`rigger/item/...`), under any name, survive the terminal
+    /// sweep with their uncommitted file and the process working inside them, though each
+    /// branch is in the run branch's history; a unit tree beside them is removed as before.
+    #[test]
+    fn sweep_terminal_sweeps_no_items_tree() {
+        let (_repo, repo_path, root) = scratch_repo(true);
+        // Each row: what the tree is, its directory's name under the root, and its branch.
+        let rows: [(&str, &str, &str); 2] = [
+            (
+                "a rigger-item- directory on another branch",
+                "rigger-item-0123456789abcdef",
+                "rigger/other",
+            ),
+            (
+                "a tree on an item branch under another name",
+                "elsewhere",
+                "rigger/item/x",
+            ),
+        ];
+        let mut held = Vec::new();
+        for (row, name, branch) in rows {
+            let (dir, _wt) = wt_at(&repo_path, &root, name, branch);
+            std::fs::write(std::path::Path::new(&dir).join("wip.txt"), "wip\n").unwrap();
+            let child = OwnedChild::new(sleeper_in(std::path::Path::new(&dir)));
+            let rooted = wait_until(|| {
+                crate::reap::processes_rooted_under(std::path::Path::new(&dir))
+                    .iter()
+                    .any(|(pid, _)| *pid == child.id())
+            });
+            held.push((row, dir, child, rooted));
+        }
+        let (unit_dir, _unit) = unit_wt(&repo_path, &root, "done");
+
+        let (removed, lines) = sweep_logged(&repo_path, &root, &[]);
+
+        let survivors: Vec<(&str, bool, bool, bool, bool)> = held
+            .iter_mut()
+            .map(|(row, dir, child, rooted)| {
+                let file = std::path::Path::new(dir.as_str()).join("wip.txt");
+                (
+                    *row,
+                    *rooted,
+                    exists(dir),
+                    file.exists(),
+                    matches!(child.child().try_wait(), Ok(None)),
+                )
+            })
+            .collect();
+        assert_eq!(
+            survivors,
+            rows.map(|(row, ..)| (row, true, true, true, true)),
+            "(row, child rooted in its tree, tree, its file, child running); said {lines:?}"
+        );
+        assert_eq!(
+            (removed, exists(&unit_dir)),
+            (1, false),
+            "only the unit tree is swept; said {lines:?}"
+        );
+    }
+
+    /// ON THE BASE: an item's tip is on a base whose history holds it (a zero-commit item, a
+    /// fast-forward landing) or whose merge with it writes the base's own tree (a squash landing);
+    /// a commit the base never took, and a squash landing the base then rewrote or undid, are not;
+    /// an object the repository lacks is git's error.
+    #[test]
+    fn on_the_base_reads_ancestry_then_a_merge_that_changes_nothing() {
+        let repo = init_repo();
+        let p = repo.path().to_str().unwrap();
+        let git = |args: &[&str]| run_git(p, args).unwrap().trim().to_string();
+        let base = git(&["rev-parse", "HEAD"]);
+        // A commit on `branch`, cut at `from`, writing `file` (or deleting it on `None`).
+        let commit = |from: &str, branch: &str, file: &str, body: Option<&str>| {
+            git(&["checkout", "-q", "-B", branch, from]);
+            let path = repo.path().join(file);
+            match body {
+                Some(body) => std::fs::write(&path, body).unwrap(),
+                None => std::fs::remove_file(&path).unwrap(),
+            }
+            git(&["add", "-A"]);
+            git(&["commit", "-q", "-m", branch]);
+            git(&["rev-parse", "HEAD"])
+        };
+        let ff = commit(&base, "ff", "ff.txt", Some("ff\n"));
+        let ff_base = commit(&ff, "ff-base", "later.txt", Some("later\n"));
+        let squashed = commit(&base, "sq", "sq.txt", Some("sq\n"));
+        let squash_base = commit(&base, "sq-base", "sq.txt", Some("sq\n"));
+        let unlanded = commit(&base, "un", "un.txt", Some("un\n"));
+        let rewritten = commit(&base, "rw", "rw.txt", Some("one\n"));
+        let rewrite_landed = commit(&base, "rw-base", "rw.txt", Some("one\n"));
+        let rewrite_base = commit(&rewrite_landed, "rw-base", "rw.txt", Some("two\n"));
+        let undone = commit(&base, "dl", "dl.txt", Some("dl\n"));
+        let undo_landed = commit(&base, "dl-base", "dl.txt", Some("dl\n"));
+        let undo_base = commit(&undo_landed, "dl-base", "dl.txt", None);
+        let missing = "0123456789abcdef0123456789abcdef01234567";
+        // Each row: the item, its tip, the base, and what `on_the_base` answers.
+        let rows: [(&str, &str, &str, Result<bool, String>); 7] = [
+            ("a zero-commit item", &base, &base, Ok(true)),
+            ("a fast-forward landing", &ff, &ff_base, Ok(true)),
+            ("a squash landing", &squashed, &squash_base, Ok(true)),
+            ("an unlanded commit", &unlanded, &base, Ok(false)),
+            (
+                "a squash landing whose lines the base then rewrote",
+                &rewritten,
+                &rewrite_base,
+                Ok(false),
+            ),
+            (
+                "a squash landing whose added file the base then deleted",
+                &undone,
+                &undo_base,
+                Ok(false),
+            ),
+            (
+                "an object the repository lacks",
+                missing,
+                &base,
+                Err(git_failed(
+                    &["merge-base", "--is-ancestor", missing, &base],
+                    format!("fatal: Not a valid commit name {missing}"),
+                )
+                .0),
+            ),
+        ];
+        for (row, tip, on, expected) in rows {
+            assert_eq!(on_the_base(p, tip, on).map_err(|e| e.0), expected, "{row}");
+        }
+    }
+
+    /// THE REMOVAL: a clean tree no process holds goes; one holding an untracked file (with a
+    /// configured `status.showUntrackedFiles=no` too) and a locked one stay in git's words; one a
+    /// process holds stays, answering its pid, and the process runs on; one whose directory is
+    /// gone loses its registration alone. The item's branch stays in every row.
+    #[test]
+    fn remove_clean_worktree_at_removes_only_a_clean_unheld_tree() {
+        #[derive(Clone, Copy)]
+        enum Done {
+            Nothing,
+            Untracked,
+            UntrackedUnshown,
+            Locked,
+            Held,
+            Gone,
+        }
+        let rows: [(&str, Done); 6] = [
+            ("a clean tree", Done::Nothing),
+            ("a tree holding an untracked file", Done::Untracked),
+            (
+                "the same with status.showUntrackedFiles=no in the repository's config",
+                Done::UntrackedUnshown,
+            ),
+            ("a locked tree", Done::Locked),
+            ("a tree a child process holds", Done::Held),
+            ("a tree whose directory is gone", Done::Gone),
+        ];
+        let item = "rigger/item/x";
+        for (row, done) in rows {
+            let (_repo, repo_path, root) = scratch_repo(false);
+            let (dir, _wt) = wt_at(&repo_path, &root, "rigger-item-0123456789abcdef", item);
+            let mut child = None;
+            match done {
+                Done::Nothing => {}
+                Done::Untracked => std::fs::write(format!("{dir}/wip.txt"), "wip\n").unwrap(),
+                Done::UntrackedUnshown => {
+                    run_git(&repo_path, &["config", "status.showUntrackedFiles", "no"]).unwrap();
+                    std::fs::write(format!("{dir}/wip.txt"), "wip\n").unwrap();
+                }
+                Done::Locked => {
+                    run_git(&repo_path, &["worktree", "lock", &dir]).unwrap();
+                }
+                Done::Held => {
+                    let held = OwnedChild::new(sleeper_in(std::path::Path::new(&dir)));
+                    let id = held.id();
+                    assert!(
+                        wait_until(|| rigger_process::holders::processes_holding(
+                            std::path::Path::new(&dir)
+                        )
+                        .contains(&id)),
+                        "{row}: the child holds the tree"
+                    );
+                    child = Some(held);
+                }
+                Done::Gone => std::fs::remove_dir_all(&dir).unwrap(),
+            }
+
+            let answer = remove_clean_worktree_at(&repo_path, &dir).map_err(|e| e.0);
+
+            let running = child
+                .as_mut()
+                .map(|c| matches!(c.child().try_wait(), Ok(None)));
+            let pid = child.as_ref().map(OwnedChild::id);
+            let refused = |words: &str| {
+                Err(git_failed(
+                    &[
+                        "-c",
+                        "status.showUntrackedFiles=normal",
+                        "worktree",
+                        "remove",
+                        &dir,
+                    ],
+                    words,
+                )
+                .0)
+            };
+            let untracked = format!(
+                "fatal: '{dir}' contains modified or untracked files, use --force to delete it\n"
+            );
+            let locked =
+                "fatal: cannot remove a locked working tree;\nuse 'remove -f -f' to override or unlock first\n";
+            let registered = Some(item.to_string());
+            // (answer, its directory there, the branch git lists there, the child running)
+            let expected: (Result<Vec<u32>, String>, bool, Option<String>, Option<bool>) =
+                match done {
+                    Done::Nothing | Done::Gone => (Ok(Vec::new()), false, None, None),
+                    Done::Untracked | Done::UntrackedUnshown => {
+                        (refused(&untracked), true, registered, None)
+                    }
+                    Done::Locked => (refused(locked), true, registered, None),
+                    Done::Held => (Ok(pid.into_iter().collect()), true, registered, Some(true)),
+                };
+            assert_eq!(
+                (
+                    answer,
+                    exists(&dir),
+                    registered_branch_at(&repo_path, &dir).unwrap(),
+                    running,
+                ),
+                expected,
+                "{row}"
+            );
+            assert!(
+                branch_present(&repo_path, item).unwrap(),
+                "{row}: the item's branch stays"
+            );
+        }
+    }
+
+    /// `delete_branch_at` deletes a branch only at the judged tip: another tip and no branch stay,
+    /// each named beside the judged tip; a branch a tree holds, and a directory holding no
+    /// repository, stay in git's words.
+    #[test]
+    fn delete_branch_at_deletes_only_the_judged_tip() {
+        #[derive(Clone, Copy)]
+        enum Branch {
+            AtTheTip,
+            AtAnotherTip,
+            Absent,
+            HeldByATree,
+            NoRepository,
+        }
+        let rows: [(&str, Branch); 5] = [
+            ("the judged tip", Branch::AtTheTip),
+            ("another tip", Branch::AtAnotherTip),
+            ("no branch", Branch::Absent),
+            ("a branch a tree holds", Branch::HeldByATree),
+            ("a directory holding no repository", Branch::NoRepository),
+        ];
+        let item = "rigger/item/x";
+        for (row, branch) in rows {
+            let (repo, repo_path, root) = scratch_repo(false);
+            let judged = run_git(&repo_path, &["rev-parse", "HEAD"])
+                .unwrap()
+                .trim()
+                .to_string();
+            let plain = tempfile::tempdir().unwrap();
+            let mut at = repo_path.clone();
+            let mut other = String::new();
+            let mut tree = String::new();
+            match branch {
+                Branch::AtTheTip => {
+                    run_git(&repo_path, &["branch", item]).unwrap();
+                }
+                Branch::AtAnotherTip => {
+                    run_git(&repo_path, &["branch", item]).unwrap();
+                    std::fs::write(repo.path().join("more.txt"), "more\n").unwrap();
+                    run_git(&repo_path, &["add", "-A"]).unwrap();
+                    run_git(&repo_path, &["commit", "-q", "-m", "more"]).unwrap();
+                    other = run_git(&repo_path, &["rev-parse", "HEAD"])
+                        .unwrap()
+                        .trim()
+                        .to_string();
+                    run_git(&repo_path, &["branch", "-f", item, &other]).unwrap();
+                }
+                Branch::Absent => {}
+                Branch::HeldByATree => tree = wt_at(&repo_path, &root, "tree", item).0,
+                Branch::NoRepository => at = plain.path().to_str().unwrap().to_string(),
+            }
+
+            let answer = delete_branch_at(&at, item, &judged).map_err(|e| e.0);
+
+            let read = [
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "refs/heads/rigger/item/x",
+            ];
+            let expected: (Result<(), String>, Option<bool>) = match branch {
+                Branch::AtTheTip => (Ok(()), Some(false)),
+                Branch::AtAnotherTip => (
+                    Err(format!("{item} reads {other}, not the judged tip {judged}")),
+                    Some(true),
+                ),
+                Branch::Absent => (
+                    Err(format!(
+                        "{item} reads no branch, not the judged tip {judged}"
+                    )),
+                    Some(false),
+                ),
+                Branch::HeldByATree => (
+                    Err(git_failed(
+                        &["branch", "-D", item],
+                        format!(
+                            "error: cannot delete branch '{item}' used by worktree at '{tree}'\n"
+                        ),
+                    )
+                    .0),
+                    Some(true),
+                ),
+                Branch::NoRepository => (
+                    Err(git_failed(&read, run_git(&at, &read).unwrap_err().trim()).0),
+                    None,
+                ),
+            };
+            let present = (!matches!(branch, Branch::NoRepository))
+                .then(|| branch_present(&repo_path, item).unwrap());
+            assert_eq!((answer, present), expected, "{row}");
+        }
     }
 
     /// `Worktree::remove` on the unit worktree `slug` must reclaim its populated

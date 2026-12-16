@@ -328,7 +328,10 @@ the log's episodic rows of every run before the current\n                       
 one to .rigger/episodes.db and reclaims the space they\n                              \
 held; rigger never deletes that file, so delete it,\n                              \
 with its -wal and -shm, once you no longer want those\n                              \
-runs' mechanics.\n                              \
+runs' mechanics. With no driver alive, it also deletes\n                              \
+an item whose last run is done on the base that run\n                              \
+recorded, with its clean, unheld tree and any file git\n                              \
+ignores in it, and names each item it keeps and why.\n                              \
 It removes a stale graph.db.pruned,\n                              \
 the pruned copy a rebuild's stopped swap\n                              \
 left, unless another `rigger setup` or `rigger reset` holds graph.db.lock\n  \

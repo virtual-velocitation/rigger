@@ -20,6 +20,22 @@ use crate::run_at::{RunAt, RunAtMap};
 /// [`crate::worktree`] re-exports both so its own 30-odd call sites are unaffected.
 pub const UNIT_WORKTREE_PREFIX: &str = "rigger-wt-";
 
+/// Filesystem prefix of the directory name of an item's tree under the scratch root. The
+/// run-start sweeps of the scratch root leave a tree in a directory so named alone, whatever
+/// branch it is on; it is no unit's ([`UNIT_WORKTREE_PREFIX`]).
+pub const ITEM_TREE_PREFIX: &str = "rigger-item-";
+
+/// The directory name of `item`'s tree under the scratch root of the repository whose main
+/// checkout is `repo`: [`ITEM_TREE_PREFIX`] and, as 16 hex digits, FNV-1a over `repo`'s bytes, a
+/// NUL byte and the item's, so two repositories sharing one scratch root never share an item's
+/// directory, and the name stays short whatever the item is called.
+pub fn item_tree_name(repo: &str, item: &str) -> String {
+    format!(
+        "{ITEM_TREE_PREFIX}{}",
+        crate::community::fnv1a_hex(&format!("{repo}\0{item}"))
+    )
+}
+
 /// Filesystem prefix of a unit's per-unit build cache dir (`cargo-target-<slug>`), a
 /// SIBLING of its worktree under the scratch root (Gap 19). See [`UNIT_WORKTREE_PREFIX`]
 /// for why this lives here rather than in [`crate::worktree`].
@@ -1132,6 +1148,17 @@ mod tests {
         assert_eq!(unit_scratch_slug("mutation-tool-unit-7"), None);
         assert_eq!(unit_scratch_slug("x-rigger-gate-unit-7"), None);
         assert_eq!(unit_scratch_slug(""), None);
+    }
+
+    /// An item's tree is named [`ITEM_TREE_PREFIX`] and the 16 lowercase hex digits of FNV-1a/64
+    /// over the repository's bytes, a NUL and the item's: the digits here come from the published
+    /// algorithm, not from this crate's hash.
+    #[test]
+    fn item_tree_name_is_the_prefix_and_the_fnv1a_of_repo_nul_item() {
+        assert_eq!(
+            item_tree_name("/r", "rigger/item/x"),
+            "rigger-item-eeff6c6b00d222cd"
+        );
     }
 
     /// A reject's verdict line names the items it requires fixed - each one's finding, the

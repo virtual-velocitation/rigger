@@ -2406,10 +2406,8 @@ fn reap_then_remove_worktree(
 }
 
 /// The one line the orphan sweep says of an entry it kept: `path`, and `why` it stays.
-fn say_orphan_kept(path: &std::path::Path, why: &str) {
-    rigger::whole_line::say(format_args!(
-        "rigger run: orphan sweep: kept {path:?} - {why}"
-    ));
+fn say_orphan_kept(say: &mut dyn FnMut(&str), path: &std::path::Path, why: &str) {
+    say(&format!("rigger run: orphan sweep: kept {path:?} - {why}"));
 }
 
 /// Run `run_id`'s progress reports out of `project`'s namespace of the progress store
@@ -4154,7 +4152,13 @@ fn live_slugs(
 /// or remove git did not finish, a lost link), and the scratch beside it that serves it (its build
 /// caches, store fence and gate scratch root), are kept and named on stderr by the one rule
 /// [`rigger::worktree::sweep_terminal`] keeps them by ([`rigger::worktree::kept_by_git`]): nothing
-/// in or beside the tree is reaped or removed.
+/// in or beside the tree is reaped or removed. A `rigger-wt-` tree no live unit owns that git has
+/// on an item branch ([`ledger::ITEM_BRANCHES`]) is kept too, by a check of its own read before
+/// that rule: it is named as `git has the item <branch> checked out there`, nothing in it is
+/// reaped or removed and no branch is handed `reaped`, while the scratch beside it is reclaimed as
+/// a dead unit's is; a read of the branch that failed goes on as for any unit tree. That keep is
+/// this sweep's alone: `rigger validate`'s residue report ([`scan_residue`]) does not read it, so
+/// it still lists such a tree as a worktree with no live unit.
 ///
 /// `declared_units` (spec 89, criterion 1, round 2 fix) is the CURRENTLY loaded workflow's own
 /// `rigger/u/<slug>` stages - config, never the event log, the SAME set `run_cli` also hands
@@ -4163,7 +4167,8 @@ fn live_slugs(
 ///
 /// `reaped` is handed the branch git had checked out in each unit tree this removes, read before
 /// the removal ([`rigger::worktree::registered_branch_at`]); a branch that read fails on is named
-/// on stderr and stays.
+/// through `say` and stays. `say` takes each line this sweep says of what it kept or could not
+/// read, whole; the run wires stderr to it.
 ///
 /// Returns how many entries were reclaimed.
 fn reclaim_orphan_scratch(
@@ -4172,6 +4177,7 @@ fn reclaim_orphan_scratch(
     run_units: &RunUnits,
     declared_units: &std::collections::HashSet<String>,
     reaped: &mut dyn FnMut(&str),
+    say: &mut dyn FnMut(&str),
 ) -> usize {
     let live = live_slugs(&run_units.live_branches);
     let declared_slugs = live_slugs(declared_units);
@@ -4234,6 +4240,18 @@ fn reclaim_orphan_scratch(
                 && rigger::worktree::path_is_dirty(&path.to_string_lossy()).unwrap_or(true);
             if !worktree_belongs_to_live(&name, &live, &run_units.dead_slugs) && !dirty {
                 let branch = rigger::worktree::registered_branch_at(repo, &path.to_string_lossy());
+                // A tree git has on an item branch is no unit's: nothing in it is reaped or
+                // removed.
+                if let Ok(Some(item)) = &branch {
+                    if item.starts_with(ledger::ITEM_BRANCHES) {
+                        say_orphan_kept(
+                            say,
+                            &path,
+                            &format!("git has the item {item} checked out there"),
+                        );
+                        continue;
+                    }
+                }
                 let kept = match rigger::worktree::kept_by_git(repo, &path.to_string_lossy()) {
                     None => reap_then_remove_worktree(repo, &path, root_path).err(),
                     why => why,
@@ -4247,11 +4265,11 @@ fn reclaim_orphan_scratch(
                     }
                     (None, Err(e)) => {
                         removed += 1;
-                        stderr_line(&format!(
+                        say(&format!(
                             "rigger run: orphan sweep: removed {path:?}, and the branch git had checked out there stays, since reading which it was failed: {e}"
                         ));
                     }
-                    (Some(why), _) => say_orphan_kept(&path, &why),
+                    (Some(why), _) => say_orphan_kept(say, &path, &why),
                 }
             }
         } else if let Some(slug) = rigger::worktree::unit_scratch_slug(&name) {
@@ -4271,7 +4289,7 @@ fn reclaim_orphan_scratch(
                         reap_then_remove_dir(&path, root_path);
                         removed += 1;
                     }
-                    Some(why) => say_orphan_kept(&path, &why),
+                    Some(why) => say_orphan_kept(say, &path, &why),
                 }
             }
         } else if is_build_cache_tombstone(&name) {
@@ -4366,6 +4384,47 @@ fn reap_dead_run_branch(
             "rigger run: orphan sweep: deleted branch {branch} of abandoned run {run}, which held commits {RUN_BRANCH} lacks; its tip was {tip}, and `git branch {branch} {tip}` restores it until git prunes that commit"
         )
     })
+}
+
+/// Whether `rigger reset --runs` may delete `item`, a branch of the repository at `desk`, judged
+/// over `events`, the whole run stream: the item's tip, or why it is kept. Its run is the last
+/// `RunStarted` that decodes and whose spec gives `item` ([`ledger::item_branch`] of its
+/// [`ledger::spec_stem`]); that run's window ([`baseline_run_slice`]) must record a base
+/// ([`runscope::current_run_base`]) naming no item ([`ledger::names_an_item`]) that resolves in
+/// `desk`, and fold ([`ledger::project`]) to a done run; and the item's tip must be on that base
+/// ([`rigger::worktree::on_the_base`]). Every answer git gives in place of one is kept in git's
+/// words.
+fn item_landed(desk: &str, item: &str, events: &[Event]) -> Result<String, String> {
+    let run = events
+        .iter()
+        .rev()
+        .filter(|e| e.type_ == runscope::TYPE_RUN_STARTED)
+        .filter_map(Event::decode::<runscope::RunStarted>)
+        .find(|start| ledger::item_branch(&ledger::spec_stem(&start.spec)) == item)
+        .map(|start| start.run)
+        .ok_or("no run in the log names it")?;
+    let window = baseline_run_slice(events, &run).unwrap_or_default();
+    let base =
+        runscope::current_run_base(window).ok_or_else(|| format!("run {run} recorded no base"))?;
+    if ledger::names_an_item(&base) {
+        return Err(format!(
+            "run {run} recorded the item {base} as its base, and a base naming an item lands nothing"
+        ));
+    }
+    let base_commit = rigger::worktree::object_id(desk, &format!("{base}^{{commit}}"))
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("the base {base} run {run} recorded does not resolve"))?;
+    let state = ledger::project(window)
+        .map_err(|e| format!("run {run}'s unit lifecycle could not be read: {e}"))?;
+    if !state.done() {
+        return Err(format!("run {run} is not done"));
+    }
+    let tip = rigger::worktree::branch_tip(desk, item).map_err(|e| e.to_string())?;
+    match rigger::worktree::on_the_base(desk, &tip, &base_commit) {
+        Ok(true) => Ok(tip),
+        Ok(false) => Err(format!("not on {base}")),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// Scan `scratch_root` (a filesystem read, no mutation) plus the given local `rigger/u/*`
@@ -4758,7 +4817,9 @@ const FOOTPRINT_DEAD_SHARE_THRESHOLD_PCT: u64 = 50;
 /// starts ([`rigger::worktree::sweep_terminal`] and [`reclaim_orphan_scratch`]), which deregister
 /// each from git as they remove it - so a dead entry an operator sees here is transient, not a
 /// leak requiring manual action - naming both the automatic path and the manual fallback for an
-/// operator with no run to start.
+/// operator with no run to start. The one entry it is not true of is a `rigger-wt-` tree git has
+/// on an item branch: the orphan sweep keeps it, so its entry stays while git has the item checked
+/// out there.
 const FOOTPRINT_RECLAIM_HINT_UNIT_SCOPED: &str =
     "reclaimed automatically by the next `rigger run`, or remove the listed dirs directly";
 
@@ -9156,6 +9217,7 @@ mod tests {
             &run_units,
             &std::collections::HashSet::new(),
             &mut |_| {},
+            &mut |_| {},
         );
         assert_eq!(
             removed, 5,
@@ -9222,6 +9284,7 @@ mod tests {
                 &run_units,
                 &std::collections::HashSet::new(),
                 &mut |_| {},
+                &mut |_| {},
             ),
             0,
             "the sweep is idempotent - a clean root reclaims nothing"
@@ -9266,6 +9329,7 @@ mod tests {
             &run_units,
             &declared_units,
             &mut |_| {},
+            &mut |_| {},
         );
         assert_eq!(
             removed, 0,
@@ -9287,6 +9351,7 @@ mod tests {
             root.to_str().unwrap(),
             &run_units,
             &declared_units,
+            &mut |_| {},
             &mut |_| {},
         );
         assert_eq!(
@@ -9331,6 +9396,7 @@ mod tests {
             root.to_str().unwrap(),
             &run_units,
             &declared_units,
+            &mut |_| {},
             &mut |_| {},
         );
         assert_eq!(
@@ -9427,6 +9493,7 @@ mod tests {
                 &run_units,
                 &declared,
                 &mut |_| {},
+                &mut |_| {},
             );
 
             assert_eq!(
@@ -9488,6 +9555,7 @@ mod tests {
             &run_units,
             &std::collections::HashSet::new(),
             &mut |_| {},
+            &mut |_| {},
         );
         assert_eq!(removed, 1, "only the tree git does not mark is reclaimed");
         assert!(
@@ -9508,6 +9576,67 @@ mod tests {
             "the tree git marks locked keeps its registration: {listed}"
         );
         assert!(!done.exists(), "the tree beside it is reclaimed");
+    }
+
+    /// The orphan sweep keeps a `rigger-wt-` tree git has on an item branch: a tree of an
+    /// undeclared, dead slug, registered on `rigger/item/x`, keeps its uncommitted file and the
+    /// process working inside it, no branch is handed `reaped` for it, and the one line says it
+    /// stays; a dead unit's tree beside it is reclaimed and its branch handed over as before.
+    #[test]
+    fn reclaim_orphan_scratch_keeps_a_tree_git_has_on_an_item_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        init_committed_repo(&root, "README.md", "seed\n");
+        let repo = root.to_str().unwrap();
+        let item = root.join("rigger-wt-item-orphan");
+        let unit = root.join("rigger-wt-dead");
+        Worktree::create(repo, item.to_str().unwrap(), "rigger/item/x", "").unwrap();
+        Worktree::create(repo, unit.to_str().unwrap(), "rigger/u/dead", "").unwrap();
+        write_file(&item.join("work.txt"), b"a person's work\n");
+        let mut child =
+            crate::test_support::OwnedChild::new(crate::test_support::sleeper_in(&item));
+        let rooted = crate::test_support::wait_until(|| {
+            rigger::reap::processes_rooted_under(&item)
+                .iter()
+                .any(|(pid, _)| *pid == child.id())
+        });
+        let run_units = RunUnits {
+            live_branches: slugs([]),
+            dead_slugs: slugs(["item-orphan", "dead"]),
+            live_spawn_leaf_names: slugs([]),
+            current_run_scratch_leaf: None,
+        };
+        let (mut reaped, mut said) = (Vec::new(), Vec::new());
+        let removed = reclaim_orphan_scratch(
+            repo,
+            root.to_str().unwrap(),
+            &run_units,
+            &std::collections::HashSet::new(),
+            &mut |branch| reaped.push(branch.to_string()),
+            &mut |line| said.push(line.to_string()),
+        );
+        let running = matches!(child.child().try_wait(), Ok(None));
+
+        assert!(
+            rooted,
+            "the child is rooted in the item tree before the sweep"
+        );
+        assert_eq!(
+            (
+                removed,
+                item.join("work.txt").exists(),
+                running,
+                unit.exists()
+            ),
+            (1, true, true, false),
+            "(reclaimed, the item tree's file, its child running, the unit tree); said {said:?}"
+        );
+        assert_eq!(
+            reaped,
+            ["rigger/u/dead"],
+            "only the unit tree's branch is reaped"
+        );
+        assert_eq!(said, [crate::test_support::kept_item_tree_line(&item)]);
     }
 
     /// The orphan sweep's removal never answers a refusal from git by removing the dir another
@@ -9680,6 +9809,7 @@ mod tests {
             &run_units,
             &std::collections::HashSet::new(),
             &mut |_| {},
+            &mut |_| {},
         );
         let violations: Vec<String> = rows
             .iter()
@@ -9717,6 +9847,7 @@ mod tests {
             scratch.to_str().unwrap(),
             &run_units,
             &std::collections::HashSet::new(),
+            &mut |_| {},
             &mut |_| {},
         );
         assert_eq!(removed, 1, "exactly the one stray tombstone is reclaimed");
@@ -12733,6 +12864,206 @@ mod tests {
         assert!(String::from_utf8_lossy(&latest[1].data).contains("c1"));
         assert!(baseline_run_slice(&events, "run-Z").is_none(), "unknown id");
         assert!(baseline_run_slice(&[], "latest").is_none(), "empty stream");
+    }
+
+    /// THE JUDGE (spec 163): an item's judged tip is answered only for a done run whose recorded
+    /// base resolves, names no item and holds the item's work; every other arm answers why the
+    /// item is kept, in git's words where git refused.
+    #[test]
+    fn item_landed_answers_the_tip_only_for_a_done_run_on_its_base() {
+        let repo = tempfile::tempdir().unwrap();
+        let desk = repo.path().to_str().unwrap();
+        init_committed_repo(repo.path(), "a.txt", "a\n");
+        let git = |args: &[&str]| {
+            git_ok(repo.path(), args);
+        };
+        git(&["branch", "-M", "main"]);
+        for item in ["rigger/item/landed", "rigger/item/-no-spec"] {
+            git(&["branch", item]);
+        }
+        // An item with a commit of its own, the base never taking it.
+        git(&["checkout", "-q", "-b", "rigger/item/off"]);
+        write_file(&repo.path().join("off.txt"), b"off\n");
+        git(&["add", "off.txt"]);
+        git(&["commit", "-q", "-m", "off"]);
+        // An item of a history unrelated to the base's.
+        git(&["checkout", "-q", "--orphan", "rigger/item/orphan"]);
+        git(&["commit", "-q", "-m", "orphan"]);
+        git(&["checkout", "-q", "main"]);
+        let tip = |item: &str| rigger::worktree::branch_tip(desk, item).unwrap();
+        let main = tip("main");
+        let plain = tempfile::tempdir().unwrap();
+        let nowhere = plain.path().to_str().unwrap();
+        let run = |spec: &str, base: &str| crate::test_support::item_run("r1", spec, base, true);
+        let refused = |e: rigger::worktree::Error| Err(e.to_string());
+        let mut garbled = run("specs/x.md", "main");
+        garbled.truncate(1);
+        garbled.push(crate::test_support::ev(ledger::TYPE_UNIT_STARTED, "{"));
+        let mut redone = run("specs/x.md", "main");
+        redone.extend(crate::test_support::item_run(
+            "r2",
+            "specs/x.md",
+            "main",
+            false,
+        ));
+        // The item's done run, then a run of another spec on another base, its unit open.
+        let mut then_another = run("specs/landed.md", "main");
+        then_another.extend(crate::test_support::item_run(
+            "r2",
+            "specs/y.md",
+            "other",
+            false,
+        ));
+        // The item's done run, then a RunStarted that does not decode.
+        let mut then_garbled = run("specs/landed.md", "main");
+        then_garbled.push(crate::test_support::ev(
+            runscope::TYPE_RUN_STARTED,
+            r#"{"spec":"specs/landed.md"}"#,
+        ));
+        // An earlier run of the item whose unit u0 never lands, then its done run.
+        let mut early_open = crate::test_support::item_run("r0", "specs/landed.md", "main", false);
+        early_open[1] =
+            crate::test_support::ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"u0","agent":"worker"}"#);
+        early_open.extend(run("specs/landed.md", "main"));
+        // (row, desk, item, events, the answer)
+        type Row<'a> = (
+            &'a str,
+            &'a str,
+            &'a str,
+            Vec<Event>,
+            Result<String, String>,
+        );
+        let rows: Vec<Row> = vec![
+            (
+                "no run names the item",
+                desk,
+                "rigger/item/x",
+                run("specs/y.md", "main"),
+                Err("no run in the log names it".into()),
+            ),
+            (
+                "a RunStarted that does not decode",
+                desk,
+                "rigger/item/x",
+                vec![crate::test_support::ev(
+                    runscope::TYPE_RUN_STARTED,
+                    r#"{"spec":"specs/x.md"}"#,
+                )],
+                Err("no run in the log names it".into()),
+            ),
+            (
+                "a run recording no base",
+                desk,
+                "rigger/item/x",
+                run("specs/x.md", ""),
+                Err("run r1 recorded no base".into()),
+            ),
+            (
+                "a done run whose recorded base is its own item",
+                desk,
+                "rigger/item/x",
+                run("specs/x.md", "rigger/item/x"),
+                Err(
+                    "run r1 recorded the item rigger/item/x as its base, and a base naming an \
+                     item lands nothing"
+                        .into(),
+                ),
+            ),
+            (
+                "a base that does not resolve",
+                desk,
+                "rigger/item/x",
+                run("specs/x.md", "gone"),
+                Err("the base gone run r1 recorded does not resolve".into()),
+            ),
+            (
+                "a desk holding no repository",
+                nowhere,
+                "rigger/item/x",
+                run("specs/x.md", "main"),
+                refused(rigger::worktree::object_id(nowhere, "main^{commit}").unwrap_err()),
+            ),
+            (
+                "a lifecycle payload the ledger refuses",
+                desk,
+                "rigger/item/x",
+                garbled,
+                Err(
+                    "run r1's unit lifecycle could not be read: EOF while parsing an object \
+                     at line 1 column 1"
+                        .into(),
+                ),
+            ),
+            (
+                "an earlier run done and the last not",
+                desk,
+                "rigger/item/x",
+                redone,
+                Err("run r2 is not done".into()),
+            ),
+            (
+                "an item with no branch",
+                desk,
+                "rigger/item/x",
+                run("specs/x.md", "main"),
+                refused(rigger::worktree::branch_tip(desk, "rigger/item/x").unwrap_err()),
+            ),
+            (
+                "an orphan item",
+                desk,
+                "rigger/item/orphan",
+                run("specs/orphan.md", "main"),
+                refused(
+                    rigger::worktree::on_the_base(desk, &tip("rigger/item/orphan"), &main)
+                        .unwrap_err(),
+                ),
+            ),
+            (
+                "a done run whose item is off its base",
+                desk,
+                "rigger/item/off",
+                run("specs/off.md", "main"),
+                Err("not on main".into()),
+            ),
+            (
+                "a done run whose item is on its base",
+                desk,
+                "rigger/item/landed",
+                run("specs/landed.md", "main"),
+                Ok(main.clone()),
+            ),
+            (
+                "a done run followed by another spec's open run on another base",
+                desk,
+                "rigger/item/landed",
+                then_another,
+                Ok(main.clone()),
+            ),
+            (
+                "a done run followed by a RunStarted that does not decode",
+                desk,
+                "rigger/item/landed",
+                then_garbled,
+                Ok(main.clone()),
+            ),
+            (
+                "an earlier run whose unit never landed, then the done run",
+                desk,
+                "rigger/item/landed",
+                early_open,
+                Ok(main.clone()),
+            ),
+            (
+                "a done spec-less run",
+                desk,
+                "rigger/item/-no-spec",
+                run("", "main"),
+                Ok(main.clone()),
+            ),
+        ];
+        for (row, at, item, events, expected) in rows {
+            assert_eq!(item_landed(at, item, &events), expected, "{row}");
+        }
     }
 
     #[test]

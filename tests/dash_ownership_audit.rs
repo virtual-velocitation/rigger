@@ -174,7 +174,7 @@ mod tests {
         );
         a_dash_spawn_inside_an_owned_child_is_never_flagged: never_flagged(
             "tests/x.rs",
-            "fn t() { let d = common::cli::OwnedChild::new(c.arg(\"dash\").spawn().unwrap()); }\n",
+            "fn t() { let d = common::fixtures::OwnedChild::new(c.arg(\"dash\").spawn().unwrap()); }\n",
         );
         a_bare_spawn_of_another_verb_is_never_flagged: never_flagged(
             "tests/x.rs",

@@ -17,7 +17,7 @@ use rigger::lockfile::HeldLock;
 use rigger::run::{RunHeld, RunReleased, TYPE_RUN_HELD, TYPE_RUN_RELEASED};
 
 pub use super::fixtures::keyed;
-use super::fixtures::{dated_ago, run_held_event, CLEAN_CRITIQUE};
+use super::fixtures::{dated_ago, run_held_event, OwnedChild, CLEAN_CRITIQUE};
 
 /// A throwaway project directory that is its own (commit-less) git repo, so the project
 /// identity the binary resolves for it is its basename, stable across every call a test makes.
@@ -641,46 +641,6 @@ pub fn path_without(tool: &str) -> String {
         .filter(|dir| !dir.is_empty() && !Path::new(dir).join(tool).exists())
         .collect::<Vec<_>>()
         .join(":")
-}
-
-/// A spawned child the test owns: dropping the owner, on any path out of its scope and a panic's
-/// unwind included, ends and reaps it through its handle ([`super::fixtures::cleanup`]), since a
-/// `Child` dropped bare leaves its process running. [`OwnedChild::into_child`] hands the handle
-/// back to a caller that reaps the child itself.
-pub struct OwnedChild(Option<Child>);
-
-/// Why an [`OwnedChild`] always holds its handle: only [`OwnedChild::into_child`] gives it up,
-/// and that consumes the owner.
-const HELD: &str = "an owned child is held until it is handed back";
-
-impl OwnedChild {
-    /// Own `child`.
-    pub fn new(child: Child) -> Self {
-        Self(Some(child))
-    }
-
-    /// The owned handle.
-    pub fn child(&mut self) -> &mut Child {
-        self.0.as_mut().expect(HELD)
-    }
-
-    /// The owned child's OS process id.
-    pub fn id(&self) -> u32 {
-        self.0.as_ref().map(Child::id).expect(HELD)
-    }
-
-    /// The handle, handed back: its caller reaps the child.
-    pub fn into_child(mut self) -> Child {
-        self.0.take().expect(HELD)
-    }
-}
-
-impl Drop for OwnedChild {
-    fn drop(&mut self) {
-        if let Some(child) = &mut self.0 {
-            super::fixtures::cleanup(child);
-        }
-    }
 }
 
 /// [`run_rigger_envs`] bounded in time: `rigger <args...>` in `cwd` with extra environment `envs`,

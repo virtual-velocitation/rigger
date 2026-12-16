@@ -7,8 +7,9 @@ use runscope::{superseded_edge_boundary, superseded_graph_nodes};
 /// invocation.
 ///
 ///   - `--runs` (spec 21, unit 2) prunes the CONTEXT GRAPH, and with no driver alive first moves
-///     the earlier runs' episodes from the EVENT LOG to `.rigger/episodes.db` (spec 143): see
-///     [`reset_runs`].
+///     the earlier runs' episodes from the EVENT LOG to `.rigger/episodes.db` (spec 143) and
+///     deletes every item whose last run is done on the base that run recorded, with its clean,
+///     unheld tree, naming each item it keeps and why (spec 163): see [`reset_runs`].
 ///   - `--derived` deletes the EVENT LOG's derived events: see [`reset_derived`]. Once the delete
 ///     has run it clears the code store's facts memo ([`clear_code_facts_memo`]), so a refused
 ///     `--derived` removes nothing.
@@ -34,7 +35,8 @@ use runscope::{superseded_edge_boundary, superseded_graph_nodes};
 /// in order: if a prune fails on a genuine IO or lock fault after an earlier one committed, the
 /// earlier prune HAS happened and is reported on stdout above the error. `--runs` also removes
 /// files besides pruning its graph (what a session's keeper left running, a rebuild's stale pruned
-/// copy and a relaunched driver's output), each a step of its own taken before the prune: a later
+/// copy, a relaunched driver's output, and an item its done run landed with its tree), each a step
+/// of its own taken before the prune: a later
 /// failure leaves each such removal done, and said on stdout above the error. Its episode move,
 /// also before the prune, is two commits over two files ([`move_episodes`]): a move that stops
 /// ends the reset before the prune, saying what it left and that a rerun completes it. That is
@@ -924,6 +926,11 @@ fn live_driver_registrations(
 /// the whole current run, stay in the log. A live run, or a server-backed log, moves nothing and
 /// says why ([`episode_move_refusal`]), and the prune goes on either way.
 ///
+/// THE REAP (spec 163), after the close and before the move, under the same lock: with no driver
+/// alive, it deletes an item whose last run is done on the base that run recorded, with its clean,
+/// unheld tree and any file git ignores in it, and names each item it keeps and why
+/// ([`reap_project_items`]).
+///
 /// Before anything else it prints and removes what a session's keeper left running
 /// (`.rigger/keeper.out`, [`relaunch::left_running_lines`]), whether or not a driver holds the
 /// step lock, so a reset that refuses later still takes it; inside a run it takes nothing.
@@ -977,9 +984,9 @@ fn reset_runs(loc: &StoreLocation, selection: &StoreSelection, env: &ResetEnv) -
         let boundary = superseded_edge_boundary(&events);
 
         let graph = open_graph(loc, &loc.identity()?, selection, "reset --runs")?;
-        // The probe's step lock is held until the close and the episode move return, so no `rigger
-        // run` starts against a run this reset is closing or a log it is moving rows of; the graph
-        // prune below takes no part in it.
+        // The probe's step lock is held until the close, the reap and the episode move return, so
+        // no `rigger run` starts against a run this reset is closing, an item it is deleting or a
+        // log it is moving rows of; the graph prune below takes no part in it.
         let probe = live_writer_facts(loc, selection, env, &events)?;
         // A driver holding the step lock may be the relaunched one still writing its output.
         if !probe.facts.step_lock_held && relaunch::forget_driver_output(&loc.dir)? {
@@ -989,6 +996,7 @@ fn reset_runs(loc: &StoreLocation, selection: &StoreSelection, env: &ResetEnv) -
             );
         }
         close_landed_units(loc, store, &graph, &events, &probe.facts)?;
+        reap_project_items(loc, store, env, &probe.facts)?;
         let moved = match episode_move_refusal(selection, &probe.facts) {
             Some(refusal) => vec![refusal],
             None => match runscope::episode_cut(&events) {
@@ -1103,7 +1111,10 @@ pub(crate) fn pruned_line(stats: &PruneStats) -> String {
 /// the run branch ([`rigger::worktree::landed_branch_tip`]). A run the operator finished by hand
 /// otherwise stays "working" forever, because only the conductor mints that event and `rigger
 /// emit` refuses it. Appends only - no event is deleted or rewritten - and a live run is never
-/// touched.
+/// touched. The reap [`reset_runs`] runs next re-reads the stream, so a unit this closes counts
+/// toward its run reading done there, and with no driver alive deletes an item whose last run is
+/// done on the base that run recorded, with its clean, unheld tree and any file git ignores in it,
+/// naming each item it keeps and why ([`reap_project_items`]).
 ///
 /// A spawn that has not ended is resumed whatever its marker says: one with no result stays in
 /// the pending wave, and one answered only by a liveness fault is hung - a relaunched driver
@@ -1175,6 +1186,120 @@ fn landed_units(
         .filter(|u| u.status != ledger::Status::Integrated && !u.branch.is_empty())
         .filter_map(|u| landed_tip(&u.branch).map(|tip| (u.id.clone(), tip)))
         .collect()
+}
+
+/// `reset --runs`' reap of this project's items ([`reap_items`]), printing each line as `reset
+/// --runs: <line>`. Its repository is the one the store's owning root lies in: with none it does
+/// nothing, since no item can exist, and git's refusal to read it is one line. It judges nothing
+/// while `facts` show a run live, nor where the owning root, its git top-level and the main
+/// checkout are not one path (a store below its repository's top, or in a linked worktree), and
+/// then says one line why when an item exists. Otherwise it re-reads the whole run stream from
+/// `store`, so a unit [`close_landed_units`] just closed counts, and reaps over the main checkout
+/// and the scratch root its runs write under ([`marker_root`] of the top-level).
+fn reap_project_items(
+    loc: &StoreLocation,
+    store: &dyn EventStore,
+    env: &ResetEnv,
+    facts: &LiveWriterFacts,
+) -> Res {
+    let say = |line: String| println!("reset --runs: {line}");
+    let owner = loc.repo_root();
+    let site = Site::of(Path::new(&owner));
+    let main = match site.main_root() {
+        Ok(Some(main)) => main,
+        Ok(None) => return Ok(()),
+        Err(why) => {
+            say(why);
+            return Ok(());
+        }
+    };
+    let toplevel = site.toplevel()?;
+    let desk = main.to_string_lossy();
+    let paths = [Path::new(&owner), Path::new(&toplevel), main.as_path()].map(canonical_or_spelled);
+    let refusal = if !facts.driver_dead() {
+        Some(format!(
+            "judged no item, since a run is live: {}",
+            facts.joined_reasons()
+        ))
+    } else if paths.iter().any(|path| *path != paths[0]) {
+        Some(format!(
+            "judged no item, since the store's owning root {owner}, its git top-level \
+             {toplevel} and the main checkout {desk} are not one path, and the reap judges \
+             items only where they are"
+        ))
+    } else {
+        None
+    };
+    if let Some(refusal) = refusal {
+        match rigger::worktree::item_branches(&desk) {
+            Ok(items) if items.is_empty() => {}
+            Ok(_) => say(refusal),
+            Err(e) => say(e.to_string()),
+        }
+        return Ok(());
+    }
+    let events = store.read_stream(conductor::STREAM, 0, Direction::Forward)?;
+    reap_items(&desk, &marker_root(&toplevel, &env.workdir), &events, say);
+    Ok(())
+}
+
+/// THE REAP (spec 163): every item branch of `desk`, the main checkout, in name order, is deleted
+/// when its last run is done on the base that run recorded ([`item_landed`], over `events`, the
+/// whole run stream), with its tree under `scratch` when git has the item checked out there,
+/// clean and held by no process ([`rigger::worktree::remove_clean_worktree_at`]); `say` takes one
+/// line per item, naming it and what was done or why it is kept, or git's words alone when the
+/// items cannot be read. It deletes no unit branch, makes no tree, reaps no process, forces
+/// nothing and writes no event.
+fn reap_items(desk: &str, scratch: &str, events: &[Event], mut say: impl FnMut(String)) {
+    let items = match rigger::worktree::item_branches(desk) {
+        Ok(items) => items,
+        Err(e) => return say(e.to_string()),
+    };
+    for item in items {
+        say(match reap_item(desk, scratch, events, &item) {
+            Ok(tip) => format!(
+                "deleted the item {item} at {tip}; its tree, if it had one, went with any file \
+                 git ignores in it; git branch {item} {tip} restores it until git prunes the \
+                 commit, and the next reset deletes a restored item again while its run reads \
+                 done on that base"
+            ),
+            Err(why) => format!("kept the item {item}: {why}"),
+        });
+    }
+}
+
+/// One item of [`reap_items`]: its judged tip once its tree, if git has it checked out at
+/// `<scratch>/<item_tree_name>`, and its branch are gone, or why it is kept.
+fn reap_item(desk: &str, scratch: &str, events: &[Event], item: &str) -> Result<String, String> {
+    let tip = item_landed(desk, item, events)?;
+    let tree = format!("{scratch}/{}", rigger::spawn::item_tree_name(desk, item));
+    let words = |e: rigger::worktree::Error| e.to_string();
+    match rigger::worktree::registered_branch_at(desk, &tree).map_err(words)? {
+        Some(branch) if branch == item => {
+            let held = rigger::worktree::remove_clean_worktree_at(desk, &tree).map_err(words)?;
+            if !held.is_empty() {
+                return Err(held
+                    .iter()
+                    .map(|&pid| {
+                        let command = rigger::os_process::command(pid);
+                        format!("its tree {tree} is held by process {pid} ({command})")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", "));
+            }
+        }
+        _ if std::fs::symlink_metadata(&tree).is_ok() => {
+            return Err(format!(
+                "{tree} is there but git has not the item checked out there; git -C {desk} \
+                 worktree remove {tree} removes it, refusing in git's words one holding \
+                 uncommitted work, and where git answers '{tree}' is not a working tree, rm -r \
+                 {tree} removes it once nothing in it is wanted"
+            ))
+        }
+        _ => {}
+    }
+    rigger::worktree::delete_branch_at(desk, item, &tip).map_err(words)?;
+    Ok(tip)
 }
 
 #[cfg(test)]
@@ -2314,6 +2439,287 @@ mod tests {
             "--derived: unavailable on this backend - the delete removes rows of the event log \
              and vacuums the file, a mechanic of the embedded sqlite events.db store; this \
              project is configured for the server-backed store, where the delete does not run"
+        );
+    }
+
+    /// A repository whose `main` holds one commit and whose item `rigger/item/x` sits at it, with
+    /// the scratch root a reap of it reads: (its owner, the repository's physical path, the
+    /// scratch root's owner, its physical path, the item's tree there, `main`'s tip).
+    fn item_repo() -> (
+        tempfile::TempDir,
+        String,
+        tempfile::TempDir,
+        String,
+        String,
+        String,
+    ) {
+        use crate::test_support::{git_ok, git_out, init_repo, physical};
+        let repo = tempfile::tempdir().unwrap();
+        init_repo(repo.path());
+        let desk = physical(repo.path());
+        git_ok(&desk, &["branch", "-M", "main"]);
+        git_ok(&desk, &["branch", "rigger/item/x"]);
+        let scratch = tempfile::tempdir().unwrap();
+        let root = physical(scratch.path());
+        let tree = format!(
+            "{root}/{}",
+            rigger::spawn::item_tree_name(&desk, "rigger/item/x")
+        );
+        let tip = git_out(&desk, &["rev-parse", "main"]);
+        (repo, desk, scratch, root, tree, tip)
+    }
+
+    /// THE REAP (spec 163): an item is deleted, with its clean, unheld tree, only when its run
+    /// reads done on its base; each other arm keeps it, saying why in one line - git's words
+    /// re-asked where git refused - and leaves its tree, its branch and any process holding the
+    /// tree as they were.
+    #[test]
+    fn reap_items_deletes_a_landed_item_with_its_tree_and_keeps_every_other_saying_why() {
+        use crate::test_support::{
+            git_answer, git_ok, item_deleted_line, item_kept_line, item_run, sleeper_in,
+            wait_until, OwnedChild,
+        };
+        #[derive(Clone, Copy, PartialEq)]
+        enum Case {
+            NoRepository,
+            NoItem,
+            NoRunNamesIt,
+            RegistryUnreadable,
+            TreeHeld,
+            TreeDirty,
+            PlainDirAtTheName,
+            OtherBranchAtTheName,
+            BranchHeldElsewhere,
+            LandedWithItsTree,
+            LandedWithNoTree,
+        }
+        let rows = [
+            ("a desk holding no repository", Case::NoRepository),
+            ("a repository with no item", Case::NoItem),
+            ("an item no run names", Case::NoRunNamesIt),
+            (
+                "a worktree registry git cannot read",
+                Case::RegistryUnreadable,
+            ),
+            ("a landed item whose tree a process holds", Case::TreeHeld),
+            (
+                "a landed item whose tree holds an untracked file",
+                Case::TreeDirty,
+            ),
+            (
+                "a plain directory at the item's tree name",
+                Case::PlainDirAtTheName,
+            ),
+            (
+                "another branch's tree at the item's tree name",
+                Case::OtherBranchAtTheName,
+            ),
+            (
+                "a landed item a tree elsewhere has checked out",
+                Case::BranchHeldElsewhere,
+            ),
+            ("a landed item with its tree", Case::LandedWithItsTree),
+            ("a landed item with no tree", Case::LandedWithNoTree),
+        ];
+        let item = "rigger/item/x";
+        for (row, case) in rows {
+            let (_repo, repo_desk, _scratch, root, tree, tip) = item_repo();
+            let plain = tempfile::tempdir().unwrap();
+            let desk = match case {
+                Case::NoRepository => plain.path().to_str().unwrap().to_string(),
+                _ => repo_desk.clone(),
+            };
+            let spec = match case {
+                Case::NoRunNamesIt => "specs/y.md",
+                _ => "specs/x.md",
+            };
+            let events = item_run("r1", spec, "main", true);
+            let mut child = None;
+            match case {
+                Case::NoItem => {
+                    git_ok(&desk, &["branch", "-D", item]);
+                }
+                Case::RegistryUnreadable => {
+                    git_ok(&desk, &["config", "worktree.guessRemote", "garbage"]);
+                }
+                Case::TreeHeld | Case::TreeDirty | Case::LandedWithItsTree => {
+                    git_ok(&desk, &["worktree", "add", "-q", &tree, item]);
+                }
+                Case::PlainDirAtTheName => std::fs::create_dir(&tree).unwrap(),
+                Case::OtherBranchAtTheName => {
+                    git_ok(&desk, &["worktree", "add", "-q", "-b", "other", &tree]);
+                }
+                Case::BranchHeldElsewhere => {
+                    git_ok(
+                        &desk,
+                        &["worktree", "add", "-q", &format!("{root}/elsewhere"), item],
+                    );
+                }
+                Case::NoRepository | Case::NoRunNamesIt | Case::LandedWithNoTree => {}
+            }
+            match case {
+                Case::TreeDirty => std::fs::write(format!("{tree}/wip.txt"), "wip\n").unwrap(),
+                Case::TreeHeld => {
+                    let held = OwnedChild::new(sleeper_in(Path::new(&tree)));
+                    let id = held.id();
+                    assert!(
+                        wait_until(
+                            || rigger::holders::processes_holding(Path::new(&tree)).contains(&id)
+                        ),
+                        "{row}: the child holds the tree"
+                    );
+                    child = Some(held);
+                }
+                _ => {}
+            }
+            let command = child.as_ref().map(|c| rigger::os_process::command(c.id()));
+
+            let mut lines = Vec::new();
+            reap_items(&desk, &root, &events, |line| lines.push(line));
+
+            let running = child
+                .as_mut()
+                .map(|c| matches!(c.child().try_wait(), Ok(None)));
+            let pid = child.as_ref().map(OwnedChild::id);
+            let kept = |why: String| vec![item_kept_line(item, &why)];
+            let plain_dir = || {
+                kept(format!(
+                    "{tree} is there but git has not the item checked out there; git -C {desk} \
+                     worktree remove {tree} removes it, refusing in git's words one holding \
+                     uncommitted work, and where git answers '{tree}' is not a working tree, rm \
+                     -r {tree} removes it once nothing in it is wanted"
+                ))
+            };
+            // (the lines, the item's tree there, the item there, the child running)
+            let expected: (Vec<String>, bool, bool, Option<bool>) = match case {
+                Case::NoRepository => (
+                    vec![rigger::worktree::item_branches(&desk)
+                        .unwrap_err()
+                        .to_string()],
+                    false,
+                    true,
+                    None,
+                ),
+                Case::NoItem => (Vec::new(), false, false, None),
+                Case::NoRunNamesIt => {
+                    (kept("no run in the log names it".into()), false, true, None)
+                }
+                Case::RegistryUnreadable => (
+                    kept(
+                        rigger::worktree::registered_branch_at(&desk, &tree)
+                            .unwrap_err()
+                            .to_string(),
+                    ),
+                    false,
+                    true,
+                    None,
+                ),
+                Case::TreeHeld => (
+                    kept(format!(
+                        "its tree {tree} is held by process {} ({})",
+                        pid.unwrap(),
+                        command.clone().unwrap()
+                    )),
+                    true,
+                    true,
+                    Some(true),
+                ),
+                Case::TreeDirty => (
+                    kept(
+                        rigger::worktree::remove_clean_worktree_at(&desk, &tree)
+                            .unwrap_err()
+                            .to_string(),
+                    ),
+                    true,
+                    true,
+                    None,
+                ),
+                Case::PlainDirAtTheName | Case::OtherBranchAtTheName => {
+                    (plain_dir(), true, true, None)
+                }
+                Case::BranchHeldElsewhere => (
+                    kept(
+                        rigger::worktree::delete_branch_at(&desk, item, &tip)
+                            .unwrap_err()
+                            .to_string(),
+                    ),
+                    false,
+                    true,
+                    None,
+                ),
+                Case::LandedWithItsTree | Case::LandedWithNoTree => {
+                    (vec![item_deleted_line(item, &tip)], false, false, None)
+                }
+            };
+            let present = git_answer(
+                &repo_desk,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    "refs/heads/rigger/item/x",
+                ],
+            );
+            assert_eq!(
+                (lines, Path::new(&tree).exists(), present.is_some(), running),
+                expected,
+                "{row}"
+            );
+            if case == Case::TreeDirty {
+                assert_eq!(
+                    std::fs::read_to_string(format!("{tree}/wip.txt")).unwrap(),
+                    "wip\n",
+                    "{row}: the untracked file stays"
+                );
+            }
+        }
+    }
+
+    /// Two repositories sharing one scratch root, each with a landed item `rigger/item/x` and its
+    /// tree: the reap over one removes that repository's tree and item alone, since each tree's
+    /// name is keyed on its repository.
+    #[test]
+    fn reap_items_over_one_repository_leaves_anothers_item_tree_in_a_shared_scratch_root() {
+        use crate::test_support::{git_answer, git_ok, item_deleted_line, item_run};
+        let item = "rigger/item/x";
+        let (_one, one, _scratch, root, one_tree, one_tip) = item_repo();
+        let (_two, two, _unused, _, _, _) = item_repo();
+        let two_tree = format!("{root}/{}", rigger::spawn::item_tree_name(&two, item));
+        for (desk, tree) in [(&one, &one_tree), (&two, &two_tree)] {
+            git_ok(desk, &["worktree", "add", "-q", tree, item]);
+        }
+        let events = item_run("r1", "specs/x.md", "main", true);
+
+        let mut lines = Vec::new();
+        reap_items(&one, &root, &events, |line| lines.push(line));
+
+        let present = |desk: &str| {
+            git_answer(
+                desk,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    "refs/heads/rigger/item/x",
+                ],
+            )
+            .is_some()
+        };
+        assert_eq!(
+            (
+                lines,
+                Path::new(&one_tree).exists(),
+                present(&one),
+                Path::new(&two_tree).exists(),
+                present(&two),
+            ),
+            (
+                vec![item_deleted_line(item, &one_tip)],
+                false,
+                false,
+                true,
+                true
+            )
         );
     }
 }

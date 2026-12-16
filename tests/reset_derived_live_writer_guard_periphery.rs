@@ -1238,6 +1238,14 @@ fn the_help_and_the_rendered_skills_state_that_the_guard_reads_liveness() {
         "the --runs help must state that the close waits for every spawn to end on a real \
          result, and names a hung one's remedy; got {help:?}"
     );
+    // The reap's clause (spec 163), which the help and both skills each say.
+    let reap = "deletes an item whose last run is done on the base that run recorded, with its \
+                clean, unheld tree and any file git ignores in it, and names each item it keeps \
+                and why";
+    assert!(
+        help.contains(&format!("With no driver alive, it also {reap}")),
+        "the --runs help must state the reap; got {help:?}"
+    );
 
     let (out, err, ok) = run_rigger(root, &["docs"]);
     assert!(
@@ -1272,6 +1280,11 @@ fn the_help_and_the_rendered_skills_state_that_the_guard_reads_liveness() {
         "the reset-store skill must state which registrations count as a driver; got \
          {reset_store:?}"
     );
+    let reaps = format!("With no driver alive, `rigger reset --runs` also {reap}.");
+    assert!(
+        reset_store.contains(&reaps),
+        "the reset-store skill must state the reap; got {reset_store:?}"
+    );
     assert!(
         !reset_store.contains("no spawn awaits a result"),
         "a bare unanswered spawn is not a live signal; got {reset_store:?}"
@@ -1293,6 +1306,10 @@ fn the_help_and_the_rendered_skills_state_that_the_guard_reads_liveness() {
              `result`, `progress`) discovery refresh of that registration never does."
         ),
         "the using-rigger skill must state the liveness `--derived` refuses on; got {using:?}"
+    );
+    assert!(
+        using.contains(&reaps),
+        "the using-rigger skill must state the reap; got {using:?}"
     );
     assert!(
         !using.contains("not yet terminal"),

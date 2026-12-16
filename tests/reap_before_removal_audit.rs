@@ -1317,17 +1317,17 @@ fn g(dir: &str) {
     /// reap-wired) - re-ground the expected files/count here if it fails after a legitimate
     /// change, never silence it.
     #[test]
-    fn the_real_trees_claimed_exemptions_are_exactly_the_four_recorded() {
+    fn the_real_trees_claimed_exemptions_are_exactly_the_five_recorded() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let hits = find_exemption_markers(&root);
         let files: Vec<&str> = hits.iter().map(|(f, _)| f.as_str()).collect();
         assert_eq!(
             hits.len(),
-            4,
-            "expected exactly the 4 exemptions: the 3 \
+            5,
+            "expected exactly the 5 exemptions: the 3 \
              u79c1-rewiring-complete-and-exemption-marker recorded (heal_corrupt_worktree_admin, \
-             cmd_replay's replay_dir, materialize_config_at_rev's checkout) and \
-             clear_code_facts_memo's memo; got {hits:?}"
+             cmd_replay's replay_dir, materialize_config_at_rev's checkout), \
+             clear_code_facts_memo's memo and remove_clean_worktree_at's unheld tree; got {hits:?}"
         );
         assert_eq!(
             files.iter().filter(|f| **f == "src/cli/mod.rs").count(),
@@ -1344,7 +1344,7 @@ fn g(dir: &str) {
                 .iter()
                 .filter(|f| **f == "crates/rigger-worktree-git/src/worktree.rs")
                 .count(),
-            1,
+            2,
             "{hits:?}"
         );
     }

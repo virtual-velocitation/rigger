@@ -576,6 +576,11 @@ pub fn short_run_id(run_id: &str) -> String {
     run_id.chars().take(12).collect()
 }
 
+/// The branch-name prefix of an ITEM (`rigger/item/<stem>`). The run-start sweeps of the scratch
+/// root read it to leave a tree on an item branch alone: the terminal sweep under any directory
+/// name, and the orphan sweep where the directory is a `rigger-wt-` tree's.
+pub const ITEM_BRANCHES: &str = "rigger/item/";
+
 /// A spec file path's stem, sanitized to git-ref-safe characters (spec 82, criterion 1): e.g.
 /// `specs/80-criteria-survive-extraction.md` -> `80-criteria-survive-extraction`. Any
 /// character outside `[A-Za-z0-9._-]` becomes a single `-` (consecutive replacements
@@ -605,6 +610,22 @@ pub fn spec_stem(spec_path: &str) -> String {
         }
     }
     out.trim_matches(|c: char| c == '-' || c == '.').to_string()
+}
+
+/// The item branch of the spec whose stem ([`spec_stem`]) is `stem`: `rigger/item/<stem>`
+/// ([`ITEM_BRANCHES`]), and `rigger/item/-no-spec` for an empty stem (a run with no spec), a name
+/// no spec's stem gives, since a stem never starts with `-`.
+pub fn item_branch(stem: &str) -> String {
+    let stem = if stem.is_empty() { "-no-spec" } else { stem };
+    format!("{ITEM_BRANCHES}{stem}")
+}
+
+/// Whether the ref name `base` names an item, by name alone, whether or not it resolves: it
+/// starts with [`ITEM_BRANCHES`] or holds `/` followed by it, so `refs/heads/`, `heads/`,
+/// `origin/` and `refs/remotes/origin/` before an item's name all count. A run whose recorded
+/// base names an item landed nothing `rigger reset --runs` may delete its item for.
+pub fn names_an_item(base: &str) -> bool {
+    base.starts_with(ITEM_BRANCHES) || base.contains(&format!("/{ITEM_BRANCHES}"))
 }
 
 /// The per-run-UNIQUE PR head branch name (spec 82, criterion 1, operator decision
@@ -1455,6 +1476,23 @@ mod tests {
         );
         assert_eq!(short_run_id("r1"), "r1");
         assert_eq!(short_run_id(""), "");
+    }
+
+    #[test]
+    fn names_an_item_reads_the_item_prefix_at_the_start_or_after_a_slash() {
+        let rows: [(&str, bool); 8] = [
+            ("rigger/item/x", true),
+            ("refs/heads/rigger/item/x", true),
+            ("heads/rigger/item/x", true),
+            ("origin/rigger/item/x", true),
+            ("refs/remotes/origin/rigger/item/x", true),
+            ("origin/main", false),
+            ("myrigger/item/x", false),
+            ("rigger/items/x", false),
+        ];
+        for (base, names) in rows {
+            assert_eq!(names_an_item(base), names, "{base}");
+        }
     }
 
     #[test]
