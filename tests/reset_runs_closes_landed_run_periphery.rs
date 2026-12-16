@@ -725,7 +725,7 @@ enum StoreAt {
 /// Given an item and its run as each row stands them up, `rigger reset --runs` deletes the item
 /// with its tree only where nothing drives a run, the store's owning root is the repository's
 /// main checkout and the run reads done on its base; every other row keeps both, and says one line
-/// why when an item exists.
+/// why when an item exists, or git's words alone when git refuses to list the items.
 #[test]
 fn reset_runs_deletes_an_item_its_done_run_landed_and_keeps_every_other() {
     let landed = ItemRun {
@@ -733,7 +733,7 @@ fn reset_runs_deletes_an_item_its_done_run_landed_and_keeps_every_other() {
         done: true,
     };
     // (row, where the store lies, its item, the step lock held)
-    let rows: [(&str, StoreAt, Option<ItemRun>, bool); 7] = [
+    let rows: [(&str, StoreAt, Option<ItemRun>, bool); 10] = [
         (
             "a landed item with no driver",
             StoreAt::Top,
@@ -782,6 +782,19 @@ fn reset_runs_deletes_an_item_its_done_run_landed_and_keeps_every_other() {
             None,
             false,
         ),
+        ("no item with the step lock held", StoreAt::Top, None, true),
+        (
+            "no item beside a store in a subdirectory",
+            StoreAt::Subdirectory,
+            None,
+            false,
+        ),
+        (
+            "an item listing git refuses with the step lock held",
+            StoreAt::Top,
+            None,
+            true,
+        ),
     ];
     for (row, at, item, step_lock) in rows {
         let dir = temp_git_project_with_commit();
@@ -795,6 +808,11 @@ fn reset_runs_deletes_an_item_its_done_run_landed_and_keeps_every_other() {
             StoreAt::NoRepository => elsewhere.path().to_path_buf(),
         };
         init_event_log(&store);
+        let packed_refs = repo.join(".git/packed-refs");
+        let refused = row == "an item listing git refuses with the step lock held";
+        if refused {
+            std::fs::write(&packed_refs, "garbage\n").unwrap();
+        }
         let (_, _, out) = reset_runs_over(
             &store,
             &[],
@@ -804,6 +822,16 @@ fn reset_runs_deletes_an_item_its_done_run_landed_and_keeps_every_other() {
                 ..QUIET
             },
         );
+        // git's words for the refused listing, asked again before the refs are mended.
+        let refusal = refused.then(|| {
+            let words = rigger::worktree::item_branches(repo.to_str().unwrap())
+                .unwrap_err()
+                .to_string()
+                .trim_end_matches('\n')
+                .to_string();
+            std::fs::remove_file(&packed_refs).unwrap();
+            words
+        });
         let tip = git_out(repo, &["rev-parse", "rigger-run"]);
         let not_one_path = |owner: &Path, top: &Path| {
             vec![format!(
@@ -817,9 +845,11 @@ fn reset_runs_deletes_an_item_its_done_run_landed_and_keeps_every_other() {
         let kept = |why: &str| vec![format!("kept the item {ITEM}: {why}")];
         // (the reap's lines, the item there, its tree there)
         let expected: (Vec<String>, bool, bool) = match (row, at) {
+            _ if refused => (refusal.iter().cloned().collect(), false, false),
+            // No item: the reap and both refusals stay silent.
+            _ if item.is_none() => (Vec::new(), false, false),
             (_, StoreAt::Subdirectory) => (not_one_path(&store, repo), true, true),
             (_, StoreAt::LinkedWorktree) => (not_one_path(&store, &store), true, true),
-            (_, StoreAt::NoRepository) => (Vec::new(), false, false),
             ("a landed item with no driver", _) => {
                 (vec![item_deleted_line(ITEM, &tip)], false, false)
             }
@@ -841,10 +871,14 @@ fn reset_runs_deletes_an_item_its_done_run_landed_and_keeps_every_other() {
             ),
         };
         let reap_says = ["deleted the item ", "kept the item ", "judged no item, "];
+        // Each of the reset's messages whole, git's words over several lines included.
         let lines: Vec<String> = out
-            .lines()
-            .filter_map(|line| line.strip_prefix("reset --runs: "))
-            .filter(|line| reap_says.iter().any(|says| line.starts_with(says)))
+            .split("reset --runs: ")
+            .map(|says| says.trim_end_matches('\n'))
+            .filter(|says| {
+                reap_says.iter().any(|reap| says.starts_with(reap))
+                    || Some(*says) == refusal.as_deref()
+            })
             .map(str::to_string)
             .collect();
         let (item_there, tree_there) = item_and_tree(repo);
