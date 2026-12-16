@@ -1415,6 +1415,7 @@ fn reclaim_orphans_at_start(
                         say(&line);
                     }
                 },
+                &mut stderr_line,
             );
             if removed > 0 {
                 say(&format!(

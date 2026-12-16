@@ -2406,10 +2406,8 @@ fn reap_then_remove_worktree(
 }
 
 /// The one line the orphan sweep says of an entry it kept: `path`, and `why` it stays.
-fn say_orphan_kept(path: &std::path::Path, why: &str) {
-    rigger::whole_line::say(format_args!(
-        "rigger run: orphan sweep: kept {path:?} - {why}"
-    ));
+fn say_orphan_kept(say: &mut dyn FnMut(&str), path: &std::path::Path, why: &str) {
+    say(&format!("rigger run: orphan sweep: kept {path:?} - {why}"));
 }
 
 /// Run `run_id`'s progress reports out of `project`'s namespace of the progress store
@@ -4163,7 +4161,8 @@ fn live_slugs(
 ///
 /// `reaped` is handed the branch git had checked out in each unit tree this removes, read before
 /// the removal ([`rigger::worktree::registered_branch_at`]); a branch that read fails on is named
-/// on stderr and stays.
+/// through `say` and stays. `say` takes each line this sweep says of what it kept or could not
+/// read, whole; the run wires stderr to it.
 ///
 /// Returns how many entries were reclaimed.
 fn reclaim_orphan_scratch(
@@ -4172,6 +4171,7 @@ fn reclaim_orphan_scratch(
     run_units: &RunUnits,
     declared_units: &std::collections::HashSet<String>,
     reaped: &mut dyn FnMut(&str),
+    say: &mut dyn FnMut(&str),
 ) -> usize {
     let live = live_slugs(&run_units.live_branches);
     let declared_slugs = live_slugs(declared_units);
@@ -4247,11 +4247,11 @@ fn reclaim_orphan_scratch(
                     }
                     (None, Err(e)) => {
                         removed += 1;
-                        stderr_line(&format!(
+                        say(&format!(
                             "rigger run: orphan sweep: removed {path:?}, and the branch git had checked out there stays, since reading which it was failed: {e}"
                         ));
                     }
-                    (Some(why), _) => say_orphan_kept(&path, &why),
+                    (Some(why), _) => say_orphan_kept(say, &path, &why),
                 }
             }
         } else if let Some(slug) = rigger::worktree::unit_scratch_slug(&name) {
@@ -4271,7 +4271,7 @@ fn reclaim_orphan_scratch(
                         reap_then_remove_dir(&path, root_path);
                         removed += 1;
                     }
-                    Some(why) => say_orphan_kept(&path, &why),
+                    Some(why) => say_orphan_kept(say, &path, &why),
                 }
             }
         } else if is_build_cache_tombstone(&name) {
@@ -9156,6 +9156,7 @@ mod tests {
             &run_units,
             &std::collections::HashSet::new(),
             &mut |_| {},
+            &mut |_| {},
         );
         assert_eq!(
             removed, 5,
@@ -9222,6 +9223,7 @@ mod tests {
                 &run_units,
                 &std::collections::HashSet::new(),
                 &mut |_| {},
+                &mut |_| {},
             ),
             0,
             "the sweep is idempotent - a clean root reclaims nothing"
@@ -9266,6 +9268,7 @@ mod tests {
             &run_units,
             &declared_units,
             &mut |_| {},
+            &mut |_| {},
         );
         assert_eq!(
             removed, 0,
@@ -9287,6 +9290,7 @@ mod tests {
             root.to_str().unwrap(),
             &run_units,
             &declared_units,
+            &mut |_| {},
             &mut |_| {},
         );
         assert_eq!(
@@ -9331,6 +9335,7 @@ mod tests {
             root.to_str().unwrap(),
             &run_units,
             &declared_units,
+            &mut |_| {},
             &mut |_| {},
         );
         assert_eq!(
@@ -9427,6 +9432,7 @@ mod tests {
                 &run_units,
                 &declared,
                 &mut |_| {},
+                &mut |_| {},
             );
 
             assert_eq!(
@@ -9488,6 +9494,7 @@ mod tests {
             &run_units,
             &std::collections::HashSet::new(),
             &mut |_| {},
+            &mut |_| {},
         );
         assert_eq!(removed, 1, "only the tree git does not mark is reclaimed");
         assert!(
@@ -9508,6 +9515,72 @@ mod tests {
             "the tree git marks locked keeps its registration: {listed}"
         );
         assert!(!done.exists(), "the tree beside it is reclaimed");
+    }
+
+    /// The orphan sweep keeps a `rigger-wt-` tree git has on an item branch: a tree of an
+    /// undeclared, dead slug, registered on `rigger/item/x`, keeps its uncommitted file and the
+    /// process working inside it, no branch is handed `reaped` for it, and the one line says it
+    /// stays; a dead unit's tree beside it is reclaimed and its branch handed over as before.
+    #[test]
+    fn reclaim_orphan_scratch_keeps_a_tree_git_has_on_an_item_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        init_committed_repo(&root, "README.md", "seed\n");
+        let repo = root.to_str().unwrap();
+        let item = root.join("rigger-wt-item-orphan");
+        let unit = root.join("rigger-wt-dead");
+        Worktree::create(repo, item.to_str().unwrap(), "rigger/item/x", "").unwrap();
+        Worktree::create(repo, unit.to_str().unwrap(), "rigger/u/dead", "").unwrap();
+        write_file(&item.join("work.txt"), b"a person's work\n");
+        let mut child = crate::test_support::sleeper_in(&item);
+        let rooted = crate::test_support::wait_until(|| {
+            rigger::reap::processes_rooted_under(&item)
+                .iter()
+                .any(|(pid, _)| *pid == child.id())
+        });
+        let run_units = RunUnits {
+            live_branches: slugs([]),
+            dead_slugs: slugs(["item-orphan", "dead"]),
+            live_spawn_leaf_names: slugs([]),
+            current_run_scratch_leaf: None,
+        };
+        let (mut reaped, mut said) = (Vec::new(), Vec::new());
+        let removed = reclaim_orphan_scratch(
+            repo,
+            root.to_str().unwrap(),
+            &run_units,
+            &std::collections::HashSet::new(),
+            &mut |branch| reaped.push(branch.to_string()),
+            &mut |line| said.push(line.to_string()),
+        );
+        let running = matches!(child.try_wait(), Ok(None));
+        crate::test_support::cleanup(&mut child);
+
+        assert!(
+            rooted,
+            "the child is rooted in the item tree before the sweep"
+        );
+        assert_eq!(
+            (
+                removed,
+                item.join("work.txt").exists(),
+                running,
+                unit.exists()
+            ),
+            (1, true, true, false),
+            "(reclaimed, the item tree's file, its child running, the unit tree); said {said:?}"
+        );
+        assert_eq!(
+            reaped,
+            ["rigger/u/dead"],
+            "only the unit tree's branch is reaped"
+        );
+        assert_eq!(
+            said,
+            [format!(
+                "rigger run: orphan sweep: kept {item:?} - git has the item rigger/item/x checked out there"
+            )]
+        );
     }
 
     /// The orphan sweep's removal never answers a refusal from git by removing the dir another
@@ -9680,6 +9753,7 @@ mod tests {
             &run_units,
             &std::collections::HashSet::new(),
             &mut |_| {},
+            &mut |_| {},
         );
         let violations: Vec<String> = rows
             .iter()
@@ -9717,6 +9791,7 @@ mod tests {
             scratch.to_str().unwrap(),
             &run_units,
             &std::collections::HashSet::new(),
+            &mut |_| {},
             &mut |_| {},
         );
         assert_eq!(removed, 1, "exactly the one stray tombstone is reclaimed");

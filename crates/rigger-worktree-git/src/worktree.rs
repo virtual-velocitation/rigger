@@ -5159,9 +5159,12 @@ mod tests {
     use crate::spawn::SpawnEvent;
     use crate::test_support::assert_concurrent_creates_succeed;
     use crate::test_support::assert_teardown_reaps_what_is_rooted_inside;
+    use crate::test_support::cleanup;
     use crate::test_support::commit_at_fixed_date;
     use crate::test_support::git_commit_all;
     use crate::test_support::run_log;
+    use crate::test_support::sleeper_in;
+    use crate::test_support::wait_until;
 
     #[test]
     fn a_content_step_is_a_refusal_only_when_git_ran_and_exited_below_128() {
@@ -10008,6 +10011,68 @@ mod tests {
         assert!(
             !done_path.exists(),
             "the terminal worktree is still removed once its rooted process is reaped"
+        );
+    }
+
+    /// NO ITEM'S TREE IS SWEPT: a tree whose directory is named `rigger-item-...`, on any branch,
+    /// and a tree on an item branch (`rigger/item/...`), under any name, survive the terminal
+    /// sweep with their uncommitted file and the process working inside them, though each
+    /// branch is in the run branch's history; a unit tree beside them is removed as before.
+    #[test]
+    fn sweep_terminal_sweeps_no_items_tree() {
+        let (_repo, repo_path, root) = scratch_repo(true);
+        // Each row: what the tree is, its directory's name under the root, and its branch.
+        let rows: [(&str, &str, &str); 2] = [
+            (
+                "a rigger-item- directory on another branch",
+                "rigger-item-0123456789abcdef",
+                "rigger/other",
+            ),
+            (
+                "a tree on an item branch under another name",
+                "elsewhere",
+                "rigger/item/x",
+            ),
+        ];
+        let mut held = Vec::new();
+        for (row, name, branch) in rows {
+            let (dir, _wt) = wt_at(&repo_path, &root, name, branch);
+            std::fs::write(std::path::Path::new(&dir).join("wip.txt"), "wip\n").unwrap();
+            let child = sleeper_in(std::path::Path::new(&dir));
+            let rooted = wait_until(|| {
+                crate::reap::processes_rooted_under(std::path::Path::new(&dir))
+                    .iter()
+                    .any(|(pid, _)| *pid == child.id())
+            });
+            held.push((row, dir, child, rooted));
+        }
+        let (unit_dir, _unit) = unit_wt(&repo_path, &root, "done");
+
+        let (removed, lines) = sweep_logged(&repo_path, &root, &[]);
+
+        let survivors: Vec<(&str, bool, bool, bool, bool)> = held
+            .iter_mut()
+            .map(|(row, dir, child, rooted)| {
+                let file = std::path::Path::new(dir.as_str()).join("wip.txt");
+                (
+                    *row,
+                    *rooted,
+                    exists(dir),
+                    file.exists(),
+                    matches!(child.try_wait(), Ok(None)),
+                )
+            })
+            .collect();
+        held.iter_mut().for_each(|(_, _, child, _)| cleanup(child));
+        assert_eq!(
+            survivors,
+            rows.map(|(row, ..)| (row, true, true, true, true)),
+            "(row, child rooted in its tree, tree, its file, child running); said {lines:?}"
+        );
+        assert_eq!(
+            (removed, exists(&unit_dir)),
+            (1, false),
+            "only the unit tree is swept; said {lines:?}"
         );
     }
 
