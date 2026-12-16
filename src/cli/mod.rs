@@ -9590,12 +9590,7 @@ mod tests {
             ["rigger/u/dead"],
             "only the unit tree's branch is reaped"
         );
-        assert_eq!(
-            said,
-            [format!(
-                "rigger run: orphan sweep: kept {item:?} - git has the item rigger/item/x checked out there"
-            )]
-        );
+        assert_eq!(said, [crate::test_support::kept_item_tree_line(&item)]);
     }
 
     /// The orphan sweep's removal never answers a refusal from git by removing the dir another

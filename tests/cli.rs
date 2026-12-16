@@ -12750,11 +12750,7 @@ fn rigger_run_sweeps_no_items_tree_at_start() {
                 "rigger run: swept 1 terminal worktree(s) from {}",
                 scratch.display()
             ),
-            format!(
-                "rigger run: orphan sweep: kept {:?} - git has the item rigger/item/x checked out \
-                 there",
-                scratch.join("rigger-wt-item-orphan")
-            ),
+            common::fixtures::kept_item_tree_line(&scratch.join("rigger-wt-item-orphan")),
         ],
         "the run-start sweeps report the unit tree swept and the item's rigger-wt- tree kept, \
          each in one whole line; stderr: {err}"
