@@ -1150,6 +1150,17 @@ mod tests {
         assert_eq!(unit_scratch_slug(""), None);
     }
 
+    /// An item's tree is named [`ITEM_TREE_PREFIX`] and the 16 lowercase hex digits of FNV-1a/64
+    /// over the repository's bytes, a NUL and the item's: the digits here come from the published
+    /// algorithm, not from this crate's hash.
+    #[test]
+    fn item_tree_name_is_the_prefix_and_the_fnv1a_of_repo_nul_item() {
+        assert_eq!(
+            item_tree_name("/r", "rigger/item/x"),
+            "rigger-item-eeff6c6b00d222cd"
+        );
+    }
+
     /// A reject's verdict line names the items it requires fixed - each one's finding, the
     /// file it is in, whether it is a correctness defect, and the shape of a defect that
     /// recurs across sites - read by the one verdict-line parse beside the rest of the
