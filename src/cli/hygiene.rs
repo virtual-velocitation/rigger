@@ -2476,8 +2476,8 @@ mod tests {
     #[test]
     fn reap_items_deletes_a_landed_item_with_its_tree_and_keeps_every_other_saying_why() {
         use crate::test_support::{
-            cleanup, git_answer, git_ok, item_deleted_line, item_kept_line, item_run, sleeper_in,
-            wait_until,
+            git_answer, git_ok, item_deleted_line, item_kept_line, item_run, sleeper_in,
+            wait_until, OwnedChild,
         };
         #[derive(Clone, Copy, PartialEq)]
         enum Case {
@@ -2560,7 +2560,7 @@ mod tests {
             match case {
                 Case::TreeDirty => std::fs::write(format!("{tree}/wip.txt"), "wip\n").unwrap(),
                 Case::TreeHeld => {
-                    let held = sleeper_in(Path::new(&tree));
+                    let held = OwnedChild::new(sleeper_in(Path::new(&tree)));
                     let id = held.id();
                     assert!(
                         wait_until(
@@ -2577,11 +2577,10 @@ mod tests {
             let mut lines = Vec::new();
             reap_items(&desk, &root, &events, |line| lines.push(line));
 
-            let running = child.as_mut().map(|c| matches!(c.try_wait(), Ok(None)));
-            let pid = child.as_ref().map(std::process::Child::id);
-            if let Some(c) = child.as_mut() {
-                cleanup(c);
-            }
+            let running = child
+                .as_mut()
+                .map(|c| matches!(c.child().try_wait(), Ok(None)));
+            let pid = child.as_ref().map(OwnedChild::id);
             let kept = |why: String| vec![item_kept_line(item, &why)];
             let plain_dir = || {
                 kept(format!(

@@ -249,6 +249,46 @@ pub fn cleanup(child: &mut Child) {
     let _ = child.wait();
 }
 
+/// A spawned child the test owns: dropping the owner, on any path out of its scope and a panic's
+/// unwind included, ends and reaps it through its handle ([`cleanup`]), since a `Child` dropped
+/// bare leaves its process running. [`OwnedChild::into_child`] hands the handle back to a caller
+/// that reaps the child itself.
+pub struct OwnedChild(Option<Child>);
+
+/// Why an [`OwnedChild`] always holds its handle: only [`OwnedChild::into_child`] gives it up,
+/// and that consumes the owner.
+const HELD: &str = "an owned child is held until it is handed back";
+
+impl OwnedChild {
+    /// Own `child`.
+    pub fn new(child: Child) -> Self {
+        Self(Some(child))
+    }
+
+    /// The owned handle.
+    pub fn child(&mut self) -> &mut Child {
+        self.0.as_mut().expect(HELD)
+    }
+
+    /// The owned child's OS process id.
+    pub fn id(&self) -> u32 {
+        self.0.as_ref().map(Child::id).expect(HELD)
+    }
+
+    /// The handle, handed back: its caller reaps the child.
+    pub fn into_child(mut self) -> Child {
+        self.0.take().expect(HELD)
+    }
+}
+
+impl Drop for OwnedChild {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.0 {
+            cleanup(child);
+        }
+    }
+}
+
 /// The brace-balanced declaration in `src` that starts at `start_marker`, from the marker
 /// through its closing brace, cut by counting braces alone.
 pub fn braced_declaration<'a>(src: &'a str, start_marker: &str) -> &'a str {

@@ -9592,7 +9592,8 @@ mod tests {
         Worktree::create(repo, item.to_str().unwrap(), "rigger/item/x", "").unwrap();
         Worktree::create(repo, unit.to_str().unwrap(), "rigger/u/dead", "").unwrap();
         write_file(&item.join("work.txt"), b"a person's work\n");
-        let mut child = crate::test_support::sleeper_in(&item);
+        let mut child =
+            crate::test_support::OwnedChild::new(crate::test_support::sleeper_in(&item));
         let rooted = crate::test_support::wait_until(|| {
             rigger::reap::processes_rooted_under(&item)
                 .iter()
@@ -9613,8 +9614,7 @@ mod tests {
             &mut |branch| reaped.push(branch.to_string()),
             &mut |line| said.push(line.to_string()),
         );
-        let running = matches!(child.try_wait(), Ok(None));
-        crate::test_support::cleanup(&mut child);
+        let running = matches!(child.child().try_wait(), Ok(None));
 
         assert!(
             rooted,

@@ -6742,7 +6742,7 @@ fn drive_an_unknobbed_run(root: &Path) -> (bool, String, usize) {
     use std::process::Stdio;
     let (scratch, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (fakebin, path_env) = install_fake_claude(WORKER_HELD_UNTIL_SAMPLED_ARM);
-    let mut run = common::cli::OwnedChild::new(
+    let mut run = common::fixtures::OwnedChild::new(
         common::cli::rigger_command(
             root,
             &["run"],
@@ -12423,7 +12423,7 @@ fn a_run_ended_from_outside_takes_its_dash_down_with_it() {
     let (fakebin, path_env) = install_fake_claude(WORKER_HELD_UNTIL_SAMPLED_ARM);
     write_workflow_fixture(root, &TWO_STAGE_WORKFLOW);
     let marks = fakebin.path().join("bin");
-    let run = common::cli::OwnedChild::new(
+    let run = common::fixtures::OwnedChild::new(
         dash_entry_command(root, &["run"], Some(&path_env), false, root)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -12459,7 +12459,7 @@ fn a_relaunched_run_serves_the_one_dash_its_dead_predecessor_left_none_beside() 
     write_workflow_fixture(root, &TWO_STAGE_WORKFLOW);
     let marks = fakebin.path().join("bin");
     let launch = || {
-        common::cli::OwnedChild::new(
+        common::fixtures::OwnedChild::new(
             dash_entry_command(root, &["run"], Some(&path_env), false, root)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -12682,12 +12682,12 @@ fn rigger_run_sweeps_no_items_tree_at_start() {
             "rigger/item/x",
         ),
     ];
-    let mut items: Vec<(&str, PathBuf, std::process::Child)> = rows
+    let mut items: Vec<(&str, PathBuf, common::fixtures::OwnedChild)> = rows
         .iter()
         .map(|&(row, name, branch)| {
             let path = tree(name, branch);
             std::fs::write(path.join("wip.txt"), "uncommitted").unwrap();
-            let child = common::fixtures::sleeper_in(&path);
+            let child = common::fixtures::OwnedChild::new(common::fixtures::sleeper_in(&path));
             (row, path, child)
         })
         .collect();
@@ -12709,8 +12709,7 @@ fn rigger_run_sweeps_no_items_tree_at_start() {
     let survivors: Vec<(&str, bool, bool, bool)> = items
         .iter_mut()
         .map(|(row, path, child)| {
-            let running = matches!(child.try_wait(), Ok(None));
-            common::fixtures::cleanup(child);
+            let running = matches!(child.child().try_wait(), Ok(None));
             let file = std::fs::read_to_string(path.join("wip.txt"));
             (
                 *row,
@@ -13584,7 +13583,7 @@ fn a_live_runs_launch_is_left_alone_beside_it_and_reconciled_by_the_next_start_o
     // open past the run's death. The test owns the live run, and the agent from the moment it
     // reads its pid, until each is meant to end, so a failure on any path ends both.
     let stderr = logs.path().join("stderr");
-    let live = common::cli::OwnedChild::new(
+    let live = common::fixtures::OwnedChild::new(
         common::cli::rigger_command(root, &["run"], &envs, state.path())
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -21912,7 +21911,7 @@ fn a_dropped_guard_reaps_a_standalone_rigger_dash() {
     let proj = temp_project();
     let port = free_loopback_port();
 
-    let mut child = common::cli::OwnedChild::new(
+    let mut child = common::fixtures::OwnedChild::new(
         common::rigger_courier()
             .args(["dash", "--port", &port.to_string()])
             .current_dir(proj.path())
@@ -27514,7 +27513,7 @@ impl Heartbeat {
 /// means it exited. The dash is owned from its spawn, so dropping this - on success or on any
 /// panicking assertion - stops its [`Heartbeat`] (if any) and ends the process, so nothing leaks.
 struct WatchedDash {
-    child: common::cli::OwnedChild,
+    child: common::fixtures::OwnedChild,
     port: u16,
     exited: std::sync::mpsc::Receiver<usize>,
     heartbeat: Option<Heartbeat>,
@@ -27530,7 +27529,7 @@ impl WatchedDash {
         use std::process::Stdio;
 
         let port = free_loopback_port();
-        let mut child = common::cli::OwnedChild::new(
+        let mut child = common::fixtures::OwnedChild::new(
             configure(
                 common::rigger_courier()
                     .args(["dash", "--port", &port.to_string()])
@@ -27713,7 +27712,7 @@ fn a_reap_on_idle_singleton_survives_one_run_ending_while_another_project_is_liv
     let hb_b = spawn_heartbeat("proj-b", "/home/dev/proj-b", stop_b.clone());
 
     let port = free_loopback_port();
-    let mut child = common::cli::OwnedChild::new(
+    let mut child = common::fixtures::OwnedChild::new(
         common::rigger_courier()
             .args(["dash", "--port", &port.to_string(), "--reap-on-idle"])
             .env("XDG_STATE_HOME", &xdg)
@@ -28531,7 +28530,7 @@ fn dash_is_a_fixed_address_singleton_a_second_invocation_reports_and_exits_clean
     // own) and must NOT bind a second port. It reports the existing address and exits 0. Poll
     // `try_wait` on a bounded deadline so a regression that DID enter the serve loop fails LOUD
     // (a hang caught by the deadline) rather than hanging the whole suite.
-    let mut second = common::cli::OwnedChild::new(
+    let mut second = common::fixtures::OwnedChild::new(
         common::rigger_courier()
             .args(["dash", "--port", &port.to_string()])
             .current_dir(root)
@@ -29248,7 +29247,7 @@ fn dash_on_a_port_held_by_a_non_dash_process_fails_loud_and_never_drifts() {
     let holder = reserved_loopback_listener();
     let port = holder.local_addr().unwrap().port();
 
-    let mut dash = common::cli::OwnedChild::new(
+    let mut dash = common::fixtures::OwnedChild::new(
         common::rigger_courier()
             .args(["dash", "--port", &port.to_string()])
             .current_dir(root)
@@ -29627,7 +29626,7 @@ fn the_dash_singleton_probe_stays_bounded_against_a_dribbling_holder() {
         // `holder` drops here, releasing the port - only after the probe has already concluded.
     });
 
-    let mut dash = common::cli::OwnedChild::new(
+    let mut dash = common::fixtures::OwnedChild::new(
         common::rigger_courier()
             .args(["dash", "--port", &port.to_string()])
             .current_dir(root)

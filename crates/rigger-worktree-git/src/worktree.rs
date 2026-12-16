@@ -5224,12 +5224,12 @@ mod tests {
     use crate::spawn::SpawnEvent;
     use crate::test_support::assert_concurrent_creates_succeed;
     use crate::test_support::assert_teardown_reaps_what_is_rooted_inside;
-    use crate::test_support::cleanup;
     use crate::test_support::commit_at_fixed_date;
     use crate::test_support::git_commit_all;
     use crate::test_support::run_log;
     use crate::test_support::sleeper_in;
     use crate::test_support::wait_until;
+    use crate::test_support::OwnedChild;
 
     #[test]
     fn a_content_step_is_a_refusal_only_when_git_ran_and_exited_below_128() {
@@ -10103,7 +10103,7 @@ mod tests {
         for (row, name, branch) in rows {
             let (dir, _wt) = wt_at(&repo_path, &root, name, branch);
             std::fs::write(std::path::Path::new(&dir).join("wip.txt"), "wip\n").unwrap();
-            let child = sleeper_in(std::path::Path::new(&dir));
+            let child = OwnedChild::new(sleeper_in(std::path::Path::new(&dir)));
             let rooted = wait_until(|| {
                 crate::reap::processes_rooted_under(std::path::Path::new(&dir))
                     .iter()
@@ -10124,11 +10124,10 @@ mod tests {
                     *rooted,
                     exists(dir),
                     file.exists(),
-                    matches!(child.try_wait(), Ok(None)),
+                    matches!(child.child().try_wait(), Ok(None)),
                 )
             })
             .collect();
-        held.iter_mut().for_each(|(_, _, child, _)| cleanup(child));
         assert_eq!(
             survivors,
             rows.map(|(row, ..)| (row, true, true, true, true)),
@@ -10251,7 +10250,7 @@ mod tests {
                     run_git(&repo_path, &["worktree", "lock", &dir]).unwrap();
                 }
                 Done::Held => {
-                    let held = sleeper_in(std::path::Path::new(&dir));
+                    let held = OwnedChild::new(sleeper_in(std::path::Path::new(&dir)));
                     let id = held.id();
                     assert!(
                         wait_until(|| rigger_process::holders::processes_holding(
@@ -10267,11 +10266,10 @@ mod tests {
 
             let answer = remove_clean_worktree_at(&repo_path, &dir).map_err(|e| e.0);
 
-            let running = child.as_mut().map(|c| matches!(c.try_wait(), Ok(None)));
-            let pid = child.as_ref().map(std::process::Child::id);
-            if let Some(c) = child.as_mut() {
-                cleanup(c);
-            }
+            let running = child
+                .as_mut()
+                .map(|c| matches!(c.child().try_wait(), Ok(None)));
+            let pid = child.as_ref().map(OwnedChild::id);
             let refused = |words: &str| {
                 Err(git_failed(
                     &[
