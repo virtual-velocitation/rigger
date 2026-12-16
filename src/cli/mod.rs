@@ -4155,7 +4155,9 @@ fn live_slugs(
 /// in or beside the tree is reaped or removed. So is a `rigger-wt-` tree git has on an item
 /// branch ([`ledger::ITEM_BRANCHES`]): it is kept and named as `git has the item <branch> checked
 /// out there`, with nothing in it reaped or removed and no branch handed `reaped`; a read of the
-/// branch that failed goes on as for any unit tree.
+/// branch that failed goes on as for any unit tree. That keep is this sweep's alone: `rigger
+/// validate`'s residue report ([`scan_residue`]) does not read it, so it still lists such a tree
+/// as a worktree with no live unit.
 ///
 /// `declared_units` (spec 89, criterion 1, round 2 fix) is the CURRENTLY loaded workflow's own
 /// `rigger/u/<slug>` stages - config, never the event log, the SAME set `run_cli` also hands
@@ -4814,7 +4816,9 @@ const FOOTPRINT_DEAD_SHARE_THRESHOLD_PCT: u64 = 50;
 /// starts ([`rigger::worktree::sweep_terminal`] and [`reclaim_orphan_scratch`]), which deregister
 /// each from git as they remove it - so a dead entry an operator sees here is transient, not a
 /// leak requiring manual action - naming both the automatic path and the manual fallback for an
-/// operator with no run to start.
+/// operator with no run to start. The one entry it is not true of is a `rigger-wt-` tree git has
+/// on an item branch: the orphan sweep keeps it, so its entry stays while git has the item checked
+/// out there.
 const FOOTPRINT_RECLAIM_HINT_UNIT_SCOPED: &str =
     "reclaimed automatically by the next `rigger run`, or remove the listed dirs directly";
 

@@ -236,9 +236,11 @@ fn item_and_tree(root: &Path) -> (bool, bool) {
 }
 
 /// The reap's lines in `out`, what `reset --runs` printed, in order: each of the reset's messages
-/// whole, git's words over several lines included, but for those of the reset's other steps - the
-/// close, the episode move, the log's vacuum and the graph prune - so any other word the reap says
-/// is kept, and a reap meant to say nothing reads as no line only when it says nothing.
+/// whole, git's words over several lines included, but for the four of the reset's other steps
+/// this file's rows make it print - the close's `closed unit` line, the episode move's `moved`
+/// line, the vacuum's `the log file holds` line and the graph prune's line - so any other message,
+/// the reap's or another step's, is kept, and a reap meant to say nothing reads as no line only
+/// when nothing else is said.
 fn reap_lines(out: &str) -> Vec<String> {
     let others_say = ["closed unit ", "moved ", "the log file holds ", "pruned "];
     out.split("reset --runs: ")

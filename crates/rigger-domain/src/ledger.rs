@@ -577,8 +577,8 @@ pub fn short_run_id(run_id: &str) -> String {
 }
 
 /// The branch-name prefix of an ITEM (`rigger/item/<stem>`). The run-start sweeps of the scratch
-/// root read it to leave a tree on an item branch alone: it is no unit's, whatever its directory
-/// is named.
+/// root read it to leave a tree on an item branch alone: the terminal sweep under any directory
+/// name, and the orphan sweep where the directory is a `rigger-wt-` tree's.
 pub const ITEM_BRANCHES: &str = "rigger/item/";
 
 /// A spec file path's stem, sanitized to git-ref-safe characters (spec 82, criterion 1): e.g.

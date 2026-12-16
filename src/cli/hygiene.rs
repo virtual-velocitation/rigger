@@ -984,9 +984,9 @@ fn reset_runs(loc: &StoreLocation, selection: &StoreSelection, env: &ResetEnv) -
         let boundary = superseded_edge_boundary(&events);
 
         let graph = open_graph(loc, &loc.identity()?, selection, "reset --runs")?;
-        // The probe's step lock is held until the close and the episode move return, so no `rigger
-        // run` starts against a run this reset is closing or a log it is moving rows of; the graph
-        // prune below takes no part in it.
+        // The probe's step lock is held until the close, the reap and the episode move return, so
+        // no `rigger run` starts against a run this reset is closing, an item it is deleting or a
+        // log it is moving rows of; the graph prune below takes no part in it.
         let probe = live_writer_facts(loc, selection, env, &events)?;
         // A driver holding the step lock may be the relaunched one still writing its output.
         if !probe.facts.step_lock_held && relaunch::forget_driver_output(&loc.dir)? {
