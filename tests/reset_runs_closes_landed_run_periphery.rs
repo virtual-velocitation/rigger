@@ -229,15 +229,14 @@ fn item_and_tree(root: &Path) -> (bool, bool) {
 }
 
 /// The reap's lines in `out`, what `reset --runs` printed, in order: each of the reset's messages
-/// whole, git's words over several lines included, kept when the reap says it of an item or when
-/// it is `refusal`, git's words for an item listing it refused.
-fn reap_lines(out: &str, refusal: Option<&str>) -> Vec<String> {
-    let reap_says = ["deleted the item ", "kept the item ", "judged no item, "];
+/// whole, git's words over several lines included, but for those of the reset's other steps - the
+/// close, the episode move, the log's vacuum and the graph prune - so any other word the reap says
+/// is kept, and a reap meant to say nothing reads as no line only when it says nothing.
+fn reap_lines(out: &str) -> Vec<String> {
+    let others_say = ["closed unit ", "moved ", "the log file holds ", "pruned "];
     out.split("reset --runs: ")
         .map(|says| says.trim_end_matches('\n'))
-        .filter(|says| {
-            reap_says.iter().any(|reap| says.starts_with(reap)) || Some(*says) == refusal
-        })
+        .filter(|says| !says.is_empty() && !others_say.iter().any(|other| says.starts_with(other)))
         .map(str::to_string)
         .collect()
 }
@@ -885,7 +884,7 @@ fn reset_runs_deletes_an_item_its_done_run_landed_and_keeps_every_other() {
                 true,
             ),
         };
-        let lines = reap_lines(&out, refusal.as_deref());
+        let lines = reap_lines(&out);
         let (item_there, tree_there) = item_and_tree(repo);
         assert_eq!(
             (lines, item_there, tree_there),
@@ -930,7 +929,7 @@ fn reset_runs_deletes_the_item_of_a_run_its_own_close_just_finished_and_keeps_an
         ],
     );
     assert_eq!(
-        (reap_lines(&out, None), branches, item_and_tree(root)),
+        (reap_lines(&out), branches, item_and_tree(root)),
         (
             vec![
                 item_kept_line("rigger/item/a", "no run in the log names it"),
