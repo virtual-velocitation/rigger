@@ -17,8 +17,9 @@
 # $RIGGER_RUN_BRANCH that names no commit, or one sharing no history with HEAD, exits 1.
 
 if [ -z "${1:-}" ] && [ -n "${RIGGER_RUN_BRANCH:-}" ]; then
-    # ^{commit} keeps a value spelled like an option from reading as one.
-    base=$(git merge-base HEAD "$RIGGER_RUN_BRANCH^{commit}" 2>/dev/null)
+    # ^{commit} turns a value spelled like an option into an unknown one, and merge-base's exit
+    # status, not its output, decides: `-h` prints its usage on stdout and exits non-zero.
+    base=$(git merge-base HEAD "$RIGGER_RUN_BRANCH^{commit}" 2>/dev/null) || base=
     if [ -z "$base" ]; then
         echo "error[red-before-green]: RIGGER_RUN_BRANCH='$RIGGER_RUN_BRANCH' shares no merge base with HEAD (it names no commit, or one sharing no history with HEAD), so there is no unit to check; refusing"
         exit 1
