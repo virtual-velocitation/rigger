@@ -2314,7 +2314,7 @@ pub fn current_branch(dir: &str) -> Result<Option<String>, Error> {
 // operations) and excluded from `core`. Re-exported so this module's own ~30 call
 // sites are unaffected.
 pub use crate::spawn::{
-    unit_cache_sibling, unit_scratch_slug, unit_sibling, UNIT_CACHE_PREFIX,
+    unit_cache_sibling, unit_scratch_slug, unit_sibling, ITEM_TREE_PREFIX, UNIT_CACHE_PREFIX,
     UNIT_GATE_SCRATCH_PREFIX, UNIT_REVIEW_CACHE_PREFIX, UNIT_WORKTREE_PREFIX,
 };
 
@@ -2574,9 +2574,12 @@ pub fn spawn_fence(events: &[Event], unit: &str) -> SpawnFence {
 /// every registered worktree under `root` whose branch tip is already an ancestor of
 /// `run_branch` - integrated (or never-advanced review scaffolding), so the worktree
 /// serves no in-flight unit. Unmerged branches are in-flight checkpoints and are left
-/// alone. Returns how many worktrees were removed. This is the "the loop cleans up
-/// after itself" half of Gap 14: crashed or superseded run processes leak worktrees,
-/// and integrate-time removal alone never reclaims them.
+/// alone, and so is an ITEM's tree, as the run branch's own is: a tree whose directory name
+/// starts with [`ITEM_TREE_PREFIX`], on any branch, and a tree on a branch under
+/// [`ITEM_BRANCHES`](rigger_domain::ledger::ITEM_BRANCHES), under any name. Returns how many
+/// worktrees were removed. This is the "the loop cleans up after itself" half of Gap 14:
+/// crashed or superseded run processes leak worktrees, and integrate-time removal alone never
+/// reclaims them.
 ///
 /// Removing a UNIT worktree also reclaims its sibling per-unit build cache
 /// (`cargo-target-<slug>`, Gap 19) via [`reclaim_cache_sibling`]. This is the CRASH-recovery
@@ -2668,6 +2671,10 @@ pub fn sweep_terminal_logged(
         let owners: Vec<&str> = owner_names(branch).collect();
         if under.is_none()
             || branch == run_branch
+            || branch.starts_with(rigger_domain::ledger::ITEM_BRANCHES)
+            || std::path::Path::new(d)
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with(ITEM_TREE_PREFIX))
             || owners.iter().any(|owner| live_branches.contains(*owner))
             || !is_ancestor(repo, branch, run_branch)
         {

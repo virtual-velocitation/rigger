@@ -20,6 +20,11 @@ use crate::run_at::{RunAt, RunAtMap};
 /// [`crate::worktree`] re-exports both so its own 30-odd call sites are unaffected.
 pub const UNIT_WORKTREE_PREFIX: &str = "rigger-wt-";
 
+/// Filesystem prefix of the directory name of an item's tree under the scratch root. The
+/// run-start sweeps of the scratch root leave a tree in a directory so named alone, whatever
+/// branch it is on; it is no unit's ([`UNIT_WORKTREE_PREFIX`]).
+pub const ITEM_TREE_PREFIX: &str = "rigger-item-";
+
 /// Filesystem prefix of a unit's per-unit build cache dir (`cargo-target-<slug>`), a
 /// SIBLING of its worktree under the scratch root (Gap 19). See [`UNIT_WORKTREE_PREFIX`]
 /// for why this lives here rather than in [`crate::worktree`].

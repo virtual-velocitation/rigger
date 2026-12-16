@@ -430,6 +430,7 @@ const ALLOW_LIST: &[Allowed] = &[
             "rigger run: orphan sweep: kept {path:?} - {why}",
             "rigger run: orphan sweep: removed {path:?}, and the branch g",
             "rigger run: orphan sweep: kept branch {branch} - {why}",
+            "git has the item {item} checked out there",
             "the run log's unit starts could not be read: {e}",
             "no unit start in the run log records it, so whose it is cann",
             "the run log does not say which run started it",
