@@ -9201,7 +9201,7 @@ fn a_done_run_in_a_project_with_no_repository_reclaims_nothing() {
 /// plain or a git repository, when the run starts, then it refuses as not a rigger project,
 /// creating nothing and saying nothing of gate requests; given a project with no repository, it
 /// runs, and with no unit worktree to serve it binds no gate request socket and says nothing of
-/// one.
+/// one, and with no run branch to hand over it prints no release-ready line.
 #[cfg(unix)]
 #[test]
 fn a_run_outside_a_rigger_project_refuses_and_a_project_with_no_repository_serves_no_gate_socket() {
@@ -9253,6 +9253,10 @@ fn a_run_outside_a_rigger_project_refuses_and_a_project_with_no_repository_serve
             assert!(
                 out.contains("done: every unit integrated\n"),
                 "{name}: the run is done: {out}"
+            );
+            assert!(
+                !out.contains("release-ready:") && !out.contains("gh pr create"),
+                "{name}: no repository, no run branch to hand over: {out}"
             );
             continue;
         }
