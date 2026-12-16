@@ -1,5 +1,5 @@
-//! Item-reap fixtures (spec 163): the run `rigger reset --runs` judges an item by, and the line
-//! it gives when it deletes one.
+//! Item-reap fixtures (spec 163): the run `rigger reset --runs` judges an item by, and the lines
+//! it gives when it deletes one and when it keeps one.
 
 use super::ev;
 use rigger::eventstore::Event;
@@ -40,4 +40,9 @@ pub fn item_deleted_line(item: &str, tip: &str) -> String {
          ignores in it; git branch {item} {tip} restores it until git prunes the commit, and the \
          next reset deletes a restored item again while its run reads done on that base"
     )
+}
+
+/// The whole line the reap gives when it keeps `item`, saying `why`.
+pub fn item_kept_line(item: &str, why: &str) -> String {
+    format!("kept the item {item}: {why}")
 }

@@ -33,7 +33,7 @@ use common::cli::{
     seed_run_events, with_run_store,
 };
 use common::fixtures::{
-    git_answer, git_ok, git_ok_with_identity, git_out, item_deleted_line, item_run,
+    git_answer, git_ok, git_ok_with_identity, git_out, item_deleted_line, item_kept_line, item_run,
     linked_worktree, physical, registry_entries, seed_registry, temp_git_project_with_commit,
     STEP_LOCK_REASON,
 };
@@ -857,7 +857,7 @@ fn reset_runs_deletes_an_item_its_done_run_landed_and_keeps_every_other() {
                 physical(repo)
             )]
         };
-        let kept = |why: &str| vec![format!("kept the item {ITEM}: {why}")];
+        let kept = |why: &str| vec![item_kept_line(ITEM, why)];
         // (the reap's lines, the item there, its tree there)
         let expected: (Vec<String>, bool, bool) = match (row, at) {
             _ if refused => (refusal.iter().cloned().collect(), false, false),
@@ -933,7 +933,7 @@ fn reset_runs_deletes_the_item_of_a_run_its_own_close_just_finished_and_keeps_an
         (reap_lines(&out, None), branches, item_and_tree(root)),
         (
             vec![
-                "kept the item rigger/item/a: no run in the log names it".to_string(),
+                item_kept_line("rigger/item/a", "no run in the log names it"),
                 item_deleted_line(ITEM, &tip),
             ],
             "rigger/item/a\nrigger/u/checkin".to_string(),

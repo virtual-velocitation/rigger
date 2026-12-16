@@ -2476,7 +2476,8 @@ mod tests {
     #[test]
     fn reap_items_deletes_a_landed_item_with_its_tree_and_keeps_every_other_saying_why() {
         use crate::test_support::{
-            cleanup, git_answer, git_ok, item_deleted_line, item_run, sleeper_in, wait_until,
+            cleanup, git_answer, git_ok, item_deleted_line, item_kept_line, item_run, sleeper_in,
+            wait_until,
         };
         #[derive(Clone, Copy, PartialEq)]
         enum Case {
@@ -2581,7 +2582,7 @@ mod tests {
             if let Some(c) = child.as_mut() {
                 cleanup(c);
             }
-            let kept = |why: String| vec![format!("kept the item {item}: {why}")];
+            let kept = |why: String| vec![item_kept_line(item, &why)];
             let plain_dir = || {
                 kept(format!(
                     "{tree} is there but git has not the item checked out there; git -C {desk} \
