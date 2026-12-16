@@ -4398,7 +4398,7 @@ fn item_landed(desk: &str, item: &str, events: &[Event]) -> Result<String, Strin
         .iter()
         .rev()
         .filter(|e| e.type_ == runscope::TYPE_RUN_STARTED)
-        .filter_map(|e| serde_json::from_slice::<runscope::RunStarted>(&e.data).ok())
+        .filter_map(Event::decode::<runscope::RunStarted>)
         .find(|start| ledger::item_branch(&ledger::spec_stem(&start.spec)) == item)
         .map(|start| start.run)
         .ok_or("no run in the log names it")?;
