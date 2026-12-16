@@ -159,7 +159,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::common;
-use common::fixtures::{bare_deps, conductor_fault_hold, holds_in};
+use common::fixtures::{bare_deps, conductor_fault_hold, holds_in, physical};
 use common::git::git_ok;
 
 use rigger::conductor::{
@@ -2196,7 +2196,8 @@ fn a_registered_tree_at_a_units_path_survives_the_delete_of_its_branch() {
 
         // A prior run's tree, detached, holding uncommitted work, at the unit's path.
         let cfg2 = fresh_run_cfg("true", repo.path());
-        let scratch = worktree::scratch_root_from_env(repo_s, &cfg2.workflow.defaults.workdir);
+        let scratch =
+            worktree::scratch_root_from_env(&physical(repo_s), &cfg2.workflow.defaults.workdir);
         let dir = rigger::conductor::unit_worktree_dir(&scratch, slug);
         assert!(
             !Path::new(&dir).exists(),

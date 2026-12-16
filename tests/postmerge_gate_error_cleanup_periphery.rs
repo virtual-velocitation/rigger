@@ -35,7 +35,7 @@
 
 use crate::common;
 use common::fixtures::test_spawn_host;
-use common::fixtures::workflow_cfg;
+use common::fixtures::{physical, workflow_cfg};
 use common::git::{git_ok, strand_worktree_at};
 
 use rigger::worktree::branch_exists;
@@ -116,8 +116,10 @@ impl PostmergeFixture {
         let repo = tempfile::tempdir().unwrap();
         let repo_path = init_base_repo(repo.path());
         let cfg = base_config(repo.path());
-        let scratch =
-            rigger::worktree::scratch_root_from_env(&repo_path, &cfg.workflow.defaults.workdir);
+        let scratch = rigger::worktree::scratch_root_from_env(
+            &physical(&repo_path),
+            &cfg.workflow.defaults.workdir,
+        );
         PostmergeFixture {
             dir: expected_postmerge_dir(&scratch, "unit-a", 0),
             branch: expected_postmerge_branch("unit-a", 0),

@@ -24,7 +24,9 @@ use crate::test_support::git_out;
 use crate::test_support::has_status_marker as has_status;
 use crate::test_support::holds_in;
 use crate::test_support::init_repo;
+use crate::test_support::linked_worktree;
 use crate::test_support::one_gated_stage_cfg;
+use crate::test_support::physical;
 use crate::test_support::repo_review_panel;
 use crate::test_support::run_at;
 use crate::test_support::run_at_map;
@@ -1173,7 +1175,7 @@ fn a_halted_spawns_uncommitted_tree_is_captured_as_a_wip_commit_and_named_in_the
     // branch production's own `stage_worktree` would derive for this unit, then
     // leave a real, uncommitted edit in it - never committed, exactly as an
     // aborted spawn would.
-    let scratch = crate::worktree::scratch_root_from_env(&repo_path, "");
+    let scratch = crate::worktree::scratch_root_from_env(&physical(&repo_path), "");
     let dir = unit_worktree_dir(&scratch, "u-halt");
     let halted_wt = Worktree::create(&repo_path, &dir, &unit_branch("u-halt"), &scratch).unwrap();
     std::fs::write(
@@ -1536,7 +1538,7 @@ fn a_halted_spawns_tree_git_cannot_capture_is_held_and_kept() {
 /// Leave unit `unit`'s worktree in `repo` DIRTY with `file` = `content`, as an abandoned
 /// edit would; returns the run's scratch root.
 fn dirty_unit_worktree(repo: &str, unit: &str, file: &str, content: &str) -> String {
-    let scratch = crate::worktree::scratch_root_from_env(repo, "");
+    let scratch = crate::worktree::scratch_root_from_env(&physical(repo), "");
     let dir = unit_worktree_dir(&scratch, unit);
     let wt = Worktree::create(repo, &dir, &unit_branch(unit), &scratch).unwrap();
     std::fs::write(std::path::Path::new(&dir).join(file), content).unwrap();
@@ -9701,7 +9703,7 @@ fn seed_branch_worktree(
     file: &str,
     content: &str,
 ) -> crate::worktree::Worktree {
-    let scratch = crate::worktree::scratch_root_from_env(repo, "");
+    let scratch = crate::worktree::scratch_root_from_env(&physical(repo), "");
     let dir = Path::new(&scratch).join(format!(
         "rigger-seed-{}-{}",
         sanitize_for_path(branch),
@@ -9960,7 +9962,7 @@ fn seed_lingering_worktree_on_unit_branch(
     file: &str,
     content: &str,
 ) -> (String, tempfile::TempDir) {
-    let scratch = crate::worktree::scratch_root_from_env(repo, "");
+    let scratch = crate::worktree::scratch_root_from_env(&physical(repo), "");
     std::fs::create_dir_all(&scratch).unwrap();
     let parent = tempfile::tempdir_in(&scratch).unwrap();
     // A UNIT_WORKTREE_PREFIX-named dir so the residue is realistic (it also owns a
@@ -14027,7 +14029,7 @@ fn a_lane_git_refused_stays_refused_across_a_park() {
     let impl1 = spawn_id("s", ROLE_IMPLEMENTER, 1);
     let lens0 = spawn_id("s", &lens_role("lens"), 0);
     let lens1 = spawn_id("s", &lens_role("lens"), 1);
-    let scratch = crate::worktree::scratch_root_from_env(&repo_path, "");
+    let scratch = crate::worktree::scratch_root_from_env(&physical(&repo_path), "");
     let lane0 = unit_worktree_dir(&scratch, "s");
     let lane1 = worktree::lane_name(&lane0, 1);
 
@@ -14146,7 +14148,7 @@ fn a_lane_whose_keep_fails_holds_the_run_only_when_no_lane_wins() {
         };
         let outcome = run_isolated(&spec_cfg(2), &deps);
         let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
-        let scratch = crate::worktree::scratch_root_from_env(&repo_path, "");
+        let scratch = crate::worktree::scratch_root_from_env(&physical(&repo_path), "");
         let lane_dir = worktree::lane_name(&unit_worktree_dir(&scratch, "s"), unkept);
         if wins {
             let rs = outcome.unwrap_or_else(|e| panic!("{row}: another lane settles: {e:?}"));
@@ -14265,7 +14267,7 @@ fn a_speculation_lane_fault_holds_the_run_and_keeps_the_lanes_tree() {
             1,
             "{fault:?}: no lane after the fault is spawned"
         );
-        let scratch = crate::worktree::scratch_root_from_env(&repo_path, "");
+        let scratch = crate::worktree::scratch_root_from_env(&physical(&repo_path), "");
         assert!(
             Path::new(&unit_worktree_dir(&scratch, "s"))
                 .join("feature.rs")
@@ -19426,7 +19428,7 @@ fn assert_a_live_review_crash_reruns_the_review_uncharged(case: ReviewCrash) {
         "the rerun reviews the committed work again; the implementer is not respawned"
     );
     if in_repo {
-        let scratch = crate::worktree::scratch_root_from_env(&repo_path, "");
+        let scratch = crate::worktree::scratch_root_from_env(&physical(&repo_path), "");
         let worktree = unit_worktree_dir(&scratch, unit);
         assert!(
             !std::path::Path::new(&worktree).exists(),
@@ -21995,7 +21997,7 @@ fn two_unit_gate_runs() -> (tempfile::TempDir, RecordingRunner, String) {
         ..stub_deps(&store, &driver, Vec::new())
     };
     run_isolated(&cfg, &deps).unwrap();
-    let scratch = crate::worktree::scratch_root_from_env(&repo_path, "");
+    let scratch = crate::worktree::scratch_root_from_env(&physical(&repo_path), "");
     (repo, runner, scratch)
 }
 
@@ -22092,7 +22094,7 @@ fn a_gate_round_never_creates_the_gate_scratch_root() {
     // post-hoc filesystem check pass vacuously.
     let repo = temp_git_project_with_commit();
     let repo_path = repo.path().to_str().unwrap().to_string();
-    let scratch = crate::worktree::scratch_root_from_env(&repo_path, "");
+    let scratch = crate::worktree::scratch_root_from_env(&physical(&repo_path), "");
     let want = crate::worktree::unit_sibling(
         &unit_worktree_dir(&scratch, "implement-like"),
         crate::worktree::UNIT_GATE_SCRATCH_PREFIX,
@@ -22166,10 +22168,11 @@ type RecordedEnvs = Vec<Vec<(String, String)>>;
 /// ONE BUILD-ENVIRONMENT AUTHORITY: a unit's gate build and its implementer's spawn both
 /// carry exactly what the workflow's `build.env` declares, each over the unit's own cache
 /// (the gate's site cache is its per-unit target, the spawn's its unit sibling - one
-/// directory), and nothing when nothing is declared.
+/// directory), followed by the run's branch as `RIGGER_RUN_BRANCH`, and only that branch when
+/// nothing is declared.
 #[test]
 fn one_build_environment_authority_reaches_both_a_gate_build_and_an_agent_spawn() {
-    fn run_once(build: config::BuildConfig) -> (RecordedEnvs, RecordedEnvs, String) {
+    fn run_once(build: config::BuildConfig) -> (RecordedEnvs, RecordedEnvs, String, String) {
         let repo = temp_git_project_with_commit();
         let repo_path = repo.path().to_str().unwrap().to_string();
         let mut cfg = Config::default();
@@ -22189,9 +22192,10 @@ fn one_build_environment_authority_reaches_both_a_gate_build_and_an_agent_spawn(
         let store = Store::open(":memory:").unwrap();
         let driver = EnvRecordingDriver::new();
         let runner = RecordingRunner::new(&[]);
+        let branch = branch_of(&repo_path).expect("the repository holds a branch");
         let deps = Deps {
             gates: &runner,
-            run_branch: branch_of(&repo_path),
+            run_branch: Some(branch.clone()),
             repo: repo_path.clone(),
             ..stub_deps(&store, &driver, Vec::new())
         };
@@ -22199,14 +22203,20 @@ fn one_build_environment_authority_reaches_both_a_gate_build_and_an_agent_spawn(
         // "solo"'s own per-unit cache: the SAME single-source derivation
         // `run_gates`/`unit_cache_sibling` uses, so this test can never silently drift
         // from the real one `spawn_env` must match.
-        let scratch = crate::worktree::scratch_root_from_env(&repo_path, "");
+        let scratch = crate::worktree::scratch_root_from_env(&physical(&repo_path), "");
         let target = crate::worktree::unit_cache_sibling(&unit_worktree_dir(&scratch, "solo"))
             .expect("a unit worktree dir must derive a cache sibling");
-        (snapshot(&runner.build_envs), snapshot(&driver.envs), target)
+        (
+            snapshot(&runner.build_envs),
+            snapshot(&driver.envs),
+            target,
+            branch,
+        )
     }
 
     // Each row: why, the declaration, `build.jobs`, whether `B` lands over the unit's cache,
-    // then the other pairs every gate build and every spawn carries after it.
+    // then the other declared pairs every gate build and every spawn carries after it, before
+    // the run's branch.
     type Row<'a> = (
         &'a str,
         &'a [(&'a str, &'a str)],
@@ -22232,7 +22242,7 @@ fn one_build_environment_authority_reaches_both_a_gate_build_and_an_agent_spawn(
         ),
     ];
     for (why, declared, jobs, b_over_cache, others) in rows {
-        let (gate_envs, spawn_envs, target) = run_once(build_declaring(declared, jobs));
+        let (gate_envs, spawn_envs, target, branch) = run_once(build_declaring(declared, jobs));
         let want: Vec<(String, String)> = b_over_cache
             .then(|| ("B".to_string(), format!("{target}/x")))
             .into_iter()
@@ -22241,6 +22251,7 @@ fn one_build_environment_authority_reaches_both_a_gate_build_and_an_agent_spawn(
                     .iter()
                     .map(|(name, value)| (name.to_string(), value.to_string())),
             )
+            .chain([(crate::spawn::RUN_BRANCH_ENV.to_string(), branch)])
             .collect();
         assert!(!gate_envs.is_empty(), "{why}: the gate must have run");
         assert_eq!(
@@ -22425,69 +22436,174 @@ impl AgentDriver for IdEnvRecordingDriver {
     }
 }
 
+/// The run base and the run's branch reach an agent the way they reach a gate: through
+/// `build_env`, the one build-environment authority every spawn's and every gate's environment
+/// is built from. A run whose `RunStarted` carries a `base_tip` hands `RIGGER_RUN_BASE` set to
+/// it to the implementer, the check-in stage's agent and every gate; a run with an empty
+/// `base_tip` hands it to none of them. A run in a repository naming its branch
+/// ([`Deps::run_branch`]) hands `RIGGER_RUN_BRANCH` set to that branch to the same spawns and
+/// every gate; a run with no repository names none and hands it to none of them. [`gate_once`]
+/// hands a gate the branch it is handed, and nothing for `""`. Each row reads the variables
+/// from the environments the entry recorded, never the test process's own.
 #[test]
 fn every_spawn_and_every_gate_carries_the_run_base_from_the_one_build_environment() {
-    // The run base reaches an agent the way it reaches a gate: through `build_env`, the
-    // one build-environment authority every spawn's and every gate's environment is built
-    // from. A run whose `RunStarted` carries a `base_tip` hands `RIGGER_RUN_BASE` set to
-    // it to the implementer, the check-in stage's agent and every gate; a run with an
-    // empty `base_tip` hands it to none of them.
+    /// Which entry runs the row's gates and spawns: a whole run, or [`gate_once`] alone.
+    #[derive(Clone, Copy, Debug)]
+    enum Entry {
+        Run,
+        GateOnce,
+    }
+    struct Case {
+        why: &'static str,
+        entry: Entry,
+        base_tip: &'static str,
+        want_base: Option<&'static str>,
+        /// Whether the row runs in a temporary repository.
+        repo: bool,
+        /// Whether the entry is handed that repository's branch as the run's branch, which
+        /// every gate and spawn must then carry; otherwise it is handed none and they carry none.
+        branch: bool,
+    }
+    let cases = [
+        Case {
+            why: "a run with no repository that recorded a base",
+            entry: Entry::Run,
+            base_tip: "base-sha",
+            want_base: Some("base-sha"),
+            repo: false,
+            branch: false,
+        },
+        Case {
+            why: "a run with no repository that recorded no base",
+            entry: Entry::Run,
+            base_tip: "",
+            want_base: None,
+            repo: false,
+            branch: false,
+        },
+        Case {
+            why: "a run in a repository on its branch",
+            entry: Entry::Run,
+            base_tip: "base-sha",
+            want_base: Some("base-sha"),
+            repo: true,
+            branch: true,
+        },
+        Case {
+            why: "gate_once handed a branch",
+            entry: Entry::GateOnce,
+            base_tip: "base-sha",
+            want_base: Some("base-sha"),
+            repo: true,
+            branch: true,
+        },
+        Case {
+            why: "gate_once handed no branch",
+            entry: Entry::GateOnce,
+            base_tip: "base-sha",
+            want_base: Some("base-sha"),
+            repo: true,
+            branch: false,
+        },
+    ];
     let criterion = "the slice lands";
-    for (base_tip, want) in [("base-sha", Some("base-sha")), ("", None)] {
+    let var = |env: &[(String, String)], name: &str| {
+        env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone())
+    };
+    for case in cases {
+        let why = case.why;
+        let repo = case.repo.then(temp_git_project_with_commit);
+        let repo_path = repo
+            .as_ref()
+            .map(|r| r.path().to_str().unwrap().to_string())
+            .unwrap_or_default();
+        let branch = case
+            .branch
+            .then(|| branch_of(&repo_path).expect("the repository holds a branch"));
         let cfg = fan_out_checkin_cfg("unit-check", "sweep");
-        let st = Store::open(":memory:").unwrap();
-        st.append(
-            STREAM,
-            ExpectedRevision::Any,
-            &[Event::new(
-                crate::run::TYPE_RUN_STARTED,
-                serde_json::to_vec(&json!({
-                    "run": "run-base-fixture",
-                    "criteria": [criterion],
-                    "base_tip": base_tip,
-                }))
-                .unwrap(),
-            )],
-        )
-        .unwrap();
-        let driver = IdEnvRecordingDriver {
-            spawns: Mutex::new(Vec::new()),
-        };
         let runner = RecordingRunner::new(&[]);
-        let deps = Deps {
-            gates: &runner,
-            ..stub_deps(&st, &driver, vec![criterion.to_string()])
+        let spawns: Vec<IdEnv> = match case.entry {
+            Entry::Run => {
+                let st = Store::open(":memory:").unwrap();
+                st.append(
+                    STREAM,
+                    ExpectedRevision::Any,
+                    &[Event::new(
+                        crate::run::TYPE_RUN_STARTED,
+                        serde_json::to_vec(&json!({
+                            "run": "run-base-fixture",
+                            "criteria": [criterion],
+                            "base_tip": case.base_tip,
+                        }))
+                        .unwrap(),
+                    )],
+                )
+                .unwrap();
+                let driver = IdEnvRecordingDriver {
+                    spawns: Mutex::new(Vec::new()),
+                };
+                let deps = Deps {
+                    gates: &runner,
+                    repo: repo_path.clone(),
+                    run_branch: branch.clone(),
+                    ..stub_deps(&st, &driver, vec![criterion.to_string()])
+                };
+                let rs = run_isolated(&cfg, &deps).unwrap();
+                assert_eq!(
+                    rs.units["checkin"].status,
+                    ledger::Status::Integrated,
+                    "{why}"
+                );
+                let spawns = snapshot(&driver.spawns);
+                let implementer = spawn_id(&unit_slug(1, criterion), ROLE_IMPLEMENTER, 0);
+                let checkin = spawn_id("checkin", ROLE_IMPLEMENTER, 0);
+                [implementer, checkin]
+                    .iter()
+                    .map(|id| {
+                        spawns
+                            .iter()
+                            .find(|(spawned, _)| spawned == id)
+                            .cloned()
+                            .unwrap_or_else(|| panic!("{why}: {id} must have spawned: {spawns:?}"))
+                    })
+                    .collect()
+            }
+            Entry::GateOnce => {
+                let taxonomy = cfg.workflow.failure_taxonomy().unwrap();
+                let run = gate_once(
+                    &cfg,
+                    &runner,
+                    &taxonomy,
+                    &repo_path,
+                    &repo_path,
+                    "sweep",
+                    case.base_tip,
+                    branch.as_deref().unwrap_or(""),
+                )
+                .unwrap();
+                assert!(run.pass, "{why}: the gate passes: {}", run.evidence);
+                assert_eq!(snapshot(&runner.calls), vec!["sweep".to_string()], "{why}");
+                Vec::new()
+            }
         };
-        let rs = run_isolated(&cfg, &deps).unwrap();
-        assert_eq!(rs.units["checkin"].status, ledger::Status::Integrated);
-        let run_base = |env: &[(String, String)]| {
-            env.iter()
-                .find(|(k, _)| k == crate::spawn::RUN_BASE_ENV)
-                .map(|(_, v)| v.clone())
-        };
-        let spawns = snapshot(&driver.spawns);
-        let implementer = spawn_id(&unit_slug(1, criterion), ROLE_IMPLEMENTER, 0);
-        let checkin = spawn_id("checkin", ROLE_IMPLEMENTER, 0);
-        for id in [&implementer, &checkin] {
-            let (_, env) = spawns
-                .iter()
-                .find(|(spawned, _)| spawned == id)
-                .unwrap_or_else(|| panic!("{id} must have spawned: {spawns:?}"));
-            assert_eq!(
-                run_base(env).as_deref(),
-                want,
-                "base_tip {base_tip:?}: spawn {id} must carry the run base exactly when \
-                 the run recorded one: {env:?}"
-            );
-        }
         let gate_envs = snapshot(&runner.build_envs);
-        assert!(!gate_envs.is_empty(), "the gates must have run");
-        for env in &gate_envs {
+        assert!(!gate_envs.is_empty(), "{why}: the gates must have run");
+        let recorded = spawns
+            .iter()
+            .map(|(id, env)| (format!("spawn {id}"), env))
+            .chain(gate_envs.iter().map(|env| ("a gate".to_string(), env)));
+        for (who, env) in recorded {
             assert_eq!(
-                run_base(env).as_deref(),
-                want,
-                "base_tip {base_tip:?}: every gate must carry the run base exactly when \
-                 the run recorded one: {env:?}"
+                var(env, crate::spawn::RUN_BASE_ENV).as_deref(),
+                case.want_base,
+                "{why}: {who} must carry the run base exactly when the run recorded one: \
+                 {env:?}"
+            );
+            assert_eq!(
+                var(env, crate::spawn::RUN_BRANCH_ENV),
+                branch,
+                "{why}: {who} must carry the run's branch exactly when it is handed one: \
+                 {env:?}"
             );
         }
     }
@@ -22703,7 +22819,7 @@ fn a_units_per_unit_cache_is_reclaimed_when_its_worktree_is_removed() {
     };
     run_isolated(&cfg, &deps).unwrap();
 
-    let scratch = crate::worktree::scratch_root_from_env(&repo_path, "");
+    let scratch = crate::worktree::scratch_root_from_env(&physical(&repo_path), "");
     let worktree = unit_worktree_dir(&scratch, "solo");
     let cache = crate::worktree::unit_cache_sibling(&worktree).unwrap();
     // The gate really built into the per-unit cache (guards against a vacuous pass where
@@ -22772,7 +22888,7 @@ fn a_units_worktree_cache_and_branch_are_all_reclaimed_on_a_successful_integrate
         "the review panel must actually have run, or this test proves nothing about any_parked"
     );
 
-    let scratch = crate::worktree::scratch_root_from_env(&repo_path, "");
+    let scratch = crate::worktree::scratch_root_from_env(&physical(&repo_path), "");
     let worktree = unit_worktree_dir(&scratch, "s");
     let cache = crate::worktree::unit_cache_sibling(&worktree).unwrap();
     assert!(
@@ -22850,7 +22966,7 @@ fn a_units_worktree_is_reclaimed_but_its_branch_survives_a_terminal_escalation()
         "the implementer must actually have been spawned, or this test proves nothing"
     );
 
-    let scratch = crate::worktree::scratch_root_from_env(&repo_path, "");
+    let scratch = crate::worktree::scratch_root_from_env(&physical(&repo_path), "");
     let worktree = unit_worktree_dir(&scratch, "s");
     assert!(
         !std::path::Path::new(&worktree).exists(),
@@ -22929,7 +23045,7 @@ fn unit_branch_tip(repo: &str, unit: &str) -> String {
 /// handed-out tip: the implementer's own commit, never rewound or re-created out from under
 /// the parked agent. Returns the worktree dir.
 fn assert_unit_worktree_at(repo: &str, unit: &str, tip: &str, what: &str) -> String {
-    let scratch = crate::worktree::scratch_root_from_env(repo, "");
+    let scratch = crate::worktree::scratch_root_from_env(&physical(repo), "");
     let worktree = unit_worktree_dir(&scratch, unit);
     assert!(Path::new(&worktree).exists(), "{what}: {worktree}");
     assert!(
@@ -23069,7 +23185,7 @@ fn a_second_step_restores_a_still_parked_units_worktree_deleted_out_of_band() {
     };
     // FIRST process: the adjudicator parks.
     run_isolated(&cfg, &deps).unwrap();
-    let scratch = crate::worktree::scratch_root_from_env(&repo_path, "");
+    let scratch = crate::worktree::scratch_root_from_env(&physical(&repo_path), "");
     let worktree = unit_worktree_dir(&scratch, "solo");
     assert!(
         Path::new(&worktree).exists(),
@@ -23158,7 +23274,7 @@ fn verified_worktree_sha_is_stamped_after_a_gate_side_deletion_is_restored() {
         runner.calls()
     );
 
-    let scratch = crate::worktree::scratch_root_from_env(&repo_path, "");
+    let scratch = crate::worktree::scratch_root_from_env(&physical(&repo_path), "");
     let worktree = unit_worktree_dir(&scratch, "solo");
     let restored_sha = worktree::head_sha_of(&worktree);
     assert_eq!(
@@ -24678,7 +24794,7 @@ fn a_resumed_reviewed_units_genuine_unresolved_conflict_reaches_the_idempotent_m
     // started and unresolved, so `run()`'s very first `stage_worktree` call for "s" ADOPTS
     // this exact state rather than a fresh checkout `commit_on_unit_branch`'s temp-dir/
     // remove shape would give it.
-    let scratch = crate::worktree::scratch_root_from_env(&repo_path, "");
+    let scratch = crate::worktree::scratch_root_from_env(&physical(&repo_path), "");
     let dir = unit_worktree_dir(&scratch, "s");
     let unit_wt =
         crate::worktree::Worktree::create(&repo_path, &dir, &unit_branch("s"), &scratch).unwrap();
@@ -25072,7 +25188,7 @@ fn speculation_lenses_restore_a_gate_deleted_worktree_without_racing_and_stamp_t
     );
 
     // Candidate 0 uses the CANONICAL unit worktree dir/branch.
-    let scratch = crate::worktree::scratch_root_from_env(&repo_path, "");
+    let scratch = crate::worktree::scratch_root_from_env(&physical(&repo_path), "");
     let worktree = unit_worktree_dir(&scratch, "s");
     let restored_sha = worktree::head_sha_of(&worktree);
     assert_eq!(
@@ -25306,7 +25422,7 @@ fn a_parked_lens_keeps_the_unit_worktree_beside_a_genuine_sibling_crash() {
     // parked - answered by `run_stage`'s `any_parked` signal, threaded through
     // `run_single_stage` into `review_unit`'s lens tier, read apart from whichever
     // single Result `run_single_stage` propagates.
-    let scratch = crate::worktree::scratch_root_from_env(&repo_path, "");
+    let scratch = crate::worktree::scratch_root_from_env(&physical(&repo_path), "");
     let worktree = unit_worktree_dir(&scratch, "solo");
     assert!(
         std::path::Path::new(&worktree).exists(),
@@ -26062,7 +26178,7 @@ fn run_gates_derives_and_injects_the_review_worktrees_store_fence() {
     // worktree `run_fan_out_stage` created, via the SAME single-source
     // `Throwaway::REVIEW.dir_and_branch` + `review_fence_sibling` derivation the production code
     // path uses (conductor.rs's `review_only_worktree` / `gate::STORE_FENCE_SUFFIX`).
-    let scratch = crate::worktree::scratch_root_from_env(&repo_path, "");
+    let scratch = crate::worktree::scratch_root_from_env(&physical(&repo_path), "");
     let review_dir = Throwaway::REVIEW.dir_and_branch(&scratch, "review", 0).0;
     let want_fence = crate::worktree::review_fence_sibling(&review_dir)
         .expect("a review worktree dir must derive a fence sibling");
@@ -26127,14 +26243,23 @@ fn shared_build_cache_pair(root: &str) -> (String, String) {
 }
 
 /// Spec 155, THE SCRATCH ROOT HAS ONE HOME: for each row's `defaults.workdir` and repo,
-/// [`scratch_root_of`] answers the root `scratch_root_from_env` resolves for them, and
-/// [`shared_build_cache_paths_of`] answers the shared build cache's pair under that same root.
-/// Spec 155, THE SITES READ THE HOME: a run whose repo is the row's resolves the same root
-/// through [`RunCtx::scratch_root`]. Each of the three creates the root it answers, as each site
-/// that places a directory under it relies on: the row's root with `RIGGER_TMPDIR` unset is
-/// removed before each runs, so one that only names the root fails. The repo is a directory
-/// inside one temporary directory, so the relative row's root (`<repo>/../scratch`) lands beside
-/// it; the absolute rows name a second one.
+/// [`scratch_root_of`] answers the root `scratch_root_from_env` resolves for the key
+/// [`scratch_key`] answers for the repo, and [`shared_build_cache_paths_of`] answers the shared
+/// build cache's pair under that same root. Spec 155, THE SITES READ THE HOME: a run whose repo
+/// is the row's resolves the same root through [`RunCtx::scratch_root`]. Each of the three
+/// creates the root it answers, as each site that places a directory under it relies on: the
+/// row's root with `RIGGER_TMPDIR` unset is removed before each runs, so one that only names the
+/// root fails. The repo is a directory inside one temporary directory, so the relative row's root
+/// (`<repo>/../scratch`) lands beside it; the absolute rows name a second one.
+///
+/// Spec 162, THE SCRATCH ROOT IS KEYED ON THE MAIN CHECKOUT: `keyed` is what [`scratch_key`]
+/// answers, read with no scratch-root variable. A linked worktree, in a child of one temporary
+/// directory, keys on its main checkout's physical top, in a child of another, so
+/// `<repo>/../scratch` and `<keyed>/../scratch` differ. A directory below the main checkout's top
+/// keys on itself as spelled. A repository git refuses (a `.git` file naming a git directory that
+/// does not exist) answers exactly scratch_key's line over git's own refusal, which carries what
+/// git itself prints when it runs that refusal's command there, and keys on the repo as spelled. The rows assume no git ceiling hides the temporary
+/// directories.
 #[test]
 fn the_scratch_root_has_one_home() {
     let parent = tempfile::tempdir().unwrap();
@@ -26143,16 +26268,103 @@ fn the_scratch_root_has_one_home() {
     let repo = repo.to_str().unwrap().to_string();
     let elsewhere = tempfile::tempdir().unwrap();
     let absolute = elsewhere.path().to_str().unwrap().to_string();
-    let rows: [(&str, &str, &str); 3] = [
-        ("a workdir relative to the repo", "../scratch", &repo),
-        ("an absolute workdir", &absolute, &repo),
-        ("an absolute workdir with no repo", &absolute, ""),
+    let main_parent = tempfile::tempdir().unwrap();
+    let main = main_parent.path().join("main");
+    std::fs::create_dir(&main).unwrap();
+    init_repo(&main);
+    let main_top = rigger_worktree_git::discover::discover(&main)
+        .unwrap()
+        .unwrap()
+        .toplevel
+        .to_string_lossy()
+        .into_owned();
+    let below = main.join("below");
+    std::fs::create_dir(&below).unwrap();
+    let below = below.to_str().unwrap().to_string();
+    let linked_parent = tempfile::tempdir().unwrap();
+    let linked = linked_worktree(&main, linked_parent.path().join("linked"));
+    let linked = linked.to_str().unwrap().to_string();
+    let broken_parent = tempfile::tempdir().unwrap();
+    let broken = broken_parent.path().join("broken");
+    std::fs::create_dir(&broken).unwrap();
+    let gone = broken_parent.path().join("gone");
+    std::fs::write(broken.join(".git"), format!("gitdir: {}\n", gone.display())).unwrap();
+    let broken = broken.to_str().unwrap().to_string();
+    // git's own refusal of discover's command there, as git words it, so no row pins git's text.
+    let refused = rigger_process::subprocess::git_in(&broken)
+        .unwrap()
+        .args([
+            "rev-parse",
+            "--show-toplevel",
+            "--absolute-git-dir",
+            "--git-common-dir",
+            "--show-prefix",
+        ])
+        .output()
+        .unwrap();
+    assert!(!refused.status.success(), "git refuses {broken}");
+    let refused = String::from_utf8_lossy(&refused.stderr).trim().to_owned();
+    assert!(!refused.is_empty(), "git's refusal of {broken} says why");
+    let rows: [(&str, &str, &str, Result<&str, &str>); 6] = [
+        (
+            "a workdir relative to the repo",
+            "../scratch",
+            &repo,
+            Ok(&repo),
+        ),
+        ("an absolute workdir", &absolute, &repo, Ok(&repo)),
+        ("an absolute workdir with no repo", &absolute, "", Ok("")),
+        (
+            "a linked worktree keys on its main checkout",
+            "../scratch",
+            &linked,
+            Ok(&main_top),
+        ),
+        (
+            "a directory below a worktree's top keys on itself as spelled",
+            "../scratch",
+            &below,
+            Ok(&below),
+        ),
+        (
+            "a repository git refuses keys on the repo as spelled",
+            "../scratch",
+            &broken,
+            Err(&refused),
+        ),
     ];
-    for (case, workdir, repo) in rows {
+    for (case, workdir, repo, keyed) in rows {
+        let key = match keyed {
+            Ok(keyed) => {
+                assert_eq!(
+                    scratch_key(repo),
+                    Ok(keyed.to_string()),
+                    "{case}: scratch_key answers the key"
+                );
+                keyed
+            }
+            Err(words) => {
+                let refusal =
+                    rigger_worktree_git::discover::discover(Path::new(repo)).expect_err(case);
+                assert!(
+                    refusal.contains(words),
+                    "{case}: git's refusal carries {words:?}: {refusal}"
+                );
+                assert_eq!(
+                    scratch_key(repo),
+                    Err(format!(
+                        "rigger: the scratch root of {repo} keys on that spelling, as git refuses \
+                         it: {refusal}"
+                    )),
+                    "{case}: scratch_key's line names {repo} and git's refusal"
+                );
+                repo
+            }
+        };
         let mut cfg = Config::default();
         cfg.workflow.defaults.workdir = workdir.to_string();
         // Inside this test's temporary directories, so removing it touches nothing else.
-        let own = crate::worktree::scratch_root_path_with(repo, workdir, None, None, None);
+        let own = crate::worktree::scratch_root_path_with(key, workdir, None, None, None);
         let removed = || {
             let _ = std::fs::remove_dir(&own);
             assert!(!Path::new(&own).exists(), "{case}: {own} is removed");
@@ -26163,7 +26375,7 @@ fn the_scratch_root_has_one_home() {
             Path::new(&root_of).is_dir(),
             "{case}: scratch_root_of creates the root it answers"
         );
-        let root = crate::worktree::scratch_root_from_env(repo, workdir);
+        let root = crate::worktree::scratch_root_from_env(key, workdir);
         assert_eq!(
             root_of, root,
             "{case}: scratch_root_of answers scratch_root_from_env's root"
@@ -26244,7 +26456,7 @@ fn standalone_review_run(
 /// disk (`why`) and still REGISTERED with git.
 fn assert_review_worktree_kept(repo: &tempfile::TempDir, why: &str) {
     let repo_path = repo.path().to_str().unwrap();
-    let scratch = crate::worktree::scratch_root_from_env(repo_path, "");
+    let scratch = crate::worktree::scratch_root_from_env(&physical(repo_path), "");
     let (dir, branch) = Throwaway::REVIEW.dir_and_branch(&scratch, "review", 0);
     assert!(Path::new(&dir).exists(), "{why}: {dir}");
     assert!(
@@ -27108,7 +27320,8 @@ fn the_gate_evidence_block_lists_only_the_units_gates_on_the_commit_under_review
 /// build cache hands no spawn a cache, and no reviewer's prompt names one. Each `(agent, caches,
 /// discipline, cache sentence)` row reads as: the agent spawns once per entry of `caches`, in
 /// order, each spawn's environment carrying `B` over its entry's sibling of the scratch root
-/// (no `B` when the entry is `None`) followed by the row's other declared pairs, its request
+/// (no `B` when the entry is `None`) followed by the row's other declared pairs and then the
+/// run's branch as `RIGGER_RUN_BRANCH`, its request
 /// building into that sibling, and each spawn's prompt carrying [`REVIEWER_DISCIPLINE`]
 /// `discipline` times and [`REVIEWER_BUILD_CACHE`] `cache sentence` times, always right after
 /// the discipline.
@@ -27252,13 +27465,14 @@ fn each_spawn_builds_into_the_cache_its_tree_carries_and_a_tree_with_no_unit_sib
         let (mut cfg, driver) = setup();
         cfg.workflow.build = build_declaring(declared, 3);
         let st = Store::open(":memory:").unwrap();
+        let branch = branch_of(&repo_path).expect("the repository holds a branch");
         let deps = Deps {
-            run_branch: branch_of(&repo_path),
+            run_branch: Some(branch.clone()),
             repo: repo_path.clone(),
             ..stub_deps(&st, &driver, Vec::new())
         };
         run_isolated(&cfg, &deps).unwrap();
-        let scratch = crate::worktree::scratch_root_from_env(&repo_path, "");
+        let scratch = crate::worktree::scratch_root_from_env(&physical(&repo_path), "");
         let told = |prompt: &String| {
             (
                 prompt.matches(REVIEWER_DISCIPLINE).count(),
@@ -27293,6 +27507,10 @@ fn each_spawn_builds_into_the_cache_its_tree_carries_and_a_tree_with_no_unit_sib
                                         .chain(others.iter().map(|(name, value)| {
                                             (name.to_string(), value.to_string())
                                         }))
+                                        .chain([(
+                                            crate::spawn::RUN_BRANCH_ENV.to_string(),
+                                            branch.clone(),
+                                        )])
                                         .collect();
                                 (env, at)
                             })
@@ -30265,10 +30483,11 @@ impl AgentDriver for DetourDriver {
     }
 }
 
-/// A gate verdict is replayed only when every input the gate reads is unchanged, and a
-/// gate may read commit history (red-before-green walks it; the content gates diff from
-/// the run-branch ref): GIVEN attempt 1 reproduces attempt 0's tree through a different
-/// history, WHEN its gate runs, THEN the digests differ and the gate runs again.
+/// A gate verdict may be replayed only when every input the gate reads is unchanged, and a gate
+/// may read commit history (red-before-green walks it; the content gates diff from the
+/// run-branch ref); one input the address does not cover is the run's branch: GIVEN attempt 1
+/// reproduces attempt 0's tree through a different history, WHEN its gate runs, THEN the digests
+/// differ and the gate runs again.
 #[test]
 fn an_identical_tree_reached_through_different_history_is_not_replayed() {
     let repo = temp_git_project_with_commit();
@@ -34751,8 +34970,8 @@ fn the_post_merge_re_gate_runs_in_its_own_scratch_worktree_never_the_repo() {
     }
 
     let seen = std::fs::read_to_string(&log).unwrap();
-    let repo_physical = std::fs::canonicalize(&repo_path).unwrap();
-    let scratch = crate::worktree::scratch_root_from_env(&repo_path, "");
+    let repo_physical = physical(&repo_path);
+    let scratch = crate::worktree::scratch_root_from_env(&repo_physical, "");
     let gate_scratch_roots: HashSet<String> = ["unit-a", "unit-b"]
         .iter()
         .map(|u| {
@@ -34787,8 +35006,7 @@ fn the_post_merge_re_gate_runs_in_its_own_scratch_worktree_never_the_repo() {
         // No gate run - pre-merge OR post-merge - may ever use the operator's own
         // checkout as its cwd, or see its untracked file.
         assert_ne!(
-            cwd,
-            repo_physical.to_str().unwrap(),
+            cwd, repo_physical,
             "no gate run may use the operator's own checkout as its cwd; log:\n{seen}"
         );
         assert_eq!(
@@ -34983,7 +35201,7 @@ fn a_passing_post_merge_re_gate_reclaims_the_gate_scratch_root_its_fallback_name
          once; gate runs:\n{seen}"
     );
 
-    let scratch = crate::worktree::scratch_root_from_env(&repo_path, "");
+    let scratch = crate::worktree::scratch_root_from_env(&physical(&repo_path), "");
     let unit_dir = unit_worktree_dir(&scratch, "gsr");
     let gate_root =
         crate::worktree::unit_sibling(&unit_dir, crate::worktree::UNIT_GATE_SCRATCH_PREFIX)
@@ -35069,7 +35287,7 @@ fn assert_a_replayed_post_merge_pass_reclaims_the_gate_scratch_root() {
     let out = run_git(&repo_path, &["merge", "--ff-only", &lane_branch]);
     assert!(out.status.success(), "test setup: fast-forward: {out:?}");
 
-    let scratch = crate::worktree::scratch_root_from_env(&repo_path, "");
+    let scratch = crate::worktree::scratch_root_from_env(&physical(&repo_path), "");
     let gate_root = crate::worktree::unit_sibling(
         &unit_worktree_dir(&scratch, unit),
         crate::worktree::UNIT_GATE_SCRATCH_PREFIX,
@@ -35207,7 +35425,7 @@ fn assert_postmerge_err_reaps_its_branch(
         repo: repo.to_string(),
         ..stub_deps(store, &driver, Vec::new())
     };
-    let scratch = crate::worktree::scratch_root_from_env(repo, "");
+    let scratch = crate::worktree::scratch_root_from_env(&physical(repo), "");
     let (pm_dir, pm_branch) = Throwaway::POSTMERGE.dir_and_branch(&scratch, "unit-a", 0);
     prepare(&pm_dir);
     assert!(run_isolated(&cfg, &deps).is_err(), "{why}");
@@ -35343,7 +35561,7 @@ fn a_transient_tree_a_person_locked_is_kept_with_a_line_naming_it() {
             driver.locked.load(Ordering::SeqCst),
             "premise: the lens locked its tree"
         );
-        let scratch = crate::worktree::scratch_root_from_env(&repo_path, "");
+        let scratch = crate::worktree::scratch_root_from_env(&physical(&repo_path), "");
         let (dir, _) = Throwaway::REVIEW.dir_and_branch(&scratch, "review", 0);
         (repo, vec![dir])
     }
@@ -35375,7 +35593,7 @@ fn a_transient_tree_a_person_locked_is_kept_with_a_line_naming_it() {
             driver.locked.load(Ordering::SeqCst),
             "premise: the adversary locked its tree"
         );
-        let scratch = crate::worktree::scratch_root_from_env(&repo_path, "");
+        let scratch = crate::worktree::scratch_root_from_env(&physical(&repo_path), "");
         let (dir, _) = Throwaway::REVIEW.dir_and_branch(&scratch, "plan-critique", 0);
         (repo, vec![dir])
     }
@@ -35420,7 +35638,7 @@ fn a_transient_tree_a_person_locked_is_kept_with_a_line_naming_it() {
             ..stub_deps(&store, &driver, Vec::new())
         };
         let _ = run_isolated(&cfg, &deps);
-        let scratch = crate::worktree::scratch_root_from_env(&repo_path, "");
+        let scratch = crate::worktree::scratch_root_from_env(&physical(&repo_path), "");
         let left: Vec<String> = std::fs::read_dir(&scratch)
             .unwrap()
             .filter_map(|e| e.ok()?.file_name().into_string().ok())
@@ -35966,7 +36184,8 @@ fn a_lifecycle_git_fault_halts_with_no_lesson_and_holds_the_run() {
         /// the quarantine is recorded is refused.
         QuarantinedDelete,
     }
-    // Each row: the step git refuses, and the text of the refusal the halt names.
+    // Each row: the step git refuses, and rigger's own text the halt names for it (the git command
+    // it ran, or its own line), never git's wording, which differs between git versions.
     let cases = [
         (
             Step::Make,
@@ -35977,20 +36196,23 @@ fn a_lifecycle_git_fault_halts_with_no_lesson_and_holds_the_run() {
             "a worktree git marks `locked` is registered at",
         ),
         (Step::Discard, "branch -D"),
-        (Step::SeedBranch, "exists; cannot create"),
+        (Step::SeedBranch, "branch rigger/postmerge/unit-a-0"),
         (Step::Checkpoint, "add -A"),
         (Step::Land, "merge --ff-only"),
         (Step::BranchReset, "reset --hard"),
-        (Step::BranchTip, "unknown revision"),
-        (Step::BranchDelete, "cannot delete branch"),
-        (Step::QuarantinedDelete, "cannot delete branch"),
+        (
+            Step::BranchTip,
+            "rev-parse refs/heads/rigger/orphaned/unit-old-gone",
+        ),
+        (Step::BranchDelete, "branch -D rigger/u/unit-a"),
+        (Step::QuarantinedDelete, "branch -D rigger/u/unit-a"),
     ];
     for (step, refusal) in cases {
         let repo = temp_git_project_with_commit();
         let repo_path = repo.path().to_str().unwrap().to_string();
         let elsewhere = tempfile::tempdir().unwrap();
         let store = Store::open(":memory:").unwrap();
-        let scratch = crate::worktree::scratch_root_from_env(&repo_path, "");
+        let scratch = crate::worktree::scratch_root_from_env(&physical(&repo_path), "");
         let unit_dir = unit_worktree_dir(&scratch, "unit-a");
         let (_, pm_branch) = Throwaway::POSTMERGE.dir_and_branch(&scratch, "unit-a", 0);
         let gate = match step {
@@ -36105,7 +36327,11 @@ fn a_lifecycle_git_fault_halts_with_no_lesson_and_holds_the_run() {
         let err = assert_held_with_no_lesson(&format!("{step:?}"), halted, &events);
         assert!(
             err.contains(refusal),
-            "{step:?}: the halt names git's refusal: {err}"
+            "{step:?}: the halt names the refused step: {err}"
+        );
+        assert!(
+            err.lines().skip(1).any(|line| !line.trim().is_empty()),
+            "{step:?}: the halt carries the answer below the refused step: {err}"
         );
     }
 }
@@ -36188,7 +36414,7 @@ fn a_units_branch_checked_out_outside_the_work_root_holds_the_run_naming_where()
 
     let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
     let err = assert_held_with_no_lesson("outside", halted, &events);
-    let scratch = crate::worktree::scratch_root_from_env(&repo_path, "");
+    let scratch = crate::worktree::scratch_root_from_env(&physical(&repo_path), "");
     assert_eq!(
         err,
         format!(
@@ -36363,7 +36589,7 @@ fn a_fault_that_holds_again_after_a_release_holds_the_run_for_a_person() {
     let mark = elsewhere.path().join("fixed");
     let mark = mark.to_str().unwrap();
     let store = Store::open(":memory:").unwrap();
-    let scratch = crate::worktree::scratch_root_from_env(&repo_path, "");
+    let scratch = crate::worktree::scratch_root_from_env(&physical(&repo_path), "");
     let unit_dir = unit_worktree_dir(&scratch, "unit-a");
     let mut cfg = Config::default();
     cfg.agents.insert("worker".into(), agent("worker"));
@@ -36546,8 +36772,9 @@ fn a_content_step_git_refuses_on_a_units_work_is_charged_held_and_retried_on_rel
         /// launches the next attempt with the refusal and integrates the unit.
         Retries,
     }
-    // Each row: the step, the text its refusal names, whether a lesson names the unit and
-    // that text, and how the drive goes.
+    // Each row: the step, the text its refusal names (rigger's own, never git's wording, which
+    // differs between git versions), whether a lesson names the unit and that text, and how the
+    // drive goes.
     let cases = [
         (
             Step::CheckpointHook,
@@ -36596,7 +36823,7 @@ fn a_content_step_git_refuses_on_a_units_work_is_charged_held_and_retried_on_rel
         ),
         (
             Step::HeadOffBranch,
-            "HEAD is not on the unit's branch rigger/u/unit-a (git status: HEAD detached at ",
+            "HEAD is not on the unit's branch rigger/u/unit-a (git status: ",
             true,
             Drive::Retries,
         ),
@@ -37096,7 +37323,7 @@ fn a_unit_git_refuses_on_every_attempt_escalates_when_its_bound_is_spent() {
     let repo = temp_git_project_with_commit();
     let repo_path = repo.path().to_str().unwrap().to_string();
     let store = Store::open(":memory:").unwrap();
-    let scratch = crate::worktree::scratch_root_from_env(&repo_path, "");
+    let scratch = crate::worktree::scratch_root_from_env(&physical(&repo_path), "");
     let unit_dir = unit_worktree_dir(&scratch, "unit-a");
     let (hook, cfg, driver) = refusing_every_attempt(repo.path());
     let deps = Deps {
@@ -40365,7 +40592,7 @@ fn round_delta_base_is_the_latest_review_round_before_the_attempt() {
 fn a_round_delta_takes_no_base_outside_the_unit_branch_history() {
     let repo = temp_git_project_with_commit();
     let repo_path = repo.path().to_str().unwrap().to_string();
-    let scratch = crate::worktree::scratch_root_from_env(&repo_path, "");
+    let scratch = crate::worktree::scratch_root_from_env(&physical(&repo_path), "");
     let committed = |unit: &str, file: &str| {
         let dir = unit_worktree_dir(&scratch, unit);
         let wt = Worktree::create(&repo_path, &dir, &unit_branch(unit), &scratch).unwrap();
@@ -40413,7 +40640,7 @@ fn a_review_packet_names_a_range_it_cannot_read() {
     let repo = temp_git_project_with_commit();
     let repo_path = repo.path().to_str().unwrap().to_string();
     let run_base = git_head(&repo_path);
-    let scratch = crate::worktree::scratch_root_from_env(&repo_path, "");
+    let scratch = crate::worktree::scratch_root_from_env(&physical(&repo_path), "");
     let dir = unit_worktree_dir(&scratch, "u");
     let wt = Worktree::create(&repo_path, &dir, &unit_branch("u"), &scratch).unwrap();
     std::fs::write(Path::new(&wt.dir).join("work.rs"), "work\n").unwrap();
@@ -43971,7 +44198,7 @@ fn a_producers_refused_record_commits_nothing_of_its_tree_and_the_retry_lands_th
 fn a_producer_escalating_with_its_plan_outside_a_commit_keeps_its_tree_off_its_branch() {
     let repo = temp_git_project_with_commit();
     let repo_path = repo.path().to_str().unwrap().to_string();
-    let scratch = crate::worktree::scratch_root_from_env(&repo_path, "");
+    let scratch = crate::worktree::scratch_root_from_env(&physical(&repo_path), "");
     let unit_dir = unit_worktree_dir(&scratch, "plan");
     let base = git_out(&repo_path, &["rev-parse", "HEAD"]);
     let mut cfg = Config::default();
@@ -45171,7 +45398,7 @@ fn a_parked_plan_critique_gate_keeps_its_review_worktree() {
         driver.calls.lock().unwrap()
     );
 
-    let scratch = crate::worktree::scratch_root_from_env(&repo_path, "");
+    let scratch = crate::worktree::scratch_root_from_env(&physical(&repo_path), "");
     let (wt_dir, branch) = Throwaway::REVIEW.dir_and_branch(&scratch, "plan-critique", 0);
     assert!(
         std::path::Path::new(&wt_dir).exists(),

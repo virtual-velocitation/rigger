@@ -59,6 +59,7 @@ const DISCOVERY_CALLS: &[&str] = &[
     "project_code_store",
     "git_hooks_dir",
     "tree_source",
+    "scratch_key",
 ];
 
 /// The `Result` methods that drop the error.

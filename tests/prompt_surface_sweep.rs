@@ -132,6 +132,11 @@ const ALLOW_LIST: &[Allowed] = &[
         ],
     ),
     (
+        "crates/rigger-conductor/src/conductor/build_env.rs",
+        OperatorMessage,
+        &["rigger: the scratch root of {repo} keys on that spelling, as"],
+    ),
+    (
         "crates/rigger-conductor/src/conductor/gates.rs",
         OperatorMessage,
         &["deferred gate {gid:?} failed at the phase boundary: {}"],

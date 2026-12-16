@@ -530,7 +530,9 @@ fn gate_key_attempt(key: &str) -> Option<u32> {
 /// unit's commit history and the content gates diff from the run-branch ref. The HEAD commit
 /// addresses the tree AND that history, so the same commit (the integrate door's re-check, a
 /// fast-forward landing's post-merge gates) replays, while an identical tree reached through
-/// different commits re-runs. The verbatim commit sha is kept so two different commits never
+/// different commits re-runs. One input the address does not cover is the run's branch
+/// (`$RIGGER_RUN_BRANCH`, which a content gate may diff from), sound while every run drives
+/// `rigger-run`. The verbatim commit sha is kept so two different commits never
 /// collide, while the command is folded to a compact FNV-1a hash (the same fixed-seed stable
 /// hash the rest of the crate uses for content oracles: identical bytes -> identical hash
 /// across processes, machines, and builds, unlike `DefaultHasher`), so the address is
@@ -813,7 +815,10 @@ impl GreenDigests {
 /// root, shared-cache pair, store fence, build environment and budget it is handed. Resolved by
 /// [`GateInputs::resolve`], the one derivation the driver's
 /// inline gates ([`RunCtx::run_gates_at`]) and `rigger gate <id>` ([`gate_once`]) both use, so
-/// an agent's own run of a gate builds where, and under what, the driver's run would.
+/// an agent's own run of a gate builds where, and under what, the driver's run would. The one
+/// difference is `rigger gate <id>` with no driver serving ([`run_gate_for_information`]): it
+/// reads the run's base from the run's log but hands no run branch, so such a gate carries
+/// `$RIGGER_RUN_BRANCH` only from its caller's environment.
 struct GateInputs {
     target: String,
     gate_scratch: String,
@@ -826,14 +831,16 @@ struct GateInputs {
 
 impl GateInputs {
     /// The inputs of a gate run at `dir` for the project at `repo` under `cfg`, `run_base` the
-    /// run's `$RIGGER_RUN_BASE`. `postmerge_unit_dir` is the unit worktree path a post-merge
-    /// re-gate borrows its cache and scratch root from, `None` for every other run.
+    /// run's `$RIGGER_RUN_BASE` and `run_branch` its `$RIGGER_RUN_BRANCH`. `postmerge_unit_dir`
+    /// is the unit worktree path a post-merge re-gate borrows its cache and scratch root from,
+    /// `None` for every other run.
     fn resolve(
         cfg: &Config,
         repo: &str,
         dir: &str,
         postmerge_unit_dir: Option<&str>,
         run_base: &str,
+        run_branch: &str,
     ) -> Result<Self, Error> {
         // Per-unit build cache (Gap 19): a gate running INSIDE a unit's worktree builds over
         // a unit-keyed build cache that is the SIBLING of that worktree, so concurrent
@@ -904,10 +911,10 @@ impl GateInputs {
             build_cache_dir,
             build_cache_guard,
             store_fence,
-            // The ONE build-environment authority, carrying `$RIGGER_RUN_BASE`: the SAME
-            // declaration every gate command receives resolved at its site cache
-            // (`gate::ExecRunner::run`) and every spawn's environment is built from.
-            build_env: build_env_of(cfg, run_base)?,
+            // The ONE build-environment authority, carrying `$RIGGER_RUN_BASE` and
+            // `$RIGGER_RUN_BRANCH`: the SAME declaration every gate command receives resolved at
+            // its site cache (`gate::ExecRunner::run`) and every spawn's environment is built from.
+            build_env: build_env_of(cfg, run_base, run_branch)?,
             // The machine-wide build budget (spec 65), threaded to every gate this resolves for.
             budget: build_budget_of(cfg),
         })
@@ -1174,7 +1181,8 @@ fn tree_is_dirty(dir: &str) -> bool {
 
 /// Run the declared gate `gate_id` once on `dir`'s committed tree, through the gate run and the
 /// input resolution the driver uses ([`run_gate_with_taxonomy`] over [`GateInputs::resolve`]),
-/// with `run_base` as the run's `$RIGGER_RUN_BASE`. Records nothing and moves no ratchet. The tree
+/// with `run_base` as the run's `$RIGGER_RUN_BASE` and `run_branch` as its `$RIGGER_RUN_BRANCH`.
+/// Records nothing and moves no ratchet. The tree
 /// must be clean and committed, since only a commit addresses what ran. A gate that changed the
 /// tree while it ran (left changes, or committed them) is a non-pass whatever it reported, with
 /// no digest: its evidence starts with [`WORKTREE_CHANGED`], names the changed paths
@@ -1183,6 +1191,7 @@ fn tree_is_dirty(dir: &str) -> bool {
 ///
 /// Refuses, running nothing, an undeclared gate (naming the declared ones), a dirty tree and a tree
 /// with no commit; a failed guard probe is returned as its error.
+#[allow(clippy::too_many_arguments)]
 fn gate_once(
     cfg: &Config,
     runner: &dyn gate::Runner,
@@ -1191,6 +1200,7 @@ fn gate_once(
     dir: &str,
     gate_id: &str,
     run_base: &str,
+    run_branch: &str,
 ) -> Result<GateVerbRun, Error> {
     let Some(gc) = cfg.workflow.gates.get(gate_id) else {
         let declared: Vec<&str> = cfg.workflow.gates.keys().map(String::as_str).collect();
@@ -1209,7 +1219,7 @@ fn gate_once(
     if commit.is_empty() {
         return Err(Error(format!("gate: {dir} has no commit to gate")));
     }
-    let inputs = GateInputs::resolve(cfg, repo, dir, None, run_base)?;
+    let inputs = GateInputs::resolve(cfg, repo, dir, None, run_base, run_branch)?;
     let g = Gate {
         id: gate_id.to_string(),
         run: gc.run.clone(),
@@ -1246,7 +1256,8 @@ fn gate_once(
 }
 
 /// `rigger gate <id>` with no driver serving the project: run the declared gate once on `dir`'s
-/// committed tree ([`gate_once`]) under the current run's base on `store`, for information only.
+/// committed tree ([`gate_once`]) under the current run's base on `store` and no run branch (the
+/// gate carries `$RIGGER_RUN_BRANCH` only from its caller's environment), for information only.
 /// Nothing is recorded: a verdict counts only when the driver ran the gate and signed it.
 pub fn run_gate_for_information(
     cfg: &Config,
@@ -1269,6 +1280,7 @@ pub fn run_gate_for_information(
         dir,
         gate_id,
         &run_base_of(&events),
+        "",
     )
 }
 
@@ -2782,9 +2794,11 @@ pub struct Deps<'a> {
     /// disables isolation (the agent runs in the current directory).
     pub repo: String,
     /// The branch the run integrates onto, named by the command that anchored the run and
-    /// checked it out at [`Deps::repo`]; None for a run with no repo. Every move of the run
-    /// branch first checks the checkout still holds it ([`RunCtx::moving_the_run_branch`]), so a
-    /// run over a repo that names none moves nothing.
+    /// checked it out at [`Deps::repo`]; None for a run with no repo (a test may pair an empty
+    /// repo with a branch, which no command builds). Every move of the run branch first checks
+    /// the checkout still holds it ([`RunCtx::moving_the_run_branch`]), so a run over a repo that
+    /// names none moves nothing. Every gate and spawn carries it as `$RIGGER_RUN_BRANCH`
+    /// ([`RunCtx::run_branch_env`]).
     pub run_branch: Option<String>,
     /// Grounds each agent before it runs; None grounds nothing.
     pub grounder: Option<&'a dyn Grounder>,

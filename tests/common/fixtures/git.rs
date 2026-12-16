@@ -2,7 +2,7 @@
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 /// The fixed committer identity a fixture commit carries on a machine with no global git
@@ -39,6 +39,25 @@ pub fn temp_git_project_with_commit() -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("create a throwaway git project");
     init_repo(dir.path());
     dir
+}
+
+/// The physical spelling of `path` (`std::fs::canonicalize`), as repository discovery answers
+/// the top of a worktree: the key a scratch root over the top of a temporary repository is
+/// keyed on.
+pub fn physical(path: impl AsRef<Path>) -> String {
+    let path = path.as_ref();
+    std::fs::canonicalize(path)
+        .unwrap_or_else(|e| panic!("canonicalize {}: {e}", path.display()))
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// A git-LINKED worktree of `root` (which must hold a commit) added at `at`, its parent created
+/// first: `at`.
+pub fn linked_worktree(root: &Path, at: PathBuf) -> PathBuf {
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    git_ok(root, &["worktree", "add", "-q", at.to_str().unwrap()]);
+    at
 }
 
 /// A `git -C <dir> <args...>` command, not yet run.

@@ -43,14 +43,26 @@ pub fn assert_names(line: &str, parts: &[&str], why: &str) {
     assert!(parts.iter().all(|p| line.contains(p)), "{why}: {line}");
 }
 
-/// A finished shell's success and its output, stdout then stderr.
+/// A finished shell's success and its output, stdout then stderr ([`shell_exit`] read through
+/// [`passed`]).
 pub fn shell_outcome(out: &std::process::Output) -> (bool, String) {
+    passed(shell_exit(out))
+}
+
+/// A finished shell's exit code (`None` when a signal ended it) and its output, stdout then
+/// stderr.
+pub fn shell_exit(out: &std::process::Output) -> (Option<i32>, String) {
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    (out.status.success(), text)
+    (out.status.code(), text)
+}
+
+/// A shell's `(exit code, output)` read as `(passed, output)`: it passed when it exited 0.
+pub fn passed((code, text): (Option<i32>, String)) -> (bool, String) {
+    (code == Some(0), text)
 }
 
 /// How a session this suite launches through a host holds its process tree: the containment this

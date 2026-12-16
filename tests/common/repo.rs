@@ -7,39 +7,59 @@ use std::process::{Command, Output};
 
 pub use super::fixtures::table_lines;
 use super::fixtures::{exec_hook, recorded_argv, recorded_task};
+use rigger::spawn::RUN_BRANCH_ENV;
 
 /// The repository root (the package's manifest directory).
 pub fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// `sh` run with `args` from `repo`, with each `(name, value)` of `envs` set. Returns (passed,
-/// output).
+/// The `sh` command [`run_sh_exit`] runs with `args` from `repo`, with each `(name, value)` of
+/// `envs` set and the run's branch ([`RUN_BRANCH_ENV`]) removed from what it inherits unless a row
+/// sets it, so a gate's own `cargo test` cannot hand its run's branch to a fixture repository.
+pub fn sh_command(repo: &Path, args: &[&OsStr], envs: &[(&str, &OsStr)]) -> Command {
+    let mut sh = Command::new("sh");
+    sh.args(args)
+        .env_remove(RUN_BRANCH_ENV)
+        .envs(envs.iter().copied())
+        .current_dir(repo);
+    sh
+}
+
+/// [`sh_command`] run to its end. Returns (exit code, output).
+pub fn run_sh_exit(repo: &Path, args: &[&OsStr], envs: &[(&str, &OsStr)]) -> (Option<i32>, String) {
+    super::shell_exit(&sh_command(repo, args, envs).output().unwrap())
+}
+
+/// [`run_sh_exit`] read through [`super::passed`]. Returns (passed, output).
 pub fn run_sh(repo: &Path, args: &[&OsStr], envs: &[(&str, &OsStr)]) -> (bool, String) {
-    super::shell_outcome(
-        &Command::new("sh")
-            .args(args)
-            .envs(envs.iter().copied())
-            .current_dir(repo)
-            .output()
-            .unwrap(),
-    )
+    super::passed(run_sh_exit(repo, args, envs))
 }
 
 /// This repository's gate script `name` (under `.rigger/gates/`) run by path with `args` from
-/// `repo`, the working directory a gate runs in, with each `(name, value)` of `envs` set. Returns
-/// (passed, output).
+/// `repo`, the working directory a gate runs in, with each `(name, value)` of `envs` set
+/// ([`run_sh_exit`]). Returns (exit code, output).
+pub fn run_gate_script_exit(
+    repo: &Path,
+    name: &str,
+    args: &[&str],
+    envs: &[(&str, &OsStr)],
+) -> (Option<i32>, String) {
+    let script = repo_root().join(".rigger/gates").join(name);
+    let argv: Vec<&OsStr> = std::iter::once(script.as_os_str())
+        .chain(args.iter().map(OsStr::new))
+        .collect();
+    run_sh_exit(repo, &argv, envs)
+}
+
+/// [`run_gate_script_exit`] read through [`super::passed`]. Returns (passed, output).
 pub fn run_gate_script(
     repo: &Path,
     name: &str,
     args: &[&str],
     envs: &[(&str, &OsStr)],
 ) -> (bool, String) {
-    let script = repo_root().join(".rigger/gates").join(name);
-    let argv: Vec<&OsStr> = std::iter::once(script.as_os_str())
-        .chain(args.iter().map(OsStr::new))
-        .collect();
-    run_sh(repo, &argv, envs)
+    super::passed(run_gate_script_exit(repo, name, args, envs))
 }
 
 /// `cargo tree --prefix none` with `args`, run from [`repo_root`] so the resolver reads this

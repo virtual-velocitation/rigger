@@ -310,6 +310,7 @@ impl RunCtx<'_> {
             &request.dir,
             &request.gate,
             self.run_base_env(),
+            self.run_branch_env(),
         )?;
         // The first verb key for this commit no verdict holds yet, claimed in the one lookup.
         let key = (0..)
@@ -388,6 +389,7 @@ impl RunCtx<'_> {
             dir,
             postmerge_unit_dir.as_deref(),
             self.run_base_env(),
+            self.run_branch_env(),
         )?;
         for gid in &st.gates {
             let gc = self
@@ -719,7 +721,8 @@ impl RunCtx<'_> {
             // gate this run's config resolves does at its own - and
             // the same machine-wide build budget, so this phase-boundary gate waits
             // for a slot exactly like every inline gate does. It carries
-            // `$RIGGER_RUN_BASE` through that same `build_env`, never a second copy.
+            // `$RIGGER_RUN_BASE` and `$RIGGER_RUN_BRANCH` through that same `build_env`,
+            // never a second copy.
             let build_env = self.build_env()?;
             // The deferred gate measures the ONE integrated tree with no unit
             // worktree (empty `target_dir`, matching `run_gates`'s own "empty target"

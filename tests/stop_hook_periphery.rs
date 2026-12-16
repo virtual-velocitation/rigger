@@ -146,14 +146,9 @@ fn assert_lines(case: &str, lines: &[String], starts: &[String]) {
 /// check records its line, then the hold or the allowance, and leaves the index as it was.
 #[test]
 fn each_refusal_holds_the_stop_with_gits_words_and_an_accepted_tree_allows_it() {
-    // Each row: what leaves the tree so, `stop_hook_active`, the start of the refusal and the
-    // git status words the reason carries (`None` for a stop allowed).
-    type Row = (
-        &'static str,
-        fn(&Path),
-        bool,
-        Option<(&'static str, &'static str)>,
-    );
+    // Each row: what leaves the tree so, `stop_hook_active`, and the start of the refusal (`None`
+    // for a stop allowed); the reason carries git's own status of the tree, read at test time.
+    type Row = (&'static str, fn(&Path), bool, Option<&'static str>);
     let rows: [Row; 7] = [
         (
             "conflict markers",
@@ -165,7 +160,7 @@ fn each_refusal_holds_the_stop_with_gits_words_and_an_accepted_tree_allows_it() 
                 .unwrap()
             },
             false,
-            Some(("refusing to commit in ", "modified:   unit.txt")),
+            Some("refusing to commit in "),
         ),
         (
             "an unfinished merge",
@@ -173,10 +168,7 @@ fn each_refusal_holds_the_stop_with_gits_words_and_an_accepted_tree_allows_it() 
                 git_ok(dir, &["merge", "-q", "--no-ff", "--no-commit", "side"]);
             },
             false,
-            Some((
-                "a merge is in progress in ",
-                "All conflicts fixed but you are still merging.",
-            )),
+            Some("a merge is in progress in "),
         ),
         (
             "a cherry-pick git stopped on",
@@ -184,10 +176,7 @@ fn each_refusal_holds_the_stop_with_gits_words_and_an_accepted_tree_allows_it() 
                 run_git(dir, &["cherry-pick", "empty"]);
             },
             false,
-            Some((
-                "a cherry-pick is in progress in ",
-                "You are currently cherry-picking commit",
-            )),
+            Some("a cherry-pick is in progress in "),
         ),
         (
             "a HEAD off the unit's branch",
@@ -195,7 +184,7 @@ fn each_refusal_holds_the_stop_with_gits_words_and_an_accepted_tree_allows_it() 
                 git_ok(dir, &["checkout", "-q", "--detach"]);
             },
             false,
-            Some(("refusing to commit in ", "HEAD detached at ")),
+            Some("refusing to commit in "),
         ),
         ("a clean tree", |_| {}, false, None),
         (
@@ -226,7 +215,7 @@ fn each_refusal_holds_the_stop_with_gits_words_and_an_accepted_tree_allows_it() 
         };
         let check = check_line(dir, &format!("on {BRANCH}{continuing}"));
         match (refused, reason) {
-            (Some((refusal, status)), Some(reason)) => {
+            (Some(refusal), Some(reason)) => {
                 assert!(
                     reason.starts_with("This session cannot end yet."),
                     "{case}: {reason}"
@@ -235,7 +224,15 @@ fn each_refusal_holds_the_stop_with_gits_words_and_an_accepted_tree_allows_it() 
                     reason.contains(&format!("{refusal}{dir}")),
                     "{case}: {reason}"
                 );
-                assert!(reason.contains(status), "{case}: git's own words: {reason}");
+                let status = rigger::worktree::tree_status(dir);
+                assert!(
+                    !status.is_empty(),
+                    "{case}: git's status of the tree says something"
+                );
+                assert!(
+                    reason.contains(&status),
+                    "{case}: git's own words: {reason}"
+                );
                 assert!(reason.contains(BRANCH), "{case}: {reason}");
                 let hold = format!("stop held (1 of {STOP_HOLD_BOUND}): {refusal}{dir}");
                 assert_lines(case, &spawn_lines(project.path()), &[check, hold]);
@@ -263,13 +260,9 @@ fn each_refusal_holds_the_stop_with_gits_words_and_an_accepted_tree_allows_it() 
 /// line, then the hold or the allowance, and leaves the index as it was.
 #[test]
 fn a_producers_stop_is_held_while_its_tree_holds_work_of_its_output_outside_a_commit() {
-    // Each row: what leaves the tree so, then the refusal's words after the tree and the git
-    // status words the reason carries (`None` for a stop allowed).
-    type Row = (
-        &'static str,
-        fn(&Path),
-        Option<(&'static str, &'static str)>,
-    );
+    // Each row: what leaves the tree so, then the refusal's words after the tree (`None` for a
+    // stop allowed); the reason carries git's own status of the tree, read at test time.
+    type Row = (&'static str, fn(&Path), Option<&'static str>);
     let rows: [Row; 6] = [
         (
             "a changed file outside the stage's output",
@@ -288,10 +281,7 @@ fn a_producers_stop_is_held_while_its_tree_holds_work_of_its_output_outside_a_co
                 std::fs::write(dir.join("specs/plan.md"), "planned\n").unwrap();
                 std::fs::write(dir.join("unit.txt"), "edited\n").unwrap();
             },
-            Some((
-                "holds work in specs/ that no commit records: specs/ - ",
-                "modified:   unit.txt",
-            )),
+            Some("holds work in specs/ that no commit records: specs/ - "),
         ),
         (
             "an untracked plan in the stage's output",
@@ -299,10 +289,7 @@ fn a_producers_stop_is_held_while_its_tree_holds_work_of_its_output_outside_a_co
                 std::fs::create_dir(dir.join("specs")).unwrap();
                 std::fs::write(dir.join("specs/plan.md"), "planned\n").unwrap();
             },
-            Some((
-                "holds work in specs/ that no commit records: specs/ - ",
-                "Untracked files:",
-            )),
+            Some("holds work in specs/ that no commit records: specs/ - "),
         ),
         ("a clean tree", |_| {}, None),
         (
@@ -332,14 +319,22 @@ fn a_producers_stop_is_held_while_its_tree_holds_work_of_its_output_outside_a_co
 
         let check = check_line(dir, "for its own commits");
         match (refused, reason) {
-            (Some((words, status)), Some(reason)) => {
+            (Some(words), Some(reason)) => {
                 let refusal = format!("{dir} {words}");
                 assert!(
                     reason.starts_with("This session cannot end yet."),
                     "{case}: {reason}"
                 );
                 assert!(reason.contains(&refusal), "{case}: {reason}");
-                assert!(reason.contains(status), "{case}: git's own words: {reason}");
+                let status = rigger::worktree::tree_status(dir);
+                assert!(
+                    !status.is_empty(),
+                    "{case}: git's status of the tree says something"
+                );
+                assert!(
+                    reason.contains(&status),
+                    "{case}: git's own words: {reason}"
+                );
                 let hold = format!("stop held (1 of {STOP_HOLD_BOUND}): {refusal}");
                 assert_lines(case, &spawn_lines(project.path()), &[check, hold]);
             }

@@ -8,7 +8,7 @@
 use common::git::git_ok;
 use common::repo::repo_text;
 use rigger::keep_awake::KEEP_AWAKE_ENV;
-use rigger::spawn::{SpawnEvent, SpawnResult};
+use rigger::spawn::{SpawnEvent, SpawnResult, RUN_BRANCH_ENV};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -16113,9 +16113,15 @@ fn validate_says_when_the_refs_held_aside_cannot_be_read() {
         1,
         "validate says once that the held refs could not be read; stderr:\n{err}"
     );
+    // What git itself says reading a ref there, below rigger's line naming the command, as this
+    // git version words it.
+    let refused = rigger::worktree::git(root.to_str().unwrap(), &["for-each-ref"])
+        .expect_err("git refuses to read a ref past the corrupt packed-refs");
+    let words = rigger::wave::normalize_ws(refused.0.split_once('\n').map_or("", |(_, said)| said));
+    assert!(!words.is_empty(), "git says why it refuses");
     assert!(
-        said[0].contains("unexpected line in .git/packed-refs"),
-        "the line names git's error; stderr:\n{err}"
+        said[0].contains(&words),
+        "the line names git's error {words:?}; stderr:\n{err}"
     );
 }
 
@@ -29654,19 +29660,11 @@ fn the_content_script_checks_the_whole_spec_from_a_base_and_only_the_branch_with
     );
 
     let run_gate = |run: &str| {
-        let out = Command::new("sh")
-            .arg("-c")
-            .arg(run)
-            .current_dir(repo)
-            .env("RIGGER_RUN_BASE", &base)
-            .output()
-            .expect("sh must spawn");
-        let text = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        (out.status.success(), text)
+        common::repo::run_sh(
+            repo,
+            &["-c".as_ref(), run.as_ref()],
+            &[("RIGGER_RUN_BASE", base.as_ref())],
+        )
     };
     for check in ["style", "no-os-kill", "no-new-event-type"] {
         let (passed, out) = run_gate(&format!(
@@ -29771,6 +29769,114 @@ rigger::test_cases! {
     );
 }
 
+/// The shipped `.rigger/gates/content.sh style`, run by path with `base` as its arguments after
+/// `style` and `RIGGER_RUN_BRANCH` set to `value`, with the run branch `branch` arranges, on a unit
+/// branch whose first commit adds a dash, then a test commit and a clean source commit: answers
+/// exactly `expected`, its exit code and whole output. The default `rigger-run` fails the first
+/// commit, so only a script that reads the variable passes the row that names the branch at it.
+fn style_gate_reads_the_run_branch(
+    branch: common::git::RunBranch,
+    base: &[&str],
+    value: &str,
+    expected: (Option<i32>, String),
+) {
+    let dash = "// a dash \u{2014} here\npub fn f() {}\n";
+    let (dir, shas) = common::git::unit_branch_repo(
+        "pub fn f() {}\n",
+        &[
+            ("src/lib.rs", dash, "adds a dash"),
+            ("tests/a.rs", "#[test]\nfn a() {}\n", "a test"),
+            ("src/b.rs", "pub fn h() {}\n", "clean"),
+        ],
+    );
+    branch.arrange(dir.path(), &shas[0]);
+    let args = [&["style"][..], base].concat();
+    assert_eq!(
+        common::repo::run_gate_script_exit(
+            dir.path(),
+            "content.sh",
+            &args,
+            &[(RUN_BRANCH_ENV, value.as_ref())],
+        ),
+        expected
+    );
+}
+
+/// The exit code and whole output of `content.sh style` failing a diff that adds a dash.
+fn fails_the_style_check() -> (Option<i32>, String) {
+    (
+        Some(1),
+        "style gate FAILED: an em dash (U+2014) was introduced; use a hyphen\n".to_string(),
+    )
+}
+
+/// The exit code and refusal `content.sh style` prints for the run branch `reason` names.
+fn refuses_the_style_run_branch(reason: &str) -> (Option<i32>, String) {
+    (
+        Some(1),
+        format!(
+            "style gate: base '{}' {reason}, so there is no diff to check; refusing\n",
+            common::git::RunBranch::NAME
+        ),
+    )
+}
+
+// GIVEN a unit branch whose first commit adds a line the style check refuses, WHEN `content.sh
+// style` runs with no base and RIGGER_RUN_BRANCH naming a branch at that commit, THEN the diff
+// starts after it and the check passes; and a name the repository lacks or an orphan branch
+// refuses, naming the value. A base handed wins over the variable, the check-in's shape: the diff
+// from `rigger-run` fails on the dash, and an empty one refuses as no run base. An empty variable
+// is read as none, so the check diffs from `rigger-run` and fails on the dash.
+rigger::test_cases! {
+    the_style_check_reads_the_run_branch_the_variable_names:
+        style_gate_reads_the_run_branch(
+            common::git::RunBranch::AtFirstUnitCommit,
+            &[],
+            common::git::RunBranch::NAME,
+            (Some(0), String::new()),
+        );
+    the_style_check_refuses_a_run_branch_the_repository_lacks:
+        style_gate_reads_the_run_branch(
+            common::git::RunBranch::Missing,
+            &[],
+            common::git::RunBranch::NAME,
+            refuses_the_style_run_branch("names no commit in this repository"),
+        );
+    the_style_check_refuses_an_orphan_run_branch:
+        style_gate_reads_the_run_branch(
+            common::git::RunBranch::Orphan,
+            &[],
+            common::git::RunBranch::NAME,
+            refuses_the_style_run_branch("shares no history with HEAD"),
+        );
+    the_style_check_diffs_from_a_handed_base_over_the_variable:
+        style_gate_reads_the_run_branch(
+            common::git::RunBranch::AtFirstUnitCommit,
+            &["rigger-run"],
+            common::git::RunBranch::NAME,
+            fails_the_style_check(),
+        );
+    the_style_check_refuses_an_empty_handed_base_over_the_variable:
+        style_gate_reads_the_run_branch(
+            common::git::RunBranch::AtFirstUnitCommit,
+            &[""],
+            common::git::RunBranch::NAME,
+            (
+                Some(1),
+                "style gate: no run base - the run recorded no base tip, so there is no spec \
+                 diff to check; refusing\n"
+                    .to_string(),
+            ),
+        );
+    the_style_check_reads_rigger_run_under_an_empty_variable:
+        style_gate_reads_the_run_branch(
+            common::git::RunBranch::AtFirstUnitCommit,
+            &[],
+            "",
+            fails_the_style_check(),
+        );
+}
+
 /// The content script's `check`, handed a base that shares no history with HEAD, refuses with
 /// its message rather than reading the failed three-dot diff as a clean one.
 fn the_content_script_refuses_an_unrelated_base(check: &str) {
@@ -29778,9 +29884,7 @@ fn the_content_script_refuses_an_unrelated_base(check: &str) {
         "pub fn f() {}\n",
         &[("src/lib.rs", "pub fn g() {}\n", "a unit commit")],
     );
-    // A root commit of git's empty tree: in the repository, sharing no history with HEAD.
-    let empty_tree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-    let unrelated = common::git::git_out(dir.path(), &["commit-tree", empty_tree, "-m", "other"]);
+    let unrelated = common::git::orphan_commit(dir.path());
     assert_eq!(
         common::repo::run_gate_script(dir.path(), "content.sh", &[check, &unrelated], &[]),
         (

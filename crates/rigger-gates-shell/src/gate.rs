@@ -136,14 +136,15 @@ enum Piece {
 }
 
 /// The names rigger sets itself on a gate or a spawn, which a `build.env` declaration may not
-/// take in any letter case: the gate store fence, the gate scratch root, the run base, the spawn
-/// marker, the gate socket, the event store connection and the two agent credential names. A
-/// host whose variable names ignore case (Windows) reads any spelling as the variable rigger
-/// sets, and one workflow means the same on every host.
-const RESERVED_ENV: [&str; 8] = [
+/// take in any letter case: the gate store fence, the gate scratch root, the run base, the run
+/// branch, the spawn marker, the gate socket, the event store connection and the two agent
+/// credential names. A host whose variable names ignore case (Windows) reads any spelling as the
+/// variable rigger sets, and one workflow means the same on every host.
+const RESERVED_ENV: [&str; 9] = [
     STORE_FENCE_ENV,
     GATE_SCRATCH_ENV,
     rigger_domain::spawn::RUN_BASE_ENV,
+    rigger_domain::spawn::RUN_BRANCH_ENV,
     rigger_domain::spawn::SPAWN_ENV,
     rigger_domain::gate_channel::GATE_SOCKET_ENV,
     rigger_domain::spawn::CONN_ENV,
@@ -206,7 +207,8 @@ impl BuildEnv {
     /// Layer one more `(name, value)` pair onto this environment, exported after the declared
     /// variables at every site - for a caller that must add a value the workflow's `build`
     /// block cannot carry (`$RIGGER_RUN_BASE`, the run's own recorded state, which the check-in
-    /// stage's gates diff the whole spec's work against). A no-op for an empty `value` -
+    /// stage's gates diff the whole spec's work against, and `$RIGGER_RUN_BRANCH`, the branch the
+    /// run integrates onto). A no-op for an empty `value` -
     /// "empty means off", the same convention every other optional var in this environment
     /// already follows. No new [`Runner::run`] parameter and no new call site to update: every
     /// existing caller already threads `build_env` through unconditionally, so a value layered
