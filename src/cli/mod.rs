@@ -4152,12 +4152,13 @@ fn live_slugs(
 /// or remove git did not finish, a lost link), and the scratch beside it that serves it (its build
 /// caches, store fence and gate scratch root), are kept and named on stderr by the one rule
 /// [`rigger::worktree::sweep_terminal`] keeps them by ([`rigger::worktree::kept_by_git`]): nothing
-/// in or beside the tree is reaped or removed. So is a `rigger-wt-` tree git has on an item
-/// branch ([`ledger::ITEM_BRANCHES`]): it is kept and named as `git has the item <branch> checked
-/// out there`, with nothing in it reaped or removed and no branch handed `reaped`; a read of the
-/// branch that failed goes on as for any unit tree. That keep is this sweep's alone: `rigger
-/// validate`'s residue report ([`scan_residue`]) does not read it, so it still lists such a tree
-/// as a worktree with no live unit.
+/// in or beside the tree is reaped or removed. A `rigger-wt-` tree no live unit owns that git has
+/// on an item branch ([`ledger::ITEM_BRANCHES`]) is kept too, by a check of its own read before
+/// that rule: it is named as `git has the item <branch> checked out there`, nothing in it is
+/// reaped or removed and no branch is handed `reaped`, while the scratch beside it is reclaimed as
+/// a dead unit's is; a read of the branch that failed goes on as for any unit tree. That keep is
+/// this sweep's alone: `rigger validate`'s residue report ([`scan_residue`]) does not read it, so
+/// it still lists such a tree as a worktree with no live unit.
 ///
 /// `declared_units` (spec 89, criterion 1, round 2 fix) is the CURRENTLY loaded workflow's own
 /// `rigger/u/<slug>` stages - config, never the event log, the SAME set `run_cli` also hands
@@ -4240,7 +4241,7 @@ fn reclaim_orphan_scratch(
             if !worktree_belongs_to_live(&name, &live, &run_units.dead_slugs) && !dirty {
                 let branch = rigger::worktree::registered_branch_at(repo, &path.to_string_lossy());
                 // A tree git has on an item branch is no unit's: nothing in it is reaped or
-                // removed, whatever the slug's liveness.
+                // removed.
                 if let Ok(Some(item)) = &branch {
                     if item.starts_with(ledger::ITEM_BRANCHES) {
                         say_orphan_kept(
