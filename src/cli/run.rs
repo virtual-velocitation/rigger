@@ -1386,7 +1386,8 @@ fn sweep_terminal_at_start(
 /// ([`reclaim_orphan_scratch`]), and with a stranded tree the branch git had checked out there
 /// when an earlier run's unit left it ([`reap_dead_run_branch`]). The shared areas a running spawn
 /// may write into are spared. Best-effort: a failure warns and never blocks the run. `say` takes
-/// the lines this sweep's summary and branch decisions give.
+/// every line this sweep gives, in the order it gives them: the trees it keeps, its branch
+/// decisions and its summary.
 fn reclaim_orphans_at_start(
     repo: &str,
     root: &str,
@@ -1398,6 +1399,9 @@ fn reclaim_orphans_at_start(
         Ok(events) => {
             let declared = declared_unit_branches(workflow);
             let mut lifecycle = None;
+            // The sweep's own lines and the branch decisions go to the one `say`; neither sink
+            // calls the other, so the borrow is never taken twice.
+            let sink = std::cell::RefCell::new(&mut *say);
             let removed = reclaim_orphan_scratch(
                 repo,
                 root,
@@ -1412,10 +1416,10 @@ fn reclaim_orphans_at_start(
                         )
                     });
                     if let Some(line) = reap_dead_run_branch(repo, branch, lifecycle, &declared) {
-                        say(&line);
+                        (sink.borrow_mut())(&line);
                     }
                 },
-                &mut stderr_line,
+                &mut |line| (sink.borrow_mut())(line),
             );
             if removed > 0 {
                 say(&format!(
