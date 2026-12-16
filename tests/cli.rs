@@ -12640,6 +12640,127 @@ fn rigger_run_reclaims_an_earlier_runs_leftover_worktree_and_cache_at_start() {
     );
 }
 
+/// NO ITEM'S TREE IS SWEPT, end to end: given a scratch root holding item trees - a
+/// `rigger-item-` tree on another branch, a tree on an item branch under another name, and a
+/// `rigger-wt-` tree of an undeclared slug on an item branch - each in the run branch's history
+/// and each holding an uncommitted file and a process working inside it, and an earlier run's unit
+/// tree beside them, `rigger run` sweeps only the unit tree at start and names the kept
+/// `rigger-wt-` tree to the operator in one whole stderr line.
+#[cfg(unix)]
+#[test]
+fn rigger_run_sweeps_no_items_tree_at_start() {
+    let dir = temp_git_project_with_commit();
+    let root = dir.path();
+    write_workflow_fixture(root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
+    let scratch_dir = tempfile::tempdir().unwrap();
+    let scratch = scratch_dir.path().canonicalize().unwrap();
+    git_ok(root, &["branch", "rigger-run"]);
+    let tree = |name: &str, branch: &str| {
+        let path = scratch.join(name);
+        let at = path.to_str().unwrap();
+        git_ok(
+            root,
+            &["worktree", "add", "-q", at, "-b", branch, "rigger-run"],
+        );
+        path
+    };
+    // (row, tree directory, branch git has checked out there)
+    let rows = [
+        (
+            "a rigger-item- tree on another branch",
+            "rigger-item-0123456789abcdef",
+            "rigger/other",
+        ),
+        (
+            "a tree on an item branch under another name",
+            "elsewhere",
+            "rigger/item/y",
+        ),
+        (
+            "a rigger-wt- tree of an undeclared slug on an item branch",
+            "rigger-wt-item-orphan",
+            "rigger/item/x",
+        ),
+    ];
+    let mut items: Vec<(&str, PathBuf, std::process::Child)> = rows
+        .iter()
+        .map(|&(row, name, branch)| {
+            let path = tree(name, branch);
+            std::fs::write(path.join("wip.txt"), "uncommitted").unwrap();
+            let child = common::fixtures::sleeper_in(&path);
+            (row, path, child)
+        })
+        .collect();
+    let unit = tree("rigger-wt-leftover-orphan", "rigger/u/leftover-orphan");
+    let rooted: Vec<(&str, bool)> = items
+        .iter()
+        .map(|(row, path, child)| {
+            let rooted = common::fixtures::wait_until(|| {
+                rigger::reap::processes_rooted_under(path)
+                    .iter()
+                    .any(|(pid, _)| *pid == child.id())
+            });
+            (*row, rooted)
+        })
+        .collect();
+
+    let (out, err, ok, _fake) = run_recording(root, &["run"], &scratch);
+
+    let survivors: Vec<(&str, bool, bool, bool)> = items
+        .iter_mut()
+        .map(|(row, path, child)| {
+            let running = matches!(child.try_wait(), Ok(None));
+            common::fixtures::cleanup(child);
+            let file = std::fs::read_to_string(path.join("wip.txt"));
+            (
+                *row,
+                path.exists(),
+                file.is_ok_and(|text| text == "uncommitted"),
+                running,
+            )
+        })
+        .collect();
+    assert_eq!(
+        rooted,
+        rows.map(|(row, ..)| (row, true)),
+        "precondition: each item tree's child is rooted inside it before the run"
+    );
+    assert!(ok, "the run must succeed\nstderr: {err}\nstdout: {out}");
+    assert_eq!(
+        survivors,
+        rows.map(|(row, ..)| (row, true, true, true)),
+        "(row, tree kept, uncommitted file kept, child still runs)\nstderr: {err}"
+    );
+    assert!(
+        !unit.exists(),
+        "the unit tree beside the items is swept as before; stderr: {err}"
+    );
+    let sweep_lines: Vec<&str> = err
+        .lines()
+        .filter(|line| {
+            line.starts_with("rigger run: swept")
+                || line.starts_with("rigger run: orphan sweep:")
+                || line.starts_with("rigger run: reclaimed")
+        })
+        .collect();
+    assert_eq!(
+        sweep_lines,
+        [
+            format!(
+                "rigger run: swept 1 terminal worktree(s) from {}",
+                scratch.display()
+            ),
+            format!(
+                "rigger run: orphan sweep: kept {:?} - git has the item rigger/item/x checked out \
+                 there",
+                scratch.join("rigger-wt-item-orphan")
+            ),
+        ],
+        "the run-start sweeps report the unit tree swept and the item's rigger-wt- tree kept, \
+         each in one whole line; stderr: {err}"
+    );
+}
+
 /// Plant the run-LEVEL shared scratch areas the terminal-state teardown (spec 34 c3) owns under
 /// `scratch`: the SHARED build cache (`cargo-target` + `target` directly under the root - the
 /// driver's `CARGO_TARGET_DIR`, the unbounded multi-GB leak), `agent-scratch` (probe repos +
