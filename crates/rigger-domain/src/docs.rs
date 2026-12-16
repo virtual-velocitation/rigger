@@ -1004,8 +1004,8 @@ fn render_reset_store_skill(_ctx: &DocsContext) -> String {
              landed on `rigger-run`: a unit landed by hand gets the `UnitIntegrated` only the \
              conductor mints, so `rigger status` stops reporting the finished run as working. \
              {EPISODE_MOVE}; a server-backed log keeps its episodes, and with a run live the \
-             reset moves none and says why. {EPISODE_MOVE_COST} {ITEM_REAP} Besides that move it only \
-             appends; a live run is left untouched, so stop its driver first: \
+             reset moves none and says why. {EPISODE_MOVE_COST} {ITEM_REAP} Besides that move, its only \
+             writes to the log are appends; a live run is left untouched, so stop its driver first: \
              {stop} A \
              spawn answered only by its liveness \
              fault has not ended - the run halts on it and a relaunched driver re-parks it - so \
