@@ -12820,6 +12820,166 @@ mod tests {
         assert!(baseline_run_slice(&[], "latest").is_none(), "empty stream");
     }
 
+    /// THE JUDGE (spec 163): an item's judged tip is answered only for a done run whose recorded
+    /// base resolves, names no item and holds the item's work; every other arm answers why the
+    /// item is kept, in git's words where git refused.
+    #[test]
+    fn item_landed_answers_the_tip_only_for_a_done_run_on_its_base() {
+        let repo = tempfile::tempdir().unwrap();
+        let desk = repo.path().to_str().unwrap();
+        init_committed_repo(repo.path(), "a.txt", "a\n");
+        let git = |args: &[&str]| {
+            git_ok(repo.path(), args);
+        };
+        git(&["branch", "-M", "main"]);
+        for item in ["rigger/item/landed", "rigger/item/-no-spec"] {
+            git(&["branch", item]);
+        }
+        // An item with a commit of its own, the base never taking it.
+        git(&["checkout", "-q", "-b", "rigger/item/off"]);
+        write_file(&repo.path().join("off.txt"), b"off\n");
+        git(&["add", "off.txt"]);
+        git(&["commit", "-q", "-m", "off"]);
+        // An item of a history unrelated to the base's.
+        git(&["checkout", "-q", "--orphan", "rigger/item/orphan"]);
+        git(&["commit", "-q", "-m", "orphan"]);
+        git(&["checkout", "-q", "main"]);
+        let tip = |item: &str| rigger::worktree::branch_tip(desk, item).unwrap();
+        let main = tip("main");
+        let plain = tempfile::tempdir().unwrap();
+        let nowhere = plain.path().to_str().unwrap();
+        let run = |spec: &str, base: &str| crate::test_support::item_run("r1", spec, base, true);
+        let refused = |e: rigger::worktree::Error| Err(e.to_string());
+        let mut garbled = run("specs/x.md", "main");
+        garbled.truncate(1);
+        garbled.push(crate::test_support::ev(ledger::TYPE_UNIT_STARTED, "{"));
+        let mut redone = run("specs/x.md", "main");
+        redone.extend(crate::test_support::item_run(
+            "r2",
+            "specs/x.md",
+            "main",
+            false,
+        ));
+        // (row, desk, item, events, the answer)
+        type Row<'a> = (
+            &'a str,
+            &'a str,
+            &'a str,
+            Vec<Event>,
+            Result<String, String>,
+        );
+        let rows: Vec<Row> = vec![
+            (
+                "no run names the item",
+                desk,
+                "rigger/item/x",
+                run("specs/y.md", "main"),
+                Err("no run in the log names it".into()),
+            ),
+            (
+                "a RunStarted that does not decode",
+                desk,
+                "rigger/item/x",
+                vec![crate::test_support::ev(
+                    runscope::TYPE_RUN_STARTED,
+                    r#"{"spec":"specs/x.md"}"#,
+                )],
+                Err("no run in the log names it".into()),
+            ),
+            (
+                "a run recording no base",
+                desk,
+                "rigger/item/x",
+                run("specs/x.md", ""),
+                Err("run r1 recorded no base".into()),
+            ),
+            (
+                "a done run whose recorded base is its own item",
+                desk,
+                "rigger/item/x",
+                run("specs/x.md", "rigger/item/x"),
+                Err(
+                    "run r1 recorded the item rigger/item/x as its base, and a base naming an \
+                     item lands nothing"
+                        .into(),
+                ),
+            ),
+            (
+                "a base that does not resolve",
+                desk,
+                "rigger/item/x",
+                run("specs/x.md", "gone"),
+                Err("the base gone run r1 recorded does not resolve".into()),
+            ),
+            (
+                "a desk holding no repository",
+                nowhere,
+                "rigger/item/x",
+                run("specs/x.md", "main"),
+                refused(rigger::worktree::object_id(nowhere, "main^{commit}").unwrap_err()),
+            ),
+            (
+                "a lifecycle payload the ledger refuses",
+                desk,
+                "rigger/item/x",
+                garbled,
+                Err(
+                    "run r1's unit lifecycle could not be read: EOF while parsing an object \
+                     at line 1 column 1"
+                        .into(),
+                ),
+            ),
+            (
+                "an earlier run done and the last not",
+                desk,
+                "rigger/item/x",
+                redone,
+                Err("run r2 is not done".into()),
+            ),
+            (
+                "an item with no branch",
+                desk,
+                "rigger/item/x",
+                run("specs/x.md", "main"),
+                refused(rigger::worktree::branch_tip(desk, "rigger/item/x").unwrap_err()),
+            ),
+            (
+                "an orphan item",
+                desk,
+                "rigger/item/orphan",
+                run("specs/orphan.md", "main"),
+                refused(
+                    rigger::worktree::on_the_base(desk, &tip("rigger/item/orphan"), &main)
+                        .unwrap_err(),
+                ),
+            ),
+            (
+                "a done run whose item is off its base",
+                desk,
+                "rigger/item/off",
+                run("specs/off.md", "main"),
+                Err("not on main".into()),
+            ),
+            (
+                "a done run whose item is on its base",
+                desk,
+                "rigger/item/landed",
+                run("specs/landed.md", "main"),
+                Ok(main.clone()),
+            ),
+            (
+                "a done spec-less run",
+                desk,
+                "rigger/item/-no-spec",
+                run("", "main"),
+                Ok(main.clone()),
+            ),
+        ];
+        for (row, at, item, events, expected) in rows {
+            assert_eq!(item_landed(at, item, &events), expected, "{row}");
+        }
+    }
+
     #[test]
     fn format_stats_diff_flags_only_the_changed_rows() {
         let base = Metrics {

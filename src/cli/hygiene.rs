@@ -2316,4 +2316,285 @@ mod tests {
              project is configured for the server-backed store, where the delete does not run"
         );
     }
+
+    /// A repository whose `main` holds one commit and whose item `rigger/item/x` sits at it, with
+    /// the scratch root a reap of it reads: (its owner, the repository's physical path, the
+    /// scratch root's owner, its physical path, the item's tree there, `main`'s tip).
+    fn item_repo() -> (
+        tempfile::TempDir,
+        String,
+        tempfile::TempDir,
+        String,
+        String,
+        String,
+    ) {
+        use crate::test_support::{git_ok, git_out, init_repo, physical};
+        let repo = tempfile::tempdir().unwrap();
+        init_repo(repo.path());
+        let desk = physical(repo.path());
+        git_ok(&desk, &["branch", "-M", "main"]);
+        git_ok(&desk, &["branch", "rigger/item/x"]);
+        let scratch = tempfile::tempdir().unwrap();
+        let root = physical(scratch.path());
+        let tree = format!(
+            "{root}/{}",
+            rigger::spawn::item_tree_name(&desk, "rigger/item/x")
+        );
+        let tip = git_out(&desk, &["rev-parse", "main"]);
+        (repo, desk, scratch, root, tree, tip)
+    }
+
+    /// THE REAP (spec 163): an item is deleted, with its clean, unheld tree, only when its run
+    /// reads done on its base; each other arm keeps it, saying why in one line - git's words
+    /// re-asked where git refused - and leaves its tree, its branch and any process holding the
+    /// tree as they were.
+    #[test]
+    fn reap_items_deletes_a_landed_item_with_its_tree_and_keeps_every_other_saying_why() {
+        use crate::test_support::{
+            cleanup, git_answer, git_ok, item_deleted_line, item_run, sleeper_in, wait_until,
+        };
+        #[derive(Clone, Copy, PartialEq)]
+        enum Case {
+            NoRepository,
+            NoItem,
+            NoRunNamesIt,
+            RegistryUnreadable,
+            TreeHeld,
+            TreeDirty,
+            PlainDirAtTheName,
+            OtherBranchAtTheName,
+            BranchHeldElsewhere,
+            LandedWithItsTree,
+            LandedWithNoTree,
+        }
+        let rows = [
+            ("a desk holding no repository", Case::NoRepository),
+            ("a repository with no item", Case::NoItem),
+            ("an item no run names", Case::NoRunNamesIt),
+            (
+                "a worktree registry git cannot read",
+                Case::RegistryUnreadable,
+            ),
+            ("a landed item whose tree a process holds", Case::TreeHeld),
+            (
+                "a landed item whose tree holds an untracked file",
+                Case::TreeDirty,
+            ),
+            (
+                "a plain directory at the item's tree name",
+                Case::PlainDirAtTheName,
+            ),
+            (
+                "another branch's tree at the item's tree name",
+                Case::OtherBranchAtTheName,
+            ),
+            (
+                "a landed item a tree elsewhere has checked out",
+                Case::BranchHeldElsewhere,
+            ),
+            ("a landed item with its tree", Case::LandedWithItsTree),
+            ("a landed item with no tree", Case::LandedWithNoTree),
+        ];
+        let item = "rigger/item/x";
+        for (row, case) in rows {
+            let (_repo, repo_desk, _scratch, root, tree, tip) = item_repo();
+            let plain = tempfile::tempdir().unwrap();
+            let desk = match case {
+                Case::NoRepository => plain.path().to_str().unwrap().to_string(),
+                _ => repo_desk.clone(),
+            };
+            let spec = match case {
+                Case::NoRunNamesIt => "specs/y.md",
+                _ => "specs/x.md",
+            };
+            let events = item_run("r1", spec, "main", true);
+            let mut child = None;
+            match case {
+                Case::NoItem => {
+                    git_ok(&desk, &["branch", "-D", item]);
+                }
+                Case::RegistryUnreadable => {
+                    git_ok(&desk, &["config", "worktree.guessRemote", "garbage"]);
+                }
+                Case::TreeHeld | Case::TreeDirty | Case::LandedWithItsTree => {
+                    git_ok(&desk, &["worktree", "add", "-q", &tree, item]);
+                }
+                Case::PlainDirAtTheName => std::fs::create_dir(&tree).unwrap(),
+                Case::OtherBranchAtTheName => {
+                    git_ok(&desk, &["worktree", "add", "-q", "-b", "other", &tree]);
+                }
+                Case::BranchHeldElsewhere => {
+                    git_ok(
+                        &desk,
+                        &["worktree", "add", "-q", &format!("{root}/elsewhere"), item],
+                    );
+                }
+                Case::NoRepository | Case::NoRunNamesIt | Case::LandedWithNoTree => {}
+            }
+            match case {
+                Case::TreeDirty => std::fs::write(format!("{tree}/wip.txt"), "wip\n").unwrap(),
+                Case::TreeHeld => {
+                    let held = sleeper_in(Path::new(&tree));
+                    let id = held.id();
+                    assert!(
+                        wait_until(
+                            || rigger::holders::processes_holding(Path::new(&tree)).contains(&id)
+                        ),
+                        "{row}: the child holds the tree"
+                    );
+                    child = Some(held);
+                }
+                _ => {}
+            }
+            let command = child.as_ref().map(|c| rigger::os_process::command(c.id()));
+
+            let mut lines = Vec::new();
+            reap_items(&desk, &root, &events, |line| lines.push(line));
+
+            let running = child.as_mut().map(|c| matches!(c.try_wait(), Ok(None)));
+            let pid = child.as_ref().map(std::process::Child::id);
+            if let Some(c) = child.as_mut() {
+                cleanup(c);
+            }
+            let kept = |why: String| vec![format!("kept the item {item}: {why}")];
+            let plain_dir = || {
+                kept(format!(
+                    "{tree} is there but git has not the item checked out there; git -C {desk} \
+                     worktree remove {tree} removes it, refusing in git's words one holding \
+                     uncommitted work, and where git answers '{tree}' is not a working tree, rm \
+                     -r {tree} removes it once nothing in it is wanted"
+                ))
+            };
+            // (the lines, the item's tree there, the item there, the child running)
+            let expected: (Vec<String>, bool, bool, Option<bool>) = match case {
+                Case::NoRepository => (
+                    vec![rigger::worktree::item_branches(&desk)
+                        .unwrap_err()
+                        .to_string()],
+                    false,
+                    true,
+                    None,
+                ),
+                Case::NoItem => (Vec::new(), false, false, None),
+                Case::NoRunNamesIt => {
+                    (kept("no run in the log names it".into()), false, true, None)
+                }
+                Case::RegistryUnreadable => (
+                    kept(
+                        rigger::worktree::registered_branch_at(&desk, &tree)
+                            .unwrap_err()
+                            .to_string(),
+                    ),
+                    false,
+                    true,
+                    None,
+                ),
+                Case::TreeHeld => (
+                    kept(format!(
+                        "its tree {tree} is held by process {} ({})",
+                        pid.unwrap(),
+                        command.clone().unwrap()
+                    )),
+                    true,
+                    true,
+                    Some(true),
+                ),
+                Case::TreeDirty => (
+                    kept(
+                        rigger::worktree::remove_clean_worktree_at(&desk, &tree)
+                            .unwrap_err()
+                            .to_string(),
+                    ),
+                    true,
+                    true,
+                    None,
+                ),
+                Case::PlainDirAtTheName | Case::OtherBranchAtTheName => {
+                    (plain_dir(), true, true, None)
+                }
+                Case::BranchHeldElsewhere => (
+                    kept(
+                        rigger::worktree::delete_branch_at(&desk, item, &tip)
+                            .unwrap_err()
+                            .to_string(),
+                    ),
+                    false,
+                    true,
+                    None,
+                ),
+                Case::LandedWithItsTree | Case::LandedWithNoTree => {
+                    (vec![item_deleted_line(item, &tip)], false, false, None)
+                }
+            };
+            let present = git_answer(
+                &repo_desk,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    "refs/heads/rigger/item/x",
+                ],
+            );
+            assert_eq!(
+                (lines, Path::new(&tree).exists(), present.is_some(), running),
+                expected,
+                "{row}"
+            );
+            if case == Case::TreeDirty {
+                assert_eq!(
+                    std::fs::read_to_string(format!("{tree}/wip.txt")).unwrap(),
+                    "wip\n",
+                    "{row}: the untracked file stays"
+                );
+            }
+        }
+    }
+
+    /// Two repositories sharing one scratch root, each with a landed item `rigger/item/x` and its
+    /// tree: the reap over one removes that repository's tree and item alone, since each tree's
+    /// name is keyed on its repository.
+    #[test]
+    fn reap_items_over_one_repository_leaves_anothers_item_tree_in_a_shared_scratch_root() {
+        use crate::test_support::{git_answer, git_ok, item_deleted_line, item_run};
+        let item = "rigger/item/x";
+        let (_one, one, _scratch, root, one_tree, one_tip) = item_repo();
+        let (_two, two, _unused, _, _, _) = item_repo();
+        let two_tree = format!("{root}/{}", rigger::spawn::item_tree_name(&two, item));
+        for (desk, tree) in [(&one, &one_tree), (&two, &two_tree)] {
+            git_ok(desk, &["worktree", "add", "-q", tree, item]);
+        }
+        let events = item_run("r1", "specs/x.md", "main", true);
+
+        let mut lines = Vec::new();
+        reap_items(&one, &root, &events, |line| lines.push(line));
+
+        let present = |desk: &str| {
+            git_answer(
+                desk,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    "refs/heads/rigger/item/x",
+                ],
+            )
+            .is_some()
+        };
+        assert_eq!(
+            (
+                lines,
+                Path::new(&one_tree).exists(),
+                present(&one),
+                Path::new(&two_tree).exists(),
+                present(&two),
+            ),
+            (
+                vec![item_deleted_line(item, &one_tip)],
+                false,
+                false,
+                true,
+                true
+            )
+        );
+    }
 }

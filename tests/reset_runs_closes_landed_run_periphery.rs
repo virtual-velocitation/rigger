@@ -16,20 +16,28 @@
 //! discovery refresh of the registry is not a driver's: the operator's own courier seconds before
 //! the reset never keeps a hand-landed unit open.
 //!
+//! After the close, the same reset reaps the project's items (spec 163). It deletes an item whose
+//! last run is done on the base that run recorded, together with its tree, but only when nothing
+//! drives a run and the store's owning root is its repository's main checkout. It keeps every
+//! other item and names each one.
+//!
 //! These drive the COMPILED binary against a real git repo and `.rigger/events.db`, because the
-//! observable contract is the log the operator's next `rigger status` folds.
+//! observable contract is the log the operator's next `rigger status` folds, and the branches and
+//! trees git then lists.
 
 use crate::common;
 
 use common::cli::{
     configure_workdir, hold_step_lock, init_event_log, liveness_fault_body, plant_marker,
     read_run_events, real_result_body, rigger_file, run_rigger_envs, run_rigger_ok,
-    seed_run_events,
+    seed_run_events, with_run_store,
 };
 use common::fixtures::{
-    git_ok, git_ok_with_identity, git_out, registry_entries, seed_registry,
-    temp_git_project_with_commit,
+    git_answer, git_ok, git_ok_with_identity, git_out, item_deleted_line, item_run,
+    linked_worktree, physical, registry_entries, seed_registry, temp_git_project_with_commit,
+    STEP_LOCK_REASON,
 };
+use rigger::eventstore::ExpectedRevision;
 use rigger::registry::{self, Writer};
 use std::path::Path;
 
@@ -104,6 +112,24 @@ struct Around {
     /// The operator's own courier (`rigger emit`) re-stamps this store's registry entry seconds
     /// before the reset, in the same registry the reset reads.
     courier: bool,
+    /// The item [`ITEM`] of [`ITEM_SPEC`], cut at the store's HEAD and checked out at its tree
+    /// under the scratch root the reset reads, and the run that recorded the spec and a base
+    /// (`None`: no item).
+    item: Option<ItemRun>,
+}
+
+/// The item every item case stands up.
+const ITEM: &str = "rigger/item/x";
+
+/// The spec whose item is [`ITEM`].
+const ITEM_SPEC: &str = "specs/x.md";
+
+/// The run [`Around::item`] records for [`ITEM_SPEC`]: started on `base`, its one unit
+/// integrated when `done`.
+#[derive(Clone, Copy)]
+struct ItemRun {
+    base: &'static str,
+    done: bool,
 }
 
 /// No signal at all: nothing is driving the run. Each case sets the one signal it stands up over
@@ -113,6 +139,7 @@ const QUIET: Around = Around {
     step_lock: false,
     heartbeat_ms_ago: None,
     courier: false,
+    item: None,
 };
 
 /// Seeds `events` into `root`, stands up the signals `around` names, runs `rigger reset --runs`,
@@ -131,10 +158,15 @@ fn reset_runs_over(
             age,
         );
     }
-    let toplevel = git_out(root, &["rev-parse", "--show-toplevel"]);
+    if let Some(item) = around.item {
+        stand_up_item(root, scratch_root, item);
+    }
     let driver_heartbeat_ms = around.heartbeat_ms_ago.map(|ago| registry::now_ms() - ago);
     let state = driver_heartbeat_ms
-        .map(|hb| seed_registry("proj", &toplevel, hb, Writer::Driver).0)
+        .map(|hb| {
+            let toplevel = git_out(root, &["rev-parse", "--show-toplevel"]);
+            seed_registry("proj", &toplevel, hb, Writer::Driver).0
+        })
         .unwrap_or_else(|| tempfile::tempdir().expect("a test-private XDG_STATE_HOME"));
     let state_home = state.path().to_str().unwrap();
     if around.courier {
@@ -150,6 +182,49 @@ fn reset_runs_over(
     drop(lock);
     assert!(ok, "rigger reset --runs must exit 0; stderr:\n{err}");
     (before, run_log(root), out)
+}
+
+/// Cuts [`ITEM`] at `root`'s HEAD, checks it out at its tree under `scratch_root` - named for the
+/// main checkout of `root`'s repository, as the reap names it - and records `item`'s run of
+/// [`ITEM_SPEC`] in `root`'s store, its base stamped as the conductor stamps it.
+fn stand_up_item(root: &Path, scratch_root: &str, item: ItemRun) {
+    let common = git_out(
+        root,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    );
+    let desk = physical(Path::new(&common).parent().unwrap());
+    let tree = format!(
+        "{scratch_root}/{}",
+        rigger::spawn::item_tree_name(&desk, ITEM)
+    );
+    git_ok(root, &["branch", ITEM]);
+    git_ok(root, &["worktree", "add", "-q", &tree, ITEM]);
+    let run = item_run("r1", ITEM_SPEC, item.base, item.done);
+    with_run_store(root, |store| {
+        store
+            .append(rigger::conductor::STREAM, ExpectedRevision::Any, &run)
+            .unwrap()
+    });
+}
+
+/// Whether `root`'s repository still has [`ITEM`], and still has a tree checked out on it.
+fn item_and_tree(root: &Path) -> (bool, bool) {
+    let item = git_answer(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "refs/heads/rigger/item/x",
+        ],
+    );
+    let trees = git_out(root, &["worktree", "list", "--porcelain"]);
+    (
+        item.is_some(),
+        trees
+            .lines()
+            .any(|line| line == "branch refs/heads/rigger/item/x"),
+    )
 }
 
 /// The operator's own courier seconds before the reset: `rigger emit` against `root`'s store
@@ -628,4 +703,155 @@ fn reset_runs_fails_closed_on_an_unparsable_defaults_block_and_closes_nothing() 
         before,
         "a reset that cannot resolve the scratch root must record nothing"
     );
+}
+
+// ---------------------------------------------------------------------------------------
+// The reap: an item its done run landed goes with its tree
+// ---------------------------------------------------------------------------------------
+
+/// Where a reap case's store lies.
+#[derive(Clone, Copy)]
+enum StoreAt {
+    /// At the top of the repository's main checkout.
+    Top,
+    /// In a subdirectory of the main checkout.
+    Subdirectory,
+    /// At the top of a linked worktree of the repository.
+    LinkedWorktree,
+    /// In a directory holding no repository.
+    NoRepository,
+}
+
+/// Given an item and its run as each row stands them up, `rigger reset --runs` deletes the item
+/// with its tree only where nothing drives a run, the store's owning root is the repository's
+/// main checkout and the run reads done on its base; every other row keeps both, and says one line
+/// why when an item exists.
+#[test]
+fn reset_runs_deletes_an_item_its_done_run_landed_and_keeps_every_other() {
+    let landed = ItemRun {
+        base: "rigger-run",
+        done: true,
+    };
+    // (row, where the store lies, its item, the step lock held)
+    let rows: [(&str, StoreAt, Option<ItemRun>, bool); 7] = [
+        (
+            "a landed item with no driver",
+            StoreAt::Top,
+            Some(landed),
+            false,
+        ),
+        (
+            "an item whose run is not done",
+            StoreAt::Top,
+            Some(ItemRun {
+                done: false,
+                ..landed
+            }),
+            false,
+        ),
+        (
+            "a done run whose recorded base is its own item",
+            StoreAt::Top,
+            Some(ItemRun {
+                base: ITEM,
+                ..landed
+            }),
+            false,
+        ),
+        (
+            "a landed item with the step lock held",
+            StoreAt::Top,
+            Some(landed),
+            true,
+        ),
+        (
+            "a landed item beside a store in a subdirectory",
+            StoreAt::Subdirectory,
+            Some(landed),
+            false,
+        ),
+        (
+            "a landed item beside a store in a linked worktree",
+            StoreAt::LinkedWorktree,
+            Some(landed),
+            false,
+        ),
+        (
+            "a project with no repository",
+            StoreAt::NoRepository,
+            None,
+            false,
+        ),
+    ];
+    for (row, at, item, step_lock) in rows {
+        let dir = temp_git_project_with_commit();
+        let repo = dir.path();
+        git_ok(repo, &["checkout", "-q", "-b", "rigger-run"]);
+        let elsewhere = tempfile::tempdir().unwrap();
+        let store = match at {
+            StoreAt::Top => repo.to_path_buf(),
+            StoreAt::Subdirectory => repo.join("sub"),
+            StoreAt::LinkedWorktree => linked_worktree(repo, elsewhere.path().join("linked")),
+            StoreAt::NoRepository => elsewhere.path().to_path_buf(),
+        };
+        init_event_log(&store);
+        let (_, _, out) = reset_runs_over(
+            &store,
+            &[],
+            Around {
+                step_lock,
+                item,
+                ..QUIET
+            },
+        );
+        let tip = git_out(repo, &["rev-parse", "rigger-run"]);
+        let not_one_path = |owner: &Path, top: &Path| {
+            vec![format!(
+                "judged no item, since the store's owning root {}, its git top-level {} and the \
+                 main checkout {} are not one path, and the reap judges items only where they are",
+                physical(owner),
+                physical(top),
+                physical(repo)
+            )]
+        };
+        let kept = |why: &str| vec![format!("kept the item {ITEM}: {why}")];
+        // (the reap's lines, the item there, its tree there)
+        let expected: (Vec<String>, bool, bool) = match (row, at) {
+            (_, StoreAt::Subdirectory) => (not_one_path(&store, repo), true, true),
+            (_, StoreAt::LinkedWorktree) => (not_one_path(&store, &store), true, true),
+            (_, StoreAt::NoRepository) => (Vec::new(), false, false),
+            ("a landed item with no driver", _) => {
+                (vec![item_deleted_line(ITEM, &tip)], false, false)
+            }
+            ("an item whose run is not done", _) => (kept("run r1 is not done"), true, true),
+            ("a done run whose recorded base is its own item", _) => (
+                kept(
+                    "run r1 recorded the item rigger/item/x as its base, and a base naming an \
+                     item lands nothing",
+                ),
+                true,
+                true,
+            ),
+            _ => (
+                vec![format!(
+                    "judged no item, since a run is live: {STEP_LOCK_REASON}"
+                )],
+                true,
+                true,
+            ),
+        };
+        let reap_says = ["deleted the item ", "kept the item ", "judged no item, "];
+        let lines: Vec<String> = out
+            .lines()
+            .filter_map(|line| line.strip_prefix("reset --runs: "))
+            .filter(|line| reap_says.iter().any(|says| line.starts_with(says)))
+            .map(str::to_string)
+            .collect();
+        let (item_there, tree_there) = item_and_tree(repo);
+        assert_eq!(
+            (lines, item_there, tree_there),
+            expected,
+            "{row}; stdout:\n{out}"
+        );
+    }
 }

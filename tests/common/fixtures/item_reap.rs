@@ -1,0 +1,43 @@
+//! Item-reap fixtures (spec 163): the run `rigger reset --runs` judges an item by, and the line
+//! it gives when it deletes one.
+
+use super::ev;
+use rigger::eventstore::Event;
+
+/// Run `run` of the spec at `spec` (empty for a spec-less run), started on `base` as the
+/// conductor mints it (no base recorded when `base` is empty), with its one unit `u1` started,
+/// and integrated when `done`: the run a reset judges the spec's item by.
+pub fn item_run(run: &str, spec: &str, base: &str, done: bool) -> Vec<Event> {
+    let start = rigger::run::RunStarted {
+        run: run.to_string(),
+        spec: spec.to_string(),
+        base: base.to_string(),
+        ..Default::default()
+    };
+    let unit = [
+        (
+            rigger::ledger::TYPE_UNIT_STARTED,
+            r#"{"id":"u1","agent":"worker"}"#,
+        ),
+        (
+            rigger::ledger::TYPE_UNIT_INTEGRATED,
+            r#"{"id":"u1","commit":"abc"}"#,
+        ),
+    ];
+    std::iter::once(start.to_event().unwrap())
+        .chain(
+            unit[..1 + usize::from(done)]
+                .iter()
+                .map(|(t, body)| ev(t, body)),
+        )
+        .collect()
+}
+
+/// The whole line the reap gives when it deletes `item` at its judged `tip`.
+pub fn item_deleted_line(item: &str, tip: &str) -> String {
+    format!(
+        "deleted the item {item} at {tip}; its tree, if it had one, went with any file git \
+         ignores in it; git branch {item} {tip} restores it until git prunes the commit, and the \
+         next reset deletes a restored item again while its run reads done on that base"
+    )
+}

@@ -1463,6 +1463,23 @@ mod tests {
     }
 
     #[test]
+    fn names_an_item_reads_the_item_prefix_at_the_start_or_after_a_slash() {
+        let rows: [(&str, bool); 8] = [
+            ("rigger/item/x", true),
+            ("refs/heads/rigger/item/x", true),
+            ("heads/rigger/item/x", true),
+            ("origin/rigger/item/x", true),
+            ("refs/remotes/origin/rigger/item/x", true),
+            ("origin/main", false),
+            ("myrigger/item/x", false),
+            ("rigger/items/x", false),
+        ];
+        for (base, names) in rows {
+            assert_eq!(names_an_item(base), names, "{base}");
+        }
+    }
+
+    #[test]
     fn spec_stem_extracts_and_sanitizes_the_file_stem() {
         assert_eq!(
             spec_stem("specs/80-criteria-survive-extraction.md"),
