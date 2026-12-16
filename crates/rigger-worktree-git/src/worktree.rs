@@ -8481,7 +8481,7 @@ mod tests {
             Worktree::create(&repo_path, wt_path.to_str().unwrap(), "rigger/u/plan", "").unwrap();
 
         let bogus_sha = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef".to_string();
-        let err = match wt.cherry_pick_onto_run_branch(&[bogus_sha]) {
+        let err = match wt.cherry_pick_onto_run_branch(&[bogus_sha.clone()]) {
             Ok(CherryPickOutcome::Picked(landed)) => {
                 panic!("a nonexistent sha must never land; got Picked({landed:?})")
             }
@@ -8490,14 +8490,15 @@ mod tests {
             }
             Err(e) => e.to_string(),
         };
-        assert!(
-            err.contains("bad object"),
-            "the real git failure for a nonexistent sha must reach the caller; got: {err}"
-        );
-        assert!(
-            !err.contains("no cherry-pick in progress"),
-            "a fatal, non-conflict, non-empty failure must break immediately rather than \
-             waste a --skip retry that masks it with an unrelated message; got: {err}"
+        // git's own first failure for that pick, run again, so whatever this git version says is
+        // what the caller must receive, never a --skip retry's answer in its place.
+        let first = run_git(&repo_path, &["cherry-pick", &bogus_sha])
+            .expect_err("git refuses to pick a nonexistent sha");
+        assert_eq!(
+            err,
+            step_failed(format!("git cherry-pick {bogus_sha}"), &first).to_string(),
+            "the real git failure for a nonexistent sha must reach the caller, rather than a \
+             wasted --skip retry's message masking it"
         );
         wt.remove().unwrap();
     }
@@ -11125,6 +11126,20 @@ mod tests {
             let h = held_elsewhere(Held::Under);
             let registers = plant(&h);
             let (repo, at) = (h.repo(), h.at());
+            // The line a removal says, over git's own refusal of the removal the discard runs,
+            // asked first on the same tree, so it is held to what this git version says.
+            let says = removed.then(|| {
+                let refused = git(repo, &["worktree", "remove", "--force", at])
+                    .expect_err("git refuses to remove the tree");
+                let answer: Vec<&str> = refused.0.lines().skip(1).map(str::trim).collect();
+                let answer = answer.into_iter().filter(|line| !line.is_empty());
+                let answer = answer.collect::<Vec<_>>().join("; ");
+                assert!(!answer.is_empty(), "{row}: git says why it refuses");
+                format!(
+                    "rigger: git refused to remove the throwaway worktree at {at}, which it lists \
+                     unmarked, so its dir is removed: {answer}"
+                )
+            });
             let mut said = Vec::new();
             let discarded = Worktree::discard_logged(repo, at, HELD_BRANCH, h.root(), &mut |l| {
                 said.push(l.to_string())
@@ -11145,16 +11160,8 @@ mod tests {
             if removed && branch_exists(repo, HELD_BRANCH) {
                 violations.push(format!("{row}: its branch is still there"));
             }
-            let opens = format!(
-                "rigger: git refused to remove the throwaway worktree at {at}, which it lists \
-                 unmarked, so its dir is removed: fatal: validation failed"
-            );
-            let one_line = |said: &[String]| {
-                matches!(said, [line] if line.starts_with(&opens)
-                    && line.contains("does not point back")
-                    && !line.contains('\n'))
-            };
-            if (removed && !one_line(&said)) || (!removed && !said.is_empty()) {
+            let one_line = matches!((&says, said.as_slice()), (Some(says), [line]) if line == says);
+            if (removed && !one_line) || (!removed && !said.is_empty()) {
                 violations.push(format!("{row}: it says {said:?}"));
             }
             let other = h.root.join("other").join("work.txt");
@@ -11365,27 +11372,17 @@ mod tests {
     #[test]
     fn a_tree_left_off_its_branch_keeps_its_work_and_commits_nothing_until_it_is_back() {
         const BRANCH: &str = "rigger/u/unit-off";
-        // Each row: how the HEAD leaves the branch, the start of git's words for where it then
-        // stands, and how it comes back.
-        let cases: [(&[&str], &str, &[&str]); 3] = [
-            (
-                &["checkout", "-q", "--detach"],
-                "HEAD detached at ",
-                &["switch", "-q", BRANCH],
-            ),
-            (
-                &["rebase", "-x", "false", "HEAD~1"],
-                "interactive rebase in progress; onto ",
-                &["rebase", "--abort"],
-            ),
+        // Each row: how the HEAD leaves the branch, and how it comes back.
+        let cases: [(&[&str], &[&str]); 3] = [
+            (&["checkout", "-q", "--detach"], &["switch", "-q", BRANCH]),
+            (&["rebase", "-x", "false", "HEAD~1"], &["rebase", "--abort"]),
             (
                 &["switch", "-q", "-c", "elsewhere"],
-                "On branch elsewhere",
                 &["switch", "-q", BRANCH],
             ),
         ];
         type Commit = fn(&Worktree, &str) -> Result<String, StepError>;
-        for (leave, stands, back) in cases {
+        for (leave, back) in cases {
             let (_repo, repo_path, root) = scratch_repo(true);
             let (dir, wt) = unit_wt(&repo_path, &root, "unit-off");
             let at = |file: &str| std::path::Path::new(&dir).join(file);
@@ -11395,13 +11392,20 @@ mod tests {
             // A stopped rebase ends its command with a failure, which is the point.
             let _ = run_git_with_status(&dir, leave);
             std::fs::write(at("late.txt"), "late\n").unwrap();
+            // Where git's own status says the HEAD stands, as this git version words it.
+            let status = long_status(&dir).unwrap();
+            let stands = status.lines().next().unwrap_or_default().trim();
+            assert!(
+                !stands.is_empty(),
+                "{leave:?}: git's status says where HEAD stands"
+            );
 
             let why = commit_refusal(&dir, BRANCH)
                 .unwrap()
                 .unwrap_or_else(|| panic!("{leave:?}: a commit off the branch is refused"));
             assert!(
                 why.contains(&format!(
-                    "HEAD is not on the unit's branch {BRANCH} (git status: {stands}"
+                    "HEAD is not on the unit's branch {BRANCH} (git status: {stands})"
                 )),
                 "{leave:?}: the refusal names where HEAD stands in git's words: {why}"
             );
