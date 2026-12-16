@@ -124,6 +124,13 @@ const ITEM: &str = "rigger/item/x";
 /// The spec whose item is [`ITEM`].
 const ITEM_SPEC: &str = "specs/x.md";
 
+/// A run of another spec started after the item's, its one unit never landed: the log's last run,
+/// which names no item a case stands up.
+const LATER_RUN: &[(&str, &str)] = &[
+    ("RunStarted", r#"{"run":"r2","spec":"specs/y.md"}"#),
+    ("UnitStarted", r#"{"id":"u2","agent":"worker"}"#),
+];
+
 /// The run [`Around::item`] records for [`ITEM_SPEC`]: started on `base`, its one unit
 /// integrated when `done`.
 #[derive(Clone, Copy)]
@@ -142,7 +149,7 @@ const QUIET: Around = Around {
     item: None,
 };
 
-/// Stands up the signals `around` names, its item's run first so `events` continue that run,
+/// Stands up the signals `around` names, its item's run first so `events` follow that run,
 /// seeds `events` into `root`, runs `rigger reset --runs`, and returns the run events before and
 /// after the reset, and what the reset printed.
 fn reset_runs_over(
@@ -738,8 +745,9 @@ enum StoreAt {
 
 /// Given an item and its run as each row stands them up, `rigger reset --runs` deletes the item
 /// with its tree only where nothing drives a run, the store's owning root is the repository's
-/// main checkout and the run reads done on its base; every other row keeps both, and says one line
-/// why when an item exists, or git's words alone when git refuses to list the items.
+/// main checkout and the run reads done on its base, whether or not a later run of another spec
+/// follows it in the log; every other row keeps both, and says one line why when an item exists,
+/// or git's words alone when git refuses to list the items.
 #[test]
 fn reset_runs_deletes_an_item_its_done_run_landed_and_keeps_every_other() {
     let landed = ItemRun {
@@ -747,9 +755,15 @@ fn reset_runs_deletes_an_item_its_done_run_landed_and_keeps_every_other() {
         done: true,
     };
     // (row, where the store lies, its item, the step lock held)
-    let rows: [(&str, StoreAt, Option<ItemRun>, bool); 10] = [
+    let rows: [(&str, StoreAt, Option<ItemRun>, bool); 11] = [
         (
             "a landed item with no driver",
+            StoreAt::Top,
+            Some(landed),
+            false,
+        ),
+        (
+            "a landed item whose run a later run of another spec follows",
             StoreAt::Top,
             Some(landed),
             false,
@@ -827,9 +841,10 @@ fn reset_runs_deletes_an_item_its_done_run_landed_and_keeps_every_other() {
         if refused {
             std::fs::write(&packed_refs, "garbage\n").unwrap();
         }
+        let later = row == "a landed item whose run a later run of another spec follows";
         let (_, _, out) = reset_runs_over(
             &store,
-            &[],
+            if later { LATER_RUN } else { &[] },
             Around {
                 step_lock,
                 item,
@@ -864,9 +879,11 @@ fn reset_runs_deletes_an_item_its_done_run_landed_and_keeps_every_other() {
             _ if item.is_none() => (Vec::new(), false, false),
             (_, StoreAt::Subdirectory) => (not_one_path(&store, repo), true, true),
             (_, StoreAt::LinkedWorktree) => (not_one_path(&store, &store), true, true),
-            ("a landed item with no driver", _) => {
-                (vec![item_deleted_line(ITEM, &tip)], false, false)
-            }
+            (
+                "a landed item with no driver"
+                | "a landed item whose run a later run of another spec follows",
+                _,
+            ) => (vec![item_deleted_line(ITEM, &tip)], false, false),
             ("an item whose run is not done", _) => (kept("run r1 is not done"), true, true),
             ("a done run whose recorded base is its own item", _) => (
                 kept(
