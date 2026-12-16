@@ -12901,6 +12901,25 @@ mod tests {
             "main",
             false,
         ));
+        // The item's done run, then a run of another spec on another base, its unit open.
+        let mut then_another = run("specs/landed.md", "main");
+        then_another.extend(crate::test_support::item_run(
+            "r2",
+            "specs/y.md",
+            "other",
+            false,
+        ));
+        // The item's done run, then a RunStarted that does not decode.
+        let mut then_garbled = run("specs/landed.md", "main");
+        then_garbled.push(crate::test_support::ev(
+            runscope::TYPE_RUN_STARTED,
+            r#"{"spec":"specs/landed.md"}"#,
+        ));
+        // An earlier run of the item whose unit u0 never lands, then its done run.
+        let mut early_open = crate::test_support::item_run("r0", "specs/landed.md", "main", false);
+        early_open[1] =
+            crate::test_support::ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"u0","agent":"worker"}"#);
+        early_open.extend(run("specs/landed.md", "main"));
         // (row, desk, item, events, the answer)
         type Row<'a> = (
             &'a str,
@@ -13006,6 +13025,27 @@ mod tests {
                 desk,
                 "rigger/item/landed",
                 run("specs/landed.md", "main"),
+                Ok(main.clone()),
+            ),
+            (
+                "a done run followed by another spec's open run on another base",
+                desk,
+                "rigger/item/landed",
+                then_another,
+                Ok(main.clone()),
+            ),
+            (
+                "a done run followed by a RunStarted that does not decode",
+                desk,
+                "rigger/item/landed",
+                then_garbled,
+                Ok(main.clone()),
+            ),
+            (
+                "an earlier run whose unit never landed, then the done run",
+                desk,
+                "rigger/item/landed",
+                early_open,
                 Ok(main.clone()),
             ),
             (
