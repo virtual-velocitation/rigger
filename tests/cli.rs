@@ -15694,6 +15694,35 @@ fn a_start_drives_its_run_in_the_items_tree() {
     }
 }
 
+/// NO REPOSITORY, NO ITEM (spec 165): a project with no git repository drives no item, so a
+/// relaunch handed its spec renamed adopts its run, `--adopt` or not, and begins no other.
+#[test]
+fn a_relaunch_of_a_renamed_spec_with_no_repository_adopts_its_run() {
+    let dir = common::cli::temp_repoless_project();
+    let root = dir.path();
+    let workflow = &REVIEWLESS_GIT_UNIT_WORKFLOW;
+    common::cli::write_spec_project(
+        root,
+        &[("worker", workflow.worker)],
+        &stopping_at_the_grounder(workflow.body),
+        FOO_SPEC,
+        "# S\n\n## Done when\n\n- [ ] foo\n",
+    );
+    let scratch = common::default_scratch_root(root);
+    let start = |args: &[&str]| {
+        let (out, err, ok, _fake) = run_on_arms(root, args, &scratch, WORK_WRITING_ARM);
+        assert_stopped_at_the_grounder(&(out, err, ok), &format!("{args:?}"));
+        common::cli::run_payloads(root, rigger::run::TYPE_RUN_STARTED).len()
+    };
+    assert_eq!(start(&["run", FOO_SPEC]), 1, "the first start begins a run");
+    let run = common::cli::current_run_id_of(root).expect("the first start began a run");
+    let renamed = "specs/bar.md";
+    std::fs::rename(root.join(FOO_SPEC), root.join(renamed)).unwrap();
+    for args in [&["run", "--adopt", &run, renamed][..], &["run", renamed]] {
+        assert_eq!(start(args), 1, "{args:?} adopts that run");
+    }
+}
+
 /// The workflow of [`a_tree_less_stage_grounds_on_what_its_run_landed_on_the_item`]: under the
 /// symbols grounder, stage `a`'s worker lands `work.rs` on the item, and stage `b`'s reader, after
 /// it and with no tree of its own, grounds on the code `work` names.
