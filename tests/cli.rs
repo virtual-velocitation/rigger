@@ -9181,6 +9181,11 @@ fn a_run_whose_roots_disagree_refuses_before_it_reclaims() {
     }
 }
 
+/// The stdout of a run that lands its one stage `a` in a project with no repository: its state,
+/// then the done line, and no run branch to hand over.
+const A_REPOLESS_RUN_DONE: &str =
+    "run state:\n  a                    integrated\ndone: every unit integrated\n";
+
 /// Spec 105's run teardown in a project with no repository: given a done run where nothing keys
 /// a scratch root, when it ends, then whatever stands in the directory `RIGGER_TMPDIR` names is
 /// not this run's and is left, and the host wrote no stream there.
@@ -9200,9 +9205,7 @@ fn a_done_run_in_a_project_with_no_repository_reclaims_nothing() {
     let (out, err, ok, fake) = run_recording(root, &["run"], scratch.path());
     assert!(ok, "the run succeeds; stderr: {err}\nstdout: {out}");
     assert!(
-        out.starts_with(
-            "run state:\n  a                    integrated\ndone: every unit integrated\n"
-        ),
+        out.starts_with(A_REPOLESS_RUN_DONE),
         "the run is done: {out}"
     );
     assert_eq!(
@@ -9265,14 +9268,11 @@ fn a_run_outside_a_rigger_project_refuses_and_a_project_with_no_repository_serve
             "{name}: nothing is said of gate requests: {err}"
         );
         if case.project {
-            assert!(ok, "{name}: the run succeeds; stderr: {err}\nstdout: {out}");
-            assert!(
-                out.contains("done: every unit integrated\n"),
-                "{name}: the run is done: {out}"
-            );
-            assert!(
-                !out.contains("release-ready:") && !out.contains("gh pr create"),
-                "{name}: no repository, no run branch to hand over: {out}"
+            assert_eq!(
+                (ok, out.as_str()),
+                (true, A_REPOLESS_RUN_DONE),
+                "{name}: the run succeeds, is done and, with no repository, hands no run branch \
+                 over; stderr: {err}"
             );
             continue;
         }
@@ -14924,11 +14924,12 @@ impl ItemSeen {
 enum ItemStartEnds {
     /// Its run lands its unit on this item and ends done, handing the item over.
     Lands(&'static str),
-    /// It gets past its run start and stops at the grounder ([`assert_stopped_at_the_grounder`]).
+    /// It gets past its run start and stops at the grounder ([`assert_stopped_at_the_grounder`]),
+    /// its stderr holding no line about `--base`.
     AtTheGrounder,
     /// It stops at the grounder, its stderr holding one line about `--base`: this one, whole.
     AtTheGrounderSaying(fn(&ItemDesk) -> String),
-    /// It fails, its stderr ending with this error, whole.
+    /// It fails, its stderr ending with this error and the newline after it, byte for byte.
     Refused(fn(&ItemDesk) -> String),
 }
 
@@ -14947,12 +14948,13 @@ struct ItemStart {
 /// A START DRIVES ITS RUN IN THE ITEM'S TREE (spec 164): a `rigger run` in a repository drives
 /// its spec's item, `rigger/item/<stem>`, cut from the base with no upstream, in the item's own
 /// tree under the scratch root, and never moves the desk's `HEAD` or writes its index. A relaunch
-/// adopts its run in that tree, added again when it is gone, on the item, cut again from the base
-/// when it is gone too; a second start reuses the item where it stands, saying so when it is
-/// handed another base, and a new item is cut from the desk's `HEAD`, saying so, when the base it
-/// is handed does not resolve. The start refuses while the shared `rigger-run` exists, while the
-/// item is checked out anywhere but its tree, and, adopting, while that tree is off the item, each
-/// refusal leaving every branch, every tree and the desk as it found them.
+/// adopts its run in that tree, added again when it is gone or git lists no tree at its directory,
+/// on the item, cut again from the base when it is gone too; a second start reuses the item where
+/// it stands, saying so only when it is handed another base, and a new item is cut from the desk's
+/// `HEAD`, saying so, when the base it is handed does not resolve. The start refuses while the
+/// shared `rigger-run` exists, while the item is checked out anywhere but its tree, and, adopting,
+/// while that tree is off the item or git cannot read what it is on, each refusal leaving every
+/// branch, every tree and the desk as it found them.
 #[test]
 fn a_start_drives_its_run_in_the_items_tree() {
     use ItemStartEnds::{AtTheGrounder, AtTheGrounderSaying, Lands, Refused};
@@ -14988,6 +14990,13 @@ fn a_start_drives_its_run_in_the_items_tree() {
         |desk| drop(desk.git(&["worktree", "remove", &desk.tree(FOO_ITEM)]));
     let delete_the_tree: fn(&ItemDesk) =
         |desk| std::fs::remove_dir_all(desk.tree(FOO_ITEM)).unwrap();
+    // The tree removed and a directory git lists no tree at left in its place.
+    let leave_an_unlisted_directory: fn(&ItemDesk) = |desk| {
+        let tree = desk.tree(FOO_ITEM);
+        desk.git(&["worktree", "remove", &tree]);
+        std::fs::create_dir(&tree).unwrap();
+        std::fs::write(Path::new(&tree).join("stray.txt"), "not a tree\n").unwrap();
+    };
     /// `git <args>` in the tree of [`FOO_ITEM`], which must succeed.
     fn in_the_tree(desk: &ItemDesk, args: &[&str]) {
         common::git::git_out(desk.tree(FOO_ITEM), args);
@@ -15043,7 +15052,8 @@ fn a_start_drives_its_run_in_the_items_tree() {
             }],
         ),
         (
-            "(3) a relaunch after the item's tree was removed, or its directory deleted",
+            "(3) a relaunch after the item's tree was removed, its directory deleted, or a \
+             directory git lists no tree at left in its place",
             false,
             &[
                 first,
@@ -15067,6 +15077,12 @@ fn a_start_drives_its_run_in_the_items_tree() {
                 },
                 ItemStart {
                     before: delete_the_tree,
+                    args: adopt,
+                    ends: AtTheGrounder,
+                    leaves: adopted,
+                },
+                ItemStart {
+                    before: leave_an_unlisted_directory,
                     args: adopt,
                     ends: AtTheGrounder,
                     leaves: adopted,
@@ -15181,7 +15197,7 @@ fn a_start_drives_its_run_in_the_items_tree() {
             ],
         ),
         (
-            "(9) an --adopt relaunch with the item's tree off the item",
+            "(9) an --adopt relaunch with the item's tree off the item, or on nothing git can read",
             false,
             &[
                 first,
@@ -15195,6 +15211,24 @@ fn a_start_drives_its_run_in_the_items_tree() {
                     before: |desk| in_the_tree(desk, &["switch", "-q", "--detach"]),
                     args: adopt,
                     ends: Refused(|desk| off_the_item(desk, "a detached HEAD")),
+                    leaves: unchanged,
+                },
+                ItemStart {
+                    before: |desk| {
+                        let tree = desk.tree(FOO_ITEM);
+                        std::fs::write(format!("{tree}/.git"), format!("gitdir: {tree}/nowhere\n"))
+                            .unwrap();
+                    },
+                    args: adopt,
+                    ends: Refused(|desk| {
+                        let (run, tree) = (desk.run(), desk.tree(FOO_ITEM));
+                        format!(
+                            "rigger run: --adopt {run}: could not read what the item's tree {tree} \
+                             is on, so it refuses and changed nothing: reading the branch checked \
+                             out at {tree} failed\ngit symbolic-ref -q HEAD failed\nfatal: not a \
+                             git repository: {tree}/nowhere\n"
+                        )
+                    }),
                     leaves: unchanged,
                 },
             ],
@@ -15266,22 +15300,24 @@ fn a_start_drives_its_run_in_the_items_tree() {
                          stdout: {out}\nstderr: {err}"
                     );
                 }
-                AtTheGrounder => {
-                    assert_stopped_at_the_grounder(&(out.clone(), err.clone(), ok), &what)
-                }
-                AtTheGrounderSaying(line) => {
+                AtTheGrounder | AtTheGrounderSaying(_) => {
                     assert_stopped_at_the_grounder(&(out.clone(), err.clone(), ok), &what);
+                    let said = match start.ends {
+                        AtTheGrounderSaying(line) => vec![line(&desk)],
+                        _ => Vec::new(),
+                    };
                     assert_eq!(
                         common::cli::lines_where(&err, |line| line.contains("--base")),
-                        [line(&desk)],
-                        "{what}: the one line about the base; stderr: {err}"
+                        said,
+                        "{what}: the lines about the base, none unless the start names one; \
+                         stderr: {err}"
                     );
                 }
                 Refused(error) => {
-                    let error = common::cli::refusal_line(&error(&desk));
-                    let ended: Vec<&str> = err.lines().collect();
+                    let error = format!("{}\n", common::cli::refusal_line(&error(&desk)));
+                    let ended: Vec<&str> = err.split('\n').collect();
                     let ended =
-                        ended[ended.len().saturating_sub(error.lines().count())..].join("\n");
+                        ended[ended.len().saturating_sub(error.split('\n').count())..].join("\n");
                     assert_eq!(
                         (ok, ended),
                         (false, error),
@@ -19872,7 +19908,8 @@ fn real_relaunch_envs(ended: &common::cli::EndedRun) -> [(&str, &str); 2] {
 
 /// THE DESK'S BRANCH BOUNDS NO RUN: a relaunch from a desk the operator moved onto another branch,
 /// with a change staged and a further edit on disk, adopts its run in the item's tree and drives
-/// it to its end there, so the desk's HEAD, index and file are as the operator left them.
+/// it to its end there, so the desk's HEAD, index and file are as the operator left them, and its
+/// output file holds the done run's stdout, the item handed over.
 #[test]
 fn a_relaunch_from_a_desk_on_another_branch_drives_and_leaves_the_desk_unchanged() {
     let dir = temp_git_project_with_commit();
@@ -19913,15 +19950,28 @@ fn a_relaunch_from_a_desk_on_another_branch_drives_and_leaves_the_desk_unchanged
         "the relaunched driver drives its run to its end and clears its record"
     );
     let tree = common::cli::item_tree(root, &scratch, NO_SPEC_ITEM);
+    let run = common::cli::current_run_id_of(root).expect("the relaunched run");
+    let head = format!("pr/{}", &run[..12]);
     assert_eq!(
         (
             desk(),
             common::cli::run_payloads(root, rigger::ledger::TYPE_UNIT_INTEGRATED).len(),
             git_answer(&tree, &["symbolic-ref", "--short", "-q", "HEAD"]).as_deref(),
+            std::fs::read_to_string(common::cli::rigger_file(root, "driver.out")).unwrap(),
         ),
-        (before, 1, Some(NO_SPEC_ITEM)),
-        "the relaunch integrates the unit on the item, in its tree, and leaves the desk's HEAD, \
-         index and file untouched"
+        (
+            before,
+            1,
+            Some(NO_SPEC_ITEM),
+            format!(
+                "run state:\n  solo                 integrated\ndone: every unit integrated\n\
+                 release-ready: run branch \"{NO_SPEC_ITEM}\" is ready to open a PR to \"main\" \
+                 (1 unit integrated)\n  git push origin {NO_SPEC_ITEM}:{head}\n  gh pr create \
+                 --base main --head {head}\n"
+            ),
+        ),
+        "the relaunch integrates the unit on the item, in its tree, leaves the desk's HEAD, \
+         index and file untouched, and writes the done run's whole stdout to driver.out"
     );
 }
 
