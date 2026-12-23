@@ -14819,6 +14819,21 @@ impl ItemDesk {
         common::cli::current_run_id_of(self.root()).expect("a start began a run")
     }
 
+    /// The id of each run the log starts and the base it recorded, in order.
+    fn started(&self) -> Vec<(String, Option<String>)> {
+        read_run_events(self.root())
+            .iter()
+            .filter(|event| event.type_ == rigger::run::TYPE_RUN_STARTED)
+            .map(|event| {
+                let started = event.decode::<serde_json::Value>().unwrap();
+                (
+                    started["run"].as_str().unwrap_or_default().to_string(),
+                    event.meta.get(rigger::run::META_BASE).cloned(),
+                )
+            })
+            .collect()
+    }
+
     /// What the row reads of its repository now.
     fn seen(&self) -> ItemSeen {
         let root = self.root();
@@ -14864,12 +14879,7 @@ impl ItemDesk {
             ),
             branches,
             trees,
-            runs: log.then(|| {
-                common::cli::run_payloads(root, rigger::run::TYPE_RUN_STARTED)
-                    .iter()
-                    .map(|started| started["run"].as_str().unwrap_or_default().to_string())
-                    .collect()
-            }),
+            runs: log.then(|| self.started()),
             record: std::fs::read_to_string(common::cli::rigger_file(root, "step.lock")).ok(),
         }
     }
@@ -14887,8 +14897,9 @@ struct ItemSeen {
     /// Every tree git lists but a unit's: its directory, its commit, the branch it is on or
     /// `detached`, and whether git marks it prunable.
     trees: Vec<(String, String, String, bool)>,
-    /// The id of each run the log starts, in order; none where there is no log.
-    runs: Option<Vec<String>>,
+    /// The id of each run the log starts and the base it recorded, in order; none where there is
+    /// no log.
+    runs: Option<Vec<(String, Option<String>)>>,
     /// What the driver's record holds; none where no start took the step lock.
     record: Option<String>,
 }
@@ -14912,8 +14923,10 @@ impl ItemSeen {
     /// This once a start began a run of `desk`: one more run in the log, the latest, and the
     /// driver's record emptied.
     fn with_a_run_begun(mut self, desk: &ItemDesk) -> Self {
+        let run = desk.run();
+        let started = desk.started().into_iter().find(|(id, _)| *id == run);
         let mut runs = self.runs.unwrap_or_default();
-        runs.push(desk.run());
+        runs.push(started.expect("the log starts the run"));
         self.runs = Some(runs);
         self.record = Some(String::new());
         self
@@ -14960,7 +14973,9 @@ struct ItemStart {
 /// while that tree is off the item or git cannot read what it is on, each refusal leaving every
 /// branch, every tree and the desk as it found them. It refuses too, before it makes any item, an
 /// item name git cannot hold apart (spec 165): a spec path that stems to nothing, an item `git
-/// check-ref-format` refuses, and an item differing from an existing one only in case.
+/// check-ref-format` refuses, and an item differing from an existing one only in case. And it
+/// refuses, before it makes any item, a base naming an item (spec 165), whether the plan would cut
+/// its item from the desk's `HEAD` or from that base, or reuse it, adopting or not.
 #[test]
 fn a_start_drives_its_run_in_the_items_tree() {
     use ItemStartEnds::{AtTheGrounder, AtTheGrounderSaying, Lands, Refused, RefusedThenGitSays};
@@ -15003,6 +15018,34 @@ fn a_start_drives_its_run_in_the_items_tree() {
     fn unholdable(item: &str) -> String {
         format!("rigger run: git cannot hold the item {item:?} as a branch name, {RENAME}")
     }
+    const OTHER_ITEM: &str = "rigger/item/other";
+    /// [`OTHER_ITEM`], another spec's item, made by git with a commit nothing landed.
+    fn make_the_other_item(desk: &ItemDesk) {
+        let tip = desk.git(&[
+            "commit-tree",
+            "origin/main^{tree}",
+            "-p",
+            "origin/main",
+            "-m",
+            "unlanded",
+        ]);
+        desk.git(&["branch", "--no-track", OTHER_ITEM, &tip]);
+    }
+    /// [`make_the_other_item`] beside the run the row's first start began, that run's recorded
+    /// base read, so the row's `runs` compare holds a base to lose.
+    fn make_the_other_item_beside_the_run(desk: &ItemDesk) {
+        let bases: Vec<Option<String>> = desk.started().into_iter().map(|(_, base)| base).collect();
+        assert_eq!(bases, [Some("origin/main".to_string())]);
+        make_the_other_item(desk);
+    }
+    /// The refusal of a start whose base `base` names an item.
+    fn on_an_item(base: &str) -> String {
+        format!(
+            "rigger run: the base {base:?} names an item, so it refuses and made no item; start \
+             again with `--base` and `RIGGER_BASE` naming no item, such as the branch that item \
+             lands on once it has landed"
+        )
+    }
     let remove_the_tree: fn(&ItemDesk) =
         |desk| drop(desk.git(&["worktree", "remove", &desk.tree(FOO_ITEM)]));
     let delete_the_tree: fn(&ItemDesk) =
@@ -15035,7 +15078,7 @@ fn a_start_drives_its_run_in_the_items_tree() {
              tree, or where the item is checked out) and retry: {why}"
         )
     }
-    let rows: [(&str, bool, &[ItemStart]); 14] = [
+    let rows: [(&str, bool, &[ItemStart]); 18] = [
         (
             "(1) a --fresh run lands its unit on the item, the desk as before",
             true,
@@ -15325,6 +15368,61 @@ fn a_start_drives_its_run_in_the_items_tree() {
                 }),
                 leaves: only_the_lock,
             }],
+        ),
+        (
+            "(15) a first start handed its own item, absent, as its base",
+            false,
+            &[ItemStart {
+                before: nothing,
+                args: |_| args(&["run", FOO_SPEC, "--base", FOO_ITEM]),
+                ends: Refused(|_| on_an_item(FOO_ITEM)),
+                leaves: only_the_lock,
+            }],
+        ),
+        (
+            "(16) a first start handed another spec's item as its base",
+            false,
+            &[ItemStart {
+                before: make_the_other_item,
+                args: |_| args(&["run", FOO_SPEC, "--base", OTHER_ITEM]),
+                ends: Refused(|_| on_an_item(OTHER_ITEM)),
+                leaves: only_the_lock,
+            }],
+        ),
+        (
+            "(17) a --fresh start, its item there, handed another spec's item as its base",
+            false,
+            &[
+                first,
+                ItemStart {
+                    before: make_the_other_item_beside_the_run,
+                    args: |_| args(&["run", "--fresh", FOO_SPEC, "--base", OTHER_ITEM]),
+                    ends: Refused(|_| on_an_item(OTHER_ITEM)),
+                    leaves: unchanged,
+                },
+            ],
+        ),
+        (
+            "(18) an --adopt relaunch handed another spec's item as its base",
+            false,
+            &[
+                first,
+                ItemStart {
+                    before: make_the_other_item_beside_the_run,
+                    args: |desk| {
+                        args(&[
+                            "run",
+                            "--adopt",
+                            &desk.run(),
+                            FOO_SPEC,
+                            "--base",
+                            OTHER_ITEM,
+                        ])
+                    },
+                    ends: Refused(|_| on_an_item(OTHER_ITEM)),
+                    leaves: unchanged,
+                },
+            ],
         ),
     ];
     for (row, lands, starts) in rows {
