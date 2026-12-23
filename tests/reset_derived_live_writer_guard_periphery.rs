@@ -1230,13 +1230,21 @@ fn the_help_and_the_rendered_skills_state_that_the_guard_reads_liveness() {
     assert!(
         help.contains(
             "When no driver is alive and every spawn of the run has ended on a real result, it \
-             also closes the current run's units whose branch work is landed on rigger-run"
+             also closes the current run's units whose branch work is landed on its run's item"
         ) && help.contains(
             "a dead run's hung spawn (answered only by its liveness fault) keeps them open \
              and is named with its remedy, `rigger result <id>`"
         ),
         "the --runs help must state that the close waits for every spawn to end on a real \
          result, and names a hung one's remedy; got {help:?}"
+    );
+    // Where a hand landing merges a unit (spec 166), which the help and the reset-store skill say.
+    let landing = "checked out in its tree under the scratch root, which `git worktree list` \
+                   names, where a hand landing merges the unit without squashing (`git -C <item \
+                   tree> merge rigger/u/<unit-id>`)";
+    assert!(
+        help.contains(landing),
+        "the --runs help must state where a hand landing merges; got {help:?}"
     );
     // The reap's clause (spec 163), which the help and both skills each say.
     let reap = "deletes an item whose last run is done on the base that run recorded, with its \
@@ -1279,6 +1287,14 @@ fn the_help_and_the_rendered_skills_state_that_the_guard_reads_liveness() {
         ),
         "the reset-store skill must state which registrations count as a driver; got \
          {reset_store:?}"
+    );
+    assert!(
+        reset_store.contains(
+            "also closes the current run's units whose branch work is already landed on its \
+             run's item"
+        ) && reset_store.contains(landing),
+        "the reset-store skill must state the branch the close reads and where a hand landing \
+         merges; got {reset_store:?}"
     );
     let reaps = format!("With no driver alive, `rigger reset --runs` also {reap}.");
     assert!(

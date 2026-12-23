@@ -1,12 +1,12 @@
 //! Integration tests for `rigger reset --runs` closing a run whose driver is dead and whose
-//! remaining work is already landed on the run branch.
+//! remaining work is already landed on its run's item.
 //!
 //! The problem: a run is done only when every unit folds to `UnitIntegrated`, and only the
 //! conductor mints that event (`rigger emit` refuses it). A unit the operator lands by hand - its
-//! branch merged onto `rigger-run` while no driver is alive - therefore never receives its terminal
+//! branch merged onto its run's item while no driver is alive - therefore never receives its terminal
 //! event, so `rigger status` reports the run as still working forever and every later verb treats
 //! it as the active run. `reset --runs` records the missing `UnitIntegrated` for exactly such a
-//! unit: its branch carries work of its own, that work is an ancestor of the run branch, every
+//! unit: its branch carries work of its own, that work is an ancestor of the run's item, every
 //! spawn of the run has ended on a real result (a relaunched driver resumes an unanswered spawn and
 //! re-parks one answered only by its liveness fault, whatever its marker says; a dead run's
 //! hung spawn is named with its `rigger result` remedy), and nothing is driving the run - no
@@ -33,9 +33,9 @@ use common::cli::{
     seed_run_events, with_run_store,
 };
 use common::fixtures::{
-    git_answer, git_ok, git_ok_with_identity, git_out, item_deleted_line, item_kept_line, item_run,
-    linked_worktree, physical, registry_entries, seed_registry, temp_git_project_with_commit,
-    STEP_LOCK_REASON,
+    closed_unit_line, git_answer, git_ok, git_ok_with_identity, git_out, item_deleted_line,
+    item_kept_line, item_run, linked_worktree, physical, registry_entries, seed_registry,
+    temp_git_project_with_commit, STEP_LOCK_REASON,
 };
 use rigger::eventstore::ExpectedRevision;
 use rigger::registry::{self, Writer};
@@ -78,20 +78,23 @@ const IN_FLIGHT_SPAWN: (&str, &str) = (
     r#"{"id":"checkin/implementer#1","unit":"checkin","stage":"implement","prompt":"go","max_wall_clock":300}"#,
 );
 
-/// A git project checked out on a `rigger-run` branch with a `rigger/u/checkin` unit branch cut
-/// from it; `commit_work` adds one commit of the unit's own, and `land` (only meaningful with
-/// it) fast-forwards the run branch onto the unit's tip - the operator's hand landing.
+/// The item of [`DEAD_RUN`], whose `RunStarted` names no spec.
+const PROJECT_ITEM: &str = "rigger/item/-no-spec";
+
+/// A git project checked out on [`PROJECT_ITEM`] with a `rigger/u/checkin` unit branch cut from
+/// it; `commit_work` adds one commit of the unit's own, and `land` (only meaningful with it)
+/// fast-forwards the item onto the unit's tip - the operator's hand landing.
 fn project(commit_work: bool, land: bool) -> tempfile::TempDir {
     let dir = temp_git_project_with_commit();
     let root = dir.path();
-    git_ok(root, &["checkout", "-q", "-b", "rigger-run"]);
+    git_ok(root, &["checkout", "-q", "-b", PROJECT_ITEM]);
     git_ok(root, &["branch", "rigger/u/checkin"]);
     if commit_work {
         git_ok(root, &["checkout", "-q", "rigger/u/checkin"]);
         std::fs::write(root.join("work.rs"), "fn work() {}\n").unwrap();
         git_ok(root, &["add", "work.rs"]);
         git_ok_with_identity(root, &["commit", "-q", "-m", "checkin work"]);
-        git_ok(root, &["checkout", "-q", "rigger-run"]);
+        git_ok(root, &["checkout", "-q", PROJECT_ITEM]);
     }
     if land {
         git_ok(root, &["merge", "-q", "--ff-only", "rigger/u/checkin"]);
@@ -296,10 +299,26 @@ fn assert_prefix_kept(before: &[String], after: &[String]) {
     );
 }
 
+/// The close's lines in `out`, what `reset --runs` printed: one per unit it closed or left open.
+fn close_lines(out: &str) -> Vec<&str> {
+    out.lines()
+        .filter(|line| {
+            line.starts_with("reset --runs: closed unit ")
+                || line.starts_with("reset --runs: left unit ")
+        })
+        .collect()
+}
+
 /// Asserts the reset over `root` recorded exactly one terminal event after `before`: the landed
-/// `checkin` unit's `UnitIntegrated`, naming its landed tip and the operator.
-fn assert_checkin_closed(root: &Path, before: &[String], after: &[String]) {
+/// `checkin` unit's `UnitIntegrated`, naming its landed tip and the operator, and said so in `out`
+/// in one line naming `item`.
+fn assert_checkin_closed(root: &Path, before: &[String], after: &[String], out: &str, item: &str) {
     let tip = git_out(root, &["rev-parse", "rigger/u/checkin"]);
+    assert_eq!(
+        close_lines(out),
+        vec![closed_unit_line("checkin", &tip, item)],
+        "the close names the unit, its tip and the item it landed on; stdout:\n{out}"
+    );
     assert_prefix_kept(before, after);
     assert_eq!(
         after.len(),
@@ -317,11 +336,11 @@ fn assert_checkin_closed(root: &Path, before: &[String], after: &[String]) {
 }
 
 #[test]
-fn reset_runs_closes_a_dead_run_whose_checkin_is_landed_on_the_run_branch() {
+fn reset_runs_closes_a_dead_run_whose_checkin_is_landed_on_its_item() {
     let dir = project(true, true);
     let root = dir.path();
-    let (before, after, _) = reset_runs_over(root, DEAD_RUN, QUIET);
-    assert_checkin_closed(root, &before, &after);
+    let (before, after, out) = reset_runs_over(root, DEAD_RUN, QUIET);
+    assert_checkin_closed(root, &before, &after, &out, PROJECT_ITEM);
     assert_eq!(
         run_rigger_ok(root, &["status", "--line"]).trim(),
         "- . 2/2 units . done"
@@ -333,8 +352,8 @@ fn reset_runs_closes_a_dead_run_whose_checkin_is_landed_on_the_run_branch() {
 fn assert_dead_run_closed(around: Around) {
     let dir = project(true, true);
     let root = dir.path();
-    let (before, after, _) = reset_runs_over(root, DEAD_RUN, around);
-    assert_checkin_closed(root, &before, &after);
+    let (before, after, out) = reset_runs_over(root, DEAD_RUN, around);
+    assert_checkin_closed(root, &before, &after, &out, PROJECT_ITEM);
 }
 
 rigger::test_cases! {
@@ -363,14 +382,14 @@ rigger::test_cases! {
 }
 
 /// The negative space of the rule: each case must leave the log exactly as it was. Returns what
-/// the reset printed.
+/// the reset printed and the unit branch's tip.
 fn assert_left_open(
     commit_work: bool,
     land: bool,
     extra: &[(&str, &str)],
     around: Around,
     why: &str,
-) -> String {
+) -> (String, String) {
     let dir = project(commit_work, land);
     let root = dir.path();
     let events: Vec<(&str, &str)> = DEAD_RUN.iter().chain(extra).copied().collect();
@@ -381,7 +400,7 @@ fn assert_left_open(
         "checkin . 1/2 units . working",
         "{why}: the run must stay open"
     );
-    out
+    (out, git_out(root, &["rev-parse", "rigger/u/checkin"]))
 }
 
 rigger::test_cases! {
@@ -439,8 +458,8 @@ rigger::test_cases! {
             },
             "a live driver registration under a courier's refresh",
         );
-    /// Work that never reached the run branch is not landed.
-    reset_runs_leaves_a_dead_run_open_while_its_work_is_not_on_the_run_branch: assert_left_open(
+    /// Work that never reached the run's item is not landed.
+    reset_runs_leaves_a_dead_run_open_while_its_work_is_not_on_its_item: assert_left_open(
         true,
         false,
         &[],
@@ -448,7 +467,7 @@ rigger::test_cases! {
         "unlanded work",
     );
     /// A unit branch that never moved off its creation point carries no work: its tip is
-    /// trivially an ancestor of the run branch, yet nothing was landed.
+    /// trivially an ancestor of the run's item, yet nothing was landed.
     reset_runs_leaves_a_dead_run_open_when_its_unit_branch_carries_no_work: assert_left_open(
         false,
         false,
@@ -456,6 +475,42 @@ rigger::test_cases! {
         QUIET,
         "a workless branch",
     );
+}
+
+/// The close reads a unit's landing on the current run's item alone: a unit landed on another
+/// branch, and not on the item, stays open, and so does every unit of a run whose item does not
+/// exist and one whose landing a tag of the item's name alone holds. No line names any of them.
+#[test]
+fn reset_runs_leaves_a_unit_open_that_did_not_land_on_its_runs_item() {
+    const LAND: &[&str] = &["merge", "-q", "--ff-only", "rigger/u/checkin"];
+    // (row, the git commands that put the unit's work anywhere but on the item)
+    let rows: [(&str, &[&[&str]]); 3] = [
+        (
+            "landed on another branch",
+            &[&["checkout", "-q", "-b", "rigger-run"], LAND],
+        ),
+        (
+            "a run whose item does not exist",
+            &[&["branch", "-m", "rigger-run"], LAND],
+        ),
+        (
+            "a tag of the item's name at the unit's tip",
+            &[&["tag", PROJECT_ITEM, "rigger/u/checkin"]],
+        ),
+    ];
+    for (row, stand_up) in rows {
+        let dir = project(true, false);
+        let root = dir.path();
+        for command in stand_up {
+            git_ok(root, command);
+        }
+        let (before, after, out) = reset_runs_over(root, DEAD_RUN, QUIET);
+        assert_eq!(
+            (after, out.contains("checkin")),
+            (before, false),
+            "{row}; stdout:\n{out}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -475,7 +530,7 @@ fn reset_runs_leaves_a_landed_run_open_while_a_spawn_awaits_its_result() {
             "an unanswered spawn whose marker outlived its bound",
         ),
     ] {
-        let out = assert_left_open(
+        let (out, _) = assert_left_open(
             true,
             true,
             &[IN_FLIGHT_SPAWN],
@@ -501,10 +556,10 @@ fn reset_runs_closes_a_dead_landed_run_whatever_a_prior_run_left_unanswered() {
     let dir = project(true, true);
     let root = dir.path();
     let events: Vec<(&str, &str)> = PRIOR_RUN.iter().chain(DEAD_RUN).copied().collect();
-    let (before, after, _) = reset_runs_over(root, &events, QUIET);
+    let (before, after, out) = reset_runs_over(root, &events, QUIET);
     let moved = format!("{} {}", PRIOR_RUN[2].0, PRIOR_RUN[2].1);
     let kept: Vec<String> = before.into_iter().filter(|row| *row != moved).collect();
-    assert_checkin_closed(root, &kept, &after);
+    assert_checkin_closed(root, &kept, &after, &out, PROJECT_ITEM);
 }
 
 /// The close waits for EVERY spawn of the run, not only the landed unit's own: unit `b`, never
@@ -595,7 +650,7 @@ rigger::test_cases! {
     /// worker's result.
     reset_runs_leaves_a_landed_run_open_while_a_liveness_faulted_spawns_marker_is_inside_its_bound: {
         let fault = liveness_fault_body(SPAWN_ID);
-        let out = assert_left_open(
+        let (out, _) = assert_left_open(
             true,
             true,
             &[IN_FLIGHT_SPAWN, ("SpawnResult", &fault)],
@@ -616,7 +671,7 @@ rigger::test_cases! {
     /// `rigger result` that ends it.
     reset_runs_leaves_a_dead_run_open_naming_its_hung_spawn_whose_marker_outlived_its_bound: {
         let fault = liveness_fault_body(SPAWN_ID);
-        let out = assert_left_open(
+        let (out, tip) = assert_left_open(
             true,
             true,
             &[IN_FLIGHT_SPAWN, ("SpawnResult", &fault)],
@@ -626,8 +681,14 @@ rigger::test_cases! {
             },
             "a hung spawn",
         );
+        let left = format!(
+            "reset --runs: left unit \"checkin\" of run r1 open although its branch tip {tip} is \
+             landed on {PROJECT_ITEM}: "
+        );
+        let lines = close_lines(&out);
         assert!(
-            out.contains(r#"left unit "checkin" of run r1 open"#)
+            lines.len() == 1
+                && lines[0].starts_with(&left)
                 && out.contains(SPAWN_ID)
                 && out.contains("rigger result <id>"),
             "the reset must name the unit it left open, its hung spawn and the remedy; stdout: \
@@ -652,7 +713,7 @@ fn closes_the_landed_checkin(extra: &[(&str, &str)], marker_secs_ago: u64) {
     let dir = project(true, true);
     let root = dir.path();
     let events: Vec<(&str, &str)> = DEAD_RUN.iter().chain(extra).copied().collect();
-    let (before, after, _) = reset_runs_over(
+    let (before, after, out) = reset_runs_over(
         root,
         &events,
         Around {
@@ -660,7 +721,7 @@ fn closes_the_landed_checkin(extra: &[(&str, &str)], marker_secs_ago: u64) {
             ..QUIET
         },
     );
-    assert_checkin_closed(root, &before, &after);
+    assert_checkin_closed(root, &before, &after, &out, PROJECT_ITEM);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -843,10 +904,18 @@ fn reset_runs_deletes_an_item_its_done_run_landed_and_keeps_every_other() {
         if refused {
             std::fs::write(&packed_refs, "garbage\n").unwrap();
         }
-        let later = row == "a landed item whose run a later run of another spec follows";
+        let events: &[(&str, &str)] = match row {
+            "a landed item whose run a later run of another spec follows" => LATER_RUN,
+            // The open unit's branch is cut where the item is, with no commit of its own.
+            "an item whose run is not done" => {
+                git_ok(repo, &["branch", "rigger/u/u1"]);
+                &[("UnitStarted", r#"{"id":"u1","branch":"rigger/u/u1"}"#)]
+            }
+            _ => &[],
+        };
         let (_, _, out) = reset_runs_over(
             &store,
-            if later { LATER_RUN } else { &[] },
+            events,
             Around {
                 step_lock,
                 item,
@@ -910,11 +979,16 @@ fn reset_runs_deletes_an_item_its_done_run_landed_and_keeps_every_other() {
             expected,
             "{row}; stdout:\n{out}"
         );
+        assert_eq!(
+            close_lines(&out),
+            Vec::<&str>::new(),
+            "{row}: the close records nothing"
+        );
     }
 }
 
 /// Given a dead run of [`ITEM_SPEC`] whose last unit the operator landed by hand, the spec's item
-/// cut on the run branch with its tree, and a second item no run names, `rigger reset --runs`
+/// cut at the landed tip with its tree, and a second item no run names, `rigger reset --runs`
 /// records the landed unit's `UnitIntegrated` and then reaps over the log that close just wrote:
 /// the run reads done there, so its item goes with its tree, while the item no run names is kept
 /// and named, the reap going on past it in name order. No unit branch goes.
@@ -924,9 +998,11 @@ fn reset_runs_deletes_the_item_of_a_run_its_own_close_just_finished_and_keeps_an
     let dir = project(true, true);
     let root = dir.path();
     git_ok(root, &["branch", "rigger/item/a"]);
+    // The base the item's run records: a plain branch at the landed tip, no item's name.
+    git_ok(root, &["branch", "landed"]);
     // The item's run goes on with DEAD_RUN's units, so it reads done only once `checkin` closes.
     let item = ItemRun {
-        base: "rigger-run",
+        base: "landed",
         done: true,
     };
     let (before, after, out) = reset_runs_over(
@@ -937,8 +1013,8 @@ fn reset_runs_deletes_the_item_of_a_run_its_own_close_just_finished_and_keeps_an
             ..QUIET
         },
     );
-    assert_checkin_closed(root, &before, &after);
-    let tip = git_out(root, &["rev-parse", "rigger-run"]);
+    assert_checkin_closed(root, &before, &after, &out, ITEM);
+    let tip = git_out(root, &["rev-parse", "landed"]);
     let branches = git_out(
         root,
         &[
@@ -951,10 +1027,11 @@ fn reset_runs_deletes_the_item_of_a_run_its_own_close_just_finished_and_keeps_an
         (reap_lines(&out), branches, item_and_tree(root)),
         (
             vec![
+                item_kept_line(PROJECT_ITEM, "no run in the log names it"),
                 item_kept_line("rigger/item/a", "no run in the log names it"),
                 item_deleted_line(ITEM, &tip),
             ],
-            "rigger/item/a\nrigger/u/checkin".to_string(),
+            "rigger/item/-no-spec\nrigger/item/a\nrigger/u/checkin".to_string(),
             (false, false),
         ),
         "stdout:\n{out}"

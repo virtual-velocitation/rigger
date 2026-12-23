@@ -317,12 +317,16 @@ one-time identity migration renames those streams and\n                         
 records one DecisionMade before either mode prunes. When\n                              \
 no driver is alive and every spawn of the run has ended\n                              \
 on a real result, it also closes the current run's units\n                              \
-whose branch work is landed on rigger-run, appending the\n                              \
+whose branch work is landed on its run's item, appending the\n                              \
 UnitIntegrated a hand landing never recorded; a dead run's\n                              \
 hung spawn (answered only by its liveness fault)\n                              \
 keeps them open and is named with its remedy,\n                              \
-`rigger result <id>`. It prints and removes what a\n                              \
-session's keeper left running (`.rigger/keeper.out`).\n                              \
+`rigger result <id>`. The item is checked out in its tree\n                              \
+under the scratch root, which `git worktree list` names,\n                              \
+where a hand landing merges the unit without squashing\n                              \
+(`git -C <item tree> merge rigger/u/<unit-id>`). The\n                              \
+reset prints and removes what a session's keeper left\n                              \
+running (`.rigger/keeper.out`).\n                              \
 With no driver alive, on the embedded store, it moves\n                              \
 the log's episodic rows of every run before the current\n                              \
 one to .rigger/episodes.db and reclaims the space they\n                              \

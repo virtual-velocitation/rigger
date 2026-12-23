@@ -4674,26 +4674,20 @@ fn a_run_behind_a_held_lock_folds_the_events_it_records_once_it_is_released() {
     );
 }
 
-/// Cut `branch` from the run branch of the repository at `root`, commit on it, and fast-forward
-/// the run branch onto it: a unit's work landed by hand, as `rigger reset --runs` closes it.
+/// The item of the spec `s.md`, which the landing run below records: its run's branch.
+const LANDING_ITEM: &str = "rigger/item/s";
+
+/// Cut `branch` from [`LANDING_ITEM`] of the repository at `root`, commit on it, and fast-forward
+/// the item onto it: a unit's work landed by hand, as `rigger reset --runs` closes it.
 /// Returns the landed tip.
 fn land_on_the_run_branch(root: &Path, branch: &str) -> String {
     use common::git::{git_ok, git_ok_with_identity, git_out};
-    git_ok(root, &["branch", branch, "rigger-run"]);
+    git_ok(root, &["branch", branch, LANDING_ITEM]);
     git_ok(root, &["checkout", "-q", branch]);
     git_ok_with_identity(root, &["commit", "-q", "--allow-empty", "-m", branch]);
-    git_ok(root, &["checkout", "-q", "rigger-run"]);
+    git_ok(root, &["checkout", "-q", LANDING_ITEM]);
     git_ok(root, &["merge", "-q", "--ff-only", branch]);
     git_out(root, &["rev-parse", branch])
-}
-
-/// The line `rigger reset --runs` prints for closing unit `unit` at landed tip `tip` of run `r1`,
-/// before whatever it adds about the fold.
-fn closed_unit_line(unit: &str, tip: &str) -> String {
-    format!(
-        "reset --runs: closed unit {unit:?} of run r1: no driver is alive and its branch tip {tip} \
-         is landed on rigger-run, so its UnitIntegrated is recorded (by operator)"
-    )
 }
 
 /// The position of the last `UnitIntegrated` on `root`'s run stream.
@@ -4706,7 +4700,7 @@ fn last_integration(root: &Path) -> u64 {
         .position
 }
 
-/// Given a run no driver drives whose unit's branch is landed on the run branch, when the operator
+/// Given a run no driver drives whose unit's branch is landed on its run's item, when the operator
 /// runs `rigger reset --runs`, then it records the unit's `UnitIntegrated`, folds it, and its
 /// closing line claims nothing more; when another writer holds `graph.db` locked past the busy
 /// timeout while it closes the next landed unit, it waits under the ceiling and, once the lock is
@@ -4718,7 +4712,7 @@ fn reset_runs_folds_the_integration_it_records_for_a_landed_unit_behind_a_held_l
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     init_repo(root);
-    git_ok(root, &["checkout", "-q", "-b", "rigger-run"]);
+    git_ok(root, &["checkout", "-q", "-b", LANDING_ITEM]);
     common::cli::seed_run_events(
         root,
         &[
@@ -4731,7 +4725,10 @@ fn reset_runs_folds_the_integration_it_records_for_a_landed_unit_behind_a_held_l
     let (out, err, ok) = run_rigger(root, &["reset", "--runs"]);
     assert_eq!(
         (ok, out.lines().next().unwrap_or_default().to_string()),
-        (true, closed_unit_line("u1", &tip)),
+        (
+            true,
+            common::fixtures::closed_unit_line("u1", &tip, LANDING_ITEM)
+        ),
         "the folded integration's line claims nothing more; stderr: {err}"
     );
     let graph_db = rigger_file(root, "graph.db");
@@ -4749,7 +4746,10 @@ fn reset_runs_folds_the_integration_it_records_for_a_landed_unit_behind_a_held_l
         with_graph_locked_for(&graph_db, || run_rigger(root, &["reset", "--runs"]));
     assert_eq!(
         (ok, out.lines().next().unwrap_or_default().to_string()),
-        (true, closed_unit_line("u2", &tip)),
+        (
+            true,
+            common::fixtures::closed_unit_line("u2", &tip, LANDING_ITEM)
+        ),
         "the integration folded once the lock was released claims nothing more; stderr: {err}"
     );
     assert_eq!(

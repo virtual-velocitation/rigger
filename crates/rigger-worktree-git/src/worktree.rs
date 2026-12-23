@@ -932,7 +932,7 @@ impl Worktree {
         if held.as_deref() == Some(commit.as_str()) {
             return kept(reference.to_string());
         }
-        if held.is_some() && checked_out(&self.repo)?.contains(&full) {
+        if held.is_some() && checked_out_branches(&self.repo)?.contains(reference) {
             return kept(stand_aside(&self.repo, held_unit(reference), &commit)?);
         }
         set_kept_aside(&self.repo, &self.branch)?;
@@ -1804,13 +1804,14 @@ pub fn delete_branch_at(repo: &str, branch: &str, tip: &str) -> Result<(), Error
     }
 }
 
-/// The tip of local branch `branch` when its work is LANDED on `run_branch`: the tip is an
-/// ancestor of `run_branch` AND differs from the commit the branch was created at (the oldest
+/// The tip of local branch `branch` when its work is LANDED on `onto`, a revision read as it is
+/// handed (a branch as `refs/heads/<name>`, so no tag of its name answers for it): the tip is an
+/// ancestor of `onto` AND differs from the commit the branch was created at (the oldest
 /// entry of its reflog), so a branch that never moved - trivially an ancestor of the branch it
 /// was cut from - never reads as landed. `None` whenever either fact cannot be established (no
 /// such branch, no reflog), failing closed: `rigger reset --runs` records a unit's terminal
 /// event on this answer, and an unprovable landing must leave the unit open.
-pub fn landed_branch_tip(repo: &str, branch: &str, run_branch: &str) -> Option<String> {
+pub fn landed_branch_tip(repo: &str, branch: &str, onto: &str) -> Option<String> {
     let tip = branch_tip(repo, branch).ok()?;
     let reflog = run_git(
         repo,
@@ -1823,7 +1824,7 @@ pub fn landed_branch_tip(repo: &str, branch: &str, run_branch: &str) -> Option<S
     )
     .ok()?;
     let created = reflog.lines().map(str::trim).rfind(|l| !l.is_empty())?;
-    let landed = created != tip && is_ancestor(repo, &tip, run_branch);
+    let landed = created != tip && is_ancestor(repo, &tip, onto);
     landed.then_some(tip)
 }
 
@@ -1903,18 +1904,6 @@ fn keeps(repo: &str, commit: &str, tree: &str, parents: &[&str]) -> Result<bool,
     Ok(git(repo, &["rev-parse", &format!("{commit}^{{tree}}")])?.trim() == tree)
 }
 
-/// Every branch a worktree of `repo` has checked out, the repository's own checkout included, by
-/// its full name (`refs/heads/...`): a ref a person stands on, which rigger never moves or
-/// deletes.
-fn checked_out(repo: &str) -> Result<std::collections::HashSet<String>, Error> {
-    let listed = git(repo, &["worktree", "list", "--porcelain"])?;
-    Ok(listed
-        .lines()
-        .filter_map(|line| line.strip_prefix("branch "))
-        .map(str::to_string)
-        .collect())
-}
-
 /// Stand `commit` of `unit`'s under [`orphaned_ref`], unless that ref is there already; answers
 /// its name.
 fn stand_aside(repo: &str, unit: &str, commit: &str) -> Result<String, Error> {
@@ -1942,7 +1931,7 @@ fn set_held_aside(repo: &str, kept: &str) -> Result<Option<String>, Error> {
         return Ok(None);
     };
     let aside = stand_aside(repo, held_unit(kept), &tip)?;
-    if !checked_out(repo)?.contains(&full) {
+    if !checked_out_branches(repo)?.contains(kept) {
         git(repo, &["update-ref", "-d", &full, &tip])?;
     }
     Ok(Some(aside))
@@ -1972,7 +1961,7 @@ pub fn drop_keeps(repo: &str, keeps: &[Kept]) -> Result<(), Error> {
 
 /// [`reap_keeps`] over the kept refs `kept_refs` and each one a keep of `keeps` names.
 fn reap_named(repo: &str, mut kept_refs: Vec<String>, keeps: &[Kept]) -> Result<(), Error> {
-    let checked_out = checked_out(repo)?;
+    let checked_out = checked_out_branches(repo)?;
     let recorded = |tip: &str| keeps.iter().any(|k| k.commit == tip);
     for k in keeps {
         if k.reference.starts_with(KEPT_REFS) && !kept_refs.contains(&k.reference) {
@@ -1982,7 +1971,7 @@ fn reap_named(repo: &str, mut kept_refs: Vec<String>, keeps: &[Kept]) -> Result<
     for kept in &kept_refs {
         let full = format!("refs/heads/{kept}");
         match ref_commit(repo, &full)? {
-            Some(_) if checked_out.contains(&full) => {}
+            Some(_) if checked_out.contains(kept) => {}
             Some(tip) if recorded(&tip) => {
                 git(repo, &["update-ref", "-d", &full, &tip])?;
             }
@@ -1999,7 +1988,7 @@ fn reap_named(repo: &str, mut kept_refs: Vec<String>, keeps: &[Kept]) -> Result<
         };
         let full = format!("refs/heads/{aside}");
         if aside.starts_with(ORPHANED_REFS)
-            && !checked_out.contains(&full)
+            && !checked_out.contains(&aside)
             && ref_commit(repo, &full)?.as_deref() == Some(k.commit.as_str())
         {
             git(repo, &["update-ref", "-d", &full, &k.commit])?;
@@ -2050,11 +2039,11 @@ fn branch_names_under(repo: &str, prefix: &str) -> Result<Vec<String>, Error> {
 /// nothing `head` lacks; answers the refs deleted. A ref holding commits `head` lacks stays, and so
 /// does one a worktree has checked out.
 pub fn reap_held_refs(repo: &str, head: &str) -> Result<Vec<String>, Error> {
-    let checked_out = checked_out(repo)?;
+    let checked_out = checked_out_branches(repo)?;
     let mut reaped = Vec::new();
     for (name, tip) in held_refs(repo)? {
         let full = format!("refs/heads/{name}");
-        if !checked_out.contains(&full) && in_history(repo, &tip, head)? {
+        if !checked_out.contains(&name) && in_history(repo, &tip, head)? {
             git(repo, &["update-ref", "-d", &full, &tip])?;
             reaped.push(name);
         }
@@ -3022,6 +3011,18 @@ pub fn registered_branch_at(repo: &str, dir: &str) -> Result<Option<String>, Err
         .find_map(|entry| entry.branch)
         .map(str::to_string);
     Ok(branch)
+}
+
+/// The branch, short form, of every entry `git worktree list --porcelain` gives for `repo`
+/// ([`listed`]): the repository's own checkout's, each linked tree's, and that of an entry git
+/// marks `locked` or `prunable`; a tree whose HEAD is detached adds none. Each is a ref a tree
+/// holds, which rigger never moves or deletes. A list git refuses is the error, in git's words.
+pub fn checked_out_branches(repo: &str) -> Result<std::collections::HashSet<String>, Error> {
+    let out = git(repo, &["worktree", "list", "--porcelain"])?;
+    Ok(listed(&out)
+        .filter_map(|entry| entry.branch)
+        .map(str::to_string)
+        .collect())
 }
 
 /// Whether git marks the worktree it lists at `dir` `prunable` ([`git_mark_at`]), and not
@@ -10373,6 +10374,98 @@ mod tests {
         }
     }
 
+    /// `checked_out_branches` answers the branch of every entry git lists, short form: the main
+    /// checkout's, a linked tree's, and that of an entry git marks prunable and of one it marks
+    /// locked; a detached tree adds none; a directory holding no repository is git's error.
+    #[test]
+    fn checked_out_branches_lists_the_branch_of_every_entry_git_lists() {
+        #[derive(Clone, Copy)]
+        enum Tree {
+            None,
+            Linked,
+            Prunable,
+            Locked,
+            Detached,
+            NoRepository,
+        }
+        // Each row: the case, the second tree, the mark git gives it, and whether its branch is
+        // listed beside the main checkout's.
+        let rows: [(&str, Tree, Option<&str>, bool); 6] = [
+            ("the main checkout alone", Tree::None, None, false),
+            ("a linked tree", Tree::Linked, None, true),
+            (
+                "an entry git marks prunable",
+                Tree::Prunable,
+                Some("prunable"),
+                true,
+            ),
+            (
+                "an entry git marks locked",
+                Tree::Locked,
+                Some("locked"),
+                true,
+            ),
+            ("a detached tree", Tree::Detached, None, false),
+            (
+                "a directory holding no repository",
+                Tree::NoRepository,
+                None,
+                false,
+            ),
+        ];
+        let unit = "rigger/u/held";
+        let list = ["worktree", "list", "--porcelain"];
+        for (row, tree, mark, listed) in rows {
+            let (_repo, repo_path, root) = scratch_repo(false);
+            let main = current_branch(&repo_path).unwrap().unwrap();
+            let plain = tempfile::tempdir().unwrap();
+            let mut at = repo_path.clone();
+            let dir = format!("{root}/tree");
+            if matches!(tree, Tree::Linked | Tree::Prunable | Tree::Locked) {
+                wt_at(&repo_path, &root, "tree", unit);
+            }
+            match tree {
+                Tree::None | Tree::Linked => {}
+                Tree::Prunable => std::fs::remove_file(format!("{dir}/.git")).unwrap(),
+                Tree::Locked => {
+                    run_git(&repo_path, &["worktree", "lock", &dir]).unwrap();
+                }
+                Tree::Detached => {
+                    run_git(&repo_path, &["worktree", "add", "--detach", &dir]).unwrap();
+                }
+                Tree::NoRepository => at = plain.path().to_str().unwrap().to_string(),
+            }
+
+            let answer = checked_out_branches(&at)
+                .map(|branches| {
+                    let mut branches: Vec<String> = branches.into_iter().collect();
+                    branches.sort();
+                    branches
+                })
+                .map_err(|e| e.0);
+
+            let marked = git_mark_at(&repo_path, &dir)
+                .unwrap()
+                .map(|mark| mark_word(&mark).to_string());
+            let expected = match tree {
+                Tree::NoRepository => Err(git_failed(&list, run_git(&at, &list).unwrap_err()).0),
+                _ => {
+                    let mut branches = vec![main];
+                    if listed {
+                        branches.push(unit.to_string());
+                    }
+                    branches.sort();
+                    Ok(branches)
+                }
+            };
+            assert_eq!(
+                (answer, marked.as_deref()),
+                (expected, mark),
+                "{row}: (the branches, the mark git gives the second tree)"
+            );
+        }
+    }
+
     /// `Worktree::remove` on the unit worktree `slug` must reclaim its populated
     /// `{prefix}{slug}` sibling WITH the worktree, while removing the review worktree
     /// `rigger-review-{panel}` - which owns no such sibling - must leave an unrelated
@@ -12166,7 +12259,8 @@ mod tests {
     /// out (a person inspecting a kept tree, in a tree of their own or the repository's own
     /// checkout), a new keep lands aside under its own name, setting it aside copies it, and
     /// neither the unit's integration nor branch collection removes it, so the person's
-    /// checkout keeps the branch it stands on.
+    /// checkout keeps the branch it stands on. The aside copy, once checked out too, is left
+    /// the same way.
     #[test]
     fn a_held_ref_checked_out_is_never_moved_or_deleted() {
         const KEPT: &str = "rigger/kept/unit-look";
@@ -12192,22 +12286,22 @@ mod tests {
             let spare = tempfile::tempdir().unwrap();
             let spare = spare.path().join("look");
             let at = check_out(&repo_path, spare.to_str().unwrap());
-            let stands = |what: &str| {
+            let stands = |at: &str, held: &str, what: &str| {
                 assert_eq!(
-                    run_git(&at, &["symbolic-ref", "HEAD"]).unwrap().trim(),
-                    format!("refs/heads/{KEPT}"),
-                    "{row}, {what}: the checkout stands on the kept ref"
+                    run_git(at, &["symbolic-ref", "HEAD"]).unwrap().trim(),
+                    format!("refs/heads/{held}"),
+                    "{row}, {what}: the checkout stands on {held}"
                 );
                 assert_eq!(
-                    run_git(&repo_path, &["rev-parse", KEPT]).unwrap().trim(),
+                    run_git(&repo_path, &["rev-parse", held]).unwrap().trim(),
                     looked_at,
-                    "{row}, {what}: the kept ref holds the commit checked out"
+                    "{row}, {what}: {held} holds the commit checked out"
                 );
             };
 
             std::fs::write(std::path::Path::new(&dir).join("two.txt"), "two\n").unwrap();
             let (landed, again) = keep_aside(&wt).expect("the second tree is kept");
-            stands("after a second keep");
+            stands(&at, KEPT, "after a second keep");
             assert_eq!(
                 landed,
                 orphaned_ref("unit-look", &again),
@@ -12219,20 +12313,27 @@ mod tests {
                 "{row}: the second keep's ref holds it"
             );
             let aside = set_kept_aside(&repo_path, BRANCH).unwrap();
-            stands("after setting it aside");
+            stands(&at, KEPT, "after setting it aside");
+            let copy = orphaned_ref("unit-look", &looked_at);
             assert_eq!(
-                aside,
-                Some(orphaned_ref("unit-look", &looked_at)),
+                aside.as_ref(),
+                Some(&copy),
                 "{row}: setting it aside copies it"
             );
+            let copy_dir = tempfile::tempdir().unwrap();
+            let copy_at = copy_dir.path().join("copy");
+            let copy_at = copy_at.to_str().unwrap();
+            run_git(&repo_path, &["worktree", "add", "-q", copy_at, &copy]).unwrap();
             let recorded = [Kept {
                 reference: KEPT.to_string(),
                 commit: looked_at.clone(),
             }];
             reap_keeps(&repo_path, BRANCH, &recorded).unwrap();
-            stands("after the unit's integration");
+            stands(&at, KEPT, "after the unit's integration");
+            stands(copy_at, &copy, "after the unit's integration");
             reap_held_refs(&repo_path, KEPT).unwrap();
-            stands("after branch collection");
+            stands(&at, KEPT, "after branch collection");
+            stands(copy_at, &copy, "after branch collection");
             wt.remove().unwrap();
         }
     }

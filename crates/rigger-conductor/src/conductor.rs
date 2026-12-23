@@ -10339,7 +10339,8 @@ struct StartedCriterionProbe {
 /// through [`ledger::spec_stem`] (the same authority [`pr_head_branch`] uses). Both conductor
 /// callers run live within the current, still-open run; the run-start orphan sweep reads it
 /// over every run's lifecycle after the start that run minted or adopted, so the last
-/// `RunStarted` is still the current run's. Empty (never
+/// `RunStarted` is still the current run's, and maps it to the current run's item
+/// ([`ledger::item_branch`]). Empty (never
 /// `None`) on a store with no `RunStarted` at all (a legacy pre-spec-82 log, or a bare
 /// unit test), so every comparison against it degrades to "always equal" there rather
 /// than refusing every match.

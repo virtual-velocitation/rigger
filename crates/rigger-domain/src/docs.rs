@@ -1001,8 +1001,11 @@ fn render_reset_store_skill(_ctx: &DocsContext) -> String {
              marker is younger than its wall-clock bound, no driver registration for the store \
              has a heartbeat inside the idle window) and every spawn of the run has ended on a \
              real result, it also closes the current run's units whose branch work is already \
-             landed on `rigger-run`: a unit landed by hand gets the `UnitIntegrated` only the \
+             landed on its run's item: a unit landed by hand gets the `UnitIntegrated` only the \
              conductor mints, so `rigger status` stops reporting the finished run as working. \
+             The item is checked out in its tree under the scratch root, which `git worktree \
+             list` names, where a hand landing merges the unit without squashing (`git -C <item \
+             tree> merge rigger/u/<unit-id>`). \
              {EPISODE_MOVE}; a server-backed log keeps its episodes, and with a run live the \
              reset moves none and says why. {EPISODE_MOVE_COST} {ITEM_REAP} Besides that move, its only \
              writes to the log are appends; a live run is left untouched, so stop its driver first: \
