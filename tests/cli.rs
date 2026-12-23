@@ -52,7 +52,9 @@ use common::cli::{
     fake_claude_env, install_fake_claude, plant_stale_stream, run_on_arms, run_on_arms_beside,
     run_on_arms_beside_with, run_recording, POLLS_BESIDE_A_RUN, RECORDING_WORKER_ARM,
 };
+use common::fixtures::commit_tree;
 use common::fixtures::file_len;
+use common::fixtures::write_file;
 use common::fixtures::{
     api_retry_lines, headless_progress_frame, recorded_argv, recorded_task, stand_in_launches,
     ERROR_RESULT, GHOST_TEST_AUTHOR_REFUSAL, RECORD_EACH_LAUNCH,
@@ -60,8 +62,8 @@ use common::fixtures::{
 use common::fixtures::{
     build_block_declaring, DECLARED_BJL, REFUSED_DECLARATIONS, RETIRED_BUILD_KEYS,
 };
-use common::git::git_answer;
 use common::git::temp_git_project_with_commit;
+use common::git::{commit_definitions, git_answer, git_out};
 use common::mcp::McpSession;
 use common::repo::{
     assert_carries_spawn_hooks, flag_value, grep_guard_hook, hook_words, stub_path,
@@ -36594,4 +36596,114 @@ fn rigger_owed_lists_an_obligation_emitted_before_a_later_run_started() {
         None,
         &[rigger::prompt_surface::OWED_NO_BOUND.to_string()],
     );
+}
+
+/// Spec 167, THE FIXTURE MIGRATION: `commit_definitions` commits the definitions a repository's
+/// checkout holds and nothing else. Each row lays out a repository of one commit, calls it `calls`
+/// times, and reads the commit count, the head's files and what is left uncommitted.
+#[test]
+fn commit_definitions_commits_the_definitions_and_nothing_else() {
+    struct Row {
+        name: &'static str,
+        lay_out: fn(&Path),
+        calls: usize,
+        commits: &'static str,
+        head: &'static str,
+        status: &'static str,
+    }
+    let rows = [
+        Row {
+            name: "the three definitions, an excluded directory among them",
+            lay_out: |root| {
+                for path in [
+                    ".rigger/workflow.yml",
+                    ".rigger/agents/worker.md",
+                    ".rigger/instructions/rules.md",
+                    "notes.txt",
+                ] {
+                    write_file(&root.join(path), b"a\n");
+                }
+                write_file(&root.join(".git/info/exclude"), b".rigger/agents/\n");
+            },
+            calls: 1,
+            commits: "2",
+            head: ".rigger/agents/worker.md\n.rigger/instructions/rules.md\n.rigger/workflow.yml",
+            status: "?? notes.txt",
+        },
+        Row {
+            name: "a path staged before the call",
+            lay_out: |root| {
+                write_file(&root.join(".rigger/workflow.yml"), b"a\n");
+                write_file(&root.join("staged.txt"), b"a\n");
+                git_ok(root, &["add", "staged.txt"]);
+            },
+            calls: 1,
+            commits: "2",
+            head: ".rigger/workflow.yml",
+            status: "A  staged.txt",
+        },
+        Row {
+            name: "a committed workflow deleted from the tree",
+            lay_out: |root| {
+                write_file(&root.join(".rigger/workflow.yml"), b"a\n");
+                write_file(&root.join(".rigger/agents/worker.md"), b"a\n");
+                commit_tree(root);
+                std::fs::remove_file(root.join(".rigger/workflow.yml")).unwrap();
+            },
+            calls: 1,
+            commits: "3",
+            head: ".rigger/agents/worker.md",
+            status: "",
+        },
+        Row {
+            name: "a second call",
+            lay_out: |root| write_file(&root.join(".rigger/workflow.yml"), b"a\n"),
+            calls: 2,
+            commits: "2",
+            head: ".rigger/workflow.yml",
+            status: "",
+        },
+        Row {
+            name: "a root holding none of the paths",
+            lay_out: |root| {
+                write_file(&root.join("notes.txt"), b"a\n");
+                write_file(&root.join("staged.txt"), b"a\n");
+                git_ok(root, &["add", "staged.txt"]);
+            },
+            calls: 1,
+            commits: "1",
+            head: "",
+            status: "A  staged.txt\n?? notes.txt",
+        },
+        Row {
+            name: "an empty agents directory, which git holds nothing of",
+            lay_out: |root| {
+                write_file(&root.join(".rigger/workflow.yml"), b"a\n");
+                std::fs::create_dir_all(root.join(".rigger/agents")).unwrap();
+            },
+            calls: 1,
+            commits: "2",
+            head: ".rigger/workflow.yml",
+            status: "",
+        },
+    ];
+    for row in rows {
+        let dir = temp_git_project_with_commit();
+        let root = dir.path();
+        (row.lay_out)(root);
+        for _ in 0..row.calls {
+            commit_definitions(root);
+        }
+        let read = |args: &[&str]| git_out(root, args);
+        assert_eq!(
+            (
+                read(&["rev-list", "--count", "HEAD"]).as_str(),
+                read(&["ls-tree", "-r", "--name-only", "HEAD"]).as_str(),
+                read(&["status", "--porcelain"]).as_str(),
+            ),
+            (row.commits, row.head, row.status),
+            "{}",
+            row.name
+        );
+    }
 }

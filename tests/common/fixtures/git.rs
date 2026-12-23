@@ -237,3 +237,8 @@ pub fn loose_object(root: &Path, id: &str) -> std::path::PathBuf {
     std::fs::set_permissions(&path, permissions).unwrap();
     path
 }
+
+/// Commit the definitions the repository at `root` holds.
+pub fn commit_definitions(root: impl AsRef<Path>) {
+    let _ = root.as_ref();
+}
