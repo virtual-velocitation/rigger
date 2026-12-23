@@ -251,7 +251,7 @@ fn position_of(events: &[rigger::eventstore::Event], kind: &str, unit: &str) -> 
 
 /// Given a spec of `criteria`, the fan-out template gated `template_gate` and, when any, a
 /// planner that records `proposals`, when `rigger run` drives the spec, then: each unit of
-/// `integrated` launches once and integrates, its file landed on the run branch; each unit of
+/// `integrated` launches once and integrates, its file landed on the spec's item; each unit of
 /// `escalated` launches once, escalates and lands nothing; no unit of `never` ever starts; and
 /// `checkin` starts only after every unit of `integrated` has integrated, then integrates, when
 /// nothing escalated, and never starts or launches at all when anything did.
@@ -311,13 +311,13 @@ fn a_run_over_a_fan_out(
                 &[
                     "show",
                     &format!(
-                        "rigger-run:{}",
+                        "rigger/item/spec:{}",
                         landed_file(&format!("{unit}/implementer#0"))
                     )
                 ]
             ),
             "pub fn done() {}",
-            "{unit}'s merge lands its file on the run branch"
+            "{unit}'s merge lands its file on the item"
         );
     }
     for unit in escalated {

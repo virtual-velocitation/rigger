@@ -625,8 +625,8 @@ fn a_gate_whose_guard_parent_cannot_be_created_faults_runs_nothing_and_writes_no
 }
 
 /// A one-unit git workflow whose stage carries an inline core gate and a deferred gate. The
-/// deferred gate runs in the run's checkout and touches [`DEFERRED_GATE_RAN`] there, so a test
-/// can tell whether it ran.
+/// deferred gate runs in the run's checkout, its item's tree, and touches [`DEFERRED_GATE_RAN`]
+/// there, so a test can tell whether it ran.
 const DEFERRED_GATE_WORKFLOW: WorkflowFixture = WorkflowFixture {
     worker: ISOLATED_WORKER,
     body: r#"defaults:
@@ -662,6 +662,8 @@ fn a_run_whose_deferred_gate_guard_probe_fails_halts_naming_the_guard_and_the_ne
     let root = project.path();
     write_workflow_fixture(root, &DEFERRED_GATE_WORKFLOW);
     let scratch = tempfile::tempdir().expect("tempdir for the scratch root");
+    let ran = common::cli::item_tree(root, scratch.path(), common::cli::NO_SPEC_ITEM)
+        .join(DEFERRED_GATE_RAN);
     let guard = scratch.path().join(CACHE_GUARD);
     std::fs::create_dir_all(&guard).unwrap();
     let open_error = std::fs::OpenOptions::new()
@@ -686,7 +688,7 @@ fn a_run_whose_deferred_gate_guard_probe_fails_halts_naming_the_guard_and_the_ne
          the OS error; stderr:\n{err}"
     );
     assert!(
-        !root.join(DEFERRED_GATE_RAN).exists(),
+        !ran.exists(),
         "a faulted probe never runs the deferred gate's command"
     );
     let events = read_run_events(root);
@@ -716,7 +718,7 @@ fn a_run_whose_deferred_gate_guard_probe_fails_halts_naming_the_guard_and_the_ne
         "with the guard fixed the next run runs the deferred gate and finishes; stdout {out:?} \
          stderr {err:?}"
     );
-    assert!(root.join(DEFERRED_GATE_RAN).exists());
+    assert!(ran.exists());
     assert_eq!(
         gate_outcomes(&read_run_events(root)),
         vec![

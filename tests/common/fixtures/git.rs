@@ -41,6 +41,17 @@ pub fn temp_git_project_with_commit() -> tempfile::TempDir {
     dir
 }
 
+/// Give the repository at `root` (which must hold a commit) the remote `origin`, a bare
+/// repository made at the empty directory `bare`, holding `root`'s `HEAD` as its `main`, and
+/// fetch it: `origin/main` is then a remote-tracking branch at that commit, one git sets as the
+/// upstream of a branch cut from it unless told not to.
+pub fn add_origin_main(root: &Path, bare: &Path) {
+    git_ok(bare, &["init", "-q", "--bare"]);
+    git_ok(root, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    git_ok(root, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
+    git_ok(root, &["fetch", "-q", "origin"]);
+}
+
 /// The physical spelling of `path` (`std::fs::canonicalize`), as repository discovery answers
 /// the top of a worktree: the key a scratch root over the top of a temporary repository is
 /// keyed on.

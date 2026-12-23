@@ -2665,21 +2665,24 @@ mod tests {
         }
     }
 
-    /// Each reader handed the branch `item-x` names `item-x` where it named the run branch:
-    /// `anchor_run_branch` leaves the checkout on `item-x` with no `rigger-run` branch made, and
-    /// an adoption from a checkout on a `rigger-run` branch refuses, naming `"item-x"` as the run
-    /// branch, and leaves the checkout where it was.
+    /// Each reader handed the item `item-x` names `item-x`: `anchor_run_branch` puts `item-x` in
+    /// its `item_tree_name` tree under the scratch root it is handed and answers that tree, the
+    /// desk's branch as before and no `rigger-run` branch made; and an adoption handed a tree on a
+    /// `rigger-run` branch refuses, naming that tree, what it is on and the item `"item-x"`, and
+    /// leaves the tree where it was.
     #[test]
     fn the_readers_name_the_branch_they_are_handed() {
-        type Reader = fn(&str, &str) -> Res;
-        let anchor: Reader =
-            |repo, run_branch| anchor_run_branch(repo, run_branch, "rigger run", "HEAD", false);
-        let adopt: Reader = |repo, run_branch| {
-            let dir = Path::new(repo);
+        type Reader = fn(&str, &str, &str) -> Result<String, Box<dyn std::error::Error>>;
+        let anchor: Reader = |repo, item, scratch| {
+            anchor_run_branch(repo, item, "rigger run", "HEAD", false, scratch)
+                .map(|(tree, _)| tree)
+        };
+        let adopt: Reader = |tree, item, _| {
+            let dir = Path::new(tree);
             refuse_an_adoption_it_cannot_make(
                 &AdoptionSite {
-                    repo,
-                    run_branch,
+                    repo: tree,
+                    run_branch: item,
                     loc: &StoreLocation::at(dir.join(".rigger")),
                     selection: &StoreSelection::Sqlite,
                     site: &Site::of(dir),
@@ -2689,13 +2692,14 @@ mod tests {
                 "run-1",
                 "rigger run",
             )
+            .map(|()| String::new())
         };
         for (reader, checkout, read, want) in [
             (
                 "anchor_run_branch",
                 None,
                 anchor,
-                (Ok(()), Some("item-x"), false),
+                (Ok("{own}"), Some("item-x"), false),
             ),
             (
                 "refuse_an_adoption_it_cannot_make",
@@ -2703,31 +2707,45 @@ mod tests {
                 adopt,
                 (
                     Err(
-                        "rigger run: --adopt run-1: the checkout is on branch \"rigger-run\", not \
-                         the run branch \"item-x\", so it refuses and changed nothing; check out \
-                         \"item-x\" and start it again",
+                        "rigger run: --adopt run-1: the item's tree {desk} is on branch \
+                         \"rigger-run\", not the item \"item-x\", so it refuses and changed \
+                         nothing; switch that tree back to the item (`git -C {desk} switch \
+                         item-x`) and start it again",
                     ),
-                    Some("rigger-run"),
+                    None,
                     true,
                 ),
             ),
         ] {
             let dir = crate::test_support::temp_git_project_with_commit();
             let repo = dir.path().to_str().unwrap();
+            let scratch = tempfile::tempdir().unwrap();
+            let scratch = scratch.path().to_str().unwrap();
             if let Some(branch) = checkout {
                 crate::test_support::git_ok(dir.path(), &["checkout", "-q", "-b", branch]);
             }
-            let got = read(repo, "item-x").map_err(|e| e.to_string());
-            let on = rigger::worktree::current_branch(repo).unwrap();
-            let (result, branch, run_branch_made) = want;
+            let before = rigger::worktree::current_branch(repo).unwrap();
+            let own = format!(
+                "{scratch}/{}",
+                rigger::spawn::item_tree_name(&crate::test_support::physical(dir.path()), "item-x")
+            );
+            let got = read(repo, "item-x", scratch).map_err(|e| e.to_string());
+            let (result, in_its_tree, run_branch_made) = want;
+            let spelled = |line: &str| line.replace("{own}", &own).replace("{desk}", repo);
             assert_eq!(
-                (got, on, rigger::worktree::branch_exists(repo, RUN_BRANCH)),
                 (
-                    result.map_err(str::to_string),
-                    branch.map(str::to_string),
+                    got,
+                    rigger::worktree::current_branch(repo).unwrap(),
+                    rigger::worktree::current_branch(&own).ok().flatten(),
+                    rigger::worktree::branch_exists(repo, RUN_BRANCH)
+                ),
+                (
+                    result.map(spelled).map_err(spelled),
+                    before,
+                    in_its_tree.map(str::to_string),
                     run_branch_made
                 ),
-                "{reader}: handed item-x, it names item-x as the run branch"
+                "{reader}: handed item-x, it names item-x, the desk's branch as before"
             );
         }
     }

@@ -22,7 +22,8 @@
 //!    which only their home in `conductor/build_env.rs` holds. THE RUN-BRANCH NAMING AUDIT lists
 //!    every site under `src/` whose code names `RUN_BRANCH` (an identifier, its definition
 //!    included, or a string literal holding `{RUN_BRANCH`), which only its definition, the
-//!    callers that hand it to the readers and the readers kept on the current run hold.
+//!    callers that hand it to the readers, the readers kept on the current run and the start's
+//!    refusal while the shared branch still exists hold.
 //! 3. THE PRINCIPLE LINTS CARRY NO EXEMPTION. No item opts out of a lint the root manifest
 //!    denies.
 //! 4. THE CORE NAMES NO GATE. A gate is a command a project's workflow wires into a stage, so no
@@ -1858,18 +1859,19 @@ fn run_branch_sites(root: &Path) -> BTreeSet<String> {
 }
 
 /// Spec 156, ONLY THE CALLERS AND THE KEPT READERS NAME RUN_BRANCH: under `src/` the constant is
-/// named only at its definition, by the callers that hand it to the readers and by the readers
-/// kept on the current run. The audit reads the name only: a reader reaching the branch through
-/// another name or spelling `"rigger-run"` is no site, and a site is a `file:item`, so another
-/// top-level item of `src/cli/mod.rs` naming the constant folds into its definition's
-/// `<top level>`.
+/// named only at its definition, by the callers that hand it to the readers, by the readers
+/// kept on the current run and by the start's refusal while the shared branch still exists
+/// (spec 164: `run_cli` names it nowhere). The audit reads the name only: a reader reaching the
+/// branch through another name or spelling `"rigger-run"` is no site, and a site is a
+/// `file:item`, so another top-level item of `src/cli/mod.rs` naming the constant folds into its
+/// definition's `<top level>`.
 #[test]
 fn only_the_callers_and_the_kept_readers_name_run_branch() {
     assert_eq!(
         list_drift(
             &[
                 "src/cli/mod.rs:<top level>",
-                "src/cli/run.rs:run_cli",
+                "src/cli/mod.rs:refuse_while_the_shared_run_branch_exists",
                 "src/cli/observe.rs:cmd_watch",
                 "src/cli/mod.rs:reap_dead_run_branch",
                 "src/cli/observe.rs:status_over",

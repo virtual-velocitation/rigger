@@ -2379,6 +2379,18 @@ pub fn failure_line(ok: bool, err: &str) -> Option<String> {
     (!ok).then(|| err.lines().last().unwrap_or_default().to_owned())
 }
 
+/// The item a start that names no spec drives.
+pub const NO_SPEC_ITEM: &str = "rigger/item/-no-spec";
+
+/// The directory a start at the desk `root` drives `item` in under its scratch root `scratch`:
+/// the tree [`rigger::spawn::item_tree_name`] names for the desk's physical path.
+pub fn item_tree(root: &Path, scratch: &Path, item: &str) -> PathBuf {
+    scratch.join(rigger::spawn::item_tree_name(
+        &super::fixtures::physical(root),
+        item,
+    ))
+}
+
 /// The line a command that resolves the fan-out helpers fails on when the operator's copy `file`
 /// under the checkout `root`, as the command reaches that root, is the
 /// [`NAMELESS_HELPER_COPY`](super::fixtures::NAMELESS_HELPER_COPY).

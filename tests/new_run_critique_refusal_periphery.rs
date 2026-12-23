@@ -1551,10 +1551,10 @@ fn a_spec_returned_to_after_a_later_run_on_other_criteria_needs_a_clean_critique
     assert_run_proceeds(root, (SPEC_REL, &[]), SPEC_REL, (0, 3));
 }
 
-/// Existing data, a run branch holding another copy of the spec: the critique is judged on the
-/// bytes the run read before it anchored the run branch, so a clean critique of the checked-out
-/// text lets the run begin though the anchor puts the other copy in the tree; the next run reads
-/// that copy, whose other criteria begin a new run that is refused as not critiqued to exhaustion.
+/// Existing data, an item holding another copy of the spec: the critique is judged on the bytes
+/// the run reads at the desk, so a clean critique of the desk's text lets the run begin though
+/// the anchor puts the other copy in the item's tree; the desk keeps its copy, so the next start
+/// reads the critiqued bytes again, adopts that run and is refused nothing.
 #[test]
 fn a_run_branch_holding_another_copy_of_the_spec_cannot_change_the_critiqued_bytes() {
     let dir = temp_git_project_with_commit();
@@ -1563,22 +1563,30 @@ fn a_run_branch_holding_another_copy_of_the_spec_cannot_change_the_critiqued_byt
     let home = git_out(root, &["rev-parse", "--abbrev-ref", "HEAD"]);
     git_ok(root, &["add", SPEC_REL]);
     git_ok(root, &["commit", "-q", "-m", "the spec"]);
-    git_ok(root, &["checkout", "-q", "-b", "rigger-run"]);
+    let item = "rigger/item/7-gadget";
+    git_ok(root, &["checkout", "-q", "-b", item]);
     std::fs::write(root.join(SPEC_REL), SPEC_DROPPED).unwrap();
-    git_ok(root, &["commit", "-q", "-am", "the run branch's copy"]);
+    git_ok(root, &["commit", "-q", "-am", "the item's copy"]);
     git_ok(root, &["checkout", "-q", &home]);
     record_clean_critique(root, SPEC_REL);
 
     assert_run_proceeds(root, (SPEC_REL, &[]), SPEC_REL, (0, 1));
+    let tree = common::cli::item_tree(root, &common::default_scratch_root(root), item);
     assert_eq!(
-        git_out(root, &["rev-parse", "--abbrev-ref", "HEAD"]),
-        "rigger-run",
-        "the run anchored the run branch"
+        (
+            git_out(root, &["rev-parse", "--abbrev-ref", "HEAD"]),
+            git_out(&tree, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        ),
+        (home, item.to_string()),
+        "the run anchored the item in its tree, the desk on its branch"
     );
     assert_eq!(
-        std::fs::read_to_string(root.join(SPEC_REL)).unwrap(),
-        SPEC_DROPPED,
-        "the anchor put the run branch's copy in the tree"
+        (
+            std::fs::read_to_string(root.join(SPEC_REL)).unwrap(),
+            std::fs::read_to_string(tree.join(SPEC_REL)).unwrap(),
+        ),
+        (SPEC.to_string(), SPEC_DROPPED.to_string()),
+        "the anchor put the item's copy in its tree, the desk's copy as it was"
     );
     assert_eq!(
         run_payloads(root, "RunStarted")[0]["criteria"],
@@ -1586,7 +1594,7 @@ fn a_run_branch_holding_another_copy_of_the_spec_cannot_change_the_critiqued_byt
         "the run is on the critiqued bytes' criteria"
     );
 
-    assert_run_refused(root, (SPEC_REL, &[]), SPEC_REL, Unexhausted, 1);
+    assert_run_proceeds(root, (SPEC_REL, &[]), SPEC_REL, (0, 1));
 }
 
 /// The run entry `(args, command)` plus `extra` in `root`, with `path` as its `PATH`, got past its

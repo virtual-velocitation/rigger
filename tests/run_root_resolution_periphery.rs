@@ -3,8 +3,8 @@
 //!
 //! `rigger run` refuses when its working directory, the repository git resolves for it and its
 //! scratch root disagree on their root (`refuse_unless_one_root`), and it refuses before it
-//! anchors the run branch, so a refused run leaves every repository it could have reached on the
-//! branch it was on. Two independently divergible shapes trip the refusal: a git-less project
+//! anchors its item, so a refused run leaves every repository it could have reached on the
+//! branch it was on, with no item made. Two independently divergible shapes trip the refusal: a git-less project
 //! nested under another repository's scratch tree (the working directory is not the repository
 //! git resolves), and a scratch root inside a different repository while the working directory
 //! is the repository itself. `tests/cli.rs` owns the refusal from a linked worktree, naming both
@@ -42,8 +42,8 @@ enum Divergence {
 }
 
 /// A run diverging as `divergence` says refuses with the one-root refusal whose text holds each
-/// of `names`, and every repository involved keeps its checked-out branch and gains no run
-/// branch: the refusal lands before the run branch is anchored.
+/// of `names`, and every repository involved keeps its checked-out branch and gains no item:
+/// the refusal lands before the item is anchored.
 fn assert_a_diverging_run_refuses_before_anchoring(divergence: Divergence, names: &[&str]) {
     let dir = temp_git_project_with_commit();
     let root = dir.path();
@@ -88,8 +88,8 @@ fn assert_a_diverging_run_refuses_before_anchoring(divergence: Divergence, names
             repo.display()
         );
         assert!(
-            !branch_exists(repo.to_str().unwrap(), "rigger-run"),
-            "{} gains no run branch",
+            !branch_exists(repo.to_str().unwrap(), common::cli::NO_SPEC_ITEM),
+            "{} gains no item",
             repo.display()
         );
     }
@@ -196,7 +196,7 @@ fn checkout_with_no_main(layout: NoMainCheckout, origin: &Path, at: &Path) -> Pa
 }
 
 /// A run from the checkout `layout` names refuses saying git records no main checkout and naming
-/// the clone to run from instead, and the checkout gains no run branch.
+/// the clone to run from instead, and the checkout gains no item.
 fn assert_a_run_with_no_main_checkout_refuses(layout: NoMainCheckout) {
     let origin = temp_git_project_with_commit();
     let at = tempfile::tempdir().unwrap();
@@ -217,8 +217,8 @@ fn assert_a_run_with_no_main_checkout_refuses(layout: NoMainCheckout) {
         );
     }
     assert!(
-        !branch_exists(checkout.to_str().unwrap(), "rigger-run"),
-        "the checkout gains no run branch"
+        !branch_exists(checkout.to_str().unwrap(), common::cli::NO_SPEC_ITEM),
+        "the checkout gains no item"
     );
 }
 

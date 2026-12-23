@@ -10769,7 +10769,7 @@ mod tests {
             .unwrap();
             let pinned = || {
                 let cfg = config_store::load(repo).unwrap();
-                let host = spawn_host(&cfg.workflow.defaults, root).unwrap();
+                let host = spawn_host(&cfg.workflow.defaults, root, root).unwrap();
                 definition_hash(repo, &host.helpers).unwrap()
             };
             at_rev(root);
@@ -11865,7 +11865,7 @@ mod tests {
                 )
             });
             assert_eq!(
-                spawn_host(&config::Defaults::default(), root)
+                spawn_host(&config::Defaults::default(), root, root)
                     .map(|host| host.producer_output)
                     .map_err(|e| e.to_string()),
                 expected,
