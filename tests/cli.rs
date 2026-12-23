@@ -14736,7 +14736,8 @@ fn the_start_refuses_an_anchor_that_would_change_its_configuration() {
     }
 }
 
-/// The spec the rows of [`a_start_drives_its_run_in_the_items_tree`] start.
+/// The spec [`ItemDesk`] holds, which the rows of [`a_start_drives_its_run_in_the_items_tree`]
+/// start or copy.
 const FOO_SPEC: &str = "specs/foo.md";
 
 /// The item of [`FOO_SPEC`].
