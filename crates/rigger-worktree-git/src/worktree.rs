@@ -12258,7 +12258,8 @@ mod tests {
     /// out (a person inspecting a kept tree, in a tree of their own or the repository's own
     /// checkout), a new keep lands aside under its own name, setting it aside copies it, and
     /// neither the unit's integration nor branch collection removes it, so the person's
-    /// checkout keeps the branch it stands on.
+    /// checkout keeps the branch it stands on. The aside copy, once checked out too, is left
+    /// the same way.
     #[test]
     fn a_held_ref_checked_out_is_never_moved_or_deleted() {
         const KEPT: &str = "rigger/kept/unit-look";
@@ -12284,22 +12285,22 @@ mod tests {
             let spare = tempfile::tempdir().unwrap();
             let spare = spare.path().join("look");
             let at = check_out(&repo_path, spare.to_str().unwrap());
-            let stands = |what: &str| {
+            let stands = |at: &str, held: &str, what: &str| {
                 assert_eq!(
-                    run_git(&at, &["symbolic-ref", "HEAD"]).unwrap().trim(),
-                    format!("refs/heads/{KEPT}"),
-                    "{row}, {what}: the checkout stands on the kept ref"
+                    run_git(at, &["symbolic-ref", "HEAD"]).unwrap().trim(),
+                    format!("refs/heads/{held}"),
+                    "{row}, {what}: the checkout stands on {held}"
                 );
                 assert_eq!(
-                    run_git(&repo_path, &["rev-parse", KEPT]).unwrap().trim(),
+                    run_git(&repo_path, &["rev-parse", held]).unwrap().trim(),
                     looked_at,
-                    "{row}, {what}: the kept ref holds the commit checked out"
+                    "{row}, {what}: {held} holds the commit checked out"
                 );
             };
 
             std::fs::write(std::path::Path::new(&dir).join("two.txt"), "two\n").unwrap();
             let (landed, again) = keep_aside(&wt).expect("the second tree is kept");
-            stands("after a second keep");
+            stands(&at, KEPT, "after a second keep");
             assert_eq!(
                 landed,
                 orphaned_ref("unit-look", &again),
@@ -12311,20 +12312,27 @@ mod tests {
                 "{row}: the second keep's ref holds it"
             );
             let aside = set_kept_aside(&repo_path, BRANCH).unwrap();
-            stands("after setting it aside");
+            stands(&at, KEPT, "after setting it aside");
+            let copy = orphaned_ref("unit-look", &looked_at);
             assert_eq!(
-                aside,
-                Some(orphaned_ref("unit-look", &looked_at)),
+                aside.as_ref(),
+                Some(&copy),
                 "{row}: setting it aside copies it"
             );
+            let copy_dir = tempfile::tempdir().unwrap();
+            let copy_at = copy_dir.path().join("copy");
+            let copy_at = copy_at.to_str().unwrap();
+            run_git(&repo_path, &["worktree", "add", "-q", copy_at, &copy]).unwrap();
             let recorded = [Kept {
                 reference: KEPT.to_string(),
                 commit: looked_at.clone(),
             }];
             reap_keeps(&repo_path, BRANCH, &recorded).unwrap();
-            stands("after the unit's integration");
+            stands(&at, KEPT, "after the unit's integration");
+            stands(copy_at, &copy, "after the unit's integration");
             reap_held_refs(&repo_path, KEPT).unwrap();
-            stands("after branch collection");
+            stands(&at, KEPT, "after branch collection");
+            stands(copy_at, &copy, "after branch collection");
             wt.remove().unwrap();
         }
     }

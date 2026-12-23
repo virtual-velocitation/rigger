@@ -479,25 +479,31 @@ rigger::test_cases! {
 
 /// The close reads a unit's landing on the current run's item alone: a unit landed on another
 /// branch, and not on the item, stays open, and so does every unit of a run whose item does not
-/// exist. No line names either.
+/// exist and one whose landing a tag of the item's name alone holds. No line names any of them.
 #[test]
 fn reset_runs_leaves_a_unit_open_that_did_not_land_on_its_runs_item() {
-    // (row, the git command that stands up the other branch from the item)
-    let rows: [(&str, &[&str]); 2] = [
+    const LAND: &[&str] = &["merge", "-q", "--ff-only", "rigger/u/checkin"];
+    // (row, the git commands that put the unit's work anywhere but on the item)
+    let rows: [(&str, &[&[&str]]); 3] = [
         (
             "landed on another branch",
-            &["checkout", "-q", "-b", "rigger-run"],
+            &[&["checkout", "-q", "-b", "rigger-run"], LAND],
         ),
         (
             "a run whose item does not exist",
-            &["branch", "-m", "rigger-run"],
+            &[&["branch", "-m", "rigger-run"], LAND],
+        ),
+        (
+            "a tag of the item's name at the unit's tip",
+            &[&["tag", PROJECT_ITEM, "rigger/u/checkin"]],
         ),
     ];
     for (row, stand_up) in rows {
         let dir = project(true, false);
         let root = dir.path();
-        git_ok(root, stand_up);
-        git_ok(root, &["merge", "-q", "--ff-only", "rigger/u/checkin"]);
+        for command in stand_up {
+            git_ok(root, command);
+        }
         let (before, after, out) = reset_runs_over(root, DEAD_RUN, QUIET);
         assert_eq!(
             (after, out.contains("checkin")),
