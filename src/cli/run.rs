@@ -615,46 +615,6 @@ pub(crate) fn remove_agent_area_entries(scratch_root: &Path, takes: impl Fn(&str
     }
 }
 
-/// Warn on stderr when the item `item` stands somewhere OTHER than the base the operator asked
-/// for, so a divergence is never silent. `cmd` names the invoking command (e.g. `"rigger run"`)
-/// so the advisory reads true for whichever command anchored, and `tip` is the commit the item is
-/// at. Any primary output still goes to stdout untouched; these are stderr advisories, not
-/// errors - isolation is intact in every case, only the anchor differs.
-///
-/// A [`RunBranchSetup::CreatedFromHead`] here is a HEAD fallback with a VALID HEAD: the
-/// configured base did not resolve, but the current HEAD is a real commit, so the item descends
-/// from a reachable base (the operator's own branch) that a PR still applies to - it proceeds and
-/// is merely advised here. The genuinely baseless case (an unborn HEAD, nothing to branch from)
-/// never reaches this function: it is refused loudly upstream by the spec 38 loop-readiness gate
-/// ([`refuse_when_base_unreachable`]).
-fn warn_on_run_branch_divergence(
-    cmd: &str,
-    setup: RunBranchSetup,
-    item: &str,
-    tip: &str,
-    base: &str,
-    base_explicit: bool,
-) {
-    match setup {
-        RunBranchSetup::CreatedFromHead => rigger::whole_line::say(format_args!(
-            "{cmd}: base {base:?} did not resolve, so the item {item:?} was anchored on the \
-             current HEAD instead (unit isolation is intact, but not anchored on {base:?}). Fetch \
-             the base or pass an existing ref as --base to anchor there."
-        )),
-        // The item already exists and was reused. Reusing it on the default base at every start
-        // is the expected steady state and stays silent; only an EXPLICIT --base that got ignored
-        // (because re-anchoring would orphan integrated work), an adopting relaunch's included,
-        // is worth a word, so the operator is not left thinking their re-anchor took effect.
-        RunBranchSetup::Reused if base_explicit => rigger::whole_line::say(format_args!(
-            "{cmd}: the item {item:?} already exists and was reused at {tip} (its integrated \
-             work is preserved); --base {base:?} was NOT applied. Re-anchoring an existing item \
-             would discard integrated units; `rigger reset --runs` deletes the item once its work \
-             has landed, and the next start of its spec then anchors it on its base."
-        )),
-        RunBranchSetup::Reused | RunBranchSetup::CreatedFromBase => {}
-    }
-}
-
 /// AN ITEM NAME GIT CANNOT HOLD APART (spec 165): refuse, before anything is made, a start whose
 /// item `item` would not be a branch of its own in the repository at `desk`: its spec `spec` stems
 /// to nothing, so it would share the item of a start with no spec; git refuses `item` as a branch
@@ -779,8 +739,11 @@ fn refuse_unless_on_branch(dir: &str, branch: &str, command: &str, changed: &str
 /// `scratch`, reusing an existing item untouched, and this answers that tree and the commit the
 /// item is at there, the tip the run starts from. A tree off the item is refused, left as it
 /// stands ([`refuse_unless_on_branch`]), the refusal naming the item when this start cut it
-/// again. `cmd` labels the command in the error and the divergence advisory
-/// ([`warn_on_run_branch_divergence`]). A failure aborts the run with an actionable error
+/// again. An item that stands somewhere other than the base the operator asked for is said on
+/// stderr, an advisory and no error, so a divergence is never silent: a cut from the desk's
+/// `HEAD`, said before that refusal, since the cut stands though the start does not, and a
+/// reused item handed an explicit base. `cmd` labels the command in the errors and the
+/// advisories. A failure aborts the run with an actionable error
 /// rather than driving the conductor on the wrong branch - isolation is a precondition, not
 /// best-effort: an item or tree `ensure_item` could not prepare is named with where the item is
 /// checked out, in git's words or `ensure_item`'s. Callers guard this on a real repo (a
@@ -808,9 +771,29 @@ fn anchor_run_branch(
             format!("changed no item tree, but cut the item {item:?} again")
         }
     };
+    // The configured base did not resolve, but the desk's `HEAD` is a real commit (an unborn one
+    // is refused before this, `refuse_when_base_unreachable`), so a PR still applies to the item.
+    if setup == RunBranchSetup::CreatedFromHead {
+        rigger::whole_line::say(format_args!(
+            "{cmd}: base {base:?} did not resolve, so the item {item:?} was anchored on the \
+             current HEAD instead (unit isolation is intact, but not anchored on {base:?}). Fetch \
+             the base or pass an existing ref as --base to anchor there."
+        ));
+    }
     refuse_unless_on_branch(&tree, item, cmd, &changed)?;
     let base_tip = rigger::worktree::branch_tip(desk, item).unwrap_or_default();
-    warn_on_run_branch_divergence(cmd, setup, item, &base_tip, base, base_explicit);
+    // Reusing the item on the default base at every start is the expected steady state and stays
+    // silent; only an EXPLICIT --base that got ignored (because re-anchoring would orphan
+    // integrated work), an adopting relaunch's included, is worth a word, so the operator is not
+    // left thinking their re-anchor took effect.
+    if setup == RunBranchSetup::Reused && base_explicit {
+        rigger::whole_line::say(format_args!(
+            "{cmd}: the item {item:?} already exists and was reused at {base_tip} (its integrated \
+             work is preserved); --base {base:?} was NOT applied. Re-anchoring an existing item \
+             would discard integrated units; `rigger reset --runs` deletes the item once its work \
+             has landed, and the next start of its spec then anchors it on its base."
+        ));
+    }
     Ok((tree, base_tip))
 }
 
