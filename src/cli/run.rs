@@ -3034,10 +3034,12 @@ mod tests {
     /// that item's last run, read once over the log and the episodes moved beside it. There an
     /// item that exists must read done on the base its last run recorded, and a gone item's
     /// last run must read done, base or none, for the branch to be deleted, its line naming the
-    /// restore; every other answer, an unreadable archive among them, keeps it, named. A
-    /// deletion git refuses keeps the branch, a branch another tree holds is not judged, a
-    /// repository with no unheld unit branch is read no further than `read_run` reads it, and
-    /// a directory holding no repository says the one line that nothing was judged.
+    /// restore; every other answer, an unreadable archive among them, keeps it, named. Two
+    /// branches going to a last run are each judged, in name order whichever started first,
+    /// on that one read of each kind. A deletion git refuses keeps the branch, a branch
+    /// another tree holds is not judged, a repository with no unheld unit branch is read no
+    /// further than `read_run` reads it, and a directory holding no repository says the one
+    /// line that nothing was judged.
     #[test]
     fn the_orphan_sweep_reaps_a_dead_runs_unit_branch_with_its_stranded_tree() {
         use crate::test_support::{
@@ -3160,6 +3162,10 @@ mod tests {
             archive: Archive,
             /// A `refs/heads/rigger/u/u1.lock` file stands beside the branch.
             ref_locked: bool,
+            /// A second unit branch no tree has checked out, [`BESIDE`], stands on a commit of
+            /// its own the item lacks: why the sweep keeps it, said before `rigger/u/u1`'s
+            /// line, its `{tip}` that commit.
+            beside: Option<&'static str>,
             /// `{tip}` is the branch's tip, `{unreadable}` the error of an archive that is no
             /// database, `{refused}` git's words and `{restore}` [`RESTORE`].
             said: Said,
@@ -3175,9 +3181,12 @@ mod tests {
             declared: false,
             archive: Archive::Absent,
             ref_locked: false,
+            beside: None,
             said: Said::Nothing,
             reads: &[],
         };
+        /// The second unit branch of a row that has one: it sorts before `rigger/u/u1`.
+        const BESIDE: &str = "rigger/u/u0";
         const HELD: &str = "of earlier run r0, whose tip {tip} its item rigger/item/1-old holds";
         const NOT_DONE: &str = "its item rigger/item/1-old lacks its tip {tip}, and run r0 is not \
                                 done; `git branch -D rigger/u/u1` deletes it";
@@ -3241,6 +3250,18 @@ mod tests {
                     "of abandoned run r0: its item rigger/item/1-old lacks its tip and its last \
                      run reads done on its base{restore}",
                 ),
+                reads: HISTORY,
+                ..ROW
+            },
+            Row {
+                name: "two unlanded branches of another spec's run that is not done, the first by \
+                       name started second",
+                events: &[OLD_RUN, START, Ev::Started("u0"), NEW_RUN],
+                beside: Some(
+                    "its item rigger/item/1-old lacks its tip {tip}, and run r0 is not done; \
+                     `git branch -D rigger/u/u0` deletes it",
+                ),
+                said: Said::Kept(NOT_DONE),
                 reads: HISTORY,
                 ..ROW
             },
@@ -3412,6 +3433,12 @@ mod tests {
                     ],
                 );
             }
+            let beside = row.beside.map(|why| {
+                let tree = format!("{ITEM}^{{tree}}");
+                let own = git_out(&root, &["commit-tree", "-m", "beside", "-p", ITEM, &tree]);
+                git_ok(&root, &["branch", BESIDE, &own]);
+                kept_branch_line(BESIDE, &why.replace("{tip}", &own))
+            });
             let has_branch = !matches!(row.tree, Tree::NoBranch | Tree::NoRepository);
             let tip = if has_branch {
                 git_out(&root, &["rev-parse", branch])
@@ -3476,9 +3503,11 @@ mod tests {
                 &mut |line| lines.push(line.to_string()),
             );
 
-            let present = run_git(&root, &["rev-parse", "--verify", "-q", branch])
-                .status
-                .success();
+            let [present, beside_present] = [branch, BESIDE].map(|branch| {
+                run_git(&root, &["rev-parse", "--verify", "-q", branch])
+                    .status
+                    .success()
+            });
             let refused = match row.tree {
                 Tree::NoRepository => rigger::worktree::checked_out_branches(repo)
                     .unwrap_err()
@@ -3524,17 +3553,29 @@ mod tests {
                 reads.iter().map(CountedRead::uncounted).collect()
             };
             assert_eq!(
-                (dir.exists(), present, lines, uncounted(counted.reads())),
+                (
+                    dir.exists(),
+                    present,
+                    beside_present,
+                    lines,
+                    uncounted(counted.reads())
+                ),
                 (
                     false,
                     has_branch && !matches!(row.said, Said::Deleted(_)),
-                    reclaimed.into_iter().chain(said).collect::<Vec<_>>(),
+                    row.beside.is_some(),
+                    reclaimed
+                        .into_iter()
+                        .chain(beside)
+                        .chain(said)
+                        .collect::<Vec<_>>(),
                     uncounted(read_run_alone.reads())
                         .into_iter()
                         .chain(beyond)
                         .collect::<Vec<_>>()
                 ),
-                "{}: (the stranded tree, the branch, every line said, every read made)",
+                "{}: (the stranded tree, the branch, the branch beside it, every line said, \
+                 every read made)",
                 row.name
             );
             if let Said::Deleted(_) = row.said {
