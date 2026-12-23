@@ -15192,7 +15192,9 @@ enum DefinitionStartEnds {
     /// commit its item starts from ([`uncommitted_definition_refusal`]).
     Refused(&'static [&'static str], StartsFrom),
     /// It fails as the main checkout's uncommitted files cannot be read, its stderr ending with
-    /// the refusal naming that read, the main checkout and, below them, these words.
+    /// the refusal naming that read, the main checkout and, below them, these words. Only the
+    /// Unix row, which makes a symbolic link, ends so.
+    #[cfg(unix)]
     Unread(&'static str),
 }
 
@@ -15266,7 +15268,9 @@ fn commit_the_session_settings(root: &Path) {
 #[test]
 fn a_start_refuses_an_uncommitted_definition_edit() {
     use common::fixtures::{write_helper_copy, OPERATOR_HELPER_COPIES};
-    use DefinitionStartEnds::{AtTheGrounder, Refused, Unread};
+    #[cfg(unix)]
+    use DefinitionStartEnds::Unread;
+    use DefinitionStartEnds::{AtTheGrounder, Refused};
     use StartsFrom::{Base, Head, TheItem};
     const WORKFLOW: &str = ".rigger/workflow.yml";
     const EXTRA_AGENT: &str = ".rigger/agents/extra.md";
@@ -15614,6 +15618,7 @@ fn a_start_refuses_an_uncommitted_definition_edit() {
                 Refused(paths, from) => {
                     Some(uncommitted_definition_refusal(root, &tree, paths, from))
                 }
+                #[cfg(unix)]
                 Unread(why) => Some(format!(
                     "rigger run: could not read whether the main checkout holds an uncommitted \
                      definition edit, so it refuses and made no item: reading the uncommitted \
