@@ -633,6 +633,43 @@ fn warn_on_run_branch_divergence(
     }
 }
 
+/// AN ITEM NAME GIT CANNOT HOLD APART (spec 165): refuse, before anything is made, a start whose
+/// item `item` would not be a branch of its own in the repository at `desk`: its spec `spec` stems
+/// to nothing, so it would share the item of a start with no spec; git refuses `item` as a branch
+/// name ([`rigger::worktree::branch_name_is_valid`]); or `item` differs only in case from an
+/// existing item, and a case-insensitive filesystem stores the two loose refs as one file. A read
+/// git cannot answer refuses in git's words. `cmd` labels the refusal.
+fn refuse_an_item_git_cannot_hold(desk: &str, spec: Option<&str>, item: &str, cmd: &str) -> Res {
+    let rename = "so it refuses and made no item; rename the spec, and if a run recorded this \
+                  path, start the renamed spec with `--fresh`";
+    if let Some(spec) = spec.filter(|spec| ledger::spec_stem(spec).is_empty()) {
+        return Err(format!(
+            "{cmd}: the spec {spec:?} leaves no name for its item branch, {rename}"
+        )
+        .into());
+    }
+    if !rigger::worktree::branch_name_is_valid(desk, item)? {
+        return Err(
+            format!("{cmd}: git cannot hold the item {item:?} as a branch name, {rename}").into(),
+        );
+    }
+    let items = rigger::worktree::item_branches(desk)?;
+    if let Some(other) = items
+        .iter()
+        .find(|other| *other != item && other.eq_ignore_ascii_case(item))
+    {
+        return Err(format!(
+            "{cmd}: the item {item:?} differs only in case from the existing item {other:?}, \
+             which a case-insensitive filesystem stores as one, so it refuses and made no item; \
+             this start stays refused while {other:?} exists: `rigger reset --runs` deletes it \
+             once it has landed, and `git worktree remove` of its tree, then `git branch -D \
+             {other}`, delete it once its work is held elsewhere"
+        )
+        .into());
+    }
+    Ok(())
+}
+
 /// THE ITEM TREE (spec 164): stand `item`, the branch a run of its spec drives, up in its own
 /// tree under the scratch root `scratch`, working from the desk `desk`, and answer how the item
 /// was stood up and the directory of its tree. An item that exists is reused where it stands; an
@@ -1144,6 +1181,8 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
                 parsed.base.as_deref(),
                 std::env::var("RIGGER_BASE").ok().as_deref(),
             );
+            // An item name git cannot hold apart refuses first (spec 165).
+            refuse_an_item_git_cannot_hold(&repo, parsed.spec.as_deref(), item, command)?;
             // Refuse an obviously-wrong base BEFORE anchoring (spec 18, criterion 7), gating on
             // the side-effect-free planned anchor so no wrong-base item is ever made and the
             // corrected `--base` retry anchors fresh.

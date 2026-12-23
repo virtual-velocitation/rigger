@@ -1838,6 +1838,17 @@ pub fn ref_resolves(repo: &str, r: &str) -> bool {
     ref_present(repo, r).unwrap_or(false)
 }
 
+/// Whether git can hold a branch named `name` (`git check-ref-format refs/heads/<name>`, run in
+/// `repo`): `false` only when git answers no, and an error naming the arguments when git cannot
+/// answer.
+pub fn branch_name_is_valid(repo: &str, name: &str) -> Result<bool, Error> {
+    let full = format!("refs/heads/{name}");
+    let args = ["check-ref-format", full.as_str()];
+    finish_git_query(start_git(repo, &args))
+        .map(|answer| answer.is_some())
+        .map_err(|out| git_failed(&args, String::from_utf8_lossy(&out).trim()))
+}
+
 /// Whether `r` resolves to a commit in `repo`, read fail-closed ([`ref_commit`]).
 fn ref_present(repo: &str, r: &str) -> Result<bool, Error> {
     ref_commit(repo, r).map(|commit| commit.is_some())
