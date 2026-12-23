@@ -122,8 +122,8 @@ const PROJECT_ID_FILE: &str = "project.id";
 /// The shared branch every run drove in the operator's checkout before a run drove its spec's
 /// own item ([`ledger::item_branch`]) in a tree of its own. No start drives it, and a start
 /// refuses while it exists ([`refuse_while_the_shared_run_branch_exists`]). It is still the
-/// branch `rigger status` and the dashboard name in their release-ready lines, `rigger watch`
-/// reads the CI of, and `rigger reset --runs` reads a unit branch's landing on.
+/// branch `rigger status` and the dashboard name in their release-ready lines, and `rigger watch`
+/// reads the CI of.
 const RUN_BRANCH: &str = "rigger-run";
 
 /// The default ref a run's item is cut from when `rigger run` is not given `--base`, and ONLY

@@ -1108,7 +1108,8 @@ pub(crate) fn pruned_line(stats: &PruneStats) -> String {
 /// ([`LiveWriterFacts::driver_dead`]) and every spawn of the run has ended on a real result
 /// ([`rigger::liveness::unended_spawns`], the one authority the run teardown reads too), record
 /// the `UnitIntegrated` the conductor never minted for every unit whose branch work is landed on
-/// the run branch ([`rigger::worktree::landed_branch_tip`]). A run the operator finished by hand
+/// its run's item ([`ledger::item_branch`], read by [`rigger::worktree::landed_branch_tip`]); an
+/// item that does not exist has nothing landed on it. A run the operator finished by hand
 /// otherwise stays "working" forever, because only the conductor mints that event and `rigger
 /// emit` refuses it. Appends only - no event is deleted or rewritten - and a live run is never
 /// touched. The reap [`reset_runs`] runs next re-reads the stream, so a unit this closes counts
@@ -1137,8 +1138,10 @@ fn close_landed_units(
     }
     let run = ledger::project(current)?;
     let repo = loc.repo_root();
+    let item = ledger::item_branch(&ledger::spec_stem(&run.spec_path));
+    let item_ref = format!("refs/heads/{item}");
     let landed = landed_units(&run, |branch| {
-        rigger::worktree::landed_branch_tip(&repo, branch, RUN_BRANCH)
+        rigger::worktree::landed_branch_tip(&repo, branch, &item_ref)
     });
     let run_id = runscope::current_run_id(events).unwrap_or_default();
     if !unended.hung.is_empty() {
@@ -1146,7 +1149,7 @@ fn close_landed_units(
         for (unit, tip) in &landed {
             println!(
                 "reset --runs: left unit {unit:?} of run {run_id} open although its branch tip \
-                 {tip} is landed on {RUN_BRANCH}: {hung}"
+                 {tip} is landed on {item}: {hung}"
             );
         }
         return Ok(());
@@ -1168,7 +1171,7 @@ fn close_landed_units(
     for (unit, tip) in &landed {
         println!(
             "reset --runs: closed unit {unit:?} of run {run_id}: no driver is alive and its \
-             branch tip {tip} is landed on {RUN_BRANCH}, so its UnitIntegrated is recorded \
+             branch tip {tip} is landed on {item}, so its UnitIntegrated is recorded \
              (by operator){lost}"
         );
     }
