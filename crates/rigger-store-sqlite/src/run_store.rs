@@ -2219,6 +2219,60 @@ mod tests {
         );
     }
 
+    /// A RUN OF ANOTHER ITEM IS NOT ADOPTED (spec 165): on a non-empty `base_tip` a same-criteria
+    /// run whose recorded spec names another item answers [`RunStart::OnAnotherItem`], its drifted
+    /// pin unread and nothing appended, though a rebase was asked for. A spec moved with its stem
+    /// kept, and a caller that anchored no item, re-pin the run, which appends one record.
+    #[test]
+    fn a_run_of_another_item_is_refused_before_its_pin_and_appends_nothing() {
+        // (the spec recorded, the tip handed, the spec handed, the items refused on)
+        type Row<'a> = (&'a str, &'a str, &'a str, Option<(&'a str, &'a str)>);
+        let rows: [Row; 4] = [
+            (
+                "specs/foo.md",
+                "tip",
+                "specs/bar.md",
+                Some(("rigger/item/foo", "rigger/item/bar")),
+            ),
+            (
+                "",
+                "tip",
+                "specs/foo.md",
+                Some(("rigger/item/-no-spec", "rigger/item/foo")),
+            ),
+            ("specs/foo.md", "tip", "moved/foo.md", None),
+            ("specs/foo.md", "", "specs/bar.md", None),
+        ];
+        for row in rows {
+            let (recorded, tip, handed, items) = row;
+            let store = Store::open(":memory:").unwrap();
+            let crit = ["crit".to_string()];
+            let run = start_fresh(&store, &crit, "hash-A", "", "tip", recorded).unwrap();
+            let out =
+                ensure_started_pinned(&store, &crit, "hash-B", true, "", tip, handed).unwrap();
+            let (expected, records) = match items {
+                Some((recorded, current)) => (
+                    RunStart::OnAnotherItem {
+                        run,
+                        recorded: recorded.to_string(),
+                        current: current.to_string(),
+                    },
+                    1,
+                ),
+                None => (
+                    RunStart::Rebased {
+                        run,
+                        pinned: "hash-A".to_string(),
+                        current: "hash-B".to_string(),
+                    },
+                    2,
+                ),
+            };
+            let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
+            assert_eq!((out, events.len()), (expected, records), "{row:?}");
+        }
+    }
+
     #[test]
     fn rebase_definition_records_the_supersession_and_subsequent_steps_are_free() {
         // `--rebase-definition` records the supersession (old -> new) and continues; a plain

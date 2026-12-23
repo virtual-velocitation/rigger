@@ -13392,6 +13392,30 @@ mod tests {
         }
     }
 
+    /// A BRANCH NAME READ ANSWERS OR FAILS (spec 165): [`branch_name_is_valid`] answers git's yes
+    /// and its no, and an error naming the arguments - never a yes or a no - when git cannot answer.
+    #[test]
+    fn a_branch_name_read_answers_yes_no_or_fails() {
+        let repo = init_repo();
+        let there = repo.path().to_str().unwrap().to_string();
+        let gone = format!("{there}/not-there");
+        let failed = format!(
+            "git check-ref-format refs/heads/rigger/item/x failed\n\
+             fatal: cannot change to '{gone}': No such file or directory"
+        );
+        // Each row: the repository, the name, and the answer.
+        let rows = [
+            (&there, "rigger/item/x", Ok(true)),
+            (&there, "rigger/item/a..b", Ok(false)),
+            (&there, "rigger/item/x.lock", Ok(false)),
+            (&gone, "rigger/item/x", Err(failed)),
+        ];
+        for (repo, name, want) in rows {
+            let answer = branch_name_is_valid(repo, name).map_err(|e| e.0);
+            assert_eq!(answer, want, "{name} in {repo}");
+        }
+    }
+
     /// A LINK AT A WORKTREE'S PATH IS REMOVED AS A LINK: making or discarding a worktree at a path
     /// a symlink occupies decides by the path's own metadata, never by following the link. A
     /// dangling link is cleared like any leftover; a link to a directory or to another registered
