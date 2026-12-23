@@ -2712,23 +2712,29 @@ fn refuse_an_uncommitted_definition(
         return Ok(());
     }
     let paths = edits.join(", ");
-    Err(match planned {
-        RunBranchSetup::Reused => format!(
-            "{cmd}: the main checkout's uncommitted definition edit of {paths} is not in {item} \
-             at {commit}, whose tree path is {tree}, and the run reads its definitions from \
-             {item}: bring the change onto {item} or undo it at the main checkout"
+    let cut = format!("which {item} starts from");
+    let (start, relation, remedy) = match planned {
+        RunBranchSetup::Reused => (
+            item,
+            format!("whose tree path is {tree}"),
+            format!("bring the change onto {item} or undo it at the main checkout"),
         ),
-        RunBranchSetup::CreatedFromHead => format!(
-            "{cmd}: the main checkout's uncommitted definition edit of {paths} is not in HEAD at \
-             {commit}, which {item} starts from, and the run reads its definitions from {item}: \
-             commit the change at the main checkout or undo it there"
+        RunBranchSetup::CreatedFromHead => (
+            "HEAD",
+            cut,
+            "commit the change at the main checkout or undo it there".to_string(),
         ),
-        RunBranchSetup::CreatedFromBase => format!(
-            "{cmd}: the main checkout's uncommitted definition edit of {paths} is not in {base} \
-             at {commit}, which {item} starts from, and the run reads its definitions from \
-             {item}: start from a commit that carries the change or undo it at the main checkout"
+        RunBranchSetup::CreatedFromBase => (
+            base,
+            cut,
+            "start from a commit that carries the change or undo it at the main checkout"
+                .to_string(),
         ),
-    }
+    };
+    Err(format!(
+        "{cmd}: the main checkout's uncommitted definition edit of {paths} is not in {start} at \
+         {commit}, {relation}, and the run reads its definitions from {item}: {remedy}"
+    )
     .into())
 }
 
