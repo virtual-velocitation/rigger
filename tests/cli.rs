@@ -14905,19 +14905,25 @@ struct ItemSeen {
 }
 
 impl ItemSeen {
-    /// This with `item` at `commit`, no upstream, in its tree under `desk`'s scratch root, the
-    /// tree there and on the item.
-    fn with_item_in_its_tree(mut self, desk: &ItemDesk, item: &str, commit: &str) -> Self {
-        let tree = desk.tree(item);
+    /// This with `item` at `commit`, no upstream, every tree as it was.
+    fn with_item(mut self, item: &str, commit: &str) -> Self {
         self.branches.retain(|(name, ..)| name != item);
-        self.trees.retain(|(dir, ..)| *dir != tree);
         self.branches
             .push((item.to_string(), commit.to_string(), String::new()));
-        let on = format!("refs/heads/{item}");
-        self.trees.push((tree, commit.to_string(), on, false));
         self.branches.sort();
-        self.trees.sort();
         self
+    }
+
+    /// [`Self::with_item`], `item` in its tree under `desk`'s scratch root, the tree there and on
+    /// the item.
+    fn with_item_in_its_tree(self, desk: &ItemDesk, item: &str, commit: &str) -> Self {
+        let mut seen = self.with_item(item, commit);
+        let tree = desk.tree(item);
+        seen.trees.retain(|(dir, ..)| *dir != tree);
+        let on = format!("refs/heads/{item}");
+        seen.trees.push((tree, commit.to_string(), on, false));
+        seen.trees.sort();
+        seen
     }
 
     /// This once a start began a run of `desk`: one more run in the log, the latest, and the
@@ -14975,7 +14981,10 @@ struct ItemStart {
 /// item name git cannot hold apart (spec 165): a spec path that stems to nothing, an item `git
 /// check-ref-format` refuses, and an item differing from an existing one only in case. And it
 /// refuses, before it makes any item, a base naming an item (spec 165), whether the plan would cut
-/// its item from the desk's `HEAD` or from that base, or reuse it, adopting or not.
+/// its item from the desk's `HEAD` or from that base, or reuse it, adopting or not. Not adopting,
+/// it refuses the item's tree off the item (spec 165), on another branch or detached, in git's own
+/// words for where that tree's `HEAD` stands, leaving every branch, every tree and the desk as it
+/// found them, but for the item it cut again when that was deleted while its tree stood detached.
 #[test]
 fn a_start_drives_its_run_in_the_items_tree() {
     use ItemStartEnds::{AtTheGrounder, AtTheGrounderSaying, Lands, Refused, RefusedThenGitSays};
@@ -15061,14 +15070,30 @@ fn a_start_drives_its_run_in_the_items_tree() {
     fn in_the_tree(desk: &ItemDesk, args: &[&str]) {
         common::git::git_out(desk.tree(FOO_ITEM), args);
     }
-    /// The adoption refusal of a start whose item's tree is on `on`.
-    fn off_the_item(desk: &ItemDesk, on: &str) -> String {
-        let (run, tree) = (desk.run(), desk.tree(FOO_ITEM));
+    /// The refusal `command` gives a start whose item's tree is off the item, git's status there
+    /// reading `on`, `changed` saying what the start changed.
+    fn off_the_item(desk: &ItemDesk, command: &str, on: &str, changed: &str) -> String {
+        let tree = desk.tree(FOO_ITEM);
         format!(
-            "rigger run: --adopt {run}: the item's tree {tree} is on {on}, not the item \
-             {FOO_ITEM:?}, so it refuses and changed nothing; switch that tree back to the item \
-             (`git -C {tree} switch {FOO_ITEM}`) and start it again"
+            "{command}: the item's tree {tree} whose git status reads \"{on}\", not the item \
+             {FOO_ITEM:?}, so it refuses and {changed}; switch that tree back to the item (`git \
+             -C {tree} switch {FOO_ITEM}`) and start it again"
         )
+    }
+    /// [`off_the_item`] as an adopting start gives it.
+    fn off_the_item_adopting(desk: &ItemDesk, on: &str) -> String {
+        let command = format!("rigger run: --adopt {}", desk.run());
+        off_the_item(desk, &command, on, "changed nothing")
+    }
+    /// What git's status reads in the item's tree, detached at the commit its `HEAD` names.
+    fn detached(desk: &ItemDesk) -> String {
+        let at = common::git::git_out(desk.tree(FOO_ITEM), &["rev-parse", "--short", "HEAD"]);
+        format!("HEAD detached at {at}")
+    }
+    /// The item's tree one commit past `origin/main` on the item, then detached there.
+    fn detach_the_tree(desk: &ItemDesk) {
+        in_the_tree(desk, &["commit", "--allow-empty", "-q", "-m", "unlanded"]);
+        in_the_tree(desk, &["switch", "-q", "--detach"]);
     }
     /// The anchor's refusal of a start whose item or tree it could not prepare for `why`.
     fn unprepared(why: &str) -> String {
@@ -15078,7 +15103,7 @@ fn a_start_drives_its_run_in_the_items_tree() {
              tree, or where the item is checked out) and retry: {why}"
         )
     }
-    let rows: [(&str, bool, &[ItemStart]); 18] = [
+    let rows: [(&str, bool, &[ItemStart]); 21] = [
         (
             "(1) a --fresh run lands its unit on the item, the desk as before",
             true,
@@ -15264,13 +15289,13 @@ fn a_start_drives_its_run_in_the_items_tree() {
                 ItemStart {
                     before: |desk| in_the_tree(desk, &["switch", "-q", "-c", "elsewhere"]),
                     args: adopt,
-                    ends: Refused(|desk| off_the_item(desk, "branch \"elsewhere\"")),
+                    ends: Refused(|desk| off_the_item_adopting(desk, "On branch elsewhere")),
                     leaves: unchanged,
                 },
                 ItemStart {
                     before: |desk| in_the_tree(desk, &["switch", "-q", "--detach"]),
                     args: adopt,
-                    ends: Refused(|desk| off_the_item(desk, "a detached HEAD")),
+                    ends: Refused(|desk| off_the_item_adopting(desk, &detached(desk))),
                     leaves: unchanged,
                 },
                 ItemStart {
@@ -15421,6 +15446,72 @@ fn a_start_drives_its_run_in_the_items_tree() {
                     },
                     ends: Refused(|_| on_an_item(OTHER_ITEM)),
                     leaves: unchanged,
+                },
+            ],
+        ),
+        (
+            "(19) a second start with the item's tree switched to another branch",
+            false,
+            &[
+                first,
+                ItemStart {
+                    before: |desk| {
+                        in_the_tree(desk, &["switch", "-q", "-c", "elsewhere"]);
+                        in_the_tree(desk, &["commit", "--allow-empty", "-q", "-m", "unlanded"]);
+                    },
+                    args: start,
+                    ends: Refused(|desk| {
+                        off_the_item(
+                            desk,
+                            "rigger run",
+                            "On branch elsewhere",
+                            "changed no item or item tree",
+                        )
+                    }),
+                    leaves: unchanged,
+                },
+            ],
+        ),
+        (
+            "(20) a second start with the item's tree detached",
+            false,
+            &[
+                first,
+                ItemStart {
+                    before: detach_the_tree,
+                    args: start,
+                    ends: Refused(|desk| {
+                        off_the_item(
+                            desk,
+                            "rigger run",
+                            &detached(desk),
+                            "changed no item or item tree",
+                        )
+                    }),
+                    leaves: unchanged,
+                },
+            ],
+        ),
+        (
+            "(21) a second start with the item's tree detached and the item then deleted",
+            false,
+            &[
+                first,
+                ItemStart {
+                    before: |desk| {
+                        detach_the_tree(desk);
+                        desk.git(&["branch", "-q", "-D", FOO_ITEM]);
+                    },
+                    args: start,
+                    ends: Refused(|desk| {
+                        off_the_item(
+                            desk,
+                            "rigger run",
+                            &detached(desk),
+                            &format!("changed no item tree, but cut the item {FOO_ITEM:?} again"),
+                        )
+                    }),
+                    leaves: |desk, before| before.with_item(FOO_ITEM, &desk.commit("origin/main")),
                 },
             ],
         ),

@@ -2792,8 +2792,8 @@ mod tests {
     /// Each reader handed the item `item-x` names `item-x`: `anchor_run_branch` puts `item-x` in
     /// its `item_tree_name` tree under the scratch root it is handed and answers that tree, the
     /// desk's branch as before and no `rigger-run` branch made; and an adoption handed a tree on a
-    /// `rigger-run` branch refuses, naming that tree, what it is on and the item `"item-x"`, and
-    /// leaves the tree where it was.
+    /// `rigger-run` branch refuses, naming that tree, what git's status there reads and the item
+    /// `"item-x"`, and leaves the tree where it was.
     #[test]
     fn the_readers_name_the_branch_they_are_handed() {
         type Reader = fn(&str, &str, &str) -> Result<String, Box<dyn std::error::Error>>;
@@ -2831,10 +2831,10 @@ mod tests {
                 adopt,
                 (
                     Err(
-                        "rigger run: --adopt run-1: the item's tree {desk} is on branch \
-                         \"rigger-run\", not the item \"item-x\", so it refuses and changed \
-                         nothing; switch that tree back to the item (`git -C {desk} switch \
-                         item-x`) and start it again",
+                        "rigger run: --adopt run-1: the item's tree {desk} whose git status reads \
+                         \"On branch rigger-run\", not the item \"item-x\", so it refuses and \
+                         changed nothing; switch that tree back to the item (`git -C {desk} \
+                         switch item-x`) and start it again",
                     ),
                     None,
                     true,
