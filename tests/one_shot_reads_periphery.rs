@@ -251,7 +251,7 @@ fn every_mcp_peers_and_progress_call_reads_the_run_afresh_from_its_boundary() {
 
 /// Rewrite every event on `root`'s run stream that `condition` (an SQL predicate over the
 /// `events` row) selects with `set` (an SQL assignment), around the store's own write guards - a
-/// log state only a stale or broken writer leaves. Returns how many rows it rewrote.
+/// log state no seeding helper appends. Returns how many rows it rewrote.
 fn rewrite_run_stream(root: &Path, set: &str, condition: &str) -> usize {
     let conn = rigger_db(root, "events.db");
     conn.execute(
@@ -657,11 +657,23 @@ fn a_repo_run_that_starts_a_criterion_unit_reads_only_the_run_the_carry_over_and
         )
         .unwrap();
     };
+    // The current run records the spec it is relaunched on, as a start of that spec records it: in
+    // a repository a start adopts only a run of its own spec's item.
+    let seed = |root: &Path| {
+        let poisoned = seed_poisoned_project(root, &[criterion], &CARRY_OVER_AND_ADOPTION, |_| {});
+        let recorded = rewrite_run_stream(
+            root,
+            "data = CAST(json_set(CAST(data AS TEXT), '$.spec', 'spec.md') AS BLOB)",
+            r#"type = 'RunStarted' AND meta LIKE '%"run-c"%'"#,
+        );
+        assert_eq!(recorded, 1, "the current run records its spec");
+        poisoned
+    };
     let dir = common::git::temp_git_project_with_commit();
     let root = dir.path();
     scaffold(root);
     assert_eq!(
-        seed_poisoned_project(root, &[criterion], &CARRY_OVER_AND_ADOPTION, |_| {}),
+        seed(root),
         200_002,
         "both superseded runs' notes are poisoned"
     );
@@ -680,12 +692,7 @@ fn a_repo_run_that_starts_a_criterion_unit_reads_only_the_run_the_carry_over_and
     // Control: a fresh run over the same log with the superseded runs' `RunStarted` poisoned too.
     let control = common::git::temp_git_project_with_commit();
     scaffold(control.path());
-    seed_poisoned_project(
-        control.path(),
-        &[criterion],
-        &CARRY_OVER_AND_ADOPTION,
-        |_| {},
-    );
+    seed(control.path());
     assert_eq!(
         poison(
             control.path(),
