@@ -13636,7 +13636,8 @@ mod tests {
     /// `core.autocrlf`, or none where no file stands. Rename and copy detection is off whatever
     /// `status.renames` says, so a rename lists its source and its destination and a copy its
     /// destination. A read it cannot vouch for is an error naming what failed, never a listing: a
-    /// warning beside git's records, a link, a file git cannot hash, a path that is not UTF-8.
+    /// status git refuses, a warning beside git's records, a link, a file git cannot hash, a path
+    /// that is not UTF-8.
     #[test]
     fn uncommitted_files_lists_each_path_once_with_its_blob_or_fails() {
         use Uncommitted::{Fails, Lists};
