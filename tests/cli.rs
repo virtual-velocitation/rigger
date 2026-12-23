@@ -14949,8 +14949,9 @@ struct ItemStart {
 /// tree under the scratch root, and never moves the desk's `HEAD` or writes its index. A relaunch
 /// adopts its run in that tree, added again when it is gone, on the item, cut again from the base
 /// when it is gone too; a second start reuses the item where it stands, saying so when it is
-/// handed another base. The start refuses while the shared `rigger-run` exists, while the item
-/// is checked out anywhere but its tree, and, adopting, while that tree is off the item, each
+/// handed another base, and a new item is cut from the desk's `HEAD`, saying so, when the base it
+/// is handed does not resolve. The start refuses while the shared `rigger-run` exists, while the
+/// item is checked out anywhere but its tree, and, adopting, while that tree is off the item, each
 /// refusal leaving every branch, every tree and the desk as it found them.
 #[test]
 fn a_start_drives_its_run_in_the_items_tree() {
@@ -15008,7 +15009,7 @@ fn a_start_drives_its_run_in_the_items_tree() {
              tree, or where the item is checked out) and retry: {why}"
         )
     }
-    let rows: [(&str, bool, &[ItemStart]); 9] = [
+    let rows: [(&str, bool, &[ItemStart]); 10] = [
         (
             "(1) a --fresh run lands its unit on the item, the desk as before",
             true,
@@ -15197,6 +15198,26 @@ fn a_start_drives_its_run_in_the_items_tree() {
                     leaves: unchanged,
                 },
             ],
+        ),
+        (
+            "(10) a start handed a base that does not resolve cuts the item from the desk's HEAD",
+            false,
+            &[ItemStart {
+                before: nothing,
+                args: |_| args(&["run", FOO_SPEC, "--base", "nosuch"]),
+                ends: AtTheGrounderSaying(|_| {
+                    "rigger run: base \"nosuch\" did not resolve, so the item \
+                     \"rigger/item/foo\" was anchored on the current HEAD instead (unit \
+                     isolation is intact, but not anchored on \"nosuch\"). Fetch the base or \
+                     pass an existing ref as --base to anchor there."
+                        .to_string()
+                }),
+                leaves: |desk, before| {
+                    before
+                        .with_item_in_its_tree(desk, FOO_ITEM, &desk.commit("HEAD"))
+                        .with_a_run_begun(desk)
+                },
+            }],
         ),
     ];
     for (row, lands, starts) in rows {
