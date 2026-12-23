@@ -39,6 +39,7 @@ use common::cli::temp_project;
 use common::cli::temp_repoless_project;
 use common::cli::temp_store_project;
 use common::cli::validate_after_init;
+use common::cli::NO_SPEC_ITEM;
 use common::cli::UNDECLARED_BUILD_REPORT;
 use common::cli::{assert_stopped_at_the_grounder, stopping_at_the_grounder};
 use common::cli::{
@@ -3260,10 +3261,9 @@ fn emit_stamps_the_exported_spawn_and_refuses_an_id_another_author_holds() {
 
 /// Spec 89, criterion 4 (THE RUN RESOLVES THE MAIN WORKTREE): `rigger run` invoked from inside a
 /// LINKED git worktree must refuse with rigger's OWN message naming both the main tree and the
-/// linked one - never proceed and let git's own opaque "'rigger-run' is already used by
-/// worktree ..." surface deep inside branch setup (a linked worktree cannot itself hold
-/// `rigger-run` checked out: git already holds it in the main tree) - and the refusal opens no
-/// store in the main tree.
+/// linked one - never proceed into the anchor and let an opaque git refusal ("... is already
+/// used by worktree ...") surface from deep inside it - and the refusal opens no store in the
+/// main tree.
 #[test]
 fn run_from_a_linked_worktree_refuses_naming_both_trees() {
     let (verb, not_before) = ("run", "already used by worktree");
@@ -3660,8 +3660,9 @@ fn resume_unit_refuses_when_the_durable_branch_is_gone() {
 ///
 /// The gate passes on its first run and fails on every later one: lane 0 passes its pre-merge
 /// gate, is approved and merges, and its post-merge re-gate breaks the merged tree (the logged
-/// `UnitFailed`); lane 1 fails its gate. Lane 1's implementer advances the base with a commit of
-/// its own, so lane 0's merge is no fast-forward whose tree the pre-merge verdict would answer.
+/// `UnitFailed`); lane 1 fails its gate. Lane 1's implementer advances the item, in its tree, with
+/// a commit of its own, so lane 0's merge is no fast-forward whose tree the pre-merge verdict
+/// would answer.
 #[test]
 fn resume_unit_re_enters_an_escalated_speculation_group_on_fresh_lanes_told_the_prior_failure() {
     let dir = temp_git_project_with_commit();
@@ -3693,13 +3694,14 @@ stages:
     )
     .unwrap();
     let lane_0_ran = root.join("lane-0-ran");
+    let scratch = common::default_scratch_root(root);
     let arms = format!(
         r#"  *"Do the unit."*)
     echo "pub fn work() {{}}" > work.rs
     if [ -f "{lane_0_ran}" ]; then
-      echo "$$" >> "{root}/base-advanced.txt"
-      git -C "{root}" add base-advanced.txt
-      git -C "{root}" commit -q -m "advance the base"
+      echo "$$" >> "{tree}/base-advanced.txt"
+      git -C "{tree}" add base-advanced.txt
+      git -C "{tree}" commit -q -m "advance the item"
     else
       touch "{lane_0_ran}"
     fi
@@ -3709,9 +3711,8 @@ stages:
     ;;
 "#,
         lane_0_ran = lane_0_ran.display(),
-        root = root.display(),
+        tree = common::fixtures::item_tree(root, &scratch, NO_SPEC_ITEM).display(),
     );
-    let scratch = common::default_scratch_root(root);
 
     let (out, err, ok, _fake) = run_on_arms(root, &["run"], &scratch, &arms);
     assert!(ok, "an escalated group still exits 0; stderr: {err}");
@@ -4074,8 +4075,9 @@ fn run_carries_each_launchs_write_guard_and_stop_failure_hooks() {
         project: fn() -> tempfile::TempDir,
         workflow: &'static WorkflowFixture,
         spawn: &'static str,
-        /// The worktree the launch runs in, under the scratch root; `None` runs it in the
-        /// project root, on an empty `dir`.
+        /// The worktree the launch runs in, under the scratch root; `None` runs it in the run's
+        /// checkout, on an empty `dir`: the item's tree in a repository, the project root with
+        /// none.
         worktree: Option<&'static str>,
         /// Whether the project has a repository, which keys a scratch root.
         repository: bool,
@@ -4121,9 +4123,14 @@ fn run_carries_each_launchs_write_guard_and_stop_failure_hooks() {
 
         let cwd = std::fs::read_to_string(fake.path().join("bin/cwd")).unwrap();
         let session_cwd = PathBuf::from(cwd.trim_end());
+        let checkout = if row.repository {
+            common::fixtures::item_tree(&root, &scratch, NO_SPEC_ITEM)
+        } else {
+            root.clone()
+        };
         assert_eq!(
             session_cwd,
-            row.worktree.map_or(root.clone(), |wt| scratch.join(wt)),
+            row.worktree.map_or(checkout, |wt| scratch.join(wt)),
             "{name}: the session's working directory"
         );
         let container = row.repository.then(|| {
@@ -4302,8 +4309,8 @@ fn api_error_worker_arm() -> String {
 /// `StopFailure` hook the launch's `--settings` handed it, as the host does, from its own working
 /// directory, then the record lands in the project's progress store under the live run, so the
 /// launch closes as a fault of that class; and the path the session's bound server names for its
-/// scratch is one the launch's own write guard admits. The unit worktree row is the one a hook run
-/// from the project root cannot stand for, since the session's cwd is outside the project; each
+/// scratch is one the launch's own write guard admits. Each row's session runs outside the project
+/// root, in a unit worktree or in the item's tree, so its hook finds the project from there; each
 /// row reaches the scratch root one way, the two processes resolving it apart.
 #[cfg(unix)]
 #[test]
@@ -4312,8 +4319,8 @@ fn a_session_fires_its_injected_stop_failure_hook_and_the_launch_closes_under_th
         name: &'static str,
         workflow: &'static WorkflowFixture,
         spawn: &'static str,
-        /// The worktree the launch runs in, under the scratch root; `None` runs it in the project
-        /// root, on an empty `dir`.
+        /// The worktree the launch runs in, under the scratch root; `None` runs it in the item's
+        /// tree, on an empty `dir`.
         worktree: Option<&'static str>,
         /// Whether the operator names the scratch root; else it is the cache-home default.
         operator_scratch: bool,
@@ -4327,7 +4334,7 @@ fn a_session_fires_its_injected_stop_failure_hook_and_the_launch_closes_under_th
             operator_scratch: false,
         },
         Row {
-            name: "the project root under the operator's scratch root",
+            name: "the item's tree under the operator's scratch root",
             workflow: &LIVENESS_WORKFLOW,
             spawn: "a/implementer#0",
             worktree: None,
@@ -4372,8 +4379,10 @@ fn a_session_fires_its_injected_stop_failure_hook_and_the_launch_closes_under_th
         let session_cwd = PathBuf::from(cwd.trim_end());
         assert_eq!(
             session_cwd,
-            row.worktree
-                .map_or(root.clone(), |wt| scratch_root.join(wt)),
+            row.worktree.map_or_else(
+                || common::fixtures::item_tree(&root, &scratch_root, NO_SPEC_ITEM),
+                |wt| scratch_root.join(wt)
+            ),
             "{name}: the session's working directory"
         );
         assert_eq!(
@@ -4485,7 +4494,7 @@ fn held_then_fixed_worker_arm() -> String {
 /// leaves HEAD off its branch, when the host runs the `Stop` hook its launch's `--settings` names,
 /// then the hook holds the session once with the checkpoint's refusal, the session moves back onto
 /// its branch, the hook allows the next stop, and the conductor's checkpoint and merge land the
-/// work on the run branch with no hold and no failed unit.
+/// work on the item with no hold and no failed unit.
 #[cfg(unix)]
 #[test]
 fn a_session_held_by_its_stop_hook_fixes_its_tree_and_the_unit_lands() {
@@ -4542,10 +4551,13 @@ fn a_session_held_by_its_stop_hook_fixes_its_tree_and_the_unit_lands() {
     );
 
     assert!(
-        run_git(&root, &["cat-file", "-e", "rigger-run:work.rs"])
-            .status
-            .success(),
-        "the session's work landed on the run branch"
+        run_git(
+            &root,
+            &["cat-file", "-e", &format!("{NO_SPEC_ITEM}:work.rs")]
+        )
+        .status
+        .success(),
+        "the session's work landed on the item"
     );
     let types: Vec<String> = common::cli::read_run_events(&root)
         .into_iter()
@@ -4665,9 +4677,10 @@ fn a_conflict_resolver_is_held_until_its_merge_is_concluded_and_the_unit_lands()
     }
 
     assert_eq!(
-        String::from_utf8(run_git(&root, &["show", "rigger-run:shared.rs"]).stdout).unwrap(),
+        String::from_utf8(run_git(&root, &["show", &format!("{NO_SPEC_ITEM}:shared.rs")]).stdout)
+            .unwrap(),
         "resolved\n",
-        "the resolution landed on the run branch"
+        "the resolution landed on the item"
     );
     let types: Vec<String> = common::cli::read_run_events(&root)
         .into_iter()
@@ -4825,7 +4838,7 @@ fn producer_held_until_its_tree_is_settled_arm(case: &ProducerLeaves) -> String 
 /// it and of the leftover that it never lands and may be taken out of the tree, the session
 /// commits the plan alone, and the hook allows the next stop; when it leaves only such a leftover
 /// beside its committed plan, the hook allows its first stop. Each time the conductor lands the
-/// plan's commit on the run branch with no hold and no attempt charged.
+/// plan's commit on the item with no hold and no attempt charged.
 #[cfg(unix)]
 #[test]
 fn a_producer_held_by_its_stop_hook_settles_its_tree_and_the_plan_lands() {
@@ -4971,13 +4984,13 @@ fn a_producer_held_by_its_stop_hook_settles_its_tree_and_the_plan_lands() {
             String::from_utf8(
                 run_git(
                     &root,
-                    &["show", &format!("rigger-run:{}plan.md", case.output)]
+                    &["show", &format!("{NO_SPEC_ITEM}:{}plan.md", case.output)]
                 )
                 .stdout
             )
             .unwrap(),
             "planned\n",
-            "{name}: the plan's commit landed on the run branch"
+            "{name}: the plan's commit landed on the item"
         );
         let types: Vec<String> = common::cli::read_run_events(&root)
             .into_iter()
@@ -5065,7 +5078,7 @@ fn producer_ends_with_its_plan_outside_a_commit_arm(first: FirstStop) -> String 
 /// held because the hook's deadline passed or its command exited non-zero, as the host documents
 /// both - then the conductor fails the attempt as a reject
 /// carrying the hook's refusal line and git's status, the retry is served that reason and finds
-/// the plan still uncommitted in its tree, commits it, and the plan lands on the run branch with
+/// the plan still uncommitted in its tree, commits it, and the plan lands on the item with
 /// no hold and no escalation.
 #[cfg(unix)]
 #[test]
@@ -5179,10 +5192,12 @@ fn a_producers_work_left_outside_a_commit_fails_the_attempt_and_the_retry_lands_
         );
 
         assert_eq!(
-            String::from_utf8(run_git(&root, &["show", "rigger-run:specs/plan.md"]).stdout)
-                .unwrap(),
+            String::from_utf8(
+                run_git(&root, &["show", &format!("{NO_SPEC_ITEM}:specs/plan.md")]).stdout
+            )
+            .unwrap(),
             "planned\n",
-            "{first:?}: the retry's commit landed on the run branch"
+            "{first:?}: the retry's commit landed on the item"
         );
         let types: Vec<String> = common::cli::read_run_events(&root)
             .into_iter()
@@ -8264,17 +8279,16 @@ fn every_launch_of_a_reviewed_unit_carries_the_hooks_for_its_own_spawn() {
 }
 
 /// Spec 121's THE OPERATOR'S HELPER COPY IS THE DEFINITION, end to end: given a reviewed unit
-/// whose checkout holds the operator's own copy of no helper, of `lookup` alone, of `verify`
-/// alone or of both, when `rigger run` drives it, then every launch, the implementer's and each
-/// reviewer's, defines each helper from the operator's copy where the checkout holds one and from
-/// the embedded text where it does not, and pre-approves the rigger tools those definitions
-/// declare, between its own tools and the host's bound ones. The copies stay untracked, so the
-/// unit's worktree, where every launch runs, holds none: what each launch carries is what the run
-/// resolved at the checkout, once, as it started, so a copy the implementer's launch writes into
-/// the checkout mid-run changes no later reviewer's launch.
+/// whose item commits the operator's own copy of no helper, of `lookup` alone, of `verify` alone
+/// or of both, when `rigger run` drives it, then every launch, the implementer's and each
+/// reviewer's, defines each helper from the item's copy where its tree holds one and from the
+/// embedded text where it does not, and pre-approves the rigger tools those definitions declare,
+/// between its own tools and the host's bound ones. What each launch carries is what the run
+/// resolved in the item's tree, once, as it started, so a copy the implementer's launch writes
+/// into that tree mid-run changes no later reviewer's launch.
 #[cfg(unix)]
 #[test]
-fn every_launch_of_a_run_defines_the_helpers_from_the_operators_copies() {
+fn every_launch_of_a_run_defines_the_helpers_from_the_items_copies() {
     use common::fixtures::{
         helper_copies_in, helper_files, write_helper_copies, HelperFile, OPERATOR_HELPER_COPIES,
         OPERATOR_HELPER_TOOLS,
@@ -8283,8 +8297,8 @@ fn every_launch_of_a_run_defines_the_helpers_from_the_operators_copies() {
         handed_helpers_agents_json, launch_helpers, BOUND_TOOLS, EMBEDDED_HELPER_TOOLS,
     };
     let [lookup, verify] = OPERATOR_HELPER_COPIES;
-    // Each row: the copies the checkout holds as the run starts, the copies the implementer's
-    // launch writes into the checkout as it runs, ahead of every reviewer's launch, and the
+    // Each row: the copies the item commits as the run starts, the copies the implementer's
+    // launch writes into the item's tree as it runs, ahead of every reviewer's launch, and the
     // rigger tools the helpers resolved at the start declare.
     let rows: [(&str, &[HelperFile], &[HelperFile], &str); 5] = [
         ("no copy", &[], &[], EMBEDDED_HELPER_TOOLS),
@@ -8302,16 +8316,21 @@ fn every_launch_of_a_run_defines_the_helpers_from_the_operators_copies() {
         let dir = temp_git_project_with_commit();
         let root = dir.path();
         write_reviewed_unit(root);
-        write_helper_copies(root, copies);
+        if !copies.is_empty() {
+            write_helper_copies(root, copies);
+            commit_the_helper_copies(root);
+        }
         let staged = tempfile::tempdir().unwrap();
         write_helper_copies(staged.path(), mid_run);
+        let scratch = tempfile::tempdir().unwrap();
+        let tree = common::fixtures::item_tree(root, scratch.path(), NO_SPEC_ITEM);
         let arms = format!(
             r#"  *)
 {RECORD_EACH_LAUNCH}    if [ -e .claude/agents ]; then : > "$here/worktree-holds-copies"; fi
     case "$RIGGER_SPAWN" in
     solo/implementer*)
         echo "pub fn work() {{}}" >> work.rs
-        if [ -d "{staged}/.claude" ]; then cp -R "{staged}/.claude" "{root}/"; fi
+        if [ -d "{staged}/.claude" ]; then cp -R "{staged}/.claude" "{tree}/"; fi
         ;;
     solo/adjudicator*) echo '{{"verdict":"approve"}}' ;;
     *) echo "$RIGGER_SPAWN answered" ;;
@@ -8319,19 +8338,19 @@ fn every_launch_of_a_run_defines_the_helpers_from_the_operators_copies() {
     ;;
 "#,
             staged = staged.path().display(),
-            root = root.display(),
+            tree = tree.display(),
         );
-        let scratch = tempfile::tempdir().unwrap();
         let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
         assert!(ok, "{name}: the run succeeds; stderr: {err}\nstdout: {out}");
-        assert!(
-            !fake.path().join("bin/worktree-holds-copies").exists(),
-            "{name}: no launch's worktree holds a helper copy"
+        assert_eq!(
+            fake.path().join("bin/worktree-holds-copies").exists(),
+            !copies.is_empty(),
+            "{name}: a launch's worktree holds the helper copies exactly when the item commits them"
         );
         assert_eq!(
-            helper_copies_in(root),
+            helper_copies_in(&tree),
             helper_files(&[copies, mid_run]),
-            "{name}: the checkout holds the copies it started with and those written mid-run"
+            "{name}: the item's tree holds the copies it started with and those written mid-run"
         );
 
         let launches = launch_helpers(&fake.path().join("bin/launches"));
@@ -8358,11 +8377,11 @@ fn every_launch_of_a_run_defines_the_helpers_from_the_operators_copies() {
 }
 
 /// Spec 121's THE OPERATOR'S HELPER COPY IS THE DEFINITION, read from the tree the run drives:
-/// given a project whose run branch tracks the operator's own `lookup` copy while the operator's
-/// branch holds no copy, when `rigger run` starts the run and checks that branch out, then the
-/// helpers are the run branch's: every launch it hosts defines them and pre-approves their tools
-/// from its copy, and after the run a second `rigger run`, nothing edited, starts on the definition
-/// the run pinned, no drift read.
+/// given a project whose item tracks the operator's own `lookup` copy while the operator's
+/// branch holds no copy, when `rigger run` starts the run and checks the item out in its tree,
+/// then the helpers are the item's: every launch it hosts defines them and pre-approves their
+/// tools from its copy, and after the run a second `rigger run`, nothing edited, starts on the
+/// definition the run pinned, no drift read.
 #[cfg(unix)]
 #[test]
 fn a_run_reads_its_helpers_from_the_run_branch_it_checks_out() {
@@ -8411,22 +8430,19 @@ fn a_run_reads_its_helpers_from_the_run_branch_it_checks_out() {
     );
 }
 
-/// Cut the run branch in `root`, a git project on the operator's branch, tracking the helper
-/// `copies` alone, then return to the operator's branch, which tracks none of them: only a run's
-/// checkout of its branch puts them on disk. Nothing else `root` holds is committed with them.
+/// Commit `.claude` as the checkout `dir` holds it now, on the branch `dir` is on.
+fn commit_the_helper_copies(dir: &Path) {
+    git_ok(dir, &["add", "-A", ".claude"]);
+    git_ok(dir, &["commit", "-q", "-m", "the helper copies"]);
+}
+
+/// Cut the item a start with no spec drives in `root`, a git project on the operator's branch,
+/// tracking the helper `copies` alone, then return to the operator's branch, which tracks none of
+/// them: only the item's tree puts them on disk. Nothing else `root` holds is committed with them.
 fn cut_a_run_branch_tracking(root: &Path, copies: &[common::fixtures::HelperFile]) {
-    git_ok(root, &["checkout", "-q", "-b", "rigger-run"]);
+    git_ok(root, &["checkout", "-q", "-b", NO_SPEC_ITEM]);
     common::fixtures::write_helper_copies(root, copies);
-    git_ok(root, &["add", ".claude"]);
-    git_ok(
-        root,
-        &[
-            "commit",
-            "-q",
-            "-m",
-            "the run branch tracks the helper copies",
-        ],
-    );
+    commit_the_helper_copies(root);
     git_ok(root, &["checkout", "-q", "-"]);
 }
 
@@ -9165,6 +9181,11 @@ fn a_run_whose_roots_disagree_refuses_before_it_reclaims() {
     }
 }
 
+/// The stdout of a run that lands its one stage `a` in a project with no repository: its state,
+/// then the done line, and no run branch to hand over.
+const A_REPOLESS_RUN_DONE: &str =
+    "run state:\n  a                    integrated\ndone: every unit integrated\n";
+
 /// Spec 105's run teardown in a project with no repository: given a done run where nothing keys
 /// a scratch root, when it ends, then whatever stands in the directory `RIGGER_TMPDIR` names is
 /// not this run's and is left, and the host wrote no stream there.
@@ -9184,9 +9205,7 @@ fn a_done_run_in_a_project_with_no_repository_reclaims_nothing() {
     let (out, err, ok, fake) = run_recording(root, &["run"], scratch.path());
     assert!(ok, "the run succeeds; stderr: {err}\nstdout: {out}");
     assert!(
-        out.starts_with(
-            "run state:\n  a                    integrated\ndone: every unit integrated\n"
-        ),
+        out.starts_with(A_REPOLESS_RUN_DONE),
         "the run is done: {out}"
     );
     assert_eq!(
@@ -9201,7 +9220,7 @@ fn a_done_run_in_a_project_with_no_repository_reclaims_nothing() {
 /// plain or a git repository, when the run starts, then it refuses as not a rigger project,
 /// creating nothing and saying nothing of gate requests; given a project with no repository, it
 /// runs, and with no unit worktree to serve it binds no gate request socket and says nothing of
-/// one.
+/// one, and with no run branch to hand over it prints no release-ready line.
 #[cfg(unix)]
 #[test]
 fn a_run_outside_a_rigger_project_refuses_and_a_project_with_no_repository_serves_no_gate_socket() {
@@ -9249,10 +9268,11 @@ fn a_run_outside_a_rigger_project_refuses_and_a_project_with_no_repository_serve
             "{name}: nothing is said of gate requests: {err}"
         );
         if case.project {
-            assert!(ok, "{name}: the run succeeds; stderr: {err}\nstdout: {out}");
-            assert!(
-                out.contains("done: every unit integrated\n"),
-                "{name}: the run is done: {out}"
+            assert_eq!(
+                (ok, out.as_str()),
+                (true, A_REPOLESS_RUN_DONE),
+                "{name}: the run succeeds, is done and, with no repository, hands no run branch \
+                 over; stderr: {err}"
             );
             continue;
         }
@@ -11719,8 +11739,8 @@ stages:
 /// gate command here is unscoped (no `inputs`), so it genuinely runs twice at two distinct
 /// verdict keys - once against the worktree (the exhaustive check, passes) and once in the
 /// post-merge re-gate's own scratch worktree of the merged tree (fails and deletes the unit
-/// worktree as its side effect) - never a fabricated in-memory deletion. The base repo gets
-/// an unrelated commit of its own between
+/// worktree as its side effect) - never a fabricated in-memory deletion. The item gets an
+/// unrelated commit of its own, in its tree, between
 /// the bootstrap and the resume, so the merge is a genuine three-way merge rather than a
 /// fast-forward - a fast-forward's merged tree is byte-identical to the worktree's own
 /// pre-merge tree, which would CACHE-HIT the exhaustive check's green verdict (spec 12, unit
@@ -11773,7 +11793,7 @@ stages:
 
     let expected_sha = bootstrap_a_prior_windows_committed_checkpoint(root);
 
-    // Advance the BASE repo's own checkout with an unrelated commit, so the unit's merge is a
+    // Advance the item, in its tree, with an unrelated commit, so the unit's merge is a
     // genuine three-way merge (both sides added a distinct file since their common ancestor)
     // rather than a fast-forward. This is load-bearing for the content-address cache (spec 12,
     // unit 1): a fast-forward merge's tree is byte-identical to the worktree's own pre-merge
@@ -11781,12 +11801,10 @@ stages:
     // (same command, same tree digest) and never run the command a second time at all - never
     // exercising the arm this test targets. A real divergence gives the merged tree its own
     // distinct digest, forcing the post-merge re-gate to run for real.
-    std::fs::write(root.join("base-advanced.txt"), "unrelated base commit\n").unwrap();
-    // Add ONLY the new file, never `-A`: the unit's own worktree is a nested git checkout
-    // under `.rigger/tmp/`, and a broad `add -A` at the base repo's root would stage it as an
-    // embedded repository (a gitlink), corrupting the very tree this test drives a merge over.
-    git_ok(root, &["add", "base-advanced.txt"]);
-    git_ok(root, &["commit", "-q", "-m", "unrelated base advance"]);
+    let tree = common::fixtures::item_tree(root, &common::default_scratch_root(root), NO_SPEC_ITEM);
+    std::fs::write(tree.join("base-advanced.txt"), "unrelated base commit\n").unwrap();
+    git_ok(&tree, &["add", "base-advanced.txt"]);
+    git_ok(&tree, &["commit", "-q", "-m", "unrelated base advance"]);
 
     // The prior window's own recorded verdict: the unit is `reviewed`, only the merge is
     // outstanding. Seeded AFTER the bootstrap run's `RunStarted`, so it lands in the SAME
@@ -11814,12 +11832,12 @@ stages:
          worktree wholesale, or this test proves nothing about a restore: {marker_content:?}"
     );
 
-    // The merge was rolled back (spec 12, unit 5): the base repo's own working tree must NOT
-    // carry the file a landed integration would have.
+    // The merge was rolled back (spec 12, unit 5): the item's tree must NOT carry the file a
+    // landed integration would have.
     assert!(
-        !root.join("work.rs").exists(),
+        !tree.join("work.rs").exists(),
         "a RED post-merge re-gate must roll the merge back - the file must never land in the \
-         base repo's working tree"
+         item's tree"
     );
 
     assert_the_resumed_unit_failed_at_the_restored_sha(root, &expected_sha, "post-merge re-gate");
@@ -11875,16 +11893,17 @@ fn run_speculation_stamps_a_real_failed_sha_after_the_post_merge_re_gates_own_de
     let flag_str = flag.to_str().unwrap();
     let marker = root.join("spec-postmerge-deleted-marker.txt");
     let marker_str = marker.to_str().unwrap();
-    // Candidate 1's own implementer (see the fake `claude` below) advances the BASE repo with
-    // an unrelated commit of its own as a side effect, once candidate 0's already ran - this
-    // is load-bearing for the content-address cache (spec 12, unit 1): candidate 0's merge
-    // would otherwise be a clean FAST-FORWARD (nothing else ever touches the base repo), whose
+    // Candidate 1's own implementer (see the fake `claude` below) advances the item, in its
+    // tree, with an unrelated commit of its own as a side effect, once candidate 0's already ran -
+    // this is load-bearing for the content-address cache (spec 12, unit 1): candidate 0's merge
+    // would otherwise be a clean FAST-FORWARD (nothing else ever touches the item), whose
     // merged tree is byte-identical to its own pre-merge worktree tree - a digest match that
     // would CACHE-HIT the narrowed check's green verdict and never run the post-merge command
     // at all. Phase A completes both candidates' implementer spawns before Phase B evaluates
     // either one, so this advance is already in place by the time candidate 0 reaches its
     // merge.
-    let root_str = root.to_str().unwrap();
+    let tree = common::fixtures::item_tree(root, &common::default_scratch_root(root), NO_SPEC_ITEM);
+    let tree_str = tree.to_str().unwrap();
     let lane0_marker = root.join("spec-lane0-implemented-marker");
     let lane0_marker_str = lane0_marker.to_str().unwrap();
     std::fs::write(
@@ -11917,16 +11936,16 @@ stages:
   *RIGGERTEST_WORKER*)
     echo "pub fn work() {{}}" > work.rs
     if [ -f "{lane0_marker}" ]; then
-      echo "unrelated base commit" > "{root_dir}/base-advanced.txt"
-      git -C "{root_dir}" add base-advanced.txt
-      git -C "{root_dir}" commit -q -m "unrelated base advance (lane 1 side effect)"
+      echo "unrelated base commit" > "{tree}/base-advanced.txt"
+      git -C "{tree}" add base-advanced.txt
+      git -C "{tree}" commit -q -m "unrelated base advance (lane 1 side effect)"
     else
       touch "{lane0_marker}"
     fi
     ;;
 "#,
         lane0_marker = lane0_marker_str,
-        root_dir = root_str,
+        tree = tree_str,
     ));
 
     let (out, err, ok) = run_rigger_envs(root, &["run"], &[("PATH", &path_env)]);
@@ -12604,7 +12623,7 @@ fn rigger_run_reclaims_an_earlier_runs_leftover_worktree_and_cache_at_start() {
     write_workflow_fixture(root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
     let scratch = tempfile::tempdir().unwrap();
     let scratch = scratch.path();
-    git_ok(root, &["branch", "rigger-run"]);
+    git_ok(root, &["branch", NO_SPEC_ITEM]);
     let leftover = scratch.join("rigger-wt-leftover-orphan");
     git_ok(
         root,
@@ -12614,7 +12633,7 @@ fn rigger_run_reclaims_an_earlier_runs_leftover_worktree_and_cache_at_start() {
             leftover.to_str().unwrap(),
             "-b",
             "rigger/u/leftover-orphan",
-            "rigger-run",
+            NO_SPEC_ITEM,
         ],
     );
     let dead_cache = scratch.join("cargo-target-ghost");
@@ -12642,7 +12661,7 @@ fn rigger_run_reclaims_an_earlier_runs_leftover_worktree_and_cache_at_start() {
 
 /// NO ITEM'S TREE IS SWEPT, end to end: given a scratch root holding item trees - a
 /// `rigger-item-` tree on another branch, a tree on an item branch under another name, and a
-/// `rigger-wt-` tree of an undeclared slug on an item branch - each in the run branch's history
+/// `rigger-wt-` tree of an undeclared slug on an item branch - each in the run's item's history
 /// and each holding an uncommitted file and a process working inside it, and an earlier run's unit
 /// tree beside them, `rigger run` sweeps only the unit tree at start and names the kept
 /// `rigger-wt-` tree to the operator in one whole stderr line.
@@ -12654,13 +12673,13 @@ fn rigger_run_sweeps_no_items_tree_at_start() {
     write_workflow_fixture(root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
     let scratch_dir = tempfile::tempdir().unwrap();
     let scratch = scratch_dir.path().canonicalize().unwrap();
-    git_ok(root, &["branch", "rigger-run"]);
+    git_ok(root, &["branch", NO_SPEC_ITEM]);
     let tree = |name: &str, branch: &str| {
         let path = scratch.join(name);
         let at = path.to_str().unwrap();
         git_ok(
             root,
-            &["worktree", "add", "-q", at, "-b", branch, "rigger-run"],
+            &["worktree", "add", "-q", at, "-b", branch, NO_SPEC_ITEM],
         );
         path
     };
@@ -13257,10 +13276,9 @@ fn a_runs_unit_events_carry_the_model_alias_and_never_a_resolved_model_from_pros
 /// UNBORN HEAD (`temp_project()` is a `git init` with NO commit, nothing to branch from) AND an
 /// unresolvable base - `rigger <args...> --base origin/does-not-exist` must FAIL LOUDLY, naming
 /// the missing base, pointing at `--base` and carrying the entry point's own `label` (when it
-/// has one), rather than mint a run branch that branches from nowhere. The refusal anchors
-/// nothing: a `rigger run` has already reconciled its open launches, but no run branch is minted,
-/// so HEAD is untouched (still the unborn default branch, never rigger-run) and a corrected retry
-/// anchors the run fresh.
+/// has one), rather than mint an item that branches from nowhere. The refusal anchors nothing: a
+/// `rigger run` has already reconciled its open launches, but no item is made and HEAD is
+/// untouched (still the unborn default branch), so a corrected retry anchors the run fresh.
 fn assert_no_reachable_base_is_refused(args: &[&str], label: Option<&str>) {
     let dir = temp_project();
     let root = dir.path();
@@ -13281,10 +13299,10 @@ fn assert_no_reachable_base_is_refused(args: &[&str], label: Option<&str>) {
         "the refusal must carry the {label:?} label, name the missing base, and point at \
          --base; got: {err:?}"
     );
-    assert_ne!(
-        git_answer(root, &["symbolic-ref", "--short", "-q", "HEAD"]).as_deref(),
-        Some("rigger-run"),
-        "a refused `rigger {args:?}` must NOT have created or checked out the run branch"
+    assert_eq!(
+        git_answer(root, &["for-each-ref", "refs/heads/rigger"]),
+        None,
+        "a refused `rigger {args:?}` must NOT have made the item"
     );
     assert_eq!(
         git_answer(root, &["symbolic-ref", "--short", "-q", "HEAD"]),
@@ -13297,8 +13315,8 @@ rigger::test_cases! {
     /// Loop-readiness gate (spec 38, criterion 2), periphery wiring for `rigger run`: the
     /// no-reachable-base refusal is wired into `rigger run`'s
     /// entry (`run_cli`), labelled `rigger run`. On a repo with an UNBORN HEAD (no commit to fall
-    /// back to) AND an unresolvable base, `rigger run` must FAIL LOUDLY instead of minting a run
-    /// branch that branches from nowhere. The gate is one shared function, but each entry point
+    /// back to) AND an unresolvable base, `rigger run` must FAIL LOUDLY instead of minting an
+    /// item that branches from nowhere. The gate is one shared function, but each entry point
     /// calls it at its OWN site: a missing call here is an independent boundary bug the shared
     /// unit test cannot catch, so this drives the built binary through `rigger run` and pins the
     /// `rigger run` label to prove that this call-site - not another - fired.
@@ -13311,7 +13329,7 @@ rigger::test_cases! {
 /// The first words of the line `rigger run --base origin/does-not-exist` refuses with in an
 /// unborn repo: its no-reachable-base gate, which runs after the start-up reconciliation.
 const NO_REACHABLE_BASE: &str = "rigger: rigger run: no reachable base for the run branch \
-     \"rigger-run\": the base \"origin/does-not-exist\" does not resolve";
+     \"rigger/item/-no-spec\": the base \"origin/does-not-exist\" does not resolve";
 
 /// The whole stderr of a `rigger run` started while the step lock is held: the busy refusal.
 const BUSY_REFUSAL: &str = "rigger: another `rigger run` is already running in this repo \
@@ -13371,7 +13389,7 @@ fn start_a_run(root: &Path, scratch: &Path) -> (String, String, bool) {
 /// spec 105, RESUME BY SESSION: a `rigger run` takes the step lock right after its root check and
 /// holds it for its whole life, so a start beside a held lock refuses
 ///  with the busy refusal before anything else: it closes no launch, opens no event log and
-/// anchors no run branch.
+/// anchors no item.
 #[test]
 fn a_run_start_beside_a_held_step_lock_refuses_before_it_reconciles_or_anchors() {
     let scratch = tempfile::tempdir().unwrap();
@@ -13402,9 +13420,12 @@ fn a_run_start_beside_a_held_step_lock_refuses_before_it_reconciles_or_anchors()
         "the refused start opens no event log"
     );
     assert_eq!(
-        git_answer(root, &["symbolic-ref", "--short", "-q", "HEAD"]),
-        head_before,
-        "the refused start anchors no run branch"
+        (
+            git_answer(root, &["symbolic-ref", "--short", "-q", "HEAD"]),
+            git_answer(root, &["for-each-ref", "refs/heads/rigger"]),
+        ),
+        (head_before, None),
+        "the refused start anchors no item"
     );
 }
 
@@ -14133,9 +14154,12 @@ fn a_resolver_round_ending_on_an_error_is_spent_and_a_restart_answers_it_from_th
         "no attempt is charged"
     );
     assert_eq!(
-        std::fs::read_to_string(root.join("shared.rs")).unwrap(),
+        std::fs::read_to_string(
+            common::fixtures::item_tree(root, scratch.path(), NO_SPEC_ITEM).join("shared.rs")
+        )
+        .unwrap(),
         "resolved\n",
-        "the run checkout holds the resolution"
+        "the item's tree holds the resolution"
     );
 }
 
@@ -14219,7 +14243,7 @@ fn run_accepts_a_base_flag() {
 /// reference ONLY paths ABSENT from the base ref is REFUSED - the error names a missing
 /// path and suggests `--base` - and a run whose referenced paths ARE present in the base
 /// proceeds past the check. Driven through `rigger run <spec> --base HEAD`, which runs this
-/// check before it anchors the run branch or touches the store, in a FRESH repo so the anchor
+/// check before it anchors the item or touches the store, in a FRESH repo so the anchor
 /// is `CreatedFromBase` - exactly "before a run launches its first unit".
 #[test]
 fn run_refuses_a_base_lacking_every_spec_path_and_proceeds_when_present() {
@@ -14249,20 +14273,25 @@ fn run_refuses_a_base_lacking_every_spec_path_and_proceeds_when_present() {
         err.contains("NONE of them exist in the base ref"),
         "the refusal must explain the wrong-base signal; got: {err:?}"
     );
-    // The refusal fires BEFORE the run branch is anchored, so a refused run leaves NO
-    // rigger-run behind - otherwise the corrected --base retry would reuse the wrong-base
-    // branch and self-disarm the check (spec 18, criterion 7).
+    // The refusal fires BEFORE the item is anchored, so a refused run leaves NO item behind -
+    // otherwise the corrected --base retry would reuse the wrong-base item and self-disarm the
+    // check (spec 18, criterion 7).
     assert!(
         git_answer(
             root,
-            &["rev-parse", "--verify", "-q", "refs/heads/rigger-run"]
+            &[
+                "rev-parse",
+                "--verify",
+                "-q",
+                "refs/heads/rigger/item/absent-spec"
+            ]
         )
         .is_none(),
-        "a refused run must NOT create the run branch (it would self-disarm the retry)"
+        "a refused run must NOT create the item (it would self-disarm the retry)"
     );
 
     // -- PROCEED: a FRESH repo whose spec references a path PRESENT in the base gets past the
-    // check and anchors the run branch.
+    // check and anchors its item.
     let dir2 = temp_git_project_with_commit();
     let root2 = dir2.path();
     write_workflow_fixture(root2, &TWO_STAGE_WORKFLOW);
@@ -14283,10 +14312,15 @@ fn run_refuses_a_base_lacking_every_spec_path_and_proceeds_when_present() {
     assert!(
         git_answer(
             root2,
-            &["rev-parse", "--verify", "-q", "refs/heads/rigger-run"]
+            &[
+                "rev-parse",
+                "--verify",
+                "-q",
+                "refs/heads/rigger/item/present-spec"
+            ]
         )
         .is_some(),
-        "the run must proceed PAST the base check and anchor the run branch; stderr: {err2}\n\
+        "the run must proceed PAST the base check and anchor its item; stderr: {err2}\n\
          stdout: {out2}"
     );
 }
@@ -14294,9 +14328,9 @@ fn run_refuses_a_base_lacking_every_spec_path_and_proceeds_when_present() {
 /// Spec 18, criterion 7 - the INSTRUCTED recovery actually re-anchors. The refusal tells the
 /// operator to "pass --base <your-branch>"; obeying it must land the run on the corrected base,
 /// not leave it stuck on the wrong one. This pins the self-disarm fix: because the base check
-/// runs BEFORE the run branch is anchored, a refused first run creates NO rigger-run, so the
-/// retry with the correct base re-runs the check (now passing) and anchors the run branch where
-/// the spec's paths actually exist.
+/// runs BEFORE the item is anchored, a refused first run creates NO item, so the retry with the
+/// correct base re-runs the check (now passing) and anchors the item where the spec's paths
+/// actually exist.
 #[test]
 fn run_missing_files_refusal_recovery_anchors_on_the_corrected_base() {
     let dir = temp_git_project_with_commit();
@@ -14311,7 +14345,7 @@ fn run_missing_files_refusal_recovery_anchors_on_the_corrected_base() {
     std::fs::write(root.join("src").join("lib.rs"), "pub fn f() {}\n").unwrap();
     git_ok(root, &["add", "src/lib.rs"]);
     git_ok(root, &["commit", "-q", "-m", "add lib on right"]);
-    // Stand on a NON-run branch so the first run is a fresh-from-base anchor.
+    // Stand on `wrong`: with no item yet, the first run is a fresh-from-base anchor.
     git_ok(root, &["checkout", "-q", "wrong"]);
     std::fs::write(
         root.join("spec.md"),
@@ -14319,7 +14353,7 @@ fn run_missing_files_refusal_recovery_anchors_on_the_corrected_base() {
     )
     .unwrap();
 
-    // The WRONG base lacks src/lib.rs -> refuse, and leave NO run branch behind.
+    // The WRONG base lacks src/lib.rs -> refuse, and leave NO item behind.
     let (_o1, err1, ok1) = run_reporting(root, &["run", "spec.md", "--base", "wrong"]);
     assert!(!ok1, "the wrong base must refuse; stderr: {err1}");
     assert!(
@@ -14329,14 +14363,14 @@ fn run_missing_files_refusal_recovery_anchors_on_the_corrected_base() {
     assert!(
         git_answer(
             root,
-            &["rev-parse", "--verify", "-q", "refs/heads/rigger-run"]
+            &["rev-parse", "--verify", "-q", "refs/heads/rigger/item/spec"]
         )
         .is_none(),
-        "the refused run must NOT create rigger-run (else the retry self-disarms)"
+        "the refused run must NOT create the item (else the retry self-disarms)"
     );
 
     // Obey the refusal and retry with the CORRECT base. The check passes (src/lib.rs is
-    // present on `right`), and the run branch is anchored on `right`, NOT `wrong`.
+    // present on `right`), and the item is anchored on `right`, NOT `wrong`.
     let (_o2, err2, _ok2) = run_reporting(root, &["run", "spec.md", "--base", "right"]);
     assert!(
         !err2.contains("NONE of them exist in the base ref"),
@@ -14345,19 +14379,19 @@ fn run_missing_files_refusal_recovery_anchors_on_the_corrected_base() {
     assert!(
         git_answer(
             root,
-            &["rev-parse", "--verify", "-q", "refs/heads/rigger-run"]
+            &["rev-parse", "--verify", "-q", "refs/heads/rigger/item/spec"]
         )
         .is_some(),
-        "the corrected retry must create the run branch; stderr: {err2:?}"
+        "the corrected retry must create the item; stderr: {err2:?}"
     );
-    // The run branch is anchored where the spec's path exists: src/lib.rs is in its tree
+    // The item is anchored where the spec's path exists: src/lib.rs is in its tree
     // (it is absent from `wrong`), so the run did NOT stay stuck on the wrong base.
-    let run_has_lib = run_git(root, &["cat-file", "-e", "rigger-run:src/lib.rs"])
+    let run_has_lib = run_git(root, &["cat-file", "-e", "rigger/item/spec:src/lib.rs"])
         .status
         .success();
     assert!(
         run_has_lib,
-        "the run branch must be anchored on the corrected base `right` (which has src/lib.rs)"
+        "the item must be anchored on the corrected base `right` (which has src/lib.rs)"
     );
     let wrong_has_lib = run_git(root, &["cat-file", "-e", "wrong:src/lib.rs"])
         .status
@@ -14368,10 +14402,10 @@ fn run_missing_files_refusal_recovery_anchors_on_the_corrected_base() {
     );
 }
 
-/// An existing run branch is the run's durable anchor: a second `rigger run` REUSES it
-/// (never resets it), so an already-integrated commit on `rigger-run` survives, and an
-/// EXPLICIT `--base` that would re-anchor it is ignored - with a stderr advisory, never
-/// silently - because re-anchoring would orphan the integrated units.
+/// An existing item is the run's durable anchor: a second `rigger run` REUSES it (never resets
+/// it), so an already-integrated commit on the item survives, and an EXPLICIT `--base` that
+/// would re-anchor it is ignored - with a stderr advisory, never silently - because re-anchoring
+/// would orphan the integrated units. The desk's branch is never moved.
 #[test]
 fn run_reuses_the_run_branch_and_warns_when_explicit_base_is_ignored() {
     let dir = temp_git_project_with_commit();
@@ -14379,19 +14413,24 @@ fn run_reuses_the_run_branch_and_warns_when_explicit_base_is_ignored() {
     write_workflow_fixture(root, &TWO_STAGE_WORKFLOW);
 
     let run_on_base = |base: &str| run_reporting(root, &["run", "--base", base]);
+    let desk_branch = git_answer(root, &["symbolic-ref", "--short", "-q", "HEAD"]);
+    let tree = common::fixtures::item_tree(root, &common::default_scratch_root(root), NO_SPEC_ITEM);
 
-    // The first run creates + checks out rigger-run.
+    // The first run creates the item and checks it out in its tree, the desk where it was.
     let (_out, err, ok) = run_on_base("HEAD");
     assert!(ok, "the first run must succeed; stderr: {err}");
     assert_eq!(
-        git_answer(root, &["symbolic-ref", "--short", "-q", "HEAD"]).as_deref(),
-        Some("rigger-run"),
+        (
+            git_answer(root, &["symbolic-ref", "--short", "-q", "HEAD"]),
+            git_answer(&tree, &["symbolic-ref", "--short", "-q", "HEAD"]).as_deref(),
+        ),
+        (desk_branch, Some(NO_SPEC_ITEM)),
     );
 
-    // Simulate a prior run integrating a unit onto the run branch.
+    // Simulate a prior run integrating a unit onto the item.
     assert!(
         run_git(
-            root,
+            &tree,
             &["commit", "--allow-empty", "-q", "-m", "integrated unit"]
         )
         .status
@@ -14399,9 +14438,9 @@ fn run_reuses_the_run_branch_and_warns_when_explicit_base_is_ignored() {
         "seeding an integrated commit must succeed"
     );
     let integrated_tip =
-        git_answer(root, &["rev-parse", "rigger-run"]).expect("the run branch has a tip");
+        git_answer(root, &["rev-parse", NO_SPEC_ITEM]).expect("the item has a tip");
 
-    // A second run with an EXPLICIT base pointing elsewhere must reuse rigger-run,
+    // A second run with an EXPLICIT base pointing elsewhere must reuse the item,
     // preserve the integrated tip, and warn that --base was not applied.
     let (out, err, ok) = run_on_base("origin/main");
     assert!(ok, "the second run must succeed; stderr: {err}");
@@ -14410,9 +14449,9 @@ fn run_reuses_the_run_branch_and_warns_when_explicit_base_is_ignored() {
         "the second run still reports its run state; got: {out:?}"
     );
     assert_eq!(
-        git_answer(root, &["rev-parse", "rigger-run"]).as_deref(),
+        git_answer(root, &["rev-parse", NO_SPEC_ITEM]).as_deref(),
         Some(integrated_tip.as_str()),
-        "reuse must NOT reset the run branch - the integrated commit is preserved"
+        "reuse must NOT reset the item - the integrated commit is preserved"
     );
     assert!(
         err.contains("already exists and was reused") && err.contains("NOT applied"),
@@ -14430,23 +14469,22 @@ enum AnchorStartEnds {
 }
 
 /// One `rigger run` of a row of [`the_start_refuses_an_anchor_that_would_change_its_configuration`]
-/// and what holds once it ends.
+/// and what holds once it ends, the desk on `X` throughout.
 struct AnchorStart {
     /// What the row does to the repository at `root` before this start; the row's workdirs are
     /// named under the second path.
     before: fn(&Path, &Path),
     args: &'static [&'static str],
     ends: AnchorStartEnds,
-    /// The branch the checkout is on once the start ends.
-    on: &'static str,
-    /// Whether the `rigger-run` branch exists once the start ends.
-    run_branch: bool,
+    /// Whether the item, [`NO_SPEC_ITEM`], exists once the start ends.
+    item: bool,
     /// Each workdir the row reads, by its name under the row's directory, and whether it exists.
     workdirs: &'static [(&'static str, bool)],
-    /// The workdir the working tree's workflow names once the start ends, when the row reads it.
+    /// The workdir the desk's workflow names once the start ends, when the row reads it.
     workflow_names: Option<&'static str>,
-    /// A file outside `.rigger` the checkout holds once the start ends, when the row reads one.
-    holds: Option<&'static str>,
+    /// A file outside `.rigger` the item's tree holds once the start ends, when the row reads
+    /// one: the workdir that tree is under, and the file.
+    holds: Option<(&'static str, &'static str)>,
 }
 
 /// Write `root`'s `.rigger` as the anchor table's rows hold it: [`REVIEWLESS_GIT_UNIT_WORKFLOW`]
@@ -14487,13 +14525,13 @@ fn branch_at_the_first_commit(root: &Path, name: &str) {
     git_ok(root, &["checkout", "-q", "-b", name, &first]);
 }
 
-/// THE START REFUSES AN ANCHOR THAT WOULD CHANGE ITS CONFIGURATION (spec 158): a `rigger run`
-/// whose anchor would check out a commit holding a `.rigger` other than `HEAD`'s - the reused
-/// `rigger-run`, or the base a new run branch is created from - fails on one refusal naming that
-/// ref, the checkout left where it was and no run branch created; once the operator's branch
-/// commits the reused branch's `.rigger`, or the base commits the operator's, the same start
-/// anchors. Where the two trees agree the start anchors as before, carrying the
-/// working tree's uncommitted `.rigger` edit across the checkout, so the run drives it.
+/// THE START REFUSES AN ANCHOR THAT WOULD CHANGE ITS CONFIGURATION (spec 158), which spec 164
+/// narrows to a new item: a `rigger run` whose item would be cut from a base holding a `.rigger`
+/// other than `HEAD`'s fails on one refusal naming that base, no item made; once the base commits
+/// the operator's `.rigger`, the same start anchors. A reused item is never refused, whatever
+/// `.rigger` it commits: the start drives it in its own tree on the configuration the desk
+/// holds, an untracked or an uncommitted one included. Every start leaves the desk on its
+/// branch, its `.rigger` as it was, and a file the base holds is in the item's tree.
 #[test]
 fn the_start_refuses_an_anchor_that_would_change_its_configuration() {
     use AnchorStartEnds::{AtTheGrounder, Refused};
@@ -14501,37 +14539,24 @@ fn the_start_refuses_an_anchor_that_would_change_its_configuration() {
     let on_y: &[&str] = &["run", "--base", "Y"];
     let rows: [(&str, &[AnchorStart]); 6] = [
         (
-            "rigger-run commits another workdir",
-            &[
-                AnchorStart {
-                    before: |root, dirs| {
-                        git_ok(root, &["checkout", "-q", "-b", "rigger-run"]);
-                        commit_the_workdir(root, dirs, "B");
-                        branch_at_the_first_commit(root, "X");
-                        commit_the_workdir(root, dirs, "A");
-                    },
-                    args: run,
-                    ends: Refused("rigger-run"),
-                    on: "X",
-                    run_branch: true,
-                    workdirs: &[("B", false)],
-                    workflow_names: None,
-                    holds: None,
+            "the reused item commits another workdir",
+            &[AnchorStart {
+                before: |root, dirs| {
+                    git_ok(root, &["checkout", "-q", "-b", NO_SPEC_ITEM]);
+                    commit_the_workdir(root, dirs, "B");
+                    branch_at_the_first_commit(root, "X");
+                    commit_the_workdir(root, dirs, "A");
                 },
-                AnchorStart {
-                    before: |root, _| commit_the_rigger_of(root, "rigger-run"),
-                    args: run,
-                    ends: AtTheGrounder,
-                    on: "rigger-run",
-                    run_branch: true,
-                    workdirs: &[("B", true)],
-                    workflow_names: None,
-                    holds: None,
-                },
-            ],
+                args: run,
+                ends: AtTheGrounder,
+                item: true,
+                workdirs: &[("A", true), ("B", false)],
+                workflow_names: None,
+                holds: None,
+            }],
         ),
         (
-            "the base of a new run branch commits another workdir",
+            "the base of a new item commits another workdir",
             &[
                 AnchorStart {
                     before: |root, dirs| {
@@ -14542,8 +14567,7 @@ fn the_start_refuses_an_anchor_that_would_change_its_configuration() {
                     },
                     args: on_y,
                     ends: Refused("Y"),
-                    on: "X",
-                    run_branch: false,
+                    item: false,
                     workdirs: &[("E", false)],
                     workflow_names: None,
                     holds: None,
@@ -14556,8 +14580,7 @@ fn the_start_refuses_an_anchor_that_would_change_its_configuration() {
                     },
                     args: on_y,
                     ends: AtTheGrounder,
-                    on: "rigger-run",
-                    run_branch: true,
+                    item: true,
                     workdirs: &[("A", true)],
                     workflow_names: None,
                     holds: None,
@@ -14565,10 +14588,10 @@ fn the_start_refuses_an_anchor_that_would_change_its_configuration() {
             ],
         ),
         (
-            "rigger-run commits one more .rigger file",
+            "the reused item commits one more .rigger file",
             &[AnchorStart {
                 before: |root, dirs| {
-                    git_ok(root, &["checkout", "-q", "-b", "rigger-run"]);
+                    git_ok(root, &["checkout", "-q", "-b", NO_SPEC_ITEM]);
                     commit_the_workdir(root, dirs, "B");
                     let instructions = root.join(".rigger/instructions");
                     std::fs::create_dir_all(&instructions).unwrap();
@@ -14580,34 +14603,32 @@ fn the_start_refuses_an_anchor_that_would_change_its_configuration() {
                     commit_the_workdir(root, dirs, "B");
                 },
                 args: run,
-                ends: Refused("rigger-run"),
-                on: "X",
-                run_branch: true,
-                workdirs: &[],
+                ends: AtTheGrounder,
+                item: true,
+                workdirs: &[("B", true)],
                 workflow_names: None,
                 holds: None,
             }],
         ),
         (
-            "the checkout's .rigger is untracked",
+            "the desk's .rigger is untracked, the item reused",
             &[AnchorStart {
                 before: |root, dirs| {
-                    git_ok(root, &["checkout", "-q", "-b", "rigger-run"]);
+                    git_ok(root, &["checkout", "-q", "-b", NO_SPEC_ITEM]);
                     commit_the_workdir(root, dirs, "B");
                     branch_at_the_first_commit(root, "X");
                     name_the_workdir(root, dirs, "C");
                 },
                 args: run,
-                ends: Refused("rigger-run"),
-                on: "X",
-                run_branch: true,
-                workdirs: &[],
+                ends: AtTheGrounder,
+                item: true,
+                workdirs: &[("C", true), ("B", false)],
                 workflow_names: None,
                 holds: None,
             }],
         ),
         (
-            "the base commits the checkout's .rigger, edited and uncommitted in the checkout",
+            "the base commits the desk's .rigger, edited and uncommitted at the desk",
             &[AnchorStart {
                 before: |root, dirs| {
                     git_ok(root, &["checkout", "-q", "-b", "X"]);
@@ -14621,27 +14642,26 @@ fn the_start_refuses_an_anchor_that_would_change_its_configuration() {
                 },
                 args: on_y,
                 ends: AtTheGrounder,
-                on: "rigger-run",
-                run_branch: true,
+                item: true,
                 workdirs: &[("D", true), ("C", false)],
                 workflow_names: Some("D"),
-                holds: Some("y.txt"),
+                holds: Some(("D", "y.txt")),
             }],
         ),
         (
-            "the checkout is on rigger-run with an uncommitted edit",
+            "the desk commits the reused item's .rigger, with an uncommitted edit",
             &[AnchorStart {
                 before: |root, dirs| {
-                    git_ok(root, &["checkout", "-q", "-b", "rigger-run"]);
+                    git_ok(root, &["checkout", "-q", "-b", NO_SPEC_ITEM]);
                     commit_the_workdir(root, dirs, "B");
+                    git_ok(root, &["checkout", "-q", "-b", "X"]);
                     name_the_workdir(root, dirs, "D");
                 },
                 args: run,
                 ends: AtTheGrounder,
-                on: "rigger-run",
-                run_branch: true,
-                workdirs: &[("D", true)],
-                workflow_names: None,
+                item: true,
+                workdirs: &[("D", true), ("B", false)],
+                workflow_names: Some("D"),
                 holds: None,
             }],
         ),
@@ -14681,14 +14701,11 @@ fn the_start_refuses_an_anchor_that_would_change_its_configuration() {
                 .map(|(workdir, _)| (*workdir, dirs.path().join(workdir).exists()))
                 .collect();
             let workflow = std::fs::read_to_string(root.join(".rigger/workflow.yml")).unwrap();
+            let item = format!("refs/heads/{NO_SPEC_ITEM}");
             assert_eq!(
                 (
-                    git_answer(root, &["symbolic-ref", "--short", "-q", "HEAD"]),
-                    git_answer(
-                        root,
-                        &["rev-parse", "--verify", "--quiet", "refs/heads/rigger-run"]
-                    )
-                    .is_some(),
+                    git_answer(root, &["symbolic-ref", "--short", "-q", "HEAD"]).as_deref(),
+                    git_answer(root, &["rev-parse", "--verify", "--quiet", &item]).is_some(),
                     workdirs,
                     start.workflow_names.map(|_| {
                         workflow
@@ -14697,22 +14714,716 @@ fn the_start_refuses_an_anchor_that_would_change_its_configuration() {
                             .map(str::trim_start)
                             .map(str::to_string)
                     }),
-                    start.holds.map(|file| root.join(file).is_file()),
+                    start.holds.map(|(workdir, file)| {
+                        common::fixtures::item_tree(root, &dirs.path().join(workdir), NO_SPEC_ITEM)
+                            .join(file)
+                            .is_file()
+                    }),
                 ),
                 (
-                    Some(start.on.to_string()),
-                    start.run_branch,
+                    Some("X"),
+                    start.item,
                     start.workdirs.to_vec(),
                     start
                         .workflow_names
                         .map(|workdir| Some(workdir_line(dirs.path(), workdir))),
                     start.holds.map(|_| true),
                 ),
-                "{what}: the checkout's branch, the run branch, the workdirs, the working tree's \
-                 workflow and the base's file; stderr: {err}"
+                "{what}: the desk's branch, the item, the workdirs, the desk's workflow and the \
+                 base's file in the item's tree; stderr: {err}"
             );
         }
     }
+}
+
+/// The spec the rows of [`a_start_drives_its_run_in_the_items_tree`] start.
+const FOO_SPEC: &str = "specs/foo.md";
+
+/// The item of [`FOO_SPEC`].
+const FOO_ITEM: &str = "rigger/item/foo";
+
+/// The repository a row of [`a_start_drives_its_run_in_the_items_tree`] starts in: a desk one
+/// commit ahead of its `origin/main`, holding the row's workflow and [`FOO_SPEC`] uncommitted, and
+/// the scratch root its starts resolve.
+struct ItemDesk {
+    desk: tempfile::TempDir,
+    scratch: tempfile::TempDir,
+    _origin: tempfile::TempDir,
+}
+
+impl ItemDesk {
+    /// A desk whose workflow lands its one unit, the stage covering [`FOO_SPEC`]'s criterion,
+    /// when `lands`, and else stops each start at the grounder, its run begun and not done.
+    fn new(lands: bool) -> Self {
+        let desk = temp_git_project_with_commit();
+        let origin = tempfile::tempdir().unwrap();
+        common::fixtures::add_origin_main(desk.path(), origin.path());
+        std::fs::write(desk.path().join("ahead.txt"), "ahead of origin/main\n").unwrap();
+        common::git::git_commit_all(desk.path(), "ahead of origin/main");
+        let workflow = &REVIEWLESS_GIT_UNIT_WORKFLOW;
+        let body = format!("{}    coverage: foo\n", workflow.body);
+        let body = if lands {
+            body
+        } else {
+            stopping_at_the_grounder(&body)
+        };
+        common::cli::write_spec_project(
+            desk.path(),
+            &[("worker", workflow.worker)],
+            &body,
+            FOO_SPEC,
+            "# S\n\n## Done when\n\n- [ ] foo\n",
+        );
+        Self {
+            desk,
+            scratch: tempfile::tempdir().unwrap(),
+            _origin: origin,
+        }
+    }
+
+    fn root(&self) -> &Path {
+        self.desk.path()
+    }
+
+    /// The desk as git spells it: its physical path.
+    fn path(&self) -> String {
+        common::fixtures::physical(self.root())
+    }
+
+    /// The scratch root every start of the row is handed.
+    fn scratch(&self) -> &str {
+        self.scratch.path().to_str().unwrap()
+    }
+
+    /// The trimmed stdout of `git <args>` at the desk, which must succeed.
+    fn git(&self, args: &[&str]) -> String {
+        common::git::git_out(self.root(), args)
+    }
+
+    /// The commit `rev` names, empty when it names none.
+    fn commit(&self, rev: &str) -> String {
+        git_answer(self.root(), &["rev-parse", "--verify", "--quiet", rev]).unwrap_or_default()
+    }
+
+    /// The directory of `item`'s tree: the entry of the scratch root that
+    /// [`rigger::spawn::item_tree_name`] names for the desk.
+    fn tree(&self, item: &str) -> String {
+        common::fixtures::item_tree(self.root(), self.scratch.path(), item)
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    /// The run the log's last start began.
+    fn run(&self) -> String {
+        common::cli::current_run_id_of(self.root()).expect("a start began a run")
+    }
+
+    /// What the row reads of its repository now.
+    fn seen(&self) -> ItemSeen {
+        let root = self.root();
+        let units = |name: &str| name.contains(rigger::worktree::UNIT_BRANCHES);
+        let format = "--format=%(refname:short) %(objectname) %(upstream)";
+        let mut branches: Vec<(String, String, String)> = self
+            .git(&["for-each-ref", format, "refs/heads"])
+            .lines()
+            .filter(|line| !units(line))
+            .map(|line| {
+                let mut field = line.split(' ').map(str::to_string);
+                let mut next = || field.next().unwrap_or_default();
+                (next(), next(), next())
+            })
+            .collect();
+        branches.sort();
+        let mut trees: Vec<(String, String, String, bool)> = self
+            .git(&["worktree", "list", "--porcelain"])
+            .split("\n\n")
+            .filter(|entry| !units(entry))
+            .map(|entry| {
+                let field = |key: &str| {
+                    let value = entry.lines().find_map(|line| line.strip_prefix(key));
+                    value.unwrap_or("detached").to_string()
+                };
+                let prunable = entry.lines().any(|line| line.starts_with("prunable"));
+                (
+                    field("worktree "),
+                    field("HEAD "),
+                    field("branch "),
+                    prunable,
+                )
+            })
+            .collect();
+        trees.sort();
+        let log = common::cli::rigger_file(root, "events.db").exists();
+        ItemSeen {
+            desk: (
+                git_answer(root, &["symbolic-ref", "-q", "HEAD"]),
+                self.commit("HEAD"),
+                self.git(&["ls-files", "--stage"]),
+                run_git(root, &["diff", "--quiet", "HEAD"]).status.success(),
+            ),
+            branches,
+            trees,
+            runs: log.then(|| {
+                common::cli::run_payloads(root, rigger::run::TYPE_RUN_STARTED)
+                    .iter()
+                    .map(|started| started["run"].as_str().unwrap_or_default().to_string())
+                    .collect()
+            }),
+            record: std::fs::read_to_string(common::cli::rigger_file(root, "step.lock")).ok(),
+        }
+    }
+}
+
+/// What a row of [`a_start_drives_its_run_in_the_items_tree`] reads of its repository
+/// ([`ItemDesk::seen`]), before a start and after it.
+#[derive(Clone, Debug, PartialEq)]
+struct ItemSeen {
+    /// The desk: the branch its `HEAD` names, its commit, its index, and whether `git diff
+    /// --quiet HEAD` passes there.
+    desk: (Option<String>, String, String, bool),
+    /// Every branch but a unit's: its name, its commit and its upstream, empty for none.
+    branches: Vec<(String, String, String)>,
+    /// Every tree git lists but a unit's: its directory, its commit, the branch it is on or
+    /// `detached`, and whether git marks it prunable.
+    trees: Vec<(String, String, String, bool)>,
+    /// The id of each run the log starts, in order; none where there is no log.
+    runs: Option<Vec<String>>,
+    /// What the driver's record holds; none where no start took the step lock.
+    record: Option<String>,
+}
+
+impl ItemSeen {
+    /// This with `item` at `commit`, no upstream, in its tree under `desk`'s scratch root, the
+    /// tree there and on the item.
+    fn with_item_in_its_tree(mut self, desk: &ItemDesk, item: &str, commit: &str) -> Self {
+        let tree = desk.tree(item);
+        self.branches.retain(|(name, ..)| name != item);
+        self.trees.retain(|(dir, ..)| *dir != tree);
+        self.branches
+            .push((item.to_string(), commit.to_string(), String::new()));
+        let on = format!("refs/heads/{item}");
+        self.trees.push((tree, commit.to_string(), on, false));
+        self.branches.sort();
+        self.trees.sort();
+        self
+    }
+
+    /// This once a start began a run of `desk`: one more run in the log, the latest, and the
+    /// driver's record emptied.
+    fn with_a_run_begun(mut self, desk: &ItemDesk) -> Self {
+        let mut runs = self.runs.unwrap_or_default();
+        runs.push(desk.run());
+        self.runs = Some(runs);
+        self.record = Some(String::new());
+        self
+    }
+}
+
+/// How one start of [`a_start_drives_its_run_in_the_items_tree`] ends.
+#[derive(Clone, Copy)]
+enum ItemStartEnds {
+    /// Its run lands its unit on this item and ends done, handing the item over.
+    Lands(&'static str),
+    /// It gets past its run start and stops at the grounder ([`assert_stopped_at_the_grounder`]),
+    /// its stderr holding no line about `--base`.
+    AtTheGrounder,
+    /// It stops at the grounder, its stderr holding one line about `--base`: this one, whole.
+    AtTheGrounderSaying(fn(&ItemDesk) -> String),
+    /// It fails, its stderr ending with this error and the newline after it, byte for byte.
+    Refused(fn(&ItemDesk) -> String),
+    /// It fails, the last error of its stderr starting with this one; what follows is git's own
+    /// words, which differ between git versions.
+    RefusedThenGitSays(fn(&ItemDesk) -> String),
+}
+
+/// One `rigger run` of a row of [`a_start_drives_its_run_in_the_items_tree`] and what holds once
+/// it ends.
+#[derive(Clone, Copy)]
+struct ItemStart {
+    /// What the row does to its repository before this start.
+    before: fn(&ItemDesk),
+    args: fn(&ItemDesk) -> Vec<String>,
+    ends: ItemStartEnds,
+    /// What the row reads once the start ended, from what it read right before the start.
+    leaves: fn(&ItemDesk, ItemSeen) -> ItemSeen,
+}
+
+/// A START DRIVES ITS RUN IN THE ITEM'S TREE (spec 164): a `rigger run` in a repository drives
+/// its spec's item, `rigger/item/<stem>`, cut from the base with no upstream, in the item's own
+/// tree under the scratch root, and never moves the desk's `HEAD` or writes its index. A relaunch
+/// adopts its run in that tree, added again when it is gone or git lists no tree at its directory,
+/// on the item, cut again from the base when it is gone too; a second start reuses the item where
+/// it stands, saying so only when it is handed another base, and a new item is cut from the desk's
+/// `HEAD`, saying so, when the base it is handed does not resolve. The start refuses while the
+/// shared `rigger-run` exists, while the item is checked out anywhere but its tree, and, adopting,
+/// while that tree is off the item or git cannot read what it is on, each refusal leaving every
+/// branch, every tree and the desk as it found them.
+#[test]
+fn a_start_drives_its_run_in_the_items_tree() {
+    use ItemStartEnds::{AtTheGrounder, AtTheGrounderSaying, Lands, Refused, RefusedThenGitSays};
+    fn args(args: &[&str]) -> Vec<String> {
+        args.iter().map(|arg| arg.to_string()).collect()
+    }
+    let start: fn(&ItemDesk) -> Vec<String> = |_| args(&["run", FOO_SPEC]);
+    let adopt: fn(&ItemDesk) -> Vec<String> =
+        |desk| args(&["run", "--adopt", &desk.run(), FOO_SPEC]);
+    let nothing: fn(&ItemDesk) = |_| {};
+    // A first start: the item cut from `origin/main` in its tree, and a run begun.
+    let begun: fn(&ItemDesk, ItemSeen) -> ItemSeen = |desk, before| {
+        before
+            .with_item_in_its_tree(desk, FOO_ITEM, &desk.commit("origin/main"))
+            .with_a_run_begun(desk)
+    };
+    let first = ItemStart {
+        before: nothing,
+        args: start,
+        ends: AtTheGrounder,
+        leaves: begun,
+    };
+    // A relaunch: the run it found adopted, the item where it stood, in its tree.
+    let adopted: fn(&ItemDesk, ItemSeen) -> ItemSeen =
+        |desk, before| before.with_item_in_its_tree(desk, FOO_ITEM, &desk.commit(FOO_ITEM));
+    let unchanged: fn(&ItemDesk, ItemSeen) -> ItemSeen = |_, before| before;
+    // A start refused once it holds the step lock: only the driver's record, emptied.
+    let only_the_lock: fn(&ItemDesk, ItemSeen) -> ItemSeen = |_, before| ItemSeen {
+        record: Some(String::new()),
+        ..before
+    };
+    let remove_the_tree: fn(&ItemDesk) =
+        |desk| drop(desk.git(&["worktree", "remove", &desk.tree(FOO_ITEM)]));
+    let delete_the_tree: fn(&ItemDesk) =
+        |desk| std::fs::remove_dir_all(desk.tree(FOO_ITEM)).unwrap();
+    // The tree removed and a directory git lists no tree at left in its place.
+    let leave_an_unlisted_directory: fn(&ItemDesk) = |desk| {
+        let tree = desk.tree(FOO_ITEM);
+        desk.git(&["worktree", "remove", &tree]);
+        std::fs::create_dir(&tree).unwrap();
+        std::fs::write(Path::new(&tree).join("stray.txt"), "not a tree\n").unwrap();
+    };
+    /// `git <args>` in the tree of [`FOO_ITEM`], which must succeed.
+    fn in_the_tree(desk: &ItemDesk, args: &[&str]) {
+        common::git::git_out(desk.tree(FOO_ITEM), args);
+    }
+    /// The adoption refusal of a start whose item's tree is on `on`.
+    fn off_the_item(desk: &ItemDesk, on: &str) -> String {
+        let (run, tree) = (desk.run(), desk.tree(FOO_ITEM));
+        format!(
+            "rigger run: --adopt {run}: the item's tree {tree} is on {on}, not the item \
+             {FOO_ITEM:?}, so it refuses and changed nothing; switch that tree back to the item \
+             (`git -C {tree} switch {FOO_ITEM}`) and start it again"
+        )
+    }
+    /// The anchor's refusal of a start whose item or tree it could not prepare for `why`.
+    fn unprepared(why: &str) -> String {
+        format!(
+            "rigger run: could not prepare the item {FOO_ITEM:?} and its tree (base \
+             \"origin/main\"), so the run did not start; resolve what this names (the item, its \
+             tree, or where the item is checked out) and retry: {why}"
+        )
+    }
+    let rows: [(&str, bool, &[ItemStart]); 10] = [
+        (
+            "(1) a --fresh run lands its unit on the item, the desk as before",
+            true,
+            &[ItemStart {
+                before: nothing,
+                args: |_| args(&["run", "--fresh", FOO_SPEC]),
+                ends: Lands(FOO_ITEM),
+                leaves: |desk, before| {
+                    before
+                        .with_item_in_its_tree(desk, FOO_ITEM, &desk.commit(FOO_ITEM))
+                        .with_a_run_begun(desk)
+                },
+            }],
+        ),
+        (
+            "(2) the shared run branch is present",
+            false,
+            &[ItemStart {
+                before: |desk| drop(desk.git(&["branch", "rigger-run"])),
+                args: |_| args(&["run", "--fresh", FOO_SPEC]),
+                ends: Refused(|_| {
+                    "rigger run: the shared run branch \"rigger-run\" still exists, and a run now \
+                     drives its spec's own item branch in a tree of its own. Finish its run with \
+                     the binary that started it, or merge rigger-run into the base keeping its \
+                     commits (never a squash, so its integrated work and the tip its run started \
+                     at stay in the new item's history); then put this checkout on the base and \
+                     delete it (`git branch -D rigger-run`). Nothing was started."
+                        .to_string()
+                }),
+                leaves: unchanged,
+            }],
+        ),
+        (
+            "(3) a relaunch after the item's tree was removed, its directory deleted, or a \
+             directory git lists no tree at left in its place",
+            false,
+            &[
+                first,
+                ItemStart {
+                    before: remove_the_tree,
+                    args: start,
+                    ends: AtTheGrounder,
+                    leaves: adopted,
+                },
+                ItemStart {
+                    before: remove_the_tree,
+                    args: adopt,
+                    ends: AtTheGrounder,
+                    leaves: adopted,
+                },
+                ItemStart {
+                    before: delete_the_tree,
+                    args: start,
+                    ends: AtTheGrounder,
+                    leaves: adopted,
+                },
+                ItemStart {
+                    before: delete_the_tree,
+                    args: adopt,
+                    ends: AtTheGrounder,
+                    leaves: adopted,
+                },
+                ItemStart {
+                    before: leave_an_unlisted_directory,
+                    args: adopt,
+                    ends: AtTheGrounder,
+                    leaves: adopted,
+                },
+            ],
+        ),
+        (
+            "(4) a relaunch after the item and its tree were removed",
+            false,
+            &[
+                first,
+                ItemStart {
+                    before: |desk| {
+                        let tree = desk.tree(FOO_ITEM);
+                        common::git::git_out(
+                            &tree,
+                            &["commit", "--allow-empty", "-q", "-m", "unlanded"],
+                        );
+                        desk.git(&["worktree", "remove", &tree]);
+                        desk.git(&["branch", "-q", "-D", FOO_ITEM]);
+                    },
+                    args: start,
+                    ends: AtTheGrounder,
+                    leaves: |desk, before| {
+                        before.with_item_in_its_tree(desk, FOO_ITEM, &desk.commit("origin/main"))
+                    },
+                },
+            ],
+        ),
+        (
+            "(5) the item is checked out at the desk",
+            false,
+            &[ItemStart {
+                before: |desk| drop(desk.git(&["checkout", "-q", "-b", FOO_ITEM])),
+                args: start,
+                ends: Refused(|desk| {
+                    let (at, root) = (desk.path(), desk.scratch());
+                    unprepared(&format!(
+                        "worktree: branch {FOO_ITEM} is checked out at {at}, which is not a \
+                         directory under rigger's work root {root}: nothing there is cleared or \
+                         adopted\nthe run takes the branch once it is checked out nowhere: `git \
+                         -C {at} switch --detach` frees it and keeps that tree and its work as \
+                         they are"
+                    ))
+                }),
+                leaves: only_the_lock,
+            }],
+        ),
+        (
+            "(6) the item is checked out in a tree of another name under the scratch root",
+            false,
+            &[ItemStart {
+                before: |desk| {
+                    let other = format!("{}/elsewhere", desk.scratch());
+                    desk.git(&["branch", "--no-track", FOO_ITEM, "origin/main"]);
+                    desk.git(&["worktree", "add", "-q", &other, FOO_ITEM]);
+                },
+                args: start,
+                ends: Refused(|desk| {
+                    let (at, own) = (desk.path(), desk.tree(FOO_ITEM));
+                    let other = format!("{}/elsewhere", desk.scratch());
+                    unprepared(&format!(
+                        "worktree: the item {FOO_ITEM:?} is checked out at {other}, a tree other \
+                         than its own, {own}: nothing there is adopted or changed\n`git -C {at} \
+                         worktree remove {other}` removes that tree once nothing in it is \
+                         wanted, and the next start adds the item's own"
+                    ))
+                }),
+                leaves: only_the_lock,
+            }],
+        ),
+        (
+            "(7) a start with no spec",
+            true,
+            &[ItemStart {
+                before: nothing,
+                args: |_| args(&["run"]),
+                ends: Lands(NO_SPEC_ITEM),
+                leaves: |desk, before| {
+                    before
+                        .with_item_in_its_tree(desk, NO_SPEC_ITEM, &desk.commit(NO_SPEC_ITEM))
+                        .with_a_run_begun(desk)
+                },
+            }],
+        ),
+        (
+            "(8) a second start handed another base, the item holding an unlanded commit",
+            false,
+            &[
+                first,
+                ItemStart {
+                    before: |desk| {
+                        common::git::git_out(
+                            desk.tree(FOO_ITEM),
+                            &["commit", "--allow-empty", "-q", "-m", "unlanded"],
+                        );
+                        desk.git(&["branch", "another", "HEAD"]);
+                    },
+                    args: |_| args(&["run", FOO_SPEC, "--base", "another"]),
+                    ends: AtTheGrounderSaying(|desk| {
+                        let tip = desk.commit(FOO_ITEM);
+                        format!(
+                            "rigger run: the item {FOO_ITEM:?} already exists and was reused at \
+                             {tip} (its integrated work is preserved); --base \"another\" was NOT \
+                             applied. Re-anchoring an existing item would discard integrated \
+                             units; `rigger reset --runs` deletes the item once its work has \
+                             landed, and the next start of its spec then anchors it on its base."
+                        )
+                    }),
+                    leaves: unchanged,
+                },
+            ],
+        ),
+        (
+            "(9) an --adopt relaunch with the item's tree off the item, or on nothing git can read",
+            false,
+            &[
+                first,
+                ItemStart {
+                    before: |desk| in_the_tree(desk, &["switch", "-q", "-c", "elsewhere"]),
+                    args: adopt,
+                    ends: Refused(|desk| off_the_item(desk, "branch \"elsewhere\"")),
+                    leaves: unchanged,
+                },
+                ItemStart {
+                    before: |desk| in_the_tree(desk, &["switch", "-q", "--detach"]),
+                    args: adopt,
+                    ends: Refused(|desk| off_the_item(desk, "a detached HEAD")),
+                    leaves: unchanged,
+                },
+                ItemStart {
+                    before: |desk| {
+                        let tree = desk.tree(FOO_ITEM);
+                        std::fs::write(format!("{tree}/.git"), format!("gitdir: {tree}/nowhere\n"))
+                            .unwrap();
+                    },
+                    args: adopt,
+                    ends: RefusedThenGitSays(|desk| {
+                        let (run, tree) = (desk.run(), desk.tree(FOO_ITEM));
+                        format!(
+                            "rigger run: --adopt {run}: could not read what the item's tree {tree} \
+                             is on, so it refuses and changed nothing: reading the branch checked \
+                             out at {tree} failed\ngit symbolic-ref -q HEAD failed\nfatal: "
+                        )
+                    }),
+                    leaves: unchanged,
+                },
+            ],
+        ),
+        (
+            "(10) a start handed a base that does not resolve cuts the item from the desk's HEAD",
+            false,
+            &[ItemStart {
+                before: nothing,
+                args: |_| args(&["run", FOO_SPEC, "--base", "nosuch"]),
+                ends: AtTheGrounderSaying(|_| {
+                    "rigger run: base \"nosuch\" did not resolve, so the item \
+                     \"rigger/item/foo\" was anchored on the current HEAD instead (unit \
+                     isolation is intact, but not anchored on \"nosuch\"). Fetch the base or \
+                     pass an existing ref as --base to anchor there."
+                        .to_string()
+                }),
+                leaves: |desk, before| {
+                    before
+                        .with_item_in_its_tree(desk, FOO_ITEM, &desk.commit("HEAD"))
+                        .with_a_run_begun(desk)
+                },
+            }],
+        ),
+    ];
+    for (row, lands, starts) in rows {
+        let desk = ItemDesk::new(lands);
+        for (n, start) in starts.iter().enumerate() {
+            let what = format!("{row}, start {}", n + 1);
+            (start.before)(&desk);
+            let before = desk.seen();
+            let args = (start.args)(&desk);
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let (out, err, ok, _fake) =
+                run_on_arms(desk.root(), &args, desk.scratch.path(), WORK_WRITING_ARM);
+            match start.ends {
+                Lands(item) => {
+                    let run = desk.run();
+                    let head = match item {
+                        FOO_ITEM => format!("pr/foo-{}", &run[..12]),
+                        _ => format!("pr/{}", &run[..12]),
+                    };
+                    let landed: Vec<String> = common::cli::run_payloads(
+                        desk.root(),
+                        rigger::ledger::TYPE_UNIT_INTEGRATED,
+                    )
+                    .iter()
+                    .map(|unit| unit["commit"].as_str().unwrap_or_default().to_string())
+                    .collect();
+                    let tip = desk.commit(item);
+                    let push = format!("  git push origin {item}:{head}");
+                    assert_eq!(
+                        (
+                            ok,
+                            common::cli::lines_where(&out, |line| line.contains("git push")),
+                            landed,
+                            desk.commit(&format!("{tip}^")),
+                            git_answer(desk.root(), &["ls-tree", "-r", "--name-only", item]),
+                        ),
+                        (
+                            true,
+                            vec![push.as_str()],
+                            vec![tip.clone()],
+                            desk.commit("origin/main"),
+                            Some("work.rs".to_string()),
+                        ),
+                        "{what}: the run ends done handing over {item}, whose tip is the unit the \
+                         log landed, cut from origin/main and holding the unit's file alone; \
+                         stdout: {out}\nstderr: {err}"
+                    );
+                }
+                AtTheGrounder | AtTheGrounderSaying(_) => {
+                    assert_stopped_at_the_grounder(&(out.clone(), err.clone(), ok), &what);
+                    let said = match start.ends {
+                        AtTheGrounderSaying(line) => vec![line(&desk)],
+                        _ => Vec::new(),
+                    };
+                    assert_eq!(
+                        common::cli::lines_where(&err, |line| line.contains("--base")),
+                        said,
+                        "{what}: the lines about the base, none unless the start names one; \
+                         stderr: {err}"
+                    );
+                }
+                Refused(error) => {
+                    let error = format!("{}\n", common::cli::refusal_line(&error(&desk)));
+                    let ended: Vec<&str> = err.split('\n').collect();
+                    let ended =
+                        ended[ended.len().saturating_sub(error.split('\n').count())..].join("\n");
+                    assert_eq!(
+                        (ok, ended),
+                        (false, error),
+                        "{what}: the refusal ending its stderr; stdout: {out}\nstderr: {err}"
+                    );
+                }
+                RefusedThenGitSays(error) => {
+                    let error = common::cli::refusal_line(&error(&desk));
+                    let last = err.rfind("rigger: ").map_or("", |at| &err[at..]);
+                    assert!(
+                        !ok && last.starts_with(&error),
+                        "{what}: the refusal its stderr ends with starts {error:?}; stdout: \
+                         {out}\nstderr: {err}"
+                    );
+                }
+            }
+            let after = desk.seen();
+            assert_eq!(
+                (&after, after.desk.3),
+                (&(start.leaves)(&desk, before), true),
+                "{what}: the desk's HEAD, branch and index as before the start, `git diff --quiet \
+                 HEAD` passing there, and the branches, the trees, the runs and the driver's \
+                 record it leaves; stdout: {out}\nstderr: {err}"
+            );
+        }
+    }
+}
+
+/// The workflow of [`a_tree_less_stage_grounds_on_what_its_run_landed_on_the_item`]: under the
+/// symbols grounder, stage `a`'s worker lands `work.rs` on the item, and stage `b`'s reader, after
+/// it and with no tree of its own, grounds on the code `work` names.
+#[cfg(feature = "symbols")]
+const LANDING_THEN_TREE_LESS_WORKFLOW: &str = r#"defaults:
+  grounder: symbols
+gates:
+  ok: { run: "true", kind: core }
+stages:
+  a:
+    agent: worker
+    coverage: work
+    gates: [ok]
+    on_pass: merge
+  b:
+    agent: reader
+    needs: [a]
+    coverage: work
+    on_pass: none
+"#;
+
+/// THE RUN READS ITS ITEM (spec 164): a stage with no tree of its own grounds on the item's tree,
+/// so it reads the code its run landed on the item, which no commit of the desk holds. Stage `a`'s
+/// grounding of `work`, before it lands `work.rs`, seeds nothing; stage `b`'s, after the landing,
+/// seeds `work.rs`, while the desk's `HEAD` still lacks it.
+#[cfg(feature = "symbols")]
+#[test]
+fn a_tree_less_stage_grounds_on_what_its_run_landed_on_the_item() {
+    let dir = temp_git_project_with_commit();
+    let root = dir.path();
+    write_scaffold(
+        root,
+        &[
+            ("worker", common::cli::ISOLATED_WORKER),
+            (
+                "reader",
+                "---\nid: reader\nmodel: sonnet\ntools: [Read]\nisolation: none\n---\nRead the \
+                 unit.\n",
+            ),
+        ],
+        LANDING_THEN_TREE_LESS_WORKFLOW,
+    );
+    let arms = format!("{WORK_WRITING_ARM}  *\"Read the unit.\"*)\n    echo \"read\"\n    ;;\n");
+    let scratch = common::default_scratch_root(root);
+    let (out, err, ok, _fake) = run_on_arms(root, &["run"], &scratch, &arms);
+    let seeds: Vec<(String, serde_json::Value)> =
+        common::cli::run_payloads(root, rigger::metrics::TYPE_BLAST_RADIUS_COMPUTED)
+            .iter()
+            .map(|radius| {
+                (
+                    radius["unit"].as_str().unwrap().to_string(),
+                    radius["precise"].clone(),
+                )
+            })
+            .collect();
+    let holds = |rev: &str| git_answer(root, &["rev-parse", "--verify", "--quiet", rev]).is_some();
+    assert_eq!(
+        (
+            ok,
+            seeds,
+            holds("HEAD:work.rs"),
+            holds(&format!("{NO_SPEC_ITEM}:work.rs"))
+        ),
+        (
+            true,
+            vec![
+                ("a".to_string(), serde_json::json!([])),
+                ("b".to_string(), serde_json::json!(["work.rs"])),
+            ],
+            false,
+            true
+        ),
+        "the run succeeds; each unit's grounding of `work` seeds what the item holds when it \
+         grounds: nothing before `a` lands work.rs, work.rs after; and the desk's HEAD never holds \
+         it while the item does; stdout: {out}\nstderr: {err}"
+    );
 }
 
 /// Scaffold a single-unit workflow whose unit runs a REAL inline gate and reviews itself
@@ -17898,26 +18609,36 @@ fn run_halts_on_definition_drift_and_rebase_definition_continues() {
     );
 }
 
-/// A run's own landings are no definition drift: a unit whose change edits an agent definition
-/// lands it on the run branch the checkout holds, and the next plain launch of that run adopts it
-/// without halting, because the run re-pinned its definition to what it landed. A hand edit of the
-/// definition after that still halts, so drift from outside the run is still caught.
+/// A run's own landings are no definition drift: a unit whose change edits the helper copy
+/// `lookup.md` its item commits lands it on the item, in the item's tree, where the run reads its
+/// helpers, and the next plain launch of that run adopts it without halting, because the run
+/// re-pinned its definition to what it landed. A hand edit of the definition after that still
+/// halts, so drift from outside the run is still caught.
 #[test]
 fn a_run_that_lands_its_own_definition_edit_relaunches_without_drift() {
+    let lookup = common::fixtures::OPERATOR_HELPER_COPIES[0];
     let dir = temp_git_project_with_commit();
     let root = dir.path();
     write_workflow_fixture(root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
-    git_ok(root, &["add", ".rigger/workflow.yml", ".rigger/agents"]);
+    common::fixtures::write_helper_copies(root, &[lookup]);
+    git_ok(
+        root,
+        &["add", ".rigger/workflow.yml", ".rigger/agents", ".claude"],
+    );
     git_ok(root, &["commit", "-q", "-m", "the definition"]);
     let arm = "  *\"Do the unit.\"*)\n    echo \"pub fn work() {}\" > work.rs\n    \
-               echo \"Edited by the unit.\" >> .rigger/agents/worker.md\n    ;;\n";
+               echo \"Edited by the unit.\" >> .claude/agents/lookup.md\n    ;;\n";
     let scratch = common::default_scratch_root(root);
+    let copy = common::fixtures::item_tree(root, &scratch, NO_SPEC_ITEM)
+        .join(".claude/agents")
+        .join(lookup.0);
 
     let (out, err, ok, _fake) = run_on_arms(root, &["run"], &scratch, arm);
-    let landed = std::fs::read_to_string(root.join(".rigger/agents/worker.md")).unwrap();
-    assert!(
-        ok && landed.contains("Edited by the unit."),
-        "the unit's definition edit must land in the checkout; stdout: {out}\nstderr: {err}"
+    assert_eq!(
+        (ok, std::fs::read_to_string(&copy).ok()),
+        (true, Some(format!("{}Edited by the unit.\n", lookup.1))),
+        "the unit's edit of the helper copy must land in the item's tree; stdout: {out}\n\
+         stderr: {err}"
     );
 
     let (out, err, ok, _fake) = run_on_arms(root, &["run"], &scratch, arm);
@@ -19274,12 +19995,12 @@ fn real_relaunch_envs(ended: &common::cli::EndedRun) -> [(&str, &str); 2] {
     ]
 }
 
-/// THE ADOPTION CHANGES NOTHING IT REFUSES: a relaunch into a checkout the operator moved off the
-/// run branch, with a change staged and a further edit on disk, refuses before any start effect,
-/// so HEAD, the index and the file are as the operator left them and the dead driver's open launch
-/// is still open.
+/// THE DESK'S BRANCH BOUNDS NO RUN: a relaunch from a desk the operator moved onto another branch,
+/// with a change staged and a further edit on disk, adopts its run in the item's tree and drives
+/// it to its end there, so the desk's HEAD, index and file are as the operator left them, and its
+/// output file holds the done run's stdout, the item handed over.
 #[test]
-fn a_relaunch_into_a_checkout_on_another_branch_refuses_and_changes_nothing() {
+fn a_relaunch_from_a_desk_on_another_branch_drives_and_leaves_the_desk_unchanged() {
     let dir = temp_git_project_with_commit();
     let root = dir.path();
     write_workflow_fixture(root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
@@ -19294,46 +20015,52 @@ fn a_relaunch_into_a_checkout_on_another_branch_refuses_and_changes_nothing() {
         "the operator's change, edited again\n",
     )
     .unwrap();
-    let checkout = || {
+    let desk = || {
         (
             common::git::git_out(root, &["symbolic-ref", "HEAD"]),
             common::git::git_out(root, &["rev-parse", "HEAD"]),
             common::git::git_out(root, &["diff", "--cached"]),
             std::fs::read_to_string(root.join("dirty.txt")).unwrap(),
-            recorded_launches(root),
         )
     };
-    let before = checkout();
+    let before = desk();
     let envs = real_relaunch_envs(&ended);
     let (out, err, ok) = run_rigger_envs(root, &["status"], &envs);
     assert!(
-        ok && err.contains(RELAUNCHED),
-        "the invocation relaunches the dead driver; stdout: {out}\nstderr: {err}"
+        ok && err.contains(RELAUNCHED) && err.contains("driver.out"),
+        "the invocation relaunches the dead driver, naming the file its output goes to; \
+         stdout: {out}\nstderr: {err}"
     );
     let ended_up = common::fixtures::wait_until_for(POLLS_BESIDE_A_RUN, || {
         common::cli::driver_record(root).is_empty() && common::cli::step_lock_free(root)
     });
     assert!(
         ended_up,
-        "the relaunched driver refuses, ends and clears its record"
+        "the relaunched driver drives its run to its end and clears its record"
     );
+    let tree = common::fixtures::item_tree(root, &scratch, NO_SPEC_ITEM);
+    let run = common::cli::current_run_id_of(root).expect("the relaunched run");
+    let head = format!("pr/{}", &run[..12]);
     assert_eq!(
-        checkout(),
-        before,
-        "the refused relaunch leaves HEAD, the index, the file and the open launch untouched"
-    );
-    let output =
-        std::fs::read_to_string(common::cli::rigger_file(root, "driver.out")).unwrap_or_default();
-    assert!(
-        err.contains("driver.out") && output.contains("elsewhere"),
-        "the relaunch names the file its driver's output goes to, and the driver's refusal \
-         naming the branch is in it; stderr: {err}\noutput: {output}"
-    );
-    let (out, err, _ok) = run_rigger(root, &["status"]);
-    assert!(
-        out.contains("driver.out") || err.contains("driver.out"),
-        "`rigger status` on the stopped relaunch names its driver's output; stdout: {out}\n\
-         stderr: {err}"
+        (
+            desk(),
+            common::cli::run_payloads(root, rigger::ledger::TYPE_UNIT_INTEGRATED).len(),
+            git_answer(&tree, &["symbolic-ref", "--short", "-q", "HEAD"]).as_deref(),
+            std::fs::read_to_string(common::cli::rigger_file(root, "driver.out")).unwrap(),
+        ),
+        (
+            before,
+            1,
+            Some(NO_SPEC_ITEM),
+            format!(
+                "run state:\n  solo                 integrated\ndone: every unit integrated\n\
+                 release-ready: run branch \"{NO_SPEC_ITEM}\" is ready to open a PR to \"main\" \
+                 (1 unit integrated)\n  git push origin {NO_SPEC_ITEM}:{head}\n  gh pr create \
+                 --base main --head {head}\n"
+            ),
+        ),
+        "the relaunch integrates the unit on the item, in its tree, leaves the desk's HEAD, \
+         index and file untouched, and writes the done run's whole stdout to driver.out"
     );
 }
 
@@ -19841,18 +20568,19 @@ fn a_relaunched_driver_adopts_its_run_and_drives_it_to_its_end() {
 }
 
 /// Spec 121's THE OPERATOR'S HELPER COPY IS THE DEFINITION at a run's pin: given a run whose
-/// first launch pinned its definition over the helper copies its checkout held once it had
-/// checked out the run branch, a copy only that branch tracks included, when the operator changes
-/// the checkout's `.claude/agents/` mid-run and relaunches it, then the run halts on a definition
-/// drift exactly when a helper copy was added, edited or removed, and carries on, reporting its
-/// run state, when nothing changed or the only new file there is no helper copy; a copy that
-/// does not parse is refused on the line naming it as the run reaches it, never read as a
-/// drift, and no run state is reported.
+/// first launch pinned its definition over the helper copies its item's tree held, a copy only
+/// the item tracks included, when the operator changes the `.claude/agents/` the item commits
+/// mid-run, in its tree, and relaunches it, then the run halts on a definition drift exactly when
+/// a helper copy was added, edited or removed, and carries on, reporting its run state, when
+/// nothing changed or the only new file there is no helper copy; a copy that does not parse is
+/// refused on the line naming it in the item's tree as the run reaches it, never read as a drift,
+/// and no run state is reported.
 #[test]
 fn a_run_halts_on_a_helper_copy_changed_mid_run() {
     use common::cli::{failure_line, nameless_copy_refusal};
     use common::fixtures::{
-        write_helper_copies, write_helper_copy, NAMELESS_HELPER_COPY, OPERATOR_HELPER_COPIES,
+        write_helper_copies, write_helper_copy, HelperFile, NAMELESS_HELPER_COPY,
+        OPERATOR_HELPER_COPIES,
     };
     const DRIFT_OPENS: &str =
         "rigger: definition drift - the on-disk workflow/agent definition (hash ";
@@ -19864,52 +20592,86 @@ fn a_run_halts_on_a_helper_copy_changed_mid_run() {
         Drifts,
         Refused(String),
     }
+    /// The tree the run of the project at `root` drives its item in.
+    fn tree(root: &Path) -> PathBuf {
+        common::fixtures::item_tree(root, &common::default_scratch_root(root), NO_SPEC_ITEM)
+    }
+    /// Commit `copies` at the desk `root`, so the item cut there holds them.
+    fn committed(root: &Path, copies: &[HelperFile]) {
+        write_helper_copies(root, copies);
+        commit_the_helper_copies(root);
+    }
+    /// Change the item's tree of the project at `root` as `change` does, and commit its
+    /// `.claude` on the item there.
+    fn in_the_tree(root: &Path, change: impl FnOnce(&Path)) {
+        let tree = tree(root);
+        change(&tree);
+        commit_the_helper_copies(&tree);
+    }
     // Each row: how the project holds its copies as the first run pins, the change after it,
     // and the relaunch's outcome, a refusal naming the copy file it is refused on.
     let rows: [(&str, common::DirStep, common::DirStep, Next); 7] = [
         (
             "a copy added",
             |_| {},
-            |root| write_helper_copies(root, &OPERATOR_HELPER_COPIES[..1]),
+            |root| {
+                in_the_tree(root, |tree| {
+                    write_helper_copies(tree, &OPERATOR_HELPER_COPIES[..1])
+                })
+            },
             Next::Drifts,
         ),
         (
             "a copy edited",
-            |root| write_helper_copies(root, &OPERATOR_HELPER_COPIES),
+            |root| committed(root, &OPERATOR_HELPER_COPIES),
             |root| {
-                let (file, text) = OPERATOR_HELPER_COPIES[1];
-                write_helper_copy(root, file, text.replace("model: haiku", "model: opus"))
+                in_the_tree(root, |tree| {
+                    let (file, text) = OPERATOR_HELPER_COPIES[1];
+                    write_helper_copy(tree, file, text.replace("model: haiku", "model: opus"))
+                })
             },
             Next::Drifts,
         ),
         (
             "a copy removed",
-            |root| write_helper_copies(root, &OPERATOR_HELPER_COPIES[..1]),
-            |root| std::fs::remove_file(root.join(".claude/agents/lookup.md")).unwrap(),
+            |root| committed(root, &OPERATOR_HELPER_COPIES[..1]),
+            |root| {
+                in_the_tree(root, |tree| {
+                    std::fs::remove_file(tree.join(".claude/agents/lookup.md")).unwrap()
+                })
+            },
             Next::Drifts,
         ),
         (
             "nothing changed",
-            |root| write_helper_copies(root, &OPERATOR_HELPER_COPIES),
+            |root| committed(root, &OPERATOR_HELPER_COPIES),
             |_| {},
             Next::Runs,
         ),
         (
-            "nothing changed over a copy only the run branch tracks",
+            "nothing changed over a copy only the item tracks",
             |root| cut_a_run_branch_tracking(root, &OPERATOR_HELPER_COPIES[..1]),
             |_| {},
             Next::Runs,
         ),
         (
             "a file that is no helper copy added",
-            |root| write_helper_copies(root, &OPERATOR_HELPER_COPIES),
-            |root| write_helper_copy(root, "reviewer.md", OPERATOR_HELPER_COPIES[0].1),
+            |root| committed(root, &OPERATOR_HELPER_COPIES),
+            |root| {
+                in_the_tree(root, |tree| {
+                    write_helper_copy(tree, "reviewer.md", OPERATOR_HELPER_COPIES[0].1)
+                })
+            },
             Next::Runs,
         ),
         (
             "a copy that does not parse",
             |_| {},
-            |root| write_helper_copy(root, "verify.md", NAMELESS_HELPER_COPY),
+            |root| {
+                in_the_tree(root, |tree| {
+                    write_helper_copy(tree, "verify.md", NAMELESS_HELPER_COPY)
+                })
+            },
             Next::Refused("verify.md".to_owned()),
         ),
     ];
@@ -19925,7 +20687,7 @@ fn a_run_halts_on_a_helper_copy_changed_mid_run() {
             Some(line) => Next::Refused(line),
         };
         let expected = match expected {
-            Next::Refused(file) => Next::Refused(nameless_copy_refusal(&root, &file)),
+            Next::Refused(file) => Next::Refused(nameless_copy_refusal(&tree(&root), &file)),
             other => other,
         };
         let runs = expected == Next::Runs;

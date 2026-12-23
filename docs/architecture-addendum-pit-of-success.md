@@ -71,19 +71,21 @@ handbook carry them too.
 
 ### 2.1 Base defaults to `origin/main`
 
-The loop lands integrated commits on a dedicated **run branch** created off the base
-ref; a human turns that run branch into `main` through normal PR review. Anchoring the
-run branch off `origin/main` is what keeps "what the loop produced" a clean, reviewable
-delta against the trunk everyone shares.
+The loop lands integrated commits on its spec's **item branch**, `rigger/item/<stem>`,
+cut off the base ref with no upstream and checked out in a tree of its own under the
+scratch root, so the operator's checkout is never moved; a human turns that item into
+`main` through normal PR review. Anchoring the item off `origin/main` is what keeps "what
+the loop produced" a clean, reviewable delta against the trunk everyone shares.
 
 Defaulting the base to `HEAD` instead would anchor every run on whatever branch happens
-to be checked out, making the run branch's history a function of local state rather than
-the shared trunk, and defeating the run-branch → PR model. The correct fix for the
+to be checked out, making the item's history a function of local state rather than
+the shared trunk, and defeating the item-to-PR model. The correct fix for the
 feature-branch case is not to change the default but to make an explicit base
 **reachable** on every driver and to **refuse** a base that cannot contain the work
 (§3.4).
 
-_Code:_ `DEFAULT_BASE_REF` (`src/cli/mod.rs`), `parse_step_args`, `Worktree::ensure_run_branch`
+_Code:_ `DEFAULT_BASE_REF` (`src/cli/mod.rs`), `parse_step_args`, `ensure_item`
+(`src/cli/run.rs`), `Worktree::planned_run_branch_setup` and `Worktree::create_branch_at`
 (`crates/rigger-worktree-git/src/worktree.rs`).
 
 ### 2.2 The context graph spans runs
@@ -264,7 +266,7 @@ a run anchored on the wrong ref produces doomed units instead of a refusal.
    warns.
 
 _Code:_ `cmd_workflow`, `parse_run_args`, `load_criteria` (`src/cli/run.rs`, `src/cli/mod.rs`);
-`Worktree::ensure_run_branch` / `ref_resolves` (`crates/rigger-worktree-git/src/worktree.rs`).
+`Worktree::planned_run_branch_setup` / `ref_resolves` (`crates/rigger-worktree-git/src/worktree.rs`).
 
 ### 3.5 Version + build provenance an agent can self-serve
 

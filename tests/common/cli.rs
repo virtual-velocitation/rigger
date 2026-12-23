@@ -2379,6 +2379,9 @@ pub fn failure_line(ok: bool, err: &str) -> Option<String> {
     (!ok).then(|| err.lines().last().unwrap_or_default().to_owned())
 }
 
+/// The item a start that names no spec drives.
+pub const NO_SPEC_ITEM: &str = "rigger/item/-no-spec";
+
 /// The line a command that resolves the fan-out helpers fails on when the operator's copy `file`
 /// under the checkout `root`, as the command reaches that root, is the
 /// [`NAMELESS_HELPER_COPY`](super::fixtures::NAMELESS_HELPER_COPY).

@@ -229,7 +229,7 @@ pub(crate) fn cmd_critique(args: &[String]) -> Res {
             identity: &identity,
             scratch_root: &scratch_root,
             root: &root,
-            spawn_host: super::spawn_host(&cfg.workflow.defaults, &root)?,
+            spawn_host: super::spawn_host(&cfg.workflow.defaults, &root, &root)?,
         };
         let mut union = union;
         loop {

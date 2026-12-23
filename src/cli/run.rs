@@ -593,72 +593,116 @@ pub(crate) fn remove_agent_area_entries(scratch_root: &Path, takes: impl Fn(&str
     }
 }
 
-/// Warn on stderr when the run branch was anchored somewhere OTHER than the base the
-/// operator asked for, so a divergence is never silent (the old behavior silently
-/// no-op'd an unresolvable base and silently ignored `--base` on every run after the
-/// first). `cmd` names the invoking command (e.g. `"rigger run"`) so the advisory reads true
-/// for whichever command anchored. Any primary output still goes to stdout untouched; these are
-/// stderr advisories, not errors - isolation is intact in every case, only the anchor differs.
+/// Warn on stderr when the item `item` stands somewhere OTHER than the base the operator asked
+/// for, so a divergence is never silent. `cmd` names the invoking command (e.g. `"rigger run"`)
+/// so the advisory reads true for whichever command anchored, and `tip` is the commit the item is
+/// at. Any primary output still goes to stdout untouched; these are stderr advisories, not
+/// errors - isolation is intact in every case, only the anchor differs.
 ///
 /// A [`RunBranchSetup::CreatedFromHead`] here is a HEAD fallback with a VALID HEAD: the
-/// configured base did not resolve, but the current HEAD is a real commit, so the run branch
-/// descends from a reachable base (the operator's own branch) that a PR still applies to - it
-/// proceeds and is merely advised here. The genuinely baseless case (an unborn HEAD, nothing
-/// to branch from) never reaches this function: it is refused loudly upstream by the spec 38
-/// loop-readiness gate ([`refuse_when_base_unreachable`]).
+/// configured base did not resolve, but the current HEAD is a real commit, so the item descends
+/// from a reachable base (the operator's own branch) that a PR still applies to - it proceeds and
+/// is merely advised here. The genuinely baseless case (an unborn HEAD, nothing to branch from)
+/// never reaches this function: it is refused loudly upstream by the spec 38 loop-readiness gate
+/// ([`refuse_when_base_unreachable`]).
 fn warn_on_run_branch_divergence(
     cmd: &str,
     setup: RunBranchSetup,
-    run_branch: &str,
+    item: &str,
+    tip: &str,
     base: &str,
     base_explicit: bool,
 ) {
     match setup {
         RunBranchSetup::CreatedFromHead => rigger::whole_line::say(format_args!(
-            "{cmd}: base {base:?} did not resolve, so the run branch {run_branch:?} was anchored \
-             on the current HEAD instead (unit isolation is intact, but not anchored on {base:?}). \
-             Fetch the base or pass an existing ref as --base to anchor there."
+            "{cmd}: base {base:?} did not resolve, so the item {item:?} was anchored on the \
+             current HEAD instead (unit isolation is intact, but not anchored on {base:?}). Fetch \
+             the base or pass an existing ref as --base to anchor there."
         )),
-        // The run branch already exists and was reused. Reusing the default base every
-        // run is the expected steady state and stays silent; only an EXPLICIT --base
-        // that got ignored (because re-anchoring would orphan integrated work) is worth a
-        // word, so the operator is not left thinking their re-anchor took effect.
+        // The item already exists and was reused. Reusing it on the default base at every start
+        // is the expected steady state and stays silent; only an EXPLICIT --base that got ignored
+        // (because re-anchoring would orphan integrated work), an adopting relaunch's included,
+        // is worth a word, so the operator is not left thinking their re-anchor took effect.
         RunBranchSetup::Reused if base_explicit => rigger::whole_line::say(format_args!(
-            "{cmd}: the run branch {run_branch:?} already exists and was reused (its \
-             integrated work is preserved); --base {base:?} was NOT applied. Re-anchoring an existing \
-             run branch would discard integrated units; to anchor a run on {base:?}, start it on a \
-             repo without {run_branch:?} (or delete that branch first)."
+            "{cmd}: the item {item:?} already exists and was reused at {tip} (its integrated \
+             work is preserved); --base {base:?} was NOT applied. Re-anchoring an existing item \
+             would discard integrated units; `rigger reset --runs` deletes the item once its work \
+             has landed, and the next start of its spec then anchors it on its base."
         )),
         RunBranchSetup::Reused | RunBranchSetup::CreatedFromBase => {}
     }
 }
 
-/// Anchor the run branch `run_branch` off `base` before a run entry drives the conductor, so
-/// every unit worktree branches off `run_branch` and integration merges never land on the
-/// operator's own branch (spec 18, criterion 6 threads `--base` here). Creates and checks
-/// out `run_branch` off `base` (or off HEAD when `base` does not resolve), reusing an
-/// existing run branch untouched. `cmd` labels the
-/// command in the error and the divergence advisory. A failure aborts the run with an
+/// THE ITEM TREE (spec 164): stand `item`, the branch a run of its spec drives, up in its own
+/// tree under the scratch root `scratch`, working from the desk `desk`, and answer how the item
+/// was stood up and the directory of its tree. An item that exists is reused where it stands; an
+/// absent one is cut with no upstream from `base`, or from `HEAD` when `base` does not resolve
+/// ([`Worktree::planned_run_branch_setup`]). Its tree is `<scratch>/<item_tree_name>`, named for
+/// the desk's main checkout as `rigger reset --runs` names it, and [`Worktree::create`] answers
+/// it: a tree there on the item is adopted, a tree removed is added again, a registration whose
+/// directory is gone is pruned and added again, and a directory git does not list is cleared
+/// first. An item checked out outside the scratch root refuses in `create`'s words; one checked
+/// out in another directory under it, which `create` adopts, refuses here, naming that directory,
+/// and nothing there is changed. The desk's `HEAD`, index and files are never written.
+fn ensure_item(
+    desk: &str,
+    item: &str,
+    base: &str,
+    scratch: &str,
+) -> Result<(RunBranchSetup, String), rigger::worktree::Error> {
+    let setup = Worktree::planned_run_branch_setup(desk, item, base);
+    match setup {
+        RunBranchSetup::Reused => {}
+        RunBranchSetup::CreatedFromBase => drop(Worktree::create_branch_at(desk, item, base)?),
+        RunBranchSetup::CreatedFromHead => drop(Worktree::create_branch_at(desk, item, "HEAD")?),
+    }
+    let main = Site::of(Path::new(desk))
+        .project_root()
+        .map_err(rigger::worktree::Error)?;
+    let name = rigger::spawn::item_tree_name(&main.to_string_lossy(), item);
+    let own = format!("{scratch}/{name}");
+    let found = Worktree::create(desk, &own, item, scratch)?.dir;
+    if canonical_or_spelled(Path::new(&found)) != canonical_or_spelled(Path::new(&own)) {
+        return Err(rigger::worktree::Error(format!(
+            "the item {item:?} is checked out at {found}, a tree other than its own, {own}: \
+             nothing there is adopted or changed\n\
+             `git -C {desk} worktree remove {found}` removes that tree once nothing in it is \
+             wanted, and the next start adds the item's own"
+        )));
+    }
+    Ok((setup, found))
+}
+
+/// Anchor a run on `item` before a run entry drives the conductor, so every unit worktree
+/// branches off the item and integration merges never land on the operator's own branch (spec
+/// 18, criterion 6 threads `--base` here): [`ensure_item`] stands the item up in its tree under
+/// `scratch`, reusing an existing item untouched, and this answers that tree and the commit the
+/// item is at there, the tip the run starts from. `cmd` labels the command in the error and the
+/// divergence advisory ([`warn_on_run_branch_divergence`]). A failure aborts the run with an
 /// actionable error rather than driving the conductor on the wrong branch - isolation is a
-/// precondition, not best-effort. Callers guard this on a real repo (a repo-less invocation
-/// skips run-branch setup entirely). The missing-files base check (criterion 7) runs BEFORE
-/// this, gated on [`Worktree::planned_run_branch_setup`], so a wrong-base run is refused
-/// without ever creating a branch to anchor here.
+/// precondition, not best-effort: the error names the item, its tree or where the item is
+/// checked out, in git's words or `ensure_item`'s. Callers guard this on a real repo (a repo-less
+/// invocation has no item). The base refusals run BEFORE this, gated on
+/// [`Worktree::planned_run_branch_setup`], so a wrong-base run is refused without ever making an
+/// item to anchor here.
 fn anchor_run_branch(
-    repo: &str,
-    run_branch: &str,
+    desk: &str,
+    item: &str,
     cmd: &str,
     base: &str,
     base_explicit: bool,
-) -> Res {
-    let setup = Worktree::ensure_run_branch(repo, run_branch, base).map_err(|e| {
+    scratch: &str,
+) -> Result<(String, String), Box<dyn std::error::Error>> {
+    let (setup, tree) = ensure_item(desk, item, base, scratch).map_err(|e| {
         format!(
-            "{cmd}: could not prepare the run branch {run_branch:?} (base {base:?}): {e}. \
-             The run did not start; resolve the git state (e.g. commit or stash a dirty tree) and retry."
+            "{cmd}: could not prepare the item {item:?} and its tree (base {base:?}), so the run \
+             did not start; resolve what this names (the item, its tree, or where the item is \
+             checked out) and retry: {e}"
         )
     })?;
-    warn_on_run_branch_divergence(cmd, setup, run_branch, base, base_explicit);
-    Ok(())
+    let base_tip = rigger::worktree::branch_tip(desk, item).unwrap_or_default();
+    warn_on_run_branch_divergence(cmd, setup, item, &base_tip, base, base_explicit);
+    Ok((tree, base_tip))
 }
 
 /// One beat of the supervisor (spec 105 LIVENESS): a [`SupervisorBeat`] on the progress stream of
@@ -1002,6 +1046,9 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
     // into it, so it is refused here, before anything is reclaimed, reaped or anchored.
     let scratch = project_scratch_root(&repo, &cfg);
     refuse_unless_one_root(&cwd, &repo, scratch.as_deref(), command)?;
+    // NO START DRIVES THE SHARED RUN BRANCH (spec 164): a repository that still holds it is
+    // refused here, naming the migration, before the store is made or the lock taken.
+    refuse_while_the_shared_run_branch_exists(&repo, command)?;
     let (criteria, text) = load_criteria(parsed.spec.as_deref())?;
     // The run's store is the root's, made where absent, through the one writer resolver
     // ([`store_to_write_with`]): the root check above keeps the run at the root.
@@ -1025,13 +1072,35 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
     if parsed.relaunch_at_login {
         step_record.register_at_login(login_start(), &loc.dir)?;
     }
+    // THE ITEM (spec 164): in a repository this start drives its spec's item, read here from
+    // the spec path alone, so no store opens for it, in the item's own tree under the scratch
+    // root, named for the main checkout. A project with no repository has no item.
+    let item = match scratch.as_deref() {
+        Some(scratch) => {
+            let stem = ledger::spec_stem(parsed.spec.as_deref().unwrap_or(""));
+            let item = ledger::item_branch(&stem);
+            let main = site.project_root()?;
+            let name = rigger::spawn::item_tree_name(&main.to_string_lossy(), &item);
+            Some((scratch, item, format!("{scratch}/{name}")))
+        }
+        None => None,
+    };
     // `--adopt <run>` is checked first of all, before any start effect: an adoption this start
-    // cannot make refuses here, and the record's keeper clears the record as it returns.
+    // cannot make refuses here, and the record's keeper clears the record as it returns. Its
+    // compare reads the item's tree only where that directory is there and git lists a tree at
+    // it; a tree not there, a registration whose directory is gone and a directory git does not
+    // list go to the anchor below, which adds the tree again. The desk's branch bounds no run.
     if let Some(wanted) = &parsed.adopt {
+        let (run_branch, tree) = match &item {
+            Some((_, item, tree)) => (item.as_str(), tree.as_str()),
+            None => ("", ""),
+        };
+        let listed =
+            Path::new(tree).is_dir() && rigger::worktree::listed_at(&repo, tree)?.is_some();
         refuse_an_adoption_it_cannot_make(
             &AdoptionSite {
-                repo: &repo,
-                run_branch: RUN_BRANCH,
+                repo: if listed { tree } else { "" },
+                run_branch,
                 loc: &loc,
                 selection: &selection,
                 site: &site,
@@ -1060,46 +1129,44 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
         scratch.as_deref(),
         &rigger::reap::reap_processes_rooted_under,
     )?;
-    // Anchor + check out the run branch off `--base` (spec 18, criterion 6) BEFORE the
-    // conductor branches any unit worktree off HEAD, so machine-generated units never
-    // branch/merge onto the operator's own branch. The effective base is the `--base` flag,
-    // then the `RIGGER_BASE` env override, then `origin/main`.
-    // Guarded on a real repo, so the repo-less path is untouched.
-    // The run branch's tip commit sha AT THIS ANCHOR (spec 91): resolved right after
-    // `anchor_run_branch` below, before the conductor branches any unit worktree off it -
-    // threaded to `fresh_run_if_requested` so a mint persists the tip the run genuinely
-    // started at. `""` on the repo-less path.
-    let mut base_tip = String::new();
-    // An adopting start is on the run branch already ([`refuse_an_adoption_it_cannot_make`]), so
-    // it checks out and anchors nothing.
-    if !repo.is_empty() && parsed.adopt.is_some() {
-        base_tip = rigger::worktree::branch_tip(&repo, RUN_BRANCH).unwrap_or_default();
-    } else if !repo.is_empty() {
-        let (base, base_explicit) = resolve_run_base(
-            parsed.base.as_deref(),
-            std::env::var("RIGGER_BASE").ok().as_deref(),
-        );
-        // Refuse an obviously-wrong base BEFORE anchoring (spec 18, criterion 7), gating on the
-        // side-effect-free planned anchor so no wrong-base run branch is ever created and the
-        // corrected `--base` retry re-anchors fresh.
-        let planned = Worktree::planned_run_branch_setup(&repo, RUN_BRANCH, &base);
-        // Loop-readiness gate (spec 38, criterion 2): refuse a run with no reachable base (an
-        // unresolvable base AND no HEAD to fall back to) loudly rather than minting a run branch
-        // that branches from nowhere.
-        refuse_when_base_unreachable(&repo, RUN_BRANCH, command, &base, planned)?;
-        refuse_when_base_lacks_spec_paths(&repo, RUN_BRANCH, command, &base, planned, &criteria)?;
-        // The configuration above was read from this checkout's `.rigger`, so refuse an anchor
-        // whose checkout would change it (spec 158), before any branch is created.
-        refuse_when_anchor_changes_configuration(&repo, RUN_BRANCH, command, &base, planned)?;
-        anchor_run_branch(&repo, RUN_BRANCH, command, &base, base_explicit)?;
-        base_tip = rigger::worktree::branch_tip(&repo, RUN_BRANCH).unwrap_or_default();
-    }
-    // The host values every spawn of this run carries, resolved once, after the run-branch
-    // checkout, so the helper copies are the tree's the run drives and its definition pin folds,
-    // and a producer's output is the specs location the project declares. The models offered are
-    // read from the host this run launches, each time it starts; a failed read leaves them
-    // unknown and refuses nothing.
-    let mut spawn_host = super::spawn_host(&cfg.workflow.defaults, Path::new(&repo))?;
+    // ANCHOR THE RUN ON ITS ITEM, in the item's tree (spec 164), BEFORE the conductor branches
+    // any unit worktree, so machine-generated units never branch from or merge onto the
+    // operator's own branch and the desk's `HEAD`, index and files are never written. Every
+    // start in a repository takes this one path, an adopting one included: the item is reused
+    // where it stands, or cut from the effective base (the `--base` flag, then the `RIGGER_BASE`
+    // env override, then `origin/main`), and its tree is adopted or added again. `tree` is the
+    // checkout the run drives and `base_tip` the item's tip commit sha AT THIS ANCHOR (spec 91),
+    // threaded to `fresh_run_if_requested` so a mint persists the tip the run genuinely started
+    // at; both are `""` with no repository.
+    let (tree, base_tip) = match &item {
+        Some((scratch, item, _)) => {
+            let (base, base_explicit) = resolve_run_base(
+                parsed.base.as_deref(),
+                std::env::var("RIGGER_BASE").ok().as_deref(),
+            );
+            // Refuse an obviously-wrong base BEFORE anchoring (spec 18, criterion 7), gating on
+            // the side-effect-free planned anchor so no wrong-base item is ever made and the
+            // corrected `--base` retry anchors fresh.
+            let planned = Worktree::planned_run_branch_setup(&repo, item, &base);
+            // Loop-readiness gate (spec 38, criterion 2): refuse a run with no reachable base (an
+            // unresolvable base AND no HEAD to fall back to) loudly rather than minting an item
+            // that branches from nowhere.
+            refuse_when_base_unreachable(&repo, item, command, &base, planned)?;
+            refuse_when_base_lacks_spec_paths(&repo, item, command, &base, planned, &criteria)?;
+            // The configuration above was read from the desk's `.rigger`, so refuse a new item
+            // cut from a base that holds another (spec 158), before any item is made.
+            refuse_when_anchor_changes_configuration(&repo, command, &base, planned)?;
+            anchor_run_branch(&repo, item, command, &base, base_explicit, scratch)?
+        }
+        None => (String::new(), String::new()),
+    };
+    // The host values every spawn of this run carries, resolved once, after the anchor: the
+    // helper copies are the item's tree's, the ones the run drives, its definition pin folds and
+    // a landing's compare reads, and a producer's output is the specs location the project at
+    // the desk declares. The models offered are read from the host this run launches, each time
+    // it starts; a failed read leaves them unknown and refuses nothing.
+    let mut spawn_host =
+        super::spawn_host(&cfg.workflow.defaults, Path::new(&repo), Path::new(&tree))?;
     spawn_host.offered =
         rigger::claude_models::read(&host, rigger::claude_version::READ_BOUND).ok();
     // Register this instance in the machine-global discovery registry (spec 50, criterion 2).
@@ -1127,9 +1194,8 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
     // RUN-START SWEEPS: leftovers of earlier runs are reclaimed under the step lock, before the
     // conductor adds any unit worktree. The terminal sweep runs ahead of the definition pin, so a
     // run that halts on drift still reclaims its integrated worktrees.
-    let sweep_root = scratch.as_deref().filter(|_| !repo.is_empty());
-    if let Some(root) = sweep_root {
-        sweep_terminal_at_start(&repo, RUN_BRANCH, root, &cfg.workflow, &store);
+    if let Some((root, item, _)) = &item {
+        sweep_terminal_at_start(&repo, item, root, &cfg.workflow, &store);
     }
     // `--fresh`: begin a NEW run before driving, so the conductor's own `ensure_started`
     // adopts this just-minted boundary instead of the (possibly wedged) latest run. See
@@ -1153,7 +1219,7 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
     )?;
     step_record.keep(parsed, &cwd, &loc.dir, &run);
     // The orphan sweep runs behind `--fresh`'s mint, so a superseded run's scratch reads as dead.
-    if let Some(root) = sweep_root {
+    if let Some((root, ..)) = &item {
         reclaim_orphans_at_start(&repo, root, &cfg.workflow, &store, &mut stderr_line);
     }
     let driver = claude_code::Driver {
@@ -1178,26 +1244,26 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
     } else {
         held
     };
-    // The run refuses a linked worktree, so `repo` is the operator checkout the store is rooted at,
-    // and its site the one the run's reads find their repository from, anew for each open.
-    let site = Site::of(Path::new(&repo));
+    // The run refuses a linked worktree, so `repo` is the desk, the operator checkout the store
+    // and the code store are rooted at: the code store follows the desk's `HEAD`. The run's
+    // reads find their repository from the item's tree, anew for each open.
+    let code_store = run_code_store(&Site::of(Path::new(&repo)))?;
+    let site = Site::of(Path::new(&tree));
     let grounder = select_grounder(
         SiteOpens::held(site.anew()),
         &cfg.workflow.defaults.grounder,
     )?;
-    let root = repo.clone();
-    let code_store = run_code_store(&site)?;
-    // The grounding reads compare with the operator checkout the run lands its merges on, named
-    // as every reader names its worktree; a unit's read compares with the unit's own worktree.
+    let root = repo;
+    // The grounding reads compare with the item's tree the run lands its merges in, named as
+    // every reader names its worktree; a unit's read compares with the unit's own worktree.
     let read_graph = ReadGraph::held(&graph, &site)?;
-    // Both starts above leave the checkout on the run branch: the anchor checks it out, and an
-    // adoption is refused anywhere else.
-    let run_branch = (!repo.is_empty()).then(|| RUN_BRANCH.to_string());
+    // The anchor above left the item checked out in its tree, the checkout the run drives.
+    let run_branch = item.map(|(_, item, _)| item);
     let deps = Deps {
         store: &store,
         driver: &held,
         gates: &ExecRunner,
-        repo,
+        repo: tree,
         run_branch,
         grounder: Some(grounder.as_ref()),
         graph: Some(&graph),
@@ -1319,7 +1385,7 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
             )
             .0
         });
-    print_run_state(&rs, RUN_BRANCH, &release_base);
+    print_run_state(&rs, deps.run_branch.as_deref(), &release_base);
     if let Some(line) = halted_line(&rs) {
         println!("{line}");
     }
@@ -1520,9 +1586,10 @@ fn fresh_run_if_requested(
     )
 }
 
-/// Where an adopting start reads what it refuses on: the checkout `repo` (`""` for none), the
-/// branch `run_branch` that checkout must be on, and the run store at `loc` under `selection`, its
-/// identity read from `site`.
+/// Where an adopting start reads what it refuses on: the item's tree `repo` (`""` where there is
+/// none to read: no repository, a tree not there, a directory git lists no tree at), the item
+/// `run_branch` that tree must be on, and the run store at `loc` under `selection`, its identity
+/// read from `site`.
 struct AdoptionSite<'a> {
     repo: &'a str,
     run_branch: &'a str,
@@ -1532,11 +1599,11 @@ struct AdoptionSite<'a> {
 }
 
 /// THE ADOPTION IS CHECKED FIRST OF ALL: refuse a `command` start with `--adopt <wanted>`, before
-/// it closes a launch, checks out a branch or sweeps a worktree, when it cannot adopt that run as
-/// it stands: a checkout off the run branch (another branch or a detached HEAD, never checked out
-/// or recreated here), a start that would adopt another run or mint one
-/// ([`refuse_unless_adopting`]), or a run already done. It reads the run store as the run opens it
-/// later and writes nothing.
+/// it closes a launch, makes an item or a tree or sweeps a worktree, when it cannot adopt that run
+/// as it stands: the item's tree off the item (another branch or a detached HEAD, never switched
+/// back here), a start that would adopt another run or mint one ([`refuse_unless_adopting`]), or
+/// a run already done. The desk's own branch bounds nothing. It reads the run store as the run
+/// opens it later and writes nothing.
 fn refuse_an_adoption_it_cannot_make(
     at: &AdoptionSite,
     criteria: &[String],
@@ -1545,23 +1612,23 @@ fn refuse_an_adoption_it_cannot_make(
     command: &str,
 ) -> Res {
     if !at.repo.is_empty() {
-        let on = rigger::worktree::current_branch(at.repo).map_err(|e| {
+        let (tree, item) = (at.repo, at.run_branch);
+        let on = rigger::worktree::current_branch(tree).map_err(|e| {
             format!(
-                "{command}: --adopt {wanted}: read the branch the checkout is on, so it refuses \
-                 and changed nothing: {}",
+                "{command}: --adopt {wanted}: could not read what the item's tree {tree} is on, \
+                 so it refuses and changed nothing: {}",
                 e.0
             )
         })?;
-        if on.as_deref() != Some(at.run_branch) {
+        if on.as_deref() != Some(item) {
             let on = on.map_or_else(
                 || "a detached HEAD".to_string(),
                 |b| format!("branch {b:?}"),
             );
             return Err(format!(
-                "{command}: --adopt {wanted}: the checkout is on {on}, not the run branch \
-                 {run_branch:?}, so it refuses and changed nothing; check out {run_branch:?} and \
-                 start it again",
-                run_branch = at.run_branch,
+                "{command}: --adopt {wanted}: the item's tree {tree} is on {on}, not the item \
+                 {item:?}, so it refuses and changed nothing; switch that tree back to the item \
+                 (`git -C {tree} switch {item}`) and start it again"
             )
             .into());
         }
@@ -2209,7 +2276,7 @@ fn fold_recorded_result(
     }
 }
 
-fn print_run_state(rs: &RunState, run_branch: &str, base: &str) {
+fn print_run_state(rs: &RunState, run_branch: Option<&str>, base: &str) {
     println!("run state:");
     for (name, u) in &rs.units {
         println!("  {:<20} {}", name, u.status.as_str());
@@ -2222,8 +2289,9 @@ fn print_run_state(rs: &RunState, run_branch: &str, base: &str) {
     // The ready-to-release handoff (spec 38, criterion 3): on a DONE run, surface the run
     // branch, the release-target base, the integrated-unit count, and the exact PR command
     // the human runs to open the release PR - the same one-authority render `rigger status`
-    // shows. The loop STOPS here: it surfaces the handoff, it never merges to the base.
-    if let Some(rr) = rs.release_ready(run_branch, base) {
+    // shows. The loop STOPS here: it surfaces the handoff, it never merges to the base. A run
+    // with no repository has no run branch (`None`), so it has nothing to hand over.
+    if let Some(rr) = run_branch.and_then(|branch| rs.release_ready(branch, base)) {
         for line in rr.lines() {
             println!("{line}");
         }
@@ -2664,21 +2732,24 @@ mod tests {
         }
     }
 
-    /// Each reader handed the branch `item-x` names `item-x` where it named the run branch:
-    /// `anchor_run_branch` leaves the checkout on `item-x` with no `rigger-run` branch made, and
-    /// an adoption from a checkout on a `rigger-run` branch refuses, naming `"item-x"` as the run
-    /// branch, and leaves the checkout where it was.
+    /// Each reader handed the item `item-x` names `item-x`: `anchor_run_branch` puts `item-x` in
+    /// its `item_tree_name` tree under the scratch root it is handed and answers that tree, the
+    /// desk's branch as before and no `rigger-run` branch made; and an adoption handed a tree on a
+    /// `rigger-run` branch refuses, naming that tree, what it is on and the item `"item-x"`, and
+    /// leaves the tree where it was.
     #[test]
     fn the_readers_name_the_branch_they_are_handed() {
-        type Reader = fn(&str, &str) -> Res;
-        let anchor: Reader =
-            |repo, run_branch| anchor_run_branch(repo, run_branch, "rigger run", "HEAD", false);
-        let adopt: Reader = |repo, run_branch| {
-            let dir = Path::new(repo);
+        type Reader = fn(&str, &str, &str) -> Result<String, Box<dyn std::error::Error>>;
+        let anchor: Reader = |repo, item, scratch| {
+            anchor_run_branch(repo, item, "rigger run", "HEAD", false, scratch)
+                .map(|(tree, _)| tree)
+        };
+        let adopt: Reader = |tree, item, _| {
+            let dir = Path::new(tree);
             refuse_an_adoption_it_cannot_make(
                 &AdoptionSite {
-                    repo,
-                    run_branch,
+                    repo: tree,
+                    run_branch: item,
                     loc: &StoreLocation::at(dir.join(".rigger")),
                     selection: &StoreSelection::Sqlite,
                     site: &Site::of(dir),
@@ -2688,13 +2759,14 @@ mod tests {
                 "run-1",
                 "rigger run",
             )
+            .map(|()| String::new())
         };
         for (reader, checkout, read, want) in [
             (
                 "anchor_run_branch",
                 None,
                 anchor,
-                (Ok(()), Some("item-x"), false),
+                (Ok("{own}"), Some("item-x"), false),
             ),
             (
                 "refuse_an_adoption_it_cannot_make",
@@ -2702,31 +2774,43 @@ mod tests {
                 adopt,
                 (
                     Err(
-                        "rigger run: --adopt run-1: the checkout is on branch \"rigger-run\", not \
-                         the run branch \"item-x\", so it refuses and changed nothing; check out \
-                         \"item-x\" and start it again",
+                        "rigger run: --adopt run-1: the item's tree {desk} is on branch \
+                         \"rigger-run\", not the item \"item-x\", so it refuses and changed \
+                         nothing; switch that tree back to the item (`git -C {desk} switch \
+                         item-x`) and start it again",
                     ),
-                    Some("rigger-run"),
+                    None,
                     true,
                 ),
             ),
         ] {
             let dir = crate::test_support::temp_git_project_with_commit();
             let repo = dir.path().to_str().unwrap();
+            let scratch = tempfile::tempdir().unwrap();
+            let own = crate::test_support::item_tree(dir.path(), scratch.path(), "item-x");
+            let own = own.to_str().unwrap();
+            let scratch = scratch.path().to_str().unwrap();
             if let Some(branch) = checkout {
                 crate::test_support::git_ok(dir.path(), &["checkout", "-q", "-b", branch]);
             }
-            let got = read(repo, "item-x").map_err(|e| e.to_string());
-            let on = rigger::worktree::current_branch(repo).unwrap();
-            let (result, branch, run_branch_made) = want;
+            let before = rigger::worktree::current_branch(repo).unwrap();
+            let got = read(repo, "item-x", scratch).map_err(|e| e.to_string());
+            let (result, in_its_tree, run_branch_made) = want;
+            let spelled = |line: &str| line.replace("{own}", own).replace("{desk}", repo);
             assert_eq!(
-                (got, on, rigger::worktree::branch_exists(repo, RUN_BRANCH)),
                 (
-                    result.map_err(str::to_string),
-                    branch.map(str::to_string),
+                    got,
+                    rigger::worktree::current_branch(repo).unwrap(),
+                    rigger::worktree::current_branch(own).ok().flatten(),
+                    rigger::worktree::branch_exists(repo, RUN_BRANCH)
+                ),
+                (
+                    result.map(spelled).map_err(spelled),
+                    before,
+                    in_its_tree.map(str::to_string),
                     run_branch_made
                 ),
-                "{reader}: handed item-x, it names item-x as the run branch"
+                "{reader}: handed item-x, it names item-x, the desk's branch as before"
             );
         }
     }

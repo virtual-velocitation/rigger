@@ -1,8 +1,16 @@
-//! Item-reap fixtures (spec 163): the run `rigger reset --runs` judges an item by, and the lines
-//! it gives when it deletes one and when it keeps one.
+//! Item fixtures (specs 163 and 164): the directory an item's tree lies in, the run `rigger reset
+//! --runs` judges an item by, and the lines it gives when it deletes one and when it keeps one.
+
+use std::path::{Path, PathBuf};
 
 use super::ev;
 use rigger::eventstore::Event;
+
+/// The directory a start at the desk `root` drives `item` in under its scratch root `scratch`:
+/// the tree [`rigger::spawn::item_tree_name`] names for the desk's physical path.
+pub fn item_tree(root: &Path, scratch: &Path, item: &str) -> PathBuf {
+    scratch.join(rigger::spawn::item_tree_name(&super::physical(root), item))
+}
 
 /// Run `run` of the spec at `spec` (empty for a spec-less run), started on `base` as the
 /// conductor mints it (no base recorded when `base` is empty), with its one unit `u1` started,

@@ -58,7 +58,7 @@ fn a_run_reclaims_an_integrated_units_worktree_only_under_its_scratch_root_loggi
         let dir = temp_git_project_with_commit();
         let root = dir.path();
         write_workflow_fixture(root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
-        git_ok(root, &["branch", "rigger-run"]);
+        git_ok(root, &["branch", common::cli::NO_SPEC_ITEM]);
         let scratch = tempfile::tempdir().unwrap();
         let scratch = scratch.path().canonicalize().unwrap();
         let outside = tempfile::tempdir().unwrap();
@@ -77,7 +77,7 @@ fn a_run_reclaims_an_integrated_units_worktree_only_under_its_scratch_root_loggi
                 settled,
                 "-b",
                 "rigger/u/settled",
-                "rigger-run",
+                common::cli::NO_SPEC_ITEM,
             ],
         );
         // Work committed on the branch, so the run's sweep of merged worktrees leaves the

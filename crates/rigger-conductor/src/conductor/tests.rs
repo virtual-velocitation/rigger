@@ -36196,7 +36196,10 @@ fn a_lifecycle_git_fault_halts_with_no_lesson_and_holds_the_run() {
             "a worktree git marks `locked` is registered at",
         ),
         (Step::Discard, "branch -D"),
-        (Step::SeedBranch, "branch rigger/postmerge/unit-a-0"),
+        (
+            Step::SeedBranch,
+            "branch --no-track rigger/postmerge/unit-a-0",
+        ),
         (Step::Checkpoint, "add -A"),
         (Step::Land, "merge --ff-only"),
         (Step::BranchReset, "reset --hard"),

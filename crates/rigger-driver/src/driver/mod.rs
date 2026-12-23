@@ -389,7 +389,8 @@ pub(crate) fn system_prompt_file(
 ///   stream-json host the spawn's own settings with the hooks bound to it already merged
 ///   ([`hooks::install_spawn_hooks`]), the cli host the spawn's own settings alone;
 /// - `--agents` defines the `lookup` and `verify` fan-out helpers `host` carries
-///   ([`hooks::helper_agents_json`]): the operator's copy of each where the checkout holds one.
+///   ([`hooks::helper_agents_json`]): the operator's copy of each where the checkout the
+///   command resolved them in holds one, its item's tree for a `rigger run`.
 ///
 /// Fails when `settings_json` is not a JSON object the session settings can merge into, or a
 /// helper `host` carries does not parse.

@@ -119,16 +119,19 @@ const DASH_ATTEMPT_FILE: &str = "dash.attempt";
 /// and machine moves instead of tracking the volatile directory basename.
 const PROJECT_ID_FILE: &str = "project.id";
 
-/// The run branch `rigger run` accumulates a run on: every unit worktree is branched from it
-/// and every approved unit is merged back into it.
+/// The shared branch every run drove in the operator's checkout before a run drove its spec's
+/// own item ([`ledger::item_branch`]) in a tree of its own. No start drives it, and a start
+/// refuses while it exists ([`refuse_while_the_shared_run_branch_exists`]). It is still the
+/// branch `rigger status` and the dashboard name in their release-ready lines, `rigger watch`
+/// reads the CI of, and the run-start orphan sweep and `rigger reset --runs` read a unit branch's
+/// landing on.
 const RUN_BRANCH: &str = "rigger-run";
 
-/// The default ref the run branch is anchored to when `rigger run` is not given `--base`,
-/// and ONLY when the run branch does not exist yet - once [`RUN_BRANCH`] exists it is
-/// reused as the run's anchor and the base is not consulted (see
-/// [`Worktree::ensure_run_branch`]). If this default does not resolve (a repo with no
-/// remote, a `master`-default repo, or a pre-fetch clone) the run branch is created off
-/// the current HEAD instead, so isolation is still established.
+/// The default ref a run's item is cut from when `rigger run` is not given `--base`, and ONLY
+/// when the item does not exist yet - once the item exists it is reused as the run's anchor and
+/// the base is not consulted (see [`Worktree::planned_run_branch_setup`]). If this default does
+/// not resolve (a repo with no remote, a `master`-default repo, or a pre-fetch clone) the item is
+/// cut from the current HEAD instead, so isolation is still established.
 const DEFAULT_BASE_REF: &str = "origin/main";
 
 /// Where `rigger docs` writes the rendered handbook discipline chapter, relative to the
@@ -2483,6 +2486,27 @@ fn with_project_store<T>(
     Ok(Some(read(&store)?))
 }
 
+/// A START REFUSES WHILE THE SHARED RUN BRANCH EXISTS (spec 164): every run once drove
+/// [`RUN_BRANCH`] in the operator's checkout and a run now drives its spec's item in a tree of
+/// its own, so a `command` start in `repo` (`""` for none, which has no branch to refuse on)
+/// refuses while that branch is there: its run may still be live under the binary that started
+/// it, and no item holds the work it integrated. The refusal names the migration. It only reads,
+/// and runs before the step lock, so a start it refuses leaves no item, no record and no store.
+fn refuse_while_the_shared_run_branch_exists(repo: &str, command: &str) -> Res {
+    if repo.is_empty() || !rigger::worktree::branch_exists(repo, RUN_BRANCH) {
+        return Ok(());
+    }
+    Err(format!(
+        "{command}: the shared run branch {RUN_BRANCH:?} still exists, and a run now drives its \
+         spec's own item branch in a tree of its own. Finish its run with the binary that started \
+         it, or merge {RUN_BRANCH} into the base keeping its commits (never a squash, so its \
+         integrated work and the tip its run started at stay in the new item's history); then put \
+         this checkout on the base and delete it (`git branch -D {RUN_BRANCH}`). Nothing was \
+         started."
+    )
+    .into())
+}
+
 /// Loop-readiness gate for run-branch basing (spec 38, criterion 2): REFUSE a run that has NO
 /// REACHABLE BASE - no configured base that resolves AND no HEAD commit to fall back to - so the
 /// run branch would "branch from nowhere" (an orphan history a pull request cannot apply to).
@@ -2493,11 +2517,12 @@ fn with_project_store<T>(
 /// HEAD ALSO does not resolve - a genuinely empty / unborn-HEAD repo. When the configured base
 /// does not resolve but the current HEAD IS a real commit, the HEAD fallback anchors the run
 /// branch on the operator's own branch: a REACHABLE base the run branch descends from, so a PR
-/// still applies. That case proceeds (and [`warn_on_run_branch_divergence`] advises it) - the
-/// worktree contract (`ensure_run_branch_creates_off_head_when_base_unresolvable`) depends on
-/// it. A would-be [`RunBranchSetup::CreatedFromBase`] has a resolvable base and proceeds; a
-/// would-be [`RunBranchSetup::Reused`] means the run already exists (its base was vetted at
-/// creation), so it is NEVER refused - re-refusing on resume-by-replay would wedge a live run.
+/// still applies. That case proceeds (and [`warn_on_run_branch_divergence`] advises it): the
+/// run still gets a branch of its own, cut from HEAD
+/// ([`Worktree::planned_run_branch_setup`]). A would-be [`RunBranchSetup::CreatedFromBase`] has
+/// a resolvable base and proceeds; a would-be [`RunBranchSetup::Reused`] means the run already
+/// exists (its base was vetted at creation), so it is NEVER refused - re-refusing on
+/// resume-by-replay would wedge a live run.
 ///
 /// Gates on the side-effect-free PLANNED anchor and a read-only HEAD probe, so a refused run
 /// creates no branch: the operator who commits a base (or passes a reachable `--base`) and
@@ -2596,37 +2621,34 @@ fn refuse_when_base_lacks_spec_paths(
     Ok(())
 }
 
-/// Before a run anchors, REFUSE an anchor whose checkout would change the project's
-/// [`RIGGER_DIR`]: the run read its configuration, its store and its project id from the
-/// checkout's `.rigger` before the anchor, so an anchored commit holding another `.rigger` would
-/// drive that tree with this one's configuration. The commit the anchor checks out is
-/// `refs/heads/<run_branch>` for a would-be [`RunBranchSetup::Reused`] and `base` for a would-be
-/// [`RunBranchSetup::CreatedFromBase`]; a would-be [`RunBranchSetup::CreatedFromHead`] checks out
-/// `HEAD` itself, so it is never refused. The project is the repository's root, so its `.rigger`
+/// Before a run anchors, REFUSE an anchor that would cut a new item from a base whose
+/// [`RIGGER_DIR`] is not `HEAD`'s: the run read its configuration, its store and its project id
+/// from the desk's `.rigger` before the anchor, so an item cut from a commit holding another
+/// `.rigger` would drive that tree with this one's configuration. Only a would-be
+/// [`RunBranchSetup::CreatedFromBase`] is compared, `HEAD` against `base`. A would-be
+/// [`RunBranchSetup::CreatedFromHead`] cuts the item from `HEAD` itself, and a would-be
+/// [`RunBranchSetup::Reused`] item differs from the desk's `HEAD` by every definition edit a unit
+/// landed on it, so neither is refused. The project is the repository's root, so its `.rigger`
 /// is each commit's top-level entry, compared by object id ([`rigger::worktree::object_id`]):
 /// no `.rigger` tracked (an untracked one, an unborn `HEAD`) is an answer, equal to itself and
-/// unequal to a tracked one, and a git read that fails refuses. Where the two agree, the checkout
-/// changes no `.rigger` path, so the run drives the bytes it read, uncommitted and untracked edits
-/// included.
+/// unequal to a tracked one, and a git read that fails refuses.
 ///
 /// Gates on the side-effect-free PLANNED anchor and read-only object reads, like
 /// [`refuse_when_base_unreachable`] and [`refuse_when_base_lacks_spec_paths`], so a refused run
-/// creates no branch and checks nothing out, and a retry reads the checkout afresh. `cmd` labels
-/// the command in the refusal.
+/// creates no branch and no tree, and a retry reads the desk afresh. `cmd` labels the command in
+/// the refusal.
 fn refuse_when_anchor_changes_configuration(
     repo: &str,
-    run_branch: &str,
     cmd: &str,
     base: &str,
     setup: RunBranchSetup,
 ) -> Res {
-    let (anchored, named) = match setup {
-        RunBranchSetup::Reused => (format!("refs/heads/{run_branch}"), run_branch),
-        RunBranchSetup::CreatedFromBase => (base.to_string(), base),
-        RunBranchSetup::CreatedFromHead => return Ok(()),
-    };
+    if !matches!(setup, RunBranchSetup::CreatedFromBase) {
+        return Ok(());
+    }
+    let named = base;
     let tree = |commit: &str| rigger::worktree::object_id(repo, &format!("{commit}:{RIGGER_DIR}"));
-    if tree("HEAD")? == tree(&anchored)? {
+    if tree("HEAD")? == tree(named)? {
         return Ok(());
     }
     Err(format!(
@@ -3422,7 +3444,7 @@ fn materialize_config_at_rev(
     let loaded = config_store::load(checkout_str)
         .map_err(|e| format!("rigger replay: candidate config at {rev:?} is invalid: {e}"))
         .and_then(|cfg| {
-            let host = spawn_host(&cfg.workflow.defaults, &checkout)
+            let host = spawn_host(&cfg.workflow.defaults, &checkout, &checkout)
                 .map_err(|e| format!("rigger replay: candidate helpers at {rev:?}: {e}"))?;
             definition_hash(checkout_str, &host.helpers)
                 .map(|def| (cfg, def, host))
@@ -5553,16 +5575,18 @@ fn declared_specs_location(root: &Path) -> Result<String, Box<dyn std::error::Er
     Ok(format!("{}/", parts.join("/")))
 }
 
-/// The host values every spawn of one command in the project at `root` carries, as
-/// [`hooks::resolve_spawn_host`] resolves them, leaving [`conductor::SpawnHost::offered`] for
-/// `rigger run` to set; its producer output the project's [`declared_specs_location`]. Fails as
-/// either does.
+/// The host values every spawn of one command carries, as [`hooks::resolve_spawn_host`] resolves
+/// them at `tree`, the checkout whose helper copies the command's spawns are defined from,
+/// leaving [`conductor::SpawnHost::offered`] for `rigger run` to set; its producer output the
+/// [`declared_specs_location`] of the project at `desk`. A run hands its item's tree apart from
+/// the desk its project lies at; a command with one root hands it twice. Fails as either does.
 fn spawn_host(
     defaults: &config::Defaults,
-    root: &Path,
+    desk: &Path,
+    tree: &Path,
 ) -> Result<conductor::SpawnHost, Box<dyn std::error::Error>> {
-    let output = declared_specs_location(root)?;
-    Ok(hooks::resolve_spawn_host(defaults, root, &output)?)
+    let output = declared_specs_location(desk)?;
+    Ok(hooks::resolve_spawn_host(defaults, tree, &output)?)
 }
 
 /// The `rigger setup` failure for a project file at `path` it could not read: the path, then
@@ -10769,7 +10793,7 @@ mod tests {
             .unwrap();
             let pinned = || {
                 let cfg = config_store::load(repo).unwrap();
-                let host = spawn_host(&cfg.workflow.defaults, root).unwrap();
+                let host = spawn_host(&cfg.workflow.defaults, root, root).unwrap();
                 definition_hash(repo, &host.helpers).unwrap()
             };
             at_rev(root);
@@ -11865,7 +11889,7 @@ mod tests {
                 )
             });
             assert_eq!(
-                spawn_host(&config::Defaults::default(), root)
+                spawn_host(&config::Defaults::default(), root, root)
                     .map(|host| host.producer_output)
                     .map_err(|e| e.to_string()),
                 expected,

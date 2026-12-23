@@ -830,10 +830,10 @@ impl rigger_domain::code_view::OpenCodeView for SiteOpens<Site> {
     }
 }
 
-/// The code store the conductor advances after each merge a run at `site` lands; `site` is the
-/// operator checkout's, since a run refuses a linked worktree. None for a project with no
-/// repository, where no merge lands, and in a build with no extractor; an error when git refuses
-/// inside a repository.
+/// The code store the conductor asks to advance after each merge a run lands; `site` is the
+/// desk's, the operator checkout the run started in, whose `HEAD` the store follows. None for a
+/// project with no repository, where no merge lands, and in a build with no extractor; an error
+/// when git refuses inside a repository.
 #[cfg(feature = "symbols")]
 pub(crate) fn run_code_store(site: &Site) -> Result<Option<Box<dyn AdvanceCodeStore>>, String> {
     Ok(site.repository()?.map(|checkout| {

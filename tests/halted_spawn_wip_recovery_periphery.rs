@@ -523,19 +523,25 @@ fn a_resumed_reviewed_units_real_crash_frozen_merge_conflict_reaches_the_idempot
          adjudicator launched, so the conflict-handling path ran rather than a fallback"
     );
     assert_eq!(
-        git_out(root, &["show", "rigger-run:shared.rs"]),
+        git_out(
+            root,
+            &["show", &format!("{}:shared.rs", common::cli::NO_SPEC_ITEM)]
+        ),
         "REGENERATED",
-        "the run branch carries the regeneration, not a discarded or half-merged tree"
+        "the item carries the regeneration, not a discarded or half-merged tree"
     );
     assert_eq!(
-        git_out(root, &["log", "--pretty=%P", "-1", "rigger-run"])
-            .split_whitespace()
-            .count(),
+        git_out(
+            root,
+            &["log", "--pretty=%P", "-1", common::cli::NO_SPEC_ITEM]
+        )
+        .split_whitespace()
+        .count(),
         2,
-        "the run branch's tip is the regenerate-and-merge commit, with two parents"
+        "the item's tip is the regenerate-and-merge commit, with two parents"
     );
     assert!(
-        !git_out(root, &["log", "--pretty=%s", "rigger-run"]).contains("wip(s):"),
+        !git_out(root, &["log", "--pretty=%s", common::cli::NO_SPEC_ITEM]).contains("wip(s):"),
         "the capture skipped the conflicted tree: no recovery commit"
     );
 }
