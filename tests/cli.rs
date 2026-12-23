@@ -14957,7 +14957,9 @@ struct ItemStart {
 /// `HEAD`, saying so, when the base it is handed does not resolve. The start refuses while the
 /// shared `rigger-run` exists, while the item is checked out anywhere but its tree, and, adopting,
 /// while that tree is off the item or git cannot read what it is on, each refusal leaving every
-/// branch, every tree and the desk as it found them.
+/// branch, every tree and the desk as it found them. It refuses too, before it makes any item, an
+/// item name git cannot hold apart (spec 165): a spec path that stems to nothing, an item `git
+/// check-ref-format` refuses, and an item differing from an existing one only in case.
 #[test]
 fn a_start_drives_its_run_in_the_items_tree() {
     use ItemStartEnds::{AtTheGrounder, AtTheGrounderSaying, Lands, Refused, RefusedThenGitSays};
@@ -14989,6 +14991,17 @@ fn a_start_drives_its_run_in_the_items_tree() {
         record: Some(String::new()),
         ..before
     };
+    /// [`FOO_SPEC`] copied to `spec` on the desk.
+    fn copy_the_spec_to(desk: &ItemDesk, spec: &str) {
+        std::fs::copy(desk.root().join(FOO_SPEC), desk.root().join(spec)).unwrap();
+    }
+    /// The end of a name refusal that tells the operator to rename the spec.
+    const RENAME: &str = "so it refuses and made no item; rename the spec, and if a run recorded \
+                          this path, start the renamed spec with `--fresh`";
+    /// The refusal of an item git cannot hold as a branch name.
+    fn unholdable(item: &str) -> String {
+        format!("rigger run: git cannot hold the item {item:?} as a branch name, {RENAME}")
+    }
     let remove_the_tree: fn(&ItemDesk) =
         |desk| drop(desk.git(&["worktree", "remove", &desk.tree(FOO_ITEM)]));
     let delete_the_tree: fn(&ItemDesk) =
@@ -15021,7 +15034,7 @@ fn a_start_drives_its_run_in_the_items_tree() {
              tree, or where the item is checked out) and retry: {why}"
         )
     }
-    let rows: [(&str, bool, &[ItemStart]); 10] = [
+    let rows: [(&str, bool, &[ItemStart]); 14] = [
         (
             "(1) a --fresh run lands its unit on the item, the desk as before",
             true,
@@ -15253,6 +15266,63 @@ fn a_start_drives_its_run_in_the_items_tree() {
                         .with_item_in_its_tree(desk, FOO_ITEM, &desk.commit("HEAD"))
                         .with_a_run_begun(desk)
                 },
+            }],
+        ),
+        (
+            "(11) a spec whose item holds `..`",
+            false,
+            &[ItemStart {
+                before: |desk| copy_the_spec_to(desk, "specs/a..b.md"),
+                args: |_| args(&["run", "specs/a..b.md"]),
+                ends: Refused(|_| unholdable("rigger/item/a..b")),
+                leaves: only_the_lock,
+            }],
+        ),
+        (
+            "(12) a spec whose item ends `.lock`",
+            false,
+            &[ItemStart {
+                before: |desk| copy_the_spec_to(desk, "specs/x.lock.md"),
+                args: |_| args(&["run", "specs/x.lock.md"]),
+                ends: Refused(|_| unholdable("rigger/item/x.lock")),
+                leaves: only_the_lock,
+            }],
+        ),
+        (
+            "(13) a spec whose item differs from an existing item only in case",
+            false,
+            &[ItemStart {
+                before: |desk| {
+                    copy_the_spec_to(desk, "specs/Foo.md");
+                    desk.git(&["branch", "--no-track", FOO_ITEM, "origin/main"]);
+                },
+                args: |_| args(&["run", "specs/Foo.md"]),
+                ends: Refused(|_| {
+                    format!(
+                        "rigger run: the item \"rigger/item/Foo\" differs only in case from the \
+                         existing item {FOO_ITEM:?}, which a case-insensitive filesystem stores \
+                         as one, so it refuses and made no item; this start stays refused while \
+                         {FOO_ITEM:?} exists: `rigger reset --runs` deletes it once it has \
+                         landed, and `git worktree remove` of its tree, then `git branch -D \
+                         {FOO_ITEM}`, delete it once its work is held elsewhere"
+                    )
+                }),
+                leaves: only_the_lock,
+            }],
+        ),
+        (
+            "(14) a spec whose path stems to nothing",
+            false,
+            &[ItemStart {
+                before: |desk| copy_the_spec_to(desk, "specs/---.md"),
+                args: |_| args(&["run", "specs/---.md"]),
+                ends: Refused(|_| {
+                    format!(
+                        "rigger run: the spec \"specs/---.md\" leaves no name for its item \
+                         branch, {RENAME}"
+                    )
+                }),
+                leaves: only_the_lock,
             }],
         ),
     ];
