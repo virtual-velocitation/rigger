@@ -13671,6 +13671,17 @@ mod tests {
                 ]),
             ),
             (
+                "a file in an ignored directory, listed by its own path",
+                |root| {
+                    std::fs::create_dir(root.join("kept")).unwrap();
+                    std::fs::write(root.join("kept/x.md"), "ignored\n").unwrap();
+                    std::fs::write(root.join(".git/info/exclude"), "kept\n").unwrap();
+                    None
+                },
+                &[":(glob)kept/*.md"],
+                Lists(&[("kept/x.md", true, Some("HEAD:twin/ignored.md"))]),
+            ),
+            (
                 "a deleted tracked file, the one path listed",
                 |root| {
                     std::fs::remove_file(root.join("d/gone.md")).unwrap();
