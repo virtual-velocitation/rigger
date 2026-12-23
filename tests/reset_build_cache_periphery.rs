@@ -662,7 +662,7 @@ fn a_run_whose_deferred_gate_guard_probe_fails_halts_naming_the_guard_and_the_ne
     let root = project.path();
     write_workflow_fixture(root, &DEFERRED_GATE_WORKFLOW);
     let scratch = tempfile::tempdir().expect("tempdir for the scratch root");
-    let ran = common::cli::item_tree(root, scratch.path(), common::cli::NO_SPEC_ITEM)
+    let ran = common::fixtures::item_tree(root, scratch.path(), common::cli::NO_SPEC_ITEM)
         .join(DEFERRED_GATE_RAN);
     let guard = scratch.path().join(CACHE_GUARD);
     std::fs::create_dir_all(&guard).unwrap();

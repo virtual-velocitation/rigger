@@ -2787,15 +2787,13 @@ mod tests {
             let dir = crate::test_support::temp_git_project_with_commit();
             let repo = dir.path().to_str().unwrap();
             let scratch = tempfile::tempdir().unwrap();
+            let own = crate::test_support::item_tree(dir.path(), scratch.path(), "item-x");
+            let own = own.to_str().unwrap();
             let scratch = scratch.path().to_str().unwrap();
             if let Some(branch) = checkout {
                 crate::test_support::git_ok(dir.path(), &["checkout", "-q", "-b", branch]);
             }
             let before = rigger::worktree::current_branch(repo).unwrap();
-            let own = format!(
-                "{scratch}/{}",
-                rigger::spawn::item_tree_name(&crate::test_support::physical(dir.path()), "item-x")
-            );
             let got = read(repo, "item-x", scratch).map_err(|e| e.to_string());
             let (result, in_its_tree, run_branch_made) = want;
             let spelled = |line: &str| line.replace("{own}", &own).replace("{desk}", repo);

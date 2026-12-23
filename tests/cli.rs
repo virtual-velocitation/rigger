@@ -3711,7 +3711,7 @@ stages:
     ;;
 "#,
         lane_0_ran = lane_0_ran.display(),
-        tree = common::cli::item_tree(root, &scratch, NO_SPEC_ITEM).display(),
+        tree = common::fixtures::item_tree(root, &scratch, NO_SPEC_ITEM).display(),
     );
 
     let (out, err, ok, _fake) = run_on_arms(root, &["run"], &scratch, &arms);
@@ -4124,7 +4124,7 @@ fn run_carries_each_launchs_write_guard_and_stop_failure_hooks() {
         let cwd = std::fs::read_to_string(fake.path().join("bin/cwd")).unwrap();
         let session_cwd = PathBuf::from(cwd.trim_end());
         let checkout = if row.repository {
-            common::cli::item_tree(&root, &scratch, NO_SPEC_ITEM)
+            common::fixtures::item_tree(&root, &scratch, NO_SPEC_ITEM)
         } else {
             root.clone()
         };
@@ -4380,7 +4380,7 @@ fn a_session_fires_its_injected_stop_failure_hook_and_the_launch_closes_under_th
         assert_eq!(
             session_cwd,
             row.worktree.map_or_else(
-                || common::cli::item_tree(&root, &scratch_root, NO_SPEC_ITEM),
+                || common::fixtures::item_tree(&root, &scratch_root, NO_SPEC_ITEM),
                 |wt| scratch_root.join(wt)
             ),
             "{name}: the session's working directory"
@@ -8323,7 +8323,7 @@ fn every_launch_of_a_run_defines_the_helpers_from_the_items_copies() {
         let staged = tempfile::tempdir().unwrap();
         write_helper_copies(staged.path(), mid_run);
         let scratch = tempfile::tempdir().unwrap();
-        let tree = common::cli::item_tree(root, scratch.path(), NO_SPEC_ITEM);
+        let tree = common::fixtures::item_tree(root, scratch.path(), NO_SPEC_ITEM);
         let arms = format!(
             r#"  *)
 {RECORD_EACH_LAUNCH}    if [ -e .claude/agents ]; then : > "$here/worktree-holds-copies"; fi
@@ -11801,7 +11801,7 @@ stages:
     // (same command, same tree digest) and never run the command a second time at all - never
     // exercising the arm this test targets. A real divergence gives the merged tree its own
     // distinct digest, forcing the post-merge re-gate to run for real.
-    let tree = common::cli::item_tree(root, &common::default_scratch_root(root), NO_SPEC_ITEM);
+    let tree = common::fixtures::item_tree(root, &common::default_scratch_root(root), NO_SPEC_ITEM);
     std::fs::write(tree.join("base-advanced.txt"), "unrelated base commit\n").unwrap();
     git_ok(&tree, &["add", "base-advanced.txt"]);
     git_ok(&tree, &["commit", "-q", "-m", "unrelated base advance"]);
@@ -11902,7 +11902,7 @@ fn run_speculation_stamps_a_real_failed_sha_after_the_post_merge_re_gates_own_de
     // at all. Phase A completes both candidates' implementer spawns before Phase B evaluates
     // either one, so this advance is already in place by the time candidate 0 reaches its
     // merge.
-    let tree = common::cli::item_tree(root, &common::default_scratch_root(root), NO_SPEC_ITEM);
+    let tree = common::fixtures::item_tree(root, &common::default_scratch_root(root), NO_SPEC_ITEM);
     let tree_str = tree.to_str().unwrap();
     let lane0_marker = root.join("spec-lane0-implemented-marker");
     let lane0_marker_str = lane0_marker.to_str().unwrap();
@@ -14155,7 +14155,7 @@ fn a_resolver_round_ending_on_an_error_is_spent_and_a_restart_answers_it_from_th
     );
     assert_eq!(
         std::fs::read_to_string(
-            common::cli::item_tree(root, scratch.path(), NO_SPEC_ITEM).join("shared.rs")
+            common::fixtures::item_tree(root, scratch.path(), NO_SPEC_ITEM).join("shared.rs")
         )
         .unwrap(),
         "resolved\n",
@@ -14414,7 +14414,7 @@ fn run_reuses_the_run_branch_and_warns_when_explicit_base_is_ignored() {
 
     let run_on_base = |base: &str| run_reporting(root, &["run", "--base", base]);
     let desk_branch = git_answer(root, &["symbolic-ref", "--short", "-q", "HEAD"]);
-    let tree = common::cli::item_tree(root, &common::default_scratch_root(root), NO_SPEC_ITEM);
+    let tree = common::fixtures::item_tree(root, &common::default_scratch_root(root), NO_SPEC_ITEM);
 
     // The first run creates the item and checks it out in its tree, the desk where it was.
     let (_out, err, ok) = run_on_base("HEAD");
@@ -14715,7 +14715,7 @@ fn the_start_refuses_an_anchor_that_would_change_its_configuration() {
                             .map(str::to_string)
                     }),
                     start.holds.map(|(workdir, file)| {
-                        common::cli::item_tree(root, &dirs.path().join(workdir), NO_SPEC_ITEM)
+                        common::fixtures::item_tree(root, &dirs.path().join(workdir), NO_SPEC_ITEM)
                             .join(file)
                             .is_file()
                     }),
@@ -14808,7 +14808,7 @@ impl ItemDesk {
     /// The directory of `item`'s tree: the entry of the scratch root that
     /// [`rigger::spawn::item_tree_name`] names for the desk.
     fn tree(&self, item: &str) -> String {
-        common::cli::item_tree(self.root(), self.scratch.path(), item)
+        common::fixtures::item_tree(self.root(), self.scratch.path(), item)
             .to_string_lossy()
             .into_owned()
     }
@@ -18540,7 +18540,7 @@ fn a_run_that_lands_its_own_definition_edit_relaunches_without_drift() {
     let arm = "  *\"Do the unit.\"*)\n    echo \"pub fn work() {}\" > work.rs\n    \
                echo \"Edited by the unit.\" >> .claude/agents/lookup.md\n    ;;\n";
     let scratch = common::default_scratch_root(root);
-    let copy = common::cli::item_tree(root, &scratch, NO_SPEC_ITEM)
+    let copy = common::fixtures::item_tree(root, &scratch, NO_SPEC_ITEM)
         .join(".claude/agents")
         .join(lookup.0);
 
@@ -19949,7 +19949,7 @@ fn a_relaunch_from_a_desk_on_another_branch_drives_and_leaves_the_desk_unchanged
         ended_up,
         "the relaunched driver drives its run to its end and clears its record"
     );
-    let tree = common::cli::item_tree(root, &scratch, NO_SPEC_ITEM);
+    let tree = common::fixtures::item_tree(root, &scratch, NO_SPEC_ITEM);
     let run = common::cli::current_run_id_of(root).expect("the relaunched run");
     let head = format!("pr/{}", &run[..12]);
     assert_eq!(
@@ -20505,7 +20505,7 @@ fn a_run_halts_on_a_helper_copy_changed_mid_run() {
     }
     /// The tree the run of the project at `root` drives its item in.
     fn tree(root: &Path) -> PathBuf {
-        common::cli::item_tree(root, &common::default_scratch_root(root), NO_SPEC_ITEM)
+        common::fixtures::item_tree(root, &common::default_scratch_root(root), NO_SPEC_ITEM)
     }
     /// Commit `copies` at the desk `root`, so the item cut there holds them.
     fn committed(root: &Path, copies: &[HelperFile]) {

@@ -1571,7 +1571,7 @@ fn a_run_branch_holding_another_copy_of_the_spec_cannot_change_the_critiqued_byt
     record_clean_critique(root, SPEC_REL);
 
     assert_run_proceeds(root, (SPEC_REL, &[]), SPEC_REL, (0, 1));
-    let tree = common::cli::item_tree(root, &common::default_scratch_root(root), item);
+    let tree = common::fixtures::item_tree(root, &common::default_scratch_root(root), item);
     assert_eq!(
         (
             git_out(root, &["rev-parse", "--abbrev-ref", "HEAD"]),
