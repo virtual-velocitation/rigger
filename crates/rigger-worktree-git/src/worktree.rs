@@ -4510,6 +4510,96 @@ pub fn uncommitted_paths(dir: &str) -> Result<Vec<String>, Error> {
     Ok(parse_status_z(&status_read(dir, &[], &[])?.records))
 }
 
+/// One path [`uncommitted_files`] lists.
+pub struct UncommittedFile {
+    /// The path, relative to the top of the tree, as git spells it.
+    pub path: String,
+    /// Whether git tracks nothing at the path: each of its status records is `??`, untracked,
+    /// or `!!`, ignored.
+    pub untracked: bool,
+    /// The id of the blob git would store for the file standing at the path, through the clean
+    /// filters and `core.autocrlf`; none where no file stands there.
+    pub blob: Option<String>,
+}
+
+/// The files under `pathspecs` (git's pathspec magic) that the tree whose top is `dir` holds
+/// uncommitted, ignored ones included: each path git's status names, once, in git's order, with
+/// whether it is untracked and the blob git would store for it. It is one [`status_read`] that
+/// lists each untracked and each ignored file with rename and copy detection off, whatever
+/// `status.renames` says, so a rename lists its source and its destination and a copy its
+/// destination alone; then one `git hash-object` over the paths a file stands at, a path
+/// standing for none where the filesystem answers that nothing is there
+/// ([`is_absent`](rigger_driver::hooks::is_absent)), whatever its records say. Read fail-closed,
+/// every error naming the tree first: a warning git gives beside its records, since git could
+/// not vouch for the whole tree; a path that is not UTF-8, shown lossily; a symbolic link, whose
+/// target `git hash-object` would hash where `git add` stores the link's own text; and a path
+/// git cannot hash, in git's words.
+pub fn uncommitted_files(dir: &str, pathspecs: &[&str]) -> Result<Vec<UncommittedFile>, Error> {
+    let unreadable =
+        |answer: String| step_failed(format!("reading the uncommitted files of {dir}"), answer);
+    let options = [
+        "--untracked-files=all",
+        "--ignored=traditional",
+        "--no-renames",
+    ];
+    let read = status_read(dir, &options, pathspecs).map_err(|e| unreadable(e.0))?;
+    if !read.warning.is_empty() {
+        return Err(unreadable(read.warning));
+    }
+    // With no rename or copy record, each NUL-ended field is one record: `XY `, then its path.
+    for record in read.stdout.split(|byte| *byte == 0) {
+        let path = record.get(3..).unwrap_or_default();
+        if std::str::from_utf8(path).is_err() {
+            let path = String::from_utf8_lossy(path);
+            return Err(unreadable(format!(
+                "git lists the path {path}, which is not UTF-8"
+            )));
+        }
+    }
+    let mut files: Vec<UncommittedFile> = Vec::new();
+    for (status, path) in status_records(&read.records) {
+        let untracked = matches!(status, "??" | "!!");
+        match files.iter_mut().find(|file| file.path == path) {
+            Some(file) => file.untracked &= untracked,
+            None => files.push(UncommittedFile {
+                path: path.to_string(),
+                untracked,
+                blob: None,
+            }),
+        }
+    }
+    let mut standing = Vec::new();
+    for (at, file) in files.iter().enumerate() {
+        let path = std::path::Path::new(dir).join(&file.path);
+        let found = match std::fs::symlink_metadata(&path) {
+            Err(e) if rigger_driver::hooks::is_absent(&e) => continue,
+            read => metadata_at(&path.to_string_lossy(), read).map_err(|e| unreadable(e.0))?,
+        };
+        if found.is_some_and(|found| found.file_type().is_symlink()) {
+            return Err(unreadable(format!("{} is a symbolic link", file.path)));
+        }
+        standing.push(at);
+    }
+    let hashed = standing.iter().map(|at| files[*at].path.as_str());
+    let args: Vec<&str> = ["hash-object", "--"].into_iter().chain(hashed).collect();
+    let ids = finish_git(start_git(dir, &args), GitOutput::Stdout)
+        .map_err(|out| unreadable(git_failed(&args, String::from_utf8_lossy(&out).trim()).0))?;
+    let ids = String::from_utf8_lossy(&ids);
+    let ids: Vec<&str> = ids.lines().collect();
+    // git names one blob for each path it is handed, so any other count is no answer.
+    if ids.len() != standing.len() {
+        return Err(unreadable(format!(
+            "git {} named {} blobs",
+            args.join(" "),
+            ids.len()
+        )));
+    }
+    for (at, id) in standing.into_iter().zip(ids) {
+        files[at].blob = Some(id.to_string());
+    }
+    Ok(files)
+}
+
 /// The arguments of `git status --porcelain -z`, the one status read ([`status_read`]):
 /// untracked files listed by directory whatever the user's git
 /// configuration says (`status.showUntrackedFiles` may hide them or list each file), and optional
@@ -4522,10 +4612,12 @@ const STATUS_Z: [&str; 5] = [
     "--untracked-files=normal",
 ];
 
-/// What a [`status_read`] answered: git's status records, its standard output, and the warning
-/// it gave on standard error beside them, empty when it warned nothing.
+/// What a [`status_read`] answered: `records`, git's standard output as lossy text; `stdout`,
+/// that output's bytes as git gave them; and `warning`, what git said on standard error beside
+/// them, empty when it warned nothing.
 struct StatusRead {
     records: String,
+    stdout: Vec<u8>,
     warning: String,
 }
 
@@ -4539,11 +4631,11 @@ fn literal_pathspec(path: &str) -> String {
 /// [`STATUS_Z`] in `dir` with the `options` after it, which git reads over its own
 /// (`--untracked-files=all` lists each untracked file), limited to the `pathspecs` (git's pathspec
 /// magic, relative to `dir`; none reads the whole tree): the one status read [`path_is_dirty`],
-/// [`uncommitted_paths`], [`commit_refusal`] and [`own_commits_refusals`] share. The records are
-/// git's standard output
-/// alone, and its standard error is kept beside them as the warning, never read as a record: git
-/// warns there when it cannot open a directory in the tree, or when a pathspec names a directory
-/// the tree does not hold.
+/// [`tracked_changes`], [`uncommitted_paths`], [`uncommitted_files`], [`commit_refusal`] and
+/// [`own_commits_refusals`] share. The records are git's standard output alone, kept as lossy
+/// text and as the bytes git gave, and its standard error is kept beside them as the warning,
+/// never read as a record: git warns there when it cannot open a directory in the tree, or when
+/// a pathspec names a directory the tree does not hold.
 fn status_read(dir: &str, options: &[&str], pathspecs: &[&str]) -> Result<StatusRead, Error> {
     let args: Vec<&str> = STATUS_Z
         .iter()
@@ -4561,6 +4653,7 @@ fn status_read(dir: &str, options: &[&str], pathspecs: &[&str]) -> Result<Status
     Ok(StatusRead {
         records: text(&out.stdout),
         warning: text(&out.stderr).trim().to_string(),
+        stdout: out.stdout,
     })
 }
 

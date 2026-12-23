@@ -2620,6 +2620,118 @@ fn refuse_when_base_lacks_spec_paths(
     Ok(())
 }
 
+/// The pathspecs, relative to a checkout's root, that name the files [`definition_hash`] folds,
+/// as git reads them: the workflow, each `.md` directly in the agents directory, each `.md`
+/// directly in the instructions directory but its README, and each helper copy
+/// ([`helper_copies`]). A `:(glob)` `*` also matches a file named `.md`, which has no extension
+/// and so is no agent and no instruction, hence the exclude that keeps it out of each directory.
+fn definition_pathspecs() -> Vec<String> {
+    let instructions = format!("{RIGGER_DIR}/{INSTRUCTIONS_DIR}");
+    let readme = config_store::INSTRUCTIONS_README;
+    let mut pathspecs = vec![
+        format!("{RIGGER_DIR}/{WORKFLOW_FILE}"),
+        format!(":(glob){RIGGER_DIR}/agents/*.md"),
+        format!(":(exclude){RIGGER_DIR}/agents/.md"),
+        format!(":(glob){instructions}/*.md"),
+        format!(":(exclude){instructions}/{readme}"),
+        format!(":(exclude){instructions}/.md"),
+    ];
+    pathspecs.extend(helper_copies().map(|(path, _)| path));
+    pathspecs
+}
+
+/// Each helper copy's path relative to a checkout's root, with the text `rigger setup` writes
+/// there, which is the text a checkout holding no copy resolves ([`hooks::resolved_helpers`]).
+fn helper_copies() -> impl Iterator<Item = (String, &'static str)> {
+    let at = |file: &str| format!("{}/{file}", hooks::HELPER_AGENTS_DIR);
+    hooks::HELPER_AGENTS
+        .iter()
+        .map(move |(file, text)| (at(file), *text))
+}
+
+/// THE REFUSAL (spec 171): refuse a `cmd` start while the main checkout `repo` holds an
+/// uncommitted definition edit that the commit its `item` starts from would not carry, since
+/// the run reads its definitions from the item and would drive it without the edit, saying
+/// nothing of it. That commit is the item's own on a [`RunBranchSetup::Reused`] plan, `base`'s
+/// on [`RunBranchSetup::CreatedFromBase`] and the desk's `HEAD`'s on
+/// [`RunBranchSetup::CreatedFromHead`]. A file git lists uncommitted under
+/// [`definition_pathspecs`], ignored ones included
+/// ([`uncommitted_files`](rigger::worktree::uncommitted_files)), is such an edit when its blob
+/// and the commit's at its path differ, one present and the other absent included: the compare
+/// is byte-exact past git's clean filters. A helper copy git does not track is none while it
+/// holds, byte for byte with no filter applied, the text `rigger setup` writes, whatever the
+/// commit holds; a tracked copy is compared as any path is.
+///
+/// The refusal names each such path in git's order, the commit, and what ends it, an
+/// instruction that holds whatever state the item's tree is in: for an item that exists, the
+/// item and `tree`, the path its tree stands at or will; for one to be cut, the ref it is cut
+/// from. A read git or the filesystem cannot answer (that commit, the list, a listed path's
+/// bytes) refuses too, naming what failed. Run last of the base refusals and before the anchor,
+/// on every plan, an adopting start's included, so a start it refuses makes no item.
+fn refuse_an_uncommitted_definition(
+    repo: &str,
+    item: &str,
+    tree: &str,
+    cmd: &str,
+    base: &str,
+    planned: RunBranchSetup,
+) -> Res {
+    let from = match planned {
+        RunBranchSetup::Reused => format!("refs/heads/{item}"),
+        RunBranchSetup::CreatedFromBase => base.to_string(),
+        RunBranchSetup::CreatedFromHead => "HEAD".to_string(),
+    };
+    let unread = |why: String| {
+        format!(
+            "{cmd}: could not read whether the main checkout holds an uncommitted definition \
+             edit, so it refuses and made no item: {why}"
+        )
+    };
+    let object_id =
+        |object: String| rigger::worktree::object_id(repo, &object).map_err(|e| unread(e.0));
+    let commit = object_id(format!("{from}^{{commit}}"))?
+        .ok_or_else(|| unread(format!("{from} names no commit")))?;
+    let pathspecs = definition_pathspecs();
+    let pathspecs: Vec<&str> = pathspecs.iter().map(String::as_str).collect();
+    let listed = rigger::worktree::uncommitted_files(repo, &pathspecs).map_err(|e| unread(e.0))?;
+    let mut edits: Vec<&str> = Vec::new();
+    for file in &listed {
+        let written = helper_copies().find(|(path, _)| *path == file.path);
+        if let Some((path, written)) = written.filter(|_| file.untracked) {
+            let held = std::fs::read(Path::new(repo).join(&path))
+                .map_err(|e| unread(format!("reading {path}: {e}")))?;
+            if held == written.as_bytes() {
+                continue;
+            }
+        }
+        if file.blob != object_id(format!("{commit}:{}", file.path))? {
+            edits.push(&file.path);
+        }
+    }
+    if edits.is_empty() {
+        return Ok(());
+    }
+    let paths = edits.join(", ");
+    Err(match planned {
+        RunBranchSetup::Reused => format!(
+            "{cmd}: the main checkout's uncommitted definition edit of {paths} is not in {item} \
+             at {commit}, whose tree path is {tree}, and the run reads its definitions from \
+             {item}: bring the change onto {item} or undo it at the main checkout"
+        ),
+        RunBranchSetup::CreatedFromHead => format!(
+            "{cmd}: the main checkout's uncommitted definition edit of {paths} is not in HEAD at \
+             {commit}, which {item} starts from, and the run reads its definitions from {item}: \
+             commit the change at the main checkout or undo it there"
+        ),
+        RunBranchSetup::CreatedFromBase => format!(
+            "{cmd}: the main checkout's uncommitted definition edit of {paths} is not in {base} \
+             at {commit}, which {item} starts from, and the run reads its definitions from \
+             {item}: start from a commit that carries the change or undo it at the main checkout"
+        ),
+    }
+    .into())
+}
+
 /// The pure read-model core of `rigger stats`: open the embedded `events.db` at `path`,
 /// read `project`'s `run` stream through the per-project [`Namespaced`] decorator (with `all`,
 /// merged with the episode archive beside it, [`with_archived_episodes`]), and
