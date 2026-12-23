@@ -8,8 +8,10 @@
 //! the operator's checkout; the headless host hands the same values to every spawn on its
 //! command line (a fresh unit worktree carries no `.claude/` of its own), so the two cannot
 //! drift. The fan-out helpers are the operator's to tune: setup writes each only where the
-//! checkout holds no copy, and [`resolve_spawn_host`] reads the checkout's copies back
-//! ([`resolved_helpers`]), so the copy is the definition every spawn carries. The hooks bound to
+//! checkout holds no copy, and [`resolve_spawn_host`] reads the copies back from the checkout
+//! its command hands it ([`resolved_helpers`]), so the copy is the definition every spawn
+//! carries: a `rigger run` hands its item's tree, so its spawns carry the copies its item
+//! commits, and every other command hands the checkout it runs from. The hooks bound to
 //! one spawn are composed here too, by [`install_spawn_hooks`]: only the headless host hands
 //! those over, and `rigger setup` never writes them. The PreToolUse grep-guard is the workflow's
 //! to declare (`defaults.grep_guard`): [`resolve_spawn_host`] reads the key once per command for
@@ -78,7 +80,8 @@ pub const HELPER_AGENTS: &[(&str, &str)] = &[
 pub const HELPER_AGENTS_DIR: &str = ".claude/agents";
 
 /// The host values every spawn of one command carries, resolved once from the workflow's
-/// `defaults`, the checkout at `repo_root` and the project's declared `producer_output`: the
+/// `defaults`, the checkout at `repo_root` (a `rigger run`'s item's tree, else the checkout the
+/// command runs from) and the project's declared `producer_output`: the
 /// PreToolUse grep-guard exactly when `defaults.grep_guard` declares it, the fan-out helpers
 /// [`resolved_helpers`] reads there, and the directory a producer's commits may touch, as the
 /// caller read it from the project's declaration. It starts no host, so the models one offers

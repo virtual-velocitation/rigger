@@ -2790,8 +2790,9 @@ pub struct Deps<'a> {
     pub store: &'a dyn EventStore,
     pub driver: &'a dyn AgentDriver,
     pub gates: &'a dyn gate::Runner,
-    /// A git repo to isolate each agent in via a throwaway worktree; empty
-    /// disables isolation (the agent runs in the current directory).
+    /// The run's checkout: the git checkout the run lands its merges in and cuts each agent's
+    /// throwaway worktree from, which `rigger run` hands as its item's tree, never the desk;
+    /// empty disables isolation (the agent runs in the current directory).
     pub repo: String,
     /// The branch the run integrates onto, named by the command that anchored the run and
     /// checked it out at [`Deps::repo`]; None for a run with no repo (a test may pair an empty
@@ -2804,9 +2805,10 @@ pub struct Deps<'a> {
     pub grounder: Option<&'a dyn Grounder>,
     /// The record graph the run folds its events into; None folds nothing.
     pub graph: Option<&'a dyn RecordFold>,
-    /// Opens the context graph each grounding read reads, once per read so it follows the code
-    /// store as merges advance it; a read that also grounds reads the one head it opens in both.
-    /// None reads nothing.
+    /// Opens the context graph each grounding read reads, once per read. The code store follows
+    /// the desk's `HEAD`, which a landing on the item does not move, so a read sees what the run
+    /// landed through the overlay of the tree it compares with; a read that also grounds reads
+    /// the one head it opens in both. None reads nothing.
     pub context: Option<&'a dyn OpenGraph>,
     /// The spec's acceptance criteria; when non-empty the coverage gate refuses a
     /// run unless every criterion is covered by a stage.
@@ -2823,9 +2825,12 @@ pub struct Deps<'a> {
     /// The host values every spawn of the run carries, filled by the command that built these
     /// deps as [`SpawnHost`]'s doc states, and only read here.
     pub spawn_host: SpawnHost,
-    /// The project's code store, advanced to the landed tip right after every landed merge;
-    /// None advances nothing. Injected because the store is an adapter the conductor may not
-    /// name: the composition root binds it to the run's operator checkout.
+    /// The project's code store, asked to advance right after every landed merge; None advances
+    /// nothing. The store follows the desk's `HEAD`, which a landing on the item does not move:
+    /// the advance takes up a desk `HEAD` that moved meanwhile, and the landing itself reaches
+    /// readers through the overlay of the tree they compare with ([`Deps::context`]). Injected
+    /// because the store is an adapter the conductor may not name: the composition root binds it
+    /// to the desk.
     pub code_store: Option<&'a dyn AdvanceCodeStore>,
 }
 
@@ -3922,11 +3927,11 @@ impl RunCtx<'_> {
         }
     }
 
-    /// The definition the run checkout holds now, hashed exactly as a launch of this run hashes
-    /// it ([`config_store::definition_hash`] over the project the config was loaded from, folding
-    /// the helper copies the checkout holds), or None where there is no checkout or no on-disk
-    /// project to hash, or a file of it cannot be read: a move then re-pins nothing and the next
-    /// launch decides on what it reads.
+    /// The definition the run holds now, hashed exactly as a launch of this run hashes it
+    /// ([`config_store::definition_hash`] over the project the config was loaded from, the
+    /// desk's, folding the helper copies the run's checkout, its item's tree, holds), or None
+    /// where there is no checkout or no on-disk project to hash, or a file of it cannot be read:
+    /// a move then re-pins nothing and the next launch decides on what it reads.
     fn checkout_definition(&self) -> Option<String> {
         if self.deps.repo.is_empty() || self.cfg.dir.is_empty() || self.run_id.is_empty() {
             return None;
@@ -3938,7 +3943,9 @@ impl RunCtx<'_> {
     /// Run `move_branch`, a move of the run branch the checkout holds, and re-pin the run to the
     /// definition the move left there when the move changed a definition that matched the pin
     /// ([`crate::run_store::record_definition_move`]): a run's own landing is never definition
-    /// drift to a relaunch, while an edit from outside the run still is. Called with
+    /// drift to a relaunch, while an edit from outside the run still is. The checkout is the
+    /// item's tree, so of the definition a move changes only the helper copies that tree holds:
+    /// the configuration is the desk's, which no move writes. Called with
     /// `integrate_mu` held, so no other move lands between the two hashes. A crash between the
     /// move and the re-pin leaves the move unpinned, and that relaunch halts on drift as before.
     /// The move is a git step ([`git_step`]), classed as that step is. Over a repo, a checkout
@@ -8370,11 +8377,13 @@ impl RunCtx<'_> {
         }
     }
 
-    /// Advance the code store to the tip this integration just landed (addendum 5.3), so every
-    /// later spawn, lookup and dash view describes it. The store lists the landed tree itself, so
-    /// a file the unit touched but did not name is re-extracted too. A failed advance is said
-    /// through [`Deps::log`] and fails nothing: the merge has landed, and the next reader to open
-    /// the store finds it behind the head and advances it.
+    /// Ask the code store to advance once this integration has landed (addendum 5.3). The store
+    /// follows the desk's `HEAD` ([`Deps::code_store`]), which the landing on the item did not
+    /// move, so this takes up only a desk `HEAD` that moved meanwhile; every later spawn, and
+    /// each lookup it makes, describes the landing through the overlay of the tree it runs in,
+    /// which lists that tree itself, so a file the unit touched but did not name is read too. A
+    /// failed advance is said through [`Deps::log`] and fails nothing: the merge has landed, and
+    /// the next reader to open the store finds it behind the head and advances it.
     fn advance_code_store(&self) {
         if let Some(Err(e)) = self.deps.code_store.map(|c| c.advance_to_head()) {
             (self.deps.log)(&format!(

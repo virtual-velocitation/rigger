@@ -396,7 +396,7 @@ definition a thousand mentions resolve to.
 
 ```
 Tip                                  (what a TreeSource names: the tree to describe)
-  head        the ref the operator checkout has checked out ("rigger-run"), for display
+  head        the ref the operator checkout has checked out ("main", say), for display
   commit      the commit id the snapshot describes (none for a Dir source)
   tree        the root tree id (Dir source: FNV over sorted (path, content hash))
 
@@ -572,7 +572,7 @@ code::open_current(root) -> CodeView
 
 | Caller | When | Effect |
 |---|---|---|
-| conductor | right after it lands a merge into the checked-out branch | advances to the new tip, so the cost falls on the merge, not the next reader |
+| conductor | right after it lands a merge on the run's item, in the item's tree | opens the store; the landing does not move the operator checkout's HEAD, so this advances only to a HEAD that moved meanwhile (5.3) |
 | `rigger graph build` | on request | advances to HEAD; replaces today's fold-based build |
 | `rigger setup` | on install | advances from empty to HEAD |
 | any reader | when HEAD moved without the conductor (a hand commit, a pull) | advances before it answers |
@@ -587,9 +587,9 @@ named `.git` (the main checkout is its parent). Anywhere else git records none, 
 `git worktree list --porcelain` names the common directory itself as the main worktree or marks
 it `bare`; there each worktree is its own root. Reads, setup, graph build and status work in such
 a worktree, and `rigger run` refuses there before it anchors anything, saying git records no main
-checkout and naming the clone to run from: a run's unit worktrees are linked worktrees of the
-checkout it starts in, which would each be their own root and hold a store of their own. Read per
-layout:
+checkout and naming the clone to run from: a run's item tree and its unit worktrees are linked
+worktrees of the checkout it starts in, which would each be their own root and hold a store of
+their own. Read per layout:
 
 | Layout | Main checkout git records | `root` |
 |---|---|---|
@@ -655,29 +655,32 @@ is free. When another process holds it (an advance is in flight), or the store i
 reader answers from the current snapshot with a label. That way a reader never blocks on, or
 fails because of, a writer.
 
-### 5.3 The merge that advances the shared store
+### 5.3 The merge, and how its readers see it
 
 ```
- unit worktree (branch u/42)        operator checkout (HEAD = rigger-run)
-        |                                    |
-        | gates pass                         |
-        +------- conductor merges u/42 ----->| new commit C'
+ unit worktree (branch u/42)     the item's tree (HEAD = rigger/item/<stem>)     operator checkout
+        |                                    |                                  (HEAD = its own
+        | gates pass                         |                                   branch, unmoved)
+        +------- conductor merges u/42 ----->| new commit C' on the item                |
+                                             |                                          |
+                                 code::open_current(root) ------ tip = source.head() ---+
                                              |
-                                 code::open_current(root)
+                    the operator checkout's HEAD did not move: nothing to advance
+                    (a HEAD the operator moved meanwhile is advanced to here)
                                              |
-                  ls-tree C'^{tree} against the snapshot's (path, blob) pairs
-                                  -> the merged unit's changed files
+       a later spawn or lookup opens the overlay of the tree it runs in (section 13):
+       the item's tree, or a unit worktree cut from the item, against the stamp's tree
                                              |
-                                    advance(target = C')
-                                             |
-                     CURRENT-<fp> -> <seq+1>.snap, stamp.tip.commit = C'
-                                             |
-       every later spawn, lookup and dash view answers "describes C'"
+       every file C' changed differs there, is read for that caller,
+       and answers over the shared snapshot, labelled with the tree it came from
 ```
 
-This replaces the conductor's per-merge ingest of the named files and its whole-project ingest.
-The changed files come from git's listing of C', not from the unit's report, so a file the unit
-touched but did not name still gets re-extracted.
+A run lands its merges on its spec's item, in the item's own tree, and never moves the operator
+checkout's HEAD. The shared store describes that HEAD, so a landing advances nothing; what the
+run landed reaches the run's own readers through the overlay, whose listing of the differing
+files comes from git's comparison of the tree with the stamp, not from the unit's report, so a
+file the unit touched but did not name is still read. The shared store takes the work up when
+it reaches the operator checkout's HEAD, by a merge or a pull, and the next reader advances it.
 
 ### 5.4 Groupings at advance
 
@@ -1146,7 +1149,11 @@ It splits by role:
 - **The label.** `stamp_label()` returns the honesty label from section 6.1.
 - **Opened per read.** A reader holds an `OpenGraph`, whose `open(filter)` composes the record
   graph with the code view of the head as it stands then, so a reader that lives across merges
-  (the conductor's grounding, the MCP server, the dash) follows the store as merges advance it.
+  (the conductor's grounding, the MCP server, the dash) follows the store as the operator
+  checkout's HEAD moves. A reader whose tree is the item's or a unit's (the conductor's
+  grounding, a spawn's MCP server) reads what the run landed on its item through that tree's
+  overlay (5.3); a reader at the operator checkout (the dash, the operator's own session) reads
+  it once it reaches that checkout's HEAD.
   `open(filter)` is `open_on(head(), filter)`: a read that also grounds (the conductor's blast
   radius) opens the head once and hands that `Head` to both the grounder and `open_on`, so the
   seed, the stamp and the radius's graph tier all come from one tree. `head()` compares the head

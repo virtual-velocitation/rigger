@@ -79,16 +79,18 @@ pub struct AgentResult {
 }
 
 /// The host values a headless spawn carries, resolved once per command by
-/// `rigger_driver::hooks::resolve_spawn_host` from the workflow's `defaults` and the operator's
-/// checkout, never set by hand. One field is set after that: the run command sets
+/// `rigger_driver::hooks::resolve_spawn_host` from the workflow's `defaults` and the checkout
+/// the command hands it (a `rigger run`'s item's tree, else the checkout the command runs from),
+/// never set by hand. One field is set after that: the run command sets
 /// [`SpawnHost::offered`] from its own read of the session host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpawnHost {
     /// Whether the spawn's settings carry the PreToolUse grep-guard: `defaults.grep_guard`.
     pub grep_guard: bool,
     /// The fan-out helpers the spawn defines and pre-approves, one per helper rigger ships, in
-    /// its order: the operator's copy under `.claude/agents/` where the checkout holds one, else
-    /// the embedded text.
+    /// its order: the operator's copy under `.claude/agents/` where the checkout the command
+    /// resolved them in holds one (a `rigger run`'s item's tree, else the checkout the command
+    /// runs from), else the embedded text.
     pub helpers: Vec<HelperCopy>,
     /// The one directory, relative to the tree's root and ending in `/`, a producer's commits
     /// may touch: the project's declared specs location, which a producer's `Stop` hook and the
@@ -118,7 +120,7 @@ pub struct HelperCopy {
     pub name: String,
     /// The helper's definition: its frontmatter and its prompt body.
     pub text: String,
-    /// Whether `text` is the operator's own copy, read from the checkout, rather than the
+    /// Whether `text` is the operator's own copy, read from that checkout, rather than the
     /// embedded one.
     pub present: bool,
 }

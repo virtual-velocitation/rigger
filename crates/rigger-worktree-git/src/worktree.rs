@@ -96,23 +96,21 @@ pub struct Worktree {
     reassert_mu: std::sync::Mutex<()>,
 }
 
-/// What [`Worktree::ensure_run_branch`] did, so the caller can tell the operator when
-/// the run branch was anchored somewhere OTHER than the base they asked for (a silent
-/// divergence otherwise).
+/// How a start stands a run's branch up ([`Worktree::planned_run_branch_setup`]), so its caller
+/// can gate a refusal on it and tell the operator when the branch stands somewhere OTHER than the
+/// base they asked for (a silent divergence otherwise).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunBranchSetup {
-    /// The run branch already existed; it was reused (checked out if it was not the
-    /// current branch) and NEVER reset, so the units prior steps integrated onto it are
-    /// preserved. `base` was NOT consulted - once the run branch exists, its own history
-    /// is the run's anchor, and re-anchoring it would discard integrated work.
+    /// The branch already exists: it is reused where it stands and NEVER reset, so the units
+    /// earlier starts integrated onto it are preserved. `base` is NOT consulted - once the branch
+    /// exists, its own history is the run's anchor, and re-anchoring it would discard integrated
+    /// work.
     Reused,
-    /// The run branch did not exist and was created anchored on the requested base ref,
-    /// then checked out.
+    /// The branch does not exist and the requested base resolves: it is cut from that base.
     CreatedFromBase,
-    /// The run branch did not exist AND the requested base did not resolve, so it was
-    /// created off the current HEAD instead, then checked out. Isolation is still
-    /// established (units branch off the run branch, not the operator's branch), but the
-    /// anchor is HEAD, not the base the caller asked for.
+    /// The branch does not exist AND the requested base does not resolve: it is cut from the
+    /// current HEAD instead. Isolation still holds (units branch off the run's branch, not the
+    /// operator's), but the anchor is HEAD, not the base the caller asked for.
     CreatedFromHead,
 }
 
@@ -483,9 +481,11 @@ impl Worktree {
     }
 
     /// Create a NEW branch ref `new_branch` pointing at `at_branch` (spec 88, ADOPTION
-    /// KEYS ON THE CRITERION): a plain `git branch <new_branch> <at_branch>`, so
+    /// KEYS ON THE CRITERION): a `git branch --no-track <new_branch> <at_branch>`, so
     /// `at_branch` itself is left completely untouched - a new ref, never a rename, so
-    /// the prior unit's own branch name stays resolvable. `at_branch` is any git
+    /// the prior unit's own branch name stays resolvable - and the new branch has no upstream:
+    /// git would otherwise make a remote-tracking `at_branch` (a run's item cut from
+    /// `origin/main`) the upstream a bare push of the new branch follows. `at_branch` is any git
     /// revision, not necessarily a branch name: since round 4 the conductor passes the
     /// exact sha it already read via [`branch_tip`] and recorded as durable provenance
     /// (rather than the moving branch name a second time), so the new ref lands on
@@ -507,7 +507,7 @@ impl Worktree {
         new_branch: &str,
         at_branch: &str,
     ) -> Result<String, Error> {
-        git(repo, &["branch", new_branch, at_branch])?;
+        git(repo, &["branch", "--no-track", new_branch, at_branch])?;
         Ok(git(repo, &["rev-parse", new_branch])?.trim().to_string())
     }
 
@@ -737,71 +737,23 @@ impl Worktree {
         Self::delete_branch(repo, branch)
     }
 
-    /// Ensure the run branch `branch` is present in `repo` and CHECKED OUT - the branch
-    /// every unit worktree is created from (the conductor branches units off HEAD) and
-    /// every [`Self::integrate`] merges into (it merges into the repo's current branch).
-    /// Checking it out is therefore mandatory, not incidental: it is what makes the run
-    /// branch - not the operator's own branch - the isolation boundary the whole run
-    /// depends on. Idempotent, so it is safe to call at the top of every `rigger run`.
+    /// How a start would stand the run's branch `branch` up over `base` in `repo`, computed
+    /// WITHOUT any side effect (no branch made, nothing checked out). The SINGLE authority for
+    /// the three-way classification: the start gates its base refusals on this answer and then
+    /// makes the branch this answer names, so the peek and the act never diverge.
     ///
-    /// Three cases, returning [`RunBranchSetup`] so the caller can report a divergence:
+    /// - `branch` exists: [`RunBranchSetup::Reused`]. It is the run's durable anchor, and reusing
+    ///   it is how a later start (or a relaunch after an interruption) CONTINUES the accumulated
+    ///   run; `base` is not consulted, since re-anchoring it would orphan every integrated unit.
+    /// - `branch` is absent and `base` resolves to a commit: [`RunBranchSetup::CreatedFromBase`].
+    /// - `branch` is absent and `base` does NOT resolve (the default `origin/main` on a repo with
+    ///   no remote, a `master`-default repo, a pre-fetch clone):
+    ///   [`RunBranchSetup::CreatedFromHead`], so the run still gets a branch of its own and its
+    ///   units never branch from or merge onto the operator's.
     ///
-    /// - `branch` already exists: REUSE it - check it out if it is not the current
-    ///   branch, and NEVER reset it, so the units a prior step integrated onto it are
-    ///   preserved. `base` is NOT consulted here: once the run branch exists it is the
-    ///   run's durable anchor, and reusing it is exactly how a later pass (or a resumed
-    ///   `rigger run` after an interruption) CONTINUES the accumulated run. Re-anchoring
-    ///   an existing run branch to a different base would orphan every integrated unit,
-    ///   so this method deliberately refuses to (`base` re-anchoring only happens on a
-    ///   run branch that does not exist yet). Returns [`RunBranchSetup::Reused`].
-    /// - `branch` absent and `base` resolves to a commit: create `branch` off `base` and
-    ///   check it out. Returns [`RunBranchSetup::CreatedFromBase`].
-    /// - `branch` absent and `base` does NOT resolve (e.g. the default `origin/main` on a
-    ///   repo with no remote, a `master`-default repo, or a pre-fetch clone): create
-    ///   `branch` off the current HEAD instead and check it out. This is NOT a no-op: on
-    ///   the `rigger run` path there is no separate setup step (the driver calls this
-    ///   itself), so if this did nothing HEAD would stay on the operator's branch and the
-    ///   conductor would branch and merge machine-generated units directly onto it - the
-    ///   exact opposite of the isolation the run branch exists for. Creating off HEAD
-    ///   preserves isolation; the caller learns the base was unresolvable via
-    ///   [`RunBranchSetup::CreatedFromHead`] and can warn. (`checkout -B` with no
-    ///   start-point anchors on the current HEAD and also succeeds on an unborn HEAD.)
-    pub fn ensure_run_branch(
-        repo: &str,
-        branch: &str,
-        base: &str,
-    ) -> Result<RunBranchSetup, Error> {
-        // Classify once (the single authority), then apply only the matching checkout.
-        match Self::planned_run_branch_setup(repo, branch, base) {
-            RunBranchSetup::Reused => {
-                if current_branch(repo)?.as_deref() != Some(branch) {
-                    git(repo, &["checkout", branch])?;
-                }
-                Ok(RunBranchSetup::Reused)
-            }
-            RunBranchSetup::CreatedFromBase => {
-                git(repo, &["checkout", "-B", branch, base])?;
-                Ok(RunBranchSetup::CreatedFromBase)
-            }
-            RunBranchSetup::CreatedFromHead => {
-                git(repo, &["checkout", "-B", branch])?;
-                Ok(RunBranchSetup::CreatedFromHead)
-            }
-        }
-    }
-
-    /// What [`Self::ensure_run_branch`] WOULD establish for `branch`/`base` in `repo`,
-    /// computed WITHOUT any side effect (no checkout, no branch creation). The SINGLE
-    /// authority for the three-way run-branch classification: `ensure_run_branch` dispatches
-    /// on this and adds only the matching checkout, so the peek and the act can never diverge.
-    ///
-    /// A run entry uses this to run the missing-files base check (spec 18, criterion 7) BEFORE
-    /// the run branch is anchored: an obviously-wrong base is then refused without ever creating
-    /// a run branch that would have to be rolled back, and the corrected `--base` retry re-anchors
-    /// fresh because the refused first attempt left no branch. The classification mirrors
-    /// `ensure_run_branch` exactly - an existing branch is [`RunBranchSetup::Reused`], an absent
-    /// branch with a resolvable `base` is [`RunBranchSetup::CreatedFromBase`], and an absent branch
-    /// with an unresolvable `base` is [`RunBranchSetup::CreatedFromHead`].
+    /// A run entry reads this before it makes anything, so an obviously-wrong base (spec 18,
+    /// criterion 7) is refused with no branch to roll back, and the corrected `--base` retry
+    /// anchors fresh because the refused attempt left none.
     pub fn planned_run_branch_setup(repo: &str, branch: &str, base: &str) -> RunBranchSetup {
         if branch_exists(repo, branch) {
             RunBranchSetup::Reused
@@ -1876,9 +1828,9 @@ pub fn landed_branch_tip(repo: &str, branch: &str, run_branch: &str) -> Option<S
 }
 
 /// Whether `r` resolves to a commit in `repo` (a branch, tag, remote-tracking ref,
-/// or sha). Used by [`Worktree::ensure_run_branch`] to distinguish a base ref it can
-/// anchor the run branch to from a not-yet-present default (e.g. `origin/main` on a
-/// repo with no remote), which triggers the create-off-HEAD fallback rather than an
+/// or sha). Used by [`Worktree::planned_run_branch_setup`] to distinguish a base ref a
+/// run's branch can be cut from from a not-yet-present default (e.g. `origin/main` on a
+/// repo with no remote), which plans the cut-from-HEAD fallback rather than an
 /// error. Public so a run entry can guard the missing-files base check on a base that
 /// actually resolves (an unresolvable base has no tree to look paths up in - checking
 /// against it would read as "every path absent" and refuse spuriously).
@@ -3022,7 +2974,7 @@ fn git_mark_at(repo: &str, dir: &str) -> Result<Option<String>, Error> {
 /// or `prunable` (that line, reason included), a marked entry answering before an unmarked one.
 /// An entry is matched when a spelling of its path, as git lists it or resolved, is a spelling of
 /// `dir`, as given or resolved ([`spellings`]). A list git refuses is an error.
-fn listed_at(repo: &str, dir: &str) -> Result<Option<Option<String>>, Error> {
+pub fn listed_at(repo: &str, dir: &str) -> Result<Option<Option<String>>, Error> {
     let out = git(repo, &["worktree", "list", "--porcelain"]).map_err(|e| {
         step_failed(
             format!("reading whether git lists a worktree at {dir}"),
@@ -3654,10 +3606,11 @@ pub fn heal_corrupt_worktree_admin(repo: &str, log: &mut dyn FnMut(&str)) {
 /// second `rigger` process, or an operator's own `git` invocation) - only the marker git
 /// itself writes into the entry is authoritative across process boundaries.
 ///
-/// Keyed by the repo path exactly as the caller spells it (never canonicalized): every
-/// caller in this codebase already resolves and passes one consistent spelling for a given
-/// repository across a process's lifetime, so two different spellings of the same physical
-/// path never legitimately arise here; two DIFFERENT repositories simply get two different
+/// Keyed by the repo path exactly as the caller spells it (never canonicalized), so two
+/// spellings of one repository hold two locks. A run spells its repository two ways, the desk
+/// at its start and the item's tree once it drives: every desk-spelled mutation of a start (the
+/// item's tree made, its sweeps) ends before `conductor::run`, whose mutations spell the tree, so
+/// the two spellings never mutate at once. Two DIFFERENT repositories simply get two different
 /// map entries and never contend on each other's lock. Mirrors the existing
 /// `static TMP_NONCE: AtomicU64` synchronization primitive in `src/registry.rs` - an
 /// internal concurrency detail, not an injected dependency.
