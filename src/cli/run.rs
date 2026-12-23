@@ -692,11 +692,13 @@ fn refuse_a_base_naming_an_item(base: &str, cmd: &str) -> Res {
 /// absent one is cut with no upstream from `base`, or from `HEAD` when `base` does not resolve
 /// ([`Worktree::planned_run_branch_setup`]). Its tree is `<scratch>/<item_tree_name>`, named for
 /// the desk's main checkout as `rigger reset --runs` names it, and [`Worktree::create`] answers
-/// it: a tree there on the item is adopted, a tree removed is added again, a registration whose
-/// directory is gone is pruned and added again, and a directory git does not list is cleared
-/// first. An item checked out outside the scratch root refuses in `create`'s words; one checked
-/// out in another directory under it, which `create` adopts, refuses here, naming that directory,
-/// and nothing there is changed. The desk's `HEAD`, index and files are never written.
+/// it: a tree there is adopted, on the item or, while the item is checked out nowhere, off it, so
+/// the caller checks the tree's branch ([`refuse_unless_on_branch`]); a tree removed is added
+/// again, a registration whose directory is gone is pruned and added again, and a directory git
+/// does not list is cleared first. An item checked out outside the scratch root refuses in
+/// `create`'s words; one checked out in another directory under it, which `create` adopts,
+/// refuses here, naming that directory, and nothing there is changed. The desk's `HEAD`, index
+/// and files are never written.
 fn ensure_item(
     desk: &str,
     item: &str,
@@ -726,18 +728,43 @@ fn ensure_item(
     Ok((setup, found))
 }
 
+/// ON ITS ITEM (spec 165): refuse a `command` start whose item's tree `dir` is not on the item
+/// `branch` ([`rigger::worktree::head_off_branch`]), naming the tree, what git's status there
+/// reads and the command that switches it back, which is never run here. A tree git cannot read
+/// refuses in git's words. `changed` says what the start changed before this.
+fn refuse_unless_on_branch(dir: &str, branch: &str, command: &str, changed: &str) -> Res {
+    let off = rigger::worktree::head_off_branch(dir, branch).map_err(|e| {
+        format!(
+            "{command}: could not read what the item's tree {dir} is on, so it refuses and \
+             {changed}: {}",
+            e.0
+        )
+    })?;
+    if let Some(on) = off {
+        return Err(format!(
+            "{command}: the item's tree {dir} whose git status reads \"{on}\", not the item \
+             {branch:?}, so it refuses and {changed}; switch that tree back to the item (`git -C \
+             {dir} switch {branch}`) and start it again"
+        )
+        .into());
+    }
+    Ok(())
+}
+
 /// Anchor a run on `item` before a run entry drives the conductor, so every unit worktree
 /// branches off the item and integration merges never land on the operator's own branch (spec
 /// 18, criterion 6 threads `--base` here): [`ensure_item`] stands the item up in its tree under
 /// `scratch`, reusing an existing item untouched, and this answers that tree and the commit the
-/// item is at there, the tip the run starts from. `cmd` labels the command in the error and the
-/// divergence advisory ([`warn_on_run_branch_divergence`]). A failure aborts the run with an
-/// actionable error rather than driving the conductor on the wrong branch - isolation is a
-/// precondition, not best-effort: the error names the item, its tree or where the item is
-/// checked out, in git's words or `ensure_item`'s. Callers guard this on a real repo (a repo-less
-/// invocation has no item). The base refusals run BEFORE this, gated on
-/// [`Worktree::planned_run_branch_setup`], so a wrong-base run is refused without ever making an
-/// item to anchor here.
+/// item is at there, the tip the run starts from. A tree off the item is refused, left as it
+/// stands ([`refuse_unless_on_branch`]), the refusal naming the item when this start cut it
+/// again. `cmd` labels the command in the error and the divergence advisory
+/// ([`warn_on_run_branch_divergence`]). A failure aborts the run with an actionable error
+/// rather than driving the conductor on the wrong branch - isolation is a precondition, not
+/// best-effort: an item or tree `ensure_item` could not prepare is named with where the item is
+/// checked out, in git's words or `ensure_item`'s. Callers guard this on a real repo (a
+/// repo-less invocation has no item). The base refusals run BEFORE this, gated on
+/// [`Worktree::planned_run_branch_setup`], so a wrong-base run is refused without ever making
+/// an item to anchor here.
 fn anchor_run_branch(
     desk: &str,
     item: &str,
@@ -753,6 +780,13 @@ fn anchor_run_branch(
              checked out) and retry: {e}"
         )
     })?;
+    let changed = match setup {
+        RunBranchSetup::Reused => "changed no item or item tree".to_string(),
+        RunBranchSetup::CreatedFromBase | RunBranchSetup::CreatedFromHead => {
+            format!("changed no item tree, but cut the item {item:?} again")
+        }
+    };
+    refuse_unless_on_branch(&tree, item, cmd, &changed)?;
     let base_tip = rigger::worktree::branch_tip(desk, item).unwrap_or_default();
     warn_on_run_branch_divergence(cmd, setup, item, &base_tip, base, base_explicit);
     Ok((tree, base_tip))
@@ -1187,10 +1221,11 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
     // operator's own branch and the desk's `HEAD`, index and files are never written. Every
     // start in a repository takes this one path, an adopting one included: the item is reused
     // where it stands, or cut from the effective base (the `--base` flag, then the `RIGGER_BASE`
-    // env override, then `origin/main`), and its tree is adopted or added again. `tree` is the
-    // checkout the run drives and `base_tip` the item's tip commit sha AT THIS ANCHOR (spec 91),
-    // threaded to `fresh_run_if_requested` so a mint persists the tip the run genuinely started
-    // at; both are `""` with no repository.
+    // env override, then `origin/main`), and its tree is adopted or added again; a tree off the
+    // item refuses (spec 165). `tree` is the checkout the run drives and `base_tip` the
+    // item's tip commit sha AT THIS ANCHOR (spec 91), threaded to `fresh_run_if_requested`
+    // so a mint persists the tip the run genuinely started at; both are `""` with no
+    // repository.
     let (tree, base_tip) = match &item {
         Some((scratch, item, _)) => {
             let (base, base_explicit) = resolve_run_base(
@@ -1657,10 +1692,10 @@ struct AdoptionSite<'a> {
 
 /// THE ADOPTION IS CHECKED FIRST OF ALL: refuse a `command` start with `--adopt <wanted>`, before
 /// it closes a launch, makes an item or a tree or sweeps a worktree, when it cannot adopt that run
-/// as it stands: the item's tree off the item (another branch or a detached HEAD, never switched
-/// back here), a start that would adopt another run or mint one ([`refuse_unless_adopting`]), or
-/// a run already done. The desk's own branch bounds nothing. It reads the run store as the run
-/// opens it later and writes nothing.
+/// as it stands: the item's tree off the item ([`refuse_unless_on_branch`]), a start that would
+/// adopt another run or mint one ([`refuse_unless_adopting`]), or a run already done. The
+/// desk's own branch bounds nothing. It reads the run store as the run opens it later and
+/// writes nothing.
 fn refuse_an_adoption_it_cannot_make(
     at: &AdoptionSite,
     criteria: &[String],
@@ -1669,26 +1704,12 @@ fn refuse_an_adoption_it_cannot_make(
     command: &str,
 ) -> Res {
     if !at.repo.is_empty() {
-        let (tree, item) = (at.repo, at.run_branch);
-        let on = rigger::worktree::current_branch(tree).map_err(|e| {
-            format!(
-                "{command}: --adopt {wanted}: could not read what the item's tree {tree} is on, \
-                 so it refuses and changed nothing: {}",
-                e.0
-            )
-        })?;
-        if on.as_deref() != Some(item) {
-            let on = on.map_or_else(
-                || "a detached HEAD".to_string(),
-                |b| format!("branch {b:?}"),
-            );
-            return Err(format!(
-                "{command}: --adopt {wanted}: the item's tree {tree} is on {on}, not the item \
-                 {item:?}, so it refuses and changed nothing; switch that tree back to the item \
-                 (`git -C {tree} switch {item}`) and start it again"
-            )
-            .into());
-        }
+        refuse_unless_on_branch(
+            at.repo,
+            at.run_branch,
+            &format!("{command}: --adopt {wanted}"),
+            "changed nothing",
+        )?;
     }
     let backend = resolve_store(at.selection, &at.loc.file("events.db"))?;
     let store = Namespaced::new(backend.as_ref(), &at.loc.identity_in(at.site)?);
