@@ -670,6 +670,22 @@ fn refuse_an_item_git_cannot_hold(desk: &str, spec: Option<&str>, item: &str, cm
     Ok(())
 }
 
+/// A BASE NAMING AN ITEM (spec 165): refuse, before any item is made, a start whose effective base
+/// `base` names an item by name ([`ledger::names_an_item`]), whether or not that ref resolves and
+/// whatever the planned anchor: an absent item would be cut from another item's unlanded work, and
+/// a mint would record the item as the run's base. `cmd` labels the refusal.
+fn refuse_a_base_naming_an_item(base: &str, cmd: &str) -> Res {
+    if ledger::names_an_item(base) {
+        return Err(format!(
+            "{cmd}: the base {base:?} names an item, so it refuses and made no item; start again \
+             with `--base` and `RIGGER_BASE` naming no item, such as the branch that item lands \
+             on once it has landed"
+        )
+        .into());
+    }
+    Ok(())
+}
+
 /// THE ITEM TREE (spec 164): stand `item`, the branch a run of its spec drives, up in its own
 /// tree under the scratch root `scratch`, working from the desk `desk`, and answer how the item
 /// was stood up and the directory of its tree. An item that exists is reused where it stands; an
@@ -1183,6 +1199,8 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
             );
             // An item name git cannot hold apart refuses first (spec 165).
             refuse_an_item_git_cannot_hold(&repo, parsed.spec.as_deref(), item, command)?;
+            // Then a base naming an item, on every plan (spec 165).
+            refuse_a_base_naming_an_item(&base, command)?;
             // Refuse an obviously-wrong base BEFORE anchoring (spec 18, criterion 7), gating on
             // the side-effect-free planned anchor so no wrong-base item is ever made and the
             // corrected `--base` retry anchors fresh.
