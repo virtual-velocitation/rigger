@@ -14931,6 +14931,9 @@ enum ItemStartEnds {
     AtTheGrounderSaying(fn(&ItemDesk) -> String),
     /// It fails, its stderr ending with this error and the newline after it, byte for byte.
     Refused(fn(&ItemDesk) -> String),
+    /// It fails, the last error of its stderr starting with this one; what follows is git's own
+    /// words, which differ between git versions.
+    RefusedThenGitSays(fn(&ItemDesk) -> String),
 }
 
 /// One `rigger run` of a row of [`a_start_drives_its_run_in_the_items_tree`] and what holds once
@@ -14957,7 +14960,7 @@ struct ItemStart {
 /// branch, every tree and the desk as it found them.
 #[test]
 fn a_start_drives_its_run_in_the_items_tree() {
-    use ItemStartEnds::{AtTheGrounder, AtTheGrounderSaying, Lands, Refused};
+    use ItemStartEnds::{AtTheGrounder, AtTheGrounderSaying, Lands, Refused, RefusedThenGitSays};
     fn args(args: &[&str]) -> Vec<String> {
         args.iter().map(|arg| arg.to_string()).collect()
     }
@@ -15220,13 +15223,12 @@ fn a_start_drives_its_run_in_the_items_tree() {
                             .unwrap();
                     },
                     args: adopt,
-                    ends: Refused(|desk| {
+                    ends: RefusedThenGitSays(|desk| {
                         let (run, tree) = (desk.run(), desk.tree(FOO_ITEM));
                         format!(
                             "rigger run: --adopt {run}: could not read what the item's tree {tree} \
                              is on, so it refuses and changed nothing: reading the branch checked \
-                             out at {tree} failed\ngit symbolic-ref -q HEAD failed\nfatal: not a \
-                             git repository: {tree}/nowhere\n"
+                             out at {tree} failed\ngit symbolic-ref -q HEAD failed\nfatal: "
                         )
                     }),
                     leaves: unchanged,
@@ -15322,6 +15324,15 @@ fn a_start_drives_its_run_in_the_items_tree() {
                         (ok, ended),
                         (false, error),
                         "{what}: the refusal ending its stderr; stdout: {out}\nstderr: {err}"
+                    );
+                }
+                RefusedThenGitSays(error) => {
+                    let error = common::cli::refusal_line(&error(&desk));
+                    let last = err.rfind("rigger: ").map_or("", |at| &err[at..]);
+                    assert!(
+                        !ok && last.starts_with(&error),
+                        "{what}: the refusal its stderr ends with starts {error:?}; stdout: \
+                         {out}\nstderr: {err}"
                     );
                 }
             }
