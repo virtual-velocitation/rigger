@@ -14736,11 +14736,18 @@ fn the_start_refuses_an_anchor_that_would_change_its_configuration() {
     }
 }
 
-/// The spec the rows of [`a_start_drives_its_run_in_the_items_tree`] start.
+/// The spec [`ItemDesk`] holds, which the rows of [`a_start_drives_its_run_in_the_items_tree`]
+/// start or copy.
 const FOO_SPEC: &str = "specs/foo.md";
 
 /// The item of [`FOO_SPEC`].
 const FOO_ITEM: &str = "rigger/item/foo";
+
+/// [`FOO_SPEC`] renamed, so its item is another.
+const BAR_SPEC: &str = "specs/bar.md";
+
+/// The text of [`FOO_SPEC`].
+const FOO_SPEC_TEXT: &str = "# S\n\n## Done when\n\n- [ ] foo\n";
 
 /// The repository a row of [`a_start_drives_its_run_in_the_items_tree`] starts in: a desk one
 /// commit ahead of its `origin/main`, holding the row's workflow and [`FOO_SPEC`] uncommitted, and
@@ -14772,7 +14779,7 @@ impl ItemDesk {
             &[("worker", workflow.worker)],
             &body,
             FOO_SPEC,
-            "# S\n\n## Done when\n\n- [ ] foo\n",
+            FOO_SPEC_TEXT,
         );
         Self {
             desk,
@@ -14816,6 +14823,21 @@ impl ItemDesk {
     /// The run the log's last start began.
     fn run(&self) -> String {
         common::cli::current_run_id_of(self.root()).expect("a start began a run")
+    }
+
+    /// The id of each run the log starts and the base it recorded, in order.
+    fn started(&self) -> Vec<(String, Option<String>)> {
+        read_run_events(self.root())
+            .iter()
+            .filter(|event| event.type_ == rigger::run::TYPE_RUN_STARTED)
+            .map(|event| {
+                let started = event.decode::<serde_json::Value>().unwrap();
+                (
+                    started["run"].as_str().unwrap_or_default().to_string(),
+                    event.meta.get(rigger::run::META_BASE).cloned(),
+                )
+            })
+            .collect()
     }
 
     /// What the row reads of its repository now.
@@ -14863,12 +14885,7 @@ impl ItemDesk {
             ),
             branches,
             trees,
-            runs: log.then(|| {
-                common::cli::run_payloads(root, rigger::run::TYPE_RUN_STARTED)
-                    .iter()
-                    .map(|started| started["run"].as_str().unwrap_or_default().to_string())
-                    .collect()
-            }),
+            runs: log.then(|| self.started()),
             record: std::fs::read_to_string(common::cli::rigger_file(root, "step.lock")).ok(),
         }
     }
@@ -14886,33 +14903,42 @@ struct ItemSeen {
     /// Every tree git lists but a unit's: its directory, its commit, the branch it is on or
     /// `detached`, and whether git marks it prunable.
     trees: Vec<(String, String, String, bool)>,
-    /// The id of each run the log starts, in order; none where there is no log.
-    runs: Option<Vec<String>>,
+    /// The id of each run the log starts and the base it recorded, in order; none where there is
+    /// no log.
+    runs: Option<Vec<(String, Option<String>)>>,
     /// What the driver's record holds; none where no start took the step lock.
     record: Option<String>,
 }
 
 impl ItemSeen {
-    /// This with `item` at `commit`, no upstream, in its tree under `desk`'s scratch root, the
-    /// tree there and on the item.
-    fn with_item_in_its_tree(mut self, desk: &ItemDesk, item: &str, commit: &str) -> Self {
-        let tree = desk.tree(item);
+    /// This with `item` at `commit`, no upstream, every tree as it was.
+    fn with_item(mut self, item: &str, commit: &str) -> Self {
         self.branches.retain(|(name, ..)| name != item);
-        self.trees.retain(|(dir, ..)| *dir != tree);
         self.branches
             .push((item.to_string(), commit.to_string(), String::new()));
-        let on = format!("refs/heads/{item}");
-        self.trees.push((tree, commit.to_string(), on, false));
         self.branches.sort();
-        self.trees.sort();
         self
+    }
+
+    /// [`Self::with_item`], `item` in its tree under `desk`'s scratch root, the tree there and on
+    /// the item.
+    fn with_item_in_its_tree(self, desk: &ItemDesk, item: &str, commit: &str) -> Self {
+        let mut seen = self.with_item(item, commit);
+        let tree = desk.tree(item);
+        seen.trees.retain(|(dir, ..)| *dir != tree);
+        let on = format!("refs/heads/{item}");
+        seen.trees.push((tree, commit.to_string(), on, false));
+        seen.trees.sort();
+        seen
     }
 
     /// This once a start began a run of `desk`: one more run in the log, the latest, and the
     /// driver's record emptied.
     fn with_a_run_begun(mut self, desk: &ItemDesk) -> Self {
+        let run = desk.run();
+        let started = desk.started().into_iter().find(|(id, _)| *id == run);
         let mut runs = self.runs.unwrap_or_default();
-        runs.push(desk.run());
+        runs.push(started.expect("the log starts the run"));
         self.runs = Some(runs);
         self.record = Some(String::new());
         self
@@ -14931,6 +14957,9 @@ enum ItemStartEnds {
     AtTheGrounderSaying(fn(&ItemDesk) -> String),
     /// It fails, its stderr ending with this error and the newline after it, byte for byte.
     Refused(fn(&ItemDesk) -> String),
+    /// It is refused as [`Self::Refused`] says, by the second; the first is the one line about
+    /// `--base` its stderr holds, whole.
+    RefusedSaying(fn(&ItemDesk) -> String, fn(&ItemDesk) -> String),
     /// It fails, the last error of its stderr starting with this one; what follows is git's own
     /// words, which differ between git versions.
     RefusedThenGitSays(fn(&ItemDesk) -> String),
@@ -14942,6 +14971,8 @@ enum ItemStartEnds {
 struct ItemStart {
     /// What the row does to its repository before this start.
     before: fn(&ItemDesk),
+    /// Its arguments, after each environment variable it is handed, spelled `NAME=value` as a
+    /// shell takes them.
     args: fn(&ItemDesk) -> Vec<String>,
     ends: ItemStartEnds,
     /// What the row reads once the start ended, from what it read right before the start.
@@ -14957,10 +14988,25 @@ struct ItemStart {
 /// `HEAD`, saying so, when the base it is handed does not resolve. The start refuses while the
 /// shared `rigger-run` exists, while the item is checked out anywhere but its tree, and, adopting,
 /// while that tree is off the item or git cannot read what it is on, each refusal leaving every
-/// branch, every tree and the desk as it found them.
+/// branch, every tree and the desk as it found them. It refuses too, before it makes any item, an
+/// item name git cannot hold apart (spec 165): a spec path that stems to nothing, an item `git
+/// check-ref-format` refuses, and an item differing from an existing one only in case. And it
+/// refuses, before it makes any item, a base naming an item (spec 165), whether the plan would cut
+/// its item from the desk's `HEAD` or from that base, or reuse it, adopting or not. Not adopting,
+/// it refuses the item's tree off the item (spec 165), on another branch or detached, in git's own
+/// words for where that tree's `HEAD` stands, leaving every branch, every tree and the desk as it
+/// found them, but for the item it cut again when that was deleted while its tree stood detached,
+/// first saying so when it cut it from the desk's `HEAD`.
+/// And it refuses to adopt a run whose recorded spec names another item (spec 165), adopting before
+/// it makes any item, and else before the definition pin, naming the item and tree it leaves; a
+/// spec moved with its stem kept names the same item, so its run is adopted. A run that recorded no
+/// spec names the item of a start with no spec, and a done run is refused as done, whatever item
+/// its spec now names.
 #[test]
 fn a_start_drives_its_run_in_the_items_tree() {
-    use ItemStartEnds::{AtTheGrounder, AtTheGrounderSaying, Lands, Refused, RefusedThenGitSays};
+    use ItemStartEnds::{
+        AtTheGrounder, AtTheGrounderSaying, Lands, Refused, RefusedSaying, RefusedThenGitSays,
+    };
     fn args(args: &[&str]) -> Vec<String> {
         args.iter().map(|arg| arg.to_string()).collect()
     }
@@ -14989,6 +15035,46 @@ fn a_start_drives_its_run_in_the_items_tree() {
         record: Some(String::new()),
         ..before
     };
+    /// [`FOO_SPEC`]'s text at `spec` on the desk, which a case-insensitive filesystem may hold as
+    /// [`FOO_SPEC`] itself.
+    fn copy_the_spec_to(desk: &ItemDesk, spec: &str) {
+        std::fs::write(desk.root().join(spec), FOO_SPEC_TEXT).unwrap();
+    }
+    /// The end of a name refusal that tells the operator to rename the spec.
+    const RENAME: &str = "so it refuses and made no item; rename the spec, and if a run recorded \
+                          this path, start the renamed spec with `--fresh`";
+    /// The refusal of an item git cannot hold as a branch name.
+    fn unholdable(item: &str) -> String {
+        format!("rigger run: git cannot hold the item {item:?} as a branch name, {RENAME}")
+    }
+    const OTHER_ITEM: &str = "rigger/item/other";
+    /// [`OTHER_ITEM`], another spec's item, made by git with a commit nothing landed.
+    fn make_the_other_item(desk: &ItemDesk) {
+        let tip = desk.git(&[
+            "commit-tree",
+            "origin/main^{tree}",
+            "-p",
+            "origin/main",
+            "-m",
+            "unlanded",
+        ]);
+        desk.git(&["branch", "--no-track", OTHER_ITEM, &tip]);
+    }
+    /// [`make_the_other_item`] beside the run the row's first start began, that run's recorded
+    /// base read, so the row's `runs` compare holds a base to lose.
+    fn make_the_other_item_beside_the_run(desk: &ItemDesk) {
+        let bases: Vec<Option<String>> = desk.started().into_iter().map(|(_, base)| base).collect();
+        assert_eq!(bases, [Some("origin/main".to_string())]);
+        make_the_other_item(desk);
+    }
+    /// The refusal of a start whose base `base` names an item.
+    fn on_an_item(base: &str) -> String {
+        format!(
+            "rigger run: the base {base:?} names an item, so it refuses and made no item; start \
+             again with `--base` and `RIGGER_BASE` naming no item, such as the branch that item \
+             lands on once it has landed"
+        )
+    }
     let remove_the_tree: fn(&ItemDesk) =
         |desk| drop(desk.git(&["worktree", "remove", &desk.tree(FOO_ITEM)]));
     let delete_the_tree: fn(&ItemDesk) =
@@ -15004,14 +15090,47 @@ fn a_start_drives_its_run_in_the_items_tree() {
     fn in_the_tree(desk: &ItemDesk, args: &[&str]) {
         common::git::git_out(desk.tree(FOO_ITEM), args);
     }
-    /// The adoption refusal of a start whose item's tree is on `on`.
-    fn off_the_item(desk: &ItemDesk, on: &str) -> String {
-        let (run, tree) = (desk.run(), desk.tree(FOO_ITEM));
+    /// An empty commit nothing landed in the tree of [`FOO_ITEM`].
+    fn commit_in_the_tree(desk: &ItemDesk) {
+        in_the_tree(desk, &["commit", "--allow-empty", "-q", "-m", "unlanded"]);
+    }
+    /// The refusal `command` gives a start whose item's tree is off the item, git's status there
+    /// reading `on`, `changed` saying what the start changed.
+    fn off_the_item(desk: &ItemDesk, command: &str, on: &str, changed: &str) -> String {
+        let tree = desk.tree(FOO_ITEM);
         format!(
-            "rigger run: --adopt {run}: the item's tree {tree} is on {on}, not the item \
-             {FOO_ITEM:?}, so it refuses and changed nothing; switch that tree back to the item \
-             (`git -C {tree} switch {FOO_ITEM}`) and start it again"
+            "{command}: the item's tree {tree} whose git status reads \"{on}\", not the item \
+             {FOO_ITEM:?}, so it refuses and {changed}; switch that tree back to the item (`git \
+             -C {tree} switch {FOO_ITEM}`) and start it again"
         )
+    }
+    /// [`off_the_item`] as an adopting start gives it.
+    fn off_the_item_adopting(desk: &ItemDesk, on: &str) -> String {
+        let command = format!("rigger run: --adopt {}", desk.run());
+        off_the_item(desk, &command, on, "changed nothing")
+    }
+    /// What git's status reads in the item's tree, detached at the commit its `HEAD` names.
+    fn detached(desk: &ItemDesk) -> String {
+        let at = common::git::git_out(desk.tree(FOO_ITEM), &["rev-parse", "--short", "HEAD"]);
+        format!("HEAD detached at {at}")
+    }
+    /// The item's tree one commit past `origin/main` on the item, then detached there.
+    fn detach_the_tree(desk: &ItemDesk) {
+        commit_in_the_tree(desk);
+        in_the_tree(desk, &["switch", "-q", "--detach"]);
+    }
+    /// What a start handed the base `nosuch`, which does not resolve, says as it cuts its item.
+    fn cut_from_the_desks_head(_: &ItemDesk) -> String {
+        format!(
+            "rigger run: base \"nosuch\" did not resolve, so the item {FOO_ITEM:?} was anchored on \
+             the current HEAD instead (unit isolation is intact, but not anchored on \"nosuch\"). \
+             Fetch the base or pass an existing ref as --base to anchor there."
+        )
+    }
+    /// The refusal of a start that cut [`FOO_ITEM`] again under its detached tree.
+    fn off_the_item_cut_again(desk: &ItemDesk) -> String {
+        let changed = format!("changed no item tree, but cut the item {FOO_ITEM:?} again");
+        off_the_item(desk, "rigger run", &detached(desk), &changed)
     }
     /// The anchor's refusal of a start whose item or tree it could not prepare for `why`.
     fn unprepared(why: &str) -> String {
@@ -15021,7 +15140,41 @@ fn a_start_drives_its_run_in_the_items_tree() {
              tree, or where the item is checked out) and retry: {why}"
         )
     }
-    let rows: [(&str, bool, &[ItemStart]); 10] = [
+    /// The desk's spec moved from `from` to `to`, its text kept.
+    fn move_the_spec(desk: &ItemDesk, from: &str, to: &str) {
+        let to = desk.root().join(to);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::rename(desk.root().join(from), to).unwrap();
+    }
+    /// [`FOO_SPEC`] moved to another directory, its stem kept.
+    const MOVED_SPEC: &str = "moved/foo.md";
+    /// The item of [`BAR_SPEC`].
+    const BAR_ITEM: &str = "rigger/item/bar";
+    /// The refusal of an adopting start on the item `current`, its run's recorded spec naming the
+    /// item `recorded`.
+    fn adopting_another_items_run(desk: &ItemDesk, recorded: &str, current: &str) -> String {
+        let run = desk.run();
+        format!(
+            "rigger run: --adopt {run}: run {run} drives the item {recorded:?}, not the item \
+             {current:?} this start drives, so it refuses and changed nothing; start the run with \
+             its spec at the path the run recorded"
+        )
+    }
+    /// The refusal of a start on the item `current`, cut from `origin/main`, that would adopt a run
+    /// whose recorded spec names the item `recorded`, naming the item and tree the start leaves.
+    fn on_another_item(desk: &ItemDesk, recorded: &str, current: &str) -> String {
+        let (run, tip, tree) = (desk.run(), desk.commit("origin/main"), desk.tree(current));
+        format!(
+            "run {run} drives the item {recorded:?}, not the item {current:?} this start drives, \
+             so it refuses and did not adopt the run; start the run with its spec at the path the \
+             run recorded. The item {current:?} is at {tip}, in its tree {tree}: once nothing \
+             there is wanted, `git worktree remove {tree}` then `git branch -D {current}` remove \
+             them, and `git branch {current} {tip}` restores the item"
+        )
+    }
+    let adopt_renamed: fn(&ItemDesk) -> Vec<String> =
+        |desk| args(&["run", "--adopt", &desk.run(), BAR_SPEC]);
+    let rows: [(&str, bool, &[ItemStart]); 25] = [
         (
             "(1) a --fresh run lands its unit on the item, the desk as before",
             true,
@@ -15207,13 +15360,13 @@ fn a_start_drives_its_run_in_the_items_tree() {
                 ItemStart {
                     before: |desk| in_the_tree(desk, &["switch", "-q", "-c", "elsewhere"]),
                     args: adopt,
-                    ends: Refused(|desk| off_the_item(desk, "branch \"elsewhere\"")),
+                    ends: Refused(|desk| off_the_item_adopting(desk, "On branch elsewhere")),
                     leaves: unchanged,
                 },
                 ItemStart {
                     before: |desk| in_the_tree(desk, &["switch", "-q", "--detach"]),
                     args: adopt,
-                    ends: Refused(|desk| off_the_item(desk, "a detached HEAD")),
+                    ends: Refused(|desk| off_the_item_adopting(desk, &detached(desk))),
                     leaves: unchanged,
                 },
                 ItemStart {
@@ -15241,19 +15394,331 @@ fn a_start_drives_its_run_in_the_items_tree() {
             &[ItemStart {
                 before: nothing,
                 args: |_| args(&["run", FOO_SPEC, "--base", "nosuch"]),
-                ends: AtTheGrounderSaying(|_| {
-                    "rigger run: base \"nosuch\" did not resolve, so the item \
-                     \"rigger/item/foo\" was anchored on the current HEAD instead (unit \
-                     isolation is intact, but not anchored on \"nosuch\"). Fetch the base or \
-                     pass an existing ref as --base to anchor there."
-                        .to_string()
-                }),
+                ends: AtTheGrounderSaying(cut_from_the_desks_head),
                 leaves: |desk, before| {
                     before
                         .with_item_in_its_tree(desk, FOO_ITEM, &desk.commit("HEAD"))
                         .with_a_run_begun(desk)
                 },
             }],
+        ),
+        (
+            "(11) a spec whose item holds `..`, and one handed a base naming an item as well",
+            false,
+            &[
+                ItemStart {
+                    before: |desk| copy_the_spec_to(desk, "specs/a..b.md"),
+                    args: |_| args(&["run", "specs/a..b.md"]),
+                    ends: Refused(|_| unholdable("rigger/item/a..b")),
+                    leaves: only_the_lock,
+                },
+                ItemStart {
+                    before: nothing,
+                    args: |_| args(&["run", "specs/a..b.md", "--base", OTHER_ITEM]),
+                    ends: Refused(|_| unholdable("rigger/item/a..b")),
+                    leaves: unchanged,
+                },
+            ],
+        ),
+        (
+            "(12) a spec whose item ends `.lock`",
+            false,
+            &[ItemStart {
+                before: |desk| copy_the_spec_to(desk, "specs/x.lock.md"),
+                args: |_| args(&["run", "specs/x.lock.md"]),
+                ends: Refused(|_| unholdable("rigger/item/x.lock")),
+                leaves: only_the_lock,
+            }],
+        ),
+        (
+            "(13) a spec whose item differs from an existing item only in case",
+            false,
+            &[ItemStart {
+                before: |desk| {
+                    copy_the_spec_to(desk, "specs/Foo.md");
+                    desk.git(&["branch", "--no-track", FOO_ITEM, "origin/main"]);
+                },
+                args: |_| args(&["run", "specs/Foo.md"]),
+                ends: Refused(|_| {
+                    format!(
+                        "rigger run: the item \"rigger/item/Foo\" differs only in case from the \
+                         existing item {FOO_ITEM:?}, which a case-insensitive filesystem stores \
+                         as one, so it refuses and made no item; this start stays refused while \
+                         {FOO_ITEM:?} exists: `rigger reset --runs` deletes it once it has \
+                         landed, and `git worktree remove` of its tree, then `git branch -D \
+                         {FOO_ITEM}`, delete it once its work is held elsewhere"
+                    )
+                }),
+                leaves: only_the_lock,
+            }],
+        ),
+        (
+            "(14) a spec whose path stems to nothing",
+            false,
+            &[ItemStart {
+                before: |desk| copy_the_spec_to(desk, "specs/---.md"),
+                args: |_| args(&["run", "specs/---.md"]),
+                ends: Refused(|_| {
+                    format!(
+                        "rigger run: the spec \"specs/---.md\" leaves no name for its item \
+                         branch, {RENAME}"
+                    )
+                }),
+                leaves: only_the_lock,
+            }],
+        ),
+        (
+            "(15) a first start handed its own item, absent, as its base",
+            false,
+            &[ItemStart {
+                before: nothing,
+                args: |_| args(&["run", FOO_SPEC, "--base", FOO_ITEM]),
+                ends: Refused(|_| on_an_item(FOO_ITEM)),
+                leaves: only_the_lock,
+            }],
+        ),
+        (
+            "(16) a first start handed another spec's item as its base, by the flag or by \
+             `RIGGER_BASE`",
+            false,
+            &[
+                ItemStart {
+                    before: make_the_other_item,
+                    args: |_| args(&["run", FOO_SPEC, "--base", OTHER_ITEM]),
+                    ends: Refused(|_| on_an_item(OTHER_ITEM)),
+                    leaves: only_the_lock,
+                },
+                ItemStart {
+                    before: nothing,
+                    args: |_| args(&["RIGGER_BASE=rigger/item/other", "run", FOO_SPEC]),
+                    ends: Refused(|_| on_an_item(OTHER_ITEM)),
+                    leaves: unchanged,
+                },
+            ],
+        ),
+        (
+            "(17) a --fresh start, its item there, handed another spec's item as its base",
+            false,
+            &[
+                first,
+                ItemStart {
+                    before: make_the_other_item_beside_the_run,
+                    args: |_| args(&["run", "--fresh", FOO_SPEC, "--base", OTHER_ITEM]),
+                    ends: Refused(|_| on_an_item(OTHER_ITEM)),
+                    leaves: unchanged,
+                },
+            ],
+        ),
+        (
+            "(18) an --adopt relaunch handed another spec's item as its base",
+            false,
+            &[
+                first,
+                ItemStart {
+                    before: make_the_other_item_beside_the_run,
+                    args: |desk| {
+                        args(&[
+                            "run",
+                            "--adopt",
+                            &desk.run(),
+                            FOO_SPEC,
+                            "--base",
+                            OTHER_ITEM,
+                        ])
+                    },
+                    ends: Refused(|_| on_an_item(OTHER_ITEM)),
+                    leaves: unchanged,
+                },
+            ],
+        ),
+        (
+            "(19) a second start with the item's tree switched to another branch",
+            false,
+            &[
+                first,
+                ItemStart {
+                    before: |desk| {
+                        in_the_tree(desk, &["switch", "-q", "-c", "elsewhere"]);
+                        commit_in_the_tree(desk);
+                    },
+                    args: start,
+                    ends: Refused(|desk| {
+                        off_the_item(
+                            desk,
+                            "rigger run",
+                            "On branch elsewhere",
+                            "changed no item or item tree",
+                        )
+                    }),
+                    leaves: unchanged,
+                },
+            ],
+        ),
+        (
+            "(20) a second start with the item's tree detached, then with its index unreadable too",
+            false,
+            &[
+                first,
+                ItemStart {
+                    before: detach_the_tree,
+                    args: start,
+                    ends: Refused(|desk| {
+                        off_the_item(
+                            desk,
+                            "rigger run",
+                            &detached(desk),
+                            "changed no item or item tree",
+                        )
+                    }),
+                    leaves: unchanged,
+                },
+                ItemStart {
+                    before: |desk| {
+                        let tree = desk.tree(FOO_ITEM);
+                        let index =
+                            common::git::git_out(&tree, &["rev-parse", "--git-path", "index"]);
+                        std::fs::write(Path::new(&tree).join(index), "garbage").unwrap();
+                    },
+                    args: start,
+                    ends: RefusedThenGitSays(|desk| {
+                        let tree = desk.tree(FOO_ITEM);
+                        format!(
+                            "rigger run: could not read what the item's tree {tree} is on, so it \
+                             refuses and changed no item or item tree: git --no-optional-locks -c \
+                             advice.statusHints=false -c color.status=false status --long \
+                             --untracked-files=normal failed\nfatal: "
+                        )
+                    }),
+                    leaves: unchanged,
+                },
+            ],
+        ),
+        (
+            "(21) a second start with the item's tree detached and the item then deleted, its base \
+             resolving or not",
+            false,
+            &[
+                first,
+                ItemStart {
+                    before: |desk| {
+                        detach_the_tree(desk);
+                        desk.git(&["branch", "-q", "-D", FOO_ITEM]);
+                    },
+                    args: start,
+                    ends: Refused(off_the_item_cut_again),
+                    leaves: |desk, before| before.with_item(FOO_ITEM, &desk.commit("origin/main")),
+                },
+                ItemStart {
+                    before: |desk| drop(desk.git(&["branch", "-q", "-D", FOO_ITEM])),
+                    args: |_| args(&["run", FOO_SPEC, "--base", "nosuch"]),
+                    ends: RefusedSaying(cut_from_the_desks_head, off_the_item_cut_again),
+                    leaves: |desk, before| before.with_item(FOO_ITEM, &desk.commit("HEAD")),
+                },
+            ],
+        ),
+        (
+            "(22) a relaunch handed its spec moved to another directory, its item the same",
+            false,
+            &[
+                first,
+                ItemStart {
+                    before: |desk| move_the_spec(desk, FOO_SPEC, MOVED_SPEC),
+                    args: |desk| args(&["run", "--adopt", &desk.run(), MOVED_SPEC]),
+                    ends: AtTheGrounder,
+                    leaves: adopted,
+                },
+                ItemStart {
+                    before: nothing,
+                    args: |_| args(&["run", MOVED_SPEC]),
+                    ends: AtTheGrounder,
+                    leaves: adopted,
+                },
+            ],
+        ),
+        (
+            "(23) a relaunch handed its spec renamed: adopting, not adopting, and not adopting \
+             with a drifted definition to rebase",
+            false,
+            &[
+                first,
+                ItemStart {
+                    before: |desk| move_the_spec(desk, FOO_SPEC, BAR_SPEC),
+                    args: adopt_renamed,
+                    ends: Refused(|desk| adopting_another_items_run(desk, FOO_ITEM, BAR_ITEM)),
+                    leaves: unchanged,
+                },
+                ItemStart {
+                    before: nothing,
+                    args: |_| args(&["run", BAR_SPEC]),
+                    ends: Refused(|desk| on_another_item(desk, FOO_ITEM, BAR_ITEM)),
+                    leaves: |desk, before| {
+                        before.with_item_in_its_tree(desk, BAR_ITEM, &desk.commit("origin/main"))
+                    },
+                },
+                ItemStart {
+                    before: |desk| {
+                        let worker = desk.root().join(".rigger/agents/worker.md");
+                        let text = std::fs::read_to_string(&worker).unwrap();
+                        std::fs::write(&worker, format!("{text}Drifted.\n")).unwrap();
+                    },
+                    args: |_| args(&["run", "--rebase-definition", BAR_SPEC]),
+                    ends: Refused(|desk| on_another_item(desk, FOO_ITEM, BAR_ITEM)),
+                    leaves: unchanged,
+                },
+            ],
+        ),
+        (
+            "(24) an --adopt relaunch of a done run handed its spec renamed",
+            true,
+            &[
+                ItemStart {
+                    before: nothing,
+                    args: start,
+                    ends: Lands(FOO_ITEM),
+                    leaves: |desk, before| {
+                        before
+                            .with_item_in_its_tree(desk, FOO_ITEM, &desk.commit(FOO_ITEM))
+                            .with_a_run_begun(desk)
+                    },
+                },
+                ItemStart {
+                    before: |desk| move_the_spec(desk, FOO_SPEC, BAR_SPEC),
+                    args: adopt_renamed,
+                    ends: Refused(|desk| {
+                        let run = desk.run();
+                        format!(
+                            "rigger run: --adopt {run}: run {run} is done, so there is nothing to \
+                             adopt; it refuses and changed nothing"
+                        )
+                    }),
+                    leaves: unchanged,
+                },
+            ],
+        ),
+        (
+            "(25) a relaunch of a run that recorded no spec, adopting and not",
+            false,
+            &[
+                ItemStart {
+                    before: |desk| {
+                        common::cli::with_run_store(desk.root(), |store| {
+                            let criteria = ["foo".to_string()];
+                            rigger::run_store::ensure_started(store, &criteria).unwrap();
+                        })
+                    },
+                    args: adopt,
+                    ends: Refused(|desk| adopting_another_items_run(desk, NO_SPEC_ITEM, FOO_ITEM)),
+                    leaves: only_the_lock,
+                },
+                ItemStart {
+                    before: nothing,
+                    args: start,
+                    ends: Refused(|desk| on_another_item(desk, NO_SPEC_ITEM, FOO_ITEM)),
+                    leaves: |desk, before| {
+                        before.with_item_in_its_tree(desk, FOO_ITEM, &desk.commit("origin/main"))
+                    },
+                },
+            ],
         ),
     ];
     for (row, lands, starts) in rows {
@@ -15263,9 +15728,17 @@ fn a_start_drives_its_run_in_the_items_tree() {
             (start.before)(&desk);
             let before = desk.seen();
             let args = (start.args)(&desk);
-            let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            let (out, err, ok, _fake) =
-                run_on_arms(desk.root(), &args, desk.scratch.path(), WORK_WRITING_ARM);
+            let envs: Vec<(&str, &str)> =
+                args.iter().map_while(|arg| arg.split_once('=')).collect();
+            let args: Vec<&str> = args[envs.len()..].iter().map(String::as_str).collect();
+            let (out, err, ok, _fake) = run_on_arms_beside_with(
+                desk.root(),
+                &args,
+                &envs,
+                desk.scratch.path(),
+                WORK_WRITING_ARM,
+                |_| {},
+            );
             match start.ends {
                 Lands(item) => {
                     let run = desk.run();
@@ -15315,7 +15788,14 @@ fn a_start_drives_its_run_in_the_items_tree() {
                          stderr: {err}"
                     );
                 }
-                Refused(error) => {
+                Refused(error) | RefusedSaying(_, error) => {
+                    if let RefusedSaying(line, _) = start.ends {
+                        assert_eq!(
+                            common::cli::lines_where(&err, |line| line.contains("--base")),
+                            [line(&desk)],
+                            "{what}: the one line about the base; stderr: {err}"
+                        );
+                    }
                     let error = format!("{}\n", common::cli::refusal_line(&error(&desk)));
                     let ended: Vec<&str> = err.split('\n').collect();
                     let ended =
@@ -15345,6 +15825,34 @@ fn a_start_drives_its_run_in_the_items_tree() {
                  record it leaves; stdout: {out}\nstderr: {err}"
             );
         }
+    }
+}
+
+/// NO REPOSITORY, NO ITEM (spec 165): a project with no git repository drives no item, so a
+/// relaunch handed its spec renamed adopts its run, `--adopt` or not, and begins no other.
+#[test]
+fn a_relaunch_of_a_renamed_spec_with_no_repository_adopts_its_run() {
+    let dir = common::cli::temp_repoless_project();
+    let root = dir.path();
+    let workflow = &REVIEWLESS_GIT_UNIT_WORKFLOW;
+    common::cli::write_spec_project(
+        root,
+        &[("worker", workflow.worker)],
+        &stopping_at_the_grounder(workflow.body),
+        FOO_SPEC,
+        FOO_SPEC_TEXT,
+    );
+    let scratch = common::default_scratch_root(root);
+    let start = |args: &[&str]| {
+        let (out, err, ok, _fake) = run_on_arms(root, args, &scratch, WORK_WRITING_ARM);
+        assert_stopped_at_the_grounder(&(out, err, ok), &format!("{args:?}"));
+        common::cli::run_payloads(root, rigger::run::TYPE_RUN_STARTED).len()
+    };
+    assert_eq!(start(&["run", FOO_SPEC]), 1, "the first start begins a run");
+    let run = common::cli::current_run_id_of(root).expect("the first start began a run");
+    std::fs::rename(root.join(FOO_SPEC), root.join(BAR_SPEC)).unwrap();
+    for args in [&["run", "--adopt", &run, BAR_SPEC][..], &["run", BAR_SPEC]] {
+        assert_eq!(start(args), 1, "{args:?} adopts that run");
     }
 }
 

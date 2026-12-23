@@ -17,7 +17,7 @@ use rigger_domain::agent::{
     cause_row, DispositionRow, CONDUCTOR_FAULT, FAULT_ON_A_PERSONS_HOLD, FAULT_RECURRED, OPERATOR,
     UNIT_WORK_REFUSED,
 };
-use rigger_domain::ledger::{holds, project, Hold, RunState};
+use rigger_domain::ledger::{holds, item_branch, project, spec_stem, Hold, RunState};
 
 use crate::contextgraph::TYPE_DECISION_MADE;
 use crate::eventstore::{
@@ -145,6 +145,10 @@ pub fn ensure_started(store: &dyn EventStore, criteria: &[String]) -> Result<Str
 ///   ([`RunStart::Rebased`]); without `rebase` it is [`RunStart::Drifted`] and the caller
 ///   HALTS loudly. The mid-campaign prompt edit that silently changes replay semantics - the
 ///   sharpest exposure spec 13 names - can no longer pass unnoticed.
+/// - Same-criteria run whose recorded spec names another item than `spec_path` does, on a
+///   non-empty `base_tip` (spec 165): the run is NOT adopted, its pin is not read and nothing is
+///   appended ([`RunStart::OnAnotherItem`]), since the caller's item lacks the run's integrated
+///   units. A caller that anchored no item hands an empty `base_tip`, and no item is compared.
 /// - No matching run (a NEW campaign / empty store): a FRESH run is minted pinning
 ///   `definition` and returned as [`RunStart::Ready`]. New runs are always free - only a LIVE
 ///   run pins (R1's edit-to-reconfigure holds for run boundaries).
@@ -180,6 +184,17 @@ pub fn ensure_started_pinned(
     // THE MINT DECISION (spec 112): adopt the latest run when its criteria match and, for a run
     // entry naming a spec (it passes the spec path), it did not stop on a spec defect; else mint.
     if let Some(run) = adopted_run(&events, criteria, false, !spec_path.is_empty()) {
+        if !base_tip.is_empty() {
+            let recorded = item_branch(&spec_stem(&run.spec));
+            let current = item_branch(&spec_stem(spec_path));
+            if recorded != current {
+                return Ok(RunStart::OnAnotherItem {
+                    run: run.run,
+                    recorded,
+                    current,
+                });
+            }
+        }
         let pinned = effective_definition(current_run(&events));
         // Free when pinning is disabled (`definition` empty), the run is unpinned
         // (`pinned` empty - a legacy start), or the pin agrees with what is on disk.
@@ -2202,6 +2217,60 @@ mod tests {
             before,
             "a drift halt appends nothing - it re-surfaces on every step until resolved"
         );
+    }
+
+    /// A RUN OF ANOTHER ITEM IS NOT ADOPTED (spec 165): on a non-empty `base_tip` a same-criteria
+    /// run whose recorded spec names another item answers [`RunStart::OnAnotherItem`], its drifted
+    /// pin unread and nothing appended, though a rebase was asked for. A spec moved with its stem
+    /// kept, and a caller that anchored no item, re-pin the run, which appends one record.
+    #[test]
+    fn a_run_of_another_item_is_refused_before_its_pin_and_appends_nothing() {
+        // (the spec recorded, the tip handed, the spec handed, the items refused on)
+        type Row<'a> = (&'a str, &'a str, &'a str, Option<(&'a str, &'a str)>);
+        let rows: [Row; 4] = [
+            (
+                "specs/foo.md",
+                "tip",
+                "specs/bar.md",
+                Some(("rigger/item/foo", "rigger/item/bar")),
+            ),
+            (
+                "",
+                "tip",
+                "specs/foo.md",
+                Some(("rigger/item/-no-spec", "rigger/item/foo")),
+            ),
+            ("specs/foo.md", "tip", "moved/foo.md", None),
+            ("specs/foo.md", "", "specs/bar.md", None),
+        ];
+        for row in rows {
+            let (recorded, tip, handed, items) = row;
+            let store = Store::open(":memory:").unwrap();
+            let crit = ["crit".to_string()];
+            let run = start_fresh(&store, &crit, "hash-A", "", "tip", recorded).unwrap();
+            let out =
+                ensure_started_pinned(&store, &crit, "hash-B", true, "", tip, handed).unwrap();
+            let (expected, records) = match items {
+                Some((recorded, current)) => (
+                    RunStart::OnAnotherItem {
+                        run,
+                        recorded: recorded.to_string(),
+                        current: current.to_string(),
+                    },
+                    1,
+                ),
+                None => (
+                    RunStart::Rebased {
+                        run,
+                        pinned: "hash-A".to_string(),
+                        current: "hash-B".to_string(),
+                    },
+                    2,
+                ),
+            };
+            let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
+            assert_eq!((out, events.len()), (expected, records), "{row:?}");
+        }
     }
 
     #[test]

@@ -251,7 +251,7 @@ fn every_mcp_peers_and_progress_call_reads_the_run_afresh_from_its_boundary() {
 
 /// Rewrite every event on `root`'s run stream that `condition` (an SQL predicate over the
 /// `events` row) selects with `set` (an SQL assignment), around the store's own write guards - a
-/// log state only a stale or broken writer leaves. Returns how many rows it rewrote.
+/// log state no seeding helper appends. Returns how many rows it rewrote.
 fn rewrite_run_stream(root: &Path, set: &str, condition: &str) -> usize {
     let conn = rigger_db(root, "events.db");
     conn.execute(
@@ -622,7 +622,7 @@ fn a_run_that_does_not_ingest_advances_the_run_without_materializing_a_derived_o
 /// run --spec` over the current run's criterion, then the run starts the criterion's unit and
 /// requests its spawn in the current run - it read the superseded runs' lifecycle events for
 /// adoption, by type, and nothing else of theirs. A control then poisons the superseded runs'
-/// `RunStarted` and a fresh run's adoption read fails on it: the adoption read is live.
+/// `UnitStarted` and the same start's adoption read fails on it: the adoption read is live.
 ///
 /// The light lane only: in the default lane a repo run folds the tree into the graph and its
 /// latest-generation seed is criterion 3's, not this criterion's.
@@ -657,11 +657,23 @@ fn a_repo_run_that_starts_a_criterion_unit_reads_only_the_run_the_carry_over_and
         )
         .unwrap();
     };
+    // The current run records the spec it is relaunched on, as a start of that spec records it: in
+    // a repository a start adopts only a run of its own spec's item.
+    let seed = |root: &Path| {
+        let poisoned = seed_poisoned_project(root, &[criterion], &CARRY_OVER_AND_ADOPTION, |_| {});
+        let recorded = rewrite_run_stream(
+            root,
+            "data = CAST(json_set(CAST(data AS TEXT), '$.spec', 'spec.md') AS BLOB)",
+            r#"type = 'RunStarted' AND meta LIKE '%"run-c"%'"#,
+        );
+        assert_eq!(recorded, 1, "the current run records its spec");
+        poisoned
+    };
     let dir = common::git::temp_git_project_with_commit();
     let root = dir.path();
     scaffold(root);
     assert_eq!(
-        seed_poisoned_project(root, &[criterion], &CARRY_OVER_AND_ADOPTION, |_| {}),
+        seed(root),
         200_002,
         "both superseded runs' notes are poisoned"
     );
@@ -677,26 +689,26 @@ fn a_repo_run_that_starts_a_criterion_unit_reads_only_the_run_the_carry_over_and
         "the run advanced the run it adopted"
     );
 
-    // Control: a fresh run over the same log with the superseded runs' `RunStarted` poisoned too.
+    // Control: the same start over the same log with the superseded runs' `UnitStarted` poisoned
+    // too, which only the adoption read selects of theirs.
     let control = common::git::temp_git_project_with_commit();
     scaffold(control.path());
-    seed_poisoned_project(
-        control.path(),
-        &[criterion],
-        &CARRY_OVER_AND_ADOPTION,
-        |_| {},
-    );
+    seed(control.path());
     assert_eq!(
-        poison(
-            control.path(),
-            r#"type = 'RunStarted' AND (meta LIKE '%"run-a"%' OR meta LIKE '%"run-b"%')"#
-        ),
-        2
+        poison(control.path(), "type = 'UnitStarted'"),
+        2,
+        "only the superseded runs started a unit"
     );
     let (_out, err, ok, _launched) = run_doing_the_unit(control.path(), &["spec.md"]);
-    assert!(
-        !ok,
-        "a run whose adoption read meets a poisoned event fails: {err}"
+    assert_eq!(
+        (ok, err.lines().last()),
+        (
+            false,
+            Some(
+                "rigger: conductor: event store: Invalid column type Blob at index: 5, name: meta"
+            )
+        ),
+        "a run whose adoption read meets a poisoned event fails on it: {err}"
     );
 }
 

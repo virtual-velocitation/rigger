@@ -1838,6 +1838,17 @@ pub fn ref_resolves(repo: &str, r: &str) -> bool {
     ref_present(repo, r).unwrap_or(false)
 }
 
+/// Whether git can hold a branch named `name` (`git check-ref-format refs/heads/<name>`, run in
+/// `repo`): `false` only when git answers no, and an error naming the arguments when git cannot
+/// answer.
+pub fn branch_name_is_valid(repo: &str, name: &str) -> Result<bool, Error> {
+    let full = format!("refs/heads/{name}");
+    let args = ["check-ref-format", full.as_str()];
+    finish_git_query(start_git(repo, &args))
+        .map(|answer| answer.is_some())
+        .map_err(|out| git_failed(&args, String::from_utf8_lossy(&out).trim()))
+}
+
 /// Whether `r` resolves to a commit in `repo`, read fail-closed ([`ref_commit`]).
 fn ref_present(repo: &str, r: &str) -> Result<bool, Error> {
     ref_commit(repo, r).map(|commit| commit.is_some())
@@ -13378,6 +13389,30 @@ mod tests {
             };
             let answer = in_history(&dir, &ancestor, &descendant);
             assert_eq!(answer.as_ref().ok().copied(), want, "{ask:?}: {answer:?}");
+        }
+    }
+
+    /// A BRANCH NAME READ ANSWERS OR FAILS (spec 165): [`branch_name_is_valid`] answers git's yes
+    /// and its no, and an error naming the arguments - never a yes or a no - when git cannot answer.
+    #[test]
+    fn a_branch_name_read_answers_yes_no_or_fails() {
+        let repo = init_repo();
+        let there = repo.path().to_str().unwrap().to_string();
+        let gone = format!("{there}/not-there");
+        let failed = format!(
+            "git check-ref-format refs/heads/rigger/item/x failed\n\
+             fatal: cannot change to '{gone}': No such file or directory"
+        );
+        // Each row: the repository, the name, and the answer.
+        let rows = [
+            (&there, "rigger/item/x", Ok(true)),
+            (&there, "rigger/item/a..b", Ok(false)),
+            (&there, "rigger/item/x.lock", Ok(false)),
+            (&gone, "rigger/item/x", Err(failed)),
+        ];
+        for (repo, name, want) in rows {
+            let answer = branch_name_is_valid(repo, name).map_err(|e| e.0);
+            assert_eq!(answer, want, "{name} in {repo}");
         }
     }
 

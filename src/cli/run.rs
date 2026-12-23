@@ -146,6 +146,10 @@ fn register_run_instance(
 /// campaign whose replay semantics silently changed. The conductor's own (unpinned)
 /// `ensure_started` then simply ADOPTS the run this ensured, whose id this returns.
 ///
+/// `parsed` is the start's arguments: its `--rebase-definition`, and the spec it was launched
+/// with, persisted on a freshly-minted RunStarted (spec 82, criterion 1) the same mint-only way as
+/// `base`, so the ready-to-release handoff can later derive this run's per-run-unique PR head name.
+///
 /// `base` is the resolved run-branch base to persist on a freshly-minted RunStarted (spec 38,
 /// criterion 3), so `rigger status`/`rigger dash` later read the run's actual base from the
 /// log rather than re-resolving without the run's `--base` flag. On an ADOPTED (resumed) run
@@ -156,20 +160,26 @@ fn register_run_instance(
 /// the whole spec's work against it via `$RIGGER_RUN_BASE`, never a `git merge-base` with
 /// the run branch. Mint-only, exactly like `base`.
 ///
-/// `spec_path` is the spec file this run was launched with (spec 82, criterion 1), persisted
-/// on a freshly-minted RunStarted the same mint-only way as `base`, so the ready-to-release
-/// handoff can later derive this run's per-run-unique PR head name.
+/// `tree` is the item's tree the run anchored in. A run whose recorded spec names another item is
+/// refused before its pin is read (spec 165), the error naming both items, `tree`, `base_tip` and
+/// the commands that remove the new item and restore it; nothing is removed here.
 fn enforce_definition_pin(
     store: &dyn EventStore,
     criteria: &[String],
     definition: &str,
-    rebase: bool,
+    parsed: &RunArgs,
     base: &str,
     base_tip: &str,
-    spec_path: &str,
+    tree: &str,
 ) -> Result<String, Box<dyn std::error::Error>> {
     match runscope_store::ensure_started_pinned(
-        store, criteria, definition, rebase, base, base_tip, spec_path,
+        store,
+        criteria,
+        definition,
+        parsed.rebase_definition,
+        base,
+        base_tip,
+        parsed.spec.as_deref().unwrap_or(""),
     )? {
         runscope::RunStart::Ready(run) => Ok(run),
         runscope::RunStart::Rebased {
@@ -193,6 +203,18 @@ fn enforce_definition_pin(
              replay semantics cannot silently change mid-campaign. Re-run with --rebase-definition \
              to record the supersession ({pinned} -> {current}) and continue, or restore the \
              definition to match the pin."
+        )
+        .into()),
+        runscope::RunStart::OnAnotherItem {
+            run,
+            recorded,
+            current,
+        } => Err(format!(
+            "run {run} drives the item {recorded:?}, not the item {current:?} this start drives, \
+             so it refuses and did not adopt the run; start the run with its spec at the path the \
+             run recorded. The item {current:?} is at {base_tip}, in its tree {tree}: once \
+             nothing there is wanted, `git worktree remove {tree}` then `git branch -D {current}` \
+             remove them, and `git branch {current} {base_tip}` restores the item"
         )
         .into()),
     }
@@ -593,44 +615,57 @@ pub(crate) fn remove_agent_area_entries(scratch_root: &Path, takes: impl Fn(&str
     }
 }
 
-/// Warn on stderr when the item `item` stands somewhere OTHER than the base the operator asked
-/// for, so a divergence is never silent. `cmd` names the invoking command (e.g. `"rigger run"`)
-/// so the advisory reads true for whichever command anchored, and `tip` is the commit the item is
-/// at. Any primary output still goes to stdout untouched; these are stderr advisories, not
-/// errors - isolation is intact in every case, only the anchor differs.
-///
-/// A [`RunBranchSetup::CreatedFromHead`] here is a HEAD fallback with a VALID HEAD: the
-/// configured base did not resolve, but the current HEAD is a real commit, so the item descends
-/// from a reachable base (the operator's own branch) that a PR still applies to - it proceeds and
-/// is merely advised here. The genuinely baseless case (an unborn HEAD, nothing to branch from)
-/// never reaches this function: it is refused loudly upstream by the spec 38 loop-readiness gate
-/// ([`refuse_when_base_unreachable`]).
-fn warn_on_run_branch_divergence(
-    cmd: &str,
-    setup: RunBranchSetup,
-    item: &str,
-    tip: &str,
-    base: &str,
-    base_explicit: bool,
-) {
-    match setup {
-        RunBranchSetup::CreatedFromHead => rigger::whole_line::say(format_args!(
-            "{cmd}: base {base:?} did not resolve, so the item {item:?} was anchored on the \
-             current HEAD instead (unit isolation is intact, but not anchored on {base:?}). Fetch \
-             the base or pass an existing ref as --base to anchor there."
-        )),
-        // The item already exists and was reused. Reusing it on the default base at every start
-        // is the expected steady state and stays silent; only an EXPLICIT --base that got ignored
-        // (because re-anchoring would orphan integrated work), an adopting relaunch's included,
-        // is worth a word, so the operator is not left thinking their re-anchor took effect.
-        RunBranchSetup::Reused if base_explicit => rigger::whole_line::say(format_args!(
-            "{cmd}: the item {item:?} already exists and was reused at {tip} (its integrated \
-             work is preserved); --base {base:?} was NOT applied. Re-anchoring an existing item \
-             would discard integrated units; `rigger reset --runs` deletes the item once its work \
-             has landed, and the next start of its spec then anchors it on its base."
-        )),
-        RunBranchSetup::Reused | RunBranchSetup::CreatedFromBase => {}
+/// AN ITEM NAME GIT CANNOT HOLD APART (spec 165): refuse, before any item or item tree is
+/// made, a start whose item `item` would not be a branch of its own in the repository at `desk`:
+/// its spec `spec` stems to nothing, so it would share the item of a start with no spec; git refuses `item` as a branch
+/// name ([`rigger::worktree::branch_name_is_valid`]); or `item` differs only in case from an
+/// existing item, and a case-insensitive filesystem stores the two loose refs as one file. A read
+/// git cannot answer refuses in git's words. `cmd` labels the refusal.
+fn refuse_an_item_git_cannot_hold(desk: &str, spec: Option<&str>, item: &str, cmd: &str) -> Res {
+    let rename = "so it refuses and made no item; rename the spec, and if a run recorded this \
+                  path, start the renamed spec with `--fresh`";
+    if let Some(spec) = spec.filter(|spec| ledger::spec_stem(spec).is_empty()) {
+        return Err(format!(
+            "{cmd}: the spec {spec:?} leaves no name for its item branch, {rename}"
+        )
+        .into());
     }
+    if !rigger::worktree::branch_name_is_valid(desk, item)? {
+        return Err(
+            format!("{cmd}: git cannot hold the item {item:?} as a branch name, {rename}").into(),
+        );
+    }
+    let items = rigger::worktree::item_branches(desk)?;
+    if let Some(other) = items
+        .iter()
+        .find(|other| *other != item && other.eq_ignore_ascii_case(item))
+    {
+        return Err(format!(
+            "{cmd}: the item {item:?} differs only in case from the existing item {other:?}, \
+             which a case-insensitive filesystem stores as one, so it refuses and made no item; \
+             this start stays refused while {other:?} exists: `rigger reset --runs` deletes it \
+             once it has landed, and `git worktree remove` of its tree, then `git branch -D \
+             {other}`, delete it once its work is held elsewhere"
+        )
+        .into());
+    }
+    Ok(())
+}
+
+/// A BASE NAMING AN ITEM (spec 165): refuse, before any item is made, a start whose effective base
+/// `base` names an item by name ([`ledger::names_an_item`]), whether or not that ref resolves and
+/// whatever the planned anchor: an absent item would be cut from another item's unlanded work, and
+/// a mint would record the item as the run's base. `cmd` labels the refusal.
+fn refuse_a_base_naming_an_item(base: &str, cmd: &str) -> Res {
+    if ledger::names_an_item(base) {
+        return Err(format!(
+            "{cmd}: the base {base:?} names an item, so it refuses and made no item; start again \
+             with `--base` and `RIGGER_BASE` naming no item, such as the branch that item lands \
+             on once it has landed"
+        )
+        .into());
+    }
+    Ok(())
 }
 
 /// THE ITEM TREE (spec 164): stand `item`, the branch a run of its spec drives, up in its own
@@ -639,11 +674,13 @@ fn warn_on_run_branch_divergence(
 /// absent one is cut with no upstream from `base`, or from `HEAD` when `base` does not resolve
 /// ([`Worktree::planned_run_branch_setup`]). Its tree is `<scratch>/<item_tree_name>`, named for
 /// the desk's main checkout as `rigger reset --runs` names it, and [`Worktree::create`] answers
-/// it: a tree there on the item is adopted, a tree removed is added again, a registration whose
-/// directory is gone is pruned and added again, and a directory git does not list is cleared
-/// first. An item checked out outside the scratch root refuses in `create`'s words; one checked
-/// out in another directory under it, which `create` adopts, refuses here, naming that directory,
-/// and nothing there is changed. The desk's `HEAD`, index and files are never written.
+/// it: a tree there is adopted, on the item or, while the item is checked out nowhere, off it, so
+/// the caller checks the tree's branch ([`refuse_unless_on_branch`]); a tree removed is added
+/// again, a registration whose directory is gone is pruned and added again, and a directory git
+/// does not list is cleared first. An item checked out outside the scratch root refuses in
+/// `create`'s words; one checked out in another directory under it, which `create` adopts,
+/// refuses here, naming that directory, and nothing there is changed. The desk's `HEAD`, index
+/// and files are never written.
 fn ensure_item(
     desk: &str,
     item: &str,
@@ -673,18 +710,46 @@ fn ensure_item(
     Ok((setup, found))
 }
 
+/// ON ITS ITEM (spec 165): refuse a `command` start whose item's tree `dir` is not on the item
+/// `branch` ([`rigger::worktree::head_off_branch`]), naming the tree, what git's status there
+/// reads and the command that switches it back, which is never run here. A tree git cannot read
+/// refuses in git's words. `changed` says what the start changed before this.
+fn refuse_unless_on_branch(dir: &str, branch: &str, command: &str, changed: &str) -> Res {
+    let off = rigger::worktree::head_off_branch(dir, branch).map_err(|e| {
+        format!(
+            "{command}: could not read what the item's tree {dir} is on, so it refuses and \
+             {changed}: {}",
+            e.0
+        )
+    })?;
+    if let Some(on) = off {
+        return Err(format!(
+            "{command}: the item's tree {dir} whose git status reads \"{on}\", not the item \
+             {branch:?}, so it refuses and {changed}; switch that tree back to the item (`git -C \
+             {dir} switch {branch}`) and start it again"
+        )
+        .into());
+    }
+    Ok(())
+}
+
 /// Anchor a run on `item` before a run entry drives the conductor, so every unit worktree
 /// branches off the item and integration merges never land on the operator's own branch (spec
 /// 18, criterion 6 threads `--base` here): [`ensure_item`] stands the item up in its tree under
 /// `scratch`, reusing an existing item untouched, and this answers that tree and the commit the
-/// item is at there, the tip the run starts from. `cmd` labels the command in the error and the
-/// divergence advisory ([`warn_on_run_branch_divergence`]). A failure aborts the run with an
-/// actionable error rather than driving the conductor on the wrong branch - isolation is a
-/// precondition, not best-effort: the error names the item, its tree or where the item is
-/// checked out, in git's words or `ensure_item`'s. Callers guard this on a real repo (a repo-less
-/// invocation has no item). The base refusals run BEFORE this, gated on
-/// [`Worktree::planned_run_branch_setup`], so a wrong-base run is refused without ever making an
-/// item to anchor here.
+/// item is at there, the tip the run starts from. A tree off the item is refused, left as it
+/// stands ([`refuse_unless_on_branch`]), the refusal naming the item when this start cut it
+/// again. An item that stands somewhere other than the base the operator asked for is said on
+/// stderr, an advisory and no error, so a divergence is never silent: a cut from the desk's
+/// `HEAD`, said before that refusal, since the cut stands though the start does not, and a
+/// reused item handed an explicit base. `cmd` labels the command in the errors and the
+/// advisories. A failure aborts the run with an actionable error
+/// rather than driving the conductor on the wrong branch - isolation is a precondition, not
+/// best-effort: an item or tree `ensure_item` could not prepare is named with where the item is
+/// checked out, in git's words or `ensure_item`'s. Callers guard this on a real repo (a
+/// repo-less invocation has no item). The base refusals run BEFORE this, gated on
+/// [`Worktree::planned_run_branch_setup`], so a wrong-base run is refused without ever making
+/// an item to anchor here.
 fn anchor_run_branch(
     desk: &str,
     item: &str,
@@ -700,8 +765,35 @@ fn anchor_run_branch(
              checked out) and retry: {e}"
         )
     })?;
+    let changed = match setup {
+        RunBranchSetup::Reused => "changed no item or item tree".to_string(),
+        RunBranchSetup::CreatedFromBase | RunBranchSetup::CreatedFromHead => {
+            format!("changed no item tree, but cut the item {item:?} again")
+        }
+    };
+    // The configured base did not resolve, but the desk's `HEAD` is a real commit (an unborn one
+    // is refused before this, `refuse_when_base_unreachable`), so a PR still applies to the item.
+    if setup == RunBranchSetup::CreatedFromHead {
+        rigger::whole_line::say(format_args!(
+            "{cmd}: base {base:?} did not resolve, so the item {item:?} was anchored on the \
+             current HEAD instead (unit isolation is intact, but not anchored on {base:?}). Fetch \
+             the base or pass an existing ref as --base to anchor there."
+        ));
+    }
+    refuse_unless_on_branch(&tree, item, cmd, &changed)?;
     let base_tip = rigger::worktree::branch_tip(desk, item).unwrap_or_default();
-    warn_on_run_branch_divergence(cmd, setup, item, &base_tip, base, base_explicit);
+    // Reusing the item on the default base at every start is the expected steady state and stays
+    // silent; only an EXPLICIT --base that got ignored (because re-anchoring would orphan
+    // integrated work), an adopting relaunch's included, is worth a word, so the operator is not
+    // left thinking their re-anchor took effect.
+    if setup == RunBranchSetup::Reused && base_explicit {
+        rigger::whole_line::say(format_args!(
+            "{cmd}: the item {item:?} already exists and was reused at {base_tip} (its integrated \
+             work is preserved); --base {base:?} was NOT applied. Re-anchoring an existing item \
+             would discard integrated units; `rigger reset --runs` deletes the item once its work \
+             has landed, and the next start of its spec then anchors it on its base."
+        ));
+    }
     Ok((tree, base_tip))
 }
 
@@ -1134,16 +1226,22 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
     // operator's own branch and the desk's `HEAD`, index and files are never written. Every
     // start in a repository takes this one path, an adopting one included: the item is reused
     // where it stands, or cut from the effective base (the `--base` flag, then the `RIGGER_BASE`
-    // env override, then `origin/main`), and its tree is adopted or added again. `tree` is the
-    // checkout the run drives and `base_tip` the item's tip commit sha AT THIS ANCHOR (spec 91),
-    // threaded to `fresh_run_if_requested` so a mint persists the tip the run genuinely started
-    // at; both are `""` with no repository.
+    // env override, then `origin/main`), and its tree is adopted or added again; a tree off the
+    // item refuses (spec 165). `tree` is the checkout the run drives and `base_tip` the
+    // item's tip commit sha AT THIS ANCHOR (spec 91), threaded to `fresh_run_if_requested`
+    // so a mint persists the tip the run genuinely started at, and with `tree` so it refuses to
+    // adopt a run of another item (spec 165); both are `""` with no repository. The base is
+    // resolved here once, so the base the refusals judge is the one a mint records.
+    let (base, base_explicit) = resolve_run_base(
+        parsed.base.as_deref(),
+        std::env::var("RIGGER_BASE").ok().as_deref(),
+    );
     let (tree, base_tip) = match &item {
         Some((scratch, item, _)) => {
-            let (base, base_explicit) = resolve_run_base(
-                parsed.base.as_deref(),
-                std::env::var("RIGGER_BASE").ok().as_deref(),
-            );
+            // An item name git cannot hold apart refuses first (spec 165).
+            refuse_an_item_git_cannot_hold(&repo, parsed.spec.as_deref(), item, command)?;
+            // Then a base naming an item, on every plan (spec 165).
+            refuse_a_base_naming_an_item(&base, command)?;
             // Refuse an obviously-wrong base BEFORE anchoring (spec 18, criterion 7), gating on
             // the side-effect-free planned anchor so no wrong-base item is ever made and the
             // corrected `--base` retry anchors fresh.
@@ -1205,8 +1303,9 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
         parsed,
         &folding,
         &criteria,
+        &base,
         &base_tip,
-        &spawn_host.helpers,
+        &tree,
         &RunStartCritique {
             command,
             backend: backend.as_ref(),
@@ -1214,6 +1313,7 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
             workflow: &cfg.workflow,
             root: &review::spec_root(&cwd, &repo),
             project: &project,
+            helpers: &spawn_host.helpers,
             text: &text,
         },
     )?;
@@ -1373,18 +1473,12 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
     // The release-target base the ready-to-release handoff names (spec 38, criterion 3): read
     // the base PERSISTED on this run's RunStarted, so the end-of-run summary, `rigger status`,
     // and `rigger dash` all name the ONE base the run anchored on. A run started before base
-    // persistence existed (or without a repo) carries none, so fall back to the same
-    // flag/env/default resolution the run branch was anchored with.
+    // persistence existed (or without a repo) carries none, so fall back to the base this
+    // start resolved.
     let release_base = runscope::read::read_current_run(&store, conductor::STREAM)
         .ok()
         .and_then(|(events, _)| runscope::current_run_base(&events))
-        .unwrap_or_else(|| {
-            resolve_run_base(
-                parsed.base.as_deref(),
-                std::env::var("RIGGER_BASE").ok().as_deref(),
-            )
-            .0
-        });
+        .unwrap_or(base);
     print_run_state(&rs, deps.run_branch.as_deref(), &release_base);
     if let Some(line) = halted_line(&rs) {
         println!("{line}");
@@ -1519,7 +1613,13 @@ fn ended_held(command: &str, run: &str, hold: Option<&ledger::Hold>, ended: &str
 /// a clean slice even if the latest run already matches (which `ensure_started` would adopt),
 /// printing the new run id. It then enforces the definition pin ([`enforce_definition_pin`]):
 /// a drifted live-run definition HALTS loudly unless `--rebase-definition` records the
-/// supersession and continues. A fresh or unchanged run continues silently.
+/// supersession and continues, and a run whose recorded spec names another item is refused
+/// (spec 165). A fresh or unchanged run continues silently.
+///
+/// `base` is the base the caller resolved (the `--base` flag, then the `RIGGER_BASE` env override,
+/// then the default) and its refusals judged, persisted on the `RunStarted` this mints (spec 38,
+/// criterion 3). Persisted only on a mint (a `--fresh` boundary or a new campaign); an adopted
+/// resume keeps its original stamp.
 ///
 /// `base_tip` is the run branch's tip commit sha the caller anchored at (spec 91), resolved via
 /// [`worktree::branch_tip`] right after its own `anchor_run_branch` call - BEFORE the conductor
@@ -1527,8 +1627,8 @@ fn ended_held(command: &str, run: &str, hold: Option<&ledger::Hold>, ended: &str
 /// live re-resolution. Persisted only on a mint, exactly like `base`; `""` from a repo-less path
 /// leaves the checkin stage (which never runs without a real repo anyway) nothing to diff.
 ///
-/// `helpers` are the fan-out helpers the caller's spawn host resolved, so the definition the run
-/// pins folds the same helper copies its spawns carry ([`definition_hash`]).
+/// `tree` is the item's tree that anchor answered, which the refusal of another item's run names;
+/// `""` from a repo-less path, which drives no item.
 ///
 /// `--adopt <run>` was checked before this ([`refuse_an_adoption_it_cannot_make`]). It returns the
 /// id of the run it began or adopted.
@@ -1536,8 +1636,9 @@ fn fresh_run_if_requested(
     parsed: &RunArgs,
     store: &dyn EventStore,
     criteria: &[String],
+    base: &str,
     base_tip: &str,
-    helpers: &[conductor::HelperCopy],
+    tree: &str,
     critique: &RunStartCritique,
 ) -> Result<String, Box<dyn std::error::Error>> {
     // A HELD RUN IS NAMED FIRST: a plain run reads its hold ahead of the critique refusal, so a
@@ -1554,42 +1655,25 @@ fn fresh_run_if_requested(
         }
     }
     critique.refuse_unless_clean(parsed.spec.as_deref(), criteria, parsed.fresh)?;
-    let definition = definition_hash(&critique.project.to_string_lossy(), helpers)?;
-    // The resolved run-branch base to persist on the RunStarted this mints (spec 38, criterion
-    // 3), resolved from the SAME precedence the run branch is anchored with (the `--base` flag,
-    // then the `RIGGER_BASE` env override, then the default) so the persisted base matches the
-    // branch the run actually targets. Persisted only on a mint (a `--fresh` boundary or a new
-    // campaign); an adopted resume keeps its original stamp.
-    let (base, _) = resolve_run_base(
-        parsed.base.as_deref(),
-        std::env::var("RIGGER_BASE").ok().as_deref(),
-    );
+    let definition = definition_hash(&critique.project.to_string_lossy(), critique.helpers)?;
     if parsed.fresh {
         let run = runscope_store::start_fresh(
             store,
             criteria,
             &definition,
-            &base,
+            base,
             base_tip,
             parsed.spec.as_deref().unwrap_or(""),
         )?;
         println!("rigger: --fresh: began a new run {run} (the prior run stays in the log)");
     }
-    enforce_definition_pin(
-        store,
-        criteria,
-        &definition,
-        parsed.rebase_definition,
-        &base,
-        base_tip,
-        parsed.spec.as_deref().unwrap_or(""),
-    )
+    enforce_definition_pin(store, criteria, &definition, parsed, base, base_tip, tree)
 }
 
 /// Where an adopting start reads what it refuses on: the item's tree `repo` (`""` where there is
 /// none to read: no repository, a tree not there, a directory git lists no tree at), the item
-/// `run_branch` that tree must be on, and the run store at `loc` under `selection`, its identity
-/// read from `site`.
+/// `run_branch` that tree must be on and the run must drive (`""` with no repository), and the run
+/// store at `loc` under `selection`, its identity read from `site`.
 struct AdoptionSite<'a> {
     repo: &'a str,
     run_branch: &'a str,
@@ -1600,10 +1684,10 @@ struct AdoptionSite<'a> {
 
 /// THE ADOPTION IS CHECKED FIRST OF ALL: refuse a `command` start with `--adopt <wanted>`, before
 /// it closes a launch, makes an item or a tree or sweeps a worktree, when it cannot adopt that run
-/// as it stands: the item's tree off the item (another branch or a detached HEAD, never switched
-/// back here), a start that would adopt another run or mint one ([`refuse_unless_adopting`]), or
-/// a run already done. The desk's own branch bounds nothing. It reads the run store as the run
-/// opens it later and writes nothing.
+/// as it stands: the item's tree off the item ([`refuse_unless_on_branch`]), a start that would
+/// adopt another run or mint one ([`refuse_unless_adopting`]), a run already done, or, in a
+/// repository, a run whose recorded spec names another item (spec 165). The desk's own branch
+/// bounds nothing. It reads the run store as the run opens it later and writes nothing.
 fn refuse_an_adoption_it_cannot_make(
     at: &AdoptionSite,
     criteria: &[String],
@@ -1612,35 +1696,32 @@ fn refuse_an_adoption_it_cannot_make(
     command: &str,
 ) -> Res {
     if !at.repo.is_empty() {
-        let (tree, item) = (at.repo, at.run_branch);
-        let on = rigger::worktree::current_branch(tree).map_err(|e| {
-            format!(
-                "{command}: --adopt {wanted}: could not read what the item's tree {tree} is on, \
-                 so it refuses and changed nothing: {}",
-                e.0
-            )
-        })?;
-        if on.as_deref() != Some(item) {
-            let on = on.map_or_else(
-                || "a detached HEAD".to_string(),
-                |b| format!("branch {b:?}"),
-            );
-            return Err(format!(
-                "{command}: --adopt {wanted}: the item's tree {tree} is on {on}, not the item \
-                 {item:?}, so it refuses and changed nothing; switch that tree back to the item \
-                 (`git -C {tree} switch {item}`) and start it again"
-            )
-            .into());
-        }
+        refuse_unless_on_branch(
+            at.repo,
+            at.run_branch,
+            &format!("{command}: --adopt {wanted}"),
+            "changed nothing",
+        )?;
     }
     let backend = resolve_store(at.selection, &at.loc.file("events.db"))?;
     let store = Namespaced::new(backend.as_ref(), &at.loc.identity_in(at.site)?);
     refuse_unless_adopting(&store, criteria, by_spec, wanted, command)?;
     let (events, _) = runscope::read::read_current_run(&store, conductor::STREAM)?;
-    if ledger::project(&events)?.done() {
+    let state = ledger::project(&events)?;
+    if state.done() {
         return Err(format!(
             "{command}: --adopt {wanted}: run {wanted} is done, so there is nothing to adopt; it \
              refuses and changed nothing"
+        )
+        .into());
+    }
+    let recorded = ledger::item_branch(&ledger::spec_stem(&state.spec_path));
+    if !at.run_branch.is_empty() && recorded != at.run_branch {
+        return Err(format!(
+            "{command}: --adopt {wanted}: run {wanted} drives the item {recorded:?}, not the item \
+             {:?} this start drives, so it refuses and changed nothing; start the run with its \
+             spec at the path the run recorded",
+            at.run_branch
         )
         .into());
     }
@@ -1677,7 +1758,8 @@ fn refuse_unless_adopting(
 
 /// What the spec-critique refusal ([`RunStartCritique::refuse_unless_clean`]) reads beside the
 /// run a command is about to begin or adopt (spec 112, A NEW RUN IS REFUSED UNTIL ITS CRITIQUE IS
-/// CLEAN): every input but the spec, its criteria and `--fresh`, which the run entry holds.
+/// CLEAN): every input but the spec, its criteria and `--fresh`, which the run entry holds. It
+/// carries too what the definition a minted run pins is hashed from: `project` and `helpers`.
 struct RunStartCritique<'a> {
     /// The invoking command: the prefix of the refusal and of the no-critic line.
     command: &'a str,
@@ -1695,6 +1777,9 @@ struct RunStartCritique<'a> {
     /// The project whose definition the run loaded ([`instruction_layer_root`]), the definition a
     /// minted run pins ([`definition_hash`]).
     project: &'a Path,
+    /// The fan-out helpers the caller's spawn host resolved, so the definition a minted run pins
+    /// folds the same helper copies its spawns carry ([`definition_hash`]).
+    helpers: &'a [conductor::HelperCopy],
     /// The exact spec text `load_criteria` read for this command: the critique is keyed on its
     /// hash.
     text: &'a str,
@@ -2735,8 +2820,8 @@ mod tests {
     /// Each reader handed the item `item-x` names `item-x`: `anchor_run_branch` puts `item-x` in
     /// its `item_tree_name` tree under the scratch root it is handed and answers that tree, the
     /// desk's branch as before and no `rigger-run` branch made; and an adoption handed a tree on a
-    /// `rigger-run` branch refuses, naming that tree, what it is on and the item `"item-x"`, and
-    /// leaves the tree where it was.
+    /// `rigger-run` branch refuses, naming that tree, what git's status there reads and the item
+    /// `"item-x"`, and leaves the tree where it was.
     #[test]
     fn the_readers_name_the_branch_they_are_handed() {
         type Reader = fn(&str, &str, &str) -> Result<String, Box<dyn std::error::Error>>;
@@ -2774,10 +2859,10 @@ mod tests {
                 adopt,
                 (
                     Err(
-                        "rigger run: --adopt run-1: the item's tree {desk} is on branch \
-                         \"rigger-run\", not the item \"item-x\", so it refuses and changed \
-                         nothing; switch that tree back to the item (`git -C {desk} switch \
-                         item-x`) and start it again",
+                        "rigger run: --adopt run-1: the item's tree {desk} whose git status reads \
+                         \"On branch rigger-run\", not the item \"item-x\", so it refuses and \
+                         changed nothing; switch that tree back to the item (`git -C {desk} \
+                         switch item-x`) and start it again",
                     ),
                     None,
                     true,

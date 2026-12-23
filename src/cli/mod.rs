@@ -2517,7 +2517,7 @@ fn refuse_while_the_shared_run_branch_exists(repo: &str, command: &str) -> Res {
 /// HEAD ALSO does not resolve - a genuinely empty / unborn-HEAD repo. When the configured base
 /// does not resolve but the current HEAD IS a real commit, the HEAD fallback anchors the run
 /// branch on the operator's own branch: a REACHABLE base the run branch descends from, so a PR
-/// still applies. That case proceeds (and [`warn_on_run_branch_divergence`] advises it): the
+/// still applies. That case proceeds (and [`anchor_run_branch`] advises it): the
 /// run still gets a branch of its own, cut from HEAD
 /// ([`Worktree::planned_run_branch_setup`]). A would-be [`RunBranchSetup::CreatedFromBase`] has
 /// a resolvable base and proceeds; a would-be [`RunBranchSetup::Reused`] means the run already
@@ -2574,7 +2574,7 @@ fn refuse_when_base_unreachable(
 /// under way (re-checking every relaunch would spuriously refuse a spec of not-yet-created
 /// files mid-run) - and a would-be HEAD fallback ([`RunBranchSetup::CreatedFromHead`]) has no
 /// resolvable base to look paths up in. Both skip. `cmd` labels the command in the refusal and the
-/// advisory (matching [`anchor_run_branch`] / [`warn_on_run_branch_divergence`]). Spec 18,
+/// advisory (matching [`anchor_run_branch`]). Spec 18,
 /// criterion 7.
 fn refuse_when_base_lacks_spec_paths(
     repo: &str,

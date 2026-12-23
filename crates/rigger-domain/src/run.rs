@@ -221,8 +221,9 @@ pub const MINT_DECISION_TYPES: [&str; 3] = [
 /// or without `--rebase-definition`; a command naming no spec (the conductor's own adopt-or-mint,
 /// which adopts the run its entry ensured, or a step with no spec) adopts a stopped run like any
 /// other, and a slice the fold cannot decode is adopted, left to the conductor's fold of it to
-/// fail loudly. The one decision: the store's adopt-or-mint (`run_store::ensure_started_pinned`)
-/// and the CLI's spec-critique refusal both ask it.
+/// fail loudly. A start in a repository then refuses a run it answers whose recorded spec names
+/// another item ([`RunStart::OnAnotherItem`]). The one decision: the store's adopt-or-mint
+/// (`run_store::ensure_started_pinned`) and the CLI's spec-critique refusal both ask it.
 pub fn adopted_run(
     events: &[Event],
     criteria: &[String],
@@ -466,6 +467,14 @@ pub enum RunStart {
         pinned: String,
         current: String,
     },
+    /// The run a start would adopt recorded a spec of another item (spec 165): the caller must
+    /// refuse, and nothing was appended. Carries the run id, the item its recorded spec names and
+    /// the item the start's spec names ([`crate::ledger::item_branch`]).
+    OnAnotherItem {
+        run: String,
+        recorded: String,
+        current: String,
+    },
 }
 
 impl RunStart {
@@ -473,7 +482,9 @@ impl RunStart {
     pub fn run(&self) -> &str {
         match self {
             RunStart::Ready(run) => run,
-            RunStart::Drifted { run, .. } | RunStart::Rebased { run, .. } => run,
+            RunStart::Drifted { run, .. }
+            | RunStart::Rebased { run, .. }
+            | RunStart::OnAnotherItem { run, .. } => run,
         }
     }
 }
