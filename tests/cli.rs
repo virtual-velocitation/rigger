@@ -12784,6 +12784,7 @@ fn rigger_run_sweeps_no_items_tree_at_start() {
 /// never started, whose `DagRecorded` `rigger reset --runs` moved to the episode archive, when the
 /// next `rigger run` starts, that run's unit branch is kept as not done. Judged on the log alone the
 /// run would read done and the branch would be deleted.
+#[cfg(unix)]
 #[test]
 fn rigger_run_keeps_the_unit_branch_of_a_run_the_episode_archive_shows_unfinished() {
     let dir = temp_git_project_with_commit();
