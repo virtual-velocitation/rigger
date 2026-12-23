@@ -622,7 +622,7 @@ fn a_run_that_does_not_ingest_advances_the_run_without_materializing_a_derived_o
 /// run --spec` over the current run's criterion, then the run starts the criterion's unit and
 /// requests its spawn in the current run - it read the superseded runs' lifecycle events for
 /// adoption, by type, and nothing else of theirs. A control then poisons the superseded runs'
-/// `RunStarted` and a fresh run's adoption read fails on it: the adoption read is live.
+/// `UnitStarted` and the same start's adoption read fails on it: the adoption read is live.
 ///
 /// The light lane only: in the default lane a repo run folds the tree into the graph and its
 /// latest-generation seed is criterion 3's, not this criterion's.
@@ -689,21 +689,26 @@ fn a_repo_run_that_starts_a_criterion_unit_reads_only_the_run_the_carry_over_and
         "the run advanced the run it adopted"
     );
 
-    // Control: a fresh run over the same log with the superseded runs' `RunStarted` poisoned too.
+    // Control: the same start over the same log with the superseded runs' `UnitStarted` poisoned
+    // too, which only the adoption read selects of theirs.
     let control = common::git::temp_git_project_with_commit();
     scaffold(control.path());
     seed(control.path());
     assert_eq!(
-        poison(
-            control.path(),
-            r#"type = 'RunStarted' AND (meta LIKE '%"run-a"%' OR meta LIKE '%"run-b"%')"#
-        ),
-        2
+        poison(control.path(), "type = 'UnitStarted'"),
+        2,
+        "only the superseded runs started a unit"
     );
     let (_out, err, ok, _launched) = run_doing_the_unit(control.path(), &["spec.md"]);
-    assert!(
-        !ok,
-        "a run whose adoption read meets a poisoned event fails: {err}"
+    assert_eq!(
+        (ok, err.lines().last()),
+        (
+            false,
+            Some(
+                "rigger: conductor: event store: Invalid column type Blob at index: 5, name: meta"
+            )
+        ),
+        "a run whose adoption read meets a poisoned event fails on it: {err}"
     );
 }
 
