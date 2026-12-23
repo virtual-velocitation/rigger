@@ -60,6 +60,8 @@ rigger setup --template <dir>  # scaffold config, hooks and skills
 
 `<dir>` is a template root: its `scaffold/` holds the gate template sets `rigger init` and `rigger setup` scaffold from, and a checkout of this repository holds the `rust` set. A project naming no root gets a workflow that declares no gates - declare your own under `gates:`.
 
+Commit what `rigger setup` wrote under `.rigger/`, then push it to the base a start resolves (`origin/main` by default) or start with `--base` naming that commit: a run reads its workflow, agents and instructions from its item's tree, which is cut from that base.
+
 Then drive the loop from a terminal:
 
 ```

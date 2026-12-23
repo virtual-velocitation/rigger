@@ -178,7 +178,7 @@ Setup is two commands in any repo: `rigger init` (config-only: writes `.rigger/`
 1. `rigger setup --template <dir>` in the repo root, `<dir>` a template root whose `scaffold/` holds your language's gate template set (a checkout of this repository holds the `rust` set).
 2. Check the gates in `.rigger/workflow.yml`: `rigger init --template <dir>` takes them from the gate template set in that root matching your language, and declares none when no set matches or no root is named - declare your own under `gates:`. The gates must be the same checks CI runs, or the loop green-lights what CI rejects.
 3. Adapt the starter agents: the implement and checkin stages run the implementer the matching gate template set brings (`rust-engineer` from the Rust set), or the language-neutral `implementer` when no set matches or no root is named - tune it to your language and project - and put your project's defect classes in the reviewer prompts.
-4. Write a small spec (one or two criteria) and run it end-to-end at `autonomy: auto_notify`.
+4. Commit what `rigger setup` wrote under `.rigger/`, then push it to the base a start resolves (`origin/main` by default) or start with `--base` naming that commit: a run reads its definition from its item's tree, which is cut from that base. Then write a small spec (one or two criteria) and run it end-to-end at `autonomy: auto_notify`.
 5. Read the run: the decisions emitted, the review verdicts, what integrated. Calibrate prompts and gates against what you see.
 6. Scale up: bigger specs, ratcheted autonomy.
 

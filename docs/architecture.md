@@ -216,6 +216,12 @@ change needs, commit. The workflow's gates run the full battery on the commit.
 The agent file is a **pure capability + persona declaration**, with no flow logic. The flow
 references it by `id`.
 
+In a git repository a run reads its definition (these agent files, the workflow of section 3.2
+and the operator instructions in `.rigger/instructions/`) from its item's tree, the checkout of
+its item branch under the scratch root, and pins what it read as it starts. An edit reaches a
+run once committed onto the item there, and a live run takes it when relaunched with
+`--rebase-definition`; `rigger instructions` prints the main checkout's layer.
+
 ### 3.2 The workflow YAML: `.rigger/workflow.yml`
 
 GitHub-Actions-shaped: a DAG of **stages**, each with `needs:` edges, each binding an

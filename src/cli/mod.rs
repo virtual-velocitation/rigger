@@ -222,10 +222,10 @@ struct RunArgs {
     /// evented recovery from a run wedged in a terminal state - e.g. a plan-critique
     /// escalation - whose spec is unchanged; see [`rigger::run_store::start_fresh`].
     fresh: bool,
-    /// `--rebase-definition` (spec 13, unit 1): on a live run whose on-disk definition drifted
-    /// from the hash pinned at start, record the supersession (old hash, new hash) and continue
-    /// on the new definition, instead of HALTING loudly. The operator's explicit "I meant to
-    /// edit the definition mid-campaign" escape.
+    /// `--rebase-definition` (spec 13, unit 1): on a live run whose definition, read from its
+    /// item's tree in a repository, drifted from the hash pinned at start, record the
+    /// supersession (old hash, new hash) and continue on the new definition, instead of HALTING
+    /// loudly. The operator's explicit "I meant to edit the definition mid-campaign" escape.
     rebase_definition: bool,
     /// `--base <ref>` (spec 18, criterion 6): the run-branch base the run anchors on. `None`
     /// when the flag is absent, so the effective base resolves (via [`resolve_run_base`]) to
@@ -2620,45 +2620,6 @@ fn refuse_when_base_lacks_spec_paths(
     Ok(())
 }
 
-/// Before a run anchors, REFUSE an anchor that would cut a new item from a base whose
-/// [`RIGGER_DIR`] is not `HEAD`'s: the run read its configuration, its store and its project id
-/// from the desk's `.rigger` before the anchor, so an item cut from a commit holding another
-/// `.rigger` would drive that tree with this one's configuration. Only a would-be
-/// [`RunBranchSetup::CreatedFromBase`] is compared, `HEAD` against `base`. A would-be
-/// [`RunBranchSetup::CreatedFromHead`] cuts the item from `HEAD` itself, and a would-be
-/// [`RunBranchSetup::Reused`] item differs from the desk's `HEAD` by every definition edit a unit
-/// landed on it, so neither is refused. The project is the repository's root, so its `.rigger`
-/// is each commit's top-level entry, compared by object id ([`rigger::worktree::object_id`]):
-/// no `.rigger` tracked (an untracked one, an unborn `HEAD`) is an answer, equal to itself and
-/// unequal to a tracked one, and a git read that fails refuses.
-///
-/// Gates on the side-effect-free PLANNED anchor and read-only object reads, like
-/// [`refuse_when_base_unreachable`] and [`refuse_when_base_lacks_spec_paths`], so a refused run
-/// creates no branch and no tree, and a retry reads the desk afresh. `cmd` labels the command in
-/// the refusal.
-fn refuse_when_anchor_changes_configuration(
-    repo: &str,
-    cmd: &str,
-    base: &str,
-    setup: RunBranchSetup,
-) -> Res {
-    if !matches!(setup, RunBranchSetup::CreatedFromBase) {
-        return Ok(());
-    }
-    let named = base;
-    let tree = |commit: &str| rigger::worktree::object_id(repo, &format!("{commit}:{RIGGER_DIR}"));
-    if tree("HEAD")? == tree(named)? {
-        return Ok(());
-    }
-    Err(format!(
-        "{cmd}: the run branch's checkout would change the project's {RIGGER_DIR}: {named:?} holds \
-         a {RIGGER_DIR} other than HEAD's. No run branch was created and nothing was checked out; \
-         check out {named}, or bring the {RIGGER_DIR} change onto it (commit it there, or for a new \
-         run branch onto the base, or pass --base <a ref that holds it>), then re-run."
-    )
-    .into())
-}
-
 /// The pure read-model core of `rigger stats`: open the embedded `events.db` at `path`,
 /// read `project`'s `run` stream through the per-project [`Namespaced`] decorator (with `all`,
 /// merged with the episode archive beside it, [`with_archived_episodes`]), and
@@ -4181,10 +4142,10 @@ fn live_slugs(
 /// validate`'s residue report ([`scan_residue`]) does not read it, so it still lists such a tree
 /// as a worktree with no live unit.
 ///
-/// `declared_units` (spec 89, criterion 1, round 2 fix) is the CURRENTLY loaded workflow's own
-/// `rigger/u/<slug>` stages - config, never the event log, the SAME set `run_cli` also hands
-/// `sweep_terminal` - narrowing this backstop's own dirty-spare exception (see the worktree arm
-/// below) to a unit this run's definition actually declares.
+/// `declared_units` (spec 89, criterion 1, round 2 fix) is the union of the `rigger/u/<slug>`
+/// stages the main checkout's workflow and the item's declare - config, never the event log, the
+/// SAME set `run_cli` also hands `sweep_terminal` - narrowing this backstop's own dirty-spare
+/// exception (see the worktree arm below) to a unit either definition actually declares.
 ///
 /// No branch is judged or deleted here: a removed tree's branch stays for the run-start sweep,
 /// which judges every unit branch no tree holds once the trees are gone
@@ -4227,7 +4188,7 @@ fn reclaim_orphan_scratch(
             // doc comment), i.e. force-discards one. "Not live-owned" alone is exactly the
             // shape a store/worktree desync (a restored snapshot, or this project's very first
             // run) leaves a genuine, not-yet-recorded unit in, so a STILL-DIRTY candidate whose
-            // slug this workflow DECLARES is spared here too, regardless of liveness - mirroring
+            // slug `declared_units` DECLARES is spared here too, regardless of liveness - mirroring
             // `sweep_terminal_logged`'s identical guard. Gated on `declared_slugs`: dirtiness
             // alone is not evidence of a halted spawn - a genuinely dead, undeclared branch that
             // happens to also carry untracked content is still reclaimed exactly as before this
@@ -4323,8 +4284,9 @@ fn reclaim_orphan_scratch(
 /// THE ARMS (spec 166): what the run-start orphan sweep does with the unit branch `branch`, at
 /// the `tip` the sweep read, which no tree git lists has checked out: the line to say of it, or
 /// `None` when it says nothing. `lifecycle` is every run's lifecycle events
-/// ([`runscope::read::ADOPTION_TYPES`]) or the error reading them gave. A branch the workflow
-/// declares (`declared_units`) and one the current run's units started are kept unsaid; one whose
+/// ([`runscope::read::ADOPTION_TYPES`]) or the error reading them gave. A branch a stage of the
+/// main checkout's workflow or of the item's declares (`declared_units`, the union of the two)
+/// and one the current run's units started are kept unsaid; one whose
 /// lifecycle could not be read, one no unit start records and one started before any run are
 /// kept and named. Each other is judged on its item, [`ledger::item_branch`] of the spec its
 /// run's start recorded ([`conductor::branch_start`]), and kept and named unless an arm deletes

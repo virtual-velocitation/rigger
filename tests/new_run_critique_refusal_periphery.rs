@@ -1513,7 +1513,9 @@ fn a_resolution_stands_when_a_later_decision_supersedes_it_without_resolves() {
 /// the one line whatever the recorded critique holds; naming a critic again - the same persona, or
 /// another named only through an adversary step of `defaults.review`, in either form - judges
 /// each new run on the critique already recorded for the text, which a changed critic leaves
-/// standing.
+/// standing. The critic is the main checkout's workflow's: each rewrite is made and committed
+/// there alone, while the item's tree keeps the criticless workflow the first start cut it with,
+/// so a start that took its critic from the tree would refuse none of the three.
 #[test]
 fn each_new_run_follows_the_workflows_critic_and_any_critic_reads_the_recorded_critique() {
     let dir = temp_git_project_with_commit();

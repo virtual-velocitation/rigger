@@ -2569,13 +2569,14 @@ pub fn spawn_fence(events: &[Event], unit: &str) -> SpawnFence {
 /// own log output after the fact.
 ///
 /// `declared_units` (spec 89, criterion 1, round 2 fix) is the `rigger/u/<slug>` set of the
-/// CURRENTLY LOADED workflow's own stages - config, never the event log - so it stays
+/// stages the caller's workflows declare, which for a run start is the union of the main
+/// checkout's workflow's stages and the item's - config, never the event log - so it stays
 /// populated even at this project's very first run, before a single event has ever been
-/// recorded. It narrows ONLY the dirty-spare exception below to a unit THIS workflow actually
-/// declares: an unrelated, genuinely dead branch (a prior run's leftover, a hand-made test
-/// fixture) that happens to also be dirty is still reclaimed exactly as before this fix -
+/// recorded. It narrows ONLY the dirty-spare exception below to a unit one of those workflows
+/// actually declares: an unrelated, genuinely dead branch (a prior run's leftover, a hand-made
+/// test fixture) that happens to also be dirty is still reclaimed exactly as before this fix -
 /// dirtiness alone is not evidence of a halted spawn worth protecting; dirtiness on a branch
-/// this run's own definition still claims is.
+/// either definition still claims is.
 pub fn sweep_terminal(
     repo: &str,
     root: &str,

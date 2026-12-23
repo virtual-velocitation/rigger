@@ -428,11 +428,13 @@ spec (which is otherwise adopted/resumed). The evented\n                        
 restart for a run wedged in a terminal state (e.g. an\n                                   \
 escalated plan-critique) whose spec is unchanged; the\n                                   \
 prior run stays in the log as history and context\n  \
---rebase-definition              accept an on-disk definition (workflow.yml + agent\n                                   \
-prompts) that drifted from what this live run pinned at\n                                   \
-start: record the supersession and continue instead of\n                                   \
-halting. The explicit mid-campaign-edit escape (a live\n                                   \
-run otherwise HALTS loudly on definition drift)\n  \
+--rebase-definition              accept a definition (workflow.yml, agent prompts,\n                                   \
+instructions) that drifted from what this live run\n                                   \
+pinned at start: record the supersession and continue\n                                   \
+instead of halting. A run reads its definition from its\n                                   \
+item's tree, so an edit reaches it once committed onto\n                                   \
+the item there, and this is how a live run takes it (it\n                                   \
+otherwise HALTS loudly on definition drift)\n  \
 --relaunch-at-login              keep a login entry with the OS's login-start facility\n                                   \
 while the run is live, so a machine that reboots\n                                   \
 mid-run relaunches the run at the next login; the\n                                   \

@@ -1054,7 +1054,10 @@ fn docs_drift_failure(root: &Path) -> Option<String> {
 /// built-in (the law, the working discipline and the communication discipline) with its state -
 /// in force, replaced or switched off by a same-named operator file - then the other operator
 /// files in the governing project's `.rigger/instructions/`, read at that project even from a
-/// subdirectory, a nested worktree or a gate's store fence ([`project_instruction_layer`]).
+/// subdirectory, a nested worktree or a gate's store fence ([`project_instruction_layer`]). In a
+/// repository that is the main checkout's layer: a run reads its definition from its item's
+/// tree, where an edit reaches it once committed onto the item and a live run takes it with
+/// `--rebase-definition`.
 pub(crate) fn cmd_instructions(_args: &[String]) -> Res {
     let (_, ops) = project_instruction_layer()?;
     print!("{}", instructions::render(&ops));
