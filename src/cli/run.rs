@@ -2796,12 +2796,12 @@ mod tests {
             let before = rigger::worktree::current_branch(repo).unwrap();
             let got = read(repo, "item-x", scratch).map_err(|e| e.to_string());
             let (result, in_its_tree, run_branch_made) = want;
-            let spelled = |line: &str| line.replace("{own}", &own).replace("{desk}", repo);
+            let spelled = |line: &str| line.replace("{own}", own).replace("{desk}", repo);
             assert_eq!(
                 (
                     got,
                     rigger::worktree::current_branch(repo).unwrap(),
-                    rigger::worktree::current_branch(&own).ok().flatten(),
+                    rigger::worktree::current_branch(own).ok().flatten(),
                     rigger::worktree::branch_exists(repo, RUN_BRANCH)
                 ),
                 (
