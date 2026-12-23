@@ -123,8 +123,7 @@ const PROJECT_ID_FILE: &str = "project.id";
 /// own item ([`ledger::item_branch`]) in a tree of its own. No start drives it, and a start
 /// refuses while it exists ([`refuse_while_the_shared_run_branch_exists`]). It is still the
 /// branch `rigger status` and the dashboard name in their release-ready lines, `rigger watch`
-/// reads the CI of, and the run-start orphan sweep and `rigger reset --runs` read a unit branch's
-/// landing on.
+/// reads the CI of, and `rigger reset --runs` reads a unit branch's landing on.
 const RUN_BRANCH: &str = "rigger-run";
 
 /// The default ref a run's item is cut from when `rigger run` is not given `--base`, and ONLY
@@ -4176,21 +4175,21 @@ fn live_slugs(
 /// [`rigger::worktree::sweep_terminal`] keeps them by ([`rigger::worktree::kept_by_git`]): nothing
 /// in or beside the tree is reaped or removed. A `rigger-wt-` tree no live unit owns that git has
 /// on an item branch ([`ledger::ITEM_BRANCHES`]) is kept too, by a check of its own read before
-/// that rule: it is named as `git has the item <branch> checked out there`, nothing in it is
-/// reaped or removed and no branch is handed `reaped`, while the scratch beside it is reclaimed as
-/// a dead unit's is; a read of the branch that failed goes on as for any unit tree. That keep is
-/// this sweep's alone: `rigger validate`'s residue report ([`scan_residue`]) does not read it, so
-/// it still lists such a tree as a worktree with no live unit.
+/// that rule: it is named as `git has the item <branch> checked out there` and nothing in it is
+/// reaped or removed, while the scratch beside it is reclaimed as a dead unit's is; a read of the
+/// branch that failed goes on as for any unit tree. That keep is this sweep's alone: `rigger
+/// validate`'s residue report ([`scan_residue`]) does not read it, so it still lists such a tree
+/// as a worktree with no live unit.
 ///
 /// `declared_units` (spec 89, criterion 1, round 2 fix) is the CURRENTLY loaded workflow's own
 /// `rigger/u/<slug>` stages - config, never the event log, the SAME set `run_cli` also hands
 /// `sweep_terminal` - narrowing this backstop's own dirty-spare exception (see the worktree arm
 /// below) to a unit this run's definition actually declares.
 ///
-/// `reaped` is handed the branch git had checked out in each unit tree this removes, read before
-/// the removal ([`rigger::worktree::registered_branch_at`]); a branch that read fails on is named
-/// through `say` and stays. `say` takes each line this sweep says of what it kept or could not
-/// read, whole; the run wires stderr to it.
+/// No branch is judged or deleted here: a removed tree's branch stays for the run-start sweep,
+/// which judges every unit branch no tree holds once the trees are gone
+/// ([`reap_dead_run_branch`]). `say` takes each line this sweep says of what it kept, whole; the
+/// run wires stderr to it.
 ///
 /// Returns how many entries were reclaimed.
 fn reclaim_orphan_scratch(
@@ -4198,7 +4197,6 @@ fn reclaim_orphan_scratch(
     root: &str,
     run_units: &RunUnits,
     declared_units: &std::collections::HashSet<String>,
-    reaped: &mut dyn FnMut(&str),
     say: &mut dyn FnMut(&str),
 ) -> usize {
     let live = live_slugs(&run_units.live_branches);
@@ -4261,10 +4259,11 @@ fn reclaim_orphan_scratch(
             }) && path.join(".git").exists()
                 && rigger::worktree::path_is_dirty(&path.to_string_lossy()).unwrap_or(true);
             if !worktree_belongs_to_live(&name, &live, &run_units.dead_slugs) && !dirty {
-                let branch = rigger::worktree::registered_branch_at(repo, &path.to_string_lossy());
                 // A tree git has on an item branch is no unit's: nothing in it is reaped or
                 // removed.
-                if let Ok(Some(item)) = &branch {
+                if let Ok(Some(item)) =
+                    rigger::worktree::registered_branch_at(repo, &path.to_string_lossy())
+                {
                     if item.starts_with(ledger::ITEM_BRANCHES) {
                         say_orphan_kept(
                             say,
@@ -4278,20 +4277,9 @@ fn reclaim_orphan_scratch(
                     None => reap_then_remove_worktree(repo, &path, root_path).err(),
                     why => why,
                 };
-                match (kept, branch) {
-                    (None, Ok(branch)) => {
-                        removed += 1;
-                        if let Some(branch) = branch {
-                            reaped(&branch);
-                        }
-                    }
-                    (None, Err(e)) => {
-                        removed += 1;
-                        say(&format!(
-                            "rigger run: orphan sweep: removed {path:?}, and the branch git had checked out there stays, since reading which it was failed: {e}"
-                        ));
-                    }
-                    (Some(why), _) => say_orphan_kept(say, &path, &why),
+                match kept {
+                    None => removed += 1,
+                    Some(why) => say_orphan_kept(say, &path, &why),
                 }
             }
         } else if let Some(slug) = rigger::worktree::unit_scratch_slug(&name) {
@@ -4332,27 +4320,45 @@ fn reclaim_orphan_scratch(
     removed
 }
 
-/// What the run-start orphan sweep does with `branch`, the branch git had checked out in a unit
-/// tree the sweep just removed ([`reclaim_orphan_scratch`]), read over `lifecycle`, every run's
-/// lifecycle events ([`runscope::read::ADOPTION_TYPES`]) or the error reading them gave: the line
-/// to say of it, or `None` when it says nothing. A branch outside
-/// [`rigger::worktree::UNIT_BRANCHES`], one the workflow declares (`declared_units`) and one the
-/// current run's units started are kept unsaid. One an earlier run's unit started is deleted when
-/// [`RUN_BRANCH`] holds its tip, or when it holds commits the run branch lacks under a spec known
-/// to differ from this run's, which no unit of this run adopts; that line names its tip, from
-/// which `git branch` restores it until git prunes the commit. One whose start or run the log
-/// does not record, or whose log could not be read, one whose spec this run's units may adopt it
-/// under, and one git does not answer for or will not delete are kept and named.
+/// THE ARMS (spec 166): what the run-start orphan sweep does with the unit branch `branch`, at
+/// the `tip` the sweep read, which no tree git lists has checked out: the line to say of it, or
+/// `None` when it says nothing. `lifecycle` is every run's lifecycle events
+/// ([`runscope::read::ADOPTION_TYPES`]) or the error reading them gave. A branch the workflow
+/// declares (`declared_units`) and one the current run's units started are kept unsaid; one whose
+/// lifecycle could not be read, one no unit start records and one started before any run are
+/// kept and named. Each other is judged on its item, [`ledger::item_branch`] of the spec its
+/// run's start recorded ([`conductor::branch_start`]), and kept and named unless an arm deletes
+/// it:
+///
+/// 1. Whether the item exists cannot be read: kept.
+/// 2. The item exists: a failed read of whether it holds `tip` keeps the branch, and an item
+///    holding `tip` deletes it, under any spec.
+/// 3. The item is the current run's ([`conductor::current_run_spec`]) and lacks `tip`: kept,
+///    whatever that item's last run reads.
+/// 4. Any other item is judged over `history`, every run's events but perception with the
+///    episodes `rigger reset --runs` moved beside the log merged back, which the sweep reads only
+///    when a branch first reaches this arm; an error reading it keeps the branch. An item that
+///    exists must read landed ([`item_landed`]: its last run done, on the base that run recorded)
+///    and a gone item's last run done ([`item_run_done`], which reads no base) for the branch to
+///    be deleted as holding an attempt that run did not take; that line names its tip, from which
+///    `git branch` restores it until git prunes the commit. Every other answer keeps it, the line
+///    naming the answer and the `git branch -D` that deletes it.
+///
+/// Every deletion is [`rigger::worktree::delete_branch_at`] at `tip`, so a branch moved since the
+/// sweep read it, and one git will not delete, are kept and named.
 fn reap_dead_run_branch(
     repo: &str,
     branch: &str,
+    tip: &str,
     lifecycle: &Result<Vec<Event>, rigger::eventstore::Error>,
+    history: &std::cell::LazyCell<
+        Result<Vec<Event>, String>,
+        impl FnOnce() -> Result<Vec<Event>, String>,
+    >,
     declared_units: &std::collections::HashSet<String>,
 ) -> Option<String> {
     let owners = || rigger::worktree::owner_names(branch);
-    if !branch.starts_with(rigger::worktree::UNIT_BRANCHES)
-        || owners().any(|name| declared_units.contains(name))
-    {
+    if owners().any(|name| declared_units.contains(name)) {
         return None;
     }
     let kept = |why: String| {
@@ -4376,47 +4382,80 @@ fn reap_dead_run_branch(
     if run == current {
         return None;
     }
-    let tip = match rigger::worktree::branch_tip(repo, branch) {
-        Ok(tip) => tip,
-        Err(e) => return kept(format!("its tip could not be read: {e}")),
-    };
-    let landed = match rigger::worktree::in_history(repo, &tip, RUN_BRANCH) {
-        Ok(landed) => landed,
+    let item = ledger::item_branch(&spec);
+    let exists = match rigger::worktree::branch_present(repo, &item) {
+        Ok(exists) => exists,
         Err(e) => {
             return kept(format!(
-                "whether {RUN_BRANCH} holds its tip {tip} could not be read: {e}"
+                "whether its item {item} exists could not be read: {e}"
             ))
         }
     };
-    let this_spec = conductor::current_run_spec(events);
-    if !landed && (spec.is_empty() || this_spec.is_empty() || spec == this_spec) {
+    let held = exists
+        && match rigger::worktree::in_history(repo, tip, &format!("refs/heads/{item}")) {
+            Ok(held) => held,
+            Err(e) => {
+                return kept(format!(
+                    "whether its item {item} holds its tip {tip} could not be read: {e}"
+                ))
+            }
+        };
+    let deleted = if held {
+        format!(
+            "rigger run: orphan sweep: deleted branch {branch} of earlier run {run}, whose tip \
+             {tip} its item {item} holds"
+        )
+    } else if item == ledger::item_branch(&conductor::current_run_spec(events)) {
         return kept(format!(
-            "it holds commits {RUN_BRANCH} lacks (tip {tip}), and its run's spec is not known to differ from this run's, so this run's units may adopt them"
+            "its item {item} is this run's and lacks its tip {tip}"
         ));
-    }
-    if let Err(e) = rigger::worktree::Worktree::delete_branch(repo, branch) {
+    } else {
+        let lacks = if exists {
+            format!("lacks its tip {tip}")
+        } else {
+            "is gone".to_string()
+        };
+        let verdict = match &**history {
+            Ok(history) if exists => item_landed(repo, &item, history).map(drop),
+            Ok(history) => item_run_done(&item, history),
+            Err(e) => {
+                return kept(format!(
+                    "the last run of its item {item} could not be read: {e}"
+                ))
+            }
+        };
+        if let Err(why) = verdict {
+            return kept(format!(
+                "its item {item} {lacks}, and {why}; `git branch -D {branch}` deletes it"
+            ));
+        }
+        let restore = format!(
+            "; its tip was {tip}: `git branch <name> {tip}` restores it until git prunes that \
+             commit, and a name outside `{}` keeps the next start from deleting it again",
+            rigger::worktree::UNIT_BRANCHES
+        );
+        if exists {
+            format!(
+                "rigger run: orphan sweep: deleted branch {branch} of abandoned run {run}: its \
+                 item {item} lacks its tip and its last run reads done on its base{restore}"
+            )
+        } else {
+            format!(
+                "rigger run: orphan sweep: deleted branch {branch} of earlier run {run}: its \
+                 item {item} is gone and its last run reads done{restore}"
+            )
+        }
+    };
+    if let Err(e) = rigger::worktree::delete_branch_at(repo, branch, tip) {
         return kept(format!("deleting it failed: {e}"));
     }
-    Some(if landed {
-        format!(
-            "rigger run: orphan sweep: deleted branch {branch} of earlier run {run}, whose tip {tip} {RUN_BRANCH} holds"
-        )
-    } else {
-        format!(
-            "rigger run: orphan sweep: deleted branch {branch} of abandoned run {run}, which held commits {RUN_BRANCH} lacks; its tip was {tip}, and `git branch {branch} {tip}` restores it until git prunes that commit"
-        )
-    })
+    Some(deleted)
 }
 
-/// Whether `rigger reset --runs` may delete `item`, a branch of the repository at `desk`, judged
-/// over `events`, the whole run stream: the item's tip, or why it is kept. Its run is the last
-/// `RunStarted` that decodes and whose spec gives `item` ([`ledger::item_branch`] of its
-/// [`ledger::spec_stem`]); that run's window ([`baseline_run_slice`]) must record a base
-/// ([`runscope::current_run_base`]) naming no item ([`ledger::names_an_item`]) that resolves in
-/// `desk`, and fold ([`ledger::project`]) to a done run; and the item's tip must be on that base
-/// ([`rigger::worktree::on_the_base`]). Every answer git gives in place of one is kept in git's
-/// words.
-fn item_landed(desk: &str, item: &str, events: &[Event]) -> Result<String, String> {
+/// The last run of `item` in `events`, with its window: the last `RunStarted` that decodes and
+/// whose spec gives `item` ([`ledger::item_branch`] of its [`ledger::spec_stem`]), and that run's
+/// events ([`baseline_run_slice`]); or that no run names the item.
+fn item_last_run<'a>(item: &str, events: &'a [Event]) -> Result<(String, &'a [Event]), String> {
     let run = events
         .iter()
         .rev()
@@ -4426,6 +4465,40 @@ fn item_landed(desk: &str, item: &str, events: &[Event]) -> Result<String, Strin
         .map(|start| start.run)
         .ok_or("no run in the log names it")?;
     let window = baseline_run_slice(events, &run).unwrap_or_default();
+    Ok((run, window))
+}
+
+/// Whether `run`, whose events are `window`, folds ([`ledger::project`]) to a done run; or why
+/// it does not.
+fn run_done(run: &str, window: &[Event]) -> Result<(), String> {
+    let state = ledger::project(window)
+        .map_err(|e| format!("run {run}'s unit lifecycle could not be read: {e}"))?;
+    if state.done() {
+        Ok(())
+    } else {
+        Err(format!("run {run} is not done"))
+    }
+}
+
+/// Whether the last run of `item` in `events` is done ([`item_last_run`], then [`run_done`]); or
+/// why it is not. It reads no base and no tip, so an item that is gone, and one whose last run
+/// recorded no base, is still judged.
+fn item_run_done(item: &str, events: &[Event]) -> Result<(), String> {
+    let (run, window) = item_last_run(item, events)?;
+    run_done(&run, window)
+}
+
+/// Whether `item`, a branch of the repository at `desk`, has landed, judged over the `events` it
+/// is handed: the log's whole run stream from `rigger reset --runs`' reap, which deletes the item
+/// on this answer, and that stream with the episodes moved beside the log merged back from the
+/// run-start orphan sweep ([`reap_dead_run_branch`]). The answer is the item's tip, or why it is
+/// kept. Its last run's window ([`item_last_run`]) must record a base
+/// ([`runscope::current_run_base`]) naming no item ([`ledger::names_an_item`]) that resolves in
+/// `desk`, and fold to a done run ([`run_done`]); and the item's tip must be on that base
+/// ([`rigger::worktree::on_the_base`]). Every answer git gives in place of one is kept in git's
+/// words.
+fn item_landed(desk: &str, item: &str, events: &[Event]) -> Result<String, String> {
+    let (run, window) = item_last_run(item, events)?;
     let base =
         runscope::current_run_base(window).ok_or_else(|| format!("run {run} recorded no base"))?;
     if ledger::names_an_item(&base) {
@@ -4436,11 +4509,7 @@ fn item_landed(desk: &str, item: &str, events: &[Event]) -> Result<String, Strin
     let base_commit = rigger::worktree::object_id(desk, &format!("{base}^{{commit}}"))
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("the base {base} run {run} recorded does not resolve"))?;
-    let state = ledger::project(window)
-        .map_err(|e| format!("run {run}'s unit lifecycle could not be read: {e}"))?;
-    if !state.done() {
-        return Err(format!("run {run} is not done"));
-    }
+    run_done(&run, window)?;
     let tip = rigger::worktree::branch_tip(desk, item).map_err(|e| e.to_string())?;
     match rigger::worktree::on_the_base(desk, &tip, &base_commit) {
         Ok(true) => Ok(tip),

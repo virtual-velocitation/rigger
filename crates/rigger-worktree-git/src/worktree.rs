@@ -932,7 +932,7 @@ impl Worktree {
         if held.as_deref() == Some(commit.as_str()) {
             return kept(reference.to_string());
         }
-        if held.is_some() && checked_out(&self.repo)?.contains(&full) {
+        if held.is_some() && checked_out_branches(&self.repo)?.contains(reference) {
             return kept(stand_aside(&self.repo, held_unit(reference), &commit)?);
         }
         set_kept_aside(&self.repo, &self.branch)?;
@@ -1903,18 +1903,6 @@ fn keeps(repo: &str, commit: &str, tree: &str, parents: &[&str]) -> Result<bool,
     Ok(git(repo, &["rev-parse", &format!("{commit}^{{tree}}")])?.trim() == tree)
 }
 
-/// Every branch a worktree of `repo` has checked out, the repository's own checkout included, by
-/// its full name (`refs/heads/...`): a ref a person stands on, which rigger never moves or
-/// deletes.
-fn checked_out(repo: &str) -> Result<std::collections::HashSet<String>, Error> {
-    let listed = git(repo, &["worktree", "list", "--porcelain"])?;
-    Ok(listed
-        .lines()
-        .filter_map(|line| line.strip_prefix("branch "))
-        .map(str::to_string)
-        .collect())
-}
-
 /// Stand `commit` of `unit`'s under [`orphaned_ref`], unless that ref is there already; answers
 /// its name.
 fn stand_aside(repo: &str, unit: &str, commit: &str) -> Result<String, Error> {
@@ -1942,7 +1930,7 @@ fn set_held_aside(repo: &str, kept: &str) -> Result<Option<String>, Error> {
         return Ok(None);
     };
     let aside = stand_aside(repo, held_unit(kept), &tip)?;
-    if !checked_out(repo)?.contains(&full) {
+    if !checked_out_branches(repo)?.contains(kept) {
         git(repo, &["update-ref", "-d", &full, &tip])?;
     }
     Ok(Some(aside))
@@ -1972,7 +1960,7 @@ pub fn drop_keeps(repo: &str, keeps: &[Kept]) -> Result<(), Error> {
 
 /// [`reap_keeps`] over the kept refs `kept_refs` and each one a keep of `keeps` names.
 fn reap_named(repo: &str, mut kept_refs: Vec<String>, keeps: &[Kept]) -> Result<(), Error> {
-    let checked_out = checked_out(repo)?;
+    let checked_out = checked_out_branches(repo)?;
     let recorded = |tip: &str| keeps.iter().any(|k| k.commit == tip);
     for k in keeps {
         if k.reference.starts_with(KEPT_REFS) && !kept_refs.contains(&k.reference) {
@@ -1982,7 +1970,7 @@ fn reap_named(repo: &str, mut kept_refs: Vec<String>, keeps: &[Kept]) -> Result<
     for kept in &kept_refs {
         let full = format!("refs/heads/{kept}");
         match ref_commit(repo, &full)? {
-            Some(_) if checked_out.contains(&full) => {}
+            Some(_) if checked_out.contains(kept) => {}
             Some(tip) if recorded(&tip) => {
                 git(repo, &["update-ref", "-d", &full, &tip])?;
             }
@@ -1999,7 +1987,7 @@ fn reap_named(repo: &str, mut kept_refs: Vec<String>, keeps: &[Kept]) -> Result<
         };
         let full = format!("refs/heads/{aside}");
         if aside.starts_with(ORPHANED_REFS)
-            && !checked_out.contains(&full)
+            && !checked_out.contains(&aside)
             && ref_commit(repo, &full)?.as_deref() == Some(k.commit.as_str())
         {
             git(repo, &["update-ref", "-d", &full, &k.commit])?;
@@ -2050,11 +2038,11 @@ fn branch_names_under(repo: &str, prefix: &str) -> Result<Vec<String>, Error> {
 /// nothing `head` lacks; answers the refs deleted. A ref holding commits `head` lacks stays, and so
 /// does one a worktree has checked out.
 pub fn reap_held_refs(repo: &str, head: &str) -> Result<Vec<String>, Error> {
-    let checked_out = checked_out(repo)?;
+    let checked_out = checked_out_branches(repo)?;
     let mut reaped = Vec::new();
     for (name, tip) in held_refs(repo)? {
         let full = format!("refs/heads/{name}");
-        if !checked_out.contains(&full) && in_history(repo, &tip, head)? {
+        if !checked_out.contains(&name) && in_history(repo, &tip, head)? {
             git(repo, &["update-ref", "-d", &full, &tip])?;
             reaped.push(name);
         }
@@ -3022,6 +3010,18 @@ pub fn registered_branch_at(repo: &str, dir: &str) -> Result<Option<String>, Err
         .find_map(|entry| entry.branch)
         .map(str::to_string);
     Ok(branch)
+}
+
+/// The branch, short form, of every entry `git worktree list --porcelain` gives for `repo`
+/// ([`listed`]): the repository's own checkout's, each linked tree's, and that of an entry git
+/// marks `locked` or `prunable`; a tree whose HEAD is detached adds none. Each is a ref a tree
+/// holds, which rigger never moves or deletes. A list git refuses is the error, in git's words.
+pub fn checked_out_branches(repo: &str) -> Result<std::collections::HashSet<String>, Error> {
+    let out = git(repo, &["worktree", "list", "--porcelain"])?;
+    Ok(listed(&out)
+        .filter_map(|entry| entry.branch)
+        .map(str::to_string)
+        .collect())
 }
 
 /// Whether git marks the worktree it lists at `dir` `prunable` ([`git_mark_at`]), and not

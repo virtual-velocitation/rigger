@@ -1320,7 +1320,15 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
     step_record.keep(parsed, &cwd, &loc.dir, &run);
     // The orphan sweep runs behind `--fresh`'s mint, so a superseded run's scratch reads as dead.
     if let Some((root, ..)) = &item {
-        reclaim_orphans_at_start(&repo, root, &cfg.workflow, &store, &mut stderr_line);
+        reclaim_orphans_at_start(
+            &repo,
+            root,
+            &cfg.workflow,
+            &store,
+            &loc.file("events.db"),
+            &selection,
+            &mut stderr_line,
+        );
     }
     let driver = claude_code::Driver {
         host,
@@ -1543,49 +1551,74 @@ fn sweep_terminal_at_start(
 
 /// Reclaim the scratch under `root` no live unit of the current run owns: an earlier run's
 /// stranded worktree or build cache, or a cache an agent wrote outside its assigned path
-/// ([`reclaim_orphan_scratch`]), and with a stranded tree the branch git had checked out there
-/// when an earlier run's unit left it ([`reap_dead_run_branch`]). The shared areas a running spawn
-/// may write into are spared. Best-effort: a failure warns and never blocks the run. `say` takes
-/// every line this sweep gives, in the order it gives them: the trees it keeps, its branch
-/// decisions and its summary.
+/// ([`reclaim_orphan_scratch`]); the shared areas a running spawn may write into are spared. Then
+/// THE PASS (spec 166), after that removal and its summary line: every unit branch
+/// ([`rigger::worktree::UNIT_BRANCHES`]) no tree git lists has checked out
+/// ([`rigger::worktree::checked_out_branches`]) is judged in name order on the item its run's spec
+/// names ([`reap_dead_run_branch`]) and its line, when it has one, is said; a listing git refuses
+/// is one line and judges nothing. Each store read is made once, at its first use: every run's
+/// lifecycle before the first branch is judged, and the last-run read (every run's events but
+/// perception, with the episodes `rigger reset --runs` moved beside the log at `db` merged back,
+/// [`with_archived_episodes`] under `selection`) when a branch first reaches the arm that reads
+/// it, so a start with no such branch reads no more than `read_run` does. Best-effort: a failure
+/// warns and never blocks the run. `say` takes every line this sweep gives, in the order it
+/// gives them: the trees it keeps, its summary and its branch decisions.
 fn reclaim_orphans_at_start(
     repo: &str,
     root: &str,
     workflow: &config::Workflow,
     store: &dyn EventStore,
+    db: &str,
+    selection: &StoreSelection,
     say: &mut dyn FnMut(&str),
 ) {
     match runscope::read::read_run(store, conductor::STREAM) {
         Ok(events) => {
             let declared = declared_unit_branches(workflow);
-            let mut lifecycle = None;
-            // The sweep's own lines and the branch decisions go to the one `say`; neither sink
-            // calls the other, so the borrow is never taken twice.
-            let sink = std::cell::RefCell::new(&mut *say);
-            let removed = reclaim_orphan_scratch(
-                repo,
-                root,
-                &current_run_units(&events),
-                &declared,
-                &mut |branch| {
-                    let lifecycle = lifecycle.get_or_insert_with(|| {
-                        store.read_stream_typed(
-                            conductor::STREAM,
-                            0,
-                            TypeSelection::Only(&runscope::read::ADOPTION_TYPES),
-                        )
-                    });
-                    if let Some(line) = reap_dead_run_branch(repo, branch, lifecycle, &declared) {
-                        (sink.borrow_mut())(&line);
-                    }
-                },
-                &mut |line| (sink.borrow_mut())(line),
-            );
+            let removed =
+                reclaim_orphan_scratch(repo, root, &current_run_units(&events), &declared, say);
             if removed > 0 {
                 say(&format!(
                     "rigger run: reclaimed {removed} orphaned scratch entr{} under {root}",
                     if removed == 1 { "y" } else { "ies" }
                 ));
+            }
+            let unheld = rigger::worktree::checked_out_branches(repo).and_then(|held| {
+                let mut branches =
+                    rigger::worktree::branches_under(repo, &[rigger::worktree::UNIT_BRANCHES])?;
+                branches.retain(|(branch, _)| !held.contains(branch));
+                Ok(branches)
+            });
+            let lifecycle = std::cell::LazyCell::new(|| {
+                store.read_stream_typed(
+                    conductor::STREAM,
+                    0,
+                    TypeSelection::Only(&runscope::read::ADOPTION_TYPES),
+                )
+            });
+            let history = std::cell::LazyCell::new(|| {
+                let live = store
+                    .read_stream_typed(
+                        conductor::STREAM,
+                        0,
+                        TypeSelection::Except(&rigger::retention::PERCEPTION_TYPES),
+                    )
+                    .map_err(|e| e.to_string())?;
+                with_archived_episodes(db, selection, live).map_err(|e| e.to_string())
+            });
+            match unheld {
+                Ok(unheld) => {
+                    for (branch, tip) in &unheld {
+                        if let Some(line) =
+                            reap_dead_run_branch(repo, branch, tip, &lifecycle, &history, &declared)
+                        {
+                            say(&line);
+                        }
+                    }
+                }
+                Err(e) => say(&format!(
+                    "rigger run: orphan sweep: unit branches not judged: {e}"
+                )),
             }
         }
         Err(e) => say(&format!("rigger run: orphan sweep skipped: {e}")),
