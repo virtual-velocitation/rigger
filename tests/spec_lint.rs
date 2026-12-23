@@ -1963,16 +1963,17 @@ fn spec_lint_self_clean_over_the_committed_corpus() {
         "F10 landing-order circularity's corpus-wide total is pinned to its observed count"
     );
     assert_eq!(
-        f11_total, 45,
+        f11_total, 43,
         "F11 undecided removal's corpus-wide total (both tells) is pinned to its observed \
          count, minus 1 hit removed by the rewrite of specs/107 (operator review 2026-10-05: its \
          rebuild identity names its comparison surface), plus 1 hit from specs/120 criterion 5 \
          (its identity claim names no comparison surface; operator review 2026-10-20; specs/121 \
          adds none), plus 1 hit from specs/125 criterion 7 (its fingerprint identity claim, \
-         advisory output on the spec's own text)"
+         advisory output on the spec's own text), minus 2 hits removed by the redraft of \
+         specs/99 (its criteria 2 and 4)"
     );
     assert_eq!(
-        f1_total, 212,
+        f1_total, 211,
         "F1 ownership's corpus-wide total is pinned to sdet's round-5 independently \
          cross-checked count (194), minus the 3 hits removed by giving specs/66's own \
          criteria 4/5/6 an OWNS sentence (`u66c3-self-clean-ownership-gap-fix`, required by \
@@ -2023,7 +2024,7 @@ fn spec_lint_self_clean_over_the_committed_corpus() {
          an OWNS sentence, reviewed \
          directly against the advisory text, not a heuristic regression; a changed total means \
          either a real spec edit (update this pin after reviewing the new/removed hits) \
-         or a regression in the heuristic"
+         or a regression in the heuristic, minus 1 hit removed by the redraft of specs/99 (its criterion 6 is gone)"
     );
     assert_eq!(
         shape_total, 228,
