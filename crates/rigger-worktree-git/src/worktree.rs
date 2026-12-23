@@ -13778,6 +13778,16 @@ mod tests {
                 &[":(glob)d/absent/*.md"],
                 Fails("warning: could not open directory 'd/absent/': No such file or directory"),
             ),
+            (
+                "a pathspec git refuses, so its status answers nothing",
+                |_| None,
+                &[":(nosuch)d"],
+                Fails(
+                    "git --no-optional-locks status --porcelain -z --untracked-files=normal \
+                     --untracked-files=all --ignored=traditional --no-renames -- :(nosuch)d failed\n\
+                     fatal: Invalid pathspec magic 'nosuch' in ':(nosuch)d'",
+                ),
+            ),
             #[cfg(unix)]
             (
                 "an untracked link to a file",
