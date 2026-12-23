@@ -4010,7 +4010,7 @@ fn spec_lint_warning_lines(spec_path: &str, text: &str) -> Vec<String> {
 // no longer live, orphaned build caches, shadow `events.db` stores (the misfiling hazard
 // proven by adversary finding adv9-shadow-store-reopens-defect), and dead `rigger/u/*`
 // branches - as warnings that NEVER fail validation and NEVER delete anything. Cleanup
-// stays with the run-start sweeps (`worktree::sweep_terminal`, `reclaim_orphan_scratch`) and
+// stays with the run-start sweeps (`worktree::sweep_terminal`, `reclaim_orphans_at_start`) and
 // the run teardown (`reclaim_run_scratch`); this half only reports.
 
 /// The leftover artifacts a `rigger validate` residue scan found under the scratch root
@@ -4351,10 +4351,7 @@ fn reap_dead_run_branch(
     branch: &str,
     tip: &str,
     lifecycle: &Result<Vec<Event>, rigger::eventstore::Error>,
-    history: &std::cell::LazyCell<
-        Result<Vec<Event>, String>,
-        impl FnOnce() -> Result<Vec<Event>, String>,
-    >,
+    history: &impl std::ops::Deref<Target = Result<Vec<Event>, String>>,
     declared_units: &std::collections::HashSet<String>,
 ) -> Option<String> {
     let owners = || rigger::worktree::owner_names(branch);
@@ -4400,10 +4397,10 @@ fn reap_dead_run_branch(
                 ))
             }
         };
-    let deleted = if held {
-        format!(
-            "rigger run: orphan sweep: deleted branch {branch} of earlier run {run}, whose tip \
-             {tip} its item {item} holds"
+    let (which, why) = if held {
+        (
+            "earlier",
+            format!(", whose tip {tip} its item {item} holds"),
         )
     } else if item == ledger::item_branch(&conductor::current_run_spec(events)) {
         return kept(format!(
@@ -4435,21 +4432,26 @@ fn reap_dead_run_branch(
             rigger::worktree::UNIT_BRANCHES
         );
         if exists {
-            format!(
-                "rigger run: orphan sweep: deleted branch {branch} of abandoned run {run}: its \
-                 item {item} lacks its tip and its last run reads done on its base{restore}"
+            (
+                "abandoned",
+                format!(
+                    ": its item {item} lacks its tip and its last run reads done on its \
+                     base{restore}"
+                ),
             )
         } else {
-            format!(
-                "rigger run: orphan sweep: deleted branch {branch} of earlier run {run}: its \
-                 item {item} is gone and its last run reads done{restore}"
+            (
+                "earlier",
+                format!(": its item {item} is gone and its last run reads done{restore}"),
             )
         }
     };
     if let Err(e) = rigger::worktree::delete_branch_at(repo, branch, tip) {
         return kept(format!("deleting it failed: {e}"));
     }
-    Some(deleted)
+    Some(format!(
+        "rigger run: orphan sweep: deleted branch {branch} of {which} run {run}{why}"
+    ))
 }
 
 /// The last run of `item` in `events`, with its window: the last `RunStarted` that decodes and
