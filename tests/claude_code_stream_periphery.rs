@@ -2239,8 +2239,8 @@ fn login_hold() -> RunHeld {
 /// A hold of `model_not_found`, sighted at the end of a launch of the default model.
 fn model_hold() -> RunHeld {
     let action =
-        "fix the agent's configured model, restart rigger run with --rebase-definition, then run \
-         rigger release";
+        "fix the agent's configured model (in a git repository, in the run's item tree, committed \
+         onto the item), restart rigger run with --rebase-definition, then run rigger release";
     host_hold("model_not_found", "", action, false, "")
 }
 

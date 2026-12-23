@@ -26,6 +26,8 @@ use crate::common;
 use common::cli::run_payloads;
 use common::cli::{run_recording, run_rigger_envs};
 use common::cli::{write_workflow_fixture, REVIEWLESS_GIT_UNIT_WORKFLOW};
+#[cfg(unix)]
+use common::git::commit_definitions;
 use common::git::temp_git_project_with_commit;
 use common::git::{git_ok, git_out};
 use rigger::worktree::branch_exists;
@@ -126,6 +128,7 @@ fn a_run_via_a_symlinked_main_tree_is_not_refused() {
     std::os::unix::fs::symlink(real_root, &via_symlink).unwrap();
     let scratch = tempfile::tempdir().unwrap();
 
+    commit_definitions(real_root);
     let (out, err, ok, _fake) = run_recording(&via_symlink, &["run"], scratch.path());
 
     assert!(

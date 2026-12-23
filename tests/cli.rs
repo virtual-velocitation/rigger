@@ -52,7 +52,9 @@ use common::cli::{
     fake_claude_env, install_fake_claude, plant_stale_stream, run_on_arms, run_on_arms_beside,
     run_on_arms_beside_with, run_recording, POLLS_BESIDE_A_RUN, RECORDING_WORKER_ARM,
 };
+use common::fixtures::commit_tree;
 use common::fixtures::file_len;
+use common::fixtures::write_file;
 use common::fixtures::{
     api_retry_lines, headless_progress_frame, recorded_argv, recorded_task, stand_in_launches,
     ERROR_RESULT, GHOST_TEST_AUTHOR_REFUSAL, RECORD_EACH_LAUNCH,
@@ -60,8 +62,8 @@ use common::fixtures::{
 use common::fixtures::{
     build_block_declaring, DECLARED_BJL, REFUSED_DECLARATIONS, RETIRED_BUILD_KEYS,
 };
-use common::git::git_answer;
 use common::git::temp_git_project_with_commit;
+use common::git::{commit_definitions, git_answer, git_out};
 use common::mcp::McpSession;
 use common::repo::{
     assert_carries_spawn_hooks, flag_value, grep_guard_hook, hook_words, stub_path,
@@ -3511,6 +3513,7 @@ fn resume_unit_relaunches_the_implementer_with_the_prior_failure_block_its_retry
 
     // Attempts 0 and 1: each implementer writes its change, its gate passes, `judge` rejects.
     // The first reject launches the ordinary retry; the second escalates at the bound.
+    commit_definitions(root);
     let (out, err, ok, _fake) = run_on_arms(root, &["run"], &scratch, &arms);
     assert!(
         ok,
@@ -3605,6 +3608,7 @@ fn resume_unit_refuses_a_unit_that_has_not_escalated() {
     let dir = temp_git_project_with_commit();
     let root = dir.path();
     write_workflow_fixture(root, &MANUAL_REVIEW_GIT_UNIT_WORKFLOW);
+    commit_definitions(root);
     let (out, err, ok, _fake) = run_on_arms(
         root,
         &["run"],
@@ -3714,6 +3718,7 @@ stages:
         tree = common::fixtures::item_tree(root, &scratch, NO_SPEC_ITEM).display(),
     );
 
+    commit_definitions(root);
     let (out, err, ok, _fake) = run_on_arms(root, &["run"], &scratch, &arms);
     assert!(ok, "an escalated group still exits 0; stderr: {err}");
     let events = read_run_events(root);
@@ -3794,6 +3799,7 @@ fn assert_a_real_worktree_sha(
 fn run_hosts_its_agents_granting_each_launch_its_bound_tools() {
     let (dir, scratch) = a_project_to_run();
     let root = dir.path();
+    commit_definitions(root);
     let (out, err, ok, fake) = run_recording(root, &["run"], scratch.path());
     assert!(ok, "the run succeeds; stderr: {err}\nstdout: {out}");
     let argv = recorded_argv(&fake.path().join("bin/argv"));
@@ -3853,6 +3859,7 @@ fn run_hands_each_sessions_keeper_the_projects_keeper_output() {
     let (dir, scratch) = a_project_to_run();
     let root = dir.path();
 
+    commit_definitions(root);
     let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), KEEPER_RECORDING_ARM);
 
     assert!(ok, "the run succeeds; stderr: {err}\nstdout: {out}");
@@ -3919,6 +3926,7 @@ fn run_refuses_a_session_host_below_the_hooks_minimum_before_any_start_effect() 
                 entries(scratch.path()),
             )
         };
+        commit_definitions(root);
         let before = state();
         let (out, err, ok) = run_rigger_envs(
             root,
@@ -3963,6 +3971,7 @@ fn run_refuses_a_session_host_below_the_hooks_minimum_before_any_start_effect() 
 /// (`launch-args.sh`'s `answer_models`): the run succeeds and the planner's task closes with the
 /// plan protocol, which says `told` of the host's models. The directory holding the stand-in, and
 /// how long the run took.
+/// It commits the project's definitions first (`commit_definitions`).
 #[cfg(unix)]
 fn assert_run_tells_its_planner(
     name: &str,
@@ -3979,6 +3988,7 @@ fn assert_run_tells_its_planner(
     let dir = temp_git_project_with_commit();
     let root = dir.path();
     write_workflow_fixture(root, &PRODUCER_WORKFLOW);
+    commit_definitions(root);
     let scratch = tempfile::tempdir().unwrap();
     let (fake, path_env) = install_fake_claude(&arms);
     let bin = fake.path().join("bin");
@@ -4118,6 +4128,9 @@ fn run_carries_each_launchs_write_guard_and_stop_failure_hooks() {
             .tempdir()
             .unwrap();
         let scratch = std::fs::canonicalize(held.path()).unwrap();
+        if row.repository {
+            commit_definitions(&root);
+        }
         let (out, err, ok, fake) = run_recording(&root, &["run"], &scratch);
         assert!(ok, "{name}: the run succeeds; stderr: {err}\nstdout: {out}");
 
@@ -4359,6 +4372,7 @@ fn a_session_fires_its_injected_stop_failure_hook_and_the_launch_closes_under_th
             (default.expect("a repository keys a root"), PathBuf::new())
         };
         let (fake, path_env) = install_fake_claude(&api_error_worker_arm());
+        commit_definitions(&root);
         let (out, err, _) = run_rigger_envs(
             &root,
             &["run"],
@@ -4502,6 +4516,7 @@ fn a_session_held_by_its_stop_hook_fixes_its_tree_and_the_unit_lands() {
     let root = std::fs::canonicalize(dir.path()).unwrap();
     write_workflow_fixture(&root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
     let scratch = tempfile::tempdir().unwrap();
+    commit_definitions(&root);
     let (out, err, ok, fake) = common::cli::run_on_arms(
         &root,
         &["run"],
@@ -4619,6 +4634,7 @@ fn a_conflict_resolver_is_held_until_its_merge_is_concluded_and_the_unit_lands()
     write_agent(&root, "lens", "Read", "Review it.");
     write_agent(&root, "judge", "Read", "Adjudicate it.");
     let scratch = tempfile::tempdir().unwrap();
+    commit_definitions(&root);
     let (out, err, ok, fake) = common::cli::run_on_arms(
         &root,
         &["run"],
@@ -4856,6 +4872,7 @@ fn a_producer_held_by_its_stop_hook_settles_its_tree_and_the_plan_lands() {
         }
         let held = tempfile::tempdir().unwrap();
         let scratch = std::fs::canonicalize(held.path()).unwrap();
+        commit_definitions(&root);
         let (out, err, ok, fake) = common::cli::run_on_arms(
             &root,
             &["run"],
@@ -5093,6 +5110,7 @@ fn a_producers_work_left_outside_a_commit_fails_the_attempt_and_the_retry_lands_
         let root = std::fs::canonicalize(dir.path()).unwrap();
         write_workflow_fixture(&root, &PRODUCER_WORKFLOW);
         let scratch = tempfile::tempdir().unwrap();
+        commit_definitions(&root);
         let (out, err, ok, fake) = common::cli::run_on_arms(
             &root,
             &["run"],
@@ -5535,6 +5553,7 @@ fn a_sighting_holds_the_run_and_a_done_run_releases_the_hold() {
             ""
         };
         let arm = sighting_worker_arm(opening, &case.sighted);
+        commit_definitions(root);
         let (out, err, ok, _fake) =
             run_on_arms_beside(root, &["run"], scratch.path(), &arm, |fake| {
                 let held = fake.join("bin/operator-held");
@@ -5614,6 +5633,7 @@ fn a_run_logs_its_workers_first_fall_and_records_and_holds_on_the_last() {
             .collect();
         let arm = sighting_worker_arm(&falling, &[login]);
 
+        commit_definitions(root);
         let (out, err, ok, _fake) = run_on_arms(root, &["run"], scratch.path(), &arm);
 
         assert!(ok, "{name}: the run exits 0; stderr: {err}\nstdout: {out}");
@@ -5798,6 +5818,7 @@ fn an_is_error_result_reruns_uncharged_and_holds_as_its_class_says() {
             common::fixtures::run_held_event(&seeded_operator_hold())
         });
         let mut release = releasing_holds(root, 1, |_| true);
+        commit_definitions(root);
         let (out, err, ok, fake) =
             run_on_arms_beside(root, &["run"], scratch.path(), &arm, |fake| {
                 hold(fake);
@@ -5938,6 +5959,7 @@ fn a_spawn_the_api_refuses_holds_the_run_for_the_orchestrator_then_a_person() {
         let mut launches = Vec::new();
         let mut record = String::new();
         for refusal in 1..=refusals {
+            commit_definitions(root);
             let (out, err, ok, _fake) =
                 run_on_arms_beside(root, &["run"], scratch.path(), &arm, |_| {});
             let (held_for, action) = if refusal == refusals {
@@ -6163,6 +6185,7 @@ fn a_launch_past_the_infra_limit_halts_naming_its_cause_and_leaves_the_hold() {
         let session = case.session;
         let arm = format!("  *\"Do the unit.\"*)\n{session}    ;;\n");
         let release = releasing_holds(root, case.releases.len(), |_| true);
+        commit_definitions(root);
         let (out, err, ok, _fake) =
             run_on_arms_beside(root, &["run"], scratch.path(), &arm, release);
         assert!(
@@ -6347,6 +6370,7 @@ fn sessions_of_one_wave_racing_append_one_hold_between_them() {
         let scratch = tempfile::tempdir().unwrap();
         let budget = case.releases.iter().filter(|by| **by == "operator").count();
         let release = releasing_holds(root, budget, |root| closed_launches(root).len() >= 3);
+        commit_definitions(root);
         let (out, err, ok, fake) =
             run_on_arms_beside(root, &["run"], scratch.path(), &case.arm, release);
         assert!(ok, "{name}: the run exits 0; stderr: {err}\nstdout: {out}");
@@ -6435,6 +6459,7 @@ fn a_mint_releases_the_hold_it_finds() {
         seed_a_campaign_held_by(root, &case.criteria, case.seeded);
         let seed = common::cli::run_log_head(root);
         let scratch = tempfile::tempdir().unwrap();
+        commit_definitions(root);
         let (out, err, ok, _fake) = run_recording(root, case.args, scratch.path());
         assert!(ok, "{name}: the run exits 0; stderr: {err}\nstdout: {out}");
         let events = common::cli::read_run_events(root);
@@ -6473,6 +6498,7 @@ fn a_held_run_launches_nothing_until_its_release() {
     let scratch = tempfile::tempdir().unwrap();
     let mut release = releasing_holds(root, 1, unit_started);
     let mut launched_while_held = 0;
+    commit_definitions(root);
     let (out, err, ok, _fake) = run_on_arms_beside(
         root,
         &["run"],
@@ -6712,6 +6738,7 @@ fn a_run_driver_holds_the_machine_awake_while_it_drives_and_releases_it_as_it_ex
         seed_a_run_held_by(root, Some("operator"));
         let here = tempfile::tempdir().unwrap();
         let record = here.path().join(case.record);
+        commit_definitions(root);
         let (records, err) = drive_a_held_run(root, &(case.knob)(&record), &record);
         assert_eq!(
             records, case.records,
@@ -6753,8 +6780,10 @@ const WORKER_HELD_UNTIL_SAMPLED_ARM: &str = concat!(
 /// `rigger run` driving `root`'s run with no keep-awake knob, its worker answered by
 /// [`WORKER_HELD_UNTIL_SAMPLED_ARM`]'s fake: whether it exited 0, its stderr, and its
 /// [`inhibitor_links`] while the worker held.
+/// It commits the project's definitions first (`commit_definitions`).
 fn drive_an_unknobbed_run(root: &Path) -> (bool, String, usize) {
     use std::process::Stdio;
+    commit_definitions(root);
     let (scratch, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (fakebin, path_env) = install_fake_claude(WORKER_HELD_UNTIL_SAMPLED_ARM);
     let mut run = common::fixtures::OwnedChild::new(
@@ -6875,6 +6904,7 @@ fn a_command_driving_no_run_takes_no_keep_awake_hold() {
         let here = tempfile::tempdir().unwrap();
         let record = here.path().join("keep-awake");
         let knob = format!("record:{}", record.display());
+        commit_definitions(root);
         let output = run_rigger_envs(root, args, &[(KEEP_AWAKE_ENV, &knob)]);
         let (_, err, ok) = &output;
         match ends {
@@ -7080,6 +7110,7 @@ const NO_PROBE_WITHIN: Duration = Duration::from_secs(4);
 /// hold still open once the probe is over, or once a row expecting none has waited, is released as
 /// the operator does, so every row reaches done; the canary's `session-live` mark lands the row's
 /// re-declaration on it first.
+/// It commits the project's definitions first (`commit_definitions`).
 #[cfg(unix)]
 fn assert_probe_cases(cases: &[ProbeCase]) {
     for case in cases {
@@ -7087,6 +7118,7 @@ fn assert_probe_cases(cases: &[ProbeCase]) {
         let dir = temp_git_project_with_commit();
         let root = dir.path();
         write_workflow_fixture(root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
+        commit_definitions(root);
         let (seeded_holds, mut lines) = seed_probe_history(root, &case.seeds);
         let head = common::cli::run_log_head(root);
         let probed = latest_hold_revision(root);
@@ -7500,6 +7532,7 @@ fn a_hold_landing_mid_run_is_probed_and_its_canary_outlasting_the_drive_is_waite
     let mut land = holding_the_live_session(root, || {
         common::fixtures::dated_ago(common::fixtures::run_held_event(&hold), 120)
     });
+    commit_definitions(root);
     let (out, err, ok, fake) = run_on_arms_beside(root, &["run"], scratch.path(), &arms, |fake| {
         land(fake);
         let done = fake.join("bin/run-done");
@@ -7890,6 +7923,7 @@ fn an_operator_hold_no_probe_ends_stands_until_rigger_release_ends_it() {
     );
     let started = Instant::now();
     let mut release = None;
+    commit_definitions(root);
     let (out, err, ok, fake) = run_on_arms_beside(root, &["run"], scratch.path(), &arms, |_| {
         if release.is_none() && started.elapsed() >= NO_PROBE_WITHIN {
             release = Some((probe_lines(root).len(), run_rigger(root, &["release"])));
@@ -7977,6 +8011,7 @@ fn a_session_dying_with_no_result_relaunches_only_on_a_held_run() {
         let opening = format!("{SESSION_WAITS_FOR_A_HOLD}{FIRST_SESSION_DIES}");
         let arm = sighting_worker_arm(&opening, &[]);
         let mut release = releasing_holds(root, 1, |_| true);
+        commit_definitions(root);
         let (out, err, ok, _fake) =
             run_on_arms_beside(root, &["run"], scratch.path(), &arm, |fake| {
                 let hold_landed = fake.join("bin/operator-held");
@@ -8052,6 +8087,7 @@ fn a_restarted_supervisor_launches_nothing_until_the_hold_it_finds_is_released()
     let arm = format!("  *\"Do the unit.\"*)\n{session}    ;;\n");
     let scratch = tempfile::tempdir().unwrap();
     let release = releasing_holds(root, 2, |_| true);
+    commit_definitions(root);
     let (out, err, ok, _fake) = run_on_arms_beside(root, &["run"], scratch.path(), &arm, release);
     assert!(
         !ok,
@@ -8141,6 +8177,7 @@ fn a_gate_running_when_the_run_is_held_finishes() {
     seed_a_run_held_by(root, None);
     let scratch = tempfile::tempdir().unwrap();
     let go = scratch.path().join("gate-go");
+    commit_definitions(root);
     let (out, err, ok, _fake) =
         run_on_arms_beside(root, &["run"], scratch.path(), RECORDING_WORKER_ARM, |_| {
             if scratch.path().join("gate-running").exists() && !go.exists() {
@@ -8224,6 +8261,7 @@ fn every_launch_of_a_reviewed_unit_carries_the_hooks_for_its_own_spawn() {
         }
         let held = tempfile::tempdir().unwrap();
         let scratch = std::fs::canonicalize(held.path()).unwrap();
+        commit_definitions(&root);
         let (out, err, ok, fake) = run_on_arms(&root, &["run"], &scratch, &arms);
         assert!(
             ok,
@@ -8340,6 +8378,7 @@ fn every_launch_of_a_run_defines_the_helpers_from_the_items_copies() {
             staged = staged.path().display(),
             tree = tree.display(),
         );
+        commit_definitions(root);
         let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
         assert!(ok, "{name}: the run succeeds; stderr: {err}\nstdout: {out}");
         assert_eq!(
@@ -8397,12 +8436,13 @@ fn a_run_reads_its_helpers_from_the_run_branch_it_checks_out() {
     );
     let dir = temp_git_project_with_commit();
     let root = dir.path();
+    write_workflow_fixture(root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
+    commit_definitions(root);
     cut_a_run_branch_tracking(root, &[lookup]);
     assert!(
         !root.join(".claude").exists(),
         "the operator's branch holds no helper copy"
     );
-    write_workflow_fixture(root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
     let scratch = tempfile::tempdir().unwrap();
     let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
     assert!(
@@ -8458,6 +8498,7 @@ type HostLaunch = fn() -> (String, String);
 
 /// `rigger run` over the single-stage liveness workflow, through the headless host: the worker's
 /// system prompt and the task its first stream-json user message carries.
+/// It commits the project's definitions first (`commit_definitions`).
 #[cfg(unix)]
 fn headless_launch() -> (String, String) {
     use common::cli::run_capturing_system_prompt_and_stdin;
@@ -8465,6 +8506,7 @@ fn headless_launch() -> (String, String) {
     let dir = temp_git_project_with_commit();
     let root = dir.path();
     write_workflow_fixture(root, &LIVENESS_WORKFLOW);
+    commit_definitions(root);
     let (system, stdin) = run_capturing_system_prompt_and_stdin(root, &["run"]);
     (system, first_message_task(&stdin))
 }
@@ -8682,6 +8724,7 @@ fn run_beats_on_its_runs_progress_stream_from_its_start_until_it_returns() {
         let scratch = tempfile::tempdir().unwrap();
         let arms = format!("  *\"Do the unit.\"*)\n    {worker}\n    ;;\n");
         let started = std::time::Instant::now();
+        commit_definitions(root);
         let (out, err, ok, _fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
         let took = started.elapsed();
         assert!(ok, "{case}: the run succeeds; stderr: {err}\nstdout: {out}");
@@ -8740,6 +8783,7 @@ fn the_first_beat_lands_on_the_run_the_supervisor_drives() {
         let root = dir.path();
         write_workflow_fixture(root, workflow);
         let scratch = tempfile::tempdir().unwrap();
+        commit_definitions(root);
         let (out, err, ok, _fake) = run_recording(root, &[earlier], scratch.path());
         assert!(
             ok,
@@ -8780,6 +8824,7 @@ fn a_beat_lands_in_the_progress_store_and_never_in_the_run_log() {
     let root = dir.path();
     write_workflow_fixture(root, &LIVENESS_WORKFLOW);
     let scratch = tempfile::tempdir().unwrap();
+    commit_definitions(root);
     let (out, err, ok, _fake) = run_recording(root, &["run"], scratch.path());
     assert!(ok, "the run succeeds; stderr: {err}\nstdout: {out}");
     assert_eq!(
@@ -8814,8 +8859,10 @@ fn write_liveness_workflow_bounded_at(root: &Path, secs: u64) {
 /// `rigger run` in `root` with the fixture agent `script` standing in for the agent host and a
 /// scratch root of its own, with up to `releases` holds released beside it by [`releasing_holds`]:
 /// its stdout, its stderr and whether it exited 0.
+/// It commits the project's definitions first (`commit_definitions`).
 #[cfg(unix)]
 fn run_with_the_agent(root: &Path, script: &str, releases: usize) -> (String, String, bool) {
+    commit_definitions(root);
     let scratch = tempfile::tempdir().unwrap();
     let fakebin = tempfile::tempdir().unwrap();
     let path_env = stub_path(fakebin.path(), "claude", Some(script));
@@ -8905,6 +8952,7 @@ fn a_run_that_fails_leaves_with_its_error_and_no_interval_to_wait_out() {
     write_workflow_fixture(root, &NO_INFRA_RULE_WORKFLOW);
     let scratch = tempfile::tempdir().unwrap();
     let started = std::time::Instant::now();
+    commit_definitions(root);
     let (out, err, ok, _fake) = run_on_arms(root, &["run"], scratch.path(), "");
     let took = started.elapsed();
     assert!(!ok, "the run fails; stderr: {err}\nstdout: {out}");
@@ -8962,6 +9010,7 @@ fn a_run_whose_session_is_stopped_leaves_nothing_the_session_started_running() {
     ]);
 
     let started = Instant::now();
+    commit_definitions(root);
     let (out, err, ok) =
         common::cli::run_rigger_within(root, &["run"], &envs, POLLS_BESIDE_A_RUN, |_| {})
             .expect("the run gives up on its launch fault");
@@ -9031,7 +9080,8 @@ fn every_ending_of_a_run_reclaims_its_run_scratch_and_a_run_awaiting_review_keep
     struct Case {
         name: &'static str,
         workflow: &'static WorkflowFixture,
-        /// What happens to the project before the run under test: an earlier run, an edit.
+        /// What happens to the project, its definitions committed, before the run under test:
+        /// an earlier run, an edit.
         before: fn(&Path, &Path),
         ok: bool,
         tells: &'static str,
@@ -9044,7 +9094,8 @@ fn every_ending_of_a_run_reclaims_its_run_scratch_and_a_run_awaiting_review_keep
             out.contains("incomplete: not every unit integrated"),
             "stderr: {err}\nstdout: {out}"
         );
-        edit_worker_prompt(root, "Do the unit, but differently now.");
+        let tree = common::fixtures::item_tree(root, scratch, NO_SPEC_ITEM);
+        edit_worker_prompt(&tree, "Do the unit, but differently now.");
     }
     let cases = [
         Case {
@@ -9084,6 +9135,7 @@ fn every_ending_of_a_run_reclaims_its_run_scratch_and_a_run_awaiting_review_keep
         let dir = temp_git_project_with_commit();
         let root = dir.path();
         write_workflow_fixture(root, case.workflow);
+        commit_definitions(root);
         let scratch = tempfile::tempdir().unwrap();
         (case.before)(root, scratch.path());
         plant_run_level_scratch(scratch.path());
@@ -9307,6 +9359,7 @@ fn every_launch_carries_the_store_selections_handed_environment() {
         let root = dir.path();
         write_workflow_fixture(root, &LIVENESS_WORKFLOW);
         let scratch = tempfile::tempdir().unwrap();
+        commit_definitions(root);
         let (out, err, ok, fake) = run_recording(root, args, scratch.path());
         assert!(ok, "the run succeeds; stderr: {err}\nstdout: {out}");
         std::fs::read_to_string(fake.path().join("bin/conn")).unwrap()
@@ -9330,6 +9383,7 @@ fn a_hosted_spawns_result_lands_on_the_run_stream_once() {
     write_workflow_fixture(root, &LIVENESS_WORKFLOW);
     let scratch = tempfile::tempdir().unwrap();
     let arms = "  *\"Do the unit.\"*)\n    echo 'the unit is built'\n    ;;\n";
+    commit_definitions(root);
     let (out, err, ok, _fake) = run_on_arms(root, &["run"], scratch.path(), arms);
     assert!(ok, "the run succeeds; stderr: {err}\nstdout: {out}");
     let results: Vec<SpawnResult> = read_run_events(root)
@@ -9385,6 +9439,7 @@ fn a_hosted_adjudicators_discard_folds_into_the_persisted_graph() {
     ;;
 "#
     );
+    commit_definitions(root);
     let (out, err, ok, _fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
     assert!(ok, "the run succeeds; stderr: {err}\nstdout: {out}");
     assert_eq!(
@@ -9428,6 +9483,7 @@ fn a_re_attempt_resumes_the_recorded_session_framed_and_the_progress_log_holds_e
     let root = dir.path();
     write_workflow_fixture(root, &TWO_ATTEMPT_RED_UNIT_WORKFLOW);
     let scratch = tempfile::tempdir().unwrap();
+    commit_definitions(root);
     let (out, err, ok, fake) = run_recording(root, &["run"], scratch.path());
     assert!(ok, "the run exits 0; stderr: {err}\nstdout: {out}");
 
@@ -9630,6 +9686,7 @@ fn a_run_passes_and_records_the_models_and_effort_its_persona_states() {
             TWO_ATTEMPT_RED_UNIT_WORKFLOW.body,
         );
         let scratch = tempfile::tempdir().unwrap();
+        commit_definitions(root);
         let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
         assert!(
             ok,
@@ -9825,6 +9882,7 @@ fn a_planned_units_agents_launch_at_their_planners_choices_and_the_rest_at_their
         emit_unit_proposed(&unit)
     );
     let scratch = tempfile::tempdir().unwrap();
+    commit_definitions(root);
     let (out, err, ok, fake) =
         run_on_arms_beside(root, &["run", "spec.md"], scratch.path(), &arms, |_| ());
     assert_eq!(
@@ -10012,6 +10070,7 @@ fn a_judges_reject_chooses_what_its_units_later_attempts_launch_at_live_and_in_l
             if process > 0 {
                 run_rigger_ok(root, &["resume-unit", "solo", "--attempts", "1"]);
             }
+            commit_definitions(root);
             let (out, err, ok) =
                 run_rigger_within(root, &["run"], &env, POLLS_BESIDE_A_RUN, |_| ())
                     .expect("each run ends");
@@ -10061,6 +10120,7 @@ fn a_judges_reject_chooses_what_its_units_later_attempts_launch_at_live_and_in_l
 /// it, then that launch closes `interrupted` with no liveness fault, one fresh launch lands at the
 /// next ordinal with no resume, its result is the re-attempt's and the gate judges it: the lost
 /// session cost the re-attempt nothing.
+/// It commits the project's definitions first (`commit_definitions`).
 #[cfg(unix)]
 fn a_resume_with_no_session_lands_a_fresh_launch_in_the_same_attempt(ending: &str) {
     let dir = temp_git_project_with_commit();
@@ -10086,6 +10146,7 @@ fn a_resume_with_no_session_lands_a_fresh_launch_in_the_same_attempt(ending: &st
     ;;
 "#
     );
+    commit_definitions(root);
     let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
     assert!(ok, "the run exits 0; stderr: {err}\nstdout: {out}");
 
@@ -10414,6 +10475,7 @@ fn a_resume_ending_api_side_or_on_a_held_run_launches_nothing_fresh() {
             let leaf = rigger::driver::replay::spawn_scratch_path(scratch_root, &run, RESUMED);
             !leaf.expect("the re-attempt has a scratch").exists()
         });
+        commit_definitions(root);
         let (out, err, ok, fake) =
             run_on_arms_beside(root, &["run"], scratch.path(), &arm, |fake| {
                 hold(fake);
@@ -10520,6 +10582,7 @@ fn the_attempt_after_a_fallback_resumes_the_fresh_session() {
     echo "pub fn work() {}" > work.rs
     ;;
 "#;
+    commit_definitions(root);
     let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), arms);
     assert!(ok, "the run exits 0; stderr: {err}\nstdout: {out}");
 
@@ -10604,6 +10667,7 @@ fn every_resuming_role_falls_back_and_the_fresh_launch_answers_for_its_spawn() {
     ;;
 "#
     );
+    commit_definitions(root);
     let (out, err, ok, _fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
     assert!(ok, "the run exits 0; stderr: {err}\nstdout: {out}");
     assert_eq!(
@@ -10802,6 +10866,7 @@ fn a_documentation_only_round_tells_the_sdet_author_only_that_fact() {
     ;;
 "#
             );
+            commit_definitions(root);
             let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
             let at = format!("{case}, its session {session}");
             assert!(ok, "{at}: the run exits 0; stderr: {err}\nstdout: {out}");
@@ -10942,6 +11007,7 @@ fn the_build_seam_launches_the_test_author_the_workflow_declares() {
             "{at}: rigger validate; stderr: {err}"
         );
         let scratch = tempfile::tempdir().unwrap();
+        commit_definitions(root);
         let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
         let bin = fake.path().join("bin");
         let launched = match bin.join("launches") {
@@ -11008,6 +11074,7 @@ fn each_later_launch_names_a_required_pattern_by_its_shape_and_audit_record_alon
     ;;
 "#
         );
+        commit_definitions(root);
         let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
         assert!(
             ok,
@@ -11166,6 +11233,7 @@ stages:
 
     let marker = root.join("lens-deleted-marker.txt");
 
+    commit_definitions(root);
     let (out, err, ok) = run_rigger_envs(
         root,
         &["run"],
@@ -11331,6 +11399,7 @@ stages:
     // independent real subprocesses, not one call standing in for both.
     let lens_marker = root.join("lens-ran-marker.txt");
 
+    commit_definitions(root);
     let (out, err, ok) = run_rigger_envs(
         root,
         &["run"],
@@ -11504,6 +11573,7 @@ stages:
 
     let marker = root.join("adjudicator-deleted-marker.txt");
 
+    commit_definitions(root);
     let (out, err, ok) = run_rigger_envs(
         root,
         &["run"],
@@ -11948,6 +12018,7 @@ stages:
         tree = tree_str,
     ));
 
+    commit_definitions(root);
     let (out, err, ok) = run_rigger_envs(root, &["run"], &[("PATH", &path_env)]);
     assert!(
         ok,
@@ -12047,6 +12118,7 @@ fn run_registers_the_instance_in_the_machine_global_registry() {
 
     let scratch = common::default_scratch_root(root);
     let (_fake, path_env) = install_fake_claude(REPORTING_WORKER_ARM);
+    commit_definitions(root);
     let run = || {
         let mut envs = fake_claude_env(&path_env, &scratch).to_vec();
         envs.push(("XDG_STATE_HOME", xdg));
@@ -12105,6 +12177,7 @@ fn run_registers_the_instance_in_the_machine_global_registry() {
 /// bare `scheme://host:port` (the single redaction authority `eventstore::endpoint_label` ran
 /// over the conn), with NO credential or query fragment anywhere on disk. `path` names the
 /// driver path in failure messages.
+/// It commits the project's definitions first (`commit_definitions`).
 fn assert_a_run_registers_a_credential_free_shared_instance(port: u16, path: &str) {
     use rigger::registry;
 
@@ -12116,6 +12189,7 @@ fn assert_a_run_registers_a_credential_free_shared_instance(port: u16, path: &st
 
     let conn = format!("kurrentdb://admin:hunter2@127.0.0.1:{port}?tls=false");
     let args = ["run", "--base", "HEAD", "--conn", &conn];
+    commit_definitions(root);
     let (_out, err, ok) = run_rigger_envs(root, &args, &[("XDG_STATE_HOME", xdg)]);
     assert!(
         !ok,
@@ -12195,6 +12269,7 @@ struct DashTrace {
 /// The `rigger <args>` command in `root` an entry test runs, the fake agent's `PATH` when
 /// `path_env` is given, with the environment dash opt-out `RIGGER_NO_DASH` kept when
 /// `env_opt_out` and removed otherwise; `state` must outlive the process.
+/// It commits the project's definitions first (`commit_definitions`).
 fn dash_entry_command(
     root: &Path,
     args: &[&str],
@@ -12202,6 +12277,7 @@ fn dash_entry_command(
     env_opt_out: bool,
     state: &Path,
 ) -> Command {
+    commit_definitions(root);
     let envs: Vec<(&str, &str)> = path_env.map(|p| ("PATH", p)).into_iter().collect();
     let mut cmd = common::cli::rigger_command(root, args, &envs, state);
     if !env_opt_out {
@@ -12623,6 +12699,7 @@ fn rigger_run_reclaims_an_earlier_runs_leftover_worktree_and_cache_at_start() {
     write_workflow_fixture(root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
     let scratch = tempfile::tempdir().unwrap();
     let scratch = scratch.path();
+    commit_definitions(root);
     git_ok(root, &["branch", NO_SPEC_ITEM]);
     let leftover = scratch.join("rigger-wt-leftover-orphan");
     git_ok(
@@ -12674,6 +12751,7 @@ fn rigger_run_sweeps_no_items_tree_at_start() {
     write_workflow_fixture(root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
     let scratch_dir = tempfile::tempdir().unwrap();
     let scratch = scratch_dir.path().canonicalize().unwrap();
+    commit_definitions(root);
     git_ok(root, &["branch", NO_SPEC_ITEM]);
     let tree = |name: &str, branch: &str| {
         let path = scratch.join(name);
@@ -12790,6 +12868,7 @@ fn rigger_run_keeps_the_unit_branch_of_a_run_the_episode_archive_shows_unfinishe
     let dir = temp_git_project_with_commit();
     let root = dir.path();
     write_workflow_fixture(root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
+    commit_definitions(root);
     git_ok(root, &["branch", NO_SPEC_ITEM]);
     git_ok(root, &["checkout", "-q", "-b", "rigger/u/u1"]);
     git_ok(root, &["commit", "-q", "--allow-empty", "-m", "work"]);
@@ -13225,6 +13304,7 @@ fn a_run_stamps_the_run_id_on_the_run_started_and_every_event_it_emits() {
     let root = dir.path();
     write_workflow_fixture(root, &TWO_STAGE_WORKFLOW);
 
+    commit_definitions(root);
     let (_out, err, ok, _fake) = run_on_arms(
         root,
         &["run"],
@@ -13298,6 +13378,7 @@ fn a_runs_unit_events_carry_the_model_alias_and_never_a_resolved_model_from_pros
     esac
     ;;
 "#;
+    commit_definitions(root);
     let (out, err, ok, _fake) =
         run_on_arms(root, &["run"], &common::default_scratch_root(root), arm);
     assert!(ok, "the run must succeed; stderr: {err}\nstdout: {out}");
@@ -13670,6 +13751,7 @@ fn a_live_runs_launch_is_left_alone_beside_it_and_reconciled_by_the_next_start_o
     // open past the run's death. The test owns the live run, and the agent from the moment it
     // reads its pid, until each is meant to end, so a failure on any path ends both.
     let stderr = logs.path().join("stderr");
+    commit_definitions(root);
     let live = common::fixtures::OwnedChild::new(
         common::cli::rigger_command(root, &["run"], &envs, state.path())
             .stdin(std::process::Stdio::null())
@@ -14011,6 +14093,7 @@ fn a_fresh_run_launches_each_spawn_only_a_prior_run_ended() {
         .collect();
     let mut runs = Vec::new();
     for args in [&["run"][..], &["run", "--fresh"]] {
+        commit_definitions(root);
         let (out, err, ok, _fake) = run_on_arms(root, args, scratch.path(), &arms);
         assert_eq!(
             (ok, how_the_run_ended(&out)),
@@ -14370,6 +14453,7 @@ fn run_refuses_a_base_lacking_every_spec_path_and_proceeds_when_present() {
         "# S\n\n## Done when\n\n- [ ] touches `src/lib.rs` to export a thing\n",
     )
     .unwrap();
+    commit_definitions(root2);
     let (out2, err2, _ok2) = run_reporting(root2, &["run", "present-spec.md", "--base", "HEAD"]);
     assert!(
         !err2.contains("NONE of them exist in the base ref"),
@@ -14403,9 +14487,12 @@ fn run_missing_files_refusal_recovery_anchors_on_the_corrected_base() {
     let root = dir.path();
     write_workflow_fixture(root, &TWO_STAGE_WORKFLOW);
 
-    // Two bases off the empty init commit: `wrong` lacks src/lib.rs; `right` has it.
-    let init = git_answer(root, &["rev-parse", "HEAD"]).expect("the init commit resolves");
-    git_ok(root, &["branch", "wrong", &init]);
+    // Two bases off the commit that holds the definitions: `wrong` lacks src/lib.rs; `right` has
+    // it.
+    commit_definitions(root);
+    let base = git_answer(root, &["rev-parse", "HEAD"])
+        .expect("the commit holding the definitions resolves");
+    git_ok(root, &["branch", "wrong", &base]);
     git_ok(root, &["checkout", "-q", "-b", "right"]);
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::write(root.join("src").join("lib.rs"), "pub fn f() {}\n").unwrap();
@@ -14478,6 +14565,7 @@ fn run_reuses_the_run_branch_and_warns_when_explicit_base_is_ignored() {
     let root = dir.path();
     write_workflow_fixture(root, &TWO_STAGE_WORKFLOW);
 
+    commit_definitions(root);
     let run_on_base = |base: &str| run_reporting(root, &["run", "--base", base]);
     let desk_branch = git_answer(root, &["symbolic-ref", "--short", "-q", "HEAD"]);
     let tree = common::fixtures::item_tree(root, &common::default_scratch_root(root), NO_SPEC_ITEM);
@@ -14525,36 +14613,54 @@ fn run_reuses_the_run_branch_and_warns_when_explicit_base_is_ignored() {
     );
 }
 
-/// How one start of [`the_start_refuses_an_anchor_that_would_change_its_configuration`] ends.
+/// How one start of [`a_start_drives_its_items_configuration_and_keeps_one_scratch_root`] ends.
 #[derive(Clone, Copy, Debug)]
-enum AnchorStartEnds {
-    /// It fails, its last stderr line the anchor refusal naming this ref.
-    Refused(&'static str),
+enum ItemConfigStartEnds {
+    /// It fails on THE KEY, its stderr ending with the refusal naming the workdir the item's
+    /// workflow names, this one by its name under the row's directory, then the main checkout's.
+    OnTheKey(&'static str),
+    /// It fails as the item's workflow does not load, its stderr ending with the refusal naming
+    /// the loader's error.
+    Unloadable,
     /// It gets past its run start and stops at the grounder ([`assert_stopped_at_the_grounder`]).
     AtTheGrounder,
 }
 
-/// One `rigger run` of a row of [`the_start_refuses_an_anchor_that_would_change_its_configuration`]
-/// and what holds once it ends, the desk on `X` throughout.
-struct AnchorStart {
+/// One `rigger run` of a row of
+/// [`a_start_drives_its_items_configuration_and_keeps_one_scratch_root`] and what holds once it
+/// ends, the desk on `X` throughout.
+struct ItemConfigStart {
     /// What the row does to the repository at `root` before this start; the row's workdirs are
     /// named under the second path.
     before: fn(&Path, &Path),
     args: &'static [&'static str],
-    ends: AnchorStartEnds,
-    /// Whether the item, [`NO_SPEC_ITEM`], exists once the start ends.
-    item: bool,
-    /// Each workdir the row reads, by its name under the row's directory, and whether it exists.
+    ends: ItemConfigStartEnds,
+    /// The workdir the main checkout's workflow names, by its name under the row's directory:
+    /// the start's scratch root, which holds the item's tree. None where it names none, the
+    /// root then being the default one.
+    root: Option<&'static str>,
+    /// Each workdir the row reads, by its name under the row's directory, and whether it exists
+    /// once the start ends.
     workdirs: &'static [(&'static str, bool)],
-    /// The workdir the desk's workflow names once the start ends, when the row reads it.
-    workflow_names: Option<&'static str>,
-    /// A file outside `.rigger` the item's tree holds once the start ends, when the row reads
-    /// one: the workdir that tree is under, and the file.
-    holds: Option<(&'static str, &'static str)>,
+    /// The ref the item stands at once the start ends, when the row reads what it was made from.
+    item_at: Option<&'static str>,
+    /// Each uncommitted file of a unit tree under the scratch root the row reads once the start
+    /// ends, by its path under that root.
+    keeps: &'static [&'static str],
+    /// Whether the row reads the definition the start's `RunStarted` pins: the one the item's
+    /// tree holds, which is not the main checkout's.
+    pins_the_trees: bool,
 }
 
-/// Write `root`'s `.rigger` as the anchor table's rows hold it: [`REVIEWLESS_GIT_UNIT_WORKFLOW`]
-/// stopping at the grounder, its `defaults.workdir` the directory `workdir` under `dirs`.
+/// The item's tree of a row whose main checkout at `root` names the workdir `workdir` under
+/// `dirs`.
+fn item_config_tree(root: &Path, dirs: &Path, workdir: &str) -> PathBuf {
+    common::fixtures::item_tree(root, &dirs.join(workdir), NO_SPEC_ITEM)
+}
+
+/// Write the checkout `root`'s `.rigger` as the table's rows hold it:
+/// [`REVIEWLESS_GIT_UNIT_WORKFLOW`] stopping at the grounder, its `defaults.workdir` the
+/// directory `workdir` under `dirs`.
 fn name_the_workdir(root: &Path, dirs: &Path, workdir: &str) {
     let workflow = &REVIEWLESS_GIT_UNIT_WORKFLOW;
     write_scaffold(
@@ -14570,19 +14676,23 @@ fn workdir_line(dirs: &Path, workdir: &str) -> String {
     format!("workdir: \"{}\"", dirs.join(workdir).display())
 }
 
-/// [`name_the_workdir`], committed on the branch the checkout is on by its paths, so no file a
-/// start leaves under `.rigger` is committed with it.
+/// [`name_the_workdir`], committed on the branch the checkout `root` is on by its definitions
+/// alone ([`commit_definitions`]), so no file a start leaves under `.rigger` is committed with
+/// it.
 fn commit_the_workdir(root: &Path, dirs: &Path, workdir: &str) {
     name_the_workdir(root, dirs, workdir);
-    git_ok(root, &["add", ".rigger/workflow.yml", ".rigger/agents"]);
-    git_ok(root, &["commit", "-q", "-m", workdir]);
+    commit_definitions(root);
 }
 
-/// Commit, on the branch the checkout is on, the `.rigger` the ref `from` commits, which holds
-/// the paths the branch's own `.rigger` does.
-fn commit_the_rigger_of(root: &Path, from: &str) {
-    git_ok(root, &["checkout", "-q", from, "--", ".rigger"]);
-    git_ok(root, &["commit", "-q", "-m", from]);
+/// [`commit_the_workdir`] of `A`, its one stage renamed `stage`.
+fn commit_the_stage(root: &Path, dirs: &Path, stage: &str) {
+    name_the_workdir(root, dirs, "A");
+    let path = root.join(".rigger/workflow.yml");
+    let workflow = std::fs::read_to_string(&path).unwrap();
+    let renamed = workflow.replacen("  solo:\n", &format!("  {stage}:\n"), 1);
+    assert_ne!(renamed, workflow, "the workflow declares the stage `solo`");
+    std::fs::write(&path, renamed).unwrap();
+    commit_definitions(root);
 }
 
 /// Check out the new branch `name` at the repository's first commit.
@@ -14591,40 +14701,89 @@ fn branch_at_the_first_commit(root: &Path, name: &str) {
     git_ok(root, &["checkout", "-q", "-b", name, &first]);
 }
 
-/// THE START REFUSES AN ANCHOR THAT WOULD CHANGE ITS CONFIGURATION (spec 158), which spec 164
-/// narrows to a new item: a `rigger run` whose item would be cut from a base holding a `.rigger`
-/// other than `HEAD`'s fails on one refusal naming that base, no item made; once the base commits
-/// the operator's `.rigger`, the same start anchors. A reused item is never refused, whatever
-/// `.rigger` it commits: the start drives it in its own tree on the configuration the desk
-/// holds, an untracked or an uncommitted one included. Every start leaves the desk on its
-/// branch, its `.rigger` as it was, and a file the base holds is in the item's tree.
+/// The text of the uncommitted file [`leave_a_dirty_unit_tree`] writes.
+const UNCOMMITTED_WORK: &str = "work no commit holds\n";
+
+/// Leave under the scratch root `scratch` what a halted run leaves of the unit of the stage
+/// `stage`: its tree on its branch, cut from the item, holding one uncommitted file.
+fn leave_a_dirty_unit_tree(root: &Path, scratch: &Path, stage: &str) {
+    let tree = scratch.join(format!("{}{stage}", rigger::spawn::UNIT_WORKTREE_PREFIX));
+    std::fs::create_dir_all(scratch).unwrap();
+    let branch = rigger::conductor::unit_branch(stage);
+    let at = tree.to_str().unwrap();
+    git_ok(
+        root,
+        &["worktree", "add", "-q", "-b", &branch, at, NO_SPEC_ITEM],
+    );
+    std::fs::write(tree.join("uncommitted.txt"), UNCOMMITTED_WORK).unwrap();
+}
+
+/// The end of the stderr `err` as long as the [`refusal_line`](common::cli::refusal_line) of
+/// `error` and the newline after it, then that refusal: the two are equal when a command's
+/// stderr ends with the error, byte for byte.
+fn ended_on(err: &str, error: &str) -> (String, String) {
+    let error = format!("{}\n", common::cli::refusal_line(error));
+    let ended: Vec<&str> = err.split('\n').collect();
+    let ended = ended[ended.len().saturating_sub(error.split('\n').count())..].join("\n");
+    (ended, error)
+}
+
+/// A START DRIVES ITS ITEM'S CONFIGURATION (spec 167): a `rigger run` in a repository loads its
+/// configuration from the item's tree once the anchor has made or reused it, and keeps the one
+/// scratch root the main checkout's workflow resolves. A start whose item's workflow names a
+/// `defaults.workdir` other than the main checkout's, compared as text, refuses on THE KEY,
+/// naming both values, the item's tree and the commit onto the item that ends the refusal, an
+/// absent value reading `""`; one whose item's workflow does not load refuses naming the tree,
+/// that commit and the loader's error. Either leaves the item and its tree, and once the tree
+/// commits the main checkout's workdir the same start drives. The run then reads the item's
+/// workflow: it pins the definition the tree holds, an instruction only the item commits folded
+/// in, and selects the grounder the item's workflow names. Both run-start sweeps spare the dirty
+/// unit tree of a stage either workflow declares. Every start leaves the desk on its branch.
+/// In rows (4) to (6) the main checkout's workdir is an uncommitted one, which the start reads
+/// as it reads a committed one.
 #[test]
-fn the_start_refuses_an_anchor_that_would_change_its_configuration() {
-    use AnchorStartEnds::{AtTheGrounder, Refused};
+fn a_start_drives_its_items_configuration_and_keeps_one_scratch_root() {
+    use ItemConfigStartEnds::{AtTheGrounder, OnTheKey, Unloadable};
     let run: &[&str] = &["run"];
     let on_y: &[&str] = &["run", "--base", "Y"];
-    let rows: [(&str, &[AnchorStart]); 6] = [
+    // The tree commits the main checkout's workdir `A`, the remedy both refusals name.
+    let the_tree_commits_a: fn(&Path, &Path) =
+        |root, dirs| commit_the_workdir(&item_config_tree(root, dirs, "A"), dirs, "A");
+    let rows: [(&str, &[ItemConfigStart]); 11] = [
         (
-            "the reused item commits another workdir",
-            &[AnchorStart {
-                before: |root, dirs| {
-                    git_ok(root, &["checkout", "-q", "-b", NO_SPEC_ITEM]);
-                    commit_the_workdir(root, dirs, "B");
-                    branch_at_the_first_commit(root, "X");
-                    commit_the_workdir(root, dirs, "A");
+            "(1) the reused item commits another workdir",
+            &[
+                ItemConfigStart {
+                    before: |root, dirs| {
+                        git_ok(root, &["checkout", "-q", "-b", NO_SPEC_ITEM]);
+                        commit_the_workdir(root, dirs, "B");
+                        branch_at_the_first_commit(root, "X");
+                        commit_the_workdir(root, dirs, "A");
+                    },
+                    args: run,
+                    ends: OnTheKey("B"),
+                    root: Some("A"),
+                    workdirs: &[("A", true), ("B", false)],
+                    item_at: None,
+                    keeps: &[],
+                    pins_the_trees: false,
                 },
-                args: run,
-                ends: AtTheGrounder,
-                item: true,
-                workdirs: &[("A", true), ("B", false)],
-                workflow_names: None,
-                holds: None,
-            }],
+                ItemConfigStart {
+                    before: the_tree_commits_a,
+                    args: run,
+                    ends: AtTheGrounder,
+                    root: Some("A"),
+                    workdirs: &[("A", true), ("B", false)],
+                    item_at: None,
+                    keeps: &[],
+                    pins_the_trees: false,
+                },
+            ],
         ),
         (
-            "the base of a new item commits another workdir",
+            "(2) the base of a new item commits another workdir",
             &[
-                AnchorStart {
+                ItemConfigStart {
                     before: |root, dirs| {
                         git_ok(root, &["checkout", "-q", "-b", "Y"]);
                         commit_the_workdir(root, dirs, "E");
@@ -14632,53 +14791,51 @@ fn the_start_refuses_an_anchor_that_would_change_its_configuration() {
                         commit_the_workdir(root, dirs, "A");
                     },
                     args: on_y,
-                    ends: Refused("Y"),
-                    item: false,
-                    workdirs: &[("E", false)],
-                    workflow_names: None,
-                    holds: None,
+                    ends: OnTheKey("E"),
+                    root: Some("A"),
+                    workdirs: &[("A", true), ("E", false)],
+                    item_at: Some("Y"),
+                    keeps: &[],
+                    pins_the_trees: false,
                 },
-                AnchorStart {
-                    before: |root, _| {
-                        git_ok(root, &["checkout", "-q", "Y"]);
-                        commit_the_rigger_of(root, "X");
-                        git_ok(root, &["checkout", "-q", "X"]);
-                    },
+                ItemConfigStart {
+                    before: the_tree_commits_a,
                     args: on_y,
                     ends: AtTheGrounder,
-                    item: true,
-                    workdirs: &[("A", true)],
-                    workflow_names: None,
-                    holds: None,
+                    root: Some("A"),
+                    workdirs: &[("A", true), ("E", false)],
+                    item_at: None,
+                    keeps: &[],
+                    pins_the_trees: false,
                 },
             ],
         ),
         (
-            "the reused item commits one more .rigger file",
-            &[AnchorStart {
+            "(3) the reused item commits one more instruction",
+            &[ItemConfigStart {
                 before: |root, dirs| {
                     git_ok(root, &["checkout", "-q", "-b", NO_SPEC_ITEM]);
-                    commit_the_workdir(root, dirs, "B");
+                    name_the_workdir(root, dirs, "B");
                     let instructions = root.join(".rigger/instructions");
                     std::fs::create_dir_all(&instructions).unwrap();
                     std::fs::write(instructions.join("extra.md"), "An extra instruction.\n")
                         .unwrap();
-                    git_ok(root, &["add", ".rigger/instructions/extra.md"]);
-                    git_ok(root, &["commit", "-q", "-m", "extra"]);
+                    commit_definitions(root);
                     branch_at_the_first_commit(root, "X");
                     commit_the_workdir(root, dirs, "B");
                 },
                 args: run,
                 ends: AtTheGrounder,
-                item: true,
+                root: Some("B"),
                 workdirs: &[("B", true)],
-                workflow_names: None,
-                holds: None,
+                item_at: None,
+                keeps: &[],
+                pins_the_trees: true,
             }],
         ),
         (
-            "the desk's .rigger is untracked, the item reused",
-            &[AnchorStart {
+            "(4) the desk's .rigger is untracked, the item reused",
+            &[ItemConfigStart {
                 before: |root, dirs| {
                     git_ok(root, &["checkout", "-q", "-b", NO_SPEC_ITEM]);
                     commit_the_workdir(root, dirs, "B");
@@ -14686,16 +14843,17 @@ fn the_start_refuses_an_anchor_that_would_change_its_configuration() {
                     name_the_workdir(root, dirs, "C");
                 },
                 args: run,
-                ends: AtTheGrounder,
-                item: true,
+                ends: OnTheKey("B"),
+                root: Some("C"),
                 workdirs: &[("C", true), ("B", false)],
-                workflow_names: None,
-                holds: None,
+                item_at: None,
+                keeps: &[],
+                pins_the_trees: false,
             }],
         ),
         (
-            "the base commits the desk's .rigger, edited and uncommitted at the desk",
-            &[AnchorStart {
+            "(5) the base commits the desk's .rigger, edited and uncommitted at the desk",
+            &[ItemConfigStart {
                 before: |root, dirs| {
                     git_ok(root, &["checkout", "-q", "-b", "X"]);
                     commit_the_workdir(root, dirs, "C");
@@ -14707,16 +14865,17 @@ fn the_start_refuses_an_anchor_that_would_change_its_configuration() {
                     name_the_workdir(root, dirs, "D");
                 },
                 args: on_y,
-                ends: AtTheGrounder,
-                item: true,
+                ends: OnTheKey("C"),
+                root: Some("D"),
                 workdirs: &[("D", true), ("C", false)],
-                workflow_names: Some("D"),
-                holds: Some(("D", "y.txt")),
+                item_at: Some("Y"),
+                keeps: &[],
+                pins_the_trees: false,
             }],
         ),
         (
-            "the desk commits the reused item's .rigger, with an uncommitted edit",
-            &[AnchorStart {
+            "(6) the desk commits the reused item's .rigger, with an uncommitted edit",
+            &[ItemConfigStart {
                 before: |root, dirs| {
                     git_ok(root, &["checkout", "-q", "-b", NO_SPEC_ITEM]);
                     commit_the_workdir(root, dirs, "B");
@@ -14724,11 +14883,117 @@ fn the_start_refuses_an_anchor_that_would_change_its_configuration() {
                     name_the_workdir(root, dirs, "D");
                 },
                 args: run,
-                ends: AtTheGrounder,
-                item: true,
+                ends: OnTheKey("B"),
+                root: Some("D"),
                 workdirs: &[("D", true), ("B", false)],
-                workflow_names: Some("D"),
-                holds: None,
+                item_at: None,
+                keeps: &[],
+                pins_the_trees: false,
+            }],
+        ),
+        (
+            "(7) only the base of a new item names the grounder the start stops at",
+            &[ItemConfigStart {
+                before: |root, dirs| {
+                    git_ok(root, &["checkout", "-q", "-b", "Y"]);
+                    commit_the_workdir(root, dirs, "A");
+                    branch_at_the_first_commit(root, "X");
+                    write_workflow_fixture(root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
+                    declare_default(root, &workdir_line(dirs, "A"));
+                    commit_definitions(root);
+                },
+                args: on_y,
+                ends: AtTheGrounder,
+                root: Some("A"),
+                workdirs: &[("A", true)],
+                item_at: Some("Y"),
+                keeps: &[],
+                pins_the_trees: false,
+            }],
+        ),
+        (
+            "(8) the desk commits no workdir, the reused item one",
+            &[ItemConfigStart {
+                before: |root, dirs| {
+                    git_ok(root, &["checkout", "-q", "-b", NO_SPEC_ITEM]);
+                    commit_the_workdir(root, dirs, "A");
+                    branch_at_the_first_commit(root, "X");
+                    let workflow = &REVIEWLESS_GIT_UNIT_WORKFLOW;
+                    write_scaffold(
+                        root,
+                        &[("worker", workflow.worker)],
+                        &stopping_at_the_grounder(workflow.body),
+                    );
+                    commit_definitions(root);
+                },
+                args: run,
+                ends: OnTheKey("A"),
+                root: None,
+                workdirs: &[("A", false)],
+                item_at: None,
+                keeps: &[],
+                pins_the_trees: false,
+            }],
+        ),
+        (
+            "(9) the item and the desk each declare a stage the other does not, a halted run's \
+             dirty unit tree of each under the scratch root",
+            &[ItemConfigStart {
+                before: |root, dirs| {
+                    git_ok(root, &["checkout", "-q", "-b", NO_SPEC_ITEM]);
+                    commit_the_stage(root, dirs, "s");
+                    branch_at_the_first_commit(root, "X");
+                    commit_the_stage(root, dirs, "r");
+                    for stage in ["s", "r"] {
+                        leave_a_dirty_unit_tree(root, &dirs.join("A"), stage);
+                    }
+                },
+                args: &["run", "--fresh"],
+                ends: AtTheGrounder,
+                root: Some("A"),
+                workdirs: &[("A", true)],
+                item_at: None,
+                keeps: &["rigger-wt-s/uncommitted.txt", "rigger-wt-r/uncommitted.txt"],
+                pins_the_trees: false,
+            }],
+        ),
+        (
+            "(10) the reused item commits a workflow that does not parse",
+            &[ItemConfigStart {
+                before: |root, dirs| {
+                    git_ok(root, &["checkout", "-q", "-b", NO_SPEC_ITEM]);
+                    name_the_workdir(root, dirs, "B");
+                    std::fs::write(root.join(".rigger/workflow.yml"), "stages: [\n").unwrap();
+                    commit_definitions(root);
+                    branch_at_the_first_commit(root, "X");
+                    commit_the_workdir(root, dirs, "A");
+                },
+                args: run,
+                ends: Unloadable,
+                root: Some("A"),
+                workdirs: &[("A", true), ("B", false)],
+                item_at: None,
+                keeps: &[],
+                pins_the_trees: false,
+            }],
+        ),
+        (
+            "(11) the reused item commits the desk's workdir with a trailing space, which \
+             resolves the same root",
+            &[ItemConfigStart {
+                before: |root, dirs| {
+                    git_ok(root, &["checkout", "-q", "-b", NO_SPEC_ITEM]);
+                    commit_the_workdir(root, dirs, "A ");
+                    branch_at_the_first_commit(root, "X");
+                    commit_the_workdir(root, dirs, "A");
+                },
+                args: run,
+                ends: OnTheKey("A "),
+                root: Some("A"),
+                workdirs: &[("A", true), ("A ", false)],
+                item_at: None,
+                keeps: &[],
+                pins_the_trees: false,
             }],
         ),
     ];
@@ -14739,64 +15004,101 @@ fn the_start_refuses_an_anchor_that_would_change_its_configuration() {
         for (n, start) in starts.iter().enumerate() {
             let what = format!("{row}, start {}", n + 1);
             (start.before)(root, dirs.path());
-            // No `RIGGER_TMPDIR`, so the start's scratch root is the workflow's workdir.
+            // No `RIGGER_TMPDIR`, so the start's scratch root is the main checkout's workdir.
             let output = common::cli::run_rigger_without(
                 root,
                 start.args,
                 &[rigger::worktree::SCRATCH_ROOT_ENV],
             );
-            let (_, err, ok) = &output;
-            match start.ends {
-                Refused(named) => {
-                    let opening = common::cli::refusal_line(&format!(
-                        "rigger run: the run branch's checkout would change the project's \
-                         .rigger: {named:?}"
-                    ));
+            let (out, err, ok) = &output;
+            let scratch = match start.root {
+                Some(workdir) => dirs.path().join(workdir),
+                None => common::default_scratch_root(root),
+            };
+            let tree = common::fixtures::item_tree(root, &scratch, NO_SPEC_ITEM);
+            let at = tree.display();
+            let relaunch = "relaunch, with --rebase-definition if the run was already started";
+            let refusal = match start.ends {
+                OnTheKey(item) => {
+                    let item = dirs.path().join(item);
+                    let desk = start.root.map(|workdir| dirs.path().join(workdir));
+                    Some(format!(
+                        "rigger run: the item {NO_SPEC_ITEM}'s defaults.workdir is \"{}\" and the \
+                         main checkout's is \"{}\", whose scratch root holds {at}; commit the \
+                         main checkout's defaults.workdir onto {NO_SPEC_ITEM} in {at} and \
+                         {relaunch}",
+                        item.display(),
+                        desk.map(|desk| desk.display().to_string())
+                            .unwrap_or_default(),
+                    ))
+                }
+                Unloadable => {
+                    let unloaded = rigger::config_store::load(tree.to_str().unwrap())
+                        .expect_err("the item's workflow does not load");
+                    Some(format!(
+                        "rigger run: the item {NO_SPEC_ITEM}'s configuration in {at} does not \
+                         load: {unloaded}\ncommit the fix onto {NO_SPEC_ITEM} in {at} and \
+                         {relaunch}"
+                    ))
+                }
+                AtTheGrounder => None,
+            };
+            match refusal {
+                Some(refusal) => {
+                    let (ended, refusal) = ended_on(err, &refusal);
                     assert_eq!(
-                        common::cli::failure_line(*ok, err)
-                            .map(|line| line.chars().take(opening.chars().count()).collect()),
-                        Some(opening),
-                        "{what}: the refusal naming {named}; stderr: {err}"
+                        (*ok, ended),
+                        (false, refusal),
+                        "{what}: the refusal ending its stderr; stdout: {out}\nstderr: {err}"
                     );
                 }
-                AtTheGrounder => assert_stopped_at_the_grounder(&output, &what),
+                None => assert_stopped_at_the_grounder(&output, &what),
             }
             let workdirs: Vec<(&str, bool)> = start
                 .workdirs
                 .iter()
                 .map(|(workdir, _)| (*workdir, dirs.path().join(workdir).exists()))
                 .collect();
-            let workflow = std::fs::read_to_string(root.join(".rigger/workflow.yml")).unwrap();
-            let item = format!("refs/heads/{NO_SPEC_ITEM}");
+            let kept: Vec<(&str, Option<String>)> = start
+                .keeps
+                .iter()
+                .map(|file| (*file, std::fs::read_to_string(scratch.join(file)).ok()))
+                .collect();
+            let pinned = start.pins_the_trees.then(|| {
+                let started = common::cli::run_payloads(root, rigger::run::TYPE_RUN_STARTED);
+                let pinned = started.last().map(|run| run["definition"].clone());
+                let desk = common::cli::definition_of(root, root);
+                (pinned, desk != common::cli::definition_of(&tree, &tree))
+            });
             assert_eq!(
                 (
                     git_answer(root, &["symbolic-ref", "--short", "-q", "HEAD"]).as_deref(),
-                    git_answer(root, &["rev-parse", "--verify", "--quiet", &item]).is_some(),
+                    git_answer(&tree, &["symbolic-ref", "--short", "-q", "HEAD"]).as_deref(),
                     workdirs,
-                    start.workflow_names.map(|_| {
-                        workflow
-                            .lines()
-                            .find(|line| line.trim_start().starts_with("workdir:"))
-                            .map(str::trim_start)
-                            .map(str::to_string)
-                    }),
-                    start.holds.map(|(workdir, file)| {
-                        common::fixtures::item_tree(root, &dirs.path().join(workdir), NO_SPEC_ITEM)
-                            .join(file)
-                            .is_file()
-                    }),
+                    start
+                        .item_at
+                        .map(|_| git_answer(root, &["rev-parse", NO_SPEC_ITEM])),
+                    kept,
+                    pinned,
                 ),
                 (
                     Some("X"),
-                    start.item,
+                    Some(NO_SPEC_ITEM),
                     start.workdirs.to_vec(),
+                    start.item_at.map(|at| git_answer(root, &["rev-parse", at])),
                     start
-                        .workflow_names
-                        .map(|workdir| Some(workdir_line(dirs.path(), workdir))),
-                    start.holds.map(|_| true),
+                        .keeps
+                        .iter()
+                        .map(|file| (*file, Some(UNCOMMITTED_WORK.to_string())))
+                        .collect(),
+                    start.pins_the_trees.then(|| {
+                        let held = common::cli::definition_of(&tree, &tree);
+                        (Some(serde_json::Value::String(held)), true)
+                    }),
                 ),
-                "{what}: the desk's branch, the item, the workdirs, the desk's workflow and the \
-                 base's file in the item's tree; stderr: {err}"
+                "{what}: the desk's branch, the item in its tree, the workdirs, the ref the item \
+                 was made from, the unit trees' uncommitted files and the definition the run \
+                 pins, which the main checkout's is not; stdout: {out}\nstderr: {err}"
             );
         }
     }
@@ -14816,8 +15118,8 @@ const BAR_SPEC: &str = "specs/bar.md";
 const FOO_SPEC_TEXT: &str = "# S\n\n## Done when\n\n- [ ] foo\n";
 
 /// The repository a row of [`a_start_drives_its_run_in_the_items_tree`] starts in: a desk one
-/// commit ahead of its `origin/main`, holding the row's workflow and [`FOO_SPEC`] uncommitted, and
-/// the scratch root its starts resolve.
+/// commit ahead of its `origin/main`, which commits the row's definitions, holding [`FOO_SPEC`]
+/// untracked, and the scratch root its starts resolve.
 struct ItemDesk {
     desk: tempfile::TempDir,
     scratch: tempfile::TempDir,
@@ -14829,10 +15131,6 @@ impl ItemDesk {
     /// when `lands`, and else stops each start at the grounder, its run begun and not done.
     fn new(lands: bool) -> Self {
         let desk = temp_git_project_with_commit();
-        let origin = tempfile::tempdir().unwrap();
-        common::fixtures::add_origin_main(desk.path(), origin.path());
-        std::fs::write(desk.path().join("ahead.txt"), "ahead of origin/main\n").unwrap();
-        common::git::git_commit_all(desk.path(), "ahead of origin/main");
         let workflow = &REVIEWLESS_GIT_UNIT_WORKFLOW;
         let body = format!("{}    coverage: foo\n", workflow.body);
         let body = if lands {
@@ -14847,6 +15145,14 @@ impl ItemDesk {
             FOO_SPEC,
             FOO_SPEC_TEXT,
         );
+        // The definitions are committed ahead of `origin/main`, so every base a start resolves
+        // holds them; the spec stays untracked, so a row that moves it leaves the desk clean.
+        commit_definitions(desk.path());
+        let origin = tempfile::tempdir().unwrap();
+        common::fixtures::add_origin_main(desk.path(), origin.path());
+        std::fs::write(desk.path().join("ahead.txt"), "ahead of origin/main\n").unwrap();
+        git_ok(desk.path(), &["add", "ahead.txt"]);
+        git_ok(desk.path(), &["commit", "-q", "-m", "ahead of origin/main"]);
         Self {
             desk,
             scratch: tempfile::tempdir().unwrap(),
@@ -15226,10 +15532,10 @@ fn a_start_drives_its_run_in_the_items_tree() {
              its spec at the path the run recorded"
         )
     }
-    /// The refusal of a start on the item `current`, cut from `origin/main`, that would adopt a run
-    /// whose recorded spec names the item `recorded`, naming the item and tree the start leaves.
+    /// The refusal of a start on the item `current` that would adopt a run whose recorded spec
+    /// names the item `recorded`, naming the item, its tip and the tree the start leaves.
     fn on_another_item(desk: &ItemDesk, recorded: &str, current: &str) -> String {
-        let (run, tip, tree) = (desk.run(), desk.commit("origin/main"), desk.tree(current));
+        let (run, tip, tree) = (desk.run(), desk.commit(current), desk.tree(current));
         format!(
             "run {run} drives the item {recorded:?}, not the item {current:?} this start drives, \
              so it refuses and did not adopt the run; start the run with its spec at the path the \
@@ -15723,9 +16029,11 @@ fn a_start_drives_its_run_in_the_items_tree() {
                 },
                 ItemStart {
                     before: |desk| {
-                        let worker = desk.root().join(".rigger/agents/worker.md");
+                        let tree = desk.tree(BAR_ITEM);
+                        let worker = Path::new(&tree).join(".rigger/agents/worker.md");
                         let text = std::fs::read_to_string(&worker).unwrap();
                         std::fs::write(&worker, format!("{text}Drifted.\n")).unwrap();
+                        commit_definitions(&tree);
                     },
                     args: |_| args(&["run", "--rebase-definition", BAR_SPEC]),
                     ends: Refused(|desk| on_another_item(desk, FOO_ITEM, BAR_ITEM)),
@@ -15834,11 +16142,11 @@ fn a_start_drives_its_run_in_the_items_tree() {
                             vec![push.as_str()],
                             vec![tip.clone()],
                             desk.commit("origin/main"),
-                            Some("work.rs".to_string()),
+                            Some(".rigger/agents/worker.md\n.rigger/workflow.yml\nwork.rs".into()),
                         ),
                         "{what}: the run ends done handing over {item}, whose tip is the unit the \
-                         log landed, cut from origin/main and holding the unit's file alone; \
-                         stdout: {out}\nstderr: {err}"
+                         log landed, cut from origin/main and holding its definitions and the \
+                         unit's file alone; stdout: {out}\nstderr: {err}"
                     );
                 }
                 AtTheGrounder | AtTheGrounderSaying(_) => {
@@ -15862,10 +16170,7 @@ fn a_start_drives_its_run_in_the_items_tree() {
                             "{what}: the one line about the base; stderr: {err}"
                         );
                     }
-                    let error = format!("{}\n", common::cli::refusal_line(&error(&desk)));
-                    let ended: Vec<&str> = err.split('\n').collect();
-                    let ended =
-                        ended[ended.len().saturating_sub(error.split('\n').count())..].join("\n");
+                    let (ended, error) = ended_on(&err, &error(&desk));
                     assert_eq!(
                         (ok, ended),
                         (false, error),
@@ -15966,6 +16271,7 @@ fn a_tree_less_stage_grounds_on_what_its_run_landed_on_the_item() {
     );
     let arms = format!("{WORK_WRITING_ARM}  *\"Read the unit.\"*)\n    echo \"read\"\n    ;;\n");
     let scratch = common::default_scratch_root(root);
+    commit_definitions(root);
     let (out, err, ok, _fake) = run_on_arms(root, &["run"], &scratch, &arms);
     let seeds: Vec<(String, serde_json::Value)> =
         common::cli::run_payloads(root, rigger::metrics::TYPE_BLAST_RADIUS_COMPUTED)
@@ -18715,6 +19021,15 @@ fn setup_output_names_the_run_driver_and_dashboard_url() {
         "setup output must name the run driver; got:\n{out}"
     );
     assert!(
+        out.contains(
+            "to drive a run:\n  in a git repository, first commit what setup wrote under \
+             .rigger/, then push it to the\n  base a start resolves (origin/main by default) or \
+             start with --base naming that commit\n"
+        ),
+        "setup output must say, whole, to commit what it wrote and hand a start that commit; \
+         got:\n{out}"
+    );
+    assert!(
         out.contains("rigger status / rigger watch"),
         "setup output must name how to follow a run; got:\n{out}"
     );
@@ -19021,6 +19336,7 @@ fn run_migrates_legacy_history_to_the_minted_identity() {
 
     // A run opens the store with the minted identity: it migrates the legacy history once
     // and says so on stderr.
+    commit_definitions(root);
     let (_out, err, ok) = run_reporting(root, &["run"]);
     assert!(ok, "the run must succeed; stderr:\n{err}");
     assert!(
@@ -19080,27 +19396,36 @@ fn validate_warns_when_the_project_id_is_absent_and_is_silent_after_minting() {
     );
 }
 
-/// Overwrite the two-stage worker agent's PROMPT body in place (spec 13, unit 1), drifting
-/// the on-disk definition from what a prior `rigger run` pinned - the mid-campaign prompt
-/// edit that silently changes replay semantics, which pinning exists to catch.
-fn edit_worker_prompt(root: &Path, new_body: &str) {
+/// Overwrite the worker agent's PROMPT body in the item's tree `tree` and commit it onto the
+/// item there (spec 13, unit 1), drifting the definition the run reads from what a prior
+/// `rigger run` pinned - the mid-campaign prompt edit that silently changes replay semantics,
+/// which pinning exists to catch.
+fn edit_worker_prompt(tree: &Path, new_body: &str) {
     std::fs::write(
-        root.join(".rigger").join("agents").join("worker.md"),
+        tree.join(".rigger").join("agents").join("worker.md"),
         format!("---\nid: worker\nmodel: sonnet\ntools: [Read, Edit]\nisolation: none\n---\n{new_body}\n"),
     )
     .unwrap();
+    commit_definitions(tree);
 }
 
 /// A run whose first launch pinned its definition and escalated its one unit, so the run is still
-/// live, after which a mid-campaign prompt edit to `new_prompt` drifted the on-disk definition
-/// from the pin.
+/// live, after which a mid-campaign prompt edit to `new_prompt`, committed onto the item in its
+/// tree, drifted the definition the run reads from the pin.
 fn a_pinned_run_whose_definition_drifted(new_prompt: &str) -> tempfile::TempDir {
-    a_pinned_run_changed(|_| {}, |root| edit_worker_prompt(root, new_prompt))
+    a_pinned_run_changed(
+        |_| {},
+        |root| {
+            let scratch = common::default_scratch_root(root);
+            let tree = common::fixtures::item_tree(root, &scratch, NO_SPEC_ITEM);
+            edit_worker_prompt(&tree, new_prompt)
+        },
+    )
 }
 
-/// A run over a project `before` prepared, whose first launch pinned its definition and escalated
-/// its one unit - so the run is still live - after which `after` changed the project
-/// mid-campaign.
+/// A run over a project whose definitions are committed and which `before` then prepared, whose
+/// first launch pinned its definition and escalated its one unit - so the run is still live -
+/// after which `after` changed the project mid-campaign.
 fn a_pinned_run_changed(
     before: impl FnOnce(&Path),
     after: impl FnOnce(&Path),
@@ -19108,6 +19433,7 @@ fn a_pinned_run_changed(
     let dir = temp_git_project_with_commit();
     let root = dir.path();
     write_workflow_fixture(root, &REVIEWLESS_GIT_ESCALATING_UNIT_WORKFLOW);
+    commit_definitions(root);
     before(root);
     let (out, err, ok) = run_reporting(root, &["run"]);
     assert!(
@@ -19125,7 +19451,8 @@ fn a_pinned_run_changed(
 #[test]
 fn run_halts_on_definition_drift_and_rebase_definition_continues() {
     // The first run pins the definition (and escalates its unit, still live); a mid-campaign
-    // prompt edit then drifts the on-disk definition from the pinned hash.
+    // prompt edit, committed onto the item in its tree, then drifts the definition the run reads
+    // from the pinned hash.
     let dir = a_pinned_run_whose_definition_drifted("Do the unit, but differently now.");
     let root = dir.path();
 
@@ -19184,10 +19511,11 @@ fn run_halts_on_definition_drift_and_rebase_definition_continues() {
 }
 
 /// A run's own landings are no definition drift: a unit whose change edits the helper copy
-/// `lookup.md` its item commits lands it on the item, in the item's tree, where the run reads its
-/// helpers, and the next plain launch of that run adopts it without halting, because the run
-/// re-pinned its definition to what it landed. A hand edit of the definition after that still
-/// halts, so drift from outside the run is still caught.
+/// `lookup.md` and the agent file `worker.md` its item commits lands them on the item, in the
+/// item's tree, where the run reads its definition, and the next plain launch of that run adopts
+/// it without halting, because the run re-pinned its definition to what it landed. A hand edit of
+/// the definition after that, committed onto the item in its tree, still halts, so drift from
+/// outside the run is still caught.
 #[test]
 fn a_run_that_lands_its_own_definition_edit_relaunches_without_drift() {
     let lookup = common::fixtures::OPERATOR_HELPER_COPIES[0];
@@ -19201,18 +19529,27 @@ fn a_run_that_lands_its_own_definition_edit_relaunches_without_drift() {
     );
     git_ok(root, &["commit", "-q", "-m", "the definition"]);
     let arm = "  *\"Do the unit.\"*)\n    echo \"pub fn work() {}\" > work.rs\n    \
-               echo \"Edited by the unit.\" >> .claude/agents/lookup.md\n    ;;\n";
+               echo \"Edited by the unit.\" >> .claude/agents/lookup.md\n    \
+               echo \"Edited by the unit.\" >> .rigger/agents/worker.md\n    ;;\n";
     let scratch = common::default_scratch_root(root);
-    let copy = common::fixtures::item_tree(root, &scratch, NO_SPEC_ITEM)
-        .join(".claude/agents")
-        .join(lookup.0);
+    let tree = common::fixtures::item_tree(root, &scratch, NO_SPEC_ITEM);
+    let copy = tree.join(".claude/agents").join(lookup.0);
+    let worker = REVIEWLESS_GIT_UNIT_WORKFLOW.worker;
 
     let (out, err, ok, _fake) = run_on_arms(root, &["run"], &scratch, arm);
     assert_eq!(
-        (ok, std::fs::read_to_string(&copy).ok()),
-        (true, Some(format!("{}Edited by the unit.\n", lookup.1))),
-        "the unit's edit of the helper copy must land in the item's tree; stdout: {out}\n\
-         stderr: {err}"
+        (
+            ok,
+            std::fs::read_to_string(&copy).ok(),
+            std::fs::read_to_string(tree.join(".rigger/agents/worker.md")).ok(),
+        ),
+        (
+            true,
+            Some(format!("{}Edited by the unit.\n", lookup.1)),
+            Some(format!("{worker}Edited by the unit.\n")),
+        ),
+        "the unit's edits of the helper copy and of the agent file must land in the item's \
+         tree; stdout: {out}\nstderr: {err}"
     );
 
     let (out, err, ok, _fake) = run_on_arms(root, &["run"], &scratch, arm);
@@ -19222,7 +19559,7 @@ fn a_run_that_lands_its_own_definition_edit_relaunches_without_drift() {
          stdout: {out}\nstderr: {err}"
     );
 
-    edit_worker_prompt(root, "A hand edit from outside the run.");
+    edit_worker_prompt(&tree, "A hand edit from outside the run.");
     let (out, err, ok, _fake) = run_on_arms(root, &["run"], &scratch, arm);
     assert!(
         !ok && err.contains("definition drift"),
@@ -21157,7 +21494,7 @@ fn a_run_halts_on_a_helper_copy_changed_mid_run() {
         OPERATOR_HELPER_COPIES,
     };
     const DRIFT_OPENS: &str =
-        "rigger: definition drift - the on-disk workflow/agent definition (hash ";
+        "rigger: definition drift - the workflow/agent definition the run reads (hash ";
     const DRIFT_CLOSES: &str = "or restore the definition to match the pin.";
     /// What a plain relaunch after the change does.
     #[derive(Debug, PartialEq)]
@@ -28383,6 +28720,7 @@ stages:
 
     // A REAL `rigger run <path>` - the everyday first launch of a spec-driven run - mints
     // RunStarted and synthesizes the sole baseline unit.
+    commit_definitions(root);
     let (out, err, ok) = run_reporting(root, &["run", spec_rel]);
     assert!(
         ok,
@@ -31909,6 +32247,7 @@ fn run_fresh_notice_prints_on_stdout() {
     )
     .unwrap();
 
+    commit_definitions(root);
     let output = run_rigger(root, &["run", "--base", "HEAD", "--fresh"]);
     assert_stopped_at_the_grounder(&output, "rigger run --fresh");
     let (out, err, _) = &output;
@@ -35005,6 +35344,7 @@ fn run_spawns_the_worker_with_the_composed_system_prompt_and_nothing_appended() 
     let dir = temp_git_project_with_commit();
     let root = dir.path();
     write_workflow_fixture(root, &LIVENESS_WORKFLOW);
+    commit_definitions(root);
     let system = run_capturing_system_prompt(root, &["run"]);
     assert_eq!(
         system,
@@ -35038,6 +35378,7 @@ fn run_spawns_the_worker_with_a_same_named_operator_file_in_place_of_its_built_i
             op(COMMUNICATION_NEAR_NAME, near),
         ],
     );
+    commit_definitions(root);
     let system = run_capturing_system_prompt(root, &["run"]);
     assert_eq!(
         system,
@@ -35069,6 +35410,7 @@ fn run_spawns_the_worker_with_no_section_for_a_built_in_an_empty_same_named_file
     let root = dir.path();
     write_workflow_fixture(root, &LIVENESS_WORKFLOW);
     write_operator_layer(root, &[op("working-discipline", Default::default())]);
+    commit_definitions(root);
     let system = run_capturing_system_prompt(root, &["run"]);
     assert_eq!(
         system,
@@ -36594,4 +36936,142 @@ fn rigger_owed_lists_an_obligation_emitted_before_a_later_run_started() {
         None,
         &[rigger::prompt_surface::OWED_NO_BOUND.to_string()],
     );
+}
+
+/// `commit_definitions` refuses a repository that holds no commit, so a call where it must stay
+/// unborn fails at the call, and gives it none.
+#[test]
+fn commit_definitions_refuses_an_unborn_repository() {
+    let dir = temp_project();
+    let root = dir.path();
+    git_ok(root, &["init", "-q"]);
+    write_file(&root.join(".rigger/workflow.yml"), b"a\n");
+    let refused = std::panic::catch_unwind(|| commit_definitions(root))
+        .expect_err("a call over an unborn repository panics");
+    assert_eq!(
+        (
+            refused.downcast_ref::<String>().map(String::as_str),
+            git_answer(root, &["rev-parse", "--verify", "-q", "HEAD"]),
+            git_out(root, &["status", "--porcelain"]),
+        ),
+        (
+            Some(format!("{} holds no commit", root.display()).as_str()),
+            None,
+            "?? .rigger/".to_string(),
+        ),
+        "the refusal, the head and what is left uncommitted"
+    );
+}
+
+/// Spec 167, THE FIXTURE MIGRATION: `commit_definitions` commits the definitions a repository's
+/// checkout holds and nothing else. Each row starts from a repository of one commit, lays it
+/// out, calls it `calls` times, and reads the commit count, the head's files and what is left uncommitted.
+#[test]
+fn commit_definitions_commits_the_definitions_and_nothing_else() {
+    struct Row {
+        name: &'static str,
+        lay_out: fn(&Path),
+        calls: usize,
+        commits: &'static str,
+        head: &'static str,
+        status: &'static str,
+    }
+    let rows = [
+        Row {
+            name: "the three definitions, an excluded directory among them",
+            // Laid out by the names production reads, so the helper's literals hold to them.
+            lay_out: |root| {
+                use rigger::config::{INSTRUCTIONS_DIR, RIGGER_DIR, WORKFLOW_FILE};
+                let rigger_dir = root.join(RIGGER_DIR);
+                for path in [
+                    rigger_dir.join(WORKFLOW_FILE),
+                    rigger_dir.join("agents/worker.md"),
+                    rigger_dir.join(INSTRUCTIONS_DIR).join("rules.md"),
+                    root.join("notes.txt"),
+                ] {
+                    write_file(&path, b"a\n");
+                }
+                write_file(&root.join(".git/info/exclude"), b".rigger/agents/\n");
+            },
+            calls: 1,
+            commits: "2",
+            head: ".rigger/agents/worker.md\n.rigger/instructions/rules.md\n.rigger/workflow.yml",
+            status: "?? notes.txt",
+        },
+        Row {
+            name: "a path staged before the call",
+            lay_out: |root| {
+                write_file(&root.join(".rigger/workflow.yml"), b"a\n");
+                write_file(&root.join("staged.txt"), b"a\n");
+                git_ok(root, &["add", "staged.txt"]);
+            },
+            calls: 1,
+            commits: "2",
+            head: ".rigger/workflow.yml",
+            status: "A  staged.txt",
+        },
+        Row {
+            name: "a committed workflow deleted from the tree",
+            lay_out: |root| {
+                write_file(&root.join(".rigger/workflow.yml"), b"a\n");
+                write_file(&root.join(".rigger/agents/worker.md"), b"a\n");
+                commit_tree(root);
+                std::fs::remove_file(root.join(".rigger/workflow.yml")).unwrap();
+            },
+            calls: 1,
+            commits: "3",
+            head: ".rigger/agents/worker.md",
+            status: "",
+        },
+        Row {
+            name: "a second call",
+            lay_out: |root| write_file(&root.join(".rigger/workflow.yml"), b"a\n"),
+            calls: 2,
+            commits: "2",
+            head: ".rigger/workflow.yml",
+            status: "",
+        },
+        Row {
+            name: "a root holding none of the paths",
+            lay_out: |root| {
+                write_file(&root.join("notes.txt"), b"a\n");
+                write_file(&root.join("staged.txt"), b"a\n");
+                git_ok(root, &["add", "staged.txt"]);
+            },
+            calls: 1,
+            commits: "1",
+            head: "",
+            status: "A  staged.txt\n?? notes.txt",
+        },
+        Row {
+            name: "an empty agents directory, which git holds nothing of",
+            lay_out: |root| {
+                write_file(&root.join(".rigger/workflow.yml"), b"a\n");
+                std::fs::create_dir_all(root.join(".rigger/agents")).unwrap();
+            },
+            calls: 1,
+            commits: "2",
+            head: ".rigger/workflow.yml",
+            status: "",
+        },
+    ];
+    for row in rows {
+        let dir = temp_git_project_with_commit();
+        let root = dir.path();
+        (row.lay_out)(root);
+        for _ in 0..row.calls {
+            commit_definitions(root);
+        }
+        let read = |args: &[&str]| git_out(root, args);
+        assert_eq!(
+            (
+                read(&["rev-list", "--count", "HEAD"]).as_str(),
+                read(&["ls-tree", "-r", "--name-only", "HEAD"]).as_str(),
+                read(&["status", "--porcelain"]).as_str(),
+            ),
+            (row.commits, row.head, row.status),
+            "{}",
+            row.name
+        );
+    }
 }

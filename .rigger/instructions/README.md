@@ -17,7 +17,8 @@ Every other `*.md` file in this directory (except this README) is appended after
 built-ins, in filename order. Name files with a numeric prefix (`10-house.md`, `20-team.md`)
 to control their order.
 
-Run `rigger instructions` to read exactly what your agents are held to.
+Run `rigger instructions` to read the main checkout's layer.
 
-These files are part of a run's definition pin: editing one mid-run halts the run
-as a definition drift. Edit them between runs, or continue with `--rebase-definition`.
+These files are part of a run's definition pin. In a git repository a run reads them from
+its item's tree, so an edit reaches it once committed onto the item there. An edit that reaches a
+run mid-run halts it as a definition drift, and a live run takes it with `--rebase-definition`.

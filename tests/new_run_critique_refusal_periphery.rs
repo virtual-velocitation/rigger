@@ -42,6 +42,7 @@ use common::fixtures::{
     git_ok, git_out, hold_naming, run_held_event, stand_in_launches, temp_git_project_with_commit,
     ADVISORY, CLEAN_CRITIQUE, NO_VERDICT, RECORD_EACH_LAUNCH,
 };
+use common::git::commit_definitions;
 use common::repo::{critique_stub_spawns, stub_path, write_critique_stub_then};
 use rigger::eventstore::Event;
 use rigger::review::{critique_hash, critique_unit};
@@ -109,7 +110,9 @@ const PERSONAS: [(&str, &str); 3] = [
 
 /// `rigger <args...> --base HEAD` in `root` with extra environment `envs`: (stdout, stderr,
 /// success).
+/// It commits the project's definitions first (`commit_definitions`).
 fn on_head(root: &Path, args: &[&str], envs: &[(&str, &str)]) -> (String, String, bool) {
+    commit_definitions(root);
     let args: Vec<&str> = args.iter().copied().chain(["--base", "HEAD"]).collect();
     run_rigger_envs(root, &args, envs)
 }
@@ -368,6 +371,7 @@ struct BesideAHold {
 /// its work done. It runs beside the run ([`run_on_arms_beside_with`]) so a run left waiting is
 /// ended and fails its test instead of hanging it. Given `release_after`, the operator runs `rigger release` once that long has passed
 /// while the run is still going.
+/// It commits the project's definitions first (`commit_definitions`).
 fn run_beside_a_hold(root: &Path, extra: &[&str], release_after: Option<Duration>) -> BesideAHold {
     let args: Vec<&str> = ["run", SPEC_REL]
         .iter()
@@ -389,6 +393,7 @@ fn run_beside_a_hold(root: &Path, extra: &[&str], release_after: Option<Duration
     );
     let started = Instant::now();
     let mut released = None;
+    commit_definitions(root);
     let (out, err, ok, fake) =
         run_on_arms_beside_with(root, &args, &[], &root.join("scratch"), &arms, |fake| {
             if release_after.is_some_and(|after| started.elapsed() >= after) && released.is_none() {
@@ -1508,7 +1513,9 @@ fn a_resolution_stands_when_a_later_decision_supersedes_it_without_resolves() {
 /// the one line whatever the recorded critique holds; naming a critic again - the same persona, or
 /// another named only through an adversary step of `defaults.review`, in either form - judges
 /// each new run on the critique already recorded for the text, which a changed critic leaves
-/// standing.
+/// standing. The critic is the main checkout's workflow's: each rewrite is made and committed
+/// there alone, while the item's tree keeps the criticless workflow the first start cut it with,
+/// so a start that took its critic from the tree would refuse none of the three.
 #[test]
 fn each_new_run_follows_the_workflows_critic_and_any_critic_reads_the_recorded_critique() {
     let dir = temp_git_project_with_commit();
@@ -1560,6 +1567,7 @@ fn a_run_branch_holding_another_copy_of_the_spec_cannot_change_the_critiqued_byt
     let dir = temp_git_project_with_commit();
     let root = dir.path();
     write_project(root, &PERSONAS, SKEPTIC_WORKFLOW);
+    commit_definitions(root);
     let home = git_out(root, &["rev-parse", "--abbrev-ref", "HEAD"]);
     git_ok(root, &["add", SPEC_REL]);
     git_ok(root, &["commit", "-q", "-m", "the spec"]);

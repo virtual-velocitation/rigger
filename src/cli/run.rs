@@ -160,7 +160,8 @@ fn register_run_instance(
 /// the whole spec's work against it via `$RIGGER_RUN_BASE`, never a `git merge-base` with
 /// the run branch. Mint-only, exactly like `base`.
 ///
-/// `tree` is the item's tree the run anchored in. A run whose recorded spec names another item is
+/// `tree` is the item's tree the run anchored in, `""` with no repository. A drifted run's halt
+/// names it as where the run reads its definition. A run whose recorded spec names another item is
 /// refused before its pin is read (spec 165), the error naming both items, `tree`, `base_tip` and
 /// the commands that remove the new item and restore it; nothing is removed here.
 fn enforce_definition_pin(
@@ -197,14 +198,26 @@ fn enforce_definition_pin(
             run,
             pinned,
             current,
-        } => Err(format!(
-            "definition drift - the on-disk workflow/agent definition (hash {current}) differs \
-             from the hash run {run} pinned at start ({pinned}). A live run pins its definition so \
-             replay semantics cannot silently change mid-campaign. Re-run with --rebase-definition \
-             to record the supersession ({pinned} -> {current}) and continue, or restore the \
-             definition to match the pin."
-        )
-        .into()),
+        } => {
+            // With no repository the run reads the project's own files, so there is no tree to
+            // name.
+            let read_from = if tree.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " The run reads its definition from its item's tree {tree}, where an edit \
+                     reaches it once committed onto the item."
+                )
+            };
+            Err(format!(
+                "definition drift - the workflow/agent definition the run reads (hash {current}) \
+                 differs from the hash run {run} pinned at start ({pinned}).{read_from} A live \
+                 run pins its definition so replay semantics cannot silently change \
+                 mid-campaign. Re-run with --rebase-definition to record the supersession \
+                 ({pinned} -> {current}) and continue, or restore the definition to match the pin."
+            )
+            .into())
+        }
         runscope::RunStart::OnAnotherItem {
             run,
             recorded,
@@ -345,7 +358,8 @@ pub(crate) fn session_containment() -> &'static rigger::child_tree::Containment 
 /// Load the config a RUN will drive, refusing to start when a gating persona guarantees an
 /// integration-gate stall (spec 18, unit 2). This is the single load seam the run entry
 /// (`run_cli`) and `rigger gate` share, so the run-start refusal cannot be present
-/// at one entry and silently missing at another.
+/// at one entry and silently missing at another. `run_cli` calls it for both its loads: the main
+/// checkout's before the step lock and, in a repository, the item's tree's after the anchor.
 ///
 /// The integration gate reads a gating agent's RESULT channel for a `{"verdict":...}` line and
 /// never reads emitted events (a deliberate load-bearing decision); a gating persona (a review
@@ -1096,8 +1110,11 @@ fn reconcile_open_launches(
 /// run's scratch. The store is selected by flag and wrapped in the per-project namespace
 /// decorator before it is injected (§5.1.1, R9). It holds the step lock from right after its root
 /// check and spec read until it returns, and before its base gates closes and reaps every launch
-/// the progress store holds open ([`reconcile_open_launches`]). The machine stays awake through
-/// `sleep` from the moment the loop starts driving until this returns ([`keep_awake`]).
+/// the progress store holds open ([`reconcile_open_launches`]). In a repository it drives the
+/// configuration its item's tree holds, loaded once the anchor has made or reused that tree, and
+/// refuses a tree whose configuration does not load or whose `defaults.workdir` is not the main
+/// checkout's. The machine stays awake through `sleep` from the moment the loop starts driving
+/// until this returns ([`keep_awake`]).
 fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
     let command = "rigger run";
     // DISCOVERABILITY (spec 66, criterion 5): `rigger run <spec>` is a REAL pre-launch
@@ -1121,8 +1138,11 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
     let project = instruction_layer_root(&site)?;
     refuse_outside_a_project(&project, command)?;
     // Refuse before starting if a gating persona would stall the integration gate (spec 18,
-    // unit 2); `load_run_config` reuses unit 1's lint at this run's config-load seam.
-    let cfg = load_run_config(&project.to_string_lossy())?;
+    // unit 2); `load_run_config` reuses unit 1's lint at this run's config-load seam. This is
+    // the main checkout's configuration: it resolves the scratch root and gives the start's
+    // critic, and in a repository the run drives the one its item's tree holds, loaded after
+    // the anchor.
+    let desk = load_run_config(&project.to_string_lossy())?;
     // THE SESSION HOST RUNS THE HOOKS: the exec-form hooks are written with the hook `args`
     // field, which the host added at the minimum version, so the run refuses a host below it
     // here, before any start effect and so before any session starts, with the line `rigger
@@ -1136,7 +1156,7 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
     }
     // EXACTLY ONE ROOT: this run's teardown reclaims the scratch root and its hosted agents write
     // into it, so it is refused here, before anything is reclaimed, reaped or anchored.
-    let scratch = project_scratch_root(&repo, &cfg);
+    let scratch = project_scratch_root(&repo, &desk);
     refuse_unless_one_root(&cwd, &repo, scratch.as_deref(), command)?;
     // NO START DRIVES THE SHARED RUN BRANCH (spec 164): a repository that still holds it is
     // refused here, naming the migration, before the store is made or the lock taken.
@@ -1251,18 +1271,55 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
             // that branches from nowhere.
             refuse_when_base_unreachable(&repo, item, command, &base, planned)?;
             refuse_when_base_lacks_spec_paths(&repo, item, command, &base, planned, &criteria)?;
-            // The configuration above was read from the desk's `.rigger`, so refuse a new item
-            // cut from a base that holds another (spec 158), before any item is made.
-            refuse_when_anchor_changes_configuration(&repo, command, &base, planned)?;
             anchor_run_branch(&repo, item, command, &base, base_explicit, scratch)?
         }
         None => (String::new(), String::new()),
     };
-    // The host values every spawn of this run carries, resolved once, after the anchor: the
-    // helper copies are the item's tree's, the ones the run drives, its definition pin folds and
-    // a landing's compare reads, and a producer's output is the specs location the project at
-    // the desk declares. The models offered are read from the host this run launches, each time
-    // it starts; a failed read leaves them unknown and refuses nothing.
+    // THE CONFIGURATION (spec 167): in a repository the run drives the configuration its item's
+    // tree holds, loaded here once the anchor has made or reused that tree, and every reader
+    // below takes it as `cfg`; `desk` keeps the scratch root above, the start's critic and,
+    // beside `cfg`, the stages the run-start sweeps spare. A tree whose configuration does not
+    // load refuses here, before any instance is registered, the run store opened or anything
+    // swept, and leaves the item and its tree for the commit that ends the refusal. With no
+    // repository there is no tree, and `cfg` is the project's own load.
+    let cfg = match &item {
+        Some((_, item, _)) => {
+            // Both refusals below end on it: the commit that ends either changes the definition
+            // a started run is pinned to.
+            let relaunch = "relaunch, with --rebase-definition if the run was already started";
+            let cfg = load_run_config(&tree).map_err(|e| {
+                format!(
+                    "{command}: the item {item}'s configuration in {tree} does not load: {e}\n\
+                     commit the fix onto {item} in {tree} and {relaunch}"
+                )
+            })?;
+            // THE KEY: the scratch root was resolved from the main checkout's
+            // `defaults.workdir` and holds the item's tree, and the conductor resolves its own
+            // from the item's (`scratch_root_of`), so the two are held equal as text: a start
+            // whose values differ refuses, whatever roots they resolve.
+            let (ours, theirs) = (
+                &desk.workflow.defaults.workdir,
+                &cfg.workflow.defaults.workdir,
+            );
+            if theirs != ours {
+                return Err(format!(
+                    "{command}: the item {item}'s defaults.workdir is \"{theirs}\" and the main \
+                     checkout's is \"{ours}\", whose scratch root holds {tree}; commit the main \
+                     checkout's defaults.workdir onto {item} in {tree} and {relaunch}"
+                )
+                .into());
+            }
+            Some(cfg)
+        }
+        None => None,
+    };
+    let cfg = cfg.as_ref().unwrap_or(&desk);
+    // The host values every spawn of this run carries, resolved once, after the anchor: its
+    // `defaults` are the item's workflow's, the helper copies are the item's tree's, the ones
+    // the run drives, its definition pin folds and a landing's compare reads, and a producer's
+    // output is the specs location the project at the desk declares. The models offered are
+    // read from the host this run launches, each time it starts; a failed read leaves them
+    // unknown and refuses nothing.
     let mut spawn_host =
         super::spawn_host(&cfg.workflow.defaults, Path::new(&repo), Path::new(&tree))?;
     spawn_host.offered =
@@ -1292,8 +1349,10 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
     // RUN-START SWEEPS: leftovers of earlier runs are reclaimed under the step lock, before the
     // conductor adds any unit worktree. The terminal sweep runs ahead of the definition pin, so a
     // run that halts on drift still reclaims its integrated worktrees.
+    // Both sweeps spare the dirty tree of a unit a stage of either workflow declares.
+    let declaring = [&desk.workflow, &cfg.workflow];
     if let Some((root, item, _)) = &item {
-        sweep_terminal_at_start(&repo, item, root, &cfg.workflow, &store);
+        sweep_terminal_at_start(&repo, item, root, &declaring, &store);
     }
     // `--fresh`: begin a NEW run before driving, so the conductor's own `ensure_started`
     // adopts this just-minted boundary instead of the (possibly wedged) latest run. See
@@ -1310,9 +1369,9 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
             command,
             backend: backend.as_ref(),
             identity: &identity,
-            workflow: &cfg.workflow,
+            workflow: &desk.workflow,
             root: &review::spec_root(&cwd, &repo),
-            project: &project,
+            project: Path::new(&cfg.dir),
             helpers: &spawn_host.helpers,
             text: &text,
         },
@@ -1323,7 +1382,7 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
         reclaim_orphans_at_start(
             &repo,
             root,
-            &cfg.workflow,
+            &declaring,
             &store,
             &loc.file("events.db"),
             &selection,
@@ -1431,7 +1490,7 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
             rigger::progress::SUPERVISOR_BEAT_INTERVAL,
             || {
                 ticking(HOLD_POLL_INTERVAL, control_holds, || {
-                    conductor::run_serving(&cfg, &deps, verdict_key, channel)
+                    conductor::run_serving(cfg, &deps, verdict_key, channel)
                 })
             },
         );
@@ -1502,27 +1561,29 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
     Ok(())
 }
 
-/// The unit branches `workflow` declares: config, never the event log, so it is populated even
-/// before a project's first run records an event. Both run-start sweeps spare a dirty candidate
-/// only when it is one of these.
-fn declared_unit_branches(workflow: &config::Workflow) -> std::collections::HashSet<String> {
-    workflow
-        .stages
-        .keys()
+/// The unit branches `workflows` declare, the union of their stages': config, never the event
+/// log, so it is populated even before a project's first run records an event. Both run-start
+/// sweeps spare a dirty candidate only when it is one of these. In a repository `run_cli` hands
+/// the main checkout's workflow and the item's, so a stage either declares is spared.
+fn declared_unit_branches(workflows: &[&config::Workflow]) -> std::collections::HashSet<String> {
+    workflows
+        .iter()
+        .flat_map(|workflow| workflow.stages.keys())
         .map(|slug| conductor::unit_branch(slug))
         .collect()
 }
 
 /// Remove the terminal worktrees under `root` (integrated units, review scaffolding) that an
-/// earlier run left, sparing every unit still live in the current run and any branch whose latest
-/// spawn is still in flight ([`rigger::worktree::sweep_terminal`]). An unreadable stream skips
+/// earlier run left, sparing every unit still live in the current run, any branch whose latest
+/// spawn is still in flight and the dirty tree of a unit a stage of `workflows` declares
+/// ([`rigger::worktree::sweep_terminal`], [`declared_unit_branches`]). An unreadable stream skips
 /// the sweep ([`live_branches_for_sweep`]), since liveness may be under- but never over-determined.
 /// Best-effort: a failure warns and never blocks the run.
 fn sweep_terminal_at_start(
     repo: &str,
     run_branch: &str,
     root: &str,
-    workflow: &config::Workflow,
+    workflows: &[&config::Workflow],
     store: &dyn EventStore,
 ) {
     let Some(live_branches) =
@@ -1538,7 +1599,7 @@ fn sweep_terminal_at_start(
         root,
         run_branch,
         &live_branches,
-        &declared_unit_branches(workflow),
+        &declared_unit_branches(workflows),
         &fence_events,
     ) {
         Ok(0) => {}
@@ -1551,7 +1612,9 @@ fn sweep_terminal_at_start(
 
 /// Reclaim the scratch under `root` no live unit of the current run owns: an earlier run's
 /// stranded worktree or build cache, or a cache an agent wrote outside its assigned path
-/// ([`reclaim_orphan_scratch`]); the shared areas a running spawn may write into are spared. Then
+/// ([`reclaim_orphan_scratch`]); the shared areas a running spawn may write into are spared, and
+/// so is the dirty tree of a unit a stage of `workflows` declares ([`declared_unit_branches`],
+/// which the judging of the unit branches below reads too). Then
 /// THE PASS (spec 166), after that removal and its summary line: every unit branch
 /// ([`rigger::worktree::UNIT_BRANCHES`]) no tree git lists has checked out
 /// ([`rigger::worktree::checked_out_branches`]) is judged in name order on the item its run's spec
@@ -1566,7 +1629,7 @@ fn sweep_terminal_at_start(
 fn reclaim_orphans_at_start(
     repo: &str,
     root: &str,
-    workflow: &config::Workflow,
+    workflows: &[&config::Workflow],
     store: &dyn EventStore,
     db: &str,
     selection: &StoreSelection,
@@ -1574,7 +1637,7 @@ fn reclaim_orphans_at_start(
 ) {
     match runscope::read::read_run(store, conductor::STREAM) {
         Ok(events) => {
-            let declared = declared_unit_branches(workflow);
+            let declared = declared_unit_branches(workflows);
             let removed =
                 reclaim_orphan_scratch(repo, root, &current_run_units(&events), &declared, say);
             if removed > 0 {
@@ -1660,8 +1723,8 @@ fn ended_held(command: &str, run: &str, hold: Option<&ledger::Hold>, ended: &str
 /// live re-resolution. Persisted only on a mint, exactly like `base`; `""` from a repo-less path
 /// leaves the checkin stage (which never runs without a real repo anyway) nothing to diff.
 ///
-/// `tree` is the item's tree that anchor answered, which the refusal of another item's run names;
-/// `""` from a repo-less path, which drives no item.
+/// `tree` is the item's tree that anchor answered, which the refusal of another item's run and
+/// the halt on drift name; `""` from a repo-less path, which drives no item.
 ///
 /// `--adopt <run>` was checked before this ([`refuse_an_adoption_it_cannot_make`]). It returns the
 /// id of the run it began or adopted.
@@ -1792,7 +1855,7 @@ fn refuse_unless_adopting(
 /// What the spec-critique refusal ([`RunStartCritique::refuse_unless_clean`]) reads beside the
 /// run a command is about to begin or adopt (spec 112, A NEW RUN IS REFUSED UNTIL ITS CRITIQUE IS
 /// CLEAN): every input but the spec, its criteria and `--fresh`, which the run entry holds. It
-/// carries too what the definition a minted run pins is hashed from: `project` and `helpers`.
+/// carries too what the definition a run pins is hashed from: `project` and `helpers`.
 struct RunStartCritique<'a> {
     /// The invoking command: the prefix of the refusal and of the no-critic line.
     command: &'a str,
@@ -1801,14 +1864,16 @@ struct RunStartCritique<'a> {
     backend: &'a dyn EventStore,
     /// The project identity both stores are namespaced by.
     identity: &'a str,
-    /// The loaded workflow, whose critic ([`rigger::wave::critic_of`]) decides whether the refusal
-    /// applies and holds the ceiling the critique's attempt count is held to.
+    /// The main checkout's workflow, whose critic ([`rigger::wave::critic_of`]) decides whether
+    /// the refusal applies and holds the ceiling the critique's attempt count is held to, as
+    /// `rigger critique` reads them.
     workflow: &'a config::Workflow,
     /// The root the spec path and every `governs` entry are made relative to
     /// ([`review::spec_root`]).
     root: &'a Path,
-    /// The project whose definition the run loaded ([`instruction_layer_root`]), the definition a
-    /// minted run pins ([`definition_hash`]).
+    /// The directory the run's configuration was loaded from, whose definition the run drives
+    /// and pins ([`definition_hash`]): the item's tree in a repository, and with none the
+    /// project ([`instruction_layer_root`]).
     project: &'a Path,
     /// The fan-out helpers the caller's spawn host resolved, so the definition a minted run pins
     /// folds the same helper copies its spawns carry ([`definition_hash`]).
@@ -2448,6 +2513,43 @@ mod tests {
         assert_eq!(got, want, "rigger result {args:?}");
     }
 
+    /// THE DRIFT LINE: a start whose definition differs from its run's pin halts naming both
+    /// hashes and `--rebase-definition`; in a repository it also names the item's tree the run
+    /// reads its definition from and says an edit reaches it once committed onto the item, and
+    /// with no repository, where the run reads the project's own files, it names no tree.
+    #[test]
+    fn a_drifted_start_names_the_tree_its_run_reads_its_definition_from() {
+        let rows = [
+            ("", String::new()),
+            (
+                "/scratch/tree",
+                " The run reads its definition from its item's tree /scratch/tree, where an edit \
+                 reaches it once committed onto the item."
+                    .to_string(),
+            ),
+        ];
+        for (tree, read_from) in rows {
+            let store = Store::open(":memory:").unwrap();
+            let criteria = ["c".to_string()];
+            let run = runscope_store::start_fresh(&store, &criteria, "old", "", "", "").unwrap();
+            let halted =
+                enforce_definition_pin(&store, &criteria, "new", &RunArgs::default(), "", "", tree)
+                    .unwrap_err()
+                    .to_string();
+            assert_eq!(
+                halted,
+                format!(
+                    "definition drift - the workflow/agent definition the run reads (hash new) \
+                     differs from the hash run {run} pinned at start (old).{read_from} A live run \
+                     pins its definition so replay semantics cannot silently change \
+                     mid-campaign. Re-run with --rebase-definition to record the supersession \
+                     (old -> new) and continue, or restore the definition to match the pin."
+                ),
+                "tree {tree:?}"
+            );
+        }
+    }
+
     rigger::test_cases! {
         parse_result_takes_an_id_and_an_optional_output_arg: assert_parsed_result(
             &["u/implementer#0", "the diff"],
@@ -2962,11 +3064,11 @@ mod tests {
         let store = Store::open(":memory:").unwrap();
         let workflow = config::Workflow::default();
         let log = root.join("events.db");
-        sweep_terminal_at_start(repo, RUN_BRANCH, repo, &workflow, &store);
+        sweep_terminal_at_start(repo, RUN_BRANCH, repo, &[&workflow], &store);
         reclaim_orphans_at_start(
             repo,
             repo,
-            &workflow,
+            &[&workflow],
             &store,
             log.to_str().unwrap(),
             &StoreSelection::Sqlite,
@@ -3009,7 +3111,7 @@ mod tests {
         reclaim_orphans_at_start(
             repo,
             repo,
-            &config::Workflow::default(),
+            &[&config::Workflow::default()],
             &store,
             log.to_str().unwrap(),
             &StoreSelection::Sqlite,
@@ -3496,7 +3598,7 @@ mod tests {
             reclaim_orphans_at_start(
                 repo,
                 repo,
-                &workflow,
+                &[&workflow],
                 &counted,
                 log.to_str().unwrap(),
                 &StoreSelection::Sqlite,

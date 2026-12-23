@@ -3928,10 +3928,11 @@ impl RunCtx<'_> {
     }
 
     /// The definition the run holds now, hashed exactly as a launch of this run hashes it
-    /// ([`config_store::definition_hash`] over the project the config was loaded from, the
-    /// desk's, folding the helper copies the run's checkout, its item's tree, holds), or None
-    /// where there is no checkout or no on-disk project to hash, or a file of it cannot be read:
-    /// a move then re-pins nothing and the next launch decides on what it reads.
+    /// ([`config_store::definition_hash`] over the directory the config was loaded from, which
+    /// for a run `rigger run` drives in a repository is its checkout, the item's tree, folding
+    /// the helper copies that checkout holds), or None where there is no checkout or no on-disk
+    /// project to hash, or a file of it cannot be read: a move then re-pins nothing and the next
+    /// launch decides on what it reads.
     fn checkout_definition(&self) -> Option<String> {
         if self.deps.repo.is_empty() || self.cfg.dir.is_empty() || self.run_id.is_empty() {
             return None;
@@ -3944,8 +3945,8 @@ impl RunCtx<'_> {
     /// definition the move left there when the move changed a definition that matched the pin
     /// ([`crate::run_store::record_definition_move`]): a run's own landing is never definition
     /// drift to a relaunch, while an edit from outside the run still is. The checkout is the
-    /// item's tree, so of the definition a move changes only the helper copies that tree holds:
-    /// the configuration is the desk's, which no move writes. Called with
+    /// item's tree, which holds the configuration the run was loaded from and its helper copies,
+    /// so a move that changes either changes the definition. Called with
     /// `integrate_mu` held, so no other move lands between the two hashes. A crash between the
     /// move and the re-pin leaves the move unpinned, and that relaunch halts on drift as before.
     /// The move is a git step ([`git_step`]), classed as that step is. Over a repo, a checkout
@@ -4233,7 +4234,8 @@ impl RunCtx<'_> {
     /// returning the error (the conductor never silently deviates around a gap). The error
     /// adds what a person does about it, since it is the run's fault hold's text
     /// ([`held_on_a_fault`]). The way on is a new `rigger run`, never `rigger release` alone: an
-    /// amended spec's criteria begin a new run and an amended workflow drifts the pinned
+    /// amended spec's criteria begin a new run and an amended workflow, which in a repository
+    /// reaches the run once committed onto its item in the item's tree, drifts the pinned
     /// definition, and the release's relaunch adopts the held run as pinned, refusing both.
     fn check_coverage_or_flag(
         &self,
@@ -4244,7 +4246,8 @@ impl RunCtx<'_> {
             self.emit(TYPE_SPEC_DEFECT, json!({"reason": reason}))?;
             return Err(Error(format!(
                 "{reason}; to continue, amend the spec or the workflow until a stage with an \
-                 LLM verifier covers every criterion, then start `rigger run` again, with \
+                 LLM verifier covers every criterion, a workflow change in a git repository \
+                 committed onto the run's item in its tree, then start `rigger run` again, with \
                  `--rebase-definition` after a workflow change"
             )));
         }

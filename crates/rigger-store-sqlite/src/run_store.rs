@@ -673,7 +673,8 @@ mod tests {
 
     const LOGIN: &str = "run claude auth login";
     const RETRIES: &str = "none, the run retries by itself";
-    const MODEL: &str = "fix the agent's configured model, restart rigger run with \
+    const MODEL: &str = "fix the agent's configured model (in a git repository, in the run's item \
+                         tree, committed onto the item), restart rigger run with \
                          --rebase-definition, then run rigger release";
 
     /// A `RunHeld` event of `cause` by `by` naming `model`, as a writer of the hold left it on the

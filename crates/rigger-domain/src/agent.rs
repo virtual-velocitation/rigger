@@ -706,8 +706,9 @@ impl AgentFailure {
             AgentFailure::AccountOnHold => holds("resolve the account's hold"),
             AgentFailure::VerificationRequired => holds("complete the account's verification"),
             AgentFailure::ModelNotFound => for_the_orchestrator(
-                "fix the agent's configured model, restart rigger run with --rebase-definition, \
-                 then run rigger release",
+                "fix the agent's configured model (in a git repository, in the run's item tree, \
+                 committed onto the item), restart rigger run with --rebase-definition, then run \
+                 rigger release",
             ),
             AgentFailure::RateLimit | AgentFailure::Overloaded | AgentFailure::ServerError => WAITS,
             AgentFailure::InvalidRequest => REJECTED,
@@ -818,7 +819,8 @@ mod tests {
 
     const RETRIES: &str = "none, the run retries by itself";
     const LOGIN: &str = "run claude auth login";
-    const MODEL: &str = "fix the agent's configured model, restart rigger run with \
+    const MODEL: &str = "fix the agent's configured model (in a git repository, in the run's item \
+                         tree, committed onto the item), restart rigger run with \
                          --rebase-definition, then run rigger release";
 
     /// THE CLASS AN ERROR CARRIES: the class [`no_result_error`] bracketed at the head of the

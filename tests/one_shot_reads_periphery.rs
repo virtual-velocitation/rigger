@@ -656,6 +656,7 @@ fn a_repo_run_that_starts_a_criterion_unit_reads_only_the_run_the_carry_over_and
             format!("# Spec\n\n## Done when\n\n- [ ] {criterion}\n"),
         )
         .unwrap();
+        common::fixtures::commit_definitions(root);
     };
     // The current run records the spec it is relaunched on, as a start of that spec records it: in
     // a repository a start adopts only a run of its own spec's item.

@@ -387,6 +387,9 @@ fn print_scaffold_pointer() {
 
 /// Print the end-of-setup orientation block: how to drive a run and follow it, so an operator
 /// who just provisioned the project discovers it without grepping the docs (spec 19a unit 2).
+/// Says first that in a git repository what setup wrote under `.rigger/` is committed and pushed
+/// to the base a start resolves, or that commit named with `--base`, since there a run reads its
+/// definition from its item's tree, which is cut from that base.
 /// Names `rigger run <spec> --base <ref>` (the one driver), `rigger status` / `rigger watch`
 /// (following it), and the read-only dashboard (`rigger dash`, on
 /// `127.0.0.1:<dash::DEFAULT_PORT>` - the port is single-sourced from the constant so this line
@@ -394,6 +397,14 @@ fn print_scaffold_pointer() {
 /// behavior is spec 19b's.
 fn print_orientation() {
     println!("to drive a run:");
+    println!(
+        "  in a git repository, first commit what setup wrote under {RIGGER_DIR}/, then push it to \
+         the"
+    );
+    println!(
+        "  base a start resolves ({DEFAULT_BASE_REF} by default) or start with --base naming that \
+         commit"
+    );
     println!("  rigger run <spec> --base <ref>  launch it in the background; it spawns each agent");
     println!("  rigger status / rigger watch    follow it from any terminal");
     println!(
@@ -2023,10 +2034,11 @@ Every other `*.md` file in this directory (except this README) is appended after
 built-ins, in filename order. Name files with a numeric prefix (`10-house.md`, `20-team.md`)
 to control their order.
 
-Run `rigger instructions` to read exactly what your agents are held to.
+Run `rigger instructions` to read the main checkout's layer.
 
-These files are part of a run's definition pin: editing one mid-run halts the run
-as a definition drift. Edit them between runs, or continue with `--rebase-definition`.
+These files are part of a run's definition pin. In a git repository a run reads them from
+its item's tree, so an edit reaches it once committed onto the item there. An edit that reaches a
+run mid-run halts it as a definition drift, and a live run takes it with `--rebase-definition`.
 ";
 
 /// The advice on choosing an agent's model and effort [`scaffold_project`] writes into

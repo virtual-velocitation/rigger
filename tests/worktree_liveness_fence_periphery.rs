@@ -14,6 +14,7 @@ use crate::common;
 use common::cli::run_recording;
 use common::cli::run_stream_identity;
 use common::cli::{write_workflow_fixture, REVIEWLESS_GIT_UNIT_WORKFLOW};
+use common::git::commit_definitions;
 use common::git::git_answer;
 use common::git::git_ok;
 use common::git::git_ok_with_identity;
@@ -58,6 +59,7 @@ fn a_run_reclaims_an_integrated_units_worktree_only_under_its_scratch_root_loggi
         let dir = temp_git_project_with_commit();
         let root = dir.path();
         write_workflow_fixture(root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
+        commit_definitions(root);
         git_ok(root, &["branch", common::cli::NO_SPEC_ITEM]);
         let scratch = tempfile::tempdir().unwrap();
         let scratch = scratch.path().canonicalize().unwrap();

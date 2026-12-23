@@ -173,13 +173,6 @@ fn config(repo: &Path, project: &Path, agents: &[&str], gate: &str, stages: Vec<
     cfg
 }
 
-/// The definition the checkout at `repo` holds for the project at `project`, hashed as a launch
-/// of the run hashes it.
-fn definition_of(repo: &Path, project: &Path) -> String {
-    let helpers = rigger::hooks::resolved_helpers(repo).unwrap();
-    rigger::config_store::definition_hash(project.to_str().unwrap(), &helpers).unwrap()
-}
-
 /// The `(from, to)` hashes of each re-pin line the run logged, in order.
 fn re_pins(said: Vec<String>) -> Vec<(String, String)> {
     said.iter()
@@ -280,7 +273,7 @@ fn a_run_branch_move_that_changes_the_definition_re_pins_the_run_so_its_next_lau
             ],
         );
         git_commit_all(repo, "the definition");
-        let start = definition_of(repo, &project);
+        let start = common::cli::definition_of(repo, &project);
         let store = Store::open(":memory:").unwrap();
         let RunStart::Ready(pinned) =
             rigger::run_store::ensure_started_pinned(&store, &[], &start, false, "", "", "")
@@ -323,7 +316,7 @@ fn a_run_branch_move_that_changes_the_definition_re_pins_the_run_so_its_next_lau
             "{}: the run's move re-pinned its definition; re-pins: {repins:?}",
             row.name
         );
-        let now = definition_of(repo, &project);
+        let now = common::cli::definition_of(repo, &project);
         assert_eq!(
             rigger::run_store::ensure_started_pinned(&store, &[], &now, false, "", "", "").unwrap(),
             RunStart::Ready(pinned),

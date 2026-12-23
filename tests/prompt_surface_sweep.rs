@@ -244,7 +244,7 @@ const ALLOW_LIST: &[Allowed] = &[
         &[
             "{PARKED_MARKER} spawn {id:?} parked: nothing serves it in-pr",
             "refresh the cloud provider's credentials",
-            "fix the agent's configured model, restart rigger run with --",
+            "fix the agent's configured model (in a git repository, in th",
             "the orchestrator's fix did not hold: a person decides, then ",
             "a person holds this run: they read the fault, decide, then r",
             "read the fault rigger status prints under this hold, fix its",
@@ -449,7 +449,6 @@ const ALLOW_LIST: &[Allowed] = &[
             "{cmd}: no reachable base for the run branch {run_branch:?}:",
             "{cmd}: the spec's criteria reference {n} path(s) - e.g. {fir",
             "{cmd}: {n} spec-referenced path(s) are absent from the base",
-            "{cmd}: the run branch's checkout would change the project's ",
             "# Rigger: no runs recorded yet (run `rigger run` to start a",
             "{:.1}% of grounded units stay co-schedulable (wave-paralleli",
             "partition not declared: no stage asks for by-blast-radius, s",

@@ -64,6 +64,7 @@ use common::fixtures::{
     write_helper_copies, HelperFile, CONTROL_ITEM, OPERATOR_HELPER_COPIES, OPERATOR_HELPER_TOOLS,
     PROMPT_CAPTURE_DIR,
 };
+use common::git::commit_definitions;
 use common::git::temp_git_project_with_commit;
 use common::repo::repo_root;
 #[cfg(unix)]
@@ -1054,8 +1055,10 @@ impl Walk<'_> {
 
     /// Drives a project reviewed by `panel` through one `rigger run` to the adjudicator's approve,
     /// asserts it requested exactly [`Walk::waves`], and returns its log.
+    /// It commits the project's definitions first (`commit_definitions`).
     fn run(&self, root: &Path, panel: &str) -> Vec<Event> {
         write_panel_project(root, &declaring(WALKED_WORKFLOW, panel));
+        commit_definitions(root);
         let scratch = tempfile::tempdir().unwrap();
         let arms = self.arms(root);
         let (out, err, ok, _fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
@@ -1223,10 +1226,10 @@ fn a_run_takes_a_rejected_list_through_remediation_into_a_round_of_the_same_toke
 }
 
 /// Given a run on a map-form panel interrupted mid-round once its lenses answered, when the operator
-/// rewrites the panel as the list spelling its canonical sequence, then a relaunched run stops on
-/// the definition drift, and once rebased it answers the recorded steps from the log and requests
-/// the rest of the round under the ids and rosters the map form mints, no spawn of the round
-/// requested twice.
+/// rewrites the panel as the list spelling its canonical sequence and commits it onto the item in
+/// its tree, then a relaunched run stops on the definition drift, and once rebased it answers the
+/// recorded steps from the log and requests the rest of the round under the ids and rosters the map
+/// form mints, no spawn of the round requested twice.
 #[cfg(unix)]
 #[test]
 fn a_run_rebased_from_a_map_onto_its_canonical_list_keeps_the_rounds_ids() {
@@ -1249,8 +1252,10 @@ fn a_run_rebased_from_a_map_onto_its_canonical_list_keeps_the_rounds_ids() {
     };
     let arms = walk.arms(root);
     let scratch = tempfile::tempdir().unwrap();
+    let tree = common::fixtures::item_tree(root, scratch.path(), common::cli::NO_SPEC_ITEM);
     let relaunch = |workflow: &str, panel: &str, args: &[&str]| {
-        write_panel_project(root, &declaring(workflow, panel));
+        write_panel_project(&tree, &declaring(workflow, panel));
+        commit_definitions(&tree);
         let (out, err, ok, _fake) = run_on_arms(root, args, scratch.path(), &arms);
         (out, err, ok, requested_waves(&read_run_events(root)))
     };
@@ -1270,6 +1275,7 @@ fn a_run_rebased_from_a_map_onto_its_canonical_list_keeps_the_rounds_ids() {
     let lenses_answered = walk.waves()[..3].to_vec();
 
     write_panel_project(root, &declaring(WALKED_WORKFLOW, MAP_PANEL));
+    commit_definitions(root);
     common::cli::a_run_interrupted_at_its_waiting_launch(
         root,
         scratch.path(),

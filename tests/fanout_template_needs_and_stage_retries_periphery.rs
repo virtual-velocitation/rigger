@@ -50,6 +50,7 @@ use common::cli::{read_run_events, run_on_arms, temp_repoless_project};
 use common::fixtures::test_spawn_host;
 use common::fixtures::{stand_in_launches, RECORD_EACH_LAUNCH};
 use common::fixtures::{unit_proposal, ProposingPlannerDriver};
+use common::git::commit_definitions;
 use common::git::{git_out, temp_git_project_with_commit};
 use rigger::conductor::{run, Deps};
 use rigger::config::{AgentDef, Config, Gate, Stage};
@@ -255,6 +256,7 @@ fn position_of(events: &[rigger::eventstore::Event], kind: &str, unit: &str) -> 
 /// `escalated` launches once, escalates and lands nothing; no unit of `never` ever starts; and
 /// `checkin` starts only after every unit of `integrated` has integrated, then integrates, when
 /// nothing escalated, and never starts or launches at all when anything did.
+/// It commits the project's definitions first (`commit_definitions`).
 fn a_run_over_a_fan_out(
     criteria: &[&str],
     template_gate: &str,
@@ -274,6 +276,7 @@ fn a_run_over_a_fan_out(
     )
     .unwrap();
 
+    commit_definitions(root);
     let run = run_over(root, &["run", "spec.md"], &fan_out_arm(root, proposals));
     let events = read_run_events(root);
     let dump = || {
