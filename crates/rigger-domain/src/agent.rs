@@ -706,8 +706,9 @@ impl AgentFailure {
             AgentFailure::AccountOnHold => holds("resolve the account's hold"),
             AgentFailure::VerificationRequired => holds("complete the account's verification"),
             AgentFailure::ModelNotFound => for_the_orchestrator(
-                "fix the agent's configured model in the run's item tree and commit it onto the \
-                 item, restart rigger run with --rebase-definition, then run rigger release",
+                "fix the agent's configured model (in a git repository, in the run's item tree, \
+                 committed onto the item), restart rigger run with --rebase-definition, then run \
+                 rigger release",
             ),
             AgentFailure::RateLimit | AgentFailure::Overloaded | AgentFailure::ServerError => WAITS,
             AgentFailure::InvalidRequest => REJECTED,

@@ -4234,9 +4234,9 @@ impl RunCtx<'_> {
     /// returning the error (the conductor never silently deviates around a gap). The error
     /// adds what a person does about it, since it is the run's fault hold's text
     /// ([`held_on_a_fault`]). The way on is a new `rigger run`, never `rigger release` alone: an
-    /// amended spec's criteria begin a new run and an amended workflow, which reaches the run
-    /// once committed onto its item in the item's tree, drifts the pinned definition, and the
-    /// release's relaunch adopts the held run as pinned, refusing both.
+    /// amended spec's criteria begin a new run and an amended workflow, which in a repository
+    /// reaches the run once committed onto its item in the item's tree, drifts the pinned
+    /// definition, and the release's relaunch adopts the held run as pinned, refusing both.
     fn check_coverage_or_flag(
         &self,
         stages: &BTreeMap<String, Stage>,
@@ -4246,8 +4246,8 @@ impl RunCtx<'_> {
             self.emit(TYPE_SPEC_DEFECT, json!({"reason": reason}))?;
             return Err(Error(format!(
                 "{reason}; to continue, amend the spec or the workflow until a stage with an \
-                 LLM verifier covers every criterion, a workflow change committed onto the \
-                 run's item in its tree, then start `rigger run` again, with \
+                 LLM verifier covers every criterion, a workflow change in a git repository \
+                 committed onto the run's item in its tree, then start `rigger run` again, with \
                  `--rebase-definition` after a workflow change"
             )));
         }

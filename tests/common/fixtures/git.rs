@@ -245,12 +245,14 @@ const DEFINITIONS: [&str; 3] = [
     ".rigger/instructions",
 ];
 
-/// Commit the [`DEFINITIONS`] of the repository at `root` (which must hold a commit), so an item
-/// cut from its `HEAD` holds them: each one `root` holds or its index tracks is staged, ignored
-/// files and removals included, and they are committed alone, leaving every other path as it is.
-/// Nothing is committed when they hold no change.
+/// Commit the [`DEFINITIONS`] of the repository at `root` (which must hold a commit, else it
+/// panics), so an item cut from its `HEAD` holds them: each one `root` holds or its index tracks
+/// is staged, ignored files and removals included, and they are committed alone, leaving every
+/// other path as it is. Nothing is committed when they hold no change.
 pub fn commit_definitions(root: impl AsRef<Path>) {
     let root = root.as_ref();
+    let head = git_answer(root, &["rev-parse", "--verify", "-q", "HEAD"]);
+    assert!(head.is_some(), "{} holds no commit", root.display());
     let listed = |path: &str| !git_out(root, &["ls-files", "--", path]).is_empty();
     let staged: Vec<&str> = DEFINITIONS
         .into_iter()

@@ -1279,9 +1279,9 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
     // tree holds, loaded here once the anchor has made or reused that tree, and every reader
     // below takes it as `cfg`; `desk` keeps the scratch root above, the start's critic and,
     // beside `cfg`, the stages the run-start sweeps spare. A tree whose configuration does not
-    // load refuses here, before any instance is registered, any store opened or anything swept,
-    // and leaves the item and its tree for the commit that ends the refusal. With no repository
-    // there is no tree, and `cfg` is the project's own load.
+    // load refuses here, before any instance is registered, the run store opened or anything
+    // swept, and leaves the item and its tree for the commit that ends the refusal. With no
+    // repository there is no tree, and `cfg` is the project's own load.
     let cfg = match &item {
         Some((_, item, _)) => {
             // Both refusals below end on it: the commit that ends either changes the definition

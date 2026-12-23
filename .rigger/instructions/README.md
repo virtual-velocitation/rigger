@@ -19,6 +19,6 @@ to control their order.
 
 Run `rigger instructions` to read the main checkout's layer.
 
-These files are part of a run's definition pin. A run reads them from its item's tree, so an
-edit reaches it once committed onto the item there; committed mid-run it halts the run as a
-definition drift, and a live run takes it with `--rebase-definition`.
+These files are part of a run's definition pin. In a git repository a run reads them from
+its item's tree, so an edit reaches it once committed onto the item there. An edit that reaches a
+run mid-run halts it as a definition drift, and a live run takes it with `--rebase-definition`.

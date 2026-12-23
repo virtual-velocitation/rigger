@@ -431,10 +431,11 @@ prior run stays in the log as history and context\n  \
 --rebase-definition              accept a definition (workflow.yml, agent prompts,\n                                   \
 instructions) that drifted from what this live run\n                                   \
 pinned at start: record the supersession and continue\n                                   \
-instead of halting. A run reads its definition from its\n                                   \
-item's tree, so an edit reaches it once committed onto\n                                   \
-the item there, and this is how a live run takes it (it\n                                   \
-otherwise HALTS loudly on definition drift)\n  \
+instead of halting. In a git repository a run reads its\n                                   \
+definition from its item's tree, so an edit reaches it\n                                   \
+once committed onto the item there, and this is how a\n                                   \
+live run takes it (it otherwise HALTS loudly on\n                                   \
+definition drift)\n  \
 --relaunch-at-login              keep a login entry with the OS's login-start facility\n                                   \
 while the run is live, so a machine that reboots\n                                   \
 mid-run relaunches the run at the next login; the\n                                   \

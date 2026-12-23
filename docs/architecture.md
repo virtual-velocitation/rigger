@@ -220,7 +220,11 @@ In a git repository a run reads its definition (these agent files, the workflow 
 and the operator instructions in `.rigger/instructions/`) from its item's tree, the checkout of
 its item branch under the scratch root, and pins what it read as it starts. An edit reaches a
 run once committed onto the item there, and a live run takes it when relaunched with
-`--rebase-definition`; `rigger instructions` prints the main checkout's layer.
+`--rebase-definition`; `rigger instructions` prints the main checkout's layer. The main
+checkout's workflow still gives every start, committed or not, the event store, the scratch root
+(`defaults.workdir`, and a start refuses an item whose own differs), the critic and ceiling a new
+run is held to, the code store's extractors, and the stages whose uncommitted unit trees the
+start's sweeps keep beside those of the item's stages.
 
 ### 3.2 The workflow YAML: `.rigger/workflow.yml`
 
