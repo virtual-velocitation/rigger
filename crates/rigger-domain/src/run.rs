@@ -221,8 +221,9 @@ pub const MINT_DECISION_TYPES: [&str; 3] = [
 /// or without `--rebase-definition`; a command naming no spec (the conductor's own adopt-or-mint,
 /// which adopts the run its entry ensured, or a step with no spec) adopts a stopped run like any
 /// other, and a slice the fold cannot decode is adopted, left to the conductor's fold of it to
-/// fail loudly. The one decision: the store's adopt-or-mint (`run_store::ensure_started_pinned`)
-/// and the CLI's spec-critique refusal both ask it.
+/// fail loudly. A start in a repository then refuses a run it answers whose recorded spec names
+/// another item ([`RunStart::OnAnotherItem`]). The one decision: the store's adopt-or-mint
+/// (`run_store::ensure_started_pinned`) and the CLI's spec-critique refusal both ask it.
 pub fn adopted_run(
     events: &[Event],
     criteria: &[String],

@@ -615,9 +615,9 @@ pub(crate) fn remove_agent_area_entries(scratch_root: &Path, takes: impl Fn(&str
     }
 }
 
-/// AN ITEM NAME GIT CANNOT HOLD APART (spec 165): refuse, before anything is made, a start whose
-/// item `item` would not be a branch of its own in the repository at `desk`: its spec `spec` stems
-/// to nothing, so it would share the item of a start with no spec; git refuses `item` as a branch
+/// AN ITEM NAME GIT CANNOT HOLD APART (spec 165): refuse, before any item or item tree is
+/// made, a start whose item `item` would not be a branch of its own in the repository at `desk`:
+/// its spec `spec` stems to nothing, so it would share the item of a start with no spec; git refuses `item` as a branch
 /// name ([`rigger::worktree::branch_name_is_valid`]); or `item` differs only in case from an
 /// existing item, and a case-insensitive filesystem stores the two loose refs as one file. A read
 /// git cannot answer refuses in git's words. `cmd` labels the refusal.
@@ -1230,13 +1230,14 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
     // item refuses (spec 165). `tree` is the checkout the run drives and `base_tip` the
     // item's tip commit sha AT THIS ANCHOR (spec 91), threaded to `fresh_run_if_requested`
     // so a mint persists the tip the run genuinely started at, and with `tree` so it refuses to
-    // adopt a run of another item (spec 165); both are `""` with no repository.
+    // adopt a run of another item (spec 165); both are `""` with no repository. The base is
+    // resolved here once, so the base the refusals judge is the one a mint records.
+    let (base, base_explicit) = resolve_run_base(
+        parsed.base.as_deref(),
+        std::env::var("RIGGER_BASE").ok().as_deref(),
+    );
     let (tree, base_tip) = match &item {
         Some((scratch, item, _)) => {
-            let (base, base_explicit) = resolve_run_base(
-                parsed.base.as_deref(),
-                std::env::var("RIGGER_BASE").ok().as_deref(),
-            );
             // An item name git cannot hold apart refuses first (spec 165).
             refuse_an_item_git_cannot_hold(&repo, parsed.spec.as_deref(), item, command)?;
             // Then a base naming an item, on every plan (spec 165).
@@ -1302,9 +1303,9 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
         parsed,
         &folding,
         &criteria,
+        &base,
         &base_tip,
         &tree,
-        &spawn_host.helpers,
         &RunStartCritique {
             command,
             backend: backend.as_ref(),
@@ -1312,6 +1313,7 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
             workflow: &cfg.workflow,
             root: &review::spec_root(&cwd, &repo),
             project: &project,
+            helpers: &spawn_host.helpers,
             text: &text,
         },
     )?;
@@ -1471,18 +1473,12 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
     // The release-target base the ready-to-release handoff names (spec 38, criterion 3): read
     // the base PERSISTED on this run's RunStarted, so the end-of-run summary, `rigger status`,
     // and `rigger dash` all name the ONE base the run anchored on. A run started before base
-    // persistence existed (or without a repo) carries none, so fall back to the same
-    // flag/env/default resolution the run branch was anchored with.
+    // persistence existed (or without a repo) carries none, so fall back to the base this
+    // start resolved.
     let release_base = runscope::read::read_current_run(&store, conductor::STREAM)
         .ok()
         .and_then(|(events, _)| runscope::current_run_base(&events))
-        .unwrap_or_else(|| {
-            resolve_run_base(
-                parsed.base.as_deref(),
-                std::env::var("RIGGER_BASE").ok().as_deref(),
-            )
-            .0
-        });
+        .unwrap_or(base);
     print_run_state(&rs, deps.run_branch.as_deref(), &release_base);
     if let Some(line) = halted_line(&rs) {
         println!("{line}");
@@ -1620,6 +1616,11 @@ fn ended_held(command: &str, run: &str, hold: Option<&ledger::Hold>, ended: &str
 /// supersession and continues, and a run whose recorded spec names another item is refused
 /// (spec 165). A fresh or unchanged run continues silently.
 ///
+/// `base` is the base the caller resolved (the `--base` flag, then the `RIGGER_BASE` env override,
+/// then the default) and its refusals judged, persisted on the `RunStarted` this mints (spec 38,
+/// criterion 3). Persisted only on a mint (a `--fresh` boundary or a new campaign); an adopted
+/// resume keeps its original stamp.
+///
 /// `base_tip` is the run branch's tip commit sha the caller anchored at (spec 91), resolved via
 /// [`worktree::branch_tip`] right after its own `anchor_run_branch` call - BEFORE the conductor
 /// (or anything else) advances that branch - so this always names the tip AT run start, never a
@@ -1629,18 +1630,15 @@ fn ended_held(command: &str, run: &str, hold: Option<&ledger::Hold>, ended: &str
 /// `tree` is the item's tree that anchor answered, which the refusal of another item's run names;
 /// `""` from a repo-less path, which drives no item.
 ///
-/// `helpers` are the fan-out helpers the caller's spawn host resolved, so the definition the run
-/// pins folds the same helper copies its spawns carry ([`definition_hash`]).
-///
 /// `--adopt <run>` was checked before this ([`refuse_an_adoption_it_cannot_make`]). It returns the
 /// id of the run it began or adopted.
 fn fresh_run_if_requested(
     parsed: &RunArgs,
     store: &dyn EventStore,
     criteria: &[String],
+    base: &str,
     base_tip: &str,
     tree: &str,
-    helpers: &[conductor::HelperCopy],
     critique: &RunStartCritique,
 ) -> Result<String, Box<dyn std::error::Error>> {
     // A HELD RUN IS NAMED FIRST: a plain run reads its hold ahead of the critique refusal, so a
@@ -1657,28 +1655,19 @@ fn fresh_run_if_requested(
         }
     }
     critique.refuse_unless_clean(parsed.spec.as_deref(), criteria, parsed.fresh)?;
-    let definition = definition_hash(&critique.project.to_string_lossy(), helpers)?;
-    // The resolved run-branch base to persist on the RunStarted this mints (spec 38, criterion
-    // 3), resolved from the SAME precedence the run branch is anchored with (the `--base` flag,
-    // then the `RIGGER_BASE` env override, then the default) so the persisted base matches the
-    // branch the run actually targets. Persisted only on a mint (a `--fresh` boundary or a new
-    // campaign); an adopted resume keeps its original stamp.
-    let (base, _) = resolve_run_base(
-        parsed.base.as_deref(),
-        std::env::var("RIGGER_BASE").ok().as_deref(),
-    );
+    let definition = definition_hash(&critique.project.to_string_lossy(), critique.helpers)?;
     if parsed.fresh {
         let run = runscope_store::start_fresh(
             store,
             criteria,
             &definition,
-            &base,
+            base,
             base_tip,
             parsed.spec.as_deref().unwrap_or(""),
         )?;
         println!("rigger: --fresh: began a new run {run} (the prior run stays in the log)");
     }
-    enforce_definition_pin(store, criteria, &definition, parsed, &base, base_tip, tree)
+    enforce_definition_pin(store, criteria, &definition, parsed, base, base_tip, tree)
 }
 
 /// Where an adopting start reads what it refuses on: the item's tree `repo` (`""` where there is
@@ -1769,7 +1758,8 @@ fn refuse_unless_adopting(
 
 /// What the spec-critique refusal ([`RunStartCritique::refuse_unless_clean`]) reads beside the
 /// run a command is about to begin or adopt (spec 112, A NEW RUN IS REFUSED UNTIL ITS CRITIQUE IS
-/// CLEAN): every input but the spec, its criteria and `--fresh`, which the run entry holds.
+/// CLEAN): every input but the spec, its criteria and `--fresh`, which the run entry holds. It
+/// carries too what the definition a minted run pins is hashed from: `project` and `helpers`.
 struct RunStartCritique<'a> {
     /// The invoking command: the prefix of the refusal and of the no-critic line.
     command: &'a str,
@@ -1787,6 +1777,9 @@ struct RunStartCritique<'a> {
     /// The project whose definition the run loaded ([`instruction_layer_root`]), the definition a
     /// minted run pins ([`definition_hash`]).
     project: &'a Path,
+    /// The fan-out helpers the caller's spawn host resolved, so the definition a minted run pins
+    /// folds the same helper copies its spawns carry ([`definition_hash`]).
+    helpers: &'a [conductor::HelperCopy],
     /// The exact spec text `load_criteria` read for this command: the critique is keyed on its
     /// hash.
     text: &'a str,
