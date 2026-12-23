@@ -15127,8 +15127,13 @@ fn a_start_drives_its_items_configuration_and_keeps_one_scratch_root() {
 /// The commit the branch `item` is at in the repository at `root`, none where it holds no such
 /// branch.
 fn item_commit(root: &Path, item: &str) -> Option<String> {
-    let branch = format!("refs/heads/{item}^{{commit}}");
-    git_answer(root, &["rev-parse", "--verify", "-q", &branch])
+    commit_of(root, &format!("refs/heads/{item}"))
+}
+
+/// The commit the revision `rev` names in the repository at `root`, none where it names none.
+fn commit_of(root: &Path, rev: &str) -> Option<String> {
+    let commit = format!("{rev}^{{commit}}");
+    git_answer(root, &["rev-parse", "--verify", "-q", &commit])
 }
 
 /// The commit a start's item starts from, as its refusal of an uncommitted definition edit
@@ -15154,12 +15159,7 @@ fn uncommitted_definition_refusal(
     from: StartsFrom,
 ) -> String {
     let item = NO_SPEC_ITEM;
-    let at = |rev: &str| {
-        git_out(
-            root,
-            &["rev-parse", "--verify", &format!("{rev}^{{commit}}")],
-        )
-    };
+    let at = |rev: &str| commit_of(root, rev).expect("the start's revision resolves");
     let (paths, tree) = (paths.join(", "), tree.display());
     match from {
         StartsFrom::TheItem => format!(
@@ -15220,16 +15220,9 @@ fn commit_the_stopping_scaffold(root: &Path) {
     commit_definitions(root);
 }
 
-/// Append `text` to the file at `path`, which exists.
-fn append_to(path: &Path, text: &str) {
-    use std::io::Write;
-    let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
-    file.write_all(text.as_bytes()).unwrap();
-}
-
 /// Edit the workflow of the checkout `root` with a comment its loader reads past.
 fn edit_the_workflow(root: &Path) {
-    append_to(&root.join(".rigger/workflow.yml"), "# edited\n");
+    append_line(&root.join(".rigger/workflow.yml"), "# edited");
 }
 
 /// An agent no stage names, written untracked at the desk `root` as `.rigger/agents/extra.md`.
@@ -15395,7 +15388,7 @@ fn a_start_refuses_an_uncommitted_definition_edit() {
                 |root, _| {
                     set_up_the_stopping_scaffold(root);
                     git_ok(root, &["check-ignore", "-q", LOOKUP]);
-                    append_to(&root.join(LOOKUP), "Tuned at the desk.\n");
+                    append_line(&root.join(LOOKUP), "Tuned at the desk.");
                 },
                 &[LOOKUP],
             )],
@@ -15406,7 +15399,7 @@ fn a_start_refuses_an_uncommitted_definition_edit() {
                 |root, _| {
                     commit_the_stopping_scaffold(root);
                     commit_the_operators_lookup(root);
-                    append_to(&root.join(LOOKUP), "Tuned at the desk.\n");
+                    append_line(&root.join(LOOKUP), "Tuned at the desk.");
                 },
                 &[LOOKUP],
             )],
@@ -15526,7 +15519,7 @@ fn a_start_refuses_an_uncommitted_definition_edit() {
             "setup's untouched helper copies, an edited instructions README and notes.txt",
             &[passes(|root, _| {
                 set_up_the_stopping_scaffold(root);
-                append_to(&root.join(".rigger/instructions/README.md"), "A note.\n");
+                append_line(&root.join(".rigger/instructions/README.md"), "A note.");
                 std::fs::write(root.join("notes.txt"), "Notes.\n").unwrap();
             })],
         ),
@@ -15592,13 +15585,9 @@ fn a_start_refuses_an_uncommitted_definition_edit() {
         for (n, start) in starts.iter().enumerate() {
             let what = format!("{row}, start {}", n + 1);
             (start.before)(root, &tree);
-            let commit = |rev: &str| {
-                let commit = format!("{rev}^{{commit}}");
-                git_answer(root, &["rev-parse", "--verify", "-q", &commit])
-            };
             let item = start
                 .item
-                .map(|rev| commit(rev).expect("the row's revision resolves"));
+                .map(|rev| commit_of(root, rev).expect("the row's revision resolves"));
             let mut args: Vec<String> = start.args.iter().map(|arg| arg.to_string()).collect();
             if start.args.last() == Some(&"--adopt") {
                 args.push(common::cli::current_run_id_of(root).expect("a start began a run"));
