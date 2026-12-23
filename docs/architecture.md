@@ -225,9 +225,9 @@ checkout's workflow still gives every start the event store, the scratch root
 (`defaults.workdir`, and a start refuses an item whose own differs), the critic and ceiling a new
 run is held to, the code store's extractors, and the stages whose uncommitted unit trees the
 start's sweeps keep beside those of the item's stages. A start refuses, making no item, while the
-main checkout holds an uncommitted edit of a definition file (the workflow, an agent, an
-instruction or a helper copy) that the commit its item starts from lacks, naming the file and
-that commit.
+main checkout holds an uncommitted edit, one git's status lists, of a definition file (the
+workflow, an agent, an instruction or a helper copy) that the commit its item starts from lacks,
+naming the file and that commit.
 
 ### 3.2 The workflow YAML: `.rigger/workflow.yml`
 
