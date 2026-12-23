@@ -238,7 +238,37 @@ pub fn loose_object(root: &Path, id: &str) -> std::path::PathBuf {
     path
 }
 
-/// Commit the definitions the repository at `root` holds.
+/// The definitions a run reads from its item's tree, relative to a project root.
+const DEFINITIONS: [&str; 3] = [
+    ".rigger/workflow.yml",
+    ".rigger/agents",
+    ".rigger/instructions",
+];
+
+/// Commit the [`DEFINITIONS`] of the repository at `root` (which must hold a commit), so an item
+/// cut from its `HEAD` holds them: each one `root` holds or its index tracks is staged, ignored
+/// files and removals included, and they are committed alone, leaving every other path as it is.
+/// Nothing is committed when they hold no change.
 pub fn commit_definitions(root: impl AsRef<Path>) {
-    let _ = root.as_ref();
+    let root = root.as_ref();
+    let listed = |path: &str| !git_out(root, &["ls-files", "--", path]).is_empty();
+    let staged: Vec<&str> = DEFINITIONS
+        .into_iter()
+        .filter(|path| root.join(path).exists() || listed(path))
+        .collect();
+    // `git add` or `git commit` handed no path would take the whole tree, hence the two guards.
+    if !staged.is_empty() {
+        git_ok(root, &[&["add", "-f", "-A", "--"][..], &staged].concat());
+    }
+    // A commit refuses a path git holds nothing under (an empty directory).
+    let held: Vec<&str> = DEFINITIONS
+        .into_iter()
+        .filter(|path| listed(path) || git_answer(root, &["ls-tree", "HEAD", "--", path]).is_some())
+        .collect();
+    let diff = [&["diff", "--cached", "--quiet", "--"][..], &held].concat();
+    if held.is_empty() || run_git(root, &diff).status.success() {
+        return;
+    }
+    let commit = [&["commit", "-q", "-m", "definitions", "--"][..], &held].concat();
+    git_ok_with_identity(root, &commit);
 }
