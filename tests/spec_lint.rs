@@ -1973,7 +1973,7 @@ fn spec_lint_self_clean_over_the_committed_corpus() {
          specs/99 (its criteria 2 and 4)"
     );
     assert_eq!(
-        f1_total, 211,
+        f1_total, 210,
         "F1 ownership's corpus-wide total is pinned to sdet's round-5 independently \
          cross-checked count (194), minus the 3 hits removed by giving specs/66's own \
          criteria 4/5/6 an OWNS sentence (`u66c3-self-clean-ownership-gap-fix`, required by \
@@ -2024,7 +2024,7 @@ fn spec_lint_self_clean_over_the_committed_corpus() {
          an OWNS sentence, reviewed \
          directly against the advisory text, not a heuristic regression; a changed total means \
          either a real spec edit (update this pin after reviewing the new/removed hits) \
-         or a regression in the heuristic, minus 1 hit removed by the redraft of specs/99 (its criterion 6 is gone)"
+         or a regression in the heuristic, minus 1 hit removed by the redraft of specs/99 (its criterion 6 is gone), minus 1 net once specs/95 is redrafted and specs/173, 174 and 183 to 187 are added"
     );
     assert_eq!(
         shape_total, 228,
