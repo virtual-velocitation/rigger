@@ -36979,14 +36979,17 @@ fn commit_definitions_commits_the_definitions_and_nothing_else() {
     let rows = [
         Row {
             name: "the three definitions, an excluded directory among them",
+            // Laid out by the names production reads, so the helper's literals hold to them.
             lay_out: |root| {
+                use rigger::config::{INSTRUCTIONS_DIR, RIGGER_DIR, WORKFLOW_FILE};
+                let rigger_dir = root.join(RIGGER_DIR);
                 for path in [
-                    ".rigger/workflow.yml",
-                    ".rigger/agents/worker.md",
-                    ".rigger/instructions/rules.md",
-                    "notes.txt",
+                    rigger_dir.join(WORKFLOW_FILE),
+                    rigger_dir.join("agents/worker.md"),
+                    rigger_dir.join(INSTRUCTIONS_DIR).join("rules.md"),
+                    root.join("notes.txt"),
                 ] {
-                    write_file(&root.join(path), b"a\n");
+                    write_file(&path, b"a\n");
                 }
                 write_file(&root.join(".git/info/exclude"), b".rigger/agents/\n");
             },
