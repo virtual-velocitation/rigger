@@ -1875,7 +1875,6 @@ fn only_the_callers_and_the_kept_readers_name_run_branch() {
                 "src/cli/observe.rs:cmd_watch",
                 "src/cli/observe.rs:status_over",
                 "src/cli/dashboard.rs:cmd_dash",
-                "src/cli/hygiene.rs:close_landed_units",
             ],
             &run_branch_sites(&repo_root())
         ),

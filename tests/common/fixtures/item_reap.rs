@@ -1,5 +1,6 @@
 //! Item fixtures (specs 163 and 164): the directory an item's tree lies in, the run `rigger reset
-//! --runs` judges an item by, and the lines it gives when it deletes one and when it keeps one.
+//! --runs` judges an item by, the line its close gives for a unit landed on one, and the lines it
+//! gives when it deletes one and when it keeps one.
 
 use std::path::{Path, PathBuf};
 
@@ -39,6 +40,15 @@ pub fn item_run(run: &str, spec: &str, base: &str, done: bool) -> Vec<Event> {
                 .map(|(t, body)| ev(t, body)),
         )
         .collect()
+}
+
+/// The line `rigger reset --runs` prints for closing unit `unit` of run `r1`, whose branch tip
+/// `tip` is landed on the run's item `item`, before whatever it adds about the fold.
+pub fn closed_unit_line(unit: &str, tip: &str, item: &str) -> String {
+    format!(
+        "reset --runs: closed unit {unit:?} of run r1: no driver is alive and its branch tip {tip} \
+         is landed on {item}, so its UnitIntegrated is recorded (by operator)"
+    )
 }
 
 /// The whole line the reap gives when it deletes `item` at its judged `tip`.
