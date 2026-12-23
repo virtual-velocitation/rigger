@@ -1859,9 +1859,9 @@ fn run_branch_sites(root: &Path) -> BTreeSet<String> {
 }
 
 /// Spec 156, ONLY THE CALLERS AND THE KEPT READERS NAME RUN_BRANCH: under `src/` the constant is
-/// named only at its definition, by the callers that hand it to the readers, by the readers
-/// kept on the current run and by the start's refusal while the shared branch still exists
-/// (spec 164: `run_cli` names it nowhere). The audit reads the name only: a reader reaching the
+/// named only at its definition, by the callers that hand it to the readers and by the start's
+/// refusal while the shared branch still exists (spec 164: `run_cli` names it nowhere; spec 166:
+/// no reader is kept on it). The audit reads the name only: a reader reaching the
 /// branch through another name or spelling `"rigger-run"` is no site, and a site is a
 /// `file:item`, so another top-level item of `src/cli/mod.rs` naming the constant folds into its
 /// definition's `<top level>`.
