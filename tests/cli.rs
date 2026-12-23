@@ -14985,6 +14985,9 @@ struct ItemStart {
 /// it refuses the item's tree off the item (spec 165), on another branch or detached, in git's own
 /// words for where that tree's `HEAD` stands, leaving every branch, every tree and the desk as it
 /// found them, but for the item it cut again when that was deleted while its tree stood detached.
+/// And it refuses to adopt a run whose recorded spec names another item (spec 165), adopting before
+/// it makes any item, and else before the definition pin, naming the item and tree it leaves; a
+/// spec moved with its stem kept names the same item, so its run is adopted.
 #[test]
 fn a_start_drives_its_run_in_the_items_tree() {
     use ItemStartEnds::{AtTheGrounder, AtTheGrounderSaying, Lands, Refused, RefusedThenGitSays};
@@ -15103,7 +15106,31 @@ fn a_start_drives_its_run_in_the_items_tree() {
              tree, or where the item is checked out) and retry: {why}"
         )
     }
-    let rows: [(&str, bool, &[ItemStart]); 21] = [
+    /// The desk's spec moved from `from` to `to`, its text kept.
+    fn move_the_spec(desk: &ItemDesk, from: &str, to: &str) {
+        let to = desk.root().join(to);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::rename(desk.root().join(from), to).unwrap();
+    }
+    /// [`FOO_SPEC`] moved to another directory, its stem kept.
+    const MOVED_SPEC: &str = "moved/foo.md";
+    /// [`FOO_SPEC`] renamed.
+    const BAR_SPEC: &str = "specs/bar.md";
+    /// The item of [`BAR_SPEC`].
+    const BAR_ITEM: &str = "rigger/item/bar";
+    /// The refusal of a start of [`BAR_SPEC`] that would adopt the run of [`FOO_SPEC`], naming the
+    /// item and tree the start leaves.
+    fn on_another_item(desk: &ItemDesk) -> String {
+        let (run, tip, tree) = (desk.run(), desk.commit("origin/main"), desk.tree(BAR_ITEM));
+        format!(
+            "run {run} drives the item {FOO_ITEM:?}, not the item {BAR_ITEM:?} this start drives, \
+             so it refuses and did not adopt the run; start the run with its spec at the path the \
+             run recorded. The item {BAR_ITEM:?} is at {tip}, in its tree {tree}: once nothing \
+             there is wanted, `git worktree remove {tree}` then `git branch -D {BAR_ITEM}` remove \
+             them, and `git branch {BAR_ITEM} {tip}` restores the item"
+        )
+    }
+    let rows: [(&str, bool, &[ItemStart]); 23] = [
         (
             "(1) a --fresh run lands its unit on the item, the desk as before",
             true,
@@ -15512,6 +15539,65 @@ fn a_start_drives_its_run_in_the_items_tree() {
                         )
                     }),
                     leaves: |desk, before| before.with_item(FOO_ITEM, &desk.commit("origin/main")),
+                },
+            ],
+        ),
+        (
+            "(22) a relaunch handed its spec moved to another directory, its item the same",
+            false,
+            &[
+                first,
+                ItemStart {
+                    before: |desk| move_the_spec(desk, FOO_SPEC, MOVED_SPEC),
+                    args: |desk| args(&["run", "--adopt", &desk.run(), MOVED_SPEC]),
+                    ends: AtTheGrounder,
+                    leaves: adopted,
+                },
+                ItemStart {
+                    before: nothing,
+                    args: |_| args(&["run", MOVED_SPEC]),
+                    ends: AtTheGrounder,
+                    leaves: adopted,
+                },
+            ],
+        ),
+        (
+            "(23) a relaunch handed its spec renamed: adopting, not adopting, and not adopting \
+             with a drifted definition to rebase",
+            false,
+            &[
+                first,
+                ItemStart {
+                    before: |desk| move_the_spec(desk, FOO_SPEC, BAR_SPEC),
+                    args: |desk| args(&["run", "--adopt", &desk.run(), BAR_SPEC]),
+                    ends: Refused(|desk| {
+                        let run = desk.run();
+                        format!(
+                            "rigger run: --adopt {run}: run {run} drives the item {FOO_ITEM:?}, \
+                             not the item {BAR_ITEM:?} this start drives, so it refuses and \
+                             changed nothing; start the run with its spec at the path the run \
+                             recorded"
+                        )
+                    }),
+                    leaves: unchanged,
+                },
+                ItemStart {
+                    before: nothing,
+                    args: |_| args(&["run", BAR_SPEC]),
+                    ends: Refused(on_another_item),
+                    leaves: |desk, before| {
+                        before.with_item_in_its_tree(desk, BAR_ITEM, &desk.commit("origin/main"))
+                    },
+                },
+                ItemStart {
+                    before: |desk| {
+                        let worker = desk.root().join(".rigger/agents/worker.md");
+                        let text = std::fs::read_to_string(&worker).unwrap();
+                        std::fs::write(&worker, format!("{text}Drifted.\n")).unwrap();
+                    },
+                    args: |_| args(&["run", "--rebase-definition", BAR_SPEC]),
+                    ends: Refused(on_another_item),
+                    leaves: unchanged,
                 },
             ],
         ),
