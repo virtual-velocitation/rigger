@@ -324,9 +324,9 @@ keeps them open and is named with its remedy,\n                              \
 `rigger result <id>`. The item is checked out in its tree\n                              \
 under the scratch root, which `git worktree list` names,\n                              \
 where a hand landing merges the unit without squashing\n                              \
-(`git -C <item tree> merge rigger/u/<unit-id>`). It prints\n                              \
-and removes what a session's keeper left running\n                              \
-(`.rigger/keeper.out`).\n                              \
+(`git -C <item tree> merge rigger/u/<unit-id>`). The\n                              \
+reset prints and removes what a session's keeper left\n                              \
+running (`.rigger/keeper.out`).\n                              \
 With no driver alive, on the embedded store, it moves\n                              \
 the log's episodic rows of every run before the current\n                              \
 one to .rigger/episodes.db and reclaims the space they\n                              \

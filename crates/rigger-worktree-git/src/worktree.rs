@@ -1804,13 +1804,14 @@ pub fn delete_branch_at(repo: &str, branch: &str, tip: &str) -> Result<(), Error
     }
 }
 
-/// The tip of local branch `branch` when its work is LANDED on `run_branch`: the tip is an
-/// ancestor of `run_branch` AND differs from the commit the branch was created at (the oldest
+/// The tip of local branch `branch` when its work is LANDED on `onto`, a revision read as it is
+/// handed (a branch as `refs/heads/<name>`, so no tag of its name answers for it): the tip is an
+/// ancestor of `onto` AND differs from the commit the branch was created at (the oldest
 /// entry of its reflog), so a branch that never moved - trivially an ancestor of the branch it
 /// was cut from - never reads as landed. `None` whenever either fact cannot be established (no
 /// such branch, no reflog), failing closed: `rigger reset --runs` records a unit's terminal
 /// event on this answer, and an unprovable landing must leave the unit open.
-pub fn landed_branch_tip(repo: &str, branch: &str, run_branch: &str) -> Option<String> {
+pub fn landed_branch_tip(repo: &str, branch: &str, onto: &str) -> Option<String> {
     let tip = branch_tip(repo, branch).ok()?;
     let reflog = run_git(
         repo,
@@ -1823,7 +1824,7 @@ pub fn landed_branch_tip(repo: &str, branch: &str, run_branch: &str) -> Option<S
     )
     .ok()?;
     let created = reflog.lines().map(str::trim).rfind(|l| !l.is_empty())?;
-    let landed = created != tip && is_ancestor(repo, &tip, run_branch);
+    let landed = created != tip && is_ancestor(repo, &tip, onto);
     landed.then_some(tip)
 }
 

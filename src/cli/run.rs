@@ -1560,9 +1560,9 @@ fn sweep_terminal_at_start(
 /// lifecycle before the first branch is judged, and the last-run read (every run's events but
 /// perception, with the episodes `rigger reset --runs` moved beside the log at `db` merged back,
 /// [`with_archived_episodes`] under `selection`) when a branch first reaches the arm that reads
-/// it, so a start with no such branch reads no more than `read_run` does. Best-effort: a failure
-/// warns and never blocks the run. `say` takes every line this sweep gives, in the order it
-/// gives them: the trees it keeps, its summary and its branch decisions.
+/// it, so a start with no unheld unit branch reads no more than `read_run` does. Best-effort: a
+/// failure warns and never blocks the run. `say` takes every line this sweep gives, in the order
+/// it gives them: the trees it keeps, its summary and its branch decisions.
 fn reclaim_orphans_at_start(
     repo: &str,
     root: &str,
