@@ -14951,6 +14951,9 @@ enum ItemStartEnds {
     AtTheGrounderSaying(fn(&ItemDesk) -> String),
     /// It fails, its stderr ending with this error and the newline after it, byte for byte.
     Refused(fn(&ItemDesk) -> String),
+    /// It is refused as [`Self::Refused`] says, by the second; the first is the one line about
+    /// `--base` its stderr holds, whole.
+    RefusedSaying(fn(&ItemDesk) -> String, fn(&ItemDesk) -> String),
     /// It fails, the last error of its stderr starting with this one; what follows is git's own
     /// words, which differ between git versions.
     RefusedThenGitSays(fn(&ItemDesk) -> String),
@@ -14984,13 +14987,16 @@ struct ItemStart {
 /// its item from the desk's `HEAD` or from that base, or reuse it, adopting or not. Not adopting,
 /// it refuses the item's tree off the item (spec 165), on another branch or detached, in git's own
 /// words for where that tree's `HEAD` stands, leaving every branch, every tree and the desk as it
-/// found them, but for the item it cut again when that was deleted while its tree stood detached.
+/// found them, but for the item it cut again when that was deleted while its tree stood detached,
+/// first saying so when it cut it from the desk's `HEAD`.
 /// And it refuses to adopt a run whose recorded spec names another item (spec 165), adopting before
 /// it makes any item, and else before the definition pin, naming the item and tree it leaves; a
 /// spec moved with its stem kept names the same item, so its run is adopted.
 #[test]
 fn a_start_drives_its_run_in_the_items_tree() {
-    use ItemStartEnds::{AtTheGrounder, AtTheGrounderSaying, Lands, Refused, RefusedThenGitSays};
+    use ItemStartEnds::{
+        AtTheGrounder, AtTheGrounderSaying, Lands, Refused, RefusedSaying, RefusedThenGitSays,
+    };
     fn args(args: &[&str]) -> Vec<String> {
         args.iter().map(|arg| arg.to_string()).collect()
     }
@@ -15097,6 +15103,19 @@ fn a_start_drives_its_run_in_the_items_tree() {
     fn detach_the_tree(desk: &ItemDesk) {
         in_the_tree(desk, &["commit", "--allow-empty", "-q", "-m", "unlanded"]);
         in_the_tree(desk, &["switch", "-q", "--detach"]);
+    }
+    /// What a start handed the base `nosuch`, which does not resolve, says as it cuts its item.
+    fn cut_from_the_desks_head(_: &ItemDesk) -> String {
+        format!(
+            "rigger run: base \"nosuch\" did not resolve, so the item {FOO_ITEM:?} was anchored on \
+             the current HEAD instead (unit isolation is intact, but not anchored on \"nosuch\"). \
+             Fetch the base or pass an existing ref as --base to anchor there."
+        )
+    }
+    /// The refusal of a start that cut [`FOO_ITEM`] again under its detached tree.
+    fn off_the_item_cut_again(desk: &ItemDesk) -> String {
+        let changed = format!("changed no item tree, but cut the item {FOO_ITEM:?} again");
+        off_the_item(desk, "rigger run", &detached(desk), &changed)
     }
     /// The anchor's refusal of a start whose item or tree it could not prepare for `why`.
     fn unprepared(why: &str) -> String {
@@ -15350,13 +15369,7 @@ fn a_start_drives_its_run_in_the_items_tree() {
             &[ItemStart {
                 before: nothing,
                 args: |_| args(&["run", FOO_SPEC, "--base", "nosuch"]),
-                ends: AtTheGrounderSaying(|_| {
-                    "rigger run: base \"nosuch\" did not resolve, so the item \
-                     \"rigger/item/foo\" was anchored on the current HEAD instead (unit \
-                     isolation is intact, but not anchored on \"nosuch\"). Fetch the base or \
-                     pass an existing ref as --base to anchor there."
-                        .to_string()
-                }),
+                ends: AtTheGrounderSaying(cut_from_the_desks_head),
                 leaves: |desk, before| {
                     before
                         .with_item_in_its_tree(desk, FOO_ITEM, &desk.commit("HEAD"))
@@ -15520,7 +15533,8 @@ fn a_start_drives_its_run_in_the_items_tree() {
             ],
         ),
         (
-            "(21) a second start with the item's tree detached and the item then deleted",
+            "(21) a second start with the item's tree detached and the item then deleted, its base \
+             resolving or not",
             false,
             &[
                 first,
@@ -15530,15 +15544,14 @@ fn a_start_drives_its_run_in_the_items_tree() {
                         desk.git(&["branch", "-q", "-D", FOO_ITEM]);
                     },
                     args: start,
-                    ends: Refused(|desk| {
-                        off_the_item(
-                            desk,
-                            "rigger run",
-                            &detached(desk),
-                            &format!("changed no item tree, but cut the item {FOO_ITEM:?} again"),
-                        )
-                    }),
+                    ends: Refused(off_the_item_cut_again),
                     leaves: |desk, before| before.with_item(FOO_ITEM, &desk.commit("origin/main")),
+                },
+                ItemStart {
+                    before: |desk| drop(desk.git(&["branch", "-q", "-D", FOO_ITEM])),
+                    args: |_| args(&["run", FOO_SPEC, "--base", "nosuch"]),
+                    ends: RefusedSaying(cut_from_the_desks_head, off_the_item_cut_again),
+                    leaves: |desk, before| before.with_item(FOO_ITEM, &desk.commit("HEAD")),
                 },
             ],
         ),
@@ -15661,7 +15674,14 @@ fn a_start_drives_its_run_in_the_items_tree() {
                          stderr: {err}"
                     );
                 }
-                Refused(error) => {
+                Refused(error) | RefusedSaying(_, error) => {
+                    if let RefusedSaying(line, _) = start.ends {
+                        assert_eq!(
+                            common::cli::lines_where(&err, |line| line.contains("--base")),
+                            [line(&desk)],
+                            "{what}: the one line about the base; stderr: {err}"
+                        );
+                    }
                     let error = format!("{}\n", common::cli::refusal_line(&error(&desk)));
                     let ended: Vec<&str> = err.split('\n').collect();
                     let ended =
