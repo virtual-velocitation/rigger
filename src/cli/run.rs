@@ -2448,6 +2448,43 @@ mod tests {
         assert_eq!(got, want, "rigger result {args:?}");
     }
 
+    /// THE DRIFT LINE: a start whose definition differs from its run's pin halts naming both
+    /// hashes and `--rebase-definition`; in a repository it also names the item's tree the run
+    /// reads its definition from and says an edit reaches it once committed onto the item, and
+    /// with no repository, where the run reads the project's own files, it names no tree.
+    #[test]
+    fn a_drifted_start_names_the_tree_its_run_reads_its_definition_from() {
+        let rows = [
+            ("", String::new()),
+            (
+                "/scratch/tree",
+                " The run reads its definition from its item's tree /scratch/tree, where an edit \
+                 reaches it once committed onto the item."
+                    .to_string(),
+            ),
+        ];
+        for (tree, read_from) in rows {
+            let store = Store::open(":memory:").unwrap();
+            let criteria = ["c".to_string()];
+            let run = runscope_store::start_fresh(&store, &criteria, "old", "", "", "").unwrap();
+            let halted =
+                enforce_definition_pin(&store, &criteria, "new", &RunArgs::default(), "", "", tree)
+                    .unwrap_err()
+                    .to_string();
+            assert_eq!(
+                halted,
+                format!(
+                    "definition drift - the workflow/agent definition the run reads (hash new) \
+                     differs from the hash run {run} pinned at start (old).{read_from} A live run \
+                     pins its definition so replay semantics cannot silently change \
+                     mid-campaign. Re-run with --rebase-definition to record the supersession \
+                     (old -> new) and continue, or restore the definition to match the pin."
+                ),
+                "tree {tree:?}"
+            );
+        }
+    }
+
     rigger::test_cases! {
         parse_result_takes_an_id_and_an_optional_output_arg: assert_parsed_result(
             &["u/implementer#0", "the diff"],
@@ -2962,11 +2999,11 @@ mod tests {
         let store = Store::open(":memory:").unwrap();
         let workflow = config::Workflow::default();
         let log = root.join("events.db");
-        sweep_terminal_at_start(repo, RUN_BRANCH, repo, &workflow, &store);
+        sweep_terminal_at_start(repo, RUN_BRANCH, repo, &[&workflow], &store);
         reclaim_orphans_at_start(
             repo,
             repo,
-            &workflow,
+            &[&workflow],
             &store,
             log.to_str().unwrap(),
             &StoreSelection::Sqlite,
@@ -3009,7 +3046,7 @@ mod tests {
         reclaim_orphans_at_start(
             repo,
             repo,
-            &config::Workflow::default(),
+            &[&config::Workflow::default()],
             &store,
             log.to_str().unwrap(),
             &StoreSelection::Sqlite,
@@ -3496,7 +3533,7 @@ mod tests {
             reclaim_orphans_at_start(
                 repo,
                 repo,
-                &workflow,
+                &[&workflow],
                 &counted,
                 log.to_str().unwrap(),
                 &StoreSelection::Sqlite,

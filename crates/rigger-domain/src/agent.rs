@@ -818,8 +818,9 @@ mod tests {
 
     const RETRIES: &str = "none, the run retries by itself";
     const LOGIN: &str = "run claude auth login";
-    const MODEL: &str = "fix the agent's configured model, restart rigger run with \
-                         --rebase-definition, then run rigger release";
+    const MODEL: &str = "fix the agent's configured model in the run's item tree and commit it \
+                         onto the item, restart rigger run with --rebase-definition, then run \
+                         rigger release";
 
     /// THE CLASS AN ERROR CARRIES: the class [`no_result_error`] bracketed at the head of the
     /// error, a name no binary knows reading as `unknown` as [`AgentFailure::from_category`] has

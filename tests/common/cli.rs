@@ -1649,6 +1649,13 @@ pub fn run_payloads(root: &Path, type_: &str) -> Vec<serde_json::Value> {
         .collect()
 }
 
+/// The definition the checkout at `repo` holds for the project at `project`, hashed as a launch
+/// of the run hashes it.
+pub fn definition_of(repo: &Path, project: &Path) -> String {
+    let helpers = rigger::hooks::resolved_helpers(repo).unwrap();
+    rigger::config_store::definition_hash(project.to_str().unwrap(), &helpers).unwrap()
+}
+
 /// Write the `nodes` row `id` of graph kind `kind` under `project` straight into the graph store
 /// `conn` holds open, its `attrs` the JSON object text given, else NULL: a row no fold writes
 /// (a nameless node at a line, an older store's node).
