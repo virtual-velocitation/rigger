@@ -13518,6 +13518,278 @@ mod tests {
         }
     }
 
+    /// Whether this process's effective user is uid 0, who reads a file or a directory whatever
+    /// its mode: the owner of a file this process makes is its effective user.
+    #[cfg(unix)]
+    fn effective_user_is_root() -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let made = tempfile::NamedTempFile::new().unwrap();
+        made.as_file().metadata().unwrap().uid() == 0
+    }
+
+    /// What a row of [`uncommitted_files_lists_each_path_once_with_its_blob_or_fails`] expects.
+    #[derive(Clone, Copy)]
+    enum Uncommitted {
+        /// Each listed path in git's order, whether it is `untracked`, and its blob: the object
+        /// the revision names, which the row's repository commits, or none.
+        Lists(&'static [(&'static str, bool, Option<&'static str>)]),
+        /// An error, these its words below the line naming the read and the tree.
+        Fails(&'static str),
+    }
+
+    /// THE UNCOMMITTED FILES OF A TREE (spec 171): [`uncommitted_files`] lists each path git's
+    /// status names under the pathspecs once, in git's order, an untracked or ignored one
+    /// `untracked`, with the blob id git would store for the file standing there, through
+    /// `core.autocrlf`, or none where no file stands. Rename and copy detection is off whatever
+    /// `status.renames` says, so a rename lists its source and its destination and a copy its
+    /// destination. A read it cannot vouch for is an error naming what failed, never a listing: a
+    /// warning beside git's records, a link, a file git cannot hash, a path that is not UTF-8.
+    #[test]
+    fn uncommitted_files_lists_each_path_once_with_its_blob_or_fails() {
+        use Uncommitted::{Fails, Lists};
+        const UNDER_D: &[&str] = &[":(glob)d/*.md"];
+        // Each row: its name, what it does to the seeded tree, answering a path it took all
+        // access to away from, the pathspecs it reads, and what the read answers.
+        type Row = (
+            &'static str,
+            fn(&std::path::Path) -> Option<std::path::PathBuf>,
+            &'static [&'static str],
+            Uncommitted,
+        );
+        let rows: &[Row] = &[
+            ("a clean tree", |_| None, UNDER_D, Lists(&[])),
+            (
+                "a modified, a staged, an untracked and an ignored file",
+                |root| {
+                    std::fs::write(root.join("d/a.md"), "one edited\n").unwrap();
+                    std::fs::write(root.join("d/b.md"), "two staged\n").unwrap();
+                    run_git(root.to_str().unwrap(), &["add", "d/b.md"]).unwrap();
+                    std::fs::write(root.join("d/new.md"), "new\n").unwrap();
+                    std::fs::write(root.join("d/ignored.md"), "ignored\n").unwrap();
+                    std::fs::write(root.join(".git/info/exclude"), "d/ignored.md\n").unwrap();
+                    None
+                },
+                UNDER_D,
+                Lists(&[
+                    ("d/a.md", false, Some("HEAD:twin/edited.md")),
+                    ("d/b.md", false, Some("HEAD:twin/staged.md")),
+                    ("d/new.md", true, Some("HEAD:twin/new.md")),
+                    ("d/ignored.md", true, Some("HEAD:twin/ignored.md")),
+                ]),
+            ),
+            (
+                "a deleted tracked file, the one path listed",
+                |root| {
+                    std::fs::remove_file(root.join("d/gone.md")).unwrap();
+                    None
+                },
+                UNDER_D,
+                Lists(&[("d/gone.md", false, None)]),
+            ),
+            (
+                "a staged git mv",
+                |root| {
+                    run_git(root.to_str().unwrap(), &["mv", "d/c.md", "d/moved.md"]).unwrap();
+                    None
+                },
+                UNDER_D,
+                Lists(&[
+                    ("d/c.md", false, None),
+                    ("d/moved.md", false, Some("HEAD:d/c.md")),
+                ]),
+            ),
+            (
+                "a staged copy of an unchanged file under status.renames=copies",
+                |root| {
+                    let dir = root.to_str().unwrap();
+                    run_git(dir, &["config", "status.renames", "copies"]).unwrap();
+                    std::fs::copy(root.join("d/a.md"), root.join("d/copy.md")).unwrap();
+                    run_git(dir, &["add", "d/copy.md"]).unwrap();
+                    None
+                },
+                UNDER_D,
+                Lists(&[("d/copy.md", false, Some("HEAD:d/a.md"))]),
+            ),
+            // The one state git's status reports a copy in: its source is staged modified too.
+            (
+                "a staged copy of a file staged modified under status.renames=copies",
+                |root| {
+                    let dir = root.to_str().unwrap();
+                    run_git(dir, &["config", "status.renames", "copies"]).unwrap();
+                    std::fs::copy(root.join("d/a.md"), root.join("d/copy.md")).unwrap();
+                    std::fs::write(root.join("d/a.md"), "one edited\n").unwrap();
+                    run_git(dir, &["add", "d/a.md", "d/copy.md"]).unwrap();
+                    None
+                },
+                UNDER_D,
+                Lists(&[
+                    ("d/a.md", false, Some("HEAD:twin/edited.md")),
+                    ("d/copy.md", false, Some("HEAD:d/a.md")),
+                ]),
+            ),
+            (
+                "an edited file outside the pathspecs, and one a directory below them",
+                |root| {
+                    std::fs::write(root.join("out.md"), "out edited\n").unwrap();
+                    std::fs::create_dir(root.join("d/sub")).unwrap();
+                    std::fs::write(root.join("d/sub/x.md"), "new\n").unwrap();
+                    None
+                },
+                UNDER_D,
+                Lists(&[]),
+            ),
+            // git's status gives the path two records, `D ` and `??`.
+            (
+                "a file removed from the index and still in the tree",
+                |root| {
+                    run_git(root.to_str().unwrap(), &["rm", "-q", "--cached", "d/a.md"]).unwrap();
+                    None
+                },
+                UNDER_D,
+                Lists(&[("d/a.md", false, Some("HEAD:d/a.md"))]),
+            ),
+            (
+                "a tracked file whose directory became a file",
+                |root| {
+                    std::fs::remove_dir_all(root.join("e")).unwrap();
+                    std::fs::write(root.join("e"), "no directory\n").unwrap();
+                    None
+                },
+                &["e/only.md"],
+                Lists(&[("e/only.md", false, None)]),
+            ),
+            (
+                "an untracked CRLF file under core.autocrlf=true",
+                |root| {
+                    run_git(root.to_str().unwrap(), &["config", "core.autocrlf", "true"]).unwrap();
+                    std::fs::write(root.join("d/crlf.md"), "lf one\r\nlf two\r\n").unwrap();
+                    None
+                },
+                UNDER_D,
+                Lists(&[("d/crlf.md", true, Some("HEAD:twin/lf.md"))]),
+            ),
+            (
+                "one glob over an absent directory alone",
+                |_| None,
+                &[":(glob)d/absent/*.md"],
+                Fails("warning: could not open directory 'd/absent/': No such file or directory"),
+            ),
+            #[cfg(unix)]
+            (
+                "an untracked link to a file",
+                |root| {
+                    std::os::unix::fs::symlink("../notes.txt", root.join("d/link.md")).unwrap();
+                    None
+                },
+                UNDER_D,
+                Fails("d/link.md is a symbolic link"),
+            ),
+            #[cfg(unix)]
+            (
+                "an untracked dangling link",
+                |root| {
+                    std::os::unix::fs::symlink("nowhere", root.join("d/dangling.md")).unwrap();
+                    None
+                },
+                UNDER_D,
+                Fails("d/dangling.md is a symbolic link"),
+            ),
+            // Linux alone holds any bytes in a file name.
+            #[cfg(target_os = "linux")]
+            (
+                "an untracked file whose name is not UTF-8",
+                |root| {
+                    use std::os::unix::ffi::OsStrExt;
+                    let name = std::ffi::OsStr::from_bytes(b"\xff.md");
+                    std::fs::write(root.join("d").join(name), "new\n").unwrap();
+                    None
+                },
+                UNDER_D,
+                Fails("git lists the path d/\u{fffd}.md, which is not UTF-8"),
+            ),
+        ];
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut rows = rows.to_vec();
+        // uid 0 reads through a mode that grants nothing, so neither read fails for it.
+        #[cfg(unix)]
+        if !effective_user_is_root() {
+            let denied: [Row; 2] = [
+                (
+                    "an unreadable directory under a pathspec",
+                    |root| unreadable(&root.join("sealed")),
+                    &[":(glob)sealed/*.md"],
+                    Fails("warning: could not open directory 'sealed/': Permission denied"),
+                ),
+                (
+                    "a modified tracked file with mode 000",
+                    |root| {
+                        std::fs::write(root.join("d/a.md"), "one edited\n").unwrap();
+                        unreadable(&root.join("d/a.md"))
+                    },
+                    UNDER_D,
+                    Fails(
+                        "git hash-object -- d/a.md failed\n\
+                         fatal: could not open 'd/a.md' for reading: Permission denied",
+                    ),
+                ),
+            ];
+            rows.extend(denied);
+        }
+        for (row, plant, pathspecs, want) in rows {
+            let repo = init_repo();
+            let root = repo.path();
+            let dir = root.to_str().unwrap();
+            for (file, text) in [
+                ("d/a.md", "one\n"),
+                ("d/b.md", "two\n"),
+                ("d/c.md", "three\n"),
+                ("d/gone.md", "gone\n"),
+                ("d/kept.md", "kept\n"),
+                ("e/only.md", "only\n"),
+                ("twin/edited.md", "one edited\n"),
+                ("twin/staged.md", "two staged\n"),
+                ("twin/new.md", "new\n"),
+                ("twin/ignored.md", "ignored\n"),
+                ("twin/lf.md", "lf one\nlf two\n"),
+                ("out.md", "out\n"),
+                ("notes.txt", "notes\n"),
+            ] {
+                std::fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+                std::fs::write(root.join(file), text).unwrap();
+            }
+            git_commit_all(root, "seed");
+            // Left untracked: git lists nothing of a directory it cannot open.
+            std::fs::create_dir(root.join("sealed")).unwrap();
+            std::fs::write(root.join("sealed/x.md"), "new\n").unwrap();
+            let sealed = plant(root);
+
+            let listed = uncommitted_files(dir, pathspecs);
+            if let Some(sealed) = sealed {
+                full_access(&sealed);
+            }
+
+            let listed = listed
+                .map(|files| {
+                    let fields = |file: UncommittedFile| (file.path, file.untracked, file.blob);
+                    files.into_iter().map(fields).collect::<Vec<_>>()
+                })
+                .map_err(|e| e.0);
+            let want = match want {
+                Lists(files) => Ok(files
+                    .iter()
+                    .map(|(path, untracked, blob)| {
+                        let id = |rev| git(dir, &["rev-parse", rev]).unwrap().trim().to_string();
+                        (path.to_string(), *untracked, blob.map(id))
+                    })
+                    .collect()),
+                Fails(what) => Err(format!(
+                    "reading the uncommitted files of {dir} failed\n{what}"
+                )),
+            };
+            assert_eq!(listed, want, "{row}");
+        }
+    }
+
     /// A LINK AT A WORKTREE'S PATH IS REMOVED AS A LINK: making or discarding a worktree at a path
     /// a symlink occupies decides by the path's own metadata, never by following the link. A
     /// dangling link is cleared like any leftover; a link to a directory or to another registered

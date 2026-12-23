@@ -14624,6 +14624,10 @@ enum ItemConfigStartEnds {
     Unloadable,
     /// It gets past its run start and stops at the grounder ([`assert_stopped_at_the_grounder`]).
     AtTheGrounder,
+    /// It fails on the main checkout's uncommitted edit of its workflow (spec 171), before it
+    /// makes an item or a tree, its stderr ending with the refusal naming that file and the
+    /// commit its item starts from ([`uncommitted_definition_refusal`]).
+    OnTheDesksEdit(StartsFrom),
 }
 
 /// One `rigger run` of a row of
@@ -14662,13 +14666,19 @@ fn item_config_tree(root: &Path, dirs: &Path, workdir: &str) -> PathBuf {
 /// [`REVIEWLESS_GIT_UNIT_WORKFLOW`] stopping at the grounder, its `defaults.workdir` the
 /// directory `workdir` under `dirs`.
 fn name_the_workdir(root: &Path, dirs: &Path, workdir: &str) {
+    write_the_stopping_scaffold(root);
+    declare_default(root, &workdir_line(dirs, workdir));
+}
+
+/// Write the checkout `root`'s `.rigger` as [`REVIEWLESS_GIT_UNIT_WORKFLOW`] stopping at the
+/// grounder, naming no workdir.
+fn write_the_stopping_scaffold(root: &Path) {
     let workflow = &REVIEWLESS_GIT_UNIT_WORKFLOW;
     write_scaffold(
         root,
         &[("worker", workflow.worker)],
         &stopping_at_the_grounder(workflow.body),
     );
-    declare_default(root, &workdir_line(dirs, workdir));
 }
 
 /// The `defaults` entry naming the directory `workdir` under `dirs` the workdir.
@@ -14739,11 +14749,12 @@ fn ended_on(err: &str, error: &str) -> (String, String) {
 /// workflow: it pins the definition the tree holds, an instruction only the item commits folded
 /// in, and selects the grounder the item's workflow names. Both run-start sweeps spare the dirty
 /// unit tree of a stage either workflow declares. Every start leaves the desk on its branch.
-/// In rows (4) to (6) the main checkout's workdir is an uncommitted one, which the start reads
-/// as it reads a committed one.
+/// In rows (4) to (6) the main checkout's workdir is an uncommitted one the commit its item
+/// starts from lacks, so the start refuses there first (spec 171), naming the workflow, and
+/// makes no tree, nor in (5) an item.
 #[test]
 fn a_start_drives_its_items_configuration_and_keeps_one_scratch_root() {
-    use ItemConfigStartEnds::{AtTheGrounder, OnTheKey, Unloadable};
+    use ItemConfigStartEnds::{AtTheGrounder, OnTheDesksEdit, OnTheKey, Unloadable};
     let run: &[&str] = &["run"];
     let on_y: &[&str] = &["run", "--base", "Y"];
     // The tree commits the main checkout's workdir `A`, the remedy both refusals name.
@@ -14843,7 +14854,7 @@ fn a_start_drives_its_items_configuration_and_keeps_one_scratch_root() {
                     name_the_workdir(root, dirs, "C");
                 },
                 args: run,
-                ends: OnTheKey("B"),
+                ends: OnTheDesksEdit(StartsFrom::TheItem),
                 root: Some("C"),
                 workdirs: &[("C", true), ("B", false)],
                 item_at: None,
@@ -14865,10 +14876,10 @@ fn a_start_drives_its_items_configuration_and_keeps_one_scratch_root() {
                     name_the_workdir(root, dirs, "D");
                 },
                 args: on_y,
-                ends: OnTheKey("C"),
+                ends: OnTheDesksEdit(StartsFrom::Base("Y")),
                 root: Some("D"),
                 workdirs: &[("D", true), ("C", false)],
-                item_at: Some("Y"),
+                item_at: None,
                 keeps: &[],
                 pins_the_trees: false,
             }],
@@ -14883,7 +14894,7 @@ fn a_start_drives_its_items_configuration_and_keeps_one_scratch_root() {
                     name_the_workdir(root, dirs, "D");
                 },
                 args: run,
-                ends: OnTheKey("B"),
+                ends: OnTheDesksEdit(StartsFrom::TheItem),
                 root: Some("D"),
                 workdirs: &[("D", true), ("B", false)],
                 item_at: None,
@@ -14918,12 +14929,7 @@ fn a_start_drives_its_items_configuration_and_keeps_one_scratch_root() {
                     git_ok(root, &["checkout", "-q", "-b", NO_SPEC_ITEM]);
                     commit_the_workdir(root, dirs, "A");
                     branch_at_the_first_commit(root, "X");
-                    let workflow = &REVIEWLESS_GIT_UNIT_WORKFLOW;
-                    write_scaffold(
-                        root,
-                        &[("worker", workflow.worker)],
-                        &stopping_at_the_grounder(workflow.body),
-                    );
+                    write_the_stopping_scaffold(root);
                     commit_definitions(root);
                 },
                 args: run,
@@ -15041,6 +15047,10 @@ fn a_start_drives_its_items_configuration_and_keeps_one_scratch_root() {
                          {relaunch}"
                     ))
                 }
+                OnTheDesksEdit(from) => {
+                    let edited = [".rigger/workflow.yml"];
+                    Some(uncommitted_definition_refusal(root, &tree, &edited, from))
+                }
                 AtTheGrounder => None,
             };
             match refusal {
@@ -15054,6 +15064,13 @@ fn a_start_drives_its_items_configuration_and_keeps_one_scratch_root() {
                 }
                 None => assert_stopped_at_the_grounder(&output, &what),
             }
+            // A start refused on the main checkout's edit made no tree, and no item it did not
+            // find.
+            let (in_its_tree, item) = match start.ends {
+                OnTheDesksEdit(StartsFrom::TheItem) => (None, true),
+                OnTheDesksEdit(_) => (None, false),
+                _ => (Some(NO_SPEC_ITEM), true),
+            };
             let workdirs: Vec<(&str, bool)> = start
                 .workdirs
                 .iter()
@@ -15074,6 +15091,7 @@ fn a_start_drives_its_items_configuration_and_keeps_one_scratch_root() {
                 (
                     git_answer(root, &["symbolic-ref", "--short", "-q", "HEAD"]).as_deref(),
                     git_answer(&tree, &["symbolic-ref", "--short", "-q", "HEAD"]).as_deref(),
+                    item_commit(root, NO_SPEC_ITEM).is_some(),
                     workdirs,
                     start
                         .item_at
@@ -15083,7 +15101,8 @@ fn a_start_drives_its_items_configuration_and_keeps_one_scratch_root() {
                 ),
                 (
                     Some("X"),
-                    Some(NO_SPEC_ITEM),
+                    in_its_tree,
+                    item,
                     start.workdirs.to_vec(),
                     start.item_at.map(|at| git_answer(root, &["rev-parse", at])),
                     start
@@ -15096,9 +15115,532 @@ fn a_start_drives_its_items_configuration_and_keeps_one_scratch_root() {
                         (Some(serde_json::Value::String(held)), true)
                     }),
                 ),
-                "{what}: the desk's branch, the item in its tree, the workdirs, the ref the item \
-                 was made from, the unit trees' uncommitted files and the definition the run \
-                 pins, which the main checkout's is not; stdout: {out}\nstderr: {err}"
+                "{what}: the desk's branch, the item in its tree, whether the item exists, the \
+                 workdirs, the ref the item was made from, the unit trees' uncommitted files and \
+                 the definition the run pins, which the main checkout's is not; stdout: \
+                 {out}\nstderr: {err}"
+            );
+        }
+    }
+}
+
+/// The commit the branch `item` is at in the repository at `root`, none where it holds no such
+/// branch.
+fn item_commit(root: &Path, item: &str) -> Option<String> {
+    let branch = format!("refs/heads/{item}^{{commit}}");
+    git_answer(root, &["rev-parse", "--verify", "-q", &branch])
+}
+
+/// The commit a start's item starts from, as its refusal of an uncommitted definition edit
+/// names it (spec 171).
+#[derive(Clone, Copy, Debug)]
+enum StartsFrom {
+    /// The item itself, which exists: the plan reuses it.
+    TheItem,
+    /// The desk's `HEAD`: the plan cuts the item from it.
+    Head,
+    /// This base: the plan cuts the item from it.
+    Base(&'static str),
+}
+
+/// The refusal of a `rigger run` at the desk `root`, driving [`NO_SPEC_ITEM`] in `tree`, whose
+/// main checkout holds an uncommitted definition edit of `paths` that the commit the item starts
+/// `from` lacks (spec 171): the line of its plan, naming the paths in the order handed, that
+/// commit and, for an item that exists, the item and its tree.
+fn uncommitted_definition_refusal(
+    root: &Path,
+    tree: &Path,
+    paths: &[&str],
+    from: StartsFrom,
+) -> String {
+    let item = NO_SPEC_ITEM;
+    let at = |rev: &str| {
+        git_out(
+            root,
+            &["rev-parse", "--verify", &format!("{rev}^{{commit}}")],
+        )
+    };
+    let (paths, tree) = (paths.join(", "), tree.display());
+    match from {
+        StartsFrom::TheItem => format!(
+            "rigger run: the main checkout's uncommitted definition edit of {paths} is not in \
+             {item} at {}, whose tree path is {tree}, and the run reads its definitions from \
+             {item}: bring the change onto {item} or undo it at the main checkout",
+            at(&format!("refs/heads/{item}"))
+        ),
+        StartsFrom::Head => format!(
+            "rigger run: the main checkout's uncommitted definition edit of {paths} is not in \
+             HEAD at {}, which {item} starts from, and the run reads its definitions from \
+             {item}: commit the change at the main checkout or undo it there",
+            at("HEAD")
+        ),
+        StartsFrom::Base(base) => format!(
+            "rigger run: the main checkout's uncommitted definition edit of {paths} is not in \
+             {base} at {}, which {item} starts from, and the run reads its definitions from \
+             {item}: start from a commit that carries the change or undo it at the main checkout",
+            at(base)
+        ),
+    }
+}
+
+/// How one start of [`a_start_refuses_an_uncommitted_definition_edit`] ends.
+#[derive(Clone, Copy)]
+enum DefinitionStartEnds {
+    /// It gets past its run start and stops at the grounder ([`assert_stopped_at_the_grounder`]).
+    AtTheGrounder,
+    /// It fails, its stderr ending with the refusal naming these paths, in git's order, and the
+    /// commit its item starts from ([`uncommitted_definition_refusal`]).
+    Refused(&'static [&'static str], StartsFrom),
+    /// It fails as the main checkout's uncommitted files cannot be read, its stderr ending with
+    /// the refusal naming that read, the main checkout and, below them, these words.
+    Unread(&'static str),
+}
+
+/// One `rigger run` of a row of [`a_start_refuses_an_uncommitted_definition_edit`] and what holds
+/// once it ends.
+#[derive(Clone, Copy)]
+struct DefinitionStart {
+    /// What the row does before this start, at the desk and, handed second, in the item's tree.
+    before: fn(&Path, &Path),
+    /// Its arguments; a last `--adopt` is handed the run the log's last start began.
+    args: &'static [&'static str],
+    ends: DefinitionStartEnds,
+    /// The revision that names, right before the start, the commit the item is at once it ends;
+    /// none where no item exists then.
+    item: Option<&'static str>,
+    /// Whether the item's tree is there, on the item, once the start ends.
+    tree: bool,
+}
+
+/// [`write_the_stopping_scaffold`] at the desk `root`, committed there.
+fn commit_the_stopping_scaffold(root: &Path) {
+    write_the_stopping_scaffold(root);
+    commit_definitions(root);
+}
+
+/// Append `text` to the file at `path`, which exists.
+fn append_to(path: &Path, text: &str) {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+    file.write_all(text.as_bytes()).unwrap();
+}
+
+/// Edit the workflow of the checkout `root` with a comment its loader reads past.
+fn edit_the_workflow(root: &Path) {
+    append_to(&root.join(".rigger/workflow.yml"), "# edited\n");
+}
+
+/// An agent no stage names, written untracked at the desk `root` as `.rigger/agents/extra.md`.
+fn write_an_extra_agent(root: &Path) {
+    let extra = "---\nid: extra\nmodel: sonnet\ntools: [Read]\n---\nDo nothing.\n";
+    std::fs::write(root.join(".rigger/agents/extra.md"), extra).unwrap();
+}
+
+/// [`write_the_stopping_scaffold`] at the desk `root`, then `rigger setup` there and what it
+/// left under `.rigger` committed: its helper copies stay uncommitted.
+fn set_up_the_stopping_scaffold(root: &Path) {
+    write_the_stopping_scaffold(root);
+    setup_ok(root, &[]);
+    commit_definitions(root);
+}
+
+/// Commit a `.claude/settings.json` at the desk `root`, so `rigger setup` there writes no
+/// `.claude` line to `.gitignore`.
+fn commit_the_session_settings(root: &Path) {
+    write_file(&root.join(".claude/settings.json"), b"{}\n");
+    git_ok(root, &["add", "-f", ".claude/settings.json"]);
+    git_ok(root, &["commit", "-q", "-m", "the session settings"]);
+}
+
+/// A START REFUSES AN UNCOMMITTED DEFINITION EDIT (spec 171): given a main checkout holding,
+/// uncommitted, a definition file whose bytes the commit its item starts from lacks, or lacking
+/// one that commit holds, when the operator runs `rigger run`, then the start refuses before it
+/// makes an item or a tree, naming each such path, that commit, and the one instruction that
+/// ends the refusal: for an item cut from the desk's `HEAD` or from a base, that ref; for an
+/// item that exists, adopting or not and whether or not its tree is there, the item and its
+/// tree path. The definition files are the workflow, each agent and instruction and each helper
+/// copy, tracked, untracked or ignored; a helper copy git does not track is no edit while it
+/// holds the text `rigger setup` writes, whatever the item commits. Once the commit carries the
+/// desk's bytes, or the desk's edit is undone, the same start drives. An uncommitted file the
+/// start cannot read, a link, refuses naming it.
+#[test]
+fn a_start_refuses_an_uncommitted_definition_edit() {
+    use common::fixtures::{write_helper_copy, OPERATOR_HELPER_COPIES};
+    use DefinitionStartEnds::{AtTheGrounder, Refused, Unread};
+    use StartsFrom::{Base, Head, TheItem};
+    const WORKFLOW: &str = ".rigger/workflow.yml";
+    const EXTRA_AGENT: &str = ".rigger/agents/extra.md";
+    const LOOKUP: &str = ".claude/agents/lookup.md";
+    let run: &[&str] = &["run"];
+    // A first start, from the committed scaffold: the item cut from the desk's `HEAD`.
+    let first = DefinitionStart {
+        before: |root, _| commit_the_stopping_scaffold(root),
+        args: run,
+        ends: AtTheGrounder,
+        item: Some("HEAD"),
+        tree: true,
+    };
+    // The workflow then edited at the desk, the item reused: refused, the item and its tree
+    // as they stood.
+    let reused = DefinitionStart {
+        before: |root, _| edit_the_workflow(root),
+        args: run,
+        ends: Refused(&[WORKFLOW], TheItem),
+        item: Some(NO_SPEC_ITEM),
+        tree: true,
+    };
+    /// A start cut from the desk's `HEAD` that refuses naming `paths`, making no item.
+    fn refused(before: fn(&Path, &Path), paths: &'static [&'static str]) -> DefinitionStart {
+        DefinitionStart {
+            before,
+            args: &["run"],
+            ends: Refused(paths, Head),
+            item: None,
+            tree: false,
+        }
+    }
+    /// A start that stops at the grounder, its item cut from the desk's `HEAD`.
+    fn passes(before: fn(&Path, &Path)) -> DefinitionStart {
+        DefinitionStart {
+            before,
+            args: &["run"],
+            ends: AtTheGrounder,
+            item: Some("HEAD"),
+            tree: true,
+        }
+    }
+    /// The operator's own `lookup` copy at the desk `root`, committed.
+    fn commit_the_operators_lookup(root: &Path) {
+        let [(file, text), _] = OPERATOR_HELPER_COPIES;
+        write_helper_copy(root, file, text);
+        commit_the_helper_copies(root);
+    }
+    /// The text `rigger setup` writes as the `lookup` copy.
+    fn embedded_lookup() -> &'static str {
+        let lookup = rigger::hooks::HELPER_AGENTS
+            .iter()
+            .find(|(file, _)| *file == "lookup.md");
+        lookup.expect("the lookup helper").1
+    }
+    let rows: &[(&str, &[DefinitionStart])] = &[
+        (
+            "the workflow modified at the desk, then committed there",
+            &[
+                refused(
+                    |root, _| {
+                        commit_the_stopping_scaffold(root);
+                        edit_the_workflow(root);
+                    },
+                    &[WORKFLOW],
+                ),
+                passes(|root, _| commit_definitions(root)),
+            ],
+        ),
+        (
+            "an untracked agent",
+            &[refused(
+                |root, _| {
+                    commit_the_stopping_scaffold(root);
+                    write_an_extra_agent(root);
+                },
+                &[EXTRA_AGENT],
+            )],
+        ),
+        (
+            "an agent ignored by a `.rigger/` line in the file core.excludesFile names",
+            &[refused(
+                |root, _| {
+                    commit_the_stopping_scaffold(root);
+                    let excludes = root.join(".git/excluded-here");
+                    std::fs::write(&excludes, ".rigger/\n").unwrap();
+                    let excludes = excludes.to_str().unwrap();
+                    git_ok(root, &["config", "core.excludesFile", excludes]);
+                    write_an_extra_agent(root);
+                    git_ok(root, &["check-ignore", "-q", EXTRA_AGENT]);
+                },
+                &[EXTRA_AGENT],
+            )],
+        ),
+        (
+            "a staged rename of an agent",
+            &[refused(
+                |root, _| {
+                    commit_the_stopping_scaffold(root);
+                    let (from, to) = (".rigger/agents/worker.md", ".rigger/agents/renamed.md");
+                    git_ok(root, &["mv", from, to]);
+                },
+                &[".rigger/agents/renamed.md", ".rigger/agents/worker.md"],
+            )],
+        ),
+        (
+            "an instruction committed, then deleted at the desk",
+            &[refused(
+                |root, _| {
+                    write_the_stopping_scaffold(root);
+                    let house = root.join(".rigger/instructions/house.md");
+                    write_file(&house, b"Mind the house rules.\n");
+                    commit_definitions(root);
+                    std::fs::remove_file(house).unwrap();
+                },
+                &[".rigger/instructions/house.md"],
+            )],
+        ),
+        (
+            "a helper copy `rigger setup` wrote, ignored by its `.claude` line, then edited",
+            &[refused(
+                |root, _| {
+                    set_up_the_stopping_scaffold(root);
+                    git_ok(root, &["check-ignore", "-q", LOOKUP]);
+                    append_to(&root.join(LOOKUP), "Tuned at the desk.\n");
+                },
+                &[LOOKUP],
+            )],
+        ),
+        (
+            "a committed helper copy, edited",
+            &[refused(
+                |root, _| {
+                    commit_the_stopping_scaffold(root);
+                    commit_the_operators_lookup(root);
+                    append_to(&root.join(LOOKUP), "Tuned at the desk.\n");
+                },
+                &[LOOKUP],
+            )],
+        ),
+        (
+            "a committed helper copy, edited back to its embedded text",
+            &[refused(
+                |root, _| {
+                    commit_the_stopping_scaffold(root);
+                    commit_the_operators_lookup(root);
+                    std::fs::write(root.join(LOOKUP), embedded_lookup()).unwrap();
+                },
+                &[LOOKUP],
+            )],
+        ),
+        (
+            "a base without the workflow's edit, then one that carries it",
+            &[
+                DefinitionStart {
+                    before: |root, _| {
+                        commit_the_stopping_scaffold(root);
+                        git_ok(root, &["branch", "without"]);
+                        git_ok(root, &["checkout", "-q", "-b", "carries"]);
+                        edit_the_workflow(root);
+                        commit_definitions(root);
+                        git_ok(root, &["checkout", "-q", "-"]);
+                        edit_the_workflow(root);
+                    },
+                    args: &["run", "--base", "without"],
+                    ends: Refused(&[WORKFLOW], Base("without")),
+                    item: None,
+                    tree: false,
+                },
+                DefinitionStart {
+                    before: |_, _| {},
+                    args: &["run", "--base", "carries"],
+                    ends: AtTheGrounder,
+                    item: Some("carries"),
+                    tree: true,
+                },
+            ],
+        ),
+        #[cfg(unix)]
+        (
+            "an untracked instruction that is a link to notes.txt",
+            &[DefinitionStart {
+                before: |root, _| {
+                    commit_the_stopping_scaffold(root);
+                    std::fs::write(root.join("notes.txt"), "Notes.\n").unwrap();
+                    let instructions = root.join(".rigger/instructions");
+                    std::fs::create_dir(&instructions).unwrap();
+                    std::os::unix::fs::symlink("../../notes.txt", instructions.join("linked.md"))
+                        .unwrap();
+                },
+                args: run,
+                ends: Unread(".rigger/instructions/linked.md is a symbolic link"),
+                item: None,
+                tree: false,
+            }],
+        ),
+        (
+            "a reused item, then the edit committed onto it in its tree",
+            &[
+                first,
+                reused,
+                DefinitionStart {
+                    before: |root, tree| {
+                        std::fs::copy(root.join(WORKFLOW), tree.join(WORKFLOW)).unwrap();
+                        commit_definitions(tree);
+                    },
+                    args: &["run", "--rebase-definition"],
+                    ends: AtTheGrounder,
+                    item: Some(NO_SPEC_ITEM),
+                    tree: true,
+                },
+            ],
+        ),
+        (
+            "a reused item, then the edit undone at the main checkout",
+            &[
+                first,
+                reused,
+                DefinitionStart {
+                    before: |root, _| drop(git_ok(root, &["checkout", "-q", "--", WORKFLOW])),
+                    args: run,
+                    ends: AtTheGrounder,
+                    item: Some(NO_SPEC_ITEM),
+                    tree: true,
+                },
+            ],
+        ),
+        (
+            "a relaunch adopting the run of a reused item",
+            &[
+                first,
+                DefinitionStart {
+                    args: &["run", "--adopt"],
+                    ..reused
+                },
+            ],
+        ),
+        (
+            "a reused item whose tree directory was deleted",
+            &[
+                first,
+                DefinitionStart {
+                    before: |root, tree| {
+                        std::fs::remove_dir_all(tree).unwrap();
+                        edit_the_workflow(root);
+                    },
+                    tree: false,
+                    ..reused
+                },
+            ],
+        ),
+        (
+            "setup's untouched helper copies, an edited instructions README and notes.txt",
+            &[passes(|root, _| {
+                set_up_the_stopping_scaffold(root);
+                append_to(&root.join(".rigger/instructions/README.md"), "A note.\n");
+                std::fs::write(root.join("notes.txt"), "Notes.\n").unwrap();
+            })],
+        ),
+        (
+            "an untracked helper copy holding its embedded text, in a project that commits \
+             .claude/settings.json",
+            &[passes(|root, _| {
+                commit_the_session_settings(root);
+                set_up_the_stopping_scaffold(root);
+                let ignored = std::fs::read_to_string(root.join(".gitignore")).unwrap();
+                assert_eq!(
+                    common::cli::lines_where(&ignored, |line| line.starts_with(".claude")),
+                    Vec::<&str>::new(),
+                    "setup writes no `.claude` line where the project commits a file under it"
+                );
+                assert_eq!(
+                    std::fs::read_to_string(root.join(LOOKUP)).unwrap(),
+                    embedded_lookup(),
+                    "setup wrote the lookup copy"
+                );
+            })],
+        ),
+        (
+            "there, a helper copy committed with other text and edited back to its embedded text",
+            &[refused(
+                |root, _| {
+                    commit_the_session_settings(root);
+                    commit_the_operators_lookup(root);
+                    set_up_the_stopping_scaffold(root);
+                    std::fs::write(root.join(LOOKUP), embedded_lookup()).unwrap();
+                },
+                &[LOOKUP],
+            )],
+        ),
+        (
+            "a reused item that commits a helper copy of other text, setup's untouched copy \
+             ignored at the desk",
+            &[
+                passes(|root, _| {
+                    set_up_the_stopping_scaffold(root);
+                    git_ok(root, &["check-ignore", "-q", LOOKUP]);
+                }),
+                DefinitionStart {
+                    before: |_, tree| {
+                        let [(file, text), _] = OPERATOR_HELPER_COPIES;
+                        write_helper_copy(tree, file, text);
+                        git_ok(tree, &["add", "-f", LOOKUP]);
+                        git_ok(tree, &["commit", "-q", "-m", "the operator's lookup"]);
+                    },
+                    args: &["run", "--rebase-definition"],
+                    ends: AtTheGrounder,
+                    item: Some(NO_SPEC_ITEM),
+                    tree: true,
+                },
+            ],
+        ),
+    ];
+    for (row, starts) in rows {
+        let project = temp_git_project_with_commit();
+        let root = project.path();
+        let scratch = common::default_scratch_root(root);
+        let tree = common::fixtures::item_tree(root, &scratch, NO_SPEC_ITEM);
+        for (n, start) in starts.iter().enumerate() {
+            let what = format!("{row}, start {}", n + 1);
+            (start.before)(root, &tree);
+            let commit = |rev: &str| {
+                let commit = format!("{rev}^{{commit}}");
+                git_answer(root, &["rev-parse", "--verify", "-q", &commit])
+            };
+            let item = start
+                .item
+                .map(|rev| commit(rev).expect("the row's revision resolves"));
+            let mut args: Vec<String> = start.args.iter().map(|arg| arg.to_string()).collect();
+            if start.args.last() == Some(&"--adopt") {
+                args.push(common::cli::current_run_id_of(root).expect("a start began a run"));
+            }
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            // No `RIGGER_TMPDIR`, so the scratch root is the default one, and no `RIGGER_BASE`,
+            // so the base is the default one, which no row's repository holds, unless the start
+            // names one.
+            let output = common::cli::run_rigger_without(
+                root,
+                &args,
+                &[rigger::worktree::SCRATCH_ROOT_ENV, "RIGGER_BASE"],
+            );
+            let (out, err, ok) = &output;
+            let refusal = match start.ends {
+                AtTheGrounder => None,
+                Refused(paths, from) => {
+                    Some(uncommitted_definition_refusal(root, &tree, paths, from))
+                }
+                Unread(why) => Some(format!(
+                    "rigger run: could not read whether the main checkout holds an uncommitted \
+                     definition edit, so it refuses and made no item: reading the uncommitted \
+                     files of {} failed\n{why}",
+                    common::fixtures::physical(root)
+                )),
+            };
+            match refusal {
+                Some(refusal) => {
+                    let (ended, refusal) = ended_on(err, &refusal);
+                    assert_eq!(
+                        (*ok, ended),
+                        (false, refusal),
+                        "{what}: the refusal ending its stderr; stdout: {out}\nstderr: {err}"
+                    );
+                }
+                None => assert_stopped_at_the_grounder(&output, &what),
+            }
+            assert_eq!(
+                (
+                    item_commit(root, NO_SPEC_ITEM),
+                    tree.exists(),
+                    git_answer(&tree, &["symbolic-ref", "--short", "-q", "HEAD"]).as_deref(),
+                ),
+                (item, start.tree, start.tree.then_some(NO_SPEC_ITEM)),
+                "{what}: the commit the item is at, none where the start made none, and its \
+                 tree, there on the item or not there; stdout: {out}\nstderr: {err}"
             );
         }
     }
