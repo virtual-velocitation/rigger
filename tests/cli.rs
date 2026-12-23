@@ -3513,6 +3513,7 @@ fn resume_unit_relaunches_the_implementer_with_the_prior_failure_block_its_retry
 
     // Attempts 0 and 1: each implementer writes its change, its gate passes, `judge` rejects.
     // The first reject launches the ordinary retry; the second escalates at the bound.
+    commit_definitions(root);
     let (out, err, ok, _fake) = run_on_arms(root, &["run"], &scratch, &arms);
     assert!(
         ok,
@@ -3607,6 +3608,7 @@ fn resume_unit_refuses_a_unit_that_has_not_escalated() {
     let dir = temp_git_project_with_commit();
     let root = dir.path();
     write_workflow_fixture(root, &MANUAL_REVIEW_GIT_UNIT_WORKFLOW);
+    commit_definitions(root);
     let (out, err, ok, _fake) = run_on_arms(
         root,
         &["run"],
@@ -3716,6 +3718,7 @@ stages:
         tree = common::fixtures::item_tree(root, &scratch, NO_SPEC_ITEM).display(),
     );
 
+    commit_definitions(root);
     let (out, err, ok, _fake) = run_on_arms(root, &["run"], &scratch, &arms);
     assert!(ok, "an escalated group still exits 0; stderr: {err}");
     let events = read_run_events(root);
@@ -3796,6 +3799,7 @@ fn assert_a_real_worktree_sha(
 fn run_hosts_its_agents_granting_each_launch_its_bound_tools() {
     let (dir, scratch) = a_project_to_run();
     let root = dir.path();
+    commit_definitions(root);
     let (out, err, ok, fake) = run_recording(root, &["run"], scratch.path());
     assert!(ok, "the run succeeds; stderr: {err}\nstdout: {out}");
     let argv = recorded_argv(&fake.path().join("bin/argv"));
@@ -3855,6 +3859,7 @@ fn run_hands_each_sessions_keeper_the_projects_keeper_output() {
     let (dir, scratch) = a_project_to_run();
     let root = dir.path();
 
+    commit_definitions(root);
     let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), KEEPER_RECORDING_ARM);
 
     assert!(ok, "the run succeeds; stderr: {err}\nstdout: {out}");
@@ -3921,6 +3926,7 @@ fn run_refuses_a_session_host_below_the_hooks_minimum_before_any_start_effect() 
                 entries(scratch.path()),
             )
         };
+        commit_definitions(root);
         let before = state();
         let (out, err, ok) = run_rigger_envs(
             root,
@@ -3965,6 +3971,7 @@ fn run_refuses_a_session_host_below_the_hooks_minimum_before_any_start_effect() 
 /// (`launch-args.sh`'s `answer_models`): the run succeeds and the planner's task closes with the
 /// plan protocol, which says `told` of the host's models. The directory holding the stand-in, and
 /// how long the run took.
+/// It commits the project's definitions first (`commit_definitions`).
 #[cfg(unix)]
 fn assert_run_tells_its_planner(
     name: &str,
@@ -3981,6 +3988,7 @@ fn assert_run_tells_its_planner(
     let dir = temp_git_project_with_commit();
     let root = dir.path();
     write_workflow_fixture(root, &PRODUCER_WORKFLOW);
+    commit_definitions(root);
     let scratch = tempfile::tempdir().unwrap();
     let (fake, path_env) = install_fake_claude(&arms);
     let bin = fake.path().join("bin");
@@ -4120,6 +4128,9 @@ fn run_carries_each_launchs_write_guard_and_stop_failure_hooks() {
             .tempdir()
             .unwrap();
         let scratch = std::fs::canonicalize(held.path()).unwrap();
+        if row.repository {
+            commit_definitions(&root);
+        }
         let (out, err, ok, fake) = run_recording(&root, &["run"], &scratch);
         assert!(ok, "{name}: the run succeeds; stderr: {err}\nstdout: {out}");
 
@@ -4361,6 +4372,7 @@ fn a_session_fires_its_injected_stop_failure_hook_and_the_launch_closes_under_th
             (default.expect("a repository keys a root"), PathBuf::new())
         };
         let (fake, path_env) = install_fake_claude(&api_error_worker_arm());
+        commit_definitions(&root);
         let (out, err, _) = run_rigger_envs(
             &root,
             &["run"],
@@ -4504,6 +4516,7 @@ fn a_session_held_by_its_stop_hook_fixes_its_tree_and_the_unit_lands() {
     let root = std::fs::canonicalize(dir.path()).unwrap();
     write_workflow_fixture(&root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
     let scratch = tempfile::tempdir().unwrap();
+    commit_definitions(&root);
     let (out, err, ok, fake) = common::cli::run_on_arms(
         &root,
         &["run"],
@@ -4621,6 +4634,7 @@ fn a_conflict_resolver_is_held_until_its_merge_is_concluded_and_the_unit_lands()
     write_agent(&root, "lens", "Read", "Review it.");
     write_agent(&root, "judge", "Read", "Adjudicate it.");
     let scratch = tempfile::tempdir().unwrap();
+    commit_definitions(&root);
     let (out, err, ok, fake) = common::cli::run_on_arms(
         &root,
         &["run"],
@@ -4858,6 +4872,7 @@ fn a_producer_held_by_its_stop_hook_settles_its_tree_and_the_plan_lands() {
         }
         let held = tempfile::tempdir().unwrap();
         let scratch = std::fs::canonicalize(held.path()).unwrap();
+        commit_definitions(&root);
         let (out, err, ok, fake) = common::cli::run_on_arms(
             &root,
             &["run"],
@@ -5095,6 +5110,7 @@ fn a_producers_work_left_outside_a_commit_fails_the_attempt_and_the_retry_lands_
         let root = std::fs::canonicalize(dir.path()).unwrap();
         write_workflow_fixture(&root, &PRODUCER_WORKFLOW);
         let scratch = tempfile::tempdir().unwrap();
+        commit_definitions(&root);
         let (out, err, ok, fake) = common::cli::run_on_arms(
             &root,
             &["run"],
@@ -5537,6 +5553,7 @@ fn a_sighting_holds_the_run_and_a_done_run_releases_the_hold() {
             ""
         };
         let arm = sighting_worker_arm(opening, &case.sighted);
+        commit_definitions(root);
         let (out, err, ok, _fake) =
             run_on_arms_beside(root, &["run"], scratch.path(), &arm, |fake| {
                 let held = fake.join("bin/operator-held");
@@ -5616,6 +5633,7 @@ fn a_run_logs_its_workers_first_fall_and_records_and_holds_on_the_last() {
             .collect();
         let arm = sighting_worker_arm(&falling, &[login]);
 
+        commit_definitions(root);
         let (out, err, ok, _fake) = run_on_arms(root, &["run"], scratch.path(), &arm);
 
         assert!(ok, "{name}: the run exits 0; stderr: {err}\nstdout: {out}");
@@ -5800,6 +5818,7 @@ fn an_is_error_result_reruns_uncharged_and_holds_as_its_class_says() {
             common::fixtures::run_held_event(&seeded_operator_hold())
         });
         let mut release = releasing_holds(root, 1, |_| true);
+        commit_definitions(root);
         let (out, err, ok, fake) =
             run_on_arms_beside(root, &["run"], scratch.path(), &arm, |fake| {
                 hold(fake);
@@ -5940,6 +5959,7 @@ fn a_spawn_the_api_refuses_holds_the_run_for_the_orchestrator_then_a_person() {
         let mut launches = Vec::new();
         let mut record = String::new();
         for refusal in 1..=refusals {
+            commit_definitions(root);
             let (out, err, ok, _fake) =
                 run_on_arms_beside(root, &["run"], scratch.path(), &arm, |_| {});
             let (held_for, action) = if refusal == refusals {
@@ -6165,6 +6185,7 @@ fn a_launch_past_the_infra_limit_halts_naming_its_cause_and_leaves_the_hold() {
         let session = case.session;
         let arm = format!("  *\"Do the unit.\"*)\n{session}    ;;\n");
         let release = releasing_holds(root, case.releases.len(), |_| true);
+        commit_definitions(root);
         let (out, err, ok, _fake) =
             run_on_arms_beside(root, &["run"], scratch.path(), &arm, release);
         assert!(
@@ -6349,6 +6370,7 @@ fn sessions_of_one_wave_racing_append_one_hold_between_them() {
         let scratch = tempfile::tempdir().unwrap();
         let budget = case.releases.iter().filter(|by| **by == "operator").count();
         let release = releasing_holds(root, budget, |root| closed_launches(root).len() >= 3);
+        commit_definitions(root);
         let (out, err, ok, fake) =
             run_on_arms_beside(root, &["run"], scratch.path(), &case.arm, release);
         assert!(ok, "{name}: the run exits 0; stderr: {err}\nstdout: {out}");
@@ -6437,6 +6459,7 @@ fn a_mint_releases_the_hold_it_finds() {
         seed_a_campaign_held_by(root, &case.criteria, case.seeded);
         let seed = common::cli::run_log_head(root);
         let scratch = tempfile::tempdir().unwrap();
+        commit_definitions(root);
         let (out, err, ok, _fake) = run_recording(root, case.args, scratch.path());
         assert!(ok, "{name}: the run exits 0; stderr: {err}\nstdout: {out}");
         let events = common::cli::read_run_events(root);
@@ -6475,6 +6498,7 @@ fn a_held_run_launches_nothing_until_its_release() {
     let scratch = tempfile::tempdir().unwrap();
     let mut release = releasing_holds(root, 1, unit_started);
     let mut launched_while_held = 0;
+    commit_definitions(root);
     let (out, err, ok, _fake) = run_on_arms_beside(
         root,
         &["run"],
@@ -6714,6 +6738,7 @@ fn a_run_driver_holds_the_machine_awake_while_it_drives_and_releases_it_as_it_ex
         seed_a_run_held_by(root, Some("operator"));
         let here = tempfile::tempdir().unwrap();
         let record = here.path().join(case.record);
+        commit_definitions(root);
         let (records, err) = drive_a_held_run(root, &(case.knob)(&record), &record);
         assert_eq!(
             records, case.records,
@@ -6755,8 +6780,10 @@ const WORKER_HELD_UNTIL_SAMPLED_ARM: &str = concat!(
 /// `rigger run` driving `root`'s run with no keep-awake knob, its worker answered by
 /// [`WORKER_HELD_UNTIL_SAMPLED_ARM`]'s fake: whether it exited 0, its stderr, and its
 /// [`inhibitor_links`] while the worker held.
+/// It commits the project's definitions first (`commit_definitions`).
 fn drive_an_unknobbed_run(root: &Path) -> (bool, String, usize) {
     use std::process::Stdio;
+    commit_definitions(root);
     let (scratch, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (fakebin, path_env) = install_fake_claude(WORKER_HELD_UNTIL_SAMPLED_ARM);
     let mut run = common::fixtures::OwnedChild::new(
@@ -6877,6 +6904,7 @@ fn a_command_driving_no_run_takes_no_keep_awake_hold() {
         let here = tempfile::tempdir().unwrap();
         let record = here.path().join("keep-awake");
         let knob = format!("record:{}", record.display());
+        commit_definitions(root);
         let output = run_rigger_envs(root, args, &[(KEEP_AWAKE_ENV, &knob)]);
         let (_, err, ok) = &output;
         match ends {
@@ -7082,6 +7110,7 @@ const NO_PROBE_WITHIN: Duration = Duration::from_secs(4);
 /// hold still open once the probe is over, or once a row expecting none has waited, is released as
 /// the operator does, so every row reaches done; the canary's `session-live` mark lands the row's
 /// re-declaration on it first.
+/// It commits the project's definitions first (`commit_definitions`).
 #[cfg(unix)]
 fn assert_probe_cases(cases: &[ProbeCase]) {
     for case in cases {
@@ -7089,6 +7118,7 @@ fn assert_probe_cases(cases: &[ProbeCase]) {
         let dir = temp_git_project_with_commit();
         let root = dir.path();
         write_workflow_fixture(root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
+        commit_definitions(root);
         let (seeded_holds, mut lines) = seed_probe_history(root, &case.seeds);
         let head = common::cli::run_log_head(root);
         let probed = latest_hold_revision(root);
@@ -7502,6 +7532,7 @@ fn a_hold_landing_mid_run_is_probed_and_its_canary_outlasting_the_drive_is_waite
     let mut land = holding_the_live_session(root, || {
         common::fixtures::dated_ago(common::fixtures::run_held_event(&hold), 120)
     });
+    commit_definitions(root);
     let (out, err, ok, fake) = run_on_arms_beside(root, &["run"], scratch.path(), &arms, |fake| {
         land(fake);
         let done = fake.join("bin/run-done");
@@ -7892,6 +7923,7 @@ fn an_operator_hold_no_probe_ends_stands_until_rigger_release_ends_it() {
     );
     let started = Instant::now();
     let mut release = None;
+    commit_definitions(root);
     let (out, err, ok, fake) = run_on_arms_beside(root, &["run"], scratch.path(), &arms, |_| {
         if release.is_none() && started.elapsed() >= NO_PROBE_WITHIN {
             release = Some((probe_lines(root).len(), run_rigger(root, &["release"])));
@@ -7979,6 +8011,7 @@ fn a_session_dying_with_no_result_relaunches_only_on_a_held_run() {
         let opening = format!("{SESSION_WAITS_FOR_A_HOLD}{FIRST_SESSION_DIES}");
         let arm = sighting_worker_arm(&opening, &[]);
         let mut release = releasing_holds(root, 1, |_| true);
+        commit_definitions(root);
         let (out, err, ok, _fake) =
             run_on_arms_beside(root, &["run"], scratch.path(), &arm, |fake| {
                 let hold_landed = fake.join("bin/operator-held");
@@ -8054,6 +8087,7 @@ fn a_restarted_supervisor_launches_nothing_until_the_hold_it_finds_is_released()
     let arm = format!("  *\"Do the unit.\"*)\n{session}    ;;\n");
     let scratch = tempfile::tempdir().unwrap();
     let release = releasing_holds(root, 2, |_| true);
+    commit_definitions(root);
     let (out, err, ok, _fake) = run_on_arms_beside(root, &["run"], scratch.path(), &arm, release);
     assert!(
         !ok,
@@ -8143,6 +8177,7 @@ fn a_gate_running_when_the_run_is_held_finishes() {
     seed_a_run_held_by(root, None);
     let scratch = tempfile::tempdir().unwrap();
     let go = scratch.path().join("gate-go");
+    commit_definitions(root);
     let (out, err, ok, _fake) =
         run_on_arms_beside(root, &["run"], scratch.path(), RECORDING_WORKER_ARM, |_| {
             if scratch.path().join("gate-running").exists() && !go.exists() {
@@ -8226,6 +8261,7 @@ fn every_launch_of_a_reviewed_unit_carries_the_hooks_for_its_own_spawn() {
         }
         let held = tempfile::tempdir().unwrap();
         let scratch = std::fs::canonicalize(held.path()).unwrap();
+        commit_definitions(&root);
         let (out, err, ok, fake) = run_on_arms(&root, &["run"], &scratch, &arms);
         assert!(
             ok,
@@ -8342,6 +8378,7 @@ fn every_launch_of_a_run_defines_the_helpers_from_the_items_copies() {
             staged = staged.path().display(),
             tree = tree.display(),
         );
+        commit_definitions(root);
         let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
         assert!(ok, "{name}: the run succeeds; stderr: {err}\nstdout: {out}");
         assert_eq!(
@@ -8399,12 +8436,13 @@ fn a_run_reads_its_helpers_from_the_run_branch_it_checks_out() {
     );
     let dir = temp_git_project_with_commit();
     let root = dir.path();
+    write_workflow_fixture(root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
+    commit_definitions(root);
     cut_a_run_branch_tracking(root, &[lookup]);
     assert!(
         !root.join(".claude").exists(),
         "the operator's branch holds no helper copy"
     );
-    write_workflow_fixture(root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
     let scratch = tempfile::tempdir().unwrap();
     let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
     assert!(
@@ -8460,6 +8498,7 @@ type HostLaunch = fn() -> (String, String);
 
 /// `rigger run` over the single-stage liveness workflow, through the headless host: the worker's
 /// system prompt and the task its first stream-json user message carries.
+/// It commits the project's definitions first (`commit_definitions`).
 #[cfg(unix)]
 fn headless_launch() -> (String, String) {
     use common::cli::run_capturing_system_prompt_and_stdin;
@@ -8467,6 +8506,7 @@ fn headless_launch() -> (String, String) {
     let dir = temp_git_project_with_commit();
     let root = dir.path();
     write_workflow_fixture(root, &LIVENESS_WORKFLOW);
+    commit_definitions(root);
     let (system, stdin) = run_capturing_system_prompt_and_stdin(root, &["run"]);
     (system, first_message_task(&stdin))
 }
@@ -8684,6 +8724,7 @@ fn run_beats_on_its_runs_progress_stream_from_its_start_until_it_returns() {
         let scratch = tempfile::tempdir().unwrap();
         let arms = format!("  *\"Do the unit.\"*)\n    {worker}\n    ;;\n");
         let started = std::time::Instant::now();
+        commit_definitions(root);
         let (out, err, ok, _fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
         let took = started.elapsed();
         assert!(ok, "{case}: the run succeeds; stderr: {err}\nstdout: {out}");
@@ -8742,6 +8783,7 @@ fn the_first_beat_lands_on_the_run_the_supervisor_drives() {
         let root = dir.path();
         write_workflow_fixture(root, workflow);
         let scratch = tempfile::tempdir().unwrap();
+        commit_definitions(root);
         let (out, err, ok, _fake) = run_recording(root, &[earlier], scratch.path());
         assert!(
             ok,
@@ -8782,6 +8824,7 @@ fn a_beat_lands_in_the_progress_store_and_never_in_the_run_log() {
     let root = dir.path();
     write_workflow_fixture(root, &LIVENESS_WORKFLOW);
     let scratch = tempfile::tempdir().unwrap();
+    commit_definitions(root);
     let (out, err, ok, _fake) = run_recording(root, &["run"], scratch.path());
     assert!(ok, "the run succeeds; stderr: {err}\nstdout: {out}");
     assert_eq!(
@@ -8816,8 +8859,10 @@ fn write_liveness_workflow_bounded_at(root: &Path, secs: u64) {
 /// `rigger run` in `root` with the fixture agent `script` standing in for the agent host and a
 /// scratch root of its own, with up to `releases` holds released beside it by [`releasing_holds`]:
 /// its stdout, its stderr and whether it exited 0.
+/// It commits the project's definitions first (`commit_definitions`).
 #[cfg(unix)]
 fn run_with_the_agent(root: &Path, script: &str, releases: usize) -> (String, String, bool) {
+    commit_definitions(root);
     let scratch = tempfile::tempdir().unwrap();
     let fakebin = tempfile::tempdir().unwrap();
     let path_env = stub_path(fakebin.path(), "claude", Some(script));
@@ -8907,6 +8952,7 @@ fn a_run_that_fails_leaves_with_its_error_and_no_interval_to_wait_out() {
     write_workflow_fixture(root, &NO_INFRA_RULE_WORKFLOW);
     let scratch = tempfile::tempdir().unwrap();
     let started = std::time::Instant::now();
+    commit_definitions(root);
     let (out, err, ok, _fake) = run_on_arms(root, &["run"], scratch.path(), "");
     let took = started.elapsed();
     assert!(!ok, "the run fails; stderr: {err}\nstdout: {out}");
@@ -8964,6 +9010,7 @@ fn a_run_whose_session_is_stopped_leaves_nothing_the_session_started_running() {
     ]);
 
     let started = Instant::now();
+    commit_definitions(root);
     let (out, err, ok) =
         common::cli::run_rigger_within(root, &["run"], &envs, POLLS_BESIDE_A_RUN, |_| {})
             .expect("the run gives up on its launch fault");
@@ -9089,6 +9136,7 @@ fn every_ending_of_a_run_reclaims_its_run_scratch_and_a_run_awaiting_review_keep
         let scratch = tempfile::tempdir().unwrap();
         (case.before)(root, scratch.path());
         plant_run_level_scratch(scratch.path());
+        commit_definitions(root);
         let (out, err, ok, _fake) = run_recording(root, &["run"], scratch.path());
         assert_eq!(
             (ok, out.contains(case.tells) || err.contains(case.tells)),
@@ -9309,6 +9357,7 @@ fn every_launch_carries_the_store_selections_handed_environment() {
         let root = dir.path();
         write_workflow_fixture(root, &LIVENESS_WORKFLOW);
         let scratch = tempfile::tempdir().unwrap();
+        commit_definitions(root);
         let (out, err, ok, fake) = run_recording(root, args, scratch.path());
         assert!(ok, "the run succeeds; stderr: {err}\nstdout: {out}");
         std::fs::read_to_string(fake.path().join("bin/conn")).unwrap()
@@ -9332,6 +9381,7 @@ fn a_hosted_spawns_result_lands_on_the_run_stream_once() {
     write_workflow_fixture(root, &LIVENESS_WORKFLOW);
     let scratch = tempfile::tempdir().unwrap();
     let arms = "  *\"Do the unit.\"*)\n    echo 'the unit is built'\n    ;;\n";
+    commit_definitions(root);
     let (out, err, ok, _fake) = run_on_arms(root, &["run"], scratch.path(), arms);
     assert!(ok, "the run succeeds; stderr: {err}\nstdout: {out}");
     let results: Vec<SpawnResult> = read_run_events(root)
@@ -9387,6 +9437,7 @@ fn a_hosted_adjudicators_discard_folds_into_the_persisted_graph() {
     ;;
 "#
     );
+    commit_definitions(root);
     let (out, err, ok, _fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
     assert!(ok, "the run succeeds; stderr: {err}\nstdout: {out}");
     assert_eq!(
@@ -9430,6 +9481,7 @@ fn a_re_attempt_resumes_the_recorded_session_framed_and_the_progress_log_holds_e
     let root = dir.path();
     write_workflow_fixture(root, &TWO_ATTEMPT_RED_UNIT_WORKFLOW);
     let scratch = tempfile::tempdir().unwrap();
+    commit_definitions(root);
     let (out, err, ok, fake) = run_recording(root, &["run"], scratch.path());
     assert!(ok, "the run exits 0; stderr: {err}\nstdout: {out}");
 
@@ -9632,6 +9684,7 @@ fn a_run_passes_and_records_the_models_and_effort_its_persona_states() {
             TWO_ATTEMPT_RED_UNIT_WORKFLOW.body,
         );
         let scratch = tempfile::tempdir().unwrap();
+        commit_definitions(root);
         let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
         assert!(
             ok,
@@ -9827,6 +9880,7 @@ fn a_planned_units_agents_launch_at_their_planners_choices_and_the_rest_at_their
         emit_unit_proposed(&unit)
     );
     let scratch = tempfile::tempdir().unwrap();
+    commit_definitions(root);
     let (out, err, ok, fake) =
         run_on_arms_beside(root, &["run", "spec.md"], scratch.path(), &arms, |_| ());
     assert_eq!(
@@ -10014,6 +10068,7 @@ fn a_judges_reject_chooses_what_its_units_later_attempts_launch_at_live_and_in_l
             if process > 0 {
                 run_rigger_ok(root, &["resume-unit", "solo", "--attempts", "1"]);
             }
+            commit_definitions(root);
             let (out, err, ok) =
                 run_rigger_within(root, &["run"], &env, POLLS_BESIDE_A_RUN, |_| ())
                     .expect("each run ends");
@@ -10063,6 +10118,7 @@ fn a_judges_reject_chooses_what_its_units_later_attempts_launch_at_live_and_in_l
 /// it, then that launch closes `interrupted` with no liveness fault, one fresh launch lands at the
 /// next ordinal with no resume, its result is the re-attempt's and the gate judges it: the lost
 /// session cost the re-attempt nothing.
+/// It commits the project's definitions first (`commit_definitions`).
 #[cfg(unix)]
 fn a_resume_with_no_session_lands_a_fresh_launch_in_the_same_attempt(ending: &str) {
     let dir = temp_git_project_with_commit();
@@ -10088,6 +10144,7 @@ fn a_resume_with_no_session_lands_a_fresh_launch_in_the_same_attempt(ending: &st
     ;;
 "#
     );
+    commit_definitions(root);
     let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
     assert!(ok, "the run exits 0; stderr: {err}\nstdout: {out}");
 
@@ -10416,6 +10473,7 @@ fn a_resume_ending_api_side_or_on_a_held_run_launches_nothing_fresh() {
             let leaf = rigger::driver::replay::spawn_scratch_path(scratch_root, &run, RESUMED);
             !leaf.expect("the re-attempt has a scratch").exists()
         });
+        commit_definitions(root);
         let (out, err, ok, fake) =
             run_on_arms_beside(root, &["run"], scratch.path(), &arm, |fake| {
                 hold(fake);
@@ -10522,6 +10580,7 @@ fn the_attempt_after_a_fallback_resumes_the_fresh_session() {
     echo "pub fn work() {}" > work.rs
     ;;
 "#;
+    commit_definitions(root);
     let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), arms);
     assert!(ok, "the run exits 0; stderr: {err}\nstdout: {out}");
 
@@ -10606,6 +10665,7 @@ fn every_resuming_role_falls_back_and_the_fresh_launch_answers_for_its_spawn() {
     ;;
 "#
     );
+    commit_definitions(root);
     let (out, err, ok, _fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
     assert!(ok, "the run exits 0; stderr: {err}\nstdout: {out}");
     assert_eq!(
@@ -10804,6 +10864,7 @@ fn a_documentation_only_round_tells_the_sdet_author_only_that_fact() {
     ;;
 "#
             );
+            commit_definitions(root);
             let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
             let at = format!("{case}, its session {session}");
             assert!(ok, "{at}: the run exits 0; stderr: {err}\nstdout: {out}");
@@ -10944,6 +11005,7 @@ fn the_build_seam_launches_the_test_author_the_workflow_declares() {
             "{at}: rigger validate; stderr: {err}"
         );
         let scratch = tempfile::tempdir().unwrap();
+        commit_definitions(root);
         let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
         let bin = fake.path().join("bin");
         let launched = match bin.join("launches") {
@@ -11010,6 +11072,7 @@ fn each_later_launch_names_a_required_pattern_by_its_shape_and_audit_record_alon
     ;;
 "#
         );
+        commit_definitions(root);
         let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
         assert!(
             ok,
@@ -11168,6 +11231,7 @@ stages:
 
     let marker = root.join("lens-deleted-marker.txt");
 
+    commit_definitions(root);
     let (out, err, ok) = run_rigger_envs(
         root,
         &["run"],
@@ -11333,6 +11397,7 @@ stages:
     // independent real subprocesses, not one call standing in for both.
     let lens_marker = root.join("lens-ran-marker.txt");
 
+    commit_definitions(root);
     let (out, err, ok) = run_rigger_envs(
         root,
         &["run"],
@@ -11506,6 +11571,7 @@ stages:
 
     let marker = root.join("adjudicator-deleted-marker.txt");
 
+    commit_definitions(root);
     let (out, err, ok) = run_rigger_envs(
         root,
         &["run"],
@@ -11950,6 +12016,7 @@ stages:
         tree = tree_str,
     ));
 
+    commit_definitions(root);
     let (out, err, ok) = run_rigger_envs(root, &["run"], &[("PATH", &path_env)]);
     assert!(
         ok,
@@ -12049,6 +12116,7 @@ fn run_registers_the_instance_in_the_machine_global_registry() {
 
     let scratch = common::default_scratch_root(root);
     let (_fake, path_env) = install_fake_claude(REPORTING_WORKER_ARM);
+    commit_definitions(root);
     let run = || {
         let mut envs = fake_claude_env(&path_env, &scratch).to_vec();
         envs.push(("XDG_STATE_HOME", xdg));
@@ -12107,6 +12175,7 @@ fn run_registers_the_instance_in_the_machine_global_registry() {
 /// bare `scheme://host:port` (the single redaction authority `eventstore::endpoint_label` ran
 /// over the conn), with NO credential or query fragment anywhere on disk. `path` names the
 /// driver path in failure messages.
+/// It commits the project's definitions first (`commit_definitions`).
 fn assert_a_run_registers_a_credential_free_shared_instance(port: u16, path: &str) {
     use rigger::registry;
 
@@ -12118,6 +12187,7 @@ fn assert_a_run_registers_a_credential_free_shared_instance(port: u16, path: &st
 
     let conn = format!("kurrentdb://admin:hunter2@127.0.0.1:{port}?tls=false");
     let args = ["run", "--base", "HEAD", "--conn", &conn];
+    commit_definitions(root);
     let (_out, err, ok) = run_rigger_envs(root, &args, &[("XDG_STATE_HOME", xdg)]);
     assert!(
         !ok,
@@ -12197,6 +12267,7 @@ struct DashTrace {
 /// The `rigger <args>` command in `root` an entry test runs, the fake agent's `PATH` when
 /// `path_env` is given, with the environment dash opt-out `RIGGER_NO_DASH` kept when
 /// `env_opt_out` and removed otherwise; `state` must outlive the process.
+/// It commits the project's definitions first (`commit_definitions`).
 fn dash_entry_command(
     root: &Path,
     args: &[&str],
@@ -12204,6 +12275,7 @@ fn dash_entry_command(
     env_opt_out: bool,
     state: &Path,
 ) -> Command {
+    commit_definitions(root);
     let envs: Vec<(&str, &str)> = path_env.map(|p| ("PATH", p)).into_iter().collect();
     let mut cmd = common::cli::rigger_command(root, args, &envs, state);
     if !env_opt_out {
@@ -12625,6 +12697,7 @@ fn rigger_run_reclaims_an_earlier_runs_leftover_worktree_and_cache_at_start() {
     write_workflow_fixture(root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
     let scratch = tempfile::tempdir().unwrap();
     let scratch = scratch.path();
+    commit_definitions(root);
     git_ok(root, &["branch", NO_SPEC_ITEM]);
     let leftover = scratch.join("rigger-wt-leftover-orphan");
     git_ok(
@@ -12676,6 +12749,7 @@ fn rigger_run_sweeps_no_items_tree_at_start() {
     write_workflow_fixture(root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
     let scratch_dir = tempfile::tempdir().unwrap();
     let scratch = scratch_dir.path().canonicalize().unwrap();
+    commit_definitions(root);
     git_ok(root, &["branch", NO_SPEC_ITEM]);
     let tree = |name: &str, branch: &str| {
         let path = scratch.join(name);
@@ -12792,6 +12866,7 @@ fn rigger_run_keeps_the_unit_branch_of_a_run_the_episode_archive_shows_unfinishe
     let dir = temp_git_project_with_commit();
     let root = dir.path();
     write_workflow_fixture(root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
+    commit_definitions(root);
     git_ok(root, &["branch", NO_SPEC_ITEM]);
     git_ok(root, &["checkout", "-q", "-b", "rigger/u/u1"]);
     git_ok(root, &["commit", "-q", "--allow-empty", "-m", "work"]);
@@ -13227,6 +13302,7 @@ fn a_run_stamps_the_run_id_on_the_run_started_and_every_event_it_emits() {
     let root = dir.path();
     write_workflow_fixture(root, &TWO_STAGE_WORKFLOW);
 
+    commit_definitions(root);
     let (_out, err, ok, _fake) = run_on_arms(
         root,
         &["run"],
@@ -13300,6 +13376,7 @@ fn a_runs_unit_events_carry_the_model_alias_and_never_a_resolved_model_from_pros
     esac
     ;;
 "#;
+    commit_definitions(root);
     let (out, err, ok, _fake) =
         run_on_arms(root, &["run"], &common::default_scratch_root(root), arm);
     assert!(ok, "the run must succeed; stderr: {err}\nstdout: {out}");
@@ -13672,6 +13749,7 @@ fn a_live_runs_launch_is_left_alone_beside_it_and_reconciled_by_the_next_start_o
     // open past the run's death. The test owns the live run, and the agent from the moment it
     // reads its pid, until each is meant to end, so a failure on any path ends both.
     let stderr = logs.path().join("stderr");
+    commit_definitions(root);
     let live = common::fixtures::OwnedChild::new(
         common::cli::rigger_command(root, &["run"], &envs, state.path())
             .stdin(std::process::Stdio::null())
@@ -14013,6 +14091,7 @@ fn a_fresh_run_launches_each_spawn_only_a_prior_run_ended() {
         .collect();
     let mut runs = Vec::new();
     for args in [&["run"][..], &["run", "--fresh"]] {
+        commit_definitions(root);
         let (out, err, ok, _fake) = run_on_arms(root, args, scratch.path(), &arms);
         assert_eq!(
             (ok, how_the_run_ended(&out)),
@@ -14372,6 +14451,7 @@ fn run_refuses_a_base_lacking_every_spec_path_and_proceeds_when_present() {
         "# S\n\n## Done when\n\n- [ ] touches `src/lib.rs` to export a thing\n",
     )
     .unwrap();
+    commit_definitions(root2);
     let (out2, err2, _ok2) = run_reporting(root2, &["run", "present-spec.md", "--base", "HEAD"]);
     assert!(
         !err2.contains("NONE of them exist in the base ref"),
@@ -14405,7 +14485,9 @@ fn run_missing_files_refusal_recovery_anchors_on_the_corrected_base() {
     let root = dir.path();
     write_workflow_fixture(root, &TWO_STAGE_WORKFLOW);
 
-    // Two bases off the empty init commit: `wrong` lacks src/lib.rs; `right` has it.
+    // Two bases off the commit that holds the definitions: `wrong` lacks src/lib.rs; `right` has
+    // it.
+    commit_definitions(root);
     let init = git_answer(root, &["rev-parse", "HEAD"]).expect("the init commit resolves");
     git_ok(root, &["branch", "wrong", &init]);
     git_ok(root, &["checkout", "-q", "-b", "right"]);
@@ -14480,6 +14562,7 @@ fn run_reuses_the_run_branch_and_warns_when_explicit_base_is_ignored() {
     let root = dir.path();
     write_workflow_fixture(root, &TWO_STAGE_WORKFLOW);
 
+    commit_definitions(root);
     let run_on_base = |base: &str| run_reporting(root, &["run", "--base", base]);
     let desk_branch = git_answer(root, &["symbolic-ref", "--short", "-q", "HEAD"]);
     let tree = common::fixtures::item_tree(root, &common::default_scratch_root(root), NO_SPEC_ITEM);
@@ -15968,6 +16051,7 @@ fn a_tree_less_stage_grounds_on_what_its_run_landed_on_the_item() {
     );
     let arms = format!("{WORK_WRITING_ARM}  *\"Read the unit.\"*)\n    echo \"read\"\n    ;;\n");
     let scratch = common::default_scratch_root(root);
+    commit_definitions(root);
     let (out, err, ok, _fake) = run_on_arms(root, &["run"], &scratch, &arms);
     let seeds: Vec<(String, serde_json::Value)> =
         common::cli::run_payloads(root, rigger::metrics::TYPE_BLAST_RADIUS_COMPUTED)
@@ -19023,6 +19107,7 @@ fn run_migrates_legacy_history_to_the_minted_identity() {
 
     // A run opens the store with the minted identity: it migrates the legacy history once
     // and says so on stderr.
+    commit_definitions(root);
     let (_out, err, ok) = run_reporting(root, &["run"]);
     assert!(ok, "the run must succeed; stderr:\n{err}");
     assert!(
@@ -28385,6 +28470,7 @@ stages:
 
     // A REAL `rigger run <path>` - the everyday first launch of a spec-driven run - mints
     // RunStarted and synthesizes the sole baseline unit.
+    commit_definitions(root);
     let (out, err, ok) = run_reporting(root, &["run", spec_rel]);
     assert!(
         ok,
@@ -31911,6 +31997,7 @@ fn run_fresh_notice_prints_on_stdout() {
     )
     .unwrap();
 
+    commit_definitions(root);
     let output = run_rigger(root, &["run", "--base", "HEAD", "--fresh"]);
     assert_stopped_at_the_grounder(&output, "rigger run --fresh");
     let (out, err, _) = &output;
@@ -35007,6 +35094,7 @@ fn run_spawns_the_worker_with_the_composed_system_prompt_and_nothing_appended() 
     let dir = temp_git_project_with_commit();
     let root = dir.path();
     write_workflow_fixture(root, &LIVENESS_WORKFLOW);
+    commit_definitions(root);
     let system = run_capturing_system_prompt(root, &["run"]);
     assert_eq!(
         system,
@@ -35040,6 +35128,7 @@ fn run_spawns_the_worker_with_a_same_named_operator_file_in_place_of_its_built_i
             op(COMMUNICATION_NEAR_NAME, near),
         ],
     );
+    commit_definitions(root);
     let system = run_capturing_system_prompt(root, &["run"]);
     assert_eq!(
         system,
@@ -35071,6 +35160,7 @@ fn run_spawns_the_worker_with_no_section_for_a_built_in_an_empty_same_named_file
     let root = dir.path();
     write_workflow_fixture(root, &LIVENESS_WORKFLOW);
     write_operator_layer(root, &[op("working-discipline", Default::default())]);
+    commit_definitions(root);
     let system = run_capturing_system_prompt(root, &["run"]);
     assert_eq!(
         system,

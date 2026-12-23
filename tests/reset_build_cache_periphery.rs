@@ -56,6 +56,7 @@ use common::fixtures::gate_outcomes;
 use common::fixtures::try_exclusive_lock;
 use common::fixtures::wait_until;
 use common::fixtures::write_file;
+use common::git::commit_definitions;
 use common::git::temp_git_project_with_commit;
 use rigger::budget::BuildBudget;
 use rigger::gate::{Autonomy, BuildEnv, ExecRunner, Gate, Kind, ProbeFault, Runner};
@@ -678,6 +679,7 @@ fn a_run_whose_deferred_gate_guard_probe_fails_halts_naming_the_guard_and_the_ne
         error: open_error,
     };
 
+    commit_definitions(root);
     let (out, err, ok, _fake) = run_recording(root, &["run"], scratch.path());
     assert!(!ok, "the halted run exits non-zero; stdout {out:?}");
     let printed = format!("rigger: {}", rigger::conductor::Error(fault.to_string()));

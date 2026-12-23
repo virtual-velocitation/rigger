@@ -19,7 +19,7 @@ use common::cli::{
     run_on_arms_beside_with, run_rigger_in_state_home, write_workflow, RECORDING_WORKER_ARM,
 };
 use common::fixtures::registry_entries;
-use common::git::temp_git_project_with_commit;
+use common::git::{commit_definitions, temp_git_project_with_commit};
 #[path = "common/courier_registry.rs"]
 mod courier_registry;
 use courier_registry::assert_ok;
@@ -30,9 +30,11 @@ use courier_registry::assert_ok;
 /// HEAD to branch from), and a minimal one-stage workflow (`isolation: none`, a `nop` grounder)
 /// whose one worker [`RECORDING_WORKER_ARM`] answers, so the run completes deterministically
 /// with no git worktree of its own.
+/// It commits the project's definitions first (`commit_definitions`).
 fn driver_project() -> tempfile::TempDir {
     let dir = temp_git_project_with_commit();
     write_workflow(dir.path(), "");
+    commit_definitions(dir.path());
     dir
 }
 

@@ -30,6 +30,7 @@ use crate::common;
 use common::cli::{run_on_arms, seed_run_events};
 use common::cli::{write_workflow_fixture, WorkflowFixture, ISOLATED_WORKER};
 use common::fixtures::{first_message_task, stand_in_launches, StandInLaunch, RECORD_EACH_LAUNCH};
+use common::git::commit_definitions;
 use common::git::{git_ok, git_out, temp_git_project_with_commit};
 use std::path::{Path, PathBuf};
 
@@ -291,6 +292,7 @@ fn recovery_commits(root: &Path, branch: &str) -> Vec<String> {
 /// prior state leaves owed, and each one's task names the recovery commit and says "do not
 /// start over" exactly when `recovered`; and a relaunched run over the finished run moves the
 /// branch no further and repeats no recovery commit.
+/// It commits the project's definitions first (`commit_definitions`).
 fn a_run_over_a_solo_unit(prior: Prior, recovered: bool) {
     let dir = temp_git_project_with_commit();
     let root = dir.path();
@@ -299,6 +301,7 @@ fn a_run_over_a_solo_unit(prior: Prior, recovered: bool) {
     let left = prior.plant(root, &scratch);
     let branch = unit_branch("solo");
 
+    commit_definitions(root);
     let run = run_over(root, &scratch, &quiet_worker_arm());
     assert!(
         run.ok && run.verified("solo"),
@@ -509,6 +512,7 @@ fn a_resumed_reviewed_units_real_crash_frozen_merge_conflict_reaches_the_idempot
     let arms = format!(
         "  *\"Do the unit.\"*|*\"Adjudicate it.\"*)\n{RECORD_EACH_LAUNCH}    echo done\n    ;;\n"
     );
+    commit_definitions(root);
     let run = run_over(root, &scratch, &arms);
     assert!(
         run.ok,
@@ -568,6 +572,7 @@ fn an_untouched_conflict_marker_lookalike_file_never_blocks_an_unrelated_checkpo
     let arms = format!(
         "  *\"Do the unit.\"*)\n{RECORD_EACH_LAUNCH}    printf 'pub fn work() {{}}\\n' > work.rs\n    echo implemented\n    ;;\n"
     );
+    commit_definitions(root);
     let run = run_over(root, &scratch, &arms);
     assert!(
         run.ok && run.verified("solo"),

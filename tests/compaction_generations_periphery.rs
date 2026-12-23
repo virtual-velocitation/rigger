@@ -125,6 +125,7 @@ use common::fixtures::{mark_owed_in, mark_stands_beside, owed_mark_in, unremovab
 use common::fixtures::{source_interrupted, SOURCE_INTERRUPTED};
 use common::fixtures::{under_a_seedings_lock, with_graph_locked, with_graph_locked_for};
 use common::fixtures::{HELD_PAST_THE_BUSY_TIMEOUT, HELD_WITHIN_THE_BUSY_TIMEOUT};
+use common::git::commit_definitions;
 use common::git::temp_git_project_with_commit;
 use rigger::contextgraph::sqlite::{
     PruneStats, RebuildSink, Rebuilt, CATCH_UP_HORIZON, FOLD_BATCH, PROJECTION_VERSION,
@@ -4549,9 +4550,11 @@ fn fresh_run_project() -> tempfile::TempDir {
 
 /// Given a project, when the operator begins a new run with `args` (`rigger run --fresh`), then the boundary it mints and every other event it
 /// appends before it drives are folded: the graph's ledger holds every position the log does.
+/// It commits the project's definitions first (`commit_definitions`).
 fn a_fresh_runs_mint_is_folded(args: &[&str]) {
     let dir = fresh_run_project();
     let root = dir.path();
+    commit_definitions(root);
     assert_stopped_at_the_grounder(&run_rigger(root, args), &format!("rigger {args:?}"));
     let log = run_log(root);
     assert_eq!(
@@ -4570,12 +4573,14 @@ fn a_fresh_runs_mint_is_folded(args: &[&str]) {
 /// LINES text ([`REBUILD_OWED_TEXT`](common::cli::REBUILD_OWED_TEXT)) naming `rigger setup`, before
 /// it appends anything: no boundary is minted that the graph would miss, and neither the log nor
 /// `graph.db` changes.
+/// It commits the project's definitions first (`commit_definitions`).
 fn a_fresh_run_on_a_graph_that_owes_its_rebuild_refuses_before_it_mints(
     args: &[&str],
     command: &str,
 ) {
     let dir = fresh_run_project();
     let root = dir.path();
+    commit_definitions(root);
     common::cli::seed_store(root);
     emit_the_first_decision(root);
     let graph_db = rigger_file(root, "graph.db");

@@ -2899,8 +2899,10 @@ stages:
 /// in the unit worktree and the red gate fails it - and assert the escalated end state from the
 /// run's output and its log before returning. Every `resume-unit` test builds on this SAME real,
 /// git-backed escalated unit.
+/// It commits the project's definitions first (`commit_definitions`).
 pub fn escalate_solo_unit(root: &Path) {
     write_workflow_fixture(root, &REVIEWLESS_GIT_ESCALATING_UNIT_WORKFLOW);
+    super::fixtures::commit_definitions(root);
     let arm = "  *\"Do the unit.\"*)\n    echo \"pub fn work() {}\" >> work.rs\n    ;;\n";
     let (out, err, ok, _fake) =
         run_on_arms(root, &["run"], &super::default_scratch_root(root), arm);
@@ -3210,6 +3212,7 @@ pub fn a_run_ended_mid_unit(
 
 /// [`a_run_ended_mid_unit`] started as `rigger <args>` over the fake host answering from `arms`,
 /// driven until each of `started`, a file its arms mark beside the fake, exists.
+/// It commits the project's definitions first (`commit_definitions`).
 pub fn a_run_ended_mid_units(
     cwd: &Path,
     args: &[&str],
@@ -3219,6 +3222,7 @@ pub fn a_run_ended_mid_units(
     started: &[&str],
     end: impl FnOnce(&mut Child),
 ) -> EndedRun {
+    super::fixtures::commit_definitions(cwd);
     let (fakebin, path_env) = install_fake_claude(arms);
     let mut all = fake_claude_env(&path_env, scratch).to_vec();
     all.extend_from_slice(envs);

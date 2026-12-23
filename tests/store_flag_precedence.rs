@@ -37,6 +37,7 @@ use tempfile::TempDir;
 // `tests/common`: a path baked in at compile time goes stale the moment the target dir moves,
 // and every suite that spawns the product then dies with a bare NotFound.
 use crate::common;
+use common::git::commit_definitions;
 use common::git::run_git;
 
 use common::cli::assert_selected_server;
@@ -93,10 +94,12 @@ fn run_with_flags(root: &Path, extra: &[&str]) -> Output {
 /// A bare `--conn <url>` (no `--eventstore`) over a committed project whose workflow carries
 /// `store_block` selects the server it addresses through the shipped binary, never dropping to
 /// the local sqlite default; `why` is the assertion's reason.
+/// It commits the project's definitions first (`commit_definitions`).
 fn assert_bare_conn_selects_the_server(store_block: &str, why: &str) {
     let project = committed_project();
     let root = project.path();
     write_workflow(root, store_block);
+    commit_definitions(root);
     let out = run_with_flags(root, &["--conn", UNREACHABLE]);
     assert_selected_server(&out, root, why);
 }

@@ -64,6 +64,7 @@ use common::fixtures::{
     write_helper_copies, HelperFile, CONTROL_ITEM, OPERATOR_HELPER_COPIES, OPERATOR_HELPER_TOOLS,
     PROMPT_CAPTURE_DIR,
 };
+use common::git::commit_definitions;
 use common::git::temp_git_project_with_commit;
 use common::repo::repo_root;
 #[cfg(unix)]
@@ -1054,8 +1055,10 @@ impl Walk<'_> {
 
     /// Drives a project reviewed by `panel` through one `rigger run` to the adjudicator's approve,
     /// asserts it requested exactly [`Walk::waves`], and returns its log.
+    /// It commits the project's definitions first (`commit_definitions`).
     fn run(&self, root: &Path, panel: &str) -> Vec<Event> {
         write_panel_project(root, &declaring(WALKED_WORKFLOW, panel));
+        commit_definitions(root);
         let scratch = tempfile::tempdir().unwrap();
         let arms = self.arms(root);
         let (out, err, ok, _fake) = run_on_arms(root, &["run"], scratch.path(), &arms);

@@ -63,6 +63,7 @@ use common::cli::UNISOLATED_WORKER;
 use common::fixtures::registry_entries;
 use common::fixtures::seed_registry;
 use common::fixtures::subdirectory_of;
+use common::git::commit_definitions;
 use common::git::git_out;
 use common::git::nested_worktree;
 use common::git::temp_git_project_with_commit;
@@ -1011,6 +1012,7 @@ const HELD_WORKER_ARM: &str = r#"  *"Do the unit."*)
 /// worker runs, `reset --derived` from a subdirectory (under `reset_envs`) reads the marker there
 /// and names the spawn live inside its bound: the path the run writes is the path the guard reads.
 /// `why` names the case.
+/// It commits the project's definitions first (`commit_definitions`).
 fn assert_the_guard_reads_the_marker_rigger_run_stamps(
     fixture: &WorkflowFixture,
     run_envs: &[(&str, &str)],
@@ -1023,6 +1025,7 @@ fn assert_the_guard_reads_the_marker_rigger_run_stamps(
     write_workflow_fixture(root, fixture);
     let toplevel = git_out(root, &["rev-parse", "--show-toplevel"]);
     let scratch_root = scratch_root(&toplevel);
+    commit_definitions(root);
     let subdirectory = subdirectory_of(root);
     let unused_scratch = tempfile::tempdir().expect("create the fake's default scratch root");
 
