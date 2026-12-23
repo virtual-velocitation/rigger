@@ -146,6 +146,10 @@ fn register_run_instance(
 /// campaign whose replay semantics silently changed. The conductor's own (unpinned)
 /// `ensure_started` then simply ADOPTS the run this ensured, whose id this returns.
 ///
+/// `parsed` is the start's arguments: its `--rebase-definition`, and the spec it was launched
+/// with, persisted on a freshly-minted RunStarted (spec 82, criterion 1) the same mint-only way as
+/// `base`, so the ready-to-release handoff can later derive this run's per-run-unique PR head name.
+///
 /// `base` is the resolved run-branch base to persist on a freshly-minted RunStarted (spec 38,
 /// criterion 3), so `rigger status`/`rigger dash` later read the run's actual base from the
 /// log rather than re-resolving without the run's `--base` flag. On an ADOPTED (resumed) run
@@ -156,20 +160,26 @@ fn register_run_instance(
 /// the whole spec's work against it via `$RIGGER_RUN_BASE`, never a `git merge-base` with
 /// the run branch. Mint-only, exactly like `base`.
 ///
-/// `spec_path` is the spec file this run was launched with (spec 82, criterion 1), persisted
-/// on a freshly-minted RunStarted the same mint-only way as `base`, so the ready-to-release
-/// handoff can later derive this run's per-run-unique PR head name.
+/// `tree` is the item's tree the run anchored in. A run whose recorded spec names another item is
+/// refused before its pin is read (spec 165), the error naming both items, `tree`, `base_tip` and
+/// the commands that remove the new item and restore it; nothing is removed here.
 fn enforce_definition_pin(
     store: &dyn EventStore,
     criteria: &[String],
     definition: &str,
-    rebase: bool,
+    parsed: &RunArgs,
     base: &str,
     base_tip: &str,
-    spec_path: &str,
+    tree: &str,
 ) -> Result<String, Box<dyn std::error::Error>> {
     match runscope_store::ensure_started_pinned(
-        store, criteria, definition, rebase, base, base_tip, spec_path,
+        store,
+        criteria,
+        definition,
+        parsed.rebase_definition,
+        base,
+        base_tip,
+        parsed.spec.as_deref().unwrap_or(""),
     )? {
         runscope::RunStart::Ready(run) => Ok(run),
         runscope::RunStart::Rebased {
@@ -193,6 +203,18 @@ fn enforce_definition_pin(
              replay semantics cannot silently change mid-campaign. Re-run with --rebase-definition \
              to record the supersession ({pinned} -> {current}) and continue, or restore the \
              definition to match the pin."
+        )
+        .into()),
+        runscope::RunStart::OnAnotherItem {
+            run,
+            recorded,
+            current,
+        } => Err(format!(
+            "run {run} drives the item {recorded:?}, not the item {current:?} this start drives, \
+             so it refuses and did not adopt the run; start the run with its spec at the path the \
+             run recorded. The item {current:?} is at {base_tip}, in its tree {tree}: once \
+             nothing there is wanted, `git worktree remove {tree}` then `git branch -D {current}` \
+             remove them, and `git branch {current} {base_tip}` restores the item"
         )
         .into()),
     }
@@ -1224,8 +1246,8 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
     // env override, then `origin/main`), and its tree is adopted or added again; a tree off the
     // item refuses (spec 165). `tree` is the checkout the run drives and `base_tip` the
     // item's tip commit sha AT THIS ANCHOR (spec 91), threaded to `fresh_run_if_requested`
-    // so a mint persists the tip the run genuinely started at; both are `""` with no
-    // repository.
+    // so a mint persists the tip the run genuinely started at, and with `tree` so it refuses to
+    // adopt a run of another item (spec 165); both are `""` with no repository.
     let (tree, base_tip) = match &item {
         Some((scratch, item, _)) => {
             let (base, base_explicit) = resolve_run_base(
@@ -1298,6 +1320,7 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
         &folding,
         &criteria,
         &base_tip,
+        &tree,
         &spawn_host.helpers,
         &RunStartCritique {
             command,
@@ -1611,13 +1634,17 @@ fn ended_held(command: &str, run: &str, hold: Option<&ledger::Hold>, ended: &str
 /// a clean slice even if the latest run already matches (which `ensure_started` would adopt),
 /// printing the new run id. It then enforces the definition pin ([`enforce_definition_pin`]):
 /// a drifted live-run definition HALTS loudly unless `--rebase-definition` records the
-/// supersession and continues. A fresh or unchanged run continues silently.
+/// supersession and continues, and a run whose recorded spec names another item is refused
+/// (spec 165). A fresh or unchanged run continues silently.
 ///
 /// `base_tip` is the run branch's tip commit sha the caller anchored at (spec 91), resolved via
 /// [`worktree::branch_tip`] right after its own `anchor_run_branch` call - BEFORE the conductor
 /// (or anything else) advances that branch - so this always names the tip AT run start, never a
 /// live re-resolution. Persisted only on a mint, exactly like `base`; `""` from a repo-less path
 /// leaves the checkin stage (which never runs without a real repo anyway) nothing to diff.
+///
+/// `tree` is the item's tree that anchor answered, which the refusal of another item's run names;
+/// `""` from a repo-less path, which drives no item.
 ///
 /// `helpers` are the fan-out helpers the caller's spawn host resolved, so the definition the run
 /// pins folds the same helper copies its spawns carry ([`definition_hash`]).
@@ -1629,6 +1656,7 @@ fn fresh_run_if_requested(
     store: &dyn EventStore,
     criteria: &[String],
     base_tip: &str,
+    tree: &str,
     helpers: &[conductor::HelperCopy],
     critique: &RunStartCritique,
 ) -> Result<String, Box<dyn std::error::Error>> {
@@ -1667,21 +1695,13 @@ fn fresh_run_if_requested(
         )?;
         println!("rigger: --fresh: began a new run {run} (the prior run stays in the log)");
     }
-    enforce_definition_pin(
-        store,
-        criteria,
-        &definition,
-        parsed.rebase_definition,
-        &base,
-        base_tip,
-        parsed.spec.as_deref().unwrap_or(""),
-    )
+    enforce_definition_pin(store, criteria, &definition, parsed, &base, base_tip, tree)
 }
 
 /// Where an adopting start reads what it refuses on: the item's tree `repo` (`""` where there is
 /// none to read: no repository, a tree not there, a directory git lists no tree at), the item
-/// `run_branch` that tree must be on, and the run store at `loc` under `selection`, its identity
-/// read from `site`.
+/// `run_branch` that tree must be on and the run must drive (`""` with no repository), and the run
+/// store at `loc` under `selection`, its identity read from `site`.
 struct AdoptionSite<'a> {
     repo: &'a str,
     run_branch: &'a str,
@@ -1693,9 +1713,9 @@ struct AdoptionSite<'a> {
 /// THE ADOPTION IS CHECKED FIRST OF ALL: refuse a `command` start with `--adopt <wanted>`, before
 /// it closes a launch, makes an item or a tree or sweeps a worktree, when it cannot adopt that run
 /// as it stands: the item's tree off the item ([`refuse_unless_on_branch`]), a start that would
-/// adopt another run or mint one ([`refuse_unless_adopting`]), or a run already done. The
-/// desk's own branch bounds nothing. It reads the run store as the run opens it later and
-/// writes nothing.
+/// adopt another run or mint one ([`refuse_unless_adopting`]), a run already done, or, in a
+/// repository, a run whose recorded spec names another item (spec 165). The desk's own branch
+/// bounds nothing. It reads the run store as the run opens it later and writes nothing.
 fn refuse_an_adoption_it_cannot_make(
     at: &AdoptionSite,
     criteria: &[String],
@@ -1715,10 +1735,21 @@ fn refuse_an_adoption_it_cannot_make(
     let store = Namespaced::new(backend.as_ref(), &at.loc.identity_in(at.site)?);
     refuse_unless_adopting(&store, criteria, by_spec, wanted, command)?;
     let (events, _) = runscope::read::read_current_run(&store, conductor::STREAM)?;
-    if ledger::project(&events)?.done() {
+    let state = ledger::project(&events)?;
+    if state.done() {
         return Err(format!(
             "{command}: --adopt {wanted}: run {wanted} is done, so there is nothing to adopt; it \
              refuses and changed nothing"
+        )
+        .into());
+    }
+    let recorded = ledger::item_branch(&ledger::spec_stem(&state.spec_path));
+    if !at.run_branch.is_empty() && recorded != at.run_branch {
+        return Err(format!(
+            "{command}: --adopt {wanted}: run {wanted} drives the item {recorded:?}, not the item \
+             {:?} this start drives, so it refuses and changed nothing; start the run with its \
+             spec at the path the run recorded",
+            at.run_branch
         )
         .into());
     }

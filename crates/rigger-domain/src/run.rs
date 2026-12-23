@@ -466,6 +466,14 @@ pub enum RunStart {
         pinned: String,
         current: String,
     },
+    /// The run a start would adopt recorded a spec of another item (spec 165): the caller must
+    /// refuse, and nothing was appended. Carries the run id, the item its recorded spec names and
+    /// the item the start's spec names ([`crate::ledger::item_branch`]).
+    OnAnotherItem {
+        run: String,
+        recorded: String,
+        current: String,
+    },
 }
 
 impl RunStart {
@@ -473,7 +481,9 @@ impl RunStart {
     pub fn run(&self) -> &str {
         match self {
             RunStart::Ready(run) => run,
-            RunStart::Drifted { run, .. } | RunStart::Rebased { run, .. } => run,
+            RunStart::Drifted { run, .. }
+            | RunStart::Rebased { run, .. }
+            | RunStart::OnAnotherItem { run, .. } => run,
         }
     }
 }
