@@ -15337,6 +15337,84 @@ fn a_start_drives_its_run_in_the_items_tree() {
     }
 }
 
+/// The workflow of [`a_tree_less_stage_grounds_on_what_its_run_landed_on_the_item`]: under the
+/// symbols grounder, stage `a`'s worker lands `work.rs` on the item, and stage `b`'s reader, after
+/// it and with no tree of its own, grounds on the code `work` names.
+#[cfg(feature = "symbols")]
+const LANDING_THEN_TREE_LESS_WORKFLOW: &str = r#"defaults:
+  grounder: symbols
+gates:
+  ok: { run: "true", kind: core }
+stages:
+  a:
+    agent: worker
+    coverage: work
+    gates: [ok]
+    on_pass: merge
+  b:
+    agent: reader
+    needs: [a]
+    coverage: work
+    on_pass: none
+"#;
+
+/// THE RUN READS ITS ITEM (spec 164): a stage with no tree of its own grounds on the item's tree,
+/// so it reads the code its run landed on the item, which no commit of the desk holds. Stage `a`'s
+/// grounding of `work`, before it lands `work.rs`, seeds nothing; stage `b`'s, after the landing,
+/// seeds `work.rs`, while the desk's `HEAD` still lacks it.
+#[cfg(feature = "symbols")]
+#[test]
+fn a_tree_less_stage_grounds_on_what_its_run_landed_on_the_item() {
+    let dir = temp_git_project_with_commit();
+    let root = dir.path();
+    write_scaffold(
+        root,
+        &[
+            ("worker", common::cli::ISOLATED_WORKER),
+            (
+                "reader",
+                "---\nid: reader\nmodel: sonnet\ntools: [Read]\nisolation: none\n---\nRead the \
+                 unit.\n",
+            ),
+        ],
+        LANDING_THEN_TREE_LESS_WORKFLOW,
+    );
+    let arms = format!("{WORK_WRITING_ARM}  *\"Read the unit.\"*)\n    echo \"read\"\n    ;;\n");
+    let scratch = common::default_scratch_root(root);
+    let (out, err, ok, _fake) = run_on_arms(root, &["run"], &scratch, &arms);
+    let seeds: Vec<(String, serde_json::Value)> =
+        common::cli::run_payloads(root, rigger::metrics::TYPE_BLAST_RADIUS_COMPUTED)
+            .iter()
+            .map(|radius| {
+                (
+                    radius["unit"].as_str().unwrap().to_string(),
+                    radius["precise"].clone(),
+                )
+            })
+            .collect();
+    let holds = |rev: &str| git_answer(root, &["rev-parse", "--verify", "--quiet", rev]).is_some();
+    assert_eq!(
+        (
+            ok,
+            seeds,
+            holds("HEAD:work.rs"),
+            holds(&format!("{NO_SPEC_ITEM}:work.rs"))
+        ),
+        (
+            true,
+            vec![
+                ("a".to_string(), serde_json::json!([])),
+                ("b".to_string(), serde_json::json!(["work.rs"])),
+            ],
+            false,
+            true
+        ),
+        "the run succeeds; each unit's grounding of `work` seeds what the item holds when it \
+         grounds: nothing before `a` lands work.rs, work.rs after; and the desk's HEAD never holds \
+         it while the item does; stdout: {out}\nstderr: {err}"
+    );
+}
+
 /// Scaffold a single-unit workflow whose unit runs a REAL inline gate and reviews itself
 /// through an adjudicator - the two event kinds `rigger stats` reports as its gate and
 /// review-verdict sections. It is offline and deterministic: the `nop` grounder does no
