@@ -12663,8 +12663,9 @@ fn rigger_run_reclaims_an_earlier_runs_leftover_worktree_and_cache_at_start() {
 /// `rigger-item-` tree on another branch, a tree on an item branch under another name, and a
 /// `rigger-wt-` tree of an undeclared slug on an item branch - each in the run's item's history
 /// and each holding an uncommitted file and a process working inside it, and an earlier run's unit
-/// tree beside them, `rigger run` sweeps only the unit tree at start and names the kept
-/// `rigger-wt-` tree to the operator in one whole stderr line.
+/// tree beside them, `rigger run` sweeps only the unit tree at start and names to the operator,
+/// each in one whole stderr line, the kept `rigger-wt-` tree and the swept tree's branch, which
+/// no unit start records and so stays.
 #[cfg(unix)]
 #[test]
 fn rigger_run_sweeps_no_items_tree_at_start() {
@@ -12769,9 +12770,13 @@ fn rigger_run_sweeps_no_items_tree_at_start() {
                 scratch.display()
             ),
             common::fixtures::kept_item_tree_line(&scratch.join("rigger-wt-item-orphan")),
+            common::fixtures::kept_branch_line(
+                "rigger/u/leftover-orphan",
+                common::fixtures::NO_UNIT_START_RECORDS_IT
+            ),
         ],
-        "the run-start sweeps report the unit tree swept and the item's rigger-wt- tree kept, \
-         each in one whole line; stderr: {err}"
+        "the run-start sweeps report the unit tree swept, the item's rigger-wt- tree kept and \
+         the swept tree's branch kept, each in one whole line; stderr: {err}"
     );
 }
 

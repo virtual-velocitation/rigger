@@ -9241,7 +9241,6 @@ mod tests {
             &run_units,
             &std::collections::HashSet::new(),
             &mut |_| {},
-            &mut |_| {},
         );
         assert_eq!(
             removed, 5,
@@ -9308,7 +9307,6 @@ mod tests {
                 &run_units,
                 &std::collections::HashSet::new(),
                 &mut |_| {},
-                &mut |_| {},
             ),
             0,
             "the sweep is idempotent - a clean root reclaims nothing"
@@ -9353,7 +9351,6 @@ mod tests {
             &run_units,
             &declared_units,
             &mut |_| {},
-            &mut |_| {},
         );
         assert_eq!(
             removed, 0,
@@ -9375,7 +9372,6 @@ mod tests {
             root.to_str().unwrap(),
             &run_units,
             &declared_units,
-            &mut |_| {},
             &mut |_| {},
         );
         assert_eq!(
@@ -9420,7 +9416,6 @@ mod tests {
             root.to_str().unwrap(),
             &run_units,
             &declared_units,
-            &mut |_| {},
             &mut |_| {},
         );
         assert_eq!(
@@ -9517,7 +9512,6 @@ mod tests {
                 &run_units,
                 &declared,
                 &mut |_| {},
-                &mut |_| {},
             );
 
             assert_eq!(
@@ -9579,7 +9573,6 @@ mod tests {
             &run_units,
             &std::collections::HashSet::new(),
             &mut |_| {},
-            &mut |_| {},
         );
         assert_eq!(removed, 1, "only the tree git does not mark is reclaimed");
         assert!(
@@ -9604,8 +9597,8 @@ mod tests {
 
     /// The orphan sweep keeps a `rigger-wt-` tree git has on an item branch: a tree of an
     /// undeclared, dead slug, registered on `rigger/item/x`, keeps its uncommitted file and the
-    /// process working inside it, no branch is handed `reaped` for it, and the one line says it
-    /// stays; a dead unit's tree beside it is reclaimed and its branch handed over as before.
+    /// process working inside it, and the one line says it stays; a dead unit's tree beside it is
+    /// reclaimed as before.
     #[test]
     fn reclaim_orphan_scratch_keeps_a_tree_git_has_on_an_item_branch() {
         let dir = tempfile::tempdir().unwrap();
@@ -9630,13 +9623,12 @@ mod tests {
             live_spawn_leaf_names: slugs([]),
             current_run_scratch_leaf: None,
         };
-        let (mut reaped, mut said) = (Vec::new(), Vec::new());
+        let mut said = Vec::new();
         let removed = reclaim_orphan_scratch(
             repo,
             root.to_str().unwrap(),
             &run_units,
             &std::collections::HashSet::new(),
-            &mut |branch| reaped.push(branch.to_string()),
             &mut |line| said.push(line.to_string()),
         );
         let running = matches!(child.child().try_wait(), Ok(None));
@@ -9654,11 +9646,6 @@ mod tests {
             ),
             (1, true, true, false),
             "(reclaimed, the item tree's file, its child running, the unit tree); said {said:?}"
-        );
-        assert_eq!(
-            reaped,
-            ["rigger/u/dead"],
-            "only the unit tree's branch is reaped"
         );
         assert_eq!(said, [crate::test_support::kept_item_tree_line(&item)]);
     }
@@ -9833,7 +9820,6 @@ mod tests {
             &run_units,
             &std::collections::HashSet::new(),
             &mut |_| {},
-            &mut |_| {},
         );
         let violations: Vec<String> = rows
             .iter()
@@ -9871,7 +9857,6 @@ mod tests {
             scratch.to_str().unwrap(),
             &run_units,
             &std::collections::HashSet::new(),
-            &mut |_| {},
             &mut |_| {},
         );
         assert_eq!(removed, 1, "exactly the one stray tombstone is reclaimed");

@@ -10373,6 +10373,98 @@ mod tests {
         }
     }
 
+    /// `checked_out_branches` answers the branch of every entry git lists, short form: the main
+    /// checkout's, a linked tree's, and that of an entry git marks prunable and of one it marks
+    /// locked; a detached tree adds none; a directory holding no repository is git's error.
+    #[test]
+    fn checked_out_branches_lists_the_branch_of_every_entry_git_lists() {
+        #[derive(Clone, Copy)]
+        enum Tree {
+            None,
+            Linked,
+            Prunable,
+            Locked,
+            Detached,
+            NoRepository,
+        }
+        // Each row: the case, the second tree, the mark git gives it, and whether its branch is
+        // listed beside the main checkout's.
+        let rows: [(&str, Tree, Option<&str>, bool); 6] = [
+            ("the main checkout alone", Tree::None, None, false),
+            ("a linked tree", Tree::Linked, None, true),
+            (
+                "an entry git marks prunable",
+                Tree::Prunable,
+                Some("prunable"),
+                true,
+            ),
+            (
+                "an entry git marks locked",
+                Tree::Locked,
+                Some("locked"),
+                true,
+            ),
+            ("a detached tree", Tree::Detached, None, false),
+            (
+                "a directory holding no repository",
+                Tree::NoRepository,
+                None,
+                false,
+            ),
+        ];
+        let unit = "rigger/u/held";
+        let list = ["worktree", "list", "--porcelain"];
+        for (row, tree, mark, listed) in rows {
+            let (_repo, repo_path, root) = scratch_repo(false);
+            let main = current_branch(&repo_path).unwrap().unwrap();
+            let plain = tempfile::tempdir().unwrap();
+            let mut at = repo_path.clone();
+            let dir = format!("{root}/tree");
+            if matches!(tree, Tree::Linked | Tree::Prunable | Tree::Locked) {
+                wt_at(&repo_path, &root, "tree", unit);
+            }
+            match tree {
+                Tree::None | Tree::Linked => {}
+                Tree::Prunable => std::fs::remove_file(format!("{dir}/.git")).unwrap(),
+                Tree::Locked => {
+                    run_git(&repo_path, &["worktree", "lock", &dir]).unwrap();
+                }
+                Tree::Detached => {
+                    run_git(&repo_path, &["worktree", "add", "--detach", &dir]).unwrap();
+                }
+                Tree::NoRepository => at = plain.path().to_str().unwrap().to_string(),
+            }
+
+            let answer = checked_out_branches(&at)
+                .map(|branches| {
+                    let mut branches: Vec<String> = branches.into_iter().collect();
+                    branches.sort();
+                    branches
+                })
+                .map_err(|e| e.0);
+
+            let marked = git_mark_at(&repo_path, &dir)
+                .unwrap()
+                .map(|mark| mark_word(&mark).to_string());
+            let expected = match tree {
+                Tree::NoRepository => Err(git_failed(&list, run_git(&at, &list).unwrap_err()).0),
+                _ => {
+                    let mut branches = vec![main];
+                    if listed {
+                        branches.push(unit.to_string());
+                    }
+                    branches.sort();
+                    Ok(branches)
+                }
+            };
+            assert_eq!(
+                (answer, marked.as_deref()),
+                (expected, mark),
+                "{row}: (the branches, the mark git gives the second tree)"
+            );
+        }
+    }
+
     /// `Worktree::remove` on the unit worktree `slug` must reclaim its populated
     /// `{prefix}{slug}` sibling WITH the worktree, while removing the review worktree
     /// `rigger-review-{panel}` - which owns no such sibling - must leave an unrelated

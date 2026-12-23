@@ -1873,7 +1873,6 @@ fn only_the_callers_and_the_kept_readers_name_run_branch() {
                 "src/cli/mod.rs:<top level>",
                 "src/cli/mod.rs:refuse_while_the_shared_run_branch_exists",
                 "src/cli/observe.rs:cmd_watch",
-                "src/cli/mod.rs:reap_dead_run_branch",
                 "src/cli/observe.rs:status_over",
                 "src/cli/dashboard.rs:cmd_dash",
                 "src/cli/hygiene.rs:close_landed_units",

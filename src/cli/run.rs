@@ -2928,8 +2928,17 @@ mod tests {
         std::fs::remove_file(prunable.join(".git")).unwrap();
         let store = Store::open(":memory:").unwrap();
         let workflow = config::Workflow::default();
+        let log = root.join("events.db");
         sweep_terminal_at_start(repo, RUN_BRANCH, repo, &workflow, &store);
-        reclaim_orphans_at_start(repo, repo, &workflow, &store, &mut |_| {});
+        reclaim_orphans_at_start(
+            repo,
+            repo,
+            &workflow,
+            &store,
+            log.to_str().unwrap(),
+            &StoreSelection::Sqlite,
+            &mut |_| {},
+        );
         let listed = git_out(&root, &["worktree", "list", "--porcelain"]);
         let registered = |dir: &std::path::Path| {
             listed
@@ -2962,12 +2971,15 @@ mod tests {
             .unwrap();
         std::fs::create_dir(root.join("rigger-wt-dead")).unwrap();
         let store = Store::open(":memory:").unwrap();
+        let log = root.join("events.db");
         let mut lines = Vec::new();
         reclaim_orphans_at_start(
             repo,
             repo,
             &config::Workflow::default(),
             &store,
+            log.to_str().unwrap(),
+            &StoreSelection::Sqlite,
             &mut |line| lines.push(line.to_string()),
         );
         assert_eq!(
@@ -2979,172 +2991,366 @@ mod tests {
         );
     }
 
-    /// The run-start orphan sweep, reclaiming a stranded unit tree, deletes the branch git had
-    /// checked out there when an earlier run's unit started it and either the run branch holds
-    /// its tip, under any spec, or it holds commits the run branch lacks under a spec other than
-    /// this run's; it keeps a branch whose start or run the log does not record, one whose
-    /// commits this run's spec may adopt (the same spec, or either run naming none), one the
-    /// current run's units started, one the workflow declares, and one
-    /// another tree still has checked out.
+    /// THE ORPHAN SWEEP JUDGES EVERY UNHELD UNIT BRANCH ON ITS RUN'S ITEM (spec 166). After the
+    /// removal and its summary line the run-start orphan sweep judges each unit branch no tree
+    /// git lists has checked out, reading the log's lifecycle once, before the first: a branch
+    /// the workflow declares and one the current run's units started stay, unsaid; one no unit
+    /// start records and one started before any run stay, named. Each other is judged on the
+    /// item its run's spec names, by THE ARMS: one whose item holds its tip is deleted, under
+    /// any spec; one of this run's item that the item lacks is kept; one of another item goes to
+    /// that item's last run, read once over the log and the episodes moved beside it. There an
+    /// item that exists must read done on the base its last run recorded, and a gone item's
+    /// last run must read done, base or none, for the branch to be deleted, its line naming the
+    /// restore; every other answer, an unreadable archive among them, keeps it, named. A
+    /// deletion git refuses keeps the branch, a branch another tree holds is not judged, a
+    /// repository with no unheld unit branch is read no further than `read_run` reads it, and
+    /// a directory holding no repository says the one line that nothing was judged.
     #[test]
     fn the_orphan_sweep_reaps_a_dead_runs_unit_branch_with_its_stranded_tree() {
-        use crate::test_support::{git_ok, git_out, init_repo, run_git, write_file};
-        use rigger::eventstore::{EventStore, ExpectedRevision};
-        const OLD_RUN: (&str, &str) = (
-            runscope::TYPE_RUN_STARTED,
-            r#"{"run":"r0","spec":"specs/1-old.md"}"#,
-        );
-        const NEW_RUN: (&str, &str) = (
-            runscope::TYPE_RUN_STARTED,
-            r#"{"run":"r1","spec":"specs/2-new.md"}"#,
-        );
-        const SAME_SPEC_RUN: (&str, &str) = (
-            runscope::TYPE_RUN_STARTED,
-            r#"{"run":"r1","spec":"specs/1-old.md"}"#,
-        );
-        const OLD_RUN_NO_SPEC: (&str, &str) = (runscope::TYPE_RUN_STARTED, r#"{"run":"r0"}"#);
-        const NEW_RUN_NO_SPEC: (&str, &str) = (runscope::TYPE_RUN_STARTED, r#"{"run":"r1"}"#);
-        const START: (&str, &str) = (
-            ledger::TYPE_UNIT_STARTED,
-            r#"{"id":"u1","branch":"rigger/u/u1"}"#,
-        );
-        const ESCALATED: (&str, &str) = (ledger::TYPE_UNIT_ESCALATED, r#"{"id":"u1"}"#);
+        use crate::test_support::{
+            git_ok, git_out, init_repo, kept_branch_line, run_git, unreadable_archive, write_file,
+            CountedRead, ReadCountingStore, NOT_A_DATABASE, NOT_A_DATABASE_BYTES,
+            NO_UNIT_START_RECORDS_IT,
+        };
+        use rigger::eventstore::{Direction, EventStore, ExpectedRevision};
+        /// The base every run but one whose corner is a missing base records.
+        const BASE: &str = "main";
+        /// The item the fixture's main checkout is on: the one `specs/1-old.md` names.
+        const ITEM: &str = "rigger/item/1-old";
+        const OLD: &str = "specs/1-old.md";
+        const NEW: &str = "specs/2-new.md";
+        /// A spec whose item `rigger/item/3-gone` the fixture never makes.
+        const GONE: &str = "specs/3-gone.md";
+        /// One event of a row's log.
+        #[derive(Clone, Copy)]
+        enum Ev {
+            /// The `RunStarted` of the run, on the spec (empty for none), recording the base
+            /// (empty for none).
+            Run(&'static str, &'static str, &'static str),
+            /// The `UnitStarted` of the unit, recording its branch `rigger/u/<unit>`.
+            Started(&'static str),
+            Integrated(&'static str),
+            Escalated(&'static str),
+            /// The `DagRecorded` owing the units.
+            Owes(&'static [&'static str]),
+        }
+        impl Ev {
+            fn event(self) -> Event {
+                let of = |type_: &str, body: String| Event::new(type_, body.into_bytes());
+                match self {
+                    Ev::Run(run, spec, base) => runscope::RunStarted {
+                        run: run.to_string(),
+                        spec: spec.to_string(),
+                        base: base.to_string(),
+                        ..Default::default()
+                    }
+                    .to_event()
+                    .unwrap(),
+                    Ev::Started(unit) => of(
+                        ledger::TYPE_UNIT_STARTED,
+                        format!(r#"{{"id":"{unit}","branch":"rigger/u/{unit}"}}"#),
+                    ),
+                    Ev::Integrated(unit) => of(
+                        ledger::TYPE_UNIT_INTEGRATED,
+                        format!(r#"{{"id":"{unit}","commit":"abc"}}"#),
+                    ),
+                    Ev::Escalated(unit) => {
+                        of(ledger::TYPE_UNIT_ESCALATED, format!(r#"{{"id":"{unit}"}}"#))
+                    }
+                    Ev::Owes(units) => of(
+                        ledger::TYPE_DAG_RECORDED,
+                        serde_json::to_string(&ledger::DagRecorded {
+                            units: units.iter().map(|unit| unit.to_string()).collect(),
+                        })
+                        .unwrap(),
+                    ),
+                }
+            }
+        }
+        const OLD_RUN: Ev = Ev::Run("r0", OLD, BASE);
+        const NEW_RUN: Ev = Ev::Run("r1", NEW, BASE);
+        const SAME_SPEC_RUN: Ev = Ev::Run("r1", OLD, BASE);
+        const GONE_RUN: Ev = Ev::Run("r0", GONE, BASE);
+        const START: Ev = Ev::Started("u1");
+        const LANDED: Ev = Ev::Integrated("u1");
+        #[derive(Clone, Copy)]
         enum Tree {
-            /// A unit tree git lists, on the unit's branch.
+            /// A unit tree git lists, on the unit's branch, which holds a commit of its own.
             Listed,
-            /// A bare `rigger-wt-` dir git never listed, the branch standing apart.
+            /// A bare `rigger-wt-` dir git never listed, the branch standing apart at the
+            /// item's tip.
             Bare,
             /// A listed tree whose branch a second tree outside the sweep also has checked out.
             AlsoElsewhere,
+            /// A repository with no unit tree and no unit branch.
+            NoBranch,
+            /// A directory holding no repository.
+            NoRepository,
         }
+        /// What stands at `episodes.db` beside the log.
+        #[derive(Clone, Copy)]
+        enum Archive {
+            Absent,
+            /// The episodes `Store::archive_episodes` moves from below the current run's start.
+            Moved,
+            /// A file that is no database.
+            NotADatabase,
+        }
+        /// What the sweep says after its summary line.
+        #[derive(Clone, Copy)]
+        enum Said {
+            Nothing,
+            /// The whole line keeping the branch, for this reason.
+            Kept(&'static str),
+            /// The whole line deleting the branch: these words after its name.
+            Deleted(&'static str),
+            /// The one line that no unit branch was judged, in git's words.
+            NotJudged,
+        }
+        /// A store read the sweep makes beyond `read_run`'s.
+        #[derive(Clone, Copy)]
+        enum Read {
+            /// Every run's lifecycle events, by type.
+            Lifecycle,
+            /// Every run's events but perception.
+            History,
+        }
+        const LIFECYCLE: &[Read] = &[Read::Lifecycle];
+        const HISTORY: &[Read] = &[Read::Lifecycle, Read::History];
         struct Row {
             name: &'static str,
-            events: &'static [(&'static str, &'static str)],
+            events: &'static [Ev],
             tree: Tree,
+            /// The item is fast-forwarded to the unit branch before the sweep.
             integrated: bool,
             declared: bool,
-            kept: bool,
-            /// What the one line naming the branch says, `{tip}` its tip; none for no line.
-            said: &'static [&'static str],
+            archive: Archive,
+            /// A `refs/heads/rigger/u/u1.lock` file stands beside the branch.
+            ref_locked: bool,
+            /// `{tip}` is the branch's tip, `{unreadable}` the error of an archive that is no
+            /// database, `{refused}` git's words and `{restore}` [`RESTORE`].
+            said: Said,
+            /// The reads made beyond `read_run`'s, in order.
+            reads: &'static [Read],
         }
+        /// An unlanded branch in a listed tree, of which nothing is said and nothing read.
+        const ROW: Row = Row {
+            name: "",
+            events: &[],
+            tree: Tree::Listed,
+            integrated: false,
+            declared: false,
+            archive: Archive::Absent,
+            ref_locked: false,
+            said: Said::Nothing,
+            reads: &[],
+        };
+        const HELD: &str = "of earlier run r0, whose tip {tip} its item rigger/item/1-old holds";
+        const NOT_DONE: &str = "its item rigger/item/1-old lacks its tip {tip}, and run r0 is not \
+                                done; `git branch -D rigger/u/u1` deletes it";
+        const GONE_AND_DONE: &str = "of earlier run r0: its item rigger/item/3-gone is gone and \
+                                     its last run reads done{restore}";
+        const RESTORE: &str = "; its tip was {tip}: `git branch <name> {tip}` restores it until \
+                               git prunes that commit, and a name outside `rigger/u/` keeps the \
+                               next start from deleting it again";
         let rows = [
             Row {
-                name: "an earlier run's branch the run branch holds",
+                name: "an earlier run's branch its item holds, under another spec",
                 events: &[OLD_RUN, START, NEW_RUN],
-                tree: Tree::Listed,
                 integrated: true,
-                declared: false,
-                kept: false,
-                said: &["deleted branch rigger/u/u1 of earlier run r0, whose tip {tip} rigger-run holds"],
+                said: Said::Deleted(HELD),
+                reads: LIFECYCLE,
+                ..ROW
             },
             Row {
-                name: "an abandoned run's branch with commits the run branch lacks, another spec",
+                name: "an earlier run's branch its item holds, under this run's spec",
+                events: &[OLD_RUN, START, SAME_SPEC_RUN],
+                integrated: true,
+                said: Said::Deleted(HELD),
+                reads: LIFECYCLE,
+                ..ROW
+            },
+            Row {
+                name: "a bare dir's branch, at the item's tip",
                 events: &[OLD_RUN, START, NEW_RUN],
-                tree: Tree::Listed,
-                integrated: false,
-                declared: false,
-                kept: false,
-                said: &["deleted branch rigger/u/u1 of abandoned run r0", "its tip was {tip}", "`git branch rigger/u/u1 {tip}` restores it"],
+                tree: Tree::Bare,
+                said: Said::Deleted(HELD),
+                reads: LIFECYCLE,
+                ..ROW
             },
             Row {
-                name: "an abandoned run's unlanded branch under this run's spec",
+                name: "the unlanded branch of this run's item",
                 events: &[OLD_RUN, START, SAME_SPEC_RUN],
-                tree: Tree::Listed,
-                integrated: false,
-                declared: false,
-                kept: true,
-                said: &["kept branch rigger/u/u1 - it holds commits rigger-run lacks (tip {tip})", "may adopt them"],
+                said: Said::Kept(
+                    "its item rigger/item/1-old is this run's and lacks its tip {tip}",
+                ),
+                reads: LIFECYCLE,
+                ..ROW
             },
             Row {
-                name: "an earlier run's landed branch under this run's spec",
-                events: &[OLD_RUN, START, SAME_SPEC_RUN],
-                tree: Tree::Listed,
-                integrated: true,
-                declared: false,
-                kept: false,
-                said: &["deleted branch rigger/u/u1 of earlier run r0, whose tip {tip} rigger-run holds"],
+                name: "another spec's unlanded branch whose item's last run is not done",
+                events: &[OLD_RUN, START, NEW_RUN],
+                said: Said::Kept(NOT_DONE),
+                reads: HISTORY,
+                ..ROW
             },
             Row {
-                name: "an abandoned run's unlanded branch whose run names no spec",
-                events: &[OLD_RUN_NO_SPEC, START, NEW_RUN],
-                tree: Tree::Listed,
-                integrated: false,
-                declared: false,
-                kept: true,
-                said: &["kept branch rigger/u/u1 - it holds commits rigger-run lacks (tip {tip})", "may adopt them"],
+                name: "the same with a later done run of that spec, on whose base its item sits",
+                events: &[
+                    OLD_RUN,
+                    START,
+                    Ev::Run("r0-again", OLD, BASE),
+                    Ev::Started("u2"),
+                    Ev::Integrated("u2"),
+                    NEW_RUN,
+                ],
+                said: Said::Deleted(
+                    "of abandoned run r0: its item rigger/item/1-old lacks its tip and its last \
+                     run reads done on its base{restore}",
+                ),
+                reads: HISTORY,
+                ..ROW
             },
             Row {
-                name: "an abandoned run's unlanded branch while this run names no spec",
-                events: &[OLD_RUN, START, NEW_RUN_NO_SPEC],
-                tree: Tree::Listed,
-                integrated: false,
-                declared: false,
-                kept: true,
-                said: &["kept branch rigger/u/u1 - it holds commits rigger-run lacks (tip {tip})", "may adopt them"],
+                name: "a branch whose item is gone and whose last run is done",
+                events: &[GONE_RUN, START, LANDED, NEW_RUN],
+                said: Said::Deleted(GONE_AND_DONE),
+                reads: HISTORY,
+                ..ROW
+            },
+            Row {
+                name: "a branch whose gone item's last run is done and recorded no base",
+                events: &[Ev::Run("r0", GONE, ""), START, LANDED, NEW_RUN],
+                said: Said::Deleted(GONE_AND_DONE),
+                reads: HISTORY,
+                ..ROW
+            },
+            Row {
+                name: "a branch whose item is gone and whose last run is not done",
+                events: &[GONE_RUN, START, NEW_RUN],
+                said: Said::Kept(
+                    "its item rigger/item/3-gone is gone, and run r0 is not done; `git branch -D \
+                     rigger/u/u1` deletes it",
+                ),
+                reads: HISTORY,
+                ..ROW
+            },
+            Row {
+                name: "a branch of an earlier run naming no spec, whose item is gone",
+                events: &[Ev::Run("r0", "", BASE), START, NEW_RUN],
+                said: Said::Kept(
+                    "its item rigger/item/-no-spec is gone, and run r0 is not done; `git branch \
+                     -D rigger/u/u1` deletes it",
+                ),
+                reads: HISTORY,
+                ..ROW
+            },
+            Row {
+                name: "another spec's unlanded branch while this run names no spec",
+                events: &[OLD_RUN, START, Ev::Run("r1", "", BASE)],
+                said: Said::Kept(NOT_DONE),
+                reads: HISTORY,
+                ..ROW
+            },
+            Row {
+                name: "a branch whose existing item's last run recorded no base",
+                events: &[Ev::Run("r0", OLD, ""), START, NEW_RUN],
+                said: Said::Kept(
+                    "its item rigger/item/1-old lacks its tip {tip}, and run r0 recorded no \
+                     base; `git branch -D rigger/u/u1` deletes it",
+                ),
+                reads: HISTORY,
+                ..ROW
+            },
+            Row {
+                name: "a branch of an earlier run owing a unit it never started, its DagRecorded \
+                       moved to the archive",
+                events: &[OLD_RUN, Ev::Owes(&["u1", "u9"]), START, LANDED, NEW_RUN],
+                archive: Archive::Moved,
+                said: Said::Kept(NOT_DONE),
+                reads: HISTORY,
+                ..ROW
+            },
+            Row {
+                name: "a branch reaching the last run's read beside an archive that is no database",
+                events: &[OLD_RUN, START, NEW_RUN],
+                archive: Archive::NotADatabase,
+                said: Said::Kept(
+                    "the last run of its item rigger/item/1-old could not be read: {unreadable}",
+                ),
+                reads: HISTORY,
+                ..ROW
             },
             Row {
                 name: "a branch no unit start records",
                 events: &[NEW_RUN],
-                tree: Tree::Listed,
                 integrated: true,
-                declared: false,
-                kept: true,
-                said: &["kept branch rigger/u/u1 - no unit start in the run log records it"],
+                said: Said::Kept(NO_UNIT_START_RECORDS_IT),
+                reads: LIFECYCLE,
+                ..ROW
             },
             Row {
                 name: "a branch started before any run",
                 events: &[START, NEW_RUN],
-                tree: Tree::Listed,
                 integrated: true,
-                declared: false,
-                kept: true,
-                said: &["kept branch rigger/u/u1 - the run log does not say which run started it"],
+                said: Said::Kept("the run log does not say which run started it"),
+                reads: LIFECYCLE,
+                ..ROW
             },
             Row {
                 name: "the current run's escalated unit's branch",
-                events: &[OLD_RUN, NEW_RUN, START, ESCALATED],
-                tree: Tree::Listed,
+                events: &[OLD_RUN, NEW_RUN, START, Ev::Escalated("u1")],
                 integrated: true,
-                declared: false,
-                kept: true,
-                said: &[],
+                reads: LIFECYCLE,
+                ..ROW
             },
             Row {
                 name: "a branch the workflow declares",
                 events: &[OLD_RUN, START, NEW_RUN],
-                tree: Tree::Listed,
-                integrated: false,
                 declared: true,
-                kept: true,
-                said: &[],
-            },
-            Row {
-                name: "a bare dir git never listed",
-                events: &[OLD_RUN, START, NEW_RUN],
-                tree: Tree::Bare,
-                integrated: false,
-                declared: false,
-                kept: true,
-                said: &[],
+                reads: LIFECYCLE,
+                ..ROW
             },
             Row {
                 name: "a branch another tree still has checked out",
                 events: &[OLD_RUN, START, NEW_RUN],
                 tree: Tree::AlsoElsewhere,
-                integrated: false,
-                declared: false,
-                kept: true,
-                said: &["kept branch rigger/u/u1 - deleting it failed"],
+                ..ROW
+            },
+            Row {
+                name: "a landed branch beside a refs/heads/rigger/u/u1.lock file",
+                events: &[OLD_RUN, START, NEW_RUN],
+                integrated: true,
+                ref_locked: true,
+                said: Said::Kept("deleting it failed: {refused}"),
+                reads: LIFECYCLE,
+                ..ROW
+            },
+            Row {
+                name: "a repository with no unit branch",
+                events: &[OLD_RUN, NEW_RUN],
+                tree: Tree::NoBranch,
+                ..ROW
+            },
+            Row {
+                name: "a directory holding no repository",
+                events: &[NEW_RUN],
+                tree: Tree::NoRepository,
+                said: Said::NotJudged,
+                ..ROW
             },
         ];
         for row in rows {
             let tmp = tempfile::tempdir().unwrap();
             let root = tmp.path().canonicalize().unwrap();
-            init_repo(&root);
-            git_ok(&root, &["checkout", "-q", "-b", RUN_BRANCH]);
             let repo = root.to_str().unwrap();
             let branch = "rigger/u/u1";
             let dir = root.join("rigger-wt-u1");
+            if !matches!(row.tree, Tree::NoRepository) {
+                init_repo(&root);
+                git_ok(&root, &["branch", "-M", BASE]);
+                git_ok(&root, &["checkout", "-q", "-b", ITEM]);
+            }
             match row.tree {
                 Tree::Bare => {
                     git_ok(&root, &["branch", branch]);
@@ -3157,6 +3363,7 @@ mod tests {
                     git_ok(&dir, &["add", "work.txt"]);
                     git_ok(&dir, &["commit", "-q", "-m", "work"]);
                 }
+                Tree::NoBranch | Tree::NoRepository => {}
             }
             if row.integrated {
                 git_ok(&root, &["merge", "-q", "--ff-only", branch]);
@@ -3175,48 +3382,132 @@ mod tests {
                     ],
                 );
             }
-            let tip = git_out(&root, &["rev-parse", branch]);
-            let store = Store::open(":memory:").unwrap();
-            let events: Vec<Event> = row
-                .events
-                .iter()
-                .map(|&(type_, body)| Event::new(type_, body.as_bytes().to_vec()))
-                .collect();
+            let has_branch = !matches!(row.tree, Tree::NoBranch | Tree::NoRepository);
+            let tip = if has_branch {
+                git_out(&root, &["rev-parse", branch])
+            } else {
+                String::new()
+            };
+            // The log, a sqlite file read through its project's view as a run reads it, with
+            // the archive's place beside it.
+            let rigger_dir = tempfile::tempdir().unwrap();
+            let log = rigger_dir.path().join("events.db");
+            let archive = rigger_dir.path().join(rigger::retention::EPISODE_ARCHIVE);
+            let backend = Store::open(log.to_str().unwrap()).unwrap();
+            let store = Namespaced::new(&backend, "proj");
+            let events: Vec<Event> = row.events.iter().map(|ev| ev.event()).collect();
             store
                 .append(conductor::STREAM, ExpectedRevision::Any, &events)
                 .unwrap();
+            match row.archive {
+                Archive::Absent => {}
+                Archive::Moved => {
+                    let logged = store
+                        .read_stream(conductor::STREAM, 0, Direction::Forward)
+                        .unwrap();
+                    let cut = logged
+                        .iter()
+                        .rfind(|e| e.type_ == runscope::TYPE_RUN_STARTED)
+                        .unwrap()
+                        .position;
+                    let moved = backend
+                        .archive_episodes(archive.to_str().unwrap(), "proj", conductor::STREAM, cut)
+                        .unwrap();
+                    assert_eq!(
+                        (moved.moved, moved.due),
+                        (1, 1),
+                        "{}: the earlier run's DagRecorded moves to the archive",
+                        row.name
+                    );
+                }
+                Archive::NotADatabase => std::fs::write(&archive, NOT_A_DATABASE_BYTES).unwrap(),
+            }
             let mut workflow = config::Workflow::default();
             if row.declared {
                 workflow
                     .stages
                     .insert("u1".to_string(), config::Stage::default());
             }
+            let read_run_alone = ReadCountingStore::new(&store);
+            runscope::read::read_run(&read_run_alone, conductor::STREAM).unwrap();
+            if row.ref_locked {
+                write_file(&root.join(".git/refs/heads/rigger/u/u1.lock"), b"");
+            }
+
+            let counted = ReadCountingStore::new(&store);
             let mut lines = Vec::new();
-            reclaim_orphans_at_start(repo, repo, &workflow, &store, &mut |line| {
-                lines.push(line.to_string())
-            });
+            reclaim_orphans_at_start(
+                repo,
+                repo,
+                &workflow,
+                &counted,
+                log.to_str().unwrap(),
+                &StoreSelection::Sqlite,
+                &mut |line| lines.push(line.to_string()),
+            );
+
             let present = run_git(&root, &["rev-parse", "--verify", "-q", branch])
                 .status
                 .success();
-            let named: Vec<&String> = lines.iter().filter(|l| l.contains(branch)).collect();
-            let says = |line: &String| {
-                row.said
-                    .iter()
-                    .all(|part| line.contains(&part.replace("{tip}", &tip)))
+            let refused = match row.tree {
+                Tree::NoRepository => rigger::worktree::checked_out_branches(repo)
+                    .unwrap_err()
+                    .to_string(),
+                _ if row.ref_locked => rigger::worktree::delete_branch_at(repo, branch, &tip)
+                    .unwrap_err()
+                    .to_string(),
+                _ => String::new(),
             };
-            let said_as_listed = match named.as_slice() {
-                [] => row.said.is_empty(),
-                [line] => !row.said.is_empty() && says(line),
-                _ => false,
+            let said = match row.said {
+                Said::Nothing => None,
+                Said::Kept(why) => Some(kept_branch_line(branch, why)),
+                Said::Deleted(what) => Some(format!(
+                    "rigger run: orphan sweep: deleted branch {branch} {what}"
+                )),
+                Said::NotJudged => Some(
+                    "rigger run: orphan sweep: unit branches not judged: {refused}".to_string(),
+                ),
+            }
+            .map(|line| {
+                line.replace("{restore}", RESTORE)
+                    .replace("{tip}", &tip)
+                    .replace(
+                        "{unreadable}",
+                        &unreadable_archive(archive.display(), NOT_A_DATABASE),
+                    )
+                    .replace("{refused}", &refused)
+            });
+            let reclaimed = has_branch
+                .then(|| format!("rigger run: reclaimed 1 orphaned scratch entry under {repo}"));
+            let typed = |only: bool, types: &[&str]| CountedRead::Typed {
+                stream: conductor::STREAM.to_string(),
+                from: 0,
+                only,
+                types: types.iter().map(|t| t.to_string()).collect(),
+                materialized: 0,
+            };
+            let beyond = row.reads.iter().map(|read| match read {
+                Read::Lifecycle => typed(true, &runscope::read::ADOPTION_TYPES),
+                Read::History => typed(false, &rigger::retention::PERCEPTION_TYPES),
+            });
+            let uncounted = |reads: Vec<CountedRead>| -> Vec<CountedRead> {
+                reads.iter().map(CountedRead::uncounted).collect()
             };
             assert_eq!(
-                (dir.exists(), present, said_as_listed),
-                (false, row.kept, true),
-                "{}: the stranded tree is reclaimed and its branch {}, said as listed: {lines:?}",
-                row.name,
-                if row.kept { "kept" } else { "deleted" }
+                (dir.exists(), present, lines, uncounted(counted.reads())),
+                (
+                    false,
+                    has_branch && !matches!(row.said, Said::Deleted(_)),
+                    reclaimed.into_iter().chain(said).collect::<Vec<_>>(),
+                    uncounted(read_run_alone.reads())
+                        .into_iter()
+                        .chain(beyond)
+                        .collect::<Vec<_>>()
+                ),
+                "{}: (the stranded tree, the branch, every line said, every read made)",
+                row.name
             );
-            if !row.kept {
+            if let Said::Deleted(_) = row.said {
                 git_ok(&root, &["cat-file", "-e", &tip]);
                 git_ok(&root, &["branch", branch, &tip]);
             }
