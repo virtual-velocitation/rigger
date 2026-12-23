@@ -14490,8 +14490,9 @@ fn run_missing_files_refusal_recovery_anchors_on_the_corrected_base() {
     // Two bases off the commit that holds the definitions: `wrong` lacks src/lib.rs; `right` has
     // it.
     commit_definitions(root);
-    let init = git_answer(root, &["rev-parse", "HEAD"]).expect("the init commit resolves");
-    git_ok(root, &["branch", "wrong", &init]);
+    let base = git_answer(root, &["rev-parse", "HEAD"])
+        .expect("the commit holding the definitions resolves");
+    git_ok(root, &["branch", "wrong", &base]);
     git_ok(root, &["checkout", "-q", "-b", "right"]);
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::write(root.join("src").join("lib.rs"), "pub fn f() {}\n").unwrap();
@@ -14748,7 +14749,7 @@ fn a_start_drives_its_items_configuration_and_keeps_one_scratch_root() {
     // The tree commits the main checkout's workdir `A`, the remedy both refusals name.
     let the_tree_commits_a: fn(&Path, &Path) =
         |root, dirs| commit_the_workdir(&item_config_tree(root, dirs, "A"), dirs, "A");
-    let rows: [(&str, &[ItemConfigStart]); 10] = [
+    let rows: [(&str, &[ItemConfigStart]); 11] = [
         (
             "(1) the reused item commits another workdir",
             &[
@@ -14971,6 +14972,25 @@ fn a_start_drives_its_items_configuration_and_keeps_one_scratch_root() {
                 ends: Unloadable,
                 root: Some("A"),
                 workdirs: &[("A", true), ("B", false)],
+                item_at: None,
+                keeps: &[],
+                pins_the_trees: false,
+            }],
+        ),
+        (
+            "(11) the reused item commits the desk's workdir with a trailing space, which \
+             resolves the same root",
+            &[ItemConfigStart {
+                before: |root, dirs| {
+                    git_ok(root, &["checkout", "-q", "-b", NO_SPEC_ITEM]);
+                    commit_the_workdir(root, dirs, "A ");
+                    branch_at_the_first_commit(root, "X");
+                    commit_the_workdir(root, dirs, "A");
+                },
+                args: run,
+                ends: OnTheKey("A "),
+                root: Some("A"),
+                workdirs: &[("A", true), ("A ", false)],
                 item_at: None,
                 keeps: &[],
                 pins_the_trees: false,
@@ -18999,6 +19019,15 @@ fn setup_output_names_the_run_driver_and_dashboard_url() {
     assert!(
         out.contains("to drive a run:") && out.contains("rigger run <spec> --base <ref>"),
         "setup output must name the run driver; got:\n{out}"
+    );
+    assert!(
+        out.contains(
+            "to drive a run:\n  in a git repository, first commit what setup wrote under \
+             .rigger/, then push it to the\n  base a start resolves (origin/main by default) or \
+             start with --base naming that commit\n"
+        ),
+        "setup output must say, whole, to commit what it wrote and hand a start that commit; \
+         got:\n{out}"
     );
     assert!(
         out.contains("rigger status / rigger watch"),
@@ -36909,9 +36938,34 @@ fn rigger_owed_lists_an_obligation_emitted_before_a_later_run_started() {
     );
 }
 
+/// `commit_definitions` refuses a repository that holds no commit, so a call where it must stay
+/// unborn fails at the call, and gives it none.
+#[test]
+fn commit_definitions_refuses_an_unborn_repository() {
+    let dir = temp_project();
+    let root = dir.path();
+    git_ok(root, &["init", "-q"]);
+    write_file(&root.join(".rigger/workflow.yml"), b"a\n");
+    let refused = std::panic::catch_unwind(|| commit_definitions(root))
+        .expect_err("a call over an unborn repository panics");
+    assert_eq!(
+        (
+            refused.downcast_ref::<String>().map(String::as_str),
+            git_answer(root, &["rev-parse", "--verify", "-q", "HEAD"]),
+            git_out(root, &["status", "--porcelain"]),
+        ),
+        (
+            Some(format!("{} holds no commit", root.display()).as_str()),
+            None,
+            "?? .rigger/".to_string(),
+        ),
+        "the refusal, the head and what is left uncommitted"
+    );
+}
+
 /// Spec 167, THE FIXTURE MIGRATION: `commit_definitions` commits the definitions a repository's
-/// checkout holds and nothing else. Each row lays out a repository of one commit, calls it `calls`
-/// times, and reads the commit count, the head's files and what is left uncommitted.
+/// checkout holds and nothing else. Each row starts from a repository of one commit, lays it
+/// out, calls it `calls` times, and reads the commit count, the head's files and what is left uncommitted.
 #[test]
 fn commit_definitions_commits_the_definitions_and_nothing_else() {
     struct Row {

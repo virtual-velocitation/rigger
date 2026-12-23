@@ -244,7 +244,7 @@ const ALLOW_LIST: &[Allowed] = &[
         &[
             "{PARKED_MARKER} spawn {id:?} parked: nothing serves it in-pr",
             "refresh the cloud provider's credentials",
-            "fix the agent's configured model in the run's item tree and ",
+            "fix the agent's configured model (in a git repository, in th",
             "the orchestrator's fix did not hold: a person decides, then ",
             "a person holds this run: they read the fault, decide, then r",
             "read the fault rigger status prints under this hold, fix its",

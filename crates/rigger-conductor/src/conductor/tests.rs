@@ -2591,9 +2591,9 @@ fn uncovered_run_log(cfg: Config, criteria: &[&str], why: &str) -> Vec<Event> {
             .starts_with("coverage gap - no stage with an LLM verifier covers: ")
             && err.0.ends_with(
                 "; to continue, amend the spec or the workflow until a stage with an LLM \
-                 verifier covers every criterion, a workflow change committed onto the run's \
-                 item in its tree, then start `rigger run` again, with `--rebase-definition` \
-                 after a workflow change"
+                 verifier covers every criterion, a workflow change in a git repository committed \
+                 onto the run's item in its tree, then start `rigger run` again, with \
+                 `--rebase-definition` after a workflow change"
             ),
         "{why}: the refusal names the gap and what a person does about it: {}",
         err.0
