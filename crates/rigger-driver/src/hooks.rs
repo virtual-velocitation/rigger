@@ -6,12 +6,14 @@
 //! This is also the one home of WHAT a rigger session carries: the hook and status-line
 //! commands, the MCP server name and the fan-out helper agents. `rigger setup` writes them into
 //! the operator's checkout; the headless host hands the same values to every spawn on its
-//! command line (a fresh unit worktree carries no `.claude/` of its own), so the two cannot
-//! drift. The fan-out helpers are the operator's to tune: setup writes each only where the
-//! checkout holds no copy, and [`resolve_spawn_host`] reads the copies back from the checkout
-//! its command hands it ([`resolved_helpers`]), so the copy is the definition every spawn
-//! carries: a `rigger run` hands its item's tree, so its spawns carry the copies its item
-//! commits, and every other command hands the checkout it runs from. The hooks bound to
+//! command line (a fresh unit worktree carries no `.claude/` of its own), so the hooks, the
+//! status line and the server a spawn carries cannot drift from the operator's. The fan-out
+//! helpers are the operator's to tune: setup writes each only where the checkout holds no copy,
+//! and [`resolve_spawn_host`] reads the copies back from the checkout its command hands it
+//! ([`resolved_helpers`]), so the copy is the definition every spawn carries: a `rigger run`
+//! hands its item's tree, so its spawns carry the copies its item commits and never an
+//! uncommitted copy in the operator's checkout, and every other command hands the checkout it
+//! runs from. The hooks bound to
 //! one spawn are composed here too, by [`install_spawn_hooks`]: only the headless host hands
 //! those over, and `rigger setup` never writes them. The PreToolUse grep-guard is the workflow's
 //! to declare (`defaults.grep_guard`): [`resolve_spawn_host`] reads the key once per command for
