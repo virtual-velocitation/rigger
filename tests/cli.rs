@@ -12780,6 +12780,66 @@ fn rigger_run_sweeps_no_items_tree_at_start() {
     );
 }
 
+/// THE SWEEP READS THE ARCHIVE BESIDE THE LOG, end to end: given an earlier run owing a unit it
+/// never started, whose `DagRecorded` `rigger reset --runs` moved to the episode archive, when the
+/// next `rigger run` starts, that run's unit branch is kept as not done. Judged on the log alone the
+/// run would read done and the branch would be deleted.
+#[test]
+fn rigger_run_keeps_the_unit_branch_of_a_run_the_episode_archive_shows_unfinished() {
+    let dir = temp_git_project_with_commit();
+    let root = dir.path();
+    write_workflow_fixture(root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
+    git_ok(root, &["branch", NO_SPEC_ITEM]);
+    git_ok(root, &["checkout", "-q", "-b", "rigger/u/u1"]);
+    git_ok(root, &["commit", "-q", "--allow-empty", "-m", "work"]);
+    git_ok(root, &["checkout", "-q", "-"]);
+    let tip = git_answer(root, &["rev-parse", "rigger/u/u1"]);
+    seed_run_events(
+        root,
+        &[
+            ("RunStarted", r#"{"run":"r0","spec":"specs/3-gone.md"}"#),
+            ("DagRecorded", r#"{"units":["u1","u9"]}"#),
+            ("UnitStarted", r#"{"id":"u1","branch":"rigger/u/u1"}"#),
+            ("UnitIntegrated", r#"{"id":"u1","commit":"abc"}"#),
+            ("RunStarted", r#"{"run":"r1"}"#),
+        ],
+    );
+    let (out, err, ok) = run_rigger(root, &["reset", "--runs"]);
+    assert!(ok, "the reset must succeed\nstderr: {err}\nstdout: {out}");
+    assert_eq!(
+        read_run_events(root)
+            .iter()
+            .filter(|event| event.type_ == "DagRecorded")
+            .count(),
+        0,
+        "precondition: the reset moved the earlier run's DagRecorded out of the log\nstdout: {out}"
+    );
+
+    let scratch = tempfile::tempdir().unwrap();
+    let (out, err, ok, _fake) = run_recording(root, &["run"], scratch.path());
+
+    assert!(ok, "the run must succeed\nstderr: {err}\nstdout: {out}");
+    let sweep_lines: Vec<&str> = err
+        .lines()
+        .filter(|line| line.starts_with("rigger run: orphan sweep:"))
+        .collect();
+    assert_eq!(
+        (
+            git_answer(root, &["rev-parse", "--verify", "-q", "rigger/u/u1"]),
+            sweep_lines,
+        ),
+        (
+            tip,
+            vec![common::fixtures::kept_branch_line(
+                "rigger/u/u1",
+                common::fixtures::GONE_AND_NOT_DONE
+            )
+            .as_str()],
+        ),
+        "(the branch's tip, the sweep's lines)\nstderr: {err}"
+    );
+}
+
 /// Plant the run-LEVEL shared scratch areas the terminal-state teardown (spec 34 c3) owns under
 /// `scratch`: the SHARED build cache (`cargo-target` + `target` directly under the root - the
 /// driver's `CARGO_TARGET_DIR`, the unbounded multi-GB leak), `agent-scratch` (probe repos +

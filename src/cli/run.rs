@@ -3042,8 +3042,8 @@ mod tests {
     fn the_orphan_sweep_reaps_a_dead_runs_unit_branch_with_its_stranded_tree() {
         use crate::test_support::{
             git_ok, git_out, init_repo, kept_branch_line, run_git, unreadable_archive, write_file,
-            CountedRead, ReadCountingStore, NOT_A_DATABASE, NOT_A_DATABASE_BYTES,
-            NO_UNIT_START_RECORDS_IT,
+            CountedRead, ReadCountingStore, GONE_AND_NOT_DONE, NOT_A_DATABASE,
+            NOT_A_DATABASE_BYTES, NO_UNIT_START_RECORDS_IT,
         };
         use rigger::eventstore::{Direction, EventStore, ExpectedRevision};
         /// The base every run but one whose corner is a missing base records.
@@ -3261,10 +3261,7 @@ mod tests {
             Row {
                 name: "a branch whose item is gone and whose last run is not done",
                 events: &[GONE_RUN, START, NEW_RUN],
-                said: Said::Kept(
-                    "its item rigger/item/3-gone is gone, and run r0 is not done; `git branch -D \
-                     rigger/u/u1` deletes it",
-                ),
+                said: Said::Kept(GONE_AND_NOT_DONE),
                 reads: HISTORY,
                 ..ROW
             },
