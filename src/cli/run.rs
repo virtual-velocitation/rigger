@@ -1789,8 +1789,11 @@ fn run_spec(
     cwd: &Path,
     root: PathBuf,
 ) -> Option<conductor::RunSpec> {
-    let _ = (recorded, typed, cwd, root);
-    None
+    (!recorded.is_empty()).then(|| conductor::RunSpec {
+        file: cwd.join(typed.unwrap_or(&recorded)),
+        recorded,
+        root,
+    })
 }
 
 /// Where an adopting start reads what it refuses on: the item's tree `repo` (`""` where there is

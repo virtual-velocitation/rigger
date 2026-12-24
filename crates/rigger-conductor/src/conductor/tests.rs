@@ -7066,10 +7066,10 @@ fn feeds_graph_decisions_into_the_prompt() {
 fn every_unit_prompt_leads_with_its_name_and_verbatim_criterion() {
     // A worker's whole assignment is its prompt: the unit it owns and the acceptance
     // criterion the reviewer will judge it against must be IN that prompt, verbatim, not left
-    // for the worker to recover from the event log. The block follows the prior-failure block
-    // on a retry (which must lead) and precedes the code neighborhood; the review tiers get the
-    // same block; the producer/planner, whose refine protocol already lists every criterion,
-    // gets none.
+    // for the worker to recover from the event log. In a run started with no spec the block follows
+    // the prior-failure block on a retry (which must lead) and precedes the code neighborhood; the
+    // review tiers get the same block; the producer/planner, whose refine protocol already lists
+    // every criterion, gets none.
     let dir = tempfile::tempdir().unwrap();
     let criterion = "  modifier: `rigger reset --derived` drops every superseded generation  ";
     // The criterion text appears in the file, so the literal-match grounder seeds the traversal
@@ -7133,6 +7133,7 @@ fn every_unit_prompt_leads_with_its_name_and_verbatim_criterion() {
             &PriorFailure::default(),
             0,
             GroundingSlice::Implement,
+            "",
         )
         .unwrap();
     assert!(
@@ -7156,7 +7157,7 @@ fn every_unit_prompt_leads_with_its_name_and_verbatim_criterion() {
         ..Default::default()
     };
     let retry = ctx
-        .build_prompt_with_failure(&unit, &prior, 1, GroundingSlice::Implement)
+        .build_prompt_with_failure(&unit, &prior, 1, GroundingSlice::Implement, "")
         .unwrap();
     let lead = prior.block(&unit.name, 1);
     assert!(
@@ -7188,7 +7189,7 @@ fn every_unit_prompt_leads_with_its_name_and_verbatim_criterion() {
     );
 
     // (d) The producer/planner gets no task block.
-    let plan = ctx.build_prompt(&planner).unwrap();
+    let plan = ctx.build_prompt(&planner, "", "").unwrap();
     assert!(
         !plan.contains("UNIT: ") && !plan.contains("ACCEPTANCE CRITERION"),
         "the planner prompt must carry no per-unit task block; prompt was:\n{plan}"
@@ -7206,6 +7207,7 @@ fn every_unit_prompt_leads_with_its_name_and_verbatim_criterion() {
             &PriorFailure::default(),
             0,
             GroundingSlice::Implement,
+            "",
         )
         .unwrap();
     assert!(
@@ -8306,7 +8308,13 @@ fn structural_grounding_is_one_seeded_traversal_over_the_unified_graph() {
     // the implement slice); the code-neighborhood-from-traversal claim holds on both, so this
     // exercises the full slice to keep both halves of the claim in one assembly.
     let prompt = ctx
-        .build_prompt_with_failure(&stage, &PriorFailure::default(), 0, GroundingSlice::Full)
+        .build_prompt_with_failure(
+            &stage,
+            &PriorFailure::default(),
+            0,
+            GroundingSlice::Full,
+            "",
+        )
         .unwrap();
 
     assert!(
@@ -8877,6 +8885,7 @@ fn design_intent_grounding_renders_the_governing_rule_and_specifying_ra_by_trave
             &PriorFailure::default(),
             0,
             GroundingSlice::Implement,
+            "",
         )
         .unwrap();
 

@@ -257,12 +257,34 @@ impl RunCtx<'_> {
         )
     }
 
-    pub(super) fn build_prompt(&self, st: &Stage) -> Result<String, Error> {
+    /// Build the prompt of a spawn that implements nothing, working in `dir`, whose text opens with
+    /// `lead` ([`Self::assemble_prompt`]): a review tier's, with none, and a re-plan's, with
+    /// [`re_plan_lead`].
+    pub(super) fn build_prompt(&self, st: &Stage, dir: &str, lead: &str) -> Result<String, Error> {
         // Every caller of `build_prompt` assembles a NON-implement prompt: the three review tiers
         // (via `build_review_prompt`) and the planner re-spawn (`re_plan`). Spec 36 trims ONLY the
         // implement stage, so `build_prompt` renders the FULL grounding slice - the review tiers and
         // the producer/planner keep the decisions/lessons/findings bulk the implement slice drops.
-        self.build_prompt_with_failure(st, &PriorFailure::default(), 0, GroundingSlice::Full)
+        self.assemble_prompt(st, dir, lead, GroundingSlice::Full)
+    }
+
+    /// The [`SPEC_LINE`] of a spawn working in `dir`, or in the run's checkout when that is empty
+    /// ([`SpawnOpts::working_dir`]): the run's spec ([`SpawnHost::spec`]) by the path
+    /// [`spec_path`] names it by there. With no repository the spawn works at the project's root.
+    /// Empty in a run started with no spec.
+    pub(super) fn spec_line(&self, dir: &str) -> String {
+        let opts = SpawnOpts {
+            dir: dir.to_string(),
+            ..self.spawn_opts()
+        };
+        let Some(spec) = &opts.host.spec else {
+            return String::new();
+        };
+        let tree = match opts.working_dir() {
+            "" => spec.root.as_path(),
+            tree => Path::new(tree),
+        };
+        fill(SPEC_LINE, &[("path", &spec_path(spec, tree))])
     }
 
     /// Build a REVIEW agent's prompt: the grounded base prompt (which already
@@ -307,7 +329,7 @@ impl RunCtx<'_> {
     ) -> Result<String, Error> {
         Ok(format!(
             "{}{}{packet}",
-            self.build_prompt(st)?,
+            self.build_prompt(st, dir, "")?,
             self.review_gate_evidence(st, dir)?
         ))
     }
@@ -326,26 +348,43 @@ impl RunCtx<'_> {
         ))
     }
 
-    /// Build a stage's prompt. Sections, in order: the first-class prior-failure block
-    /// (spec 02 / item 3 + 5; empty on the first attempt, and on a retry it names exactly
-    /// the gates that failed with their compact evidence and the adjudicator's rejection
-    /// reasoning, so the next attempt addresses the specific failure instead of a blind
-    /// re-grounded restart - it leads so "fix exactly these" is read first); the unit's
-    /// [`task_block`] (its name and verbatim acceptance criterion, for every non-producer
-    /// stage that owns one - implementers and the review tiers alike); the grounding
-    /// context; the emit protocol; and, for the producer/planner only, the refine protocol
-    /// carrying every criterion. `attempt` is the attempt the prompt is for, which names the
-    /// audit record a REQUIRED pattern item asks for ([`audit_id`]).
+    /// Build the prompt of a stage's spawn working in `dir` ([`Self::assemble_prompt`]), led by
+    /// the first-class prior-failure block (spec 02 / item 3 + 5; empty on the first attempt, and
+    /// on a retry it names exactly the gates that failed with their compact evidence and the
+    /// adjudicator's rejection reasoning, so the next attempt addresses the specific failure
+    /// instead of a blind re-grounded restart - it leads so "fix exactly these" is read ahead of
+    /// the task). `attempt` is the attempt the prompt is for, which names the audit record a
+    /// REQUIRED pattern item asks for ([`audit_id`]).
     pub(super) fn build_prompt_with_failure(
         &self,
         st: &Stage,
         prior: &PriorFailure,
         attempt: u32,
         slice: GroundingSlice,
+        dir: &str,
     ) -> Result<String, Error> {
-        let mut b = String::new();
-        b.push_str(&prior.block(&st.name, attempt));
-        b.push_str(&task_block(st));
+        self.assemble_prompt(st, dir, &prior.block(&st.name, attempt), slice)
+    }
+
+    /// Assemble the prompt of a stage's spawn working in `dir`. Sections, in order: `lead`; the
+    /// [`Self::spec_line`], naming the spec the run was started from; the unit's [`task_block`]
+    /// (its name and verbatim acceptance criterion, for every non-producer stage that owns one -
+    /// implementers and the review tiers alike); the grounding context; the emit protocol; and,
+    /// for the producer/planner only, the refine protocol carrying every criterion. A stage with
+    /// no task block reads the spec line first, ahead of `lead`.
+    fn assemble_prompt(
+        &self,
+        st: &Stage,
+        dir: &str,
+        lead: &str,
+        slice: GroundingSlice,
+    ) -> Result<String, Error> {
+        let (spec, task) = (self.spec_line(dir), task_block(st));
+        let mut b = if task.is_empty() {
+            format!("{spec}{lead}")
+        } else {
+            format!("{lead}{spec}{task}")
+        };
         // Spec 29c criterion 1: structural grounding is ONE seeded traversal over the UNIFIED
         // graph, not a separate structural-grounder call stitched together with a graph read. The
         // grounder still ANSWERS the grounding query and its result SEEDS the traversal (the
@@ -463,4 +502,22 @@ impl RunCtx<'_> {
         }
         b
     }
+}
+
+/// The path a spawn working in `tree` opens `spec` by: the recorded path where `tree` holds a file
+/// there, whatever its text, since the tree is where an amendment to a live run's spec is
+/// committed; else the absolute path of the file the run was last started from. A recorded path
+/// typed absolute is looked up, and named, by its place in the project
+/// ([`rigger_domain::review::normalize_spec_path`]); one outside the project is in no tree.
+fn spec_path(spec: &RunSpec, tree: &Path) -> String {
+    rigger_domain::review::normalize_spec_path(&spec.root, &spec.recorded)
+        .map(|within| {
+            if Path::new(&spec.recorded).is_absolute() {
+                within
+            } else {
+                spec.recorded.clone()
+            }
+        })
+        .filter(|path| tree.join(path).is_file())
+        .unwrap_or_else(|| spec.file.display().to_string())
 }

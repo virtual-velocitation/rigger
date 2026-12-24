@@ -94,7 +94,7 @@ The CLI verbs (`rigger emit` / `rigger peers` / `rigger graph`) and the MCP tool
 
 ## 5. Context: what an agent is handed without asking
 
-Granting tools is half the surface; the other half is what the driver feeds the agent up front. Per assignment, an agent receives its agent-file prompt, the unit spec (files, criterion, gates), and the **context slice**: the subgraph of decisions governing the files it is about to touch, the lessons attached to them, and what peers have already decided. Not the whole codebase, not the whole history - all the context it needs and only the context it needs.
+Granting tools is half the surface; the other half is what the driver feeds the agent up front. Per assignment, an agent receives its agent-file prompt, the path of the spec in a run started from one, the unit's own share of it (its criterion), and the **context slice**: the subgraph of decisions governing the files it is about to touch, the lessons attached to them, and what peers have already decided. Not the whole codebase, not the whole history - all the context it needs and only the context it needs.
 
 The side-car keeps that slice *live* during long work: peer decisions land as they are emitted, so an agent mid-unit learns that a concurrent agent just made a governing decision without polling for it.
 

@@ -4958,6 +4958,7 @@ impl RunCtx<'_> {
             &PriorFailure::default(),
             attempt,
             GroundingSlice::Implement,
+            dir,
         )?;
         // The doc-only fact is framing, never a gate: a delta that cannot be read leaves the
         // prompt without it, so reading it adds no error to this seam.
@@ -5467,7 +5468,7 @@ impl RunCtx<'_> {
                 // via `implement_slice`: a true implement stage gets the trimmed slice, a producer
                 // keeps the FULL context (adv-u36c1-planner-first-spawn-trimmed).
                 let mut prompt =
-                    self.build_prompt_with_failure(st, &prior, attempts, implement_slice(st))?;
+                    self.build_prompt_with_failure(st, &prior, attempts, implement_slice(st), dir)?;
                 // The check-in stage's first attempt is the run's note sweep: its prompt ends
                 // with the notes the run's review upheld, read from the log at stage entry. A
                 // later attempt answers its gates, as every stage's does.
@@ -6222,8 +6223,13 @@ impl RunCtx<'_> {
             // Speculation lanes are implementer candidates by construction (`speculates` excludes
             // producers), so each candidate gets the trimmed implement slice - byte-identical to the
             // single-lane implementer's, since the lanes differ only in SCHEDULING, not assembly.
-            let mut prompt =
-                self.build_prompt_with_failure(st, &logged, attempt, GroundingSlice::Implement)?;
+            let mut prompt = self.build_prompt_with_failure(
+                st,
+                &logged,
+                attempt,
+                GroundingSlice::Implement,
+                &dir,
+            )?;
             // A lane's implementer is an author: its prompt ends with the handover contract,
             // and a session that ended without the line loses the lane as a crash does.
             prompt.push_str(&author_handover());
@@ -8328,7 +8334,8 @@ impl RunCtx<'_> {
             &wt.dir,
             crate::worktree::UNIT_CACHE_PREFIX,
         );
-        let prompt = conflict_resolution_prompt(&st.name, source);
+        let spec = self.spec_line(&wt.dir);
+        let prompt = format!("{spec}{}", conflict_resolution_prompt(&st.name, source));
         let prompt = refused.task(&prompt);
         let emit = |t: &str, v: Value| {
             self.emit_agent(
@@ -8991,7 +8998,7 @@ fn needs_closure<'a>(stages: &'a BTreeMap<String, Stage>, name: &str) -> BTreeSe
     reached
 }
 
-/// The lead a re-plan's prompt opens with, ahead of the planner's own prompt: the plan
+/// The lead of a re-plan's prompt, ahead of the planner's own prompt: the plan
 /// critique's rejection `feedback` ([`REPLAN_LEAD`]), then how the re-plan's ids refine or replace
 /// the units an earlier pass proposed ([`REPLAN_ID_CONTRACT`]).
 fn re_plan_lead(feedback: &str) -> String {
