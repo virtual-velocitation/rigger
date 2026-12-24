@@ -45754,7 +45754,9 @@ fn a_plan_critique_spawn_the_api_refuses_holds_the_run_for_the_orchestrator() {
     assert!(
         fault.starts_with("the API refused spawn plan-critique/")
             && fault.contains(" of unit plan-critique\na prompt of ")
-            && fault.ends_with(&format!(" characters: {REFUSED_PROMPT}")),
+            && fault.ends_with(&format!(
+                " characters, less the questions its launch was told: {REFUSED_PROMPT}"
+            )),
         "the fault names the spawn, its unit and its prompt's size: {fault}"
     );
     assert_eq!(

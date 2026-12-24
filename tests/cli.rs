@@ -6015,7 +6015,7 @@ fn a_spawn_the_api_refuses_holds_the_run_for_the_orchestrator_then_a_person() {
         );
         assert!(
             fault.starts_with(&format!("{first_line}\na prompt of "))
-                && fault.contains(" characters: "),
+                && fault.contains(" characters, less the questions its launch was told: "),
             "{refusals}: the hold names the spawn and its unit, then its prompt's size: {fault}"
         );
         let charged = [
