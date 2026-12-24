@@ -100,10 +100,20 @@ has taken a matter, what it is waiting for and by when. Who acted: the owner at 
 orchestrator, which acts at the terminal under its own name and never through the page, or someone
 at the terminal.
 
-**A question about the goal.** An agent or the orchestrator can ask the owner a question, with the
-choices, what each leads to and a recommendation. Only the piece of work that asked waits for the
-answer. The owner answers with a choice, with "I don't know", or in their own words; "leave that
-out" is an answer, and the piece goes on without it.
+**A question about the goal.** An agent or the orchestrator can ask a question about the goal, with
+the choices, what each leads to and a recommendation. A doubt that a spec asks for the wrong thing
+is a question of this kind. Like any dispute or question, an agent's goes to the orchestrator first.
+The orchestrator answers it, or hands it to the owner at once when only the owner can know. If work
+waits on it and nobody has taken it up, it becomes the owner's when its allowed time is up, like any
+other matter. The orchestrator's own question about the goal goes to the owner. Only the piece of
+work that asked waits for the answer. The owner answers with a choice, with "I don't know", or in
+their own words; "leave that out" is an answer, and the piece goes on without it.
+
+**A meeting on a spec.** When a spec is refined, the people who will build, test, use and work under
+it are seated and talk it through with its author. rigger records who was seated and in which seat,
+each remark in order with who made it, each settlement the author gave, and which points changed the
+text and where. A meeting held in a run belongs to that run. One held before any run concerns a
+goal, so it belongs to the goal.
 
 For anything done before these were recorded, the page says "not recorded at that time". It never
 shows a zero, a blank or a guess in their place, and "none" always means none.
@@ -184,9 +194,10 @@ asking.
 - A question stays on the part it concerns with its date ("asked in March, nobody has answered"). I
   can ask for any part to be looked at again: that is recorded as such a question, starts no work
   from the page, and I am told if nobody has taken it up. Disputes and questions go to the
-  orchestrator first. They never become mine by time alone, only when work waits on one or the
-  orchestrator says only I can know. My answer goes into the memory. "I don't know" is an answer I
-  can give, and the part then says so.
+  orchestrator first. One becomes mine at once when the orchestrator says only I can know, or when
+  its allowed time is up if work waits on it and nobody has taken it up. One that no work waits on
+  never becomes mine by time. My answer goes into the memory. "I don't know" is an answer I can
+  give, and the part then says so.
 - For any part I can see everything in it, what it uses and what uses it (the two directions told
   apart), and which tests exercise it. "Exercise" means the test refers to it through the code; the
   page does not claim a test passed unless a recorded check says so. I can see which parts no test
@@ -278,9 +289,9 @@ asking.
   starting and landing; where it struggled (a check that failed, a review that rejected, attempts
   used); what changed its course (a hold, a release, a resume, each with who did it and the reason
   given or "no reason given"; the driver stopping and starting; a limit raised; a rule or decision
-  changed mid-run; a quota running out; a question to the owner and its answer); how it ended.
-  Routine progress is not in the story; it is read in the feed and inside each agent's session. A
-  run resumed after an ending keeps both endings in its story.
+  changed mid-run; a quota running out; a question about the goal, its answer and who gave it); how
+  it ended. Routine progress is not in the story; it is read in the feed and inside each agent's
+  session. A run resumed after an ending keeps both endings in its story.
 - I can read a run's feed: everything recorded in the run, in order, as one list that I can read
   down and narrow to what I am looking for. The story is the short account, the feed is the whole
   list, and stepping through the run replays it.
@@ -290,6 +301,10 @@ asking.
   rebuilds no other view: the map, the accounts and the memory show today, and say so. If new things
   happen while I am stepped back, I stay where I am, see that there is more, and can return to now.
   What needs me now still reaches me there.
+- I can follow a meeting on a spec as it happens, remark by remark, and read it afterwards. It lets
+  me see how a decision was reached and who it was weighed against. Each settled point opens the
+  place in the spec that it changed. A meeting that belongs to a run is in that run's feed and can
+  be stepped through like any other part of it; one held before any run is read on its goal.
 - For each piece of work I can read its account, then what it changed in the code (the landed
   change, and each rejected attempt's), the checks it went through, the reviews and their arguments,
   the ruling, and each agent's session: what it was asked, what it did, what it answered. Each
@@ -363,13 +378,13 @@ asking.
   until it is".
 - The orchestrator has the same list at the terminal, and hears whatever I answer or correct.
 - "Needs me" means a matter that is mine, and only that breaks "nothing needs you". Some are mine
-  from the start: a hold recorded as one for a person, a question about the goal, something the
-  orchestrator handed to me, and a dispute or question on a part that has come to me. The rest are
-  mine because their time ran out. Among those is finished work not found on the main line, which
-  reads "ready to merge" with the command to run and the caution that it may have been merged in
-  altered form. "Needs me" does not mean a hold I placed myself (shown as held by me), a retry in
-  progress, a quota that will return (the page says when), or anything being handled without me;
-  those I can see, marked so.
+  from the start: a hold recorded as one for a person, the orchestrator's own question about the
+  goal, and anything the orchestrator handed to me, a dispute or question included. The rest are
+  mine because their time ran out. Among those are a question that work waits on and nobody took up,
+  and finished work not found on the main line, which reads "ready to merge" with the command to run
+  and the caution that it may have been merged in altered form. "Needs me" does not mean a hold I
+  placed myself (shown as held by me), a retry in progress, a quota that will return (the page says
+  when), or anything being handled without me; those I can see, marked so.
 - Some things are shown to me without needing me. A strike or a newly allowed browser recorded as
   mine stays until I answer "it was mine" or "that wasn't me". Rulings and answers recorded as mine,
   and an agent's word that it printed a secret, are shown once when they arrive and then go quiet.
@@ -441,22 +456,22 @@ asking.
 - Nothing about keeping or handing on is shown until I ask for it.
 - I can save any run on record as one file that opens with no server and no network, shows that run
   in the console, and can be stepped through. It holds the run's story, feed, accounts, reviews and
-  changes, the short account of the whole system, the parts it changed, the records it made and the
-  records its agents were given. It tells apart what the agents were given then from what is true on
-  the day of saving, and says that day. What its agents only looked up, and anything else it points
-  to that is not in it, is named and says "not in this copy".
+  changes, the short account of the whole system, the parts it changed, the records it made, the
+  records its agents were given, and any meeting that belongs to it. It tells apart what the agents
+  were given then from what is true on the day of saving, and says that day. What its agents only
+  looked up, and anything else it points to that is not in it, is named and says "not in this copy".
 - I can save a run with or without its agents' sessions. Where they were left out by choice, the
   file says so at each place one is referred to.
 - I can save the project's understanding the same way: the account of the system, the map, the
   accounts of its parts and the project's memory, with what I last asked for and what came of it,
-  the list of runs with their short accounts and doubts, what is owed, the goals waiting, the
-  unmerged work in flight, and what I put off, refused or never answered, as one file to hand to
-  someone taking over.
+  the list of runs with their short accounts and doubts, what is owed, the goals waiting with the
+  meetings held on them, which show how what is waiting was decided, the unmerged work in flight,
+  and what I put off, refused or never answered, as one file to hand to someone taking over.
 - Before either file is written I am told its size and what kinds of content it will hold, naming
-  the list of runs and what I put off, refused or never answered where it carries them; that nobody
-  has checked it for secrets; and that rigger masks only its own credentials. I accept or cancel.
-  The file itself also says what kinds of content it holds and that nobody checked it for secrets,
-  with or without sessions. What is masked on the page is masked in the file.
+  the list of runs, the meetings and what I put off, refused or never answered where it carries
+  them; that nobody has checked it for secrets; and that rigger masks only its own credentials. I
+  accept or cancel. The file itself also says what kinds of content it holds and that nobody checked
+  it for secrets, with or without sessions. What is masked on the page is masked in the file.
 - Every view of a saved copy says it is one, of which project, saved when; nothing in it appears to
   be happening now, ages are fixed at the time of saving, and it cannot act. A run that was live
   then says it had not ended. It names the owner and never says "you" or "me". Whatever was waiting,
