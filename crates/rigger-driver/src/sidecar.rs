@@ -325,9 +325,11 @@ pub fn is_listed(e: &Event) -> bool {
 
 /// `site` with the question its id raised or answered among the records `seen`
 /// ([`question_records`]), when it did either, under [`contextgraph::ATTR_QUESTION`] as
-/// [`questions::line`] prints it, with every answer to it. A summary the site takes from a
-/// restatement [`questions::asked`] passed over, one an answer already stood against, gives way to
-/// the question's own, so a show states one wording; a later ruling's under that id stays.
+/// [`questions::line`] prints it, with every answer to it. When the record shown, the latest of the
+/// site's id ([`latest_of`]), is itself that question, the site's summary is the one
+/// [`questions::asked`] reads it with, so a restatement passed over, one an answer already stood
+/// against, words nothing. Any other record shown, an answer or a later ruling, lesson or finding
+/// under the question's id, keeps its own summary, or none.
 fn with_question(mut site: contextgraph::EntitySite, seen: &[Event]) -> contextgraph::EntitySite {
     let asked = questions::asked(seen);
     let named =
@@ -335,25 +337,27 @@ fn with_question(mut site: contextgraph::EntitySite, seen: &[Event]) -> contextg
     let Some(question) = asked.iter().find(named) else {
         return site;
     };
-    if let Some(shown) = site.attrs.get_mut("summary") {
-        let states_it = |e: &&Event| {
-            questions::is_question(e)
-                && PeerDecision::decode(e)
-                    .is_some_and(|d| d.id == question.id && d.summary == *shown)
-        };
-        if seen.iter().any(|e| states_it(&e)) {
-            shown.clone_from(&question.summary);
-        }
+    let shows_it = |(shown, _): (&Event, _)| questions::is_question(shown);
+    if question.id == site.id && latest_of(seen, &site.id).is_some_and(shows_it) {
+        let summary = question.summary.clone();
+        site.attrs.insert("summary".to_string(), summary);
     }
     let attr = contextgraph::ATTR_QUESTION.to_string();
     site.attrs.insert(attr, questions::line(question));
     site
 }
 
+/// The latest record in `seen`, whatever its kind, whose id is `id`, and the site it reads as
+/// ([`record_site`]).
+fn latest_of<'a>(seen: &'a [Event], id: &str) -> Option<(&'a Event, contextgraph::EntitySite)> {
+    let read = |e: &'a Event| Some((e, KINDS.iter().find_map(|kind| (kind.site)(e, id))?));
+    seen.iter().rev().find_map(read)
+}
+
 /// The records a show reads the question of an id from, given `held`, the records of that id on
-/// `stream`: `held` itself, or, when one of them asks or answers, every decision of the stream,
-/// since each answer to a question holds an id of its own and names the question in its payload
-/// alone.
+/// `stream`: `held` itself, or, when one of them asks or answers, those and every decision of the
+/// stream, in log order, since each answer to a question holds an id of its own and names the
+/// question in its payload alone.
 fn question_records(
     store: &dyn EventStore,
     stream: &str,
@@ -362,7 +366,8 @@ fn question_records(
     if !held.iter().any(questions::asks_or_answers) {
         return Ok(held);
     }
-    run::read::read_decisions(store, stream)
+    let decisions = run::read::read_decisions(store, stream)?;
+    Ok(run::read::merged_by_position(decisions, held))
 }
 
 /// How many distinct files of `scope` the references `refs` name, each side read through
@@ -452,10 +457,7 @@ impl Sidecar {
     /// ([`Peer::ATTRS`]), with no doc and no referrer; a restated id reads as its latest record,
     /// whatever its kind.
     pub fn site_of(&self, id: &str) -> Option<contextgraph::EntitySite> {
-        self.seen
-            .iter()
-            .rev()
-            .find_map(|e| KINDS.iter().find_map(|kind| (kind.site)(e, id)))
+        latest_of(&self.seen, id).map(|(_, site)| site)
     }
 
     /// [`Self::site_of`] of `id` over `stream`'s log, read for that id alone
