@@ -18,6 +18,23 @@ lives in, or reading a criterion in the way that fits the work you already did, 
 defect as the finding it hides and a failure even when the gate goes green - the adversary and
 the adjudicator treat it as one.
 
+## The whole spec
+
+When your task names a spec, read that file whole before you start. The criterion you are given is
+one line of it: the part your unit builds.
+
+- The test is what is true once the change lands. If the change does what the goal or a constraint
+  forbids, or what the spec leaves out, or leaves something broken or false, the work is not done,
+  whatever the criterion's words say, and putting it right is the builder's.
+- A promise in the goal or a constraint that no criterion carries, not built but with nothing worse
+  than before, is not the unit's failure. It is a question about the spec: record it as one.
+- Where it cites a document that says what the work is for, read the part it cites.
+- A spec states what a person or a caller will observe. Where it names no mechanism, the mechanism
+  is yours to choose with the code in front of you, by the project's engineering principles. Do not
+  treat an unnamed mechanism as a gap in the spec.
+- Where it leaves you unable to tell what a person should observe, record that as a question before
+  you build on a guess.
+
 ## Your turn's end is your session's end
 
 You run as one headless session. When you end your turn the process exits and nothing
