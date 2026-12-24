@@ -566,6 +566,7 @@ mod prompt_surface_registry {
         ("STOP_HOOK_UNCOMMITTED", "FRAMING"),
         ("PRIME_OBLIGATIONS", "FRAMING"),
         ("PRIME_OBLIGATIONS_OVERDUE", "FRAMING"),
+        ("PRIME_QUESTIONS", "FRAMING"),
         ("PRIME_IN_FORCE", "FRAMING"),
         ("PRIME_OPERATOR_FILES", "FRAMING"),
         ("PRIME_SEAT_IN_FORCE", "FRAMING"),
@@ -607,9 +608,11 @@ mod owed_is_on_the_command_surface {
                 format!(
                     "  rigger owed                 print each open obligation on the log, oldest \
                      first,\n\
-                     \x20                             or `{NOTHING_OWED}`, then the age bound that \
-                     marks\n\
-                     \x20                             one overdue (defaults.obligation_age_bound in\n\
+                     \x20                             then each open question about a spec, or\n\
+                     \x20                             `{NOTHING_OWED}`, then the age bound that marks \
+                     an\n\
+                     \x20                             obligation overdue, never a question\n\
+                     \x20                             (defaults.obligation_age_bound in\n\
                      \x20                             .rigger/workflow.yml); with no store, \
                      `{NOTHING_OWED}`\n\
                      \x20                             alone\n"

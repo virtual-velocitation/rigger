@@ -845,6 +845,7 @@ mod tests {
             ci: CiProbe::NoRunTip,
             obligations: &[],
             obligation_age_bound: None,
+            questions: &[],
         }
     }
 
@@ -1226,6 +1227,7 @@ mod tests {
             ci: CiProbe::NoRunTip,
             obligations: &[],
             obligation_age_bound: None,
+            questions: &[],
         };
         let anomalies = detect(&inputs);
         assert_eq!(anomalies.len(), 1);
@@ -1416,6 +1418,7 @@ mod tests {
             ci: CiProbe::NoRunTip,
             obligations: &[],
             obligation_age_bound: None,
+            questions: &[],
         };
         assert!(detect(&inputs).is_empty());
     }
@@ -1489,6 +1492,7 @@ mod tests {
             ci: CiProbe::NoRunTip,
             obligations: &[],
             obligation_age_bound: None,
+            questions: &[],
         };
         assert!(detect(&inputs).is_empty());
     }
@@ -1595,6 +1599,7 @@ mod tests {
             ci: CiProbe::NoRunTip,
             obligations: &[],
             obligation_age_bound: None,
+            questions: &[],
         };
         assert!(detect(&inputs).is_empty());
     }
@@ -1784,6 +1789,7 @@ mod tests {
             ci: CiProbe::NoRunTip,
             obligations: &[],
             obligation_age_bound: None,
+            questions: &[],
         };
         assert!(detect(&inputs).is_empty());
     }
@@ -1823,6 +1829,7 @@ mod tests {
             ci: CiProbe::NoRunTip,
             obligations: &[],
             obligation_age_bound: None,
+            questions: &[],
         };
         assert!(
             detect(&inputs).is_empty(),
@@ -1874,6 +1881,7 @@ mod tests {
                 ci: CiProbe::NoRunTip,
                 obligations: &[],
                 obligation_age_bound: None,
+                questions: &[],
             };
             assert_eq!(detect(&inputs).len(), 1, "{case}");
         }
@@ -1973,6 +1981,7 @@ mod tests {
             ci: CiProbe::NoRunTip,
             obligations: &[],
             obligation_age_bound: None,
+            questions: &[],
         };
         let anomalies = detect(&inputs);
         assert_eq!(anomalies.len(), 1);
@@ -2009,6 +2018,7 @@ mod tests {
             ci: CiProbe::NoRunTip,
             obligations: &[],
             obligation_age_bound: None,
+            questions: &[],
         };
         assert!(detect(&inputs).is_empty());
     }
@@ -2171,6 +2181,66 @@ mod tests {
         );
     }
 
+    // --- Signal 9 (beyond the skill's five): an open question about the run's spec ---
+
+    /// WATCH RAISES EVERY OPEN QUESTION (spec 201): each question given raises one `QuestionOpen`,
+    /// its id the subject, magnitude 0 and the question on one line the detail, whatever its age,
+    /// the age bound declared or not and the run finished or not, after every other signal and by
+    /// id.
+    #[test]
+    fn each_open_question_raises_one_line_after_every_overdue_obligation_and_never_overdue() {
+        use crate::contextgraph::TYPE_DECISION_MADE;
+        use crate::questions::{asked, one_line};
+        use crate::test_support::{asking_about, ev_value, open_obligation};
+        let ask = |id: &str| ev_value(TYPE_DECISION_MADE, asking_about(id, "specs/x.md"));
+        let questions = asked(&[ask("q-2"), ask("q-1")]);
+        let raised_for = |q: &crate::questions::Asked| Anomaly {
+            signal: Signal::QuestionOpen,
+            subject: q.id.clone(),
+            magnitude: 0,
+            detail: one_line(q),
+        };
+        let expected = [raised_for(&questions[1]), raised_for(&questions[0])];
+        let done = [
+            ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"u1"}"#),
+            ev(
+                ledger::TYPE_UNIT_INTEGRATED,
+                r#"{"id":"u1","commit":"abc"}"#,
+            ),
+        ];
+        let no_heartbeats = BTreeMap::new();
+        for run in [&[][..], &done[..]] {
+            for bound in [None, Some(Duration::from_secs(1))] {
+                let raised = detect(&WatchInputs {
+                    questions: &questions,
+                    obligation_age_bound: bound,
+                    ..empty_inputs(run, &no_heartbeats)
+                });
+                assert_eq!(raised, expected, "under {bound:?}");
+            }
+        }
+
+        let owed = open_obligation("z", "s", "operator", 3601);
+        let signals: Vec<Signal> = detect(&WatchInputs {
+            questions: &questions[..1],
+            obligations: &[owed],
+            obligation_age_bound: Some(Duration::from_secs(3600)),
+            ..empty_inputs(&[], &no_heartbeats)
+        })
+        .into_iter()
+        .map(|raised| raised.signal)
+        .collect();
+        assert_eq!(signals, [Signal::ObligationOverdue, Signal::QuestionOpen]);
+        assert_eq!(
+            raised_for(&questions[1]).line(),
+            format!(
+                "open question: q-1 - {} (respond: read it and what each choice leads to; it \
+                 holds no work back)",
+                one_line(&questions[1])
+            )
+        );
+    }
+
     // --- The seeded multi-anomaly scenario (spec 69 Done-when's own combination) ---
 
     #[test]
@@ -2234,6 +2304,7 @@ mod tests {
             ci: CiProbe::NoRunTip,
             obligations: &[],
             obligation_age_bound: None,
+            questions: &[],
         };
         let anomalies = detect(&inputs);
         let signals: Vec<Signal> = anomalies.iter().map(|a| a.signal).collect();

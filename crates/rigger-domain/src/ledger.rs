@@ -1114,8 +1114,9 @@ mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
     use super::*;
+    use crate::contextgraph::TYPE_DECISION_MADE;
     use crate::run::current_run;
-    use crate::test_support::{ev, run_at, run_at_map};
+    use crate::test_support::{asking_about, ev, ev_value, run_at, run_at_map};
 
     #[test]
     fn projects_unit_lifecycle() {
@@ -1561,7 +1562,7 @@ mod tests {
         ])
         .unwrap();
         let rr = done
-            .release_ready("rigger-run", "origin/main")
+            .release_ready("rigger-run", "origin/main", || None)
             .expect("a done run is release-ready");
         assert_eq!(rr.run_branch, "rigger-run");
         // The release target is the base ref with the `origin/` remote prefix stripped, so
@@ -1597,7 +1598,9 @@ mod tests {
 
         // A base that is already a plain branch name is passed through unchanged; the head
         // (derived from spec/run id, not base) is unaffected.
-        let plain = done.release_ready("rigger-run", "develop").unwrap();
+        let plain = done
+            .release_ready("rigger-run", "develop", || None)
+            .unwrap();
         assert_eq!(plain.base, "develop");
         assert_eq!(
             plain.pr_command,
@@ -1611,11 +1614,13 @@ mod tests {
             ev(TYPE_UNIT_STARTED, r#"{"id":"u2"}"#),
         ])
         .unwrap();
-        assert!(running.release_ready("rigger-run", "origin/main").is_none());
+        assert!(running
+            .release_ready("rigger-run", "origin/main", || None)
+            .is_none());
 
         // An empty run (nothing landed) is not release-ready.
         assert!(RunState::new()
-            .release_ready("rigger-run", "origin/main")
+            .release_ready("rigger-run", "origin/main", || None)
             .is_none());
 
         // A failing deferred phase-boundary gate is never release-ready, even with every
@@ -1627,7 +1632,7 @@ mod tests {
         ])
         .unwrap();
         assert!(deferred_failed
-            .release_ready("rigger-run", "origin/main")
+            .release_ready("rigger-run", "origin/main", || None)
             .is_none());
 
         // A run that HALTED on a coverage gap (a flagged SpecDefect) is never
@@ -1648,9 +1653,52 @@ mod tests {
         );
         assert!(
             spec_defective
-                .release_ready("rigger-run", "origin/main")
+                .release_ready("rigger-run", "origin/main", || None)
                 .is_none(),
             "a run halted on a coverage gap (SpecDefect) surfaces no release-ready signal"
+        );
+    }
+
+    /// THE HAND-OVER SAYS WHAT IS STILL OPEN ABOUT THE SPEC (spec 201): the lines after the PR
+    /// commands name each question on a line of its own, or say none, and the wire carries the same
+    /// lines; a run with no spec to ask about says nothing in either. A run not ready to merge never
+    /// folds the questions.
+    #[test]
+    fn a_ready_run_names_the_open_questions_or_none_and_an_unready_one_never_folds_them() {
+        let ask = |id: &str| ev_value(TYPE_DECISION_MADE, asking_about(id, "specs/x.md"));
+        let open = crate::questions::asked(&[ask("q-1"), ask("q-2")]);
+        let named: Vec<String> = open.iter().map(crate::questions::one_line).collect();
+        let none = "  open questions about its spec: none".to_string();
+        let listed = vec![
+            "  open questions about its spec:".to_string(),
+            format!("    {}", named[0]),
+            format!("    {}", named[1]),
+        ];
+        let done = project(&[
+            ev(TYPE_UNIT_STARTED, r#"{"id":"u1"}"#),
+            ev(TYPE_UNIT_INTEGRATED, r#"{"id":"u1","commit":"abc"}"#),
+        ])
+        .unwrap();
+        // (the questions, the lines after the commands, what the wire carries)
+        let rows = [
+            (None, vec![], None),
+            (Some(vec![]), vec![none], Some(serde_json::json!([]))),
+            (Some(open), listed, Some(serde_json::json!(named))),
+        ];
+        for (questions, lines, wire) in rows {
+            let ready = done
+                .release_ready("rigger-run", "origin/main", || questions)
+                .unwrap();
+            assert_eq!(ready.lines()[3..], lines);
+            let sent = serde_json::to_value(&ready).unwrap();
+            assert_eq!(sent.get("open_questions"), wire.as_ref());
+        }
+
+        let running = project(&[ev(TYPE_UNIT_STARTED, r#"{"id":"u1"}"#)]).unwrap();
+        let unread = || panic!("an unfinished run folds no questions");
+        assert_eq!(
+            running.release_ready("rigger-run", "origin/main", unread),
+            None
         );
     }
 

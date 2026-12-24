@@ -1627,6 +1627,10 @@ mod tests {
                 name: "sentinel-signal-obligation-overdue".to_string(),
                 response: "sentinel-response-obligation-overdue".to_string(),
             },
+            question_signal: WatchSignalFact {
+                name: "sentinel-signal-question-open".to_string(),
+                response: "sentinel-response-question-open".to_string(),
+            },
             watch_poll_interval_secs: 424_242,
             reject_recurrence_diagnose_threshold: 909_090,
             grep_guard_message: "sentinel grep-guard message".to_string(),
@@ -1638,7 +1642,7 @@ mod tests {
     }
 
     /// A [`DocsContext`] carrying `sentinel_ctx`'s values for every unrelated field, but the
-    /// REAL `crate::watch` facts for the four watch fields - so a test built on it can prove
+    /// REAL `crate::watch` facts for the five watch fields - so a test built on it can prove
     /// `render_watch_a_run_skill`/`render_diagnose_churn_skill` show the runtime's actual
     /// signal names/responses/thresholds, the accuracy-pin `sentinel_ctx` alone cannot make
     /// (its watch fields are deliberately fake).
@@ -1660,6 +1664,10 @@ mod tests {
                 response: crate::watch::Signal::ObligationOverdue
                     .response()
                     .to_string(),
+            },
+            question_signal: WatchSignalFact {
+                name: crate::watch::Signal::QuestionOpen.name().to_string(),
+                response: crate::watch::Signal::QuestionOpen.response().to_string(),
             },
             watch_poll_interval_secs: crate::watch::DEFAULT_INTERVAL_SECS,
             reject_recurrence_diagnose_threshold:
@@ -2561,6 +2569,14 @@ mod tests {
             ),
             "the FIRST instruction names the overdue-obligation signal and its response"
         );
+        assert!(
+            out.contains(
+                "And it prints an `open question` line for every question open about the run's \
+                 spec, whatever run asked it, and its response: read it and what each choice \
+                 leads to; it holds no work back."
+            ),
+            "the FIRST instruction names the open-question signal and its response"
+        );
     }
 
     /// Spec 69, criterion 1 (the DI-provable property every other fact in this file already
@@ -2573,7 +2589,11 @@ mod tests {
     fn watch_and_diagnose_churn_skills_are_parameterized_by_watch_facts() {
         let ctx = sentinel_ctx();
         let watch_out = render_watch_a_run_skill(&ctx);
-        for signal in ctx.watch_signals.iter().chain([&ctx.obligation_signal]) {
+        for signal in ctx
+            .watch_signals
+            .iter()
+            .chain([&ctx.obligation_signal, &ctx.question_signal])
+        {
             assert!(
                 watch_out.contains(&signal.name),
                 "rigger-watch-a-run must interpolate its watch signal facts, not hard-code a name; \

@@ -777,6 +777,10 @@ fn docs_context_for_paragraph_comparison() -> rigger::docs::DocsContext {
             name: "not-a-real-signal-6".into(),
             response: "not-a-real-response-6".into(),
         },
+        question_signal: rigger::docs::WatchSignalFact {
+            name: "not-a-real-signal-7".into(),
+            response: "not-a-real-response-7".into(),
+        },
         watch_poll_interval_secs: 999_999,
         reject_recurrence_diagnose_threshold: 999,
         grep_guard_message: "not the real grep-guard message".into(),

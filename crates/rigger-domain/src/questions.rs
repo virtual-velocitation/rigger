@@ -242,9 +242,11 @@ mod tests {
     use crate::contextgraph::TYPE_LESSON_LEARNED;
     use crate::run::TYPE_RUN_STARTED;
     use crate::test_support::{
-        a_question, an_owed, at, ev_at, ev_value, held_id_rows, question_rows, raising, QUESTION_ID,
+        a_question, an_owed, asking_about, at, ev_at, ev_value, held_id_rows, question_rows,
+        raising, QUESTION_ID,
     };
     use serde_json::json;
+    use std::time::Duration;
 
     /// [`a_question`] as [`asked`] reads it, about `spec`.
     fn read_question(spec: &str) -> Question {
@@ -586,6 +588,118 @@ mod tests {
                      leading to: the piece stops; (2) go on, leading to: the piece lands; \
                      recommends: go on)"
                 )]
+            );
+        }
+    }
+
+    /// ONE TEST OF WHAT A QUESTION IS ABOUT: a question is about a spec when both paths name one
+    /// file of the project, however each is written; two paths outside the project are one
+    /// spec only when they read the same.
+    #[cfg(any(feature = "store", not(feature = "core")))]
+    #[test]
+    fn a_question_is_about_the_spec_its_path_names_however_either_is_written() {
+        // (the path the question gives, the spec, whether it is about it)
+        let rows = [
+            ("specs/x.md", "specs/x.md", true),
+            ("./specs/x.md", "specs/x.md", true),
+            ("specs/x.md", "./specs/../specs/x.md", true),
+            ("/repo/specs/x.md", "specs/x.md", true),
+            ("specs/x.md", "/repo/specs/x.md", true),
+            ("specs/x.md", "specs/y.md", false),
+            ("x.md", "specs/x.md", false),
+            ("/other/specs/x.md", "specs/x.md", false),
+            ("/other/x.md", "/other/x.md", true),
+            ("/other/x.md", "/other/y.md", false),
+            ("../x.md", "../x.md", true),
+        ];
+        for (path, spec, about) in rows {
+            let [question] = &asked(&[recorded(asking_about("q-1", path), 1, None)])[..] else {
+                panic!("one question");
+            };
+            assert_eq!(
+                is_about(question, spec, Path::new("/repo")),
+                about,
+                "{path} about {spec}"
+            );
+        }
+    }
+
+    /// THE OPEN QUESTIONS ABOUT A RUN'S SPEC are those of every run, in the order they were asked,
+    /// two on the same words apart: none for a run whose spec no question is about, and no answer
+    /// at all for a run started with no spec or with no run started.
+    #[cfg(any(feature = "store", not(feature = "core")))]
+    #[test]
+    fn the_open_questions_about_a_run_are_those_about_its_spec_from_any_run() {
+        let ask = |id: &str, spec: &str, secs| recorded(asking_about(id, spec), secs, None);
+        let start = |spec: &str, secs| {
+            ev_at(
+                secs,
+                TYPE_RUN_STARTED,
+                json!({"run": format!("r{secs}"), "spec": spec}),
+            )
+        };
+        let log = |spec: &str| {
+            vec![
+                ask("q-before", "specs/x.md", 1),
+                start("specs/z.md", 2),
+                ask("q-earlier", "/repo/specs/x.md", 3),
+                ask("q-other", "specs/y.md", 4),
+                start(spec, 5),
+                ask("q-now", "./specs/x.md", 6),
+                ask("q-again", "./specs/x.md", 7),
+            ]
+        };
+        let no_run = vec![ask("q-before", "specs/x.md", 1)];
+        // (the case, the log, the ids open about its run)
+        let rows: [(&str, Vec<Event>, Option<&[&str]>); 5] = [
+            (
+                "a run several ask about",
+                log("specs/x.md"),
+                Some(&["q-before", "q-earlier", "q-now", "q-again"]),
+            ),
+            (
+                "a run one asks about",
+                log("specs/y.md"),
+                Some(&["q-other"]),
+            ),
+            ("a run none asks about", log("specs/w.md"), Some(&[])),
+            ("a run with no spec", log(""), None),
+            ("no run", no_run, None),
+        ];
+        for (case, log, ids) in rows {
+            let found = open_about_run(&log, Path::new("/repo"));
+            let found: Option<Vec<&str>> =
+                (found.as_ref()).map(|open| open.iter().map(|q| q.id.as_str()).collect());
+            assert_eq!(found.as_deref(), ids, "{case}");
+        }
+    }
+
+    /// A QUESTION LISTED AS OWED opens with its age in whole seconds, none for one recorded later
+    /// than now, and prints on one line whatever line breaks its words hold.
+    #[test]
+    fn an_owed_question_prints_on_one_line_after_its_age_in_whole_seconds() {
+        let [question] = &asked(&[recorded(asking_about("q-1", "s.md"), 100, None)])[..] else {
+            panic!("one question");
+        };
+        assert!(
+            line(question).contains("holds\nno work"),
+            "its words are as given"
+        );
+        let ms = Duration::from_millis;
+        for (now, age) in [
+            (at(99), "0s"),
+            (at(100), "0s"),
+            (at(100) + ms(999), "0s"),
+            (at(101), "1s"),
+            (at(7300), "7200s"),
+        ] {
+            assert_eq!(
+                owed_line(question, now),
+                format!(
+                    "{age} q-1 asked by no name given at 1970-01-01T00:01:40Z about s.md: wait? \
+                     (quotes: \"holds no work\"; choices: (1) wait, leading to: the piece stops; \
+                     (2) go on, leading to: the piece lands; recommends: go on)"
+                )
             );
         }
     }

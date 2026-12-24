@@ -228,8 +228,9 @@ mod tests {
     /// on each branch: inside a run, no count line and no seat block over no store, a store with
     /// no decision, and a store with two, each beside an operator file count of none or some;
     /// outside one, the count line first over nothing open, two open with no age bound declared,
-    /// one open within a declared bound, and three open with one past it, each with the built-in
-    /// seat block after the in-force line, then a seat replaced beside one more seat file, and a
+    /// one open within a declared bound, three open with one past it, two questions open and no
+    /// obligation, and one of each with the obligation past the bound, each with the built-in seat
+    /// block after the in-force line, then a seat replaced beside one more seat file, and a
     /// seat that cannot be read. The render composes the seams `cmd_prime` prints, `owed_line`
     /// when outside a run, then `in_force_line`, then `seat_block` when outside a run, then
     /// `decisions_block`, with no store or seat read; the binary's whole stdout is pinned through
@@ -262,20 +263,22 @@ mod tests {
         type Seat<'a> = Option<Result<Vec<instructions::Instruction>, &'a str>>;
         type Row<'a> = (
             &'a str,
-            Option<(usize, Option<usize>)>,
+            Option<(usize, Option<usize>, usize)>,
             Seat<'a>,
             usize,
             Option<&'a [PeerDecision]>,
             String,
         );
-        let obligations = |n: &str, overdue: &str| {
+        let owed = |n: &str, overdue: &str, questions: &str| {
             fill(
                 &pick(&["PRIME_OBLIGATIONS"]),
-                &[("n", n), ("overdue", overdue)],
+                &[("n", n), ("overdue", overdue), ("questions", questions)],
             )
         };
+        let obligations = |n: &str, overdue: &str| owed(n, overdue, "");
+        let questions = |q: &str| fill(&pick(&["PRIME_QUESTIONS"]), &[("q", q)]);
         let built_in_seat = || Some(Ok(Vec::new()));
-        let rows: [Row; 9] = [
+        let rows: [Row; 11] = [
             (
                 "inside a run, no store, no operator file",
                 None,
@@ -311,7 +314,7 @@ mod tests {
             ),
             (
                 "outside a run, nothing open under a declared bound",
-                Some((0, Some(0))),
+                Some((0, Some(0), 0)),
                 built_in_seat(),
                 0,
                 Some(&[]),
@@ -325,7 +328,7 @@ mod tests {
             ),
             (
                 "outside a run, two open and no bound declared",
-                Some((2, None)),
+                Some((2, None, 0)),
                 built_in_seat(),
                 0,
                 Some(&[]),
@@ -339,7 +342,7 @@ mod tests {
             ),
             (
                 "outside a run, one open, none past the declared bound",
-                Some((1, Some(0))),
+                Some((1, Some(0), 0)),
                 built_in_seat(),
                 0,
                 Some(&[]),
@@ -356,7 +359,7 @@ mod tests {
             ),
             (
                 "outside a run, three open, one past the declared bound",
-                Some((3, Some(1))),
+                Some((3, Some(1), 0)),
                 built_in_seat(),
                 0,
                 Some(&[]),
@@ -372,8 +375,40 @@ mod tests {
                 ),
             ),
             (
+                "outside a run, no obligation and two questions open, no bound declared",
+                Some((0, None, 2)),
+                built_in_seat(),
+                0,
+                Some(&[]),
+                format!(
+                    "{}\n{}\n{BUILT_IN_SEAT_BLOCK}{}\n{}\n",
+                    owed("0", "", &questions("2")),
+                    in_force(""),
+                    pick(&["PRIME_DECISIONS_HEADER"]),
+                    pick(&["PRIME_NONE_YET"]),
+                ),
+            ),
+            (
+                "outside a run, one obligation past the declared bound beside one question",
+                Some((1, Some(1), 1)),
+                built_in_seat(),
+                0,
+                Some(&[]),
+                format!(
+                    "{}\n{}\n{BUILT_IN_SEAT_BLOCK}{}\n{}\n",
+                    owed(
+                        "1",
+                        &fill(&pick(&["PRIME_OBLIGATIONS_OVERDUE"]), &[("k", "1")]),
+                        &questions("1")
+                    ),
+                    in_force(""),
+                    pick(&["PRIME_DECISIONS_HEADER"]),
+                    pick(&["PRIME_NONE_YET"]),
+                ),
+            ),
+            (
                 "outside a run, the seat replaced beside one more seat file",
-                Some((0, None)),
+                Some((0, None, 0)),
                 Some(Ok(vec![op("seat", "{seat}"), op("{name}", "{body}")])),
                 0,
                 Some(&[]),
@@ -394,7 +429,7 @@ mod tests {
             ),
             (
                 "outside a run, a seat that cannot be read",
-                Some((0, None)),
+                Some((0, None, 0)),
                 Some(Err("{error}")),
                 0,
                 Some(&[]),
@@ -409,8 +444,8 @@ mod tests {
             ),
         ];
         for (case, owed, seat, operator, shown, expected) in rows {
-            let count = owed.map_or_else(String::new, |(open, overdue)| {
-                format!("{}\n", owed_line(open, overdue))
+            let count = owed.map_or_else(String::new, |(open, overdue, questions)| {
+                format!("{}\n", owed_line(open, overdue, questions))
             });
             let render = format!(
                 "{count}{}\n{}{}",

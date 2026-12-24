@@ -7421,6 +7421,14 @@ mod tests {
                     .to_string(),
             }
         );
+        assert_eq!(
+            ctx.question_signal,
+            rigger::docs::WatchSignalFact {
+                name: "open question".to_string(),
+                response: "read it and what each choice leads to; it holds no work back"
+                    .to_string(),
+            }
+        );
         assert_eq!(ctx.watch_poll_interval_secs, watch::DEFAULT_INTERVAL_SECS);
         assert_eq!(
             ctx.reject_recurrence_diagnose_threshold,
