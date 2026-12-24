@@ -749,11 +749,11 @@ pub fn detect(inputs: &WatchInputs) -> Vec<Anomaly> {
 
     // Signal 9 (beyond the skill's five): each open question about the run's spec, raised whether
     // or not a run is live and never as overdue (spec 201). An open question's answers are the "I
-    // don't know"s said to it, so each new one prints it again.
+    // don't know"s said to it, so each new one prints it again, and so does each restatement.
     out.extend(inputs.questions.iter().map(|q| Anomaly {
         signal: Signal::QuestionOpen,
         subject: q.id.clone(),
-        magnitude: q.answers.len() as u32,
+        magnitude: q.restated + q.answers.len() as u32,
         detail: questions::one_line(q),
     }));
 

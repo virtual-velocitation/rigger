@@ -22157,8 +22157,9 @@ fn review_identity(review: crate::config::ReviewPanel) -> (Vec<String>, String) 
 /// spawns and the verdict [`review_identity`] reads equal `golden`, captured on the tree
 /// before the review panel ran as a sequence of steps, its prompt hashes re-taken over the
 /// protocols spec 121 cut, the adjudicator's rows for its silent members, the next
-/// attempt's protocol, choice and models block spec 136 tells the adjudicator and the task
-/// block's words spec 200 changed.
+/// attempt's protocol, choice and models block spec 136 tells the adjudicator, the task
+/// block's words spec 200 changed and the blank line spec 201 put ahead of the findings protocol
+/// where no evidence and no packet stand between it and the text before.
 fn assert_review_identity(review: crate::config::ReviewPanel, golden: &[&str]) {
     let (lines, prompts) = review_identity(review);
     assert_eq!(lines, golden, "the review task prompts:\n{prompts}");
@@ -22185,10 +22186,10 @@ fn tiered_review_panel(high_risk_paths: &[&str]) -> crate::config::ReviewPanel {
 // and again once it was told the next attempt's protocol, its own attempt's choice and the
 // host's models (spec 136), and every review prompt's once the task block called the criterion
 // what the unit must deliver (spec 200): each review spawn, then each status stamp.
-const ARCHITECTURE_LENS_SPAWN: &str = r#"s/lens:architecture-reviewer#0 [] ece5ac91a7de0cde"#;
-const SDET_LENS_SPAWN: &str = r#"s/lens:sdet#0 [] 3eae181f1f847bea"#;
+const ARCHITECTURE_LENS_SPAWN: &str = r#"s/lens:architecture-reviewer#0 [] d7ea9ebabb649b9e"#;
+const SDET_LENS_SPAWN: &str = r#"s/lens:sdet#0 [] 756f9d2c4ba034aa"#;
 const ADVERSARY_SPAWN: &str =
-    r#"s/adversary#0 ["lens:architecture-reviewer", "lens:sdet"] 44a859da1d2c663c"#;
+    r#"s/adversary#0 ["lens:architecture-reviewer", "lens:sdet"] a384be681315edfc"#;
 const ADJUDICATOR_AFTER_LENSES_AND_ADVERSARY_SPAWN: &str =
     r#"s/adjudicator#0 ["lens:architecture-reviewer", "lens:sdet", "adversary"] 9b486d1ffeff7746"#;
 const ADJUDICATOR_AFTER_LENSES_SPAWN: &str =

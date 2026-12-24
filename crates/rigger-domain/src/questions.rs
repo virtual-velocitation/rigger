@@ -56,8 +56,9 @@ pub struct Choice {
     pub leads_to: String,
 }
 
-/// A question as [`asked`] folds it: its id, the newest summary and `question` its id was stated
-/// with, and who asked, on which piece and when, each read from the id's first record. A record a
+/// A question as [`asked`] folds it: its id, the summary and `question` its id was last stated with
+/// while no answer stood, how often it was `restated` until then, and who asked, on which piece and
+/// when, each read from the id's first record. A record a
 /// run's spawn stamped was asked by that spawn's role on its unit, whatever name it gives; any
 /// other was asked by the `by` it gives, or by [`QUESTION_NO_NAME`], on no piece. Its `answers` are
 /// every [`Answer`] recorded to it, in log order.
@@ -69,6 +70,7 @@ pub struct Asked {
     pub by: String,
     pub piece: Option<String>,
     pub at: SystemTime,
+    pub restated: u32,
     pub answers: Vec<Answer>,
 }
 
@@ -109,6 +111,7 @@ pub fn asked(events: &[Event]) -> Vec<Asked> {
                 Some(first) if first.standing().is_none() => {
                     first.summary = next.summary;
                     first.question = next.question;
+                    first.restated += 1;
                 }
                 Some(_) => {}
                 None => asked.push(next),
@@ -248,12 +251,11 @@ pub fn one_line(asked: &Asked) -> String {
     unbroken(&line(asked))
 }
 
-/// `text` on one line: each character that breaks a line, wherever it is shown, is a space.
+/// `text` on one line: each control character, a line break or an escape a terminal acts on among
+/// them, and each of the two separators Unicode breaks a line at beside those, is a space.
 fn unbroken(text: &str) -> String {
-    const BREAKS: [char; 7] = [
-        '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
-    ];
-    text.replace(BREAKS, " ")
+    let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    text.replace(breaks, " ")
 }
 
 /// What an agent started on a spec is told of the questions `asked` about it, through
@@ -433,6 +435,7 @@ fn read_question(event: &Event, payload: &Value) -> Option<Asked> {
         by: spawn.map_or_else(|| name(payload), |spawn| spawn_role(spawn).to_string()),
         piece: spawn.and_then(unit_of).map(str::to_string),
         at: event.recorded_at,
+        restated: 0,
         answers: Vec::new(),
     })
 }
@@ -822,6 +825,7 @@ mod tests {
                     by: who.to_string(),
                     piece: piece.map(str::to_string),
                     at: at(7),
+                    restated: 0,
                     answers: vec![],
                 }],
                 "stamped {stamp:?}, by {by}"
@@ -853,20 +857,23 @@ mod tests {
             recorded(json!({"id": "q-3", "question": {"spec": "d.md"}}), 7, None),
         ];
         let read =
-            |id: &str, summary: &str, spec: &str, by: &str, piece: Option<&str>, secs| Asked {
-                id: id.to_string(),
-                summary: summary.to_string(),
-                question: read_question(spec),
-                by: by.to_string(),
-                piece: piece.map(str::to_string),
-                at: at(secs),
-                answers: vec![],
+            |id: &str, summary: &str, spec: &str, by: &str, piece: Option<&str>, secs, restated| {
+                Asked {
+                    id: id.to_string(),
+                    summary: summary.to_string(),
+                    question: read_question(spec),
+                    by: by.to_string(),
+                    piece: piece.map(str::to_string),
+                    at: at(secs),
+                    restated,
+                    answers: vec![],
+                }
             };
         assert_eq!(
             asked(&events),
             [
-                read("q-1", "newer", "c.md", "implementer", Some("u1"), 1),
-                read("q-2", "other", "b.md", "no name given", None, 2),
+                read("q-1", "newer", "c.md", "implementer", Some("u1"), 1, 1),
+                read("q-2", "other", "b.md", "no name given", None, 2, 0),
             ]
         );
     }

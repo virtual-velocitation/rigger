@@ -122,12 +122,6 @@ pub fn writer_rows() -> Vec<(&'static str, &'static str, Value, Result<(), Strin
             refused(decision, "o-1", "id"),
         ),
         (
-            "a decision restating an open obligation's id as an array payload",
-            decision,
-            json!(["o-1", "done"]),
-            refused(decision, "o-1", "id"),
-        ),
-        (
             "a decision whose supersedes names a closed obligation",
             decision,
             json!({"id": "d-new", "summary": "done", "supersedes": "o-2"}),

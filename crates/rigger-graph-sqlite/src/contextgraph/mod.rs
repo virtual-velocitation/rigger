@@ -170,8 +170,9 @@ pub fn check_fold_payload(type_: &str, data: &[u8]) -> Result<(), String> {
 /// THE EMIT GUARD: what every emit surface runs on an event, built with its stamps, before
 /// appending it to `stream` - `rigger emit` and the `rigger_emit` tool, the conductor's
 /// in-process emit callback, and the findings
-/// `rigger critique` copies - so no surface lands what another refuses. It refuses a payload the
-/// fold cannot apply ([`check_fold_payload`]), which would sit in the log passed over by every
+/// `rigger critique` copies - so no surface lands what another refuses. It refuses a payload that is
+/// no JSON object, whose id no by-id read would find though the fold reads an array by position,
+/// then one the fold cannot apply ([`check_fold_payload`]), which would sit in the log passed over by every
 /// fold, then a lesson or finding naming no location ([`refuse_a_record_naming_no_location`]),
 /// then a decision whose `owed` is malformed or leaves a field empty, and a record a run's spawn
 /// wrote that writes the ledger of what is owed ([`rigger_domain::obligations::refuse_emit`]),
@@ -190,6 +191,13 @@ pub fn check_fold_payload(type_: &str, data: &[u8]) -> Result<(), String> {
 /// emit ..."; each surface prefixes its own name.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub fn check_emit(store: &dyn EventStore, stream: &str, event: &Event) -> Result<(), String> {
+    if !serde_json::from_slice::<serde_json::Value>(&event.data).is_ok_and(|data| data.is_object())
+    {
+        return Err(format!(
+            "refusing to emit: {} payload: not a JSON object",
+            event.type_
+        ));
+    }
     check_fold_payload(&event.type_, &event.data).map_err(|e| format!("refusing to emit: {e}"))?;
     refuse_a_record_naming_no_location(event)?;
     let stamped =

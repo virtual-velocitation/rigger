@@ -325,15 +325,28 @@ pub fn is_listed(e: &Event) -> bool {
 
 /// `site` with the question its id raised or answered among the records `seen`
 /// ([`question_records`]), when it did either, under [`contextgraph::ATTR_QUESTION`] as
-/// [`questions::line`] prints it, with every answer to it.
+/// [`questions::line`] prints it, with every answer to it. A summary the site takes from a
+/// restatement [`questions::asked`] passed over, one an answer already stood against, gives way to
+/// the question's own, so a show states one wording; a later ruling's under that id stays.
 fn with_question(mut site: contextgraph::EntitySite, seen: &[Event]) -> contextgraph::EntitySite {
     let asked = questions::asked(seen);
     let named =
         |q: &&questions::Asked| q.id == site.id || q.answers.iter().any(|a| a.id == site.id);
-    if let Some(question) = asked.iter().find(named).map(questions::line) {
-        let attr = contextgraph::ATTR_QUESTION.to_string();
-        site.attrs.insert(attr, question);
+    let Some(question) = asked.iter().find(named) else {
+        return site;
+    };
+    if let Some(shown) = site.attrs.get_mut("summary") {
+        let states_it = |e: &&Event| {
+            questions::is_question(e)
+                && PeerDecision::decode(e)
+                    .is_some_and(|d| d.id == question.id && d.summary == *shown)
+        };
+        if seen.iter().any(|e| states_it(&e)) {
+            shown.clone_from(&question.summary);
+        }
     }
+    let attr = contextgraph::ATTR_QUESTION.to_string();
+    site.attrs.insert(attr, questions::line(question));
     site
 }
 
@@ -483,13 +496,13 @@ impl Sidecar {
     /// `site`, a node the graph holds, with the question its id raised or answered, whole with every
     /// answer ([`questions::line`]), from the records `read` answers for that id
     /// ([`Self::records_stating`]): the graph folds a question and an answer as decisions and keeps
-    /// neither who recorded one nor when. A node naming a file is no record, so nothing is read for
-    /// one.
+    /// neither who recorded one nor when. A node of another kind asks and answers nothing, so nothing
+    /// is read for one.
     pub fn stated_question<E>(
         site: contextgraph::EntitySite,
         read: impl FnOnce(&str) -> Result<Vec<Event>, E>,
     ) -> Result<contextgraph::EntitySite, E> {
-        if site.file.is_some() {
+        if site.kind != contextgraph::KIND_DECISION {
             return Ok(site);
         }
         let seen = read(&site.id)?;

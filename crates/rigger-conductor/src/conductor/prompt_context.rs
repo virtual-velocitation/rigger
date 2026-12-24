@@ -319,9 +319,11 @@ impl RunCtx<'_> {
         round: Option<&ReviewRound>,
         packet: &str,
     ) -> Result<String, Error> {
+        // The gate evidence and the packet each end their last line; the base with neither does not.
+        let base = self.review_base_prompt(st, dir, packet)?;
+        let apart = if base.ends_with('\n') { "" } else { "\n\n" };
         Ok(format!(
-            "{}{}{}",
-            self.review_base_prompt(st, dir, packet)?,
+            "{base}{apart}{}{}",
             review_protocol(actor, self.reviewer_has_build_cache(dir)?),
             round.map(ReviewRound::block).unwrap_or_default()
         ))
