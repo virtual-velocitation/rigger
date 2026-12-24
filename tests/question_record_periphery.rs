@@ -10,8 +10,8 @@
 //! `rigger_peers` and `rigger prime`.
 //!
 //! NOT OWNED HERE: the guard's step, the fold and the line over hand-built events
-//! (`rigger-domain`'s `questions.rs` tests, which share [`question_rows`] with this suite), and the
-//! stamps of the conductor's in-process emits (`rigger-conductor`'s tests).
+//! (`rigger-domain`'s `questions.rs` tests, which share [`question_rows`] and [`held_id_rows`] with
+//! this suite), and the stamps of the conductor's in-process emits (`rigger-conductor`'s tests).
 
 use crate::common;
 
@@ -356,18 +356,24 @@ fn a_question_under_another_records_id_is_refused_and_the_record_reads_as_it_did
 }
 
 /// Given a question a run's spawn raised, when the same spawn and then the operator raise it again
-/// under its id with other words, then each lands, and it reads with its newest words as asked by
-/// the spawn at the time it was first raised.
+/// under its id with other words, and the operator once more after a later run has started, then
+/// each lands, and it reads with its newest words as asked by the spawn at the time it was first
+/// raised.
 #[test]
 fn a_question_restated_under_its_own_id_lands_and_keeps_who_first_asked_it() {
     let dir = temp_store_project();
     let root = dir.path();
     start_run(root, "r1");
-    for (quote, envs) in [
-        ("first words", &[("RIGGER_SPAWN", SPAWN)][..]),
-        ("second words", &[("RIGGER_SPAWN", SPAWN)]),
-        ("third words", &[]),
+    // (the quoted words, the run started before the raise, the environment it emits from)
+    for (quote, run, envs) in [
+        ("first words", None, &[("RIGGER_SPAWN", SPAWN)][..]),
+        ("second words", None, &[("RIGGER_SPAWN", SPAWN)]),
+        ("third words", None, &[]),
+        ("fourth words", Some("r2"), &[]),
     ] {
+        if let Some(run) = run {
+            start_run(root, run);
+        }
         let mut question = a_question();
         question["quote"] = json!(quote);
         let data = raising("q-1", "wait?", &question).to_string();
