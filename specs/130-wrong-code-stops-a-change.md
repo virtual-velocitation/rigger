@@ -17,7 +17,8 @@ This serves "The declared process is enforced, whatever it is" (`docs/vision.md`
 work they did not watch because wrong code cannot pass as a note.
 
 This runs after spec 200, which corrects the task text that tells a reviewer to judge against the
-criterion alone, and after spec 201, which gives a doubt about a spec somewhere to go.
+criterion alone, after spec 201, which gives a doubt about a spec somewhere to go, and after the second
+of the later slices spec 201 names in its Out, which says whose a defect is.
 
 ## What exists today
 
@@ -47,7 +48,7 @@ criterion alone, and after spec 201, which gives a doubt about a spec somewhere 
   may be the spec's, a project rule's or the change's own. "I would have built it differently" is not
   wrong code.
 - Whether a defect is the builder's or a doubt about the spec, a promise not built included, is decided
-  by the test spec 201 gives.
+  by the test that slice gives.
 - The reviewer states the round a defect was first there. It is looked up, never a guess about who should
   have noticed.
 - Every text rigger ships or this project gives its agents that restates the review rule agrees with it.

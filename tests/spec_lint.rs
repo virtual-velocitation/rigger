@@ -1973,7 +1973,7 @@ fn spec_lint_self_clean_over_the_committed_corpus() {
          specs/99 (its criteria 2 and 4), minus 2 hits removed by the redraft of specs/97"
     );
     assert_eq!(
-        f1_total, 268,
+        f1_total, 258,
         "F1 ownership's corpus-wide total is pinned to sdet's round-5 independently \
          cross-checked count (194), minus the 3 hits removed by giving specs/66's own \
          criteria 4/5/6 an OWNS sentence (`u66c3-self-clean-ownership-gap-fix`, required by \
@@ -2024,10 +2024,10 @@ fn spec_lint_self_clean_over_the_committed_corpus() {
          an OWNS sentence, reviewed \
          directly against the advisory text, not a heuristic regression; a changed total means \
          either a real spec edit (update this pin after reviewing the new/removed hits) \
-         or a regression in the heuristic, minus 1 hit removed by the redraft of specs/99 (its criterion 6 is gone), minus 1 net once specs/95 is redrafted and specs/173, 174 and 183 to 187 are added, minus 3 hits removed by the redrafts of specs/96 to 98 (one each), plus 51 hits added by specs/199, 201 and 202 and the replacement of specs/130 (17, 13, 15 and 6: criteria that name an observable result and carry no OWNS sentence; specs/200 adds none), plus 10 hits added by specs/203 and 204 (5 each: checkboxes that name a piece of work and carry no OWNS sentence)"
+         or a regression in the heuristic, minus 1 hit removed by the redraft of specs/99 (its criterion 6 is gone), minus 1 net once specs/95 is redrafted and specs/173, 174 and 183 to 187 are added, minus 3 hits removed by the redrafts of specs/96 to 98 (one each), plus 51 hits added by specs/199, 201 and 202 and the replacement of specs/130 (17, 13, 15 and 6: criteria that name an observable result and carry no OWNS sentence; specs/200 adds none), plus 10 hits added by specs/203 and 204 (5 each: checkboxes that name a piece of work and carry no OWNS sentence), minus 10 net once specs/201 is cut to the channel in three pieces of work (3 hits where its sixteen criteria had 13)"
     );
     assert_eq!(
-        shape_total, 242,
+        shape_total, 245,
         "F2 bundling / F6 copyability's corpus-wide total is pinned as a regression guard \
          (spot-checked legitimate by the round-5 adversary sweep), plus 8 hits added by \
          specs/80-criteria-survive-extraction.md, specs/81-deflake-held-port-contract.md and \
@@ -2048,7 +2048,7 @@ fn spec_lint_self_clean_over_the_committed_corpus() {
          multi-clause and over-long criteria, advisory output on the spec's own text), plus 22 \
          hits added by the full text of specs/108-the-hive-consolidates-upward.md replacing its \
          stub (7 F2, 15 F6: multi-clause and over-long criteria, advisory output on the spec's \
-         own text), plus 14 hits added by specs/203 and 204 (7 F6 each: each checkbox is a piece of work with its outcomes as sub-bullets, the sub-bullet-as-unit form); a changed total otherwise means \
+         own text), plus 14 hits added by specs/203 and 204 (7 F6 each: each checkbox is a piece of work with its outcomes as sub-bullets, the sub-bullet-as-unit form), plus 3 hits (F6) once specs/201 is cut to the channel in three pieces of work of the same form; a changed total otherwise means \
          either a real spec edit (update this pin after reviewing the new/removed hits) or \
          a regression in the heuristic"
     );
