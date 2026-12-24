@@ -29,10 +29,11 @@ so this work includes recording it.
 - For each file the work changed, tests excepted, the agent gives one of these answers, and the page
   uses these words. It writes the file's account. It confirms "my change does not make this untrue".
   It says "this part of the account no longer holds", naming the part; that disputes the account
-  once the work is merged. Where the file has no account yet, it says "I only know this part" and
-  describes that part, or leaves it "not recorded" and says so; neither may replace an account that
-  exists. Or, where the file itself says so, it answers "generated, nobody writes this". A file
-  marked as written by nobody is not asked about again. Only silence about a file stops a landing.
+  once the work is merged. Where the file was there before the work and has no account yet, it says
+  "I only know this part" and describes that part, or leaves it "not recorded" and says so; neither
+  may replace an account that exists. Or, where the file itself says so, it answers "generated,
+  nobody writes this". A file marked as written by nobody is not asked about again. Only silence
+  about a file stops a landing.
 - The account of a group of code or a concept is rewritten only when the work changes what that part
   is for; one that should have been rewritten and was not is a reviewer's finding, not a refusal.
   Functions and types are described by the comment the code itself carries; the page shows that
@@ -141,14 +142,13 @@ asking.
   parts are, or "nobody has described this yet; you can ask for that" with how many files there are
   in which languages. Then the map. I can read earlier versions of that account to see how it has
   changed.
-- I can see the codebase as a map I can read, grouped by what the code is for, by file, and by
-  concept. It describes the main line as it is on this machine, names that state, and says when the
-  files on disk differ from it. It exists whether or not a run has ever happened. An unmerged run's
-  work is marked on the parts it changes, and a new file from it is drawn as a pending part, marked
-  with the run. These stay on the map until the work is found on the main line, the run is replaced,
-  I answer "I don't want this", or the orchestrator or I say "this is already merged"; after that
-  they are read in the run only. Files the map cannot read into are still on it as files, and
-  counted.
+- I can see the codebase as a map I can read, grouped by what the code is for, and by concept. It
+  describes the main line as it is on this machine, names that state, and says when the files on
+  disk differ from it. It exists whether or not a run has ever happened. An unmerged run's work is
+  marked on the parts it changes, and a new file from it is drawn as a pending part, marked with the
+  run. These stay on the map until the work is found on the main line, the run is replaced, I answer
+  "I don't want this", or the orchestrator or I say "this is already merged"; after that they are
+  read in the run only. Files the map cannot read into are still on it as files, and counted.
 - For any part I can read what it is for: its account. The account's first line answers "can I
   believe this?": "reviewed with the work", "reviewed, changed since", or "not reviewed, and why",
   always with the date it was last reviewed if it ever was. That line also says when the account is
@@ -166,11 +166,15 @@ asking.
   with nobody looking at the account (by hand, or before this was recorded), each with its run where
   it had one. Where an agent left a file "not recorded", I can go from there to the piece of work
   that changed it and read what it did and why.
-- Where nothing is recorded the page says so, and I can see what share of my files and groups are
-  undescribed. That share leaves out tests, and files written by nobody (lock files, generated
-  files), and says how many of those. I can mark such files myself; the page never asks me to. A
-  file whose account is not reviewed, or that has changed since, counts as described. Beside the
-  share is one tally of the accounts that are disputed, not reviewed, or written knowing only part.
+- Work rigger builds always has its purpose on record, so only code that was there before rigger
+  described it can lack one. Such code reads "nobody has said what this is for", never a borrowed
+  name that sounds like a purpose, and the map says how much of it there is. I can ask for it to be
+  described; that is a goal like any other, and starts no work from the page. I can also see what
+  share of my files and groups are undescribed. That share leaves out tests, and files written by
+  nobody (lock files, generated files), and says how many of those. I can mark such files myself;
+  the page never asks me to. A file whose account is not reviewed, or that has changed since, counts
+  as described. Beside the share is one tally of the accounts that are disputed, not reviewed, or
+  written knowing only part.
 - An account that an agent says was wrong all along is shown as disputed at once, with what the
   agent saw. When a change not yet merged makes part of an account untrue, the doubt stays with that
   work and reaches the part when the work is merged. A dispute ends with a new reviewed account or a
