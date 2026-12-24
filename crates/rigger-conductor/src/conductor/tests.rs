@@ -42248,6 +42248,52 @@ fn a_test_authors_records_carry_the_sdet_author_token_as_their_actor() {
     }
 }
 
+/// The records a test author and each speculation lane's implementer emit through the in-process
+/// callback carry their spawn's id, so a question one raises reads as asked by it on its unit
+/// (spec 201) and not as the terminal's.
+#[test]
+fn a_test_authors_and_a_speculation_lanes_records_carry_their_spawn() {
+    let lanes = [0, 1].map(|lane| spawn_id("s", ROLE_IMPLEMENTER, lane));
+    let author = [spawn_id("s", ROLE_SDET_AUTHOR, 0)];
+    // (the case, the run, its driver, the spawns that each emit one record)
+    let cases: [(&str, Config, Stub, &[String]); 2] = [
+        (
+            "a test author",
+            sdet_lane_cfg(true),
+            sdet_lane_driver(),
+            &author,
+        ),
+        (
+            "speculation lanes",
+            spec_cfg(2),
+            Stub {
+                write_file: Some("feature.rs".into()),
+                ..Stub::answering(r#"{"verdict":"approve"}"#)
+            },
+            &lanes,
+        ),
+    ];
+    for (case, cfg, mut driver, spawns) in cases {
+        for (n, id) in spawns.iter().enumerate() {
+            let record = json!({"id": format!("d-{n}"), "summary": "s"});
+            let emits = vec![(contextgraph::TYPE_DECISION_MADE.to_string(), record)];
+            driver.emits_by_spawn_id.insert(id.clone(), emits);
+        }
+        let (run, events) = run_in_repo(&cfg, &driver);
+        run.expect("the unit integrates");
+        let stamps: Vec<Option<&String>> = events
+            .iter()
+            .filter(|e| e.type_ == contextgraph::TYPE_DECISION_MADE)
+            .map(|e| e.meta.get(META_SPAWN))
+            .collect();
+        assert_eq!(
+            stamps,
+            spawns.iter().map(Some).collect::<Vec<_>>(),
+            "{case}"
+        );
+    }
+}
+
 #[test]
 fn an_escalated_unit_does_not_integrate_its_code() {
     // The SAFETY invariant: a unit whose three-tier review REJECTED it (here the

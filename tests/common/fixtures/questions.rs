@@ -1,0 +1,197 @@
+//! Question fixtures (spec 201): a whole question about a spec, and the rows the emit guard judges
+//! with the text it answers each, the one table the domain's own test and the `rigger emit`
+//! periphery share.
+
+use rigger_domain::prompt_surface::{fill, QUESTION_REFUSED_LACKS, QUESTION_REFUSED_RULES};
+use serde_json::{json, Value};
+
+/// The id of the decision every question row emits.
+pub const QUESTION_ID: &str = "q-x";
+
+/// A whole `question` about `specs/x.md`, recommending the second of its two choices.
+pub fn a_question() -> Value {
+    json!({
+        "spec": "specs/x.md",
+        "quote": "holds no work",
+        "choices": [
+            {"choice": "wait", "leads_to": "the piece stops"},
+            {"choice": "go on", "leads_to": "the piece lands"},
+        ],
+        "recommends": "go on",
+    })
+}
+
+/// The `DecisionMade` payload raising `question` under `id`, summarized `summary`.
+pub fn raising(id: &str, summary: &str, question: &Value) -> Value {
+    json!({"id": id, "summary": summary, "question": question})
+}
+
+/// `value` with the value at the JSON pointer `at` replaced by `with`.
+fn with(mut value: Value, at: &str, with: Value) -> Value {
+    *value.pointer_mut(at).expect("the pointer names a value") = with;
+    value
+}
+
+/// `value` with the key `key` of the object at the JSON pointer `at` removed.
+fn without(mut value: Value, at: &str, key: &str) -> Value {
+    let object = value.pointer_mut(at).and_then(Value::as_object_mut);
+    object.expect("the pointer names an object").remove(key);
+    value
+}
+
+/// THE QUESTION ROWS, each (the case, the `DecisionMade` payload, the emit guard's answer): `Ok`
+/// for a row that lands, else the guard's refusal, before a surface prefixes its own name. The
+/// answer is the same whoever writes the row.
+pub fn question_rows() -> Vec<(&'static str, Value, Result<(), String>)> {
+    let whole = || raising(QUESTION_ID, "s", &a_question());
+    let asking = |question: Value| raising(QUESTION_ID, "s", &question);
+    let refused = |text: &str, id: &str, slot: &str, value: &str| {
+        Err(fill(text, &[("id", id), (slot, value)]))
+    };
+    let lacks = |part: &str| refused(QUESTION_REFUSED_LACKS, QUESTION_ID, "part", part);
+    let rules = |field: &str| refused(QUESTION_REFUSED_RULES, QUESTION_ID, "field", field);
+    vec![
+        ("a whole question", whole(), Ok(())),
+        (
+            "one choice, recommended",
+            asking(with(
+                a_question(),
+                "/choices",
+                json!([{"choice": "go on", "leads_to": "it lands"}]),
+            )),
+            Ok(()),
+        ),
+        (
+            "an unknown extra key",
+            asking(
+                json!({"spec": "s.md", "quote": "q", "recommends": "a", "due": 7,
+                          "choices": [{"choice": "a", "leads_to": "b", "cost": 1}]}),
+            ),
+            Ok(()),
+        ),
+        (
+            "a quote no spec holds, on more than one line",
+            asking(with(
+                a_question(),
+                "/quote",
+                json!("words\n  in no \"spec\""),
+            )),
+            Ok(()),
+        ),
+        (
+            "empty keys of a ruling",
+            json!({"id": QUESTION_ID, "question": a_question(), "governs": [],
+                   "supersedes": "", "owed": null}),
+            Ok(()),
+        ),
+        (
+            "a name that is not text",
+            json!({"id": QUESTION_ID, "question": a_question(), "by": 7}),
+            Ok(()),
+        ),
+        (
+            "no spec",
+            without(whole(), "/question", "spec"),
+            lacks("spec"),
+        ),
+        (
+            "an empty spec",
+            with(whole(), "/question/spec", json!("")),
+            lacks("spec"),
+        ),
+        (
+            "a spec that is not text",
+            with(whole(), "/question/spec", json!(7)),
+            lacks("spec"),
+        ),
+        (
+            "no quote",
+            without(whole(), "/question", "quote"),
+            lacks("quote"),
+        ),
+        (
+            "a blank quote",
+            with(whole(), "/question/quote", json!(" \n")),
+            lacks("quote"),
+        ),
+        (
+            "no choices",
+            without(whole(), "/question", "choices"),
+            lacks("choices"),
+        ),
+        (
+            "an empty list of choices",
+            with(whole(), "/question/choices", json!([])),
+            lacks("choices"),
+        ),
+        (
+            "choices that are not a list",
+            with(whole(), "/question/choices", json!("wait or go on")),
+            lacks("choices"),
+        ),
+        (
+            "a first choice with no name",
+            without(whole(), "/question/choices/0", "choice"),
+            lacks("choices[0].choice"),
+        ),
+        (
+            "a second choice that leads nowhere",
+            without(whole(), "/question/choices/1", "leads_to"),
+            lacks("choices[1].leads_to"),
+        ),
+        (
+            "a choice written as an array",
+            with(
+                whole(),
+                "/question/choices/1",
+                json!(["go on", "the piece lands"]),
+            ),
+            lacks("choices[1].choice"),
+        ),
+        (
+            "no recommendation",
+            without(whole(), "/question", "recommends"),
+            lacks("recommends"),
+        ),
+        (
+            "a recommendation that is none of the choices",
+            with(whole(), "/question/recommends", json!("go")),
+            lacks("recommends"),
+        ),
+        (
+            "every part missing names the first",
+            asking(json!({})),
+            lacks("spec"),
+        ),
+        (
+            "a question that is not an object",
+            asking(json!("why?")),
+            lacks("spec"),
+        ),
+        (
+            "a question written as an array",
+            asking(json!([
+                "specs/x.md",
+                "q",
+                [{"choice": "a", "leads_to": "b"}],
+                "a"
+            ])),
+            lacks("spec"),
+        ),
+        (
+            "a blank id",
+            raising(" ", "s", &a_question()),
+            refused(QUESTION_REFUSED_LACKS, " ", "part", "id"),
+        ),
+        (
+            "a question that governs a file",
+            json!({"id": QUESTION_ID, "question": a_question(), "governs": ["a.rs"]}),
+            rules("governs"),
+        ),
+        (
+            "a question that supersedes a decision",
+            json!({"id": QUESTION_ID, "question": a_question(), "supersedes": "d-1"}),
+            rules("supersedes"),
+        ),
+    ]
+}

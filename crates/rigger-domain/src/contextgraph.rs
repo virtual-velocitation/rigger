@@ -2913,6 +2913,7 @@ mod site_renderer {
             KIND_CODE_ENTITY,
             &[
                 ("partial", "true"),
+                ("question", "q"),
                 ("summary", "s"),
                 ("unit", "u7"),
                 ("by", "lens"),
@@ -2939,6 +2940,7 @@ mod site_renderer {
                 ("by", json!("lens")),
                 ("unit", json!("u7")),
                 ("summary", json!("s")),
+                ("question", json!("q")),
                 ("partial", json!("true")),
             ]
         );

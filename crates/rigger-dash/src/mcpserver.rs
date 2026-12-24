@@ -2065,6 +2065,19 @@ mod tests {
         assert_eq!(z, off, "the offset is applied back to UTC");
     }
 
+    /// The calendar the reader of a time parses with is the one the domain writes one with: each
+    /// first of a month from 1970 to 2101 reads back as the time it was written from.
+    #[test]
+    fn a_time_the_domain_writes_parses_back_to_itself() {
+        use crate::eventstore::utc;
+        for year in 1970..=2101 {
+            for month in 1..=12 {
+                let text = format!("{year}-{month:02}-01T07:08:09Z");
+                assert_eq!(utc(parse_valid_from(&json!(text)).unwrap()), text);
+            }
+        }
+    }
+
     /// Seed the two `type_` events `seeded` (one about a.rs, one about b.rs) on the run
     /// stream, check the side-car reads both as `P` peers, and call `rigger_peers` scoped to
     /// a.rs: its `records` must hold exactly one line, which is returned.

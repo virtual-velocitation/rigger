@@ -8,8 +8,9 @@
 //! crate's list. This module holds the registry types, [`fill`] and [`debug_escaped`], and the
 //! domain's own texts: the spec critique prompt's, the composed system prompt's heading, the
 //! emit guard's obligation refusals, of a malformed `owed` and of a run's spawn writing the
-//! ledger, an open obligation's line with its overdue mark, and the watch's overdue-obligation
-//! signal name with its response. It is pure and compiles in the `core` lane.
+//! ledger, an open obligation's line with its overdue mark, the watch's overdue-obligation
+//! signal name with its response, the emit guard's question refusals, and a question's line with
+//! its parts. It is pure and compiles in the `core` lane.
 
 /// One sentence group of one class on one surface: `surface` names the renderer that prints it,
 /// `name` is its const's identifier and `text` is that const, whose `{slot}` placeholders
@@ -152,10 +153,49 @@ pub const OBLIGATION_OVERDUE_SIGNAL: &str = "obligation overdue";
 pub const OBLIGATION_OVERDUE_RESPONSE: &str =
     "do what it owes, then emit a `DecisionMade` whose `supersedes` names it";
 
+/// FRAMING: the emit guard's refusal of a question about a spec that lacks one of its parts (spec
+/// 201), the decision's id in `{id}` as its `Debug` form prints it between its quotes and the
+/// first part it lacks in `{part}`.
+pub const QUESTION_REFUSED_LACKS: &str = "refusing to emit DecisionMade \"{id}\": its question \
+     lacks `{part}`. A question has an `id` of its own and a `question` object of `spec`, the path \
+     of the spec it is about; `quote`, the words it is about; `choices`, a list of at least one \
+     object of `choice` and `leads_to`, what that choice leads to; and `recommends`, the one of \
+     those choices it recommends, spelled as its `choice` is. Each is text that is not blank.";
+
+/// FRAMING: the emit guard's refusal of a question that also carries a key a ruling does (spec
+/// 201), the decision's id in `{id}` as its `Debug` form prints it between its quotes and the key
+/// in `{field}`.
+pub const QUESTION_REFUSED_RULES: &str = "refusing to emit DecisionMade \"{id}\": it carries \
+     both `question` and `{field}`, and a question decides nothing. Raise the question without \
+     `{field}`, and record a decision under an id of its own.";
+
+/// FRAMING: the emit guard's refusal of a run's spawn's question whose id an earlier run's
+/// question holds (spec 201), that id in `{id}` as its `Debug` form prints it between its quotes.
+pub const QUESTION_REFUSED_REPLACES: &str = "refusing to emit DecisionMade \"{id}\": a question \
+     raised before this run holds that id, and this one would replace it. Pick a new id.";
+
+/// FRAMING: one question's line (spec 201): its id in `{id}`, who asked in `{by}`,
+/// [`QUESTION_PIECE`] or nothing in `{piece}`, when in `{at}`, the spec it is about in `{spec}`,
+/// its summary in `{summary}`, the words it quotes in `{quote}`, its choices in `{choices}`, each
+/// a [`QUESTION_CHOICE`], and the one it recommends in `{recommends}`.
+pub const QUESTION_LINE: &str = "{id} asked by {by}{piece} at {at} about {spec}: {summary} \
+     (quotes: \"{quote}\"; choices: {choices}; recommends: {recommends})";
+
+/// FRAMING: the piece a question was raised on, in [`QUESTION_LINE`]'s `{piece}` (spec 201).
+pub const QUESTION_PIECE: &str = " on {piece}";
+
+/// FRAMING: one choice of a question's line (spec 201): its place in the list in `{n}`, the choice
+/// in `{choice}` and what it leads to in `{leads_to}`.
+pub const QUESTION_CHOICE: &str = "({n}) {choice}, leading to: {leads_to}";
+
+/// FRAMING: who asked, for a question raised at the terminal with no name (spec 201).
+pub const QUESTION_NO_NAME: &str = "no name given";
+
 /// The domain's groups: the composed system prompt's heading, then the spec critique prompt's
 /// four in render order, then the emit guard's three obligation refusals, of a malformed `owed`
 /// and of a spawn's record writing the ledger, then an open obligation's line and its overdue
-/// mark, then the watch's overdue-obligation signal name and its response.
+/// mark, then the watch's overdue-obligation signal name and its response, then the emit guard's
+/// three question refusals, then a question's line and what fills it.
 pub fn prompt_groups() -> &'static [Group] {
     crate::prompt_groups![
         "instructions::compose" => [INSTRUCTIONS_HEADING],
@@ -172,6 +212,12 @@ pub fn prompt_groups() -> &'static [Group] {
         ],
         "obligations::line" => [OBLIGATION_LINE, OBLIGATION_OVERDUE],
         "watch::detect" => [OBLIGATION_OVERDUE_SIGNAL, OBLIGATION_OVERDUE_RESPONSE],
+        "questions::refuse_emit" => [
+            QUESTION_REFUSED_LACKS,
+            QUESTION_REFUSED_RULES,
+            QUESTION_REFUSED_REPLACES,
+        ],
+        "questions::line" => [QUESTION_LINE, QUESTION_PIECE, QUESTION_CHOICE, QUESTION_NO_NAME],
     ]
 }
 
@@ -197,6 +243,13 @@ mod tests {
         ("OBLIGATION_REFUSED_EMPTY", "FRAMING"),
         ("OBLIGATION_REFUSED_SHAPE", "FRAMING"),
         ("OBLIGATION_REFUSED_SPAWN", "FRAMING"),
+        ("QUESTION_CHOICE", "FRAMING"),
+        ("QUESTION_LINE", "FRAMING"),
+        ("QUESTION_NO_NAME", "FRAMING"),
+        ("QUESTION_PIECE", "FRAMING"),
+        ("QUESTION_REFUSED_LACKS", "FRAMING"),
+        ("QUESTION_REFUSED_REPLACES", "FRAMING"),
+        ("QUESTION_REFUSED_RULES", "FRAMING"),
     ];
 
     registry_test!(
