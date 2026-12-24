@@ -181,6 +181,12 @@ pub const QUESTION_REFUSED_HELD: &str = "refusing to emit DecisionMade \"{id}\":
 pub const QUESTION_REFUSED_REPLACES: &str = "refusing to emit DecisionMade \"{id}\": a question \
      raised before this run holds that id, and this one would replace it. Pick a new id.";
 
+/// FRAMING: the emit guard's refusal of a record restating a question an answer stands for (spec
+/// 201), that id in `{id}` as its `Debug` form prints it between its quotes.
+pub const QUESTION_REFUSED_ANSWERED: &str = "refusing to emit DecisionMade \"{id}\": the question \
+     that holds that id is answered, and its answer was given to the words it has. Raise this \
+     question under a new id.";
+
 /// FRAMING: the emit guard's refusal of a run's spawn's answer to a question (spec 201), the
 /// decision's id in `{id}` as its `Debug` form prints it between its quotes.
 pub const ANSWER_REFUSED_SPAWN: &str = "refusing to emit DecisionMade \"{id}\": a run's spawn \
@@ -265,7 +271,7 @@ pub const QUESTION_OPEN_RESPONSE: &str =
 /// four in render order, then the emit guard's three obligation refusals, of a malformed `owed`
 /// and of a spawn's record writing the ledger, then an open obligation's line and its overdue
 /// mark, then the watch's overdue-obligation signal name and its response, then the emit guard's
-/// four question refusals and five answer refusals, then a question's line and what fills it, its
+/// five question refusals and five answer refusals, then a question's line and what fills it, its
 /// answers included, then its line where what is owed is listed.
 pub fn prompt_groups() -> &'static [Group] {
     crate::prompt_groups![
@@ -293,6 +299,7 @@ pub fn prompt_groups() -> &'static [Group] {
             QUESTION_REFUSED_RULES,
             QUESTION_REFUSED_HELD,
             QUESTION_REFUSED_REPLACES,
+            QUESTION_REFUSED_ANSWERED,
             ANSWER_REFUSED_SPAWN,
             ANSWER_REFUSED_LACKS,
             ANSWER_REFUSED_RULES,
@@ -349,6 +356,7 @@ mod tests {
         ("QUESTION_OPEN_SIGNAL", "FRAMING"),
         ("QUESTION_OWED_LINE", "FRAMING"),
         ("QUESTION_PIECE", "FRAMING"),
+        ("QUESTION_REFUSED_ANSWERED", "FRAMING"),
         ("QUESTION_REFUSED_HELD", "FRAMING"),
         ("QUESTION_REFUSED_LACKS", "FRAMING"),
         ("QUESTION_REFUSED_REPLACES", "FRAMING"),

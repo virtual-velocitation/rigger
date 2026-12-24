@@ -249,6 +249,7 @@ pub fn refuse_emit(
     event: &Event,
     run: Option<&[Event]>,
     held: impl Fn(&str) -> Result<Vec<Event>, String>,
+    _decisions: impl Fn() -> Result<Vec<Event>, String>,
 ) -> Result<(), String> {
     let Some(payload) = payload(event) else {
         return Ok(());
@@ -515,10 +516,11 @@ mod tests {
 
     /// The guard's answer to `event` over the run read `run` and a log holding `log`.
     fn judged_over(event: &Event, run: Option<&[Event]>, log: &[Event]) -> Result<(), String> {
-        refuse_emit(event, run, |id| {
+        let held = |id: &str| {
             let held = |e: &&Event| crate::run::graph_node_id(e).as_deref() == Some(id);
             Ok(log.iter().filter(held).cloned().collect())
-        })
+        };
+        refuse_emit(event, run, held, || Ok(log.to_vec()))
     }
 
     /// A QUESTION TAKES THE ID OF NO OTHER RECORD: one under the id a decision, a lesson or a
@@ -558,7 +560,8 @@ mod tests {
     fn the_holders_are_read_for_a_whole_question_alone() {
         let judged = |data| {
             let event = recorded(data, 1, None);
-            refuse_emit(&event, None, |id| Err(format!("read {id}")))
+            let held = |id: &str| Err(format!("read {id}"));
+            refuse_emit(&event, None, held, || Err("read the decisions".to_string()))
         };
         assert_eq!(
             judged(raising("q-1", "s", &a_question())),
@@ -814,7 +817,7 @@ mod tests {
     /// are a choice or the answerer's own, and settles no other; an "I don't know" is kept with
     /// who said it and when, settles nothing and replaces nothing; and a record that reached the
     /// log stamped by a run's spawn, that is no whole answer, or that answers before its question
-    /// was asked, is no answer. A question restated once answered stays settled.
+    /// was asked, is no answer. A question restated once answered, past the guard, stays settled.
     #[test]
     fn the_latest_answer_that_says_something_stands_and_an_unknown_settles_nothing() {
         let says = |id: &str, words: &str| (answering(id, QUESTION_ID, words), None);
@@ -1023,6 +1026,86 @@ mod tests {
             let answer = recorded(answering(id, QUESTION_ID, "go on"), 9, None);
             assert_eq!(judged_over(&answer, None, &log), refusal, "{id}");
         }
+    }
+
+    /// THE WORDS AN ANSWER WAS GIVEN TO ARE FIXED: a question restated under its id is refused, from
+    /// the operator and from a spawn of the run that asked it, once an answer that says something
+    /// stands for it, an "I don't know" said since included, and one that reached the log another
+    /// way changes no word of it. One with no answer, only an "I don't know", or an answer to
+    /// another question alone is restated.
+    #[test]
+    fn a_question_is_restated_until_an_answer_stands_and_never_after() {
+        let refusal = "refusing to emit DecisionMade \"q-x\": the question that holds that id is \
+                       answered, and its answer was given to the words it has. Raise this question \
+                       under a new id.";
+        let says = || (answering("a-1", QUESTION_ID, "wait"), None);
+        let unknown = |id: &str| (not_knowing(id, QUESTION_ID), None);
+        // (the case, the records after the question, whether an answer stands)
+        let rows = [
+            ("no answer", vec![], false),
+            ("an I don't know", vec![unknown("a-1")], false),
+            (
+                "an answer to another question",
+                vec![
+                    (raising("q-2", "s", &a_question()), None),
+                    (answering("a-1", "q-2", "wait"), None),
+                ],
+                false,
+            ),
+            ("an answer", vec![says()], true),
+            (
+                "an answer, then an I don't know",
+                vec![says(), unknown("a-2")],
+                true,
+            ),
+        ];
+        let mut reworded = a_question();
+        reworded["quote"] = json!("other words");
+        let restated = |spawn| recorded(raising(QUESTION_ID, "stop?", &reworded), 9, spawn);
+        for (case, later, settled) in rows {
+            let started = ev_at(0, TYPE_RUN_STARTED, json!({"run": "r"}));
+            let mut log = vec![started];
+            log.extend(answered_log(&later));
+            let expected = if settled {
+                Err(refusal.to_string())
+            } else {
+                Ok(())
+            };
+            let by_spawn = restated(Some("u1/implementer#0"));
+            assert_eq!(judged_over(&restated(None), None, &log), expected, "{case}");
+            assert_eq!(
+                judged_over(&by_spawn, Some(&log), &log),
+                expected,
+                "{case}, by a spawn"
+            );
+            log.push(by_spawn);
+            let read = &asked(&log)[0];
+            let words = (read.summary.as_str(), read.question.quote.as_str());
+            let expected = if settled {
+                ("wait?", "holds no work")
+            } else {
+                ("stop?", "other words")
+            };
+            assert_eq!(words, expected, "{case}, once on the log");
+        }
+    }
+
+    /// The log's decisions are read for a question the operator restates alone: none for one under
+    /// an id of its own, and a spawn's restatement is judged over the read of the run it came with.
+    #[test]
+    fn the_decisions_are_read_only_for_the_operators_restatement() {
+        let log = answered_log(&[]);
+        let judged = |id: &str, run: Option<&[Event]>| {
+            let held = |id: &str| Ok(log.iter().filter(|_| id == QUESTION_ID).cloned().collect());
+            let event = recorded(raising(id, "s", &a_question()), 9, None);
+            refuse_emit(&event, run, held, || Err("read the decisions".to_string()))
+        };
+        assert_eq!(judged("q-new", None), Ok(()));
+        assert_eq!(judged(QUESTION_ID, Some(&log)), Ok(()));
+        assert_eq!(
+            judged(QUESTION_ID, None),
+            Err("read the decisions".to_string())
+        );
     }
 
     /// The refusal's own words for each answer the guard refuses: the text a person or an agent

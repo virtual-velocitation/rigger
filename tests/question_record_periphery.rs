@@ -391,6 +391,73 @@ fn a_question_restated_under_its_own_id_lands_and_keeps_who_first_asked_it() {
     }
 }
 
+/// THE WORDS AN ANSWER WAS GIVEN TO ARE FIXED: given a question a run's spawn raised and an "I
+/// don't know" said to it, when the spawn restates it, then that lands and it reads with its new
+/// words. Once the operator has answered it, when the spawn, its server's `rigger_emit` or the
+/// operator restates it, then the refusal says to raise the doubt under a new id, the log gains
+/// nothing, the question reads as it did and `rigger owed` lists none. Raised under a new id, the
+/// reworded doubt lands and is listed.
+#[test]
+fn an_answered_question_is_restated_by_no_writer() {
+    let dir = temp_store_project();
+    let root = dir.path();
+    start_run(root, "r1");
+    let spawn: &[(&str, &str)] = &[("RIGGER_SPAWN", SPAWN)];
+    let asking = |id: &str, quote: &str| {
+        let mut question = a_question();
+        question["quote"] = json!(quote);
+        raising(id, "wait?", &question)
+    };
+    let raise = |payload: &Value, envs: &[(&str, &str)]| {
+        run_rigger_envs(root, &["emit", "DecisionMade", &payload.to_string()], envs)
+    };
+    let answer = |payload: Value| emit(root, "DecisionMade", &payload.to_string());
+    assert!(raise(&asking("q-1", "first words"), spawn).2);
+    answer(not_knowing("a-1", "q-1"));
+    assert!(raise(&asking("q-1", "second words"), spawn).2, "still open");
+    answer(answering("a-2", "q-1", "go on"));
+
+    let said = |id: &str, said: &str| answer_text(root, id, said);
+    let line = question_line(root, "q-1", "implementer on u1", "second words")
+        + &said(
+            "a-1",
+            "\"I don't know\" said by no name given at {at}, which settles nothing",
+        )
+        + &said("a-2", "answered by no name given at {at}: \"go on\"");
+    let reads = || (shown(root, "q-1"), read_run_events(root).len());
+    let before = reads();
+    assert_eq!(before.0, expected_show("q-1", &line, None));
+    let reworded = asking("q-1", "third words");
+    let text =
+        "refusing to emit DecisionMade \"q-1\": the question that holds that id is answered, \
+                and its answer was given to the words it has. Raise this question under a new id.";
+    for envs in [spawn, &[]] {
+        assert_eq!(
+            raise(&reworded, envs),
+            (
+                String::new(),
+                format!("rigger: rigger_emit: {text}\n"),
+                false
+            ),
+            "from {envs:?}"
+        );
+    }
+    assert_eq!(
+        raise_by_tool(root, &reworded),
+        (
+            Value::Null,
+            json!({"code": -32603, "message": format!("rigger_emit: {text}")})
+        ),
+        "from the tool"
+    );
+    assert_eq!(reads(), before, "nothing landed");
+    assert_eq!(owed_questions(root), [""; 0]);
+
+    assert!(raise(&asking("q-2", "third words"), spawn).2);
+    let line = question_line(root, "q-2", "implementer on u1", "third words");
+    assert_eq!(owed_questions(root), [line]);
+}
+
 /// Given a question on the log, with no run started and with one, when the operator runs `rigger
 /// emit DecisionMade` with each answer row, then a row that lands prints the emitted line and
 /// leaves exactly its payload on the log after the question; a row the guard refuses prints the
