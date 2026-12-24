@@ -55,7 +55,7 @@ use common::fixtures::{
     critique_method_by_persona, critique_reject, dag_critique_prompt_stating, markdown_section,
     not_knowing, payloads_of_type, persona, physical, plan_protocol_text, policy_counts,
     question_ask_about, read_text, scaffolded_operator_layer, served_task, shown_as_asked,
-    stand_in_launches, DAG_DISJOINT_OVERLAP, DAG_PRIOR_REJECT_HEADER, NO_CHOICE_STATED,
+    stand_in_launches, told_line, DAG_DISJOINT_OVERLAP, DAG_PRIOR_REJECT_HEADER, NO_CHOICE_STATED,
     RECORD_EACH_LAUNCH, REPLAN_CHOICE_RULES, WHEN_YOU_CRITIQUE_HEADING, WIDGET_CRITERION,
     WIDGET_UNIT,
 };
@@ -471,7 +471,10 @@ fn each_gate_spawn_is_served_its_own_persona_then_only_the_framing_and_its_contr
             }
         }
         let lines = match answered {
-            None => question_lines(root, asked),
+            None => {
+                let lines = question_lines(root, asked);
+                lines.iter().map(|line| told_line(line, None)).collect()
+            }
             Some(says) => {
                 let stands = says.replace('\n', " ");
                 let settled: Vec<_> = asked.iter().map(|id| (*id, Some(&*stands))).collect();

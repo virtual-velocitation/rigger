@@ -1597,16 +1597,13 @@ pub fn question_lines(root: &Path, ids: &[&str]) -> Vec<String> {
 }
 
 /// What an agent is told of `questions`, each an id with the words of the answer that stands for
-/// it, on one line, as `root`'s log holds them now: each question's line, and after a settled one's
-/// its [`standing_answer`](super::fixtures::standing_answer).
+/// it, on one line, as `root`'s log holds them now: each question's line through
+/// [`told_line`](super::fixtures::told_line).
 pub fn told_lines(root: &Path, questions: &[(&str, Option<&str>)]) -> Vec<String> {
     let asked = rigger::questions::asked(&read_run_events(root));
     let line = |(id, stands): &(&str, Option<&str>)| {
         let question = asked.iter().find(|q| q.id == *id).expect("asked");
-        let line = rigger::questions::one_line(question);
-        stands.map_or(line.clone(), |says| {
-            super::fixtures::standing_answer(&line, says)
-        })
+        super::fixtures::told_line(&rigger::questions::one_line(question), *stands)
     };
     questions.iter().map(line).collect()
 }

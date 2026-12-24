@@ -20472,7 +20472,7 @@ fn each_agents_first_task_names_the_runs_spec_and_how_to_question_it() {
         );
         let asked: Vec<String> = (asked.iter())
             .map(rigger_domain::questions::one_line)
-            .map(|line| crate::test_support::standing_answer(&line, "wait"))
+            .map(|line| crate::test_support::told_line(&line, Some("wait")))
             .collect();
         let deps = Deps {
             run_branch: branch_of(&repo_path),

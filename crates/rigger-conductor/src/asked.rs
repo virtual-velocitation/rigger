@@ -81,7 +81,7 @@ mod tests {
     use crate::run::STREAM;
     use crate::test_support::{
         agent, already_asked, answering, asking_about, ev_value, implementer_opts, no_emit,
-        not_knowing, standing_answer, test_spawn_host, ReadsFailWhenArmed,
+        not_knowing, test_spawn_host, told_line, ReadsFailWhenArmed,
     };
 
     /// What one launch was handed: its prompt, then its options' `questions`, `resumed_from`,
@@ -241,7 +241,8 @@ mod tests {
             let lines = |ids: &[&str]| -> Vec<String> {
                 let asked = questions::asked(&log);
                 let told = asked.iter().filter(|q| ids.contains(&q.id.as_str()));
-                told.map(questions::one_line).collect()
+                told.map(|q| told_line(&questions::one_line(q), None))
+                    .collect()
             };
             let handed = |ids: &[&str]| -> Handed {
                 let (prompt, questions) = if ids.is_empty() {
@@ -268,9 +269,9 @@ mod tests {
     }
 
     /// EACH LAUNCH IS GIVEN THE ANSWER THAT STANDS WHEN IT STARTS (spec 201), in its prompt and in
-    /// the options a host tells a continued session from: the latest that says something, beside
-    /// its question, whatever launch of the same spawn came before it. An "I don't know" and an
-    /// answer to another question change none, and a question no answer stands for names none.
+    /// the options a host tells a continued session from: the latest that says something, ahead
+    /// of its question, whatever launch of the same spawn came before it. An "I don't know" and an
+    /// answer to another question change none, and a question no answer stands for says so.
     #[test]
     fn each_launch_is_given_the_answer_that_stands_as_it_starts() {
         let store = Store::open(":memory:").unwrap();
@@ -296,10 +297,9 @@ mod tests {
 
             let log = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
             let asked = questions::asked(&log);
-            let first = questions::one_line(&asked[0]);
             let told = already_asked(&[
-                stands.map_or(first.clone(), |says| standing_answer(&first, says)),
-                questions::one_line(&asked[1]),
+                told_line(&questions::one_line(&asked[0]), stands),
+                told_line(&questions::one_line(&asked[1]), None),
             ]);
             let (prompt, [carried, ..]) = host.0.lock().unwrap().pop().unwrap();
             assert_eq!(

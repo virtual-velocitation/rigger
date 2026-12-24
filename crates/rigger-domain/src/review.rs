@@ -851,7 +851,7 @@ mod tests {
     use crate::critique_fixtures::{finding, pass_at, CLEAN_CRITIQUE, NO_VERDICT};
     use crate::event_fixtures::{ev_at, ev_value, HandBuiltLog};
     use crate::spawn::TYPE_SPAWN_RESULT;
-    use crate::test_support::{already_asked, answering, asking_about, standing_answer};
+    use crate::test_support::{already_asked, answering, asking_about, told_line};
     use serde_json::json;
     use std::path::{Path, PathBuf};
 
@@ -1462,8 +1462,8 @@ mod tests {
             decided(answering("a-1", "q-1", "go on")),
         ]);
         let told = already_asked(&[
-            standing_answer(&questions::one_line(&asked[0]), "go on"),
-            questions::one_line(&asked[1]),
+            told_line(&questions::one_line(&asked[0]), Some("go on")),
+            told_line(&questions::one_line(&asked[1]), None),
         ]);
         let fields = ["C1", "criterion 1", "reads two ways", "say which"];
         // (the findings recorded, what the prompt holds of them)
