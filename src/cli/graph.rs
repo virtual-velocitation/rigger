@@ -932,7 +932,8 @@ pub(crate) fn cmd_emit(args: &[String]) -> Res {
     // spawn and is correlated by identity, never a shared-stream position.
     // Without the flag, or with an empty one, the spawn id the host exported to its worker
     // ([`SPAWN_ENV`](rigger::driver::SPAWN_ENV)) stamps the emit, so an agent session's emit is
-    // attributed whatever it passes; the operator's own shell exports none.
+    // attributed whatever it passes; the operator's own shell exports none, and an empty one
+    // attributes nothing.
     let mut spawn: Option<String> = None;
     let mut positional: Vec<&String> = Vec::new();
     let mut it = args.iter();

@@ -10939,8 +10939,10 @@ fn later_attempt_block(
     fill(LATER_ATTEMPT, &[("causes", &causes.join("; and "))])
 }
 
-/// The handover contract every author spawn's prompt and resumed task end with: the single-lane
-/// implementer that is not a producer, each speculation lane's implementer and the test author.
+/// The handover contract that closes the prompt and the resumed task the conductor writes every
+/// author spawn: the single-lane implementer that is not a producer, each speculation lane's
+/// implementer and the test author. At the launch the questions already asked about the run's spec
+/// follow it ([`AskedDriver`](crate::asked::AskedDriver)).
 /// [`author_handed_over`] reads the line it names off the session's result.
 fn author_handover() -> String {
     fill(AUTHOR_HANDOVER, &[("line", AUTHOR_HANDOVER_LINE)])

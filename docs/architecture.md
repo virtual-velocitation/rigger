@@ -872,9 +872,11 @@ from its boundary and every run's carried-over decisions, lessons and findings. 
 out every obligation, a decision carrying `owed`: what is owed is the operator's ledger, never
 a peer's decision. It leaves out every question about a spec too, a decision carrying `question`,
 whose recommendation is no ruling, and every answer to one, a decision carrying `answer`, which
-reads with its question. A by-id show of each still resolves it (`Sidecar::logged_site`), a
-question or an answer as the question whole: who asked, when and on which piece, and each answer
-to it with who gave it, when, and whether a later one replaced it. A call that names
+reads with its question. A by-id show of each still resolves it, from the graph while the graph
+holds it (`Sidecar::stated_question` adds the question's words to its node) and from the log after
+(`Sidecar::logged_site`), a question or an answer as the question whole: who asked, when and on
+which piece, and each answer to it with who gave it, when, and whether a later one replaced it. A
+call that names
 files is scoped to the records whose files (a decision's `governs`, a finding's or
 lesson's `about`) intersect them; a call that names no files is scoped to every record. The
 reply keeps the best-ranked of those records under one size budget (`mcpserver::peers_json`)

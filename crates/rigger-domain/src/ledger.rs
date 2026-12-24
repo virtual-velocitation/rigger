@@ -228,9 +228,8 @@ pub struct RunState {
     /// This run's id (spec 82, criterion 1), folded from its `RunStarted` body - the same
     /// `run` field `runscope::current_run_id` reads via a separate whole-stream scan.
     /// [`RunState::release_ready`] reads it internally to derive this run's per-run-unique PR
-    /// head name, so every caller of `release_ready` keeps its existing 2-argument call - no
-    /// signature change, no new parameter to thread through `rigger status`/the dash. Empty
-    /// until a `RunStarted` is folded (a legacy events slice with no boundary).
+    /// head name, so no caller threads it. Empty until a `RunStarted` is folded (a legacy events
+    /// slice with no boundary).
     pub run_id: String,
     /// The spec file path this run was launched with (spec 82, criterion 1), folded from the
     /// same `RunStarted` body. Empty on a legacy run (predates this field) or a no-spec

@@ -1367,9 +1367,9 @@ fn render_watch_a_run_skill(ctx: &DocsContext) -> String {
                  held) and its response. It also prints an `{}` line for every open obligation \
                  older than the age bound `.rigger/workflow.yml` declares in \
                  `defaults.obligation_age_bound`, and its response: {}. And it prints an `{}` \
-                 line for every question open about the run's spec, whatever run asked it, and \
-                 its response: {}. The manual look \
-                 above is the FALLBACK for when nothing is armed, exercised at least once per \
+                 line for every question open about the run's spec, whatever run asked it, again \
+                 when it is restated or an \"I don't know\" is said to it, and its response: \
+                 {}. The manual look above is the FALLBACK for when nothing is armed, exercised at least once per \
                  remediation cycle even while `rigger watch` is running.\n",
                 ctx.watch_poll_interval_secs,
                 ctx.obligation_signal.name,
@@ -2580,7 +2580,8 @@ mod tests {
         assert!(
             out.contains(
                 "And it prints an `open question` line for every question open about the run's \
-                 spec, whatever run asked it, and its response: read what each choice leads to, \
+                 spec, whatever run asked it, again when it is restated or an \"I don't know\" is \
+                 said to it, and its response: read what each choice leads to, \
                  then emit a `DecisionMade` whose `answer` gives its id as `question` and a choice \
                  or your own words as `says`; it holds no work back."
             ),

@@ -4990,7 +4990,7 @@ fn relaunch_cases() -> Vec<Relaunch> {
             ..Default::default()
         },
         Relaunch {
-            name: "a resume of a session that is gone, telling the questions asked once a launch",
+            name: "a resume of a session that is gone, telling the questions asked in the resume alone",
             resumed: true,
             questions: QUESTIONS,
             resume_ending: "refused-result",
