@@ -119,7 +119,11 @@ pub fn line(asked: &Asked) -> String {
 /// run's start holds, since [`asked`] would restate that one ([`QUESTION_REFUSED_REPLACES`]).
 /// `run` is the one read of the run `check_emit` makes for a stamped emit, `None` for the
 /// operator's, who may restate any question.
-pub fn refuse_emit(event: &Event, run: Option<&[Event]>) -> Result<(), String> {
+pub fn refuse_emit(
+    event: &Event,
+    run: Option<&[Event]>,
+    _held: impl FnOnce(&str) -> Result<Vec<Event>, String>,
+) -> Result<(), String> {
     let Some((payload, question)) = raised(event) else {
         return Ok(());
     };
@@ -236,7 +240,7 @@ mod tests {
     use crate::contextgraph::TYPE_LESSON_LEARNED;
     use crate::run::TYPE_RUN_STARTED;
     use crate::test_support::{
-        a_question, an_owed, at, ev_at, ev_value, question_rows, raising, QUESTION_ID,
+        a_question, an_owed, at, ev_at, ev_value, held_id_rows, question_rows, raising, QUESTION_ID,
     };
     use serde_json::json;
 
@@ -268,6 +272,71 @@ mod tests {
         }
     }
 
+    /// The guard's answer to `event` over the run read `run`, which holds every record of its id.
+    fn judged(event: &Event, run: Option<&[Event]>) -> Result<(), String> {
+        judged_over(event, run, run.unwrap_or_default())
+    }
+
+    /// The guard's answer to `event` over the run read `run` and a log holding `log`.
+    fn judged_over(event: &Event, run: Option<&[Event]>, log: &[Event]) -> Result<(), String> {
+        refuse_emit(event, run, |id| {
+            let held = |e: &&Event| crate::run::graph_node_id(e).as_deref() == Some(id);
+            Ok(log.iter().filter(held).cloned().collect())
+        })
+    }
+
+    /// A QUESTION TAKES THE ID OF NO OTHER RECORD: one under the id a decision, an obligation, a
+    /// lesson or a finding holds is refused naming the holder's type, from the operator and from a
+    /// run's spawn, whether the holder was recorded in the run or before it, and also when a
+    /// question holds that id too.
+    #[test]
+    fn a_question_may_not_take_the_id_of_a_record_that_asks_none() {
+        let started = || ev_at(2, TYPE_RUN_STARTED, json!({"run": "r"}));
+        for (type_, holder, answer) in held_id_rows() {
+            let id = holder["id"].as_str().unwrap();
+            let question = |secs| recorded(raising(id, "wait?", &a_question()), secs, None);
+            let held = |secs| ev_at(secs, type_, holder.clone());
+            // (the case, the log)
+            let cases = [
+                ("before the run", vec![held(1), started()]),
+                ("in the run", vec![started(), held(3)]),
+                ("after a question", vec![started(), question(3), held(4)]),
+                ("before a question", vec![started(), held(3), question(4)]),
+            ];
+            for (case, log) in cases {
+                for run in [None, Some(&log[..])] {
+                    assert_eq!(
+                        judged_over(&question(9), run, &log),
+                        answer,
+                        "{id} {case}, by a spawn: {}",
+                        run.is_some()
+                    );
+                }
+            }
+        }
+    }
+
+    /// A question whose holders cannot be read is refused with the read's error, and one the shape
+    /// refuses reads none.
+    #[test]
+    fn the_holders_are_read_for_a_whole_question_alone() {
+        let judged = |data| {
+            let event = recorded(data, 1, None);
+            refuse_emit(&event, None, |id| Err(format!("read {id}")))
+        };
+        assert_eq!(
+            judged(raising("q-1", "s", &a_question())),
+            Err("read q-1".to_string())
+        );
+        for unread in [json!({"id": "d-1"}), json!({"id": "q-1", "question": {}})] {
+            assert_ne!(
+                judged(unread.clone()),
+                Err("read q-1".to_string()),
+                "{unread}"
+            );
+        }
+    }
+
     /// THE EMIT GUARD answers each question row as the table says, stamped or not, and every row
     /// it passes reads as a question, so none lands that a reader takes for a decision.
     #[test]
@@ -275,7 +344,7 @@ mod tests {
         for (case, payload, answer) in question_rows() {
             for spawn in [None, Some("u1/implementer#0")] {
                 let event = recorded(payload.clone(), 1, spawn);
-                assert_eq!(refuse_emit(&event, None), answer, "{case}, by {spawn:?}");
+                assert_eq!(judged(&event, None), answer, "{case}, by {spawn:?}");
                 if answer.is_ok() {
                     assert!(is_question(&event), "{case}, by {spawn:?}");
                 }
@@ -283,16 +352,19 @@ mod tests {
         }
     }
 
-    /// The refusal's own words, for a question lacking a part, one that rules and one that would
-    /// replace an earlier run's: the text an agent or a person reads, whole.
+    /// The refusal's own words, for a question lacking a part, one that rules, one under another
+    /// record's id and one that would replace an earlier run's: the text an agent or a person
+    /// reads, whole.
     #[test]
     fn each_refusal_says_what_is_wrong_and_what_to_do() {
         let run = [
             recorded(raising("q-1", "s", &a_question()), 1, None),
+            recorded(json!({"id": "d-1", "summary": "s"}), 1, None),
             ev_at(2, TYPE_RUN_STARTED, json!({"run": "r2"})),
         ];
         let lacking = json!({"id": "q\"1", "question": {"spec": "s.md"}});
         let ruling = json!({"id": "q-1", "question": a_question(), "owed": an_owed()});
+        let taking = raising("d-1", "s", &a_question());
         let replacing = raising("q-1", "s", &a_question());
         // (the payload, the run read, the refusal)
         let cases = [
@@ -314,6 +386,12 @@ mod tests {
                  decision under an id of its own.",
             ),
             (
+                taking,
+                Some(&run[..]),
+                "refusing to emit DecisionMade \"d-1\": a DecisionMade that asks no question holds \
+                 that id, and this question would read as that record. Pick a new id.",
+            ),
+            (
                 replacing,
                 Some(&run[..]),
                 "refusing to emit DecisionMade \"q-1\": a question raised before this run holds \
@@ -322,7 +400,7 @@ mod tests {
         ];
         for (payload, run, refusal) in cases {
             assert_eq!(
-                refuse_emit(&recorded(payload, 9, None), run),
+                judged(&recorded(payload, 9, None), run),
                 Err(refusal.to_string())
             );
         }
@@ -330,12 +408,11 @@ mod tests {
 
     /// AN EARLIER RUN'S QUESTION IS NEVER REPLACED by a run's spawn: over the run read its emit is
     /// judged by, an id a question recorded before the latest `RunStarted` holds is refused, and
-    /// an id held by this run's question, by an earlier record that is no question, or by none, or
-    /// any id when no run has started, passes.
+    /// an id held by this run's question or by none, or any question's id when no run has started,
+    /// passes.
     #[test]
     fn a_spawn_may_not_reuse_the_id_of_a_question_raised_before_its_run() {
         let question = |secs| recorded(raising("q-1", "s", &a_question()), secs, None);
-        let decision = |secs| recorded(json!({"id": "q-1", "summary": "s"}), secs, None);
         let started = |secs| ev_at(secs, TYPE_RUN_STARTED, json!({"run": "r"}));
         // (the case, the run read, whether the emit is refused)
         let cases = [
@@ -348,11 +425,6 @@ mod tests {
                 vec![started(1), question(2), started(3)],
                 true,
             ),
-            (
-                "an earlier decision's id",
-                vec![decision(1), started(2)],
-                false,
-            ),
         ];
         for (case, run, refused) in cases {
             let emit = recorded(
@@ -360,13 +432,10 @@ mod tests {
                 9,
                 Some("p/implementer#0"),
             );
-            assert_eq!(refuse_emit(&emit, Some(&run)).is_err(), refused, "{case}");
+            assert_eq!(judged(&emit, Some(&run)).is_err(), refused, "{case}");
         }
         let other = recorded(raising("q-2", "s", &a_question()), 9, None);
-        assert_eq!(
-            refuse_emit(&other, Some(&[question(1), started(2)])),
-            Ok(())
-        );
+        assert_eq!(judged(&other, Some(&[question(1), started(2)])), Ok(()));
     }
 
     /// Only a `DecisionMade` whose `question` is whole is a question, and the guard's question step
@@ -400,7 +469,7 @@ mod tests {
         ];
         for (case, event, is) in cases {
             assert_eq!(is_question(&event), is, "{case}");
-            assert_eq!(refuse_emit(&event, None), Ok(()), "{case}");
+            assert_eq!(judged(&event, None), Ok(()), "{case}");
         }
         let partial = json!({"id": "q", "question": {"spec": "s.md"}});
         assert!(!is_question(&ev_value(TYPE_DECISION_MADE, partial)));

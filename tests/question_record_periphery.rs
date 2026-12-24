@@ -21,7 +21,7 @@ use common::cli::{
     emit, emit_folded_line, graph_ok, read_run_events, run_rigger_envs, run_rigger_envs_ok,
     run_rigger_ok, seed_run_events, temp_store_project,
 };
-use common::fixtures::{a_question, question_rows, raising};
+use common::fixtures::{a_question, held_id_rows, question_rows, raising};
 use common::mcp::{peer_listing, peer_surfaces, McpSession};
 use rigger::eventstore::utc;
 use serde_json::{json, Value};
@@ -296,6 +296,85 @@ fn a_later_runs_question_never_replaces_an_earlier_runs() {
         "the earlier question is untouched"
     );
     assert!(raise("q-2", "the second").2, "its own id lands it");
+}
+
+/// Given a decision governing a file, an obligation, a lesson and a finding, recorded in the run or
+/// in an earlier one, when the operator runs `rigger emit`, a run's spawn does, or a spawn's agent
+/// calls `rigger_emit`, each raising a question under the id of one of them, then it is refused
+/// naming the holder's type, the log gains nothing, and the holder reads by its id and lists among
+/// the peers' records as it did.
+#[test]
+fn a_question_under_another_records_id_is_refused_and_the_record_reads_as_it_did() {
+    for earlier in [true, false] {
+        let dir = temp_store_project();
+        let root = dir.path();
+        start_run(root, "r1");
+        for (type_, holder, _) in held_id_rows() {
+            emit(root, type_, &holder.to_string());
+        }
+        if earlier {
+            start_run(root, "r2");
+        }
+        let reads = || {
+            let ids = held_id_rows().into_iter().map(|(_, holder, _)| holder);
+            let sites = ids.map(|holder| shown(root, holder["id"].as_str().unwrap()));
+            let peers = peer_surfaces(root, &["a.rs"]);
+            (
+                sites.collect::<Vec<_>>(),
+                peers,
+                read_run_events(root).len(),
+            )
+        };
+        let before = reads();
+        for (_, holder, answer) in held_id_rows() {
+            let id = holder["id"].as_str().unwrap();
+            let text = answer.expect_err("each holder refuses the question");
+            let question = raising(id, "wait?", &a_question());
+            let argv = ["emit", "DecisionMade", &question.to_string()];
+            for envs in [&[][..], &[("RIGGER_SPAWN", SPAWN)]] {
+                assert_eq!(
+                    run_rigger_envs(root, &argv, envs),
+                    (
+                        String::new(),
+                        format!("rigger: rigger_emit: {text}\n"),
+                        false
+                    ),
+                    "{id}, from {envs:?}, held by an earlier run: {earlier}"
+                );
+            }
+            assert_eq!(
+                raise_by_tool(root, &question),
+                (
+                    Value::Null,
+                    json!({"code": -32603, "message": format!("rigger_emit: {text}")})
+                ),
+                "{id}, from the tool, held by an earlier run: {earlier}"
+            );
+        }
+        assert_eq!(reads(), before, "held by an earlier run: {earlier}");
+    }
+}
+
+/// Given a question a run's spawn raised, when the same spawn and then the operator raise it again
+/// under its id with other words, then each lands, and it reads with its newest words as asked by
+/// the spawn at the time it was first raised.
+#[test]
+fn a_question_restated_under_its_own_id_lands_and_keeps_who_first_asked_it() {
+    let dir = temp_store_project();
+    let root = dir.path();
+    start_run(root, "r1");
+    for (quote, envs) in [
+        ("first words", &[("RIGGER_SPAWN", SPAWN)][..]),
+        ("second words", &[("RIGGER_SPAWN", SPAWN)]),
+        ("third words", &[]),
+    ] {
+        let mut question = a_question();
+        question["quote"] = json!(quote);
+        let data = raising("q-1", "wait?", &question).to_string();
+        run_rigger_envs_ok(root, &["emit", "DecisionMade", &data], envs);
+        let line = expected_line(root, "q-1", "implementer on u1", quote);
+        assert_eq!(shown(root, "q-1"), expected_show("q-1", &line, None));
+    }
 }
 
 /// NOT A PEER DECISION: given a decision and a question raised after it, when an agent or the

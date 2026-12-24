@@ -193,7 +193,11 @@ pub fn check_emit(store: &dyn EventStore, stream: &str, event: &Event) -> Result
         .map_err(|e| e.to_string())?;
     let run = read.as_ref().map(|(_, events)| &events[..]);
     rigger_domain::obligations::refuse_emit(event, run)?;
-    rigger_domain::questions::refuse_emit(event, run)?;
+    rigger_domain::questions::refuse_emit(event, run, |id| {
+        store
+            .read_by_record_id(stream, &run::read::CARRY_OVER_TYPES, id)
+            .map_err(|e| e.to_string())
+    })?;
     match read {
         Some((emitter, events)) => refuse_another_authors_id(&emitter, event, &events),
         None => Ok(()),

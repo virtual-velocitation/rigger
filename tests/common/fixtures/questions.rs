@@ -1,8 +1,10 @@
 //! Question fixtures (spec 201): a whole question about a spec, and the rows the emit guard judges
-//! with the text it answers each, the one table the domain's own test and the `rigger emit`
-//! periphery share.
+//! with the text it answers each, and the records a question may not take the id of, the tables the
+//! domain's own test and the emit surfaces' periphery share.
 
-use rigger_domain::prompt_surface::{fill, QUESTION_REFUSED_LACKS, QUESTION_REFUSED_RULES};
+use rigger_domain::prompt_surface::{
+    fill, QUESTION_REFUSED_HELD, QUESTION_REFUSED_LACKS, QUESTION_REFUSED_RULES,
+};
 use serde_json::{json, Value};
 
 /// The id of the decision every question row emits.
@@ -194,4 +196,36 @@ pub fn question_rows() -> Vec<(&'static str, Value, Result<(), String>)> {
             rules("supersedes"),
         ),
     ]
+}
+
+/// THE HELD-ID ROWS, each (the holder's record type, its payload, the emit guard's answer to a
+/// question under that payload's id): one holder of each record type, and an obligation. The answer
+/// is the same whoever writes the question and whichever run recorded the holder.
+pub fn held_id_rows() -> Vec<(&'static str, Value, Result<(), String>)> {
+    [
+        (
+            "DecisionMade",
+            json!({"id": "d-1", "summary": "use A", "governs": ["a.rs"]}),
+        ),
+        (
+            "DecisionMade",
+            json!({"id": "o-1", "summary": "rebuild",
+                   "owed": {"owner": "operator", "reason": "r", "closes": "c"}}),
+        ),
+        (
+            "LessonLearned",
+            json!({"id": "l-1", "summary": "learned", "about": ["a.rs"]}),
+        ),
+        (
+            "ReviewFinding",
+            json!({"id": "f-1", "by": "lens:sdet", "summary": "a defect", "about": ["a.rs"]}),
+        ),
+    ]
+    .into_iter()
+    .map(|(type_, holder)| {
+        let id = holder["id"].as_str().expect("a holder has an id");
+        let refusal = fill(QUESTION_REFUSED_HELD, &[("id", id), ("type", type_)]);
+        (type_, holder, Err(refusal))
+    })
+    .collect()
 }

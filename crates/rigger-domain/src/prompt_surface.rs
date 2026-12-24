@@ -169,6 +169,12 @@ pub const QUESTION_REFUSED_RULES: &str = "refusing to emit DecisionMade \"{id}\"
      both `question` and `{field}`, and a question decides nothing. Raise the question without \
      `{field}`, and record a decision under an id of its own.";
 
+/// FRAMING: the emit guard's refusal of a question whose id a record that is no question holds
+/// (spec 201), that id in `{id}` as its `Debug` form prints it between its quotes and the holder's
+/// record type in `{type}`.
+pub const QUESTION_REFUSED_HELD: &str = "refusing to emit DecisionMade \"{id}\": a {type} that \
+     asks no question holds that id, and this question would read as that record. Pick a new id.";
+
 /// FRAMING: the emit guard's refusal of a run's spawn's question whose id an earlier run's
 /// question holds (spec 201), that id in `{id}` as its `Debug` form prints it between its quotes.
 pub const QUESTION_REFUSED_REPLACES: &str = "refusing to emit DecisionMade \"{id}\": a question \
@@ -195,7 +201,7 @@ pub const QUESTION_NO_NAME: &str = "no name given";
 /// four in render order, then the emit guard's three obligation refusals, of a malformed `owed`
 /// and of a spawn's record writing the ledger, then an open obligation's line and its overdue
 /// mark, then the watch's overdue-obligation signal name and its response, then the emit guard's
-/// three question refusals, then a question's line and what fills it.
+/// four question refusals, then a question's line and what fills it.
 pub fn prompt_groups() -> &'static [Group] {
     crate::prompt_groups![
         "instructions::compose" => [INSTRUCTIONS_HEADING],
@@ -215,6 +221,7 @@ pub fn prompt_groups() -> &'static [Group] {
         "questions::refuse_emit" => [
             QUESTION_REFUSED_LACKS,
             QUESTION_REFUSED_RULES,
+            QUESTION_REFUSED_HELD,
             QUESTION_REFUSED_REPLACES,
         ],
         "questions::line" => [QUESTION_LINE, QUESTION_PIECE, QUESTION_CHOICE, QUESTION_NO_NAME],
@@ -247,6 +254,7 @@ mod tests {
         ("QUESTION_LINE", "FRAMING"),
         ("QUESTION_NO_NAME", "FRAMING"),
         ("QUESTION_PIECE", "FRAMING"),
+        ("QUESTION_REFUSED_HELD", "FRAMING"),
         ("QUESTION_REFUSED_LACKS", "FRAMING"),
         ("QUESTION_REFUSED_REPLACES", "FRAMING"),
         ("QUESTION_REFUSED_RULES", "FRAMING"),
