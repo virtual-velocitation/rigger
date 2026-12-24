@@ -4989,6 +4989,24 @@ fn relaunch_cases() -> Vec<Relaunch> {
             answered: (MINTED, ""),
             ..Default::default()
         },
+        Relaunch {
+            name: "a resume of a session that is gone, telling the questions asked once a launch",
+            resumed: true,
+            questions: QUESTIONS,
+            resume_ending: "refused-result",
+            appended: vec![
+                Opened(0, PRIOR_SESSION, Some(PRIOR_SESSION)),
+                Closed(0, PRIOR_SESSION, "interrupted", "", None),
+                Opened(1, MINTED, None),
+                Closed(1, MINTED, "completed", "", None),
+            ],
+            tasks: vec![
+                format!("{RESUME_TASK}\n\n{QUESTIONS}"),
+                FULL_PROMPT.to_string(),
+            ],
+            answered: (MINTED, ""),
+            ..Default::default()
+        },
         // A fresh fallback launch that fails before its open record (write_roots, the persona
         // file, build_args or next_launch) leaves the same latest close as a death does.
         Relaunch {
@@ -5050,7 +5068,8 @@ fn relaunch_cases() -> Vec<Relaunch> {
 /// (its session or the session it resumed is the one the spawn names), then the questions the spawn
 /// carries, recording only its answer,
 /// so no attempt is charged. Any other latest launch, or a prior run's, launches fresh, a relaunch
-/// with no `system/init` takes the fallback, and a hold sink the host cannot read or fold launches
+/// with no `system/init` takes the fallback, sending the full prompt alone, which holds the
+/// questions already, and a hold sink the host cannot read or fold launches
 /// nothing: its error is marked a store fault and the spawn's scratch is kept, which a spawn that
 /// answers reclaims.
 #[cfg(unix)]
