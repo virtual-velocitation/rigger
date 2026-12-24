@@ -947,11 +947,14 @@ const EPISODE_MOVE_COST: &str = "The move needs about twice the moved rows' size
      `events.db` that `--derived` runs, at the cost in memory and disk the using-rigger skill \
      names under WHAT IT COSTS TO RUN.";
 
-/// What `rigger reset --runs` does with a spec's item (spec 163), the sentence both skills say
-/// after the episode move's cost.
+/// What `rigger reset --runs` does with a spec's item (spec 163) and with an item-tree directory
+/// no item names (spec 169), the sentence both skills say after the episode move's cost.
 const ITEM_REAP: &str = "With no driver alive, `rigger reset --runs` also deletes an item whose \
      last run is done on the base that run recorded, with its clean, unheld tree and any file git \
-     ignores in it, and names each item it keeps and why.";
+     ignores in it, and names each item it keeps and why; it also judges each `rigger-item-` \
+     directory under the scratch root that no item names, removing one at which git lists no tree \
+     of this repository and that holds no `.git`, no file and no process, and naming each other \
+     with what this repository's git reports there, leaving it for the operator.";
 
 /// Render the `rigger-reset-store` skill (spec 68, criterion 2): store hygiene for the
 /// four files under `.rigger/`, the episode archive among them (spec 143). `ctx` is accepted

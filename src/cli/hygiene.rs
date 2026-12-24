@@ -9,7 +9,11 @@ use runscope::{superseded_edge_boundary, superseded_graph_nodes};
 ///   - `--runs` (spec 21, unit 2) prunes the CONTEXT GRAPH, and with no driver alive first moves
 ///     the earlier runs' episodes from the EVENT LOG to `.rigger/episodes.db` (spec 143) and
 ///     deletes every item whose last run is done on the base that run recorded, with its clean,
-///     unheld tree, naming each item it keeps and why (spec 163): see [`reset_runs`].
+///     unheld tree, naming each item it keeps and why (spec 163); it also judges each
+///     `rigger-item-` directory under the scratch root that no item names, removing one at which
+///     git lists no tree of this repository and that holds no `.git`, no file and no process,
+///     and naming each other with what this repository's git reports there, leaving it for the
+///     operator (spec 169): see [`reset_runs`].
 ///   - `--derived` deletes the EVENT LOG's derived events: see [`reset_derived`]. Once the delete
 ///     has run it clears the code store's facts memo ([`clear_code_facts_memo`]), so a refused
 ///     `--derived` removes nothing.
@@ -35,7 +39,8 @@ use runscope::{superseded_edge_boundary, superseded_graph_nodes};
 /// in order: if a prune fails on a genuine IO or lock fault after an earlier one committed, the
 /// earlier prune HAS happened and is reported on stdout above the error. `--runs` also removes
 /// files besides pruning its graph (what a session's keeper left running, a rebuild's stale pruned
-/// copy, a relaunched driver's output, and an item its done run landed with its tree), each a step
+/// copy, a relaunched driver's output, an item its done run landed with its tree, and an empty
+/// `rigger-item-` directory no item names at which git lists no tree), each a step
 /// of its own taken before the prune: a later
 /// failure leaves each such removal done, and said on stdout above the error. Its episode move,
 /// also before the prune, is two commits over two files ([`move_episodes`]): a move that stops
@@ -928,8 +933,11 @@ fn live_driver_registrations(
 ///
 /// THE REAP (spec 163), after the close and before the move, under the same lock: with no driver
 /// alive, it deletes an item whose last run is done on the base that run recorded, with its clean,
-/// unheld tree and any file git ignores in it, and names each item it keeps and why
-/// ([`reap_project_items`]).
+/// unheld tree and any file git ignores in it, and names each item it keeps and why; it also
+/// judges each `rigger-item-` directory under the scratch root that no item names, removing one
+/// at which git lists no tree of this repository and that holds no `.git`, no file and no
+/// process, and naming each other with what this repository's git reports there, leaving it for
+/// the operator (spec 169) ([`reap_project_items`]).
 ///
 /// Before anything else it prints and removes what a session's keeper left running
 /// (`.rigger/keeper.out`, [`relaunch::left_running_lines`]), whether or not a driver holds the
@@ -1115,7 +1123,10 @@ pub(crate) fn pruned_line(stats: &PruneStats) -> String {
 /// touched. The reap [`reset_runs`] runs next re-reads the stream, so a unit this closes counts
 /// toward its run reading done there, and with no driver alive deletes an item whose last run is
 /// done on the base that run recorded, with its clean, unheld tree and any file git ignores in it,
-/// naming each item it keeps and why ([`reap_project_items`]).
+/// naming each item it keeps and why; it also judges each `rigger-item-` directory under the
+/// scratch root that no item names, removing one at which git lists no tree of this repository
+/// and that holds no `.git`, no file and no process, and naming each other with what this
+/// repository's git reports there, leaving it for the operator ([`reap_project_items`]).
 ///
 /// A spawn that has not ended is resumed whatever its marker says: one with no result stays in
 /// the pending wave, and one answered only by a liveness fault is hung - a relaunched driver
@@ -1198,7 +1209,8 @@ fn landed_units(
 /// checkout are not one path (a store below its repository's top, or in a linked worktree), and
 /// then says one line why when an item exists. Otherwise it re-reads the whole run stream from
 /// `store`, so a unit [`close_landed_units`] just closed counts, and reaps over the main checkout
-/// and the scratch root its runs write under ([`marker_root`] of the top-level).
+/// and the scratch root its runs write under ([`marker_root`] of the top-level); only there, with
+/// or without an item, is a `rigger-item-` directory no item names judged (spec 169).
 fn reap_project_items(
     loc: &StoreLocation,
     store: &dyn EventStore,
@@ -1249,17 +1261,22 @@ fn reap_project_items(
 /// THE REAP (spec 163): every item branch of `desk`, the main checkout, in name order, is deleted
 /// when its last run is done on the base that run recorded ([`item_landed`], over `events`, the
 /// whole run stream), with its tree under `scratch` when git has the item checked out there,
-/// clean and held by no process ([`rigger::worktree::remove_clean_worktree_at`]); `say` takes one
-/// line per item, naming it and what was done or why it is kept, or git's words alone when the
-/// items cannot be read. It deletes no unit branch, makes no tree, reaps no process, forces
-/// nothing and writes no event.
+/// clean and held by no process ([`rigger::worktree::remove_clean_worktree_at`]). Its last step
+/// judges each `rigger-item-` directory under `scratch` that none of those items names
+/// ([`name_unnamed_item_dirs`], spec 169). `say` takes git's words alone when the items cannot
+/// be read, and nothing is judged then; every other line names an item, a `rigger-item-`
+/// directory no item names or the path in one that a read or a removal failed on, the scratch
+/// root a walk failed on, an entry whose type could not be read, or the desk whose worktree list
+/// git refused, and what was done or why. With no item the reap names only the unnamed
+/// directories. It deletes no unit branch, makes no tree, reaps no process, forces nothing and
+/// writes no event.
 fn reap_items(desk: &str, scratch: &str, events: &[Event], mut say: impl FnMut(String)) {
     let items = match rigger::worktree::item_branches(desk) {
         Ok(items) => items,
         Err(e) => return say(e.to_string()),
     };
-    for item in items {
-        say(match reap_item(desk, scratch, events, &item) {
+    for item in &items {
+        say(match reap_item(desk, scratch, events, item) {
             Ok(tip) => format!(
                 "deleted the item {item} at {tip}; its tree, if it had one, went with any file \
                  git ignores in it; git branch {item} {tip} restores it until git prunes the \
@@ -1269,6 +1286,7 @@ fn reap_items(desk: &str, scratch: &str, events: &[Event], mut say: impl FnMut(S
             Err(why) => format!("kept the item {item}: {why}"),
         });
     }
+    name_unnamed_item_dirs(desk, scratch, &items, say);
 }
 
 /// One item of [`reap_items`]: its judged tip once its tree, if git has it checked out at
@@ -1303,6 +1321,141 @@ fn reap_item(desk: &str, scratch: &str, events: &[Event], item: &str) -> Result<
     }
     rigger::worktree::delete_branch_at(desk, item, &tip).map_err(words)?;
     Ok(tip)
+}
+
+/// THE UNNAMED DIRECTORIES (spec 169), [`reap_items`]' last step: each directory directly under
+/// `scratch` whose name starts with [`ITEM_TREE_PREFIX`](rigger::spawn::ITEM_TREE_PREFIX) and
+/// that none of `items`, the items the reap listed for `desk`, names
+/// ([`item_tree_name`](rigger::spawn::item_tree_name)) is judged, in name order, and `say` takes
+/// one line for it. A link, a file, a directory an item names and any other name are passed
+/// over.
+///
+/// The line names the directory, says no item names it and what this repository's git lists
+/// there ([`rigger::worktree::listed_at`]: a tree, a tree with git's `locked` or `prunable`
+/// mark, or no tree), and that rigger leaves it for the operator to judge. One directory is
+/// removed instead, its line saying so: one git lists no tree at, with nothing at its `.git` (a
+/// link there is not followed), holding nothing but directories (links not followed) and held
+/// by no process ([`processes_holding`](rigger::holders::processes_holding), read after the walk
+/// and before the first removal). Its directories go deepest first, each by a removal that
+/// refuses a directory that gained an entry. `dir` already gone when it is read or removed
+/// counts as removed, another reset having got there first.
+///
+/// An OS error is one line, `<path>: <its words>`. A scratch root that cannot be read is that
+/// line and ends the pass, one that does not exist ending it silently. Each other error is its
+/// line and the pass goes on to the next entry or directory: the scratch root for an entry of it
+/// that cannot be read, an entry whose type cannot be read, and, in a directory git lists no
+/// tree at, its `.git`, the directory a walk could not read or the one a removal failed on,
+/// after which nothing more of that directory is removed. A worktree list git refuses is one
+/// line, `<desk>: ` and the last line git said, and no further directory is judged.
+///
+/// It deletes no branch, removes nothing this repository's git lists, prints no command, runs no
+/// git command in a judged directory, reaps no process and writes no event.
+fn name_unnamed_item_dirs(
+    desk: &str,
+    scratch: &str,
+    items: &[String],
+    mut say: impl FnMut(String),
+) {
+    let not_found = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    let entries = match std::fs::read_dir(scratch) {
+        Ok(entries) => entries,
+        Err(e) if not_found(&e) => return,
+        Err(e) => return say(format!("{scratch}: {e}")),
+    };
+    let named: Vec<String> = items
+        .iter()
+        .map(|item| rigger::spawn::item_tree_name(desk, item))
+        .collect();
+    let mut dirs = Vec::new();
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) => {
+                say(format!("{scratch}: {e}"));
+                continue;
+            }
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with(rigger::spawn::ITEM_TREE_PREFIX) || named.contains(&name) {
+            continue;
+        }
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => dirs.push(entry.path()),
+            Ok(_) => {}
+            Err(e) => say(format!("{}: {e}", entry.path().display())),
+        }
+    }
+    dirs.sort();
+    // Whether `dir`, which git lists no tree at, was removed: it is when nothing is at its
+    // `.git`, it holds nothing but directories and no process holds it. The error is the path
+    // a read or a removal failed on.
+    let remove_if_empty = |dir: &Path| -> Result<bool, (PathBuf, std::io::Error)> {
+        let dot_git = dir.join(".git");
+        match std::fs::symlink_metadata(&dot_git) {
+            Ok(_) => return Ok(false),
+            Err(e) if not_found(&e) => {}
+            Err(e) => return Err((dot_git, e)),
+        }
+        // Level order, so every directory comes before those it holds.
+        let mut found = vec![dir.to_path_buf()];
+        let mut read = 0;
+        while read < found.len() {
+            let at = found[read].clone();
+            read += 1;
+            let listing =
+                std::fs::read_dir(&at).and_then(|entries| entries.collect::<Result<Vec<_>, _>>());
+            let mut held = match listing {
+                Ok(held) => held,
+                Err(e) if at == dir && not_found(&e) => return Ok(true),
+                Err(e) => return Err((at, e)),
+            };
+            held.sort_by_key(std::fs::DirEntry::file_name);
+            for entry in held {
+                match entry.file_type() {
+                    Ok(kind) if kind.is_dir() => found.push(entry.path()),
+                    Ok(_) => return Ok(false),
+                    Err(e) => return Err((entry.path(), e)),
+                }
+            }
+        }
+        if !rigger::holders::processes_holding(dir).is_empty() {
+            return Ok(false);
+        }
+        for path in found.iter().rev() {
+            match std::fs::remove_dir(path) {
+                Err(e) if path != dir || !not_found(&e) => return Err((path.clone(), e)),
+                _ => {}
+            }
+        }
+        Ok(true)
+    };
+    let (tree, no_tree) = (
+        "git lists a tree of this repository there",
+        "git lists no tree of this repository there",
+    );
+    let left = "rigger leaves it for the operator to judge";
+    for dir in dirs {
+        let judged = match rigger::worktree::listed_at(desk, &dir.to_string_lossy()) {
+            Ok(Some(None)) => Ok(format!("{tree}; {left}")),
+            Ok(Some(Some(mark))) => Ok(format!("{tree}, {mark}; {left}")),
+            Ok(None) => remove_if_empty(&dir).map(|removed| {
+                if removed {
+                    format!("{no_tree} and it held no .git and no file; it is removed")
+                } else {
+                    format!("{no_tree}; {left}")
+                }
+            }),
+            Err(e) => {
+                let refusal = e.to_string();
+                let words = refusal.lines().rev().find(|line| !line.trim().is_empty());
+                return say(format!("{desk}: {}", words.unwrap_or_default()));
+            }
+        };
+        say(match judged {
+            Ok(state) => format!("{}: no item names it; {state}", dir.display()),
+            Err((path, e)) => format!("{}: {e}", path.display()),
+        });
+    }
 }
 
 #[cfg(test)]
