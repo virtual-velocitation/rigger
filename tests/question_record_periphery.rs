@@ -761,17 +761,21 @@ fn an_answered_question_leaves_every_list_and_an_i_dont_know_shows_in_each() {
     }
 }
 
-/// Given an open question and one answered, when the operator records a decision, a lesson or a
-/// finding under the first one's id and under the answer's, then each lands, a show of the id
-/// prints that record's summary and the question whole as it read, and `rigger owed` still lists
-/// the first question alone.
+/// Given an open question and one answered, each restated since it was first asked, when the
+/// operator records a decision, a lesson or a finding under the first one's id and under the
+/// answer's, summarized as both questions first were, then each lands, a show of the id prints that
+/// record's summary and the question whole as it read, and `rigger owed` still lists the first
+/// question alone.
 #[test]
 fn a_later_record_under_a_questions_or_an_answers_id_leaves_the_question_as_it_was() {
     for (type_, holder, _) in held_id_rows() {
         let dir = temp_store_project();
         let root = dir.path();
-        emit_decision(root, &quoting("q-open", "holds no work"));
-        emit_decision(root, &quoting("q-settled", "holds no work"));
+        let first = holder["summary"].as_str().unwrap();
+        for id in ["q-open", "q-settled"] {
+            emit_decision(root, &raising(id, first, &a_question()));
+            emit_decision(root, &quoting(id, "holds no work"));
+        }
         emit_decision(root, &answering("a-1", "q-settled", "go on"));
         let lines = question_lines(root, &["q-open", "q-settled"]);
         for (id, line) in [("q-open", &lines[0]), ("a-1", &lines[1])] {

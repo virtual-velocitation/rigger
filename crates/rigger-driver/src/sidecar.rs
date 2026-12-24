@@ -799,44 +799,116 @@ mod tests {
         assert_eq!(decided, Ok(decision()));
     }
 
-    /// ONE WORDING A SHOW: a question restated past the guard, once an answer stood for it, is
-    /// shown with the summary its answer was given to, from the graph's node, which folded the
-    /// restatement, and from the log. A later ruling under the question's id keeps its own summary.
+    /// A SHOW PRINTS THE SUMMARY OF THE RECORD IT SHOWS, from the log and from the graph's node,
+    /// which folded it: an answer's own, or none where it has none, and that of a ruling or a lesson
+    /// recorded later under the question's id, each though the question once read with that very
+    /// summary. A question restated past the guard, once an answer stood for it, alone gives way to
+    /// the summary its answer was given to, one it was asked without included.
     #[test]
-    fn a_question_restated_once_answered_is_shown_with_the_summary_its_answer_was_given_to() {
+    fn a_show_prints_the_summary_of_its_record_and_a_question_the_one_its_answer_was_given_to() {
+        use crate::contextgraph::{TYPE_DECISION_MADE, TYPE_LESSON_LEARNED};
         use crate::test_support::{a_question, answering, raising};
-        let asked = [
-            raising("q-1", "wait?", &a_question()),
-            answering("a-1", "q-1", "go on"),
-        ];
-        // (the case, the record after them, the summary shown)
-        for (case, later, summary) in [
-            ("restated", raising("q-1", "stop?", &a_question()), "wait?"),
+        use serde_json::{json, Value};
+        let ask = |summary: &str| (TYPE_DECISION_MADE, raising("q-1", summary, &a_question()));
+        let summed = |summary: &str| json!({"id": "q-1", "summary": summary});
+        let answer = || (TYPE_DECISION_MADE, answering("a-1", "q-1", "go on"));
+        let answer_reading = |summary: &str| {
+            let mut answer = answer();
+            answer.1["summary"] = json!(summary);
+            answer
+        };
+        // (the case, the records in order, the id shown, the summary its last record folds, the
+        // summary shown, empty for none)
+        type Row<'a> = (&'a str, Vec<(&'a str, Value)>, &'a str, &'a str, &'a str);
+        let rows: Vec<Row> = vec![
             (
-                "ruled under its id",
-                serde_json::json!({"id": "q-1", "summary": "ruled"}),
+                "a question restated once answered",
+                vec![ask("wait?"), answer(), ask("stop?")],
+                "q-1",
+                "stop?",
+                "wait?",
+            ),
+            (
+                "one asked with no summary, restated once answered",
+                vec![ask(""), answer(), ask("stop?")],
+                "q-1",
+                "stop?",
+                "",
+            ),
+            (
+                "one restated with no summary once answered",
+                vec![ask("wait?"), answer(), ask("")],
+                "q-1",
+                "",
+                "wait?",
+            ),
+            (
+                "an answer reading as its question first did",
+                vec![ask("wait?"), ask("stop?"), answer_reading("wait?")],
+                "a-1",
+                "wait?",
+                "wait?",
+            ),
+            (
+                "an answer with no summary to a question first asked with none",
+                vec![ask(""), ask("stop?"), answer()],
+                "a-1",
+                "",
+                "",
+            ),
+            (
+                "a ruling under the question's id",
+                vec![ask("wait?"), (TYPE_DECISION_MADE, summed("ruled"))],
+                "q-1",
+                "ruled",
                 "ruled",
             ),
-        ] {
-            let folded = later["summary"].as_str().unwrap().to_string();
-            let records = [&asked[..], &[later]]
-                .concat()
-                .into_iter()
-                .map(|payload| stamped(contextgraph::TYPE_DECISION_MADE, payload, &[]));
+            (
+                "a ruling reading as the question first did",
+                vec![
+                    ask("wait?"),
+                    ask("stop?"),
+                    (TYPE_DECISION_MADE, summed("wait?")),
+                ],
+                "q-1",
+                "wait?",
+                "wait?",
+            ),
+            (
+                "a lesson reading as the question first did",
+                vec![
+                    ask("wait?"),
+                    ask("stop?"),
+                    (TYPE_LESSON_LEARNED, summed("wait?")),
+                ],
+                "q-1",
+                "wait?",
+                "wait?",
+            ),
+        ];
+        let (mut got, mut expected) = (Vec::new(), Vec::new());
+        for (case, records, id, folded, summary) in rows {
             let store = Store::open(":memory:").unwrap();
-            let records: Vec<Event> = records.collect();
+            let records: Vec<Event> = (records.into_iter())
+                .map(|(type_, payload)| stamped(type_, payload, &[]))
+                .collect();
             store
                 .append("run", ExpectedRevision::Any, &records)
                 .unwrap();
-            let logged = Sidecar::logged_site(&store, "run", "q-1").unwrap().unwrap();
+            let logged = Sidecar::logged_site(&store, "run", id).unwrap().unwrap();
             let mut node = logged.clone();
-            node.attrs = [("summary".to_string(), folded)].into();
+            node.kind = contextgraph::KIND_DECISION.to_string();
+            node.attrs = [("summary".to_string(), folded.to_string())].into();
             let stated =
                 Sidecar::stated_question(node, |id| Sidecar::records_stating(&store, "run", id));
             for (source, site) in [("the log", logged), ("the graph", stated.unwrap())] {
-                assert_eq!(site.attrs["summary"], summary, "{case}, from {source}");
+                let shown = site.attrs.get("summary").cloned().unwrap_or_default();
+                let asks = site.attrs.contains_key(contextgraph::ATTR_QUESTION);
+                got.push((case, source, shown, asks));
+                expected.push((case, source, summary.to_string(), true));
             }
         }
+        assert_eq!(got, expected, "the summary shown, and that its question is");
     }
 
     /// A record a superseded run left in the log reads back by its id as the show surfaces print
