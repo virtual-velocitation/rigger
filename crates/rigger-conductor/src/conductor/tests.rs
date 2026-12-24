@@ -20237,18 +20237,6 @@ fn a_planned_unit_rejected_then_in_conflict(repo: &str, run_at: &RunAtMap) -> (C
     (cfg, driver)
 }
 
-/// The whole text a task of a run started from `specs/run.md` shows its agent the one way to
-/// raise a question about that spec with (spec 201).
-const ASKS_ABOUT_SPECS_RUN: &str = concat!(
-    "\n\nRaise a question about this spec by calling the rigger_emit tool with type ",
-    "\"DecisionMade\" and data:\n",
-    r#"{"id":"<new-short-id>","summary":"<the question, one line>","question":{"spec":"specs/run.md","quote":"<the words of the spec it is about>","choices":[{"choice":"<one choice>","leads_to":"<what it leads to>"},{"choice":"<another choice>","leads_to":"<what that one leads to>"}],"recommends":"<one choice>"}}"#,
-    "\nA question is not a finding and holds no work. It needs every part shown, with at least ",
-    "one choice; `recommends` is spelled as the `choice` it recommends is; and it carries no ",
-    "`governs`, `supersedes` or `owed`. Where the spec says nothing on a point, quote the ",
-    "nearest words and say in the summary that the spec is silent there.",
-);
-
 /// The question a task's text shows how to raise: the one line of it that is the data of a
 /// question.
 fn shown_question(prompt: &str) -> Value {
@@ -20276,7 +20264,7 @@ struct SpecNamed {
     /// The path on the line the task's `SPEC: ` belongs on: the one right before `UNIT: ` where
     /// the task has one, else its first.
     in_place: Option<String>,
-    /// How often the task holds [`ASKS_ABOUT_SPECS_RUN`] whole, and how often it shows the data
+    /// How often the task holds the whole way to ask about `specs/run.md`, and how often it shows the data
     /// of a question.
     asks: (usize, usize),
 }
@@ -20313,7 +20301,9 @@ impl AgentDriver for SpecOpener {
             lines: opened.collect(),
             in_place: place.and_then(|at| prompt.lines().nth(at).and_then(path_of)),
             asks: (
-                prompt.matches(ASKS_ABOUT_SPECS_RUN).count(),
+                prompt
+                    .matches(&crate::test_support::question_ask_about("specs/run.md"))
+                    .count(),
                 prompt.matches("\"question\":{").count(),
             ),
         };

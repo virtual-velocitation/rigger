@@ -50,10 +50,10 @@ use common::cli::{
 use common::fixtures::{
     assert_holds_its_critique_method, critique_method_by_persona, critique_reject,
     dag_critique_prompt_stating, markdown_section, payloads_of_type, persona, physical,
-    plan_protocol_text, policy_counts, read_text, scaffolded_operator_layer, served_task,
-    stand_in_launches, DAG_DISJOINT_OVERLAP, DAG_PRIOR_REJECT_HEADER, NO_CHOICE_STATED,
-    RECORD_EACH_LAUNCH, REPLAN_CHOICE_RULES, WHEN_YOU_CRITIQUE_HEADING, WIDGET_CRITERION,
-    WIDGET_UNIT,
+    plan_protocol_text, policy_counts, question_ask_about, read_text, scaffolded_operator_layer,
+    served_task, stand_in_launches, DAG_DISJOINT_OVERLAP, DAG_PRIOR_REJECT_HEADER,
+    NO_CHOICE_STATED, RECORD_EACH_LAUNCH, REPLAN_CHOICE_RULES, WHEN_YOU_CRITIQUE_HEADING,
+    WIDGET_CRITERION, WIDGET_UNIT,
 };
 use common::repo::repo_text;
 use rigger::conductor::TYPE_UNIT_PROPOSED;
@@ -253,16 +253,17 @@ fn spec_line(root: &Path) -> String {
 
 /// The task each round's adversary and adjudicator must be served over `root`'s scaffolded
 /// workflow after the reject line `reject`, each with the agent file its persona comes from: the
-/// [`spec_line`], the framing, the unit list, its widget line stating its round's `choices`, and
-/// the verdict paragraph, the re-plan round led by the reject and the adversary's closed by its
+/// [`spec_line`], the framing, the unit list, its widget line stating its round's `choices`, the
+/// verdict paragraph and the way to raise a question about [`SPEC`], the re-plan round led by the reject and the adversary's closed by its
 /// findings protocol, and nothing else.
 fn expected_tasks(root: &Path, reject: &str, choices: [&str; 2]) -> [(&'static str, String); 4] {
     let [first_round, second_round] = choices.map(|choices| critique_prompt_stating(root, choices));
     let spec = spec_line(root);
-    let first_round = format!("{spec}{first_round}");
+    let ask = question_ask_about(SPEC);
+    let first_round = format!("{spec}{first_round}{ask}");
     let second_round = format!(
         "{spec}{DAG_PRIOR_REJECT_HEADER}{reject}\n\nThe planner has since revised the DAG; re-review it \
-         below.\n\n{second_round}"
+         below.\n\n{second_round}{ask}"
     );
     [
         (
@@ -539,7 +540,8 @@ fn each_round_is_served_the_choices_the_planner_stated_and_a_later_run_refolds_t
             ["plan-critique/adjudicator#2", "plan-critique/adversary#2"],
             "{given}: a later run enters the third round and no planner re-plans it"
         );
-        let resumed = framed(&critique_prompt_stating(root, choices[1]));
+        let critique = critique_prompt_stating(root, choices[1]);
+        let resumed = framed(&format!("{critique}{}", question_ask_about(SPEC)));
         let (_, task) = served("plan-critique/adjudicator#2");
         assert_eq!(
             task.get(task.len().saturating_sub(resumed.len())..),

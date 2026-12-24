@@ -357,7 +357,7 @@ impl RunCtx<'_> {
                 &prior_reason,
                 self.re_plan_proposed(plan_name, attempts)?,
             );
-            let prompt = format!("{}{critique}", self.spec_line(dir));
+            let prompt = format!("{}{critique}{}", self.spec_line(dir), self.question_ask());
             // TIER 2: the adversary reviews the DAG and emits its findings to the graph
             // (the review_protocol), so the adjudicator - grounding after it - reads them.
             // `None`: like `run_fan_out_review_loop`, this gate reviews in a throwaway

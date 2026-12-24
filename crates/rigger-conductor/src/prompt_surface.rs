@@ -1,6 +1,6 @@
 //! The conductor's and the canary's prompt texts (spec 121, criterion 16), each one `pub const`
-//! whose doc comment opens with its class: the decision and finding protocols, the planner's
-//! refine protocol, the models the session host offers, the adjudicator's verdict contract, the
+//! whose doc comment opens with its class: the decision and finding protocols, how to raise a
+//! question about the run's spec, the planner's refine protocol, the models the session host offers, the adjudicator's verdict contract, the
 //! retry, review-round and gate-evidence blocks, the grounding sections and their elision notes,
 //! the DAG critique and re-plan prompts, and the canary's review and adjudicator prompts. A
 //! renderer in `conductor.rs` or `canary_store.rs` formats from these through `fill` wherever a
@@ -248,6 +248,21 @@ pub const GRAPH_AROUND_EACH: &str = "`rigger graph --around <file>` on each of: 
 /// works; printed once in each agent's first task text, right before [`TASK_BLOCK`] where the text
 /// has one, else as its first line, and never in a run started with no spec.
 pub const SPEC_LINE: &str = "SPEC: {path}\n";
+
+/// CONTRACT: how an agent raises a question about the run's spec (spec 201), the `rigger_emit`
+/// call and the `DecisionMade` JSON shape the emit guard takes as a question, `{spec}` holding
+/// the spec's path as a JSON string; printed once in each agent's first task text, and never in a
+/// run started with no spec.
+pub const QUESTION_ASK: &str = "\n\nRaise a question about this spec by calling the rigger_emit \
+     tool with type \"DecisionMade\" and data:\n{\"id\":\"<new-short-id>\",\"summary\":\"<the \
+     question, one line>\",\"question\":{\"spec\":{spec},\"quote\":\"<the words of the spec it is \
+     about>\",\"choices\":[{\"choice\":\"<one choice>\",\"leads_to\":\"<what it leads \
+     to>\"},{\"choice\":\"<another choice>\",\"leads_to\":\"<what that one leads \
+     to>\"}],\"recommends\":\"<one choice>\"}}\nA question is not a finding and holds no work. It \
+     needs every part shown, with at least one choice; `recommends` is spelled as the `choice` it \
+     recommends is; and it carries no `governs`, `supersedes` or `owed`. Where the spec says \
+     nothing on a point, quote the nearest words and say in the summary that the spec is silent \
+     there.";
 
 /// FRAMING: the unit's task block, its `{name}` and its criterion `{criterion}` verbatim, printed
 /// only for a non-producer stage that owns a criterion.
@@ -647,6 +662,7 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
         "conductor::notes_block" => [RUN_NOTES_HEADER, RUN_NOTES_CLOSING],
         "conductor::RefusedRecord::task" => [REFUSED_RECORD_NOTE],
         "conductor::RunCtx::spec_line" => [SPEC_LINE],
+        "conductor::RunCtx::question_ask" => [QUESTION_ASK],
         "conductor::task_block" => [TASK_BLOCK],
         "conductor::PriorFailure::block" => [
             PRIOR_HALTED,
@@ -886,6 +902,7 @@ mod tests {
         ("ROUND_REQUIRED_NONE", "FRAMING"),
         ("RUN_NOTES_CLOSING", "FRAMING"),
         ("RUN_NOTES_HEADER", "FRAMING"),
+        ("QUESTION_ASK", "CONTRACT"),
         ("SPEC_LINE", "FRAMING"),
         ("TASK_BLOCK", "FRAMING"),
         ("UPHELD_NOTES", "FRAMING"),

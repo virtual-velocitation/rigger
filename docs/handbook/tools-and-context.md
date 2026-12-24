@@ -65,7 +65,7 @@ A record's id belongs to the unit and role that recorded it, because the graph k
 
 Only the operator writes the ledger of what is owed. An agent's emit that is a decision carrying `owed`, reuses an open obligation's id, or is a decision naming one in `supersedes` is refused before the id check, naming the key it met; the agent records what it found as a decision or finding of its own under a fresh id.
 
-A doubt about a spec is raised as a question, the same way by every agent of a run and by you at the terminal, whether or not a run is live: a `DecisionMade` carrying `question`.
+A doubt about a spec is raised as a question, the same way by every agent of a run and by you at the terminal, whether or not a run is live: a `DecisionMade` carrying `question`. A run started from a spec shows each of its agents that call in the task it starts them with, the spec's path filled in; a run started with no spec shows none.
 
 ```
 rigger emit DecisionMade '{"id": "q-hold", "summary": "Does an open question stop the piece?",
