@@ -2202,10 +2202,11 @@ mod tests {
 
     // --- Signal 9 (beyond the skill's five): an open question about the run's spec ---
 
-    /// AN "I DON'T KNOW" IS NEWS (spec 201): a streaming watch prints an open question once, and
-    /// again for each "I don't know" said to it, that line naming who said it.
+    /// WHAT CHANGES ON A QUESTION IS NEWS (spec 201): a streaming watch prints an open question
+    /// once, again for each "I don't know" said to it, that line naming who said it, and again when
+    /// it is restated, with its new words.
     #[test]
-    fn a_streaming_watch_prints_an_open_question_again_for_each_i_dont_know() {
+    fn a_streaming_watch_prints_an_open_question_again_for_each_i_dont_know_and_restatement() {
         use crate::contextgraph::TYPE_DECISION_MADE;
         use crate::questions::{one_line, open};
         use crate::test_support::{asking_about, ev_value, not_knowing};
@@ -2215,16 +2216,21 @@ mod tests {
         )];
         let mut dedup = Dedup::new();
         let no_heartbeats = BTreeMap::new();
-        // (the "I don't know" said before the poll, whether the poll prints the question)
+        let unsure = |id: &str| Some(not_knowing(id, "q-1"));
+        let mut restated = asking_about("q-1", "specs/x.md");
+        restated["summary"] = serde_json::json!("wait longer?");
+        // (the record made before the poll, whether the poll prints the question)
         let polls = [
             (None, true),
             (None, false),
-            (Some("a-1"), true),
+            (unsure("a-1"), true),
             (None, false),
-            (Some("a-2"), true),
+            (Some(restated), true),
+            (None, false),
+            (unsure("a-2"), true),
         ];
-        for (n, (said, prints)) in polls.into_iter().enumerate() {
-            log.extend(said.map(|id| ev_value(TYPE_DECISION_MADE, not_knowing(id, "q-1"))));
+        for (n, (recorded, prints)) in polls.into_iter().enumerate() {
+            log.extend(recorded.map(|payload| ev_value(TYPE_DECISION_MADE, payload)));
             let questions = open(&log);
             let printed = dedup.step(detect(&WatchInputs {
                 questions: &questions,
@@ -2237,8 +2243,8 @@ mod tests {
     }
 
     /// WATCH RAISES EVERY OPEN QUESTION (spec 201): each question given raises one `QuestionOpen`,
-    /// its id the subject, magnitude 0 and the question on one line the detail, whatever its age,
-    /// the age bound declared or not and the run finished or not, after every other signal and by
+    /// its id the subject, its magnitude how often it was restated or answered "I don't know", 0
+    /// here, and the question on one line the detail, whatever its age, the age bound declared or not and the run finished or not, after every other signal and by
     /// id.
     #[test]
     fn each_open_question_raises_one_line_after_every_overdue_obligation_and_never_overdue() {

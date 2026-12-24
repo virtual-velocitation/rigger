@@ -7187,6 +7187,11 @@ fn every_unit_prompt_leads_with_its_name_and_verbatim_criterion() {
         review.starts_with(header) && review.contains(verbatim),
         "a review prompt must carry the unit's task block; prompt was:\n{review}"
     );
+    // With no gate evidence and no packet between them, a blank line parts the findings protocol
+    // from the text before it.
+    let base = ctx.review_base_prompt(&unit, "", "").unwrap();
+    let protocol = review_protocol("lens", false);
+    assert_eq!(review, format!("{base}\n\n{protocol}"));
 
     // (d) The producer/planner gets no task block.
     let plan = ctx.build_prompt(&planner, "", "").unwrap();

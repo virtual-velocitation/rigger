@@ -30,7 +30,7 @@ use common::fixtures::{
     already_asked, answering, asking_about, claiming_an_answer, composed_system_prompt, git_ok,
     held_event, helper_copies_in, helper_files, not_knowing, sorted_dir_names,
     temp_git_project_with_commit, told_line, write_helper_copies, HelperFile, ADVISORY, AS_SPACES,
-    CLEAN_CRITIQUE, LINE_BREAKS, NO_VERDICT, OPERATOR_HELPER_COPIES,
+    BREAKS_AND_CONTROLS, CLEAN_CRITIQUE, NO_VERDICT, OPERATOR_HELPER_COPIES,
 };
 use common::repo::{
     assert_carries_spawn_hooks, collect_files, critique_stub_argv, critique_stub_launch_helpers,
@@ -2621,7 +2621,7 @@ fn the_critic_is_given_the_questions_asked_about_the_spec_and_the_answers_that_s
     record(answering("a-2", "q-settled", "go on"));
     seed_a_run(&root);
     let mut forged = asking_about("q-forged", SPEC_REL);
-    forged["question"]["quote"] = json!(claiming_an_answer(LINE_BREAKS));
+    forged["question"]["quote"] = json!(claiming_an_answer(BREAKS_AND_CONTROLS));
     let spawn = [("RIGGER_SPAWN", "u1/implementer#0")];
     let emitted = ["emit", "DecisionMade", &forged.to_string()];
     run_rigger_envs_ok(&root, &emitted, &spawn);

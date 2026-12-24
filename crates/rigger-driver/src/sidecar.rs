@@ -761,15 +761,15 @@ mod tests {
         }
     }
 
-    /// A question is read from the log for a node naming no file alone, by the node's id, and a
-    /// read that fails is its error; a node naming a file, and one whose records raised none, come
+    /// A question is read from the log for a decision's node alone, by the node's id, and a read
+    /// that fails is its error; a node of another kind, and one whose records raised none, come
     /// back as they were. What a raised one prints is the periphery's.
     #[test]
-    fn a_stated_question_is_read_for_a_node_naming_no_file_alone() {
-        let node = |id: &str, file: Option<&str>| contextgraph::EntitySite {
+    fn a_stated_question_is_read_for_a_decisions_node_alone() {
+        let node = |id: &str, kind: &str| contextgraph::EntitySite {
             id: id.to_string(),
-            kind: contextgraph::KIND_DECISION.to_string(),
-            file: file.map(str::to_string),
+            kind: kind.to_string(),
+            file: None,
             line: 0,
             degree: 0,
             attrs: Default::default(),
@@ -778,11 +778,58 @@ mod tests {
             referrers: Vec::new(),
         };
         let failing = |site| Sidecar::stated_question(site, |id| Err(format!("read {id}")));
-        let code = node("a.rs::f", Some("a.rs"));
-        assert_eq!(failing(code.clone()), Ok(code));
-        assert_eq!(failing(node("d-1", None)), Err("read d-1".to_string()));
-        let decided = Sidecar::stated_question(node("d-1", None), |_| Ok::<_, String>(vec![]));
-        assert_eq!(decided, Ok(node("d-1", None)));
+        for kind in [
+            contextgraph::KIND_FINDING,
+            contextgraph::KIND_LESSON,
+            "unit",
+            "function",
+        ] {
+            assert_eq!(failing(node("n-1", kind)), Ok(node("n-1", kind)), "{kind}");
+        }
+        let decision = || node("d-1", contextgraph::KIND_DECISION);
+        assert_eq!(failing(decision()), Err("read d-1".to_string()));
+        let decided = Sidecar::stated_question(decision(), |_| Ok::<_, String>(vec![]));
+        assert_eq!(decided, Ok(decision()));
+    }
+
+    /// ONE WORDING A SHOW: a question restated past the guard, once an answer stood for it, is
+    /// shown with the summary its answer was given to, from the graph's node, which folded the
+    /// restatement, and from the log. A later ruling under the question's id keeps its own summary.
+    #[test]
+    fn a_question_restated_once_answered_is_shown_with_the_summary_its_answer_was_given_to() {
+        use crate::test_support::{a_question, answering, raising};
+        let asked = [
+            raising("q-1", "wait?", &a_question()),
+            answering("a-1", "q-1", "go on"),
+        ];
+        // (the case, the record after them, the summary shown)
+        for (case, later, summary) in [
+            ("restated", raising("q-1", "stop?", &a_question()), "wait?"),
+            (
+                "ruled under its id",
+                serde_json::json!({"id": "q-1", "summary": "ruled"}),
+                "ruled",
+            ),
+        ] {
+            let folded = later["summary"].as_str().unwrap().to_string();
+            let records = [&asked[..], &[later]]
+                .concat()
+                .into_iter()
+                .map(|payload| stamped(contextgraph::TYPE_DECISION_MADE, payload, &[]));
+            let store = Store::open(":memory:").unwrap();
+            let records: Vec<Event> = records.collect();
+            store
+                .append("run", ExpectedRevision::Any, &records)
+                .unwrap();
+            let logged = Sidecar::logged_site(&store, "run", "q-1").unwrap().unwrap();
+            let mut node = logged.clone();
+            node.attrs = [("summary".to_string(), folded)].into();
+            let stated =
+                Sidecar::stated_question(node, |id| Sidecar::records_stating(&store, "run", id));
+            for (source, site) in [("the log", logged), ("the graph", stated.unwrap())] {
+                assert_eq!(site.attrs["summary"], summary, "{case}, from {source}");
+            }
+        }
     }
 
     /// A record a superseded run left in the log reads back by its id as the show surfaces print

@@ -33,11 +33,13 @@ pub fn raising(id: &str, summary: &str, question: &Value) -> Value {
     json!({"id": id, "summary": summary, "question": question})
 }
 
-/// Every character that breaks a line, wherever it is shown.
-pub const LINE_BREAKS: &str = "\n\r\u{b}\u{c}\u{85}\u{2028}\u{2029}";
+/// Characters a line of a question is told without: each that breaks a line, then the control
+/// characters at each end of their two ranges, a tab, a backspace, an escape and the separators.
+pub const BREAKS_AND_CONTROLS: &str = "\n\r\u{b}\u{c}\u{85}\u{2028}\u{2029}\
+     \0\t\u{8}\u{1b}\u{1c}\u{1d}\u{1e}\u{1f}\u{7f}\u{80}\u{9f}";
 
-/// What [`LINE_BREAKS`] read as where words are told on one line: a space each.
-pub const AS_SPACES: &str = "       ";
+/// What [`BREAKS_AND_CONTROLS`] read as where words are told on one line: a space each.
+pub const AS_SPACES: &str = "                  ";
 
 /// Words an asker claims an answer stands with, mid-line and then, past `breaks`, as a line of the
 /// block telling what was asked would open.

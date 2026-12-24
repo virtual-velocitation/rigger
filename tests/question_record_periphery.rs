@@ -29,7 +29,7 @@ use common::cli::{
 };
 use common::fixtures::{
     a_question, answer_held_id_rows, answer_rows, answering, asking_about, held_id_rows, named,
-    not_knowing, question_rows, raising, ANSWER_ID, AS_SPACES, LINE_BREAKS, QUESTION_ID,
+    not_knowing, question_rows, raising, ANSWER_ID, AS_SPACES, BREAKS_AND_CONTROLS, QUESTION_ID,
 };
 use common::mcp::{peer_listing, peer_surfaces, McpSession};
 use rigger_domain::prompt_surface::{fill, ANSWER_REFUSED_SPAWN, QUESTION_REFUSED_ANSWERED};
@@ -728,7 +728,7 @@ fn an_answered_question_leaves_every_list_and_an_i_dont_know_shows_in_each() {
     let ask = |id: &str| answer(asking_about(id, "specs/x.md"));
     let ask_broken = |id: &str| {
         let mut question = asking_about(id, "specs/x.md");
-        question["question"]["quote"] = json!(format!("holds{LINE_BREAKS}no work"));
+        question["question"]["quote"] = json!(format!("holds{BREAKS_AND_CONTROLS}no work"));
         answer(question);
     };
     // (the case, the step taken, the ids left open, each with the "I don't know"s said to it)

@@ -349,6 +349,24 @@ mod tests {
         );
     }
 
+    /// A RECORD IS A JSON OBJECT: the emit guard refuses a payload that is any other value, an
+    /// array the fold would read by position included, since no by-id read finds the id in one. So
+    /// it refuses it for a type the fold never reads, and lands an object as before.
+    #[test]
+    fn an_emit_whose_payload_is_no_json_object_is_refused() {
+        let log = crate::test_support::HandBuiltLog::new("run", vec![]);
+        for type_ in [TYPE_DECISION_MADE, "UnitProposed"] {
+            let judged = |payload: &str| {
+                check_emit(&log, "run", &Event::new(type_, payload.as_bytes().to_vec()))
+            };
+            for payload in [r#"["d-1","an array"]"#, "null", "7", r#""d-1""#] {
+                let refusal = format!("refusing to emit: {type_} payload: not a JSON object");
+                assert_eq!(judged(payload), Err(refusal), "{type_} of {payload}");
+            }
+            assert_eq!(judged(r#"{"id":"d-1","summary":"s"}"#), Ok(()), "{type_}");
+        }
+    }
+
     /// The emit guard refuses a lesson or finding naming no location - an empty `about` and no
     /// `file` - in words naming `about`, and passes one naming either; a decision, judged by its
     /// own shape only, passes without one (op-105-every-finding-reaches-the-graph).

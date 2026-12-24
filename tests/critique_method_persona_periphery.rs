@@ -55,9 +55,9 @@ use common::fixtures::{
     critique_method_by_persona, critique_reject, dag_critique_prompt_stating, markdown_section,
     not_knowing, payloads_of_type, persona, physical, plan_protocol_text, policy_counts,
     question_ask_about, read_text, scaffolded_operator_layer, served_task, shown_as_asked,
-    stand_in_launches, told_line, DAG_DISJOINT_OVERLAP, DAG_PRIOR_REJECT_HEADER, LINE_BREAKS,
-    NO_CHOICE_STATED, RECORD_EACH_LAUNCH, REPLAN_CHOICE_RULES, WHEN_YOU_CRITIQUE_HEADING,
-    WIDGET_CRITERION, WIDGET_UNIT,
+    stand_in_launches, told_line, BREAKS_AND_CONTROLS, DAG_DISJOINT_OVERLAP,
+    DAG_PRIOR_REJECT_HEADER, NO_CHOICE_STATED, RECORD_EACH_LAUNCH, REPLAN_CHOICE_RULES,
+    WHEN_YOU_CRITIQUE_HEADING, WIDGET_CRITERION, WIDGET_UNIT,
 };
 use common::repo::repo_text;
 use rigger::conductor::TYPE_UNIT_PROPOSED;
@@ -431,7 +431,7 @@ fn rigger_init_writes_each_critiquing_persona_its_method_under_the_critique_sect
 fn each_gate_spawn_is_served_its_own_persona_then_only_the_framing_and_its_contracts() {
     // (given, what it does to the project, the questions asked about the spec before the run,
     // the words of the answer then standing for them, as they were written)
-    let broken = format!("neither:{LINE_BREAKS}split it");
+    let broken = format!("neither:{BREAKS_AND_CONTROLS}split it");
     let givens: [(&str, Arrange, &[&str], Option<&str>); 4] = [
         ("the personas rigger init wrote", |_| {}, &[], None),
         (
@@ -478,7 +478,7 @@ fn each_gate_spawn_is_served_its_own_persona_then_only_the_framing_and_its_contr
                 lines.iter().map(|line| told_line(line, None)).collect()
             }
             Some(says) => {
-                let stands = says.replace(|c| LINE_BREAKS.contains(c), " ");
+                let stands = says.replace(|c| BREAKS_AND_CONTROLS.contains(c), " ");
                 let settled: Vec<_> = asked.iter().map(|id| (*id, Some(&*stands))).collect();
                 told_lines(root, &settled)
             }
