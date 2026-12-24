@@ -18,16 +18,16 @@
 //! [`Disposition::Rejected`](rigger_domain::agent::Disposition::Rejected), the host closed `fault`)
 //! is the conductor's fault, never the API's: the decorator holds the run for the orchestrator on
 //! it ([`crate::run_store::hold_on_a_fault`], naming the spawn and its unit on the fault's first
-//! line, its prompt's size and the refusal after), for a person when the same refusal recurs
-//! after a release, and parks the spawn, recording nothing, so the drive ends with no attempt
+//! line, the size of the prompt the conductor gave it and the refusal after), for a person when the
+//! same refusal recurs after a release, and parks the spawn, recording nothing, so the drive ends with no attempt
 //! charged and no lesson, every later spawn of the drive parks on that hold too, and `rigger
 //! release` continues the run.
 //! A hold it cannot write leaves the refusal to its spawn site.
 //!
 //! Four errors reach the conductor unchanged, held or not: one carrying a conductor marker, a store
 //! fault ([`STORE_FAULT_MARKER`](rigger_domain::agent::STORE_FAULT_MARKER): a store read that
-//! failed before the launch, the host's or this decorator's own hold read), one for a spawn the
-//! current run's slice has ended, and the next error of a spawn id that has relaunched
+//! failed before the launch, the inner driver's or this decorator's own hold read), one for a spawn
+//! the current run's slice has ended, and the next error of a spawn id that has relaunched
 //! [`RELAUNCH_BOUND`] times with no non-error outcome between. An unclassed or
 //! fault-class error on an unheld run reaches it too, unless the host marked it interrupted, its
 //! spawn site deciding what follows.

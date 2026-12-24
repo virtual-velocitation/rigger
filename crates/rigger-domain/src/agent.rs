@@ -449,10 +449,10 @@ pub const INTERRUPTED_MARKER: &str = "\u{1}rigger:launch-interrupted\u{1}";
 
 /// Sentinel heading the [`Error`] of a store read that failed before a spawn launched
 /// ([`store_fault`]): an infra fault, never the outcome of a launched spawn. The host marks it
-/// once at its spawn boundary and the held-run decorator marks its own hold read, so the
-/// decorator records no result for it (a restart relaunches the spawn) and the conflict resolver
-/// retries it as an infra crash instead of spending a round. It crosses the `AgentDriver` interface
-/// inside the spawn's error, in the [`PARKED_MARKER`] control-character idiom;
+/// once at its spawn boundary and each decorator over it marks its own read, so the
+/// held-run decorator records no result for it (a restart relaunches the spawn) and the conflict
+/// resolver retries it as an infra crash instead of spending a round. It crosses the `AgentDriver`
+/// interface inside the spawn's error, in the [`PARKED_MARKER`] control-character idiom;
 /// [`strip_failure_marker`] drops it before the text reaches an agent's prompt or the operator.
 pub const STORE_FAULT_MARKER: &str = "\u{1}rigger:store-fault\u{1}";
 
