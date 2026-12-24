@@ -761,11 +761,12 @@ fn an_answered_question_leaves_every_list_and_an_i_dont_know_shows_in_each() {
     }
 }
 
-/// Given an open question and one answered, each restated since it was first asked, when the
-/// operator records a decision, a lesson or a finding under the first one's id and under the
-/// answer's, summarized as both questions first were, then each lands, a show of the id prints that
-/// record's summary and the question whole as it read, and `rigger owed` still lists the first
-/// question alone.
+/// Given an open question and one answered, each restated since it was first asked, and the answer
+/// summarized as both questions first were, then a show of the answer prints that summary, its own.
+/// When the operator records a decision, a lesson or a finding under the first one's id and under
+/// the answer's, summarized so too, then each lands, a show of the id prints that record's summary
+/// and the question whole as it read, and `rigger owed` still lists the first question alone. Once
+/// `rigger reset --runs` has run in a later run, each show prints the same.
 #[test]
 fn a_later_record_under_a_questions_or_an_answers_id_leaves_the_question_as_it_was() {
     for (type_, holder, _) in held_id_rows() {
@@ -776,20 +777,33 @@ fn a_later_record_under_a_questions_or_an_answers_id_leaves_the_question_as_it_w
             emit_decision(root, &raising(id, first, &a_question()));
             emit_decision(root, &quoting(id, "holds no work"));
         }
-        emit_decision(root, &answering("a-1", "q-settled", "go on"));
+        let mut answer = answering("a-1", "q-settled", "go on");
+        answer["summary"] = json!(first);
+        emit_decision(root, &answer);
         let lines = question_lines(root, &["q-open", "q-settled"]);
-        for (id, line) in [("q-open", &lines[0]), ("a-1", &lines[1])] {
-            let mut later = holder.clone();
-            later["id"] = json!(id);
-            emit(root, type_, &later.to_string());
+        let answered = expected_site("a-1", Some(first), &lines[1], None);
+        assert_eq!(shown(root, "a-1"), answered, "the answer itself");
+        let later = [("q-open", &lines[0]), ("a-1", &lines[1])];
+        let reads_as_recorded = |id: &str, line: &str, when: &str| {
             let (_, site, _) = shown(root, id);
             assert_eq!(
                 (&site["summary"], &site["question"]),
                 (&holder["summary"], &json!(line)),
-                "a {type_} under {id}"
+                "a {type_} under {id}, {when}"
             );
+        };
+        for (id, line) in later {
+            let mut record = holder.clone();
+            record["id"] = json!(id);
+            emit(root, type_, &record.to_string());
+            reads_as_recorded(id, line, "as it lands");
         }
         assert_eq!(owed_questions(root), lines[..1], "{type_}");
+        start_run(root, "r1", SPEC);
+        run_rigger_ok(root, &["reset", "--runs"]);
+        for (id, line) in later {
+            reads_as_recorded(id, line, "after the reset");
+        }
     }
 }
 
