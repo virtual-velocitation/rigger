@@ -505,7 +505,9 @@ fn an_answered_question_keeps_its_words_with_no_run_and_from_an_earlier_run() {
         let before = reads();
         assert_eq!(before.0, expected_show("q-1", &line, None), "{case}");
 
-        let reworded = quoting("q-1", "third words").to_string();
+        let mut reworded = quoting("q-1", "third words");
+        reworded["summary"] = json!("stop?");
+        let reworded = reworded.to_string();
         let refusal = fill(QUESTION_REFUSED_ANSWERED, &[("id", "q-1")]);
         assert_eq!(
             run_rigger_envs(root, &["emit", "DecisionMade", &reworded], &[]),
