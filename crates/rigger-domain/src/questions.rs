@@ -27,8 +27,8 @@ use crate::prompt_surface::{
     debug_escaped, fill, ANSWER_LINE, ANSWER_REFUSED_HELD, ANSWER_REFUSED_LACKS,
     ANSWER_REFUSED_NO_QUESTION, ANSWER_REFUSED_RULES, ANSWER_REFUSED_SPAWN, ANSWER_REPLACED,
     ANSWER_UNKNOWN_LINE, QUESTION_CHOICE, QUESTION_LINE, QUESTION_NO_NAME, QUESTION_OWED_LINE,
-    QUESTION_PIECE, QUESTION_REFUSED_HELD, QUESTION_REFUSED_LACKS, QUESTION_REFUSED_REPLACES,
-    QUESTION_REFUSED_RULES,
+    QUESTION_PIECE, QUESTION_REFUSED_ANSWERED, QUESTION_REFUSED_HELD, QUESTION_REFUSED_LACKS,
+    QUESTION_REFUSED_REPLACES, QUESTION_REFUSED_RULES,
 };
 use crate::run::current_run_start;
 use crate::spawn::{spawn_role, unit_of, META_SPAWN};
@@ -89,19 +89,22 @@ impl Asked {
 /// THE FOLD of what was asked and answered: every question `events` holds, settled ones included,
 /// once per id, in the order each id was first asked. `events` is any read holding every
 /// `DecisionMade` in log order. A question restated under its id takes the newest summary and
-/// `question` and keeps its first record's asker, piece and time, and its answers, so one restated
-/// after it was settled stays settled; a later record of that id without `question` drops nothing,
-/// and neither does one whose `supersedes` names it. An answer joins the question it names, when
-/// that was asked before it.
+/// `question` and keeps its first record's asker, piece and time, and its answers. Once an answer
+/// stands ([`Asked::standing`]) a restatement changes nothing, so the question reads with the words
+/// that answer was given to: the emit guard refuses one, and this passes over one that reached the
+/// log another way. A later record of that id without `question` drops nothing, and neither does
+/// one whose `supersedes` names it. An answer joins the question it names, when that was asked
+/// before it.
 pub fn asked(events: &[Event]) -> Vec<Asked> {
     let mut asked: Vec<Asked> = Vec::new();
     for (event, payload) in events.iter().filter_map(|e| Some((e, payload(e)?))) {
         if let Some(next) = read_question(event, &payload) {
             match asked.iter_mut().find(|first| first.id == next.id) {
-                Some(first) => {
+                Some(first) if first.standing().is_none() => {
                     first.summary = next.summary;
                     first.question = next.question;
                 }
+                Some(_) => {}
                 None => asked.push(next),
             }
         } else if let Some((question, answer)) = read_answer(event, &payload) {
@@ -244,18 +247,19 @@ pub fn owed_line(asked: &Asked, now: SystemTime) -> String {
 /// one carrying both as a question, and passes every other record. `held` reads the decisions,
 /// lessons and findings the log holds under an id, and is called only for a record whose own shape
 /// passes. `run` is the one read of the run `check_emit` makes for a stamped emit, `None` for the
-/// operator's.
+/// operator's. `decisions` reads every `DecisionMade` of the log, and is called only for a question
+/// the operator restates.
 pub fn refuse_emit(
     event: &Event,
     run: Option<&[Event]>,
     held: impl Fn(&str) -> Result<Vec<Event>, String>,
-    _decisions: impl Fn() -> Result<Vec<Event>, String>,
+    decisions: impl Fn() -> Result<Vec<Event>, String>,
 ) -> Result<(), String> {
     let Some(payload) = payload(event) else {
         return Ok(());
     };
     match (carried(&payload, "question"), carried(&payload, "answer")) {
-        (Some(question), _) => refuse_a_question(&payload, question, run, held),
+        (Some(question), _) => refuse_a_question(&payload, question, run, held, decisions),
         (None, Some(answer)) => refuse_an_answer(event, &payload, answer, held),
         (None, None) => Ok(()),
     }
@@ -267,12 +271,15 @@ pub fn refuse_emit(
 /// ([`QUESTION_REFUSED_RULES`]); then one whose id a record that is no question holds, whichever run
 /// recorded it, since the two would read as one ([`QUESTION_REFUSED_HELD`]); then, given `run`, one
 /// whose id a question recorded before the run's start holds, since [`asked`] would restate that
-/// one ([`QUESTION_REFUSED_REPLACES`]), which the operator may do to any question.
+/// one ([`QUESTION_REFUSED_REPLACES`]), which the operator may do to any open question; then one
+/// restating a question an answer stands for, since that answer was given to the words the question
+/// has ([`QUESTION_REFUSED_ANSWERED`]).
 fn refuse_a_question(
     payload: &Value,
     question: &Value,
     run: Option<&[Event]>,
     held: impl Fn(&str) -> Result<Vec<Event>, String>,
+    decisions: impl Fn() -> Result<Vec<Event>, String>,
 ) -> Result<(), String> {
     let shown = shown_id(payload);
     let refused =
@@ -294,6 +301,16 @@ fn refuse_a_question(
     let start = run.and_then(current_run_start);
     if start.is_some_and(|start| holders.iter().any(|q| q.position < start.position)) {
         return Err(fill(QUESTION_REFUSED_REPLACES, &[("id", &shown)]));
+    }
+    if holders.is_empty() {
+        return Ok(());
+    }
+    let asked = match run {
+        Some(events) => asked(events),
+        None => asked(&decisions()?),
+    };
+    if asked.iter().any(|q| q.id == id && q.standing().is_some()) {
+        return Err(fill(QUESTION_REFUSED_ANSWERED, &[("id", &shown)]));
     }
     Ok(())
 }
@@ -817,7 +834,8 @@ mod tests {
     /// are a choice or the answerer's own, and settles no other; an "I don't know" is kept with
     /// who said it and when, settles nothing and replaces nothing; and a record that reached the
     /// log stamped by a run's spawn, that is no whole answer, or that answers before its question
-    /// was asked, is no answer. A question restated once answered, past the guard, stays settled.
+    /// was asked, is no answer. A question restated once answered, past the guard, stays settled
+    /// and keeps the words its answer was given to.
     #[test]
     fn the_latest_answer_that_says_something_stands_and_an_unknown_settles_nothing() {
         let says = |id: &str, words: &str| (answering(id, QUESTION_ID, words), None);
@@ -915,7 +933,7 @@ mod tests {
                 None,
             ),
             (
-                "a question restated once answered",
+                "a question restated once answered, past the guard",
                 vec![says("a-1", "wait"), restated],
                 vec![answer("a-1", Some("wait"), nameless, 2)],
                 Some("a-1"),
@@ -942,6 +960,7 @@ mod tests {
             let read = asked(&log);
             let question = read.iter().find(|q| q.id == QUESTION_ID).expect("asked");
             assert_eq!(question.answers, answers, "{case}");
+            assert_eq!(question.summary, "wait?", "{case}");
             assert_eq!(question.standing().map(|a| a.id.as_str()), stands, "{case}");
             let is_open = open(&log).iter().any(|q| q.id == QUESTION_ID);
             assert_eq!(is_open, stands.is_none(), "{case}: whether it is open");

@@ -260,7 +260,8 @@ fn a_question_raised_by_the_rigger_emit_tool_reads_the_bound_spawn_as_who_asked(
 
 /// Given a question an earlier run raised, when a spawn of a later run raises another under the
 /// same id, then it is refused and the earlier question still reads as it did; under an id of its
-/// own it lands.
+/// own it lands. Once the operator has answered the earlier one in the later run, when the operator
+/// restates it, then that is refused too.
 #[test]
 fn a_later_runs_question_never_replaces_an_earlier_runs() {
     let dir = temp_store_project();
@@ -290,6 +291,21 @@ fn a_later_runs_question_never_replaces_an_earlier_runs() {
         "the earlier question is untouched"
     );
     assert!(raise("q-2", "the second").2, "its own id lands it");
+
+    let answer = answering("a-1", "q-1", "go on").to_string();
+    emit(root, "DecisionMade", &answer);
+    let before = shown(root, "q-1");
+    let data = raising("q-1", "the third", &a_question()).to_string();
+    let restated = run_rigger_envs(root, &["emit", "DecisionMade", &data], &[]);
+    let refusal = "rigger: rigger_emit: refusing to emit DecisionMade \"q-1\": the question that \
+                   holds that id is answered, and its answer was given to the words it has. Raise \
+                   this question under a new id.\n";
+    assert_eq!(restated, (String::new(), refusal.to_string(), false));
+    assert_eq!(
+        shown(root, "q-1"),
+        before,
+        "the answered question reads as it did"
+    );
 }
 
 /// Given a decision governing a file, a lesson and a finding, recorded in the run or in an earlier

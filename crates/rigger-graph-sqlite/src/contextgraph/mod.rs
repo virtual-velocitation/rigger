@@ -176,15 +176,16 @@ pub fn check_fold_payload(type_: &str, data: &[u8]) -> Result<(), String> {
 /// then a decision whose `owed` is malformed or leaves a field empty, and a record a run's spawn
 /// wrote that writes the ledger of what is owed ([`rigger_domain::obligations::refuse_emit`]),
 /// then a question about a spec that lacks a part, rules something, takes the id of a decision,
-/// lesson or finding that is no question, or, from a run's spawn, takes an earlier run's
-/// question's id, and an answer to one that a run's spawn wrote, that lacks a part, rules
-/// something, takes the id of any record or names no question
+/// lesson or finding that is no question, restates a question an answer stands for, or, from a
+/// run's spawn, takes an earlier run's question's id, and an answer to one that a run's spawn
+/// wrote, that lacks a part, rules something, takes the id of any record or names no question
 /// ([`rigger_domain::questions::refuse_emit`]),
 /// then a record whose id another author's kept record holds ([`refuse_another_authors_id`]). A
 /// stamped emit of one of the three record types reads the run once ([`run::read::read_run`]),
 /// and the obligation, question and id steps all judge over that read. A question that is whole
-/// and rules nothing, stamped or not, also reads the records its id holds; an unstamped answer that
-/// is whole and rules nothing reads those of its own id and of the question's it names
+/// and rules nothing, stamped or not, also reads the records its id holds, and an unstamped one
+/// whose id a question holds then reads the run as well; an unstamped answer that is whole and
+/// rules nothing reads those of its own id and of the question's it names
 /// ([`EventStore::read_by_record_id`]). Any other emit reads nothing. The error reads "refusing to
 /// emit ..."; each surface prefixes its own name.
 #[cfg(any(feature = "store", not(feature = "core")))]
