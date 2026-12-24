@@ -9,8 +9,9 @@
 //! writes each critiquing persona its method under its critique section, that a run serves each
 //! spawn of the gate, byte for byte, that persona composed with the instruction layers as its
 //! system prompt and then only the task framing, the output contract and the way to raise a
-//! question about the run's spec (spec 201) as its task - the
-//! prompt's "rules in your persona" naming a persona the spawn really carries - and that a
+//! question about the run's spec (spec 201) as its task, closed by any question already asked
+//! about that spec, which the planner and its re-plan are shown too - the prompt's "rules in your
+//! persona" naming a persona the spawn really carries - and that a
 //! consumer's persona with no such section is kept across a re-run of the scaffolding verbs and
 //! still critiques over the same task. `rigger critique`'s task is held by
 //! `tests/spec_critique_periphery.rs`, which compares it to `spec_critique_prompt`, and that

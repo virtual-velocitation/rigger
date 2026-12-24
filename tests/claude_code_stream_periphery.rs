@@ -5067,11 +5067,11 @@ fn relaunch_cases() -> Vec<Relaunch> {
 /// then the `resume_task` when that launch carried it, as its record says
 /// (its session or the session it resumed is the one the spawn names), then the questions the spawn
 /// carries, recording only its answer,
-/// so no attempt is charged. Any other latest launch, or a prior run's, launches fresh, a relaunch
-/// with no `system/init` takes the fallback, sending the full prompt alone, which holds the
-/// questions already, and a hold sink the host cannot read or fold launches
-/// nothing: its error is marked a store fault and the spawn's scratch is kept, which a spawn that
-/// answers reclaims.
+/// so no attempt is charged. Any other latest launch, or a prior run's, launches as the spawn
+/// names: fresh, or resuming its session, sent the `resume_task` and then the questions. A
+/// `--resume` with no `system/init` takes the fallback, sent the prompt as it was handed, and a
+/// hold sink the host cannot read or fold launches nothing: its error is marked a store fault and
+/// the spawn's scratch is kept, which a spawn that answers reclaims.
 #[cfg(unix)]
 #[test]
 fn an_interrupted_launch_relaunches_its_session_as_its_close_decides() {
