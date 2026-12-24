@@ -23,13 +23,15 @@ use crate::common;
 use std::path::Path;
 
 use common::cli::{
-    emit, emit_folded_line, exported_state, graph_ok, printed_of_questions, question_line,
-    question_lines, read_run_events, run_rigger_envs, run_rigger_envs_ok, run_rigger_ok,
-    seed_run_events, state_of_questions, temp_store_project,
+    emit, emit_decision, emit_folded_line, exported_state, graph_ok, open_graph,
+    printed_of_questions, question_line, question_lines, read_run_events, run_rigger_envs,
+    run_rigger_envs_ok, run_rigger_ok, seed_run_events, start_run, state_of_questions,
+    temp_store_project,
 };
 use common::fixtures::{
-    a_question, answer_held_id_rows, answer_rows, answering, asking_about, held_id_rows, named,
-    not_knowing, question_rows, raising, ANSWER_ID, AS_SPACES, BREAKS_AND_CONTROLS, QUESTION_ID,
+    a_question, answer_held_id_rows, answer_rows, answering, asking_about, folds, held_id_rows,
+    named, not_knowing, question_rows, raising, ANSWER_ID, AS_SPACES, BREAKS_AND_CONTROLS,
+    QUESTION_ID,
 };
 use common::mcp::{peer_listing, peer_surfaces, McpSession};
 use rigger_domain::prompt_surface::{fill, ANSWER_REFUSED_SPAWN, QUESTION_REFUSED_ANSWERED};
@@ -38,65 +40,83 @@ use serde_json::{json, Value};
 /// The spawn every stamped question is raised by.
 const SPAWN: &str = "u1/implementer#0";
 
-/// Start run `run` on `root`'s log.
-fn start_run(root: &Path, run: &str) {
-    let started = json!({"run": run, "spec": "specs/x.md"}).to_string();
-    seed_run_events(root, &[("RunStarted", &started)]);
+/// The spec every run is started from.
+const SPEC: &str = "specs/x.md";
+
+/// What `rigger emit` prints of a record the guard refuses with `text`, and that it fails.
+fn refused(text: &str) -> (String, String, bool) {
+    (
+        String::new(),
+        format!("rigger: rigger_emit: {text}\n"),
+        false,
+    )
 }
 
-/// One writer of a question: its name, whether a run was started, and the environment it emits from.
-type Writer<'a> = (&'a str, bool, &'a [(&'a str, &'a str)]);
+/// What the `rigger_emit` tool answers for a record the guard refuses with `text`
+/// ([`raise_by_tool`]).
+fn refused_by_tool(text: &str) -> (Value, Value) {
+    (
+        Value::Null,
+        json!({"code": -32603, "message": format!("rigger_emit: {text}")}),
+    )
+}
+
+/// A `DecisionMade` on the log: its position, its payload and the spawn stamped on it.
+type Logged = (u64, Value, Option<String>);
+
+/// What a record the guard `answer`s is printed as at the terminal and leaves on a log that held no
+/// record of its own, whose first is now `log`'s: landed, the emitted line and exactly `payload` as
+/// `spawn` stamps it; refused, the guard's text and nothing.
+fn landed_or_refused(
+    answer: Result<(), String>,
+    log: &[Logged],
+    payload: Value,
+    spawn: Option<&str>,
+) -> ((String, String, bool), Vec<Logged>) {
+    let position = log.first().map_or(0, |(position, _, _)| *position);
+    match answer {
+        Ok(()) => {
+            let line = emit_folded_line("DecisionMade", position);
+            let landed = (position, payload, spawn.map(str::to_string));
+            ((line, String::new(), true), vec![landed])
+        }
+        Err(text) => (refused(&text), vec![]),
+    }
+}
+
+/// One writer of a question: its name, whether a run was started, and the spawn it emits as.
+type Writer<'a> = (&'a str, bool, Option<&'a str>);
 
 /// Given a project where no run was started, or one was, when the operator or a run's spawn runs
 /// `rigger emit DecisionMade` with each question row, then a row that lands prints the emitted
-/// line and leaves exactly its payload on the log; a row the guard refuses prints the guard's text
-/// on stderr, fails and leaves nothing.
+/// line and leaves exactly its payload on the log, stamped with the spawn that wrote it alone; a row
+/// the guard refuses prints the guard's text on stderr, fails and leaves nothing.
 #[test]
 fn rigger_emit_lands_a_whole_question_and_refuses_one_lacking_a_part_from_any_writer() {
     let writers: [Writer; 3] = [
-        ("the operator, no run", false, &[]),
-        ("the operator, in a run", true, &[]),
-        ("a spawn of the run", true, &[("RIGGER_SPAWN", SPAWN)]),
+        ("the operator, no run", false, None),
+        ("the operator, in a run", true, None),
+        ("a spawn of the run", true, Some(SPAWN)),
     ];
-    for (writer, started, envs) in writers {
+    for (writer, started, spawn) in writers {
+        let envs: Vec<(&str, &str)> = spawn.map(|id| ("RIGGER_SPAWN", id)).into_iter().collect();
         for (case, payload, answer) in question_rows() {
             let dir = temp_store_project();
             let root = dir.path();
             if started {
-                start_run(root, "r1");
+                start_run(root, "r1", SPEC);
             }
             let argv = ["emit", "DecisionMade", &payload.to_string()];
-            let observed = run_rigger_envs(root, &argv, envs);
+            let observed = run_rigger_envs(root, &argv, &envs);
             let log = logged_decisions(root);
-            let position = log.first().map_or(0, |(position, _, _)| *position);
-            let log: Vec<(u64, Value)> = (log.into_iter())
-                .map(|(position, data, _)| (position, data))
-                .collect();
-            let (printed, landed) = match answer {
-                Ok(()) => (
-                    (
-                        emit_folded_line("DecisionMade", position),
-                        String::new(),
-                        true,
-                    ),
-                    vec![(position, payload)],
-                ),
-                Err(text) => (
-                    (
-                        String::new(),
-                        format!("rigger: rigger_emit: {text}\n"),
-                        false,
-                    ),
-                    vec![],
-                ),
-            };
-            assert_eq!((observed, log), (printed, landed), "{writer}: {case}");
+            let expected = landed_or_refused(answer, &log, payload, spawn);
+            assert_eq!((observed, log), expected, "{writer}: {case}");
         }
     }
 }
 
-/// Every `DecisionMade` on `root`'s log: its position, its payload and the spawn stamped on it.
-fn logged_decisions(root: &Path) -> Vec<(u64, Value, Option<String>)> {
+/// Every `DecisionMade` on `root`'s log.
+fn logged_decisions(root: &Path) -> Vec<Logged> {
     (read_run_events(root).into_iter())
         .filter(|e| e.type_ == "DecisionMade")
         .map(|e| {
@@ -108,14 +128,29 @@ fn logged_decisions(root: &Path) -> Vec<(u64, Value, Option<String>)> {
 
 /// What [`shown`] answers for the question `id` reading as `line`, under the source note `note`.
 fn expected_show(id: &str, line: &str, note: Option<&str>) -> (String, Value, Value) {
+    expected_site(id, Some("wait?"), line, note)
+}
+
+/// What [`shown`] answers for the record `id`, a question summarized `summary` or an answer with no
+/// summary of its own, whose question reads as `line`, under the source note `note`.
+fn expected_site(
+    id: &str,
+    summary: Option<&str>,
+    line: &str,
+    note: Option<&str>,
+) -> (String, Value, Value) {
+    let printed = summary.map_or(String::new(), |summary| format!("  summary {summary}\n"));
     let suffix = note.map_or(String::new(), |note| format!("  ({note})\n"));
+    let mut site = json!({"id": id, "kind": "decision", "degree": 0, "question": line});
+    if let Some(summary) = summary {
+        site["summary"] = json!(summary);
+    }
     (
         format!(
-            "show {id}\n  kind decision   degree 0\n  summary wait?\n  question {}\n{suffix}",
+            "show {id}\n  kind decision   degree 0\n{printed}  question {}\n{suffix}",
             line.replace('\n', " ")
         ),
-        json!({"id": id, "kind": "decision", "degree": 0, "summary": "wait?",
-               "question": line}),
+        site,
         json!(note),
     )
 }
@@ -163,7 +198,7 @@ fn a_question_reads_by_its_id_with_who_asked_when_and_on_which_piece() {
         run_rigger_envs_ok(root, &["emit", "DecisionMade", &data.to_string()], envs);
     };
     raise("q-bare", None, &[]);
-    start_run(root, "r1");
+    start_run(root, "r1", SPEC);
     raise("q-named", Some("byran"), &[]);
     raise("q-spawn", Some("byran"), &[("RIGGER_SPAWN", SPAWN)]);
     emit(root, "DecisionMade", r#"{"id":"d-1","summary":"chose"}"#);
@@ -191,7 +226,7 @@ fn a_question_reads_by_its_id_with_who_asked_when_and_on_which_piece() {
         "a decision asks nothing"
     );
 
-    start_run(root, "r2");
+    start_run(root, "r2", SPEC);
     run_rigger_ok(root, &["reset", "--runs"]);
     let note = Some(rigger::sidecar::LOGGED_SITE_NOTE);
     for (id, line) in &asked {
@@ -214,7 +249,7 @@ fn a_spawns_rigger_emit_tool_lands_a_whole_question_and_refuses_one_lacking_a_pa
             let dir = temp_store_project();
             let root = dir.path();
             if started {
-                start_run(root, "r1");
+                start_run(root, "r1", SPEC);
             }
             let replied = raise_by_tool(root, &payload);
             let log = logged_decisions(root);
@@ -226,13 +261,7 @@ fn a_spawns_rigger_emit_tool_lands_a_whole_question_and_refuses_one_lacking_a_pa
                         vec![(position, payload, Some(SPAWN.to_string()))],
                     )
                 }
-                Err(text) => (
-                    (
-                        Value::Null,
-                        json!({"code": -32603, "message": format!("rigger_emit: {text}")}),
-                    ),
-                    vec![],
-                ),
+                Err(text) => (refused_by_tool(&text), vec![]),
             };
             assert_eq!(
                 (replied, log),
@@ -260,8 +289,7 @@ fn a_question_raised_by_the_rigger_emit_tool_reads_the_bound_spawn_as_who_asked(
 
 /// Given a question an earlier run raised, when a spawn of a later run raises another under the
 /// same id, then it is refused and the earlier question still reads as it did; under an id of its
-/// own it lands. Once the operator has answered the earlier one in the later run, when the operator
-/// restates it, then that is refused too.
+/// own it lands.
 #[test]
 fn a_later_runs_question_never_replaces_an_earlier_runs() {
     let dir = temp_store_project();
@@ -271,18 +299,15 @@ fn a_later_runs_question_never_replaces_an_earlier_runs() {
         let data = raising(id, summary, &a_question()).to_string();
         run_rigger_envs(root, &["emit", "DecisionMade", &data], &spawn)
     };
-    start_run(root, "r1");
+    start_run(root, "r1", SPEC);
     assert!(raise("q-1", "the first").2, "the first question lands");
-    start_run(root, "r2");
+    start_run(root, "r2", SPEC);
     let before = shown(root, "q-1");
     assert_eq!(
         raise("q-1", "the second"),
-        (
-            String::new(),
-            "rigger: rigger_emit: refusing to emit DecisionMade \"q-1\": a question raised before \
-             this run holds that id, and this one would replace it. Pick a new id.\n"
-                .to_string(),
-            false
+        refused(
+            "refusing to emit DecisionMade \"q-1\": a question raised before this run holds that \
+             id, and this one would replace it. Pick a new id."
         )
     );
     assert_eq!(
@@ -291,21 +316,6 @@ fn a_later_runs_question_never_replaces_an_earlier_runs() {
         "the earlier question is untouched"
     );
     assert!(raise("q-2", "the second").2, "its own id lands it");
-
-    let answer = answering("a-1", "q-1", "go on").to_string();
-    emit(root, "DecisionMade", &answer);
-    let before = shown(root, "q-1");
-    let data = raising("q-1", "the third", &a_question()).to_string();
-    let restated = run_rigger_envs(root, &["emit", "DecisionMade", &data], &[]);
-    let refusal = "rigger: rigger_emit: refusing to emit DecisionMade \"q-1\": the question that \
-                   holds that id is answered, and its answer was given to the words it has. Raise \
-                   this question under a new id.\n";
-    assert_eq!(restated, (String::new(), refusal.to_string(), false));
-    assert_eq!(
-        shown(root, "q-1"),
-        before,
-        "the answered question reads as it did"
-    );
 }
 
 /// Given a decision governing a file, a lesson and a finding, recorded in the run or in an earlier
@@ -318,14 +328,14 @@ fn a_question_or_answer_under_another_records_id_is_refused_and_the_record_reads
     for earlier in [true, false] {
         let dir = temp_store_project();
         let root = dir.path();
-        start_run(root, "r1");
+        start_run(root, "r1", SPEC);
         let asked = raising(QUESTION_ID, "wait?", &a_question());
-        emit(root, "DecisionMade", &asked.to_string());
+        emit_decision(root, &asked);
         for (type_, holder, _) in held_id_rows() {
             emit(root, type_, &holder.to_string());
         }
         if earlier {
-            start_run(root, "r2");
+            start_run(root, "r2", SPEC);
         }
         let reads = || {
             let ids = held_id_rows().into_iter().map(|(_, holder, _)| holder);
@@ -341,15 +351,11 @@ fn a_question_or_answer_under_another_records_id_is_refused_and_the_record_reads
         let rows = held_id_rows().into_iter().zip(answer_held_id_rows());
         for ((_, holder, answer), (_, _, answered)) in rows {
             let id = holder["id"].as_str().unwrap();
-            let refused = answered.expect_err("each holder refuses the answer");
+            let text = answered.expect_err("each holder refuses the answer");
             let by_operator = answering(id, QUESTION_ID, "go on").to_string();
             assert_eq!(
                 run_rigger_envs(root, &["emit", "DecisionMade", &by_operator], &[]),
-                (
-                    String::new(),
-                    format!("rigger: rigger_emit: {refused}\n"),
-                    false
-                ),
+                refused(&text),
                 "an answer under {id}, held by an earlier run: {earlier}"
             );
             let text = answer.expect_err("each holder refuses the question");
@@ -358,20 +364,13 @@ fn a_question_or_answer_under_another_records_id_is_refused_and_the_record_reads
             for envs in [&[][..], &[("RIGGER_SPAWN", SPAWN)]] {
                 assert_eq!(
                     run_rigger_envs(root, &argv, envs),
-                    (
-                        String::new(),
-                        format!("rigger: rigger_emit: {text}\n"),
-                        false
-                    ),
+                    refused(&text),
                     "{id}, from {envs:?}, held by an earlier run: {earlier}"
                 );
             }
             assert_eq!(
                 raise_by_tool(root, &question),
-                (
-                    Value::Null,
-                    json!({"code": -32603, "message": format!("rigger_emit: {text}")})
-                ),
+                refused_by_tool(&text),
                 "{id}, from the tool, held by an earlier run: {earlier}"
             );
         }
@@ -394,7 +393,7 @@ fn quoting(id: &str, quote: &str) -> Value {
 fn a_question_restated_under_its_own_id_lands_and_keeps_who_first_asked_it() {
     let dir = temp_store_project();
     let root = dir.path();
-    start_run(root, "r1");
+    start_run(root, "r1", SPEC);
     // (the quoted words, the run started before the raise, the environment it emits from)
     for (quote, run, envs) in [
         ("first words", None, &[("RIGGER_SPAWN", SPAWN)][..]),
@@ -403,7 +402,7 @@ fn a_question_restated_under_its_own_id_lands_and_keeps_who_first_asked_it() {
         ("fourth words", Some("r2"), &[]),
     ] {
         if let Some(run) = run {
-            start_run(root, run);
+            start_run(root, run, SPEC);
         }
         let data = quoting("q-1", quote).to_string();
         run_rigger_envs_ok(root, &["emit", "DecisionMade", &data], envs);
@@ -422,12 +421,12 @@ fn a_question_restated_under_its_own_id_lands_and_keeps_who_first_asked_it() {
 fn an_answered_question_is_restated_by_no_writer() {
     let dir = temp_store_project();
     let root = dir.path();
-    start_run(root, "r1");
+    start_run(root, "r1", SPEC);
     let spawn: &[(&str, &str)] = &[("RIGGER_SPAWN", SPAWN)];
     let raise = |payload: &Value, envs: &[(&str, &str)]| {
         run_rigger_envs(root, &["emit", "DecisionMade", &payload.to_string()], envs)
     };
-    let answer = |payload: Value| emit(root, "DecisionMade", &payload.to_string());
+    let answer = |payload: Value| emit_decision(root, &payload);
     assert!(raise(&quoting("q-1", "first words"), spawn).2);
     answer(not_knowing("a-1", "q-1"));
     assert!(
@@ -447,26 +446,13 @@ fn an_answered_question_is_restated_by_no_writer() {
     let before = reads();
     assert_eq!(before.0, expected_show("q-1", &line, None));
     let reworded = quoting("q-1", "third words");
-    let text =
-        "refusing to emit DecisionMade \"q-1\": the question that holds that id is answered, \
-                and its answer was given to the words it has. Raise this question under a new id.";
+    let text = fill(QUESTION_REFUSED_ANSWERED, &[("id", "q-1")]);
     for envs in [spawn, &[]] {
-        assert_eq!(
-            raise(&reworded, envs),
-            (
-                String::new(),
-                format!("rigger: rigger_emit: {text}\n"),
-                false
-            ),
-            "from {envs:?}"
-        );
+        assert_eq!(raise(&reworded, envs), refused(&text), "from {envs:?}");
     }
     assert_eq!(
         raise_by_tool(root, &reworded),
-        (
-            Value::Null,
-            json!({"code": -32603, "message": format!("rigger_emit: {text}")})
-        ),
+        refused_by_tool(&text),
         "from the tool"
     );
     assert_eq!(reads(), before, "nothing landed");
@@ -478,26 +464,28 @@ fn an_answered_question_is_restated_by_no_writer() {
 }
 
 /// Given the operator's question, restated while open and then answered, with no run started,
-/// before the first run or in an earlier one, when the operator restates it, then that is refused,
-/// the log gains nothing and it reads as it did. A restatement already on the log, past the guard,
-/// changes no word of what it reads as.
+/// before the first run, in an earlier one or in the one after it was asked, when the operator
+/// restates it, then that is refused, the log gains nothing and it reads as it did. A restatement
+/// already on the log and folded into the graph, past the guard, changes no word of what it reads
+/// as.
 #[test]
-fn an_answered_question_keeps_its_words_with_no_run_and_from_an_earlier_run() {
-    // (the case, the run started before the question, the one started after its answer)
-    for (case, asked_in, restated_in) in [
-        ("no run", None, None),
-        ("answered before the first run", None, Some("r1")),
-        ("answered in an earlier run", Some("r1"), Some("r2")),
+fn an_answered_question_keeps_its_words_whichever_run_it_was_asked_and_answered_in() {
+    // (the case, the run started before the question, before its answer and after it)
+    for (case, asked_in, answered_in, restated_in) in [
+        ("no run", None, None, None),
+        ("answered before the first run", None, None, Some("r1")),
+        ("answered in an earlier run", Some("r1"), None, Some("r2")),
+        ("answered in the run after", Some("r1"), Some("r2"), None),
     ] {
         let dir = temp_store_project();
         let root = dir.path();
-        let start = |run: Option<&str>| run.into_iter().for_each(|run| start_run(root, run));
+        let start = |run: Option<&str>| run.into_iter().for_each(|run| start_run(root, run, SPEC));
         start(asked_in);
         for quote in ["first words", "second words"] {
-            emit(root, "DecisionMade", &quoting("q-1", quote).to_string());
+            emit_decision(root, &quoting("q-1", quote));
         }
-        let answer = answering("a-1", "q-1", "go on").to_string();
-        emit(root, "DecisionMade", &answer);
+        start(answered_in);
+        emit_decision(root, &answering("a-1", "q-1", "go on"));
         start(restated_in);
         let line = question_line(root, "q-1", "no name given", "second words")
             + &answer_text(root, "a-1", "answered by no name given at {at}: \"go on\"");
@@ -511,16 +499,14 @@ fn an_answered_question_keeps_its_words_with_no_run_and_from_an_earlier_run() {
         let refusal = fill(QUESTION_REFUSED_ANSWERED, &[("id", "q-1")]);
         assert_eq!(
             run_rigger_envs(root, &["emit", "DecisionMade", &reworded], &[]),
-            (
-                String::new(),
-                format!("rigger: rigger_emit: {refusal}\n"),
-                false
-            ),
+            refused(&refusal),
             "{case}"
         );
         assert_eq!(reads(), before, "{case}: nothing landed");
 
         seed_run_events(root, &[("DecisionMade", &reworded)]);
+        let landed = read_run_events(root).pop().expect("the restatement");
+        folds(&open_graph(root), &[landed]);
         assert_eq!(shown(root, "q-1"), before.0, "{case}: past the guard");
     }
 }
@@ -536,29 +522,15 @@ fn rigger_emit_lands_the_operators_whole_answer_and_refuses_one_lacking_a_part()
             let dir = temp_store_project();
             let root = dir.path();
             if started {
-                start_run(root, "r1");
+                start_run(root, "r1", SPEC);
             }
             let question = raising(QUESTION_ID, "wait?", &a_question());
-            emit(root, "DecisionMade", &question.to_string());
+            emit_decision(root, &question);
             let argv = ["emit", "DecisionMade", &payload.to_string()];
             let observed = run_rigger_envs(root, &argv, &[]);
             let mut log = logged_decisions(root);
             assert_eq!(log.remove(0).1, question, "{case}");
-            let expected = match answer {
-                Ok(()) => {
-                    let position = log.first().map_or(0, |(position, _, _)| *position);
-                    let line = emit_folded_line("DecisionMade", position);
-                    ((line, String::new(), true), vec![(position, payload, None)])
-                }
-                Err(text) => (
-                    (
-                        String::new(),
-                        format!("rigger: rigger_emit: {text}\n"),
-                        false,
-                    ),
-                    vec![],
-                ),
-            };
+            let expected = landed_or_refused(answer, &log, payload, None);
             assert_eq!((observed, log), expected, "run started: {started}: {case}");
         }
     }
@@ -574,12 +546,8 @@ fn rigger_emit_lands_the_operators_whole_answer_and_refuses_one_lacking_a_part()
 fn an_answer_from_an_agent_of_a_run_is_refused_whatever_name_it_gives() {
     let dir = temp_store_project();
     let root = dir.path();
-    start_run(root, "r1");
-    emit(
-        root,
-        "DecisionMade",
-        &asking_about(QUESTION_ID, "specs/x.md").to_string(),
-    );
+    start_run(root, "r1", SPEC);
+    emit_decision(root, &asking_about(QUESTION_ID, SPEC));
     let before = logged_decisions(root);
     let text = fill(ANSWER_REFUSED_SPAWN, &[("id", ANSWER_ID)]);
     let says = answering(ANSWER_ID, QUESTION_ID, "go on");
@@ -600,20 +568,13 @@ fn an_answer_from_an_agent_of_a_run_is_refused_whatever_name_it_gives() {
         for (args, envs) in ways {
             assert_eq!(
                 run_rigger_envs(root, &[&["emit"], args].concat(), envs),
-                (
-                    String::new(),
-                    format!("rigger: rigger_emit: {text}\n"),
-                    false
-                ),
+                refused(&text),
                 "{args:?} from {envs:?}"
             );
         }
         assert_eq!(
             raise_by_tool(root, &payload),
-            (
-                Value::Null,
-                json!({"code": -32603, "message": format!("rigger_emit: {text}")})
-            ),
+            refused_by_tool(&text),
             "{payload}, from the tool"
         );
     }
@@ -658,8 +619,8 @@ fn answer_text(root: &Path, id: &str, said: &str) -> String {
 fn a_question_reads_by_its_id_with_every_answer_by_whom_when_and_how() {
     let dir = temp_store_project();
     let root = dir.path();
-    let answer = |payload: Value| emit(root, "DecisionMade", &payload.to_string());
-    start_run(root, "r1");
+    let answer = |payload: Value| emit_decision(root, &payload);
+    start_run(root, "r1", SPEC);
     let raised = raising("q-1", "wait?", &a_question()).to_string();
     let spawn = [("RIGGER_SPAWN", SPAWN)];
     run_rigger_envs_ok(root, &["emit", "DecisionMade", &raised], &spawn);
@@ -675,7 +636,7 @@ fn a_question_reads_by_its_id_with_every_answer_by_whom_when_and_how() {
     let first = format!("{line}{}", answer_text(root, "a-2", &standing("wait")));
     assert_eq!(shown(root, "q-1"), expected_show("q-1", &first, None));
 
-    start_run(root, "r2");
+    start_run(root, "r2", SPEC);
     answer(named(
         answering("a-3", "q-1", "neither: split the piece"),
         "byran",
@@ -685,14 +646,7 @@ fn a_question_reads_by_its_id_with_every_answer_by_whom_when_and_how() {
     let own_words = "answered by byran at {at}: \"neither: split the piece\"";
     line += &answer_text(root, "a-3", own_words);
     line += &answer_text(root, "a-4", unknown);
-    let of_answer = |id: &str, note: Option<&str>| {
-        let suffix = note.map_or(String::new(), |note| format!("  ({note})\n"));
-        (
-            format!("show {id}\n  kind decision   degree 0\n  question {line}\n{suffix}"),
-            json!({"id": id, "kind": "decision", "degree": 0, "question": line}),
-            json!(note),
-        )
-    };
+    let of_answer = |id: &str, note: Option<&str>| expected_site(id, None, &line, note);
     let noted = Some(rigger::sidecar::LOGGED_SITE_NOTE);
     assert_eq!(shown(root, "q-1"), expected_show("q-1", &line, None));
     for id in ["a-1", "a-2", "a-3", "a-4"] {
@@ -714,9 +668,9 @@ fn a_question_reads_by_its_id_with_every_answer_by_whom_when_and_how() {
 fn an_answered_question_leaves_every_list_and_an_i_dont_know_shows_in_each() {
     let dir = temp_store_project();
     let root = dir.path();
-    let answer = |payload: Value| emit(root, "DecisionMade", &payload.to_string());
+    let answer = |payload: Value| emit_decision(root, &payload);
     let ready_run = |run: &str| {
-        start_run(root, run);
+        start_run(root, run, SPEC);
         seed_run_events(
             root,
             &[
@@ -813,20 +767,12 @@ fn an_answered_question_leaves_every_list_and_an_i_dont_know_shows_in_each() {
 /// `rigger prime`, then each lists the decision alone, since a question's recommendation is no
 /// ruling and an answer reads with its question.
 #[test]
-fn a_question_and_its_answer_are_listed_with_no_decision() {
+fn a_question_and_its_answer_are_left_out_of_every_list_of_decisions() {
     let dir = temp_store_project();
     let root = dir.path();
     emit(root, "DecisionMade", r#"{"id":"d-1","summary":"chose"}"#);
-    emit(
-        root,
-        "DecisionMade",
-        &raising("q-1", "wait?", &a_question()).to_string(),
-    );
-    emit(
-        root,
-        "DecisionMade",
-        &answering("a-1", "q-1", "go on").to_string(),
-    );
+    emit_decision(root, &raising("q-1", "wait?", &a_question()));
+    emit_decision(root, &answering("a-1", "q-1", "go on"));
     assert_eq!(
         peer_surfaces(root, &[]),
         peer_listing(&["decision d-1 | LIVE | chose"])

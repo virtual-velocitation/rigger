@@ -193,6 +193,17 @@ pub fn ev_value(type_: &str, payload: serde_json::Value) -> Event {
     Event::new(type_, serde_json::to_vec(&payload).unwrap())
 }
 
+/// Append a `DecisionMade` of each of `payloads` to `store`'s `stream`, in order.
+pub fn append_decisions<const N: usize>(
+    store: &dyn EventStore,
+    stream: &str,
+    payloads: [serde_json::Value; N],
+) {
+    let decisions = payloads.map(|data| ev_value(rigger::contextgraph::TYPE_DECISION_MADE, data));
+    let appended = store.append(stream, ExpectedRevision::Any, &decisions);
+    appended.expect("the decisions land");
+}
+
 /// [`ev_value`] stamped at log position `pos`.
 pub fn ev_at(pos: u64, type_: &str, payload: serde_json::Value) -> Event {
     let mut e = ev_value(type_, payload);

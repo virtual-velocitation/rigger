@@ -42,6 +42,7 @@ use common::served::{connect_with_retry, node_harness_claims, page_script};
 use rigger::contextgraph::Graph;
 use rigger::dash::{self, DashInputs};
 use rigger::eventstore::Event;
+use rigger::ledger::ReleaseReady;
 use serde_json::Value;
 
 /// One event of `type_` with a JSON body, positioned the way the store would stamp it so a
@@ -407,8 +408,8 @@ fn release_ready_pr_command_survives_render_into_the_dom_with_its_newline_intact
 
 /// THE DASH PAGE NAMES THE OPEN QUESTIONS (spec 201): the served page's own `render()`, run under
 /// node over a finished run's wire state, prints under the PR commands each question the state
-/// names, its markup escaped, or that there is none; over a state that names no questions, a run
-/// started with no spec, it prints nothing of them.
+/// names, its markup escaped, or that there is none, in the words `rigger status` prints them in;
+/// over a state that names no questions, a run started with no spec, it prints nothing of them.
 #[test]
 fn the_release_banner_prints_each_open_question_or_none_and_nothing_without_a_spec() {
     let state = served_state(positioned(&[
@@ -417,27 +418,37 @@ fn the_release_banner_prints_each_open_question_or_none_and_nothing_without_a_sp
         ("UnitIntegrated", r#"{"id":"u1","commit":"abc"}"#),
     ]));
     // (the questions the state names, what the banner prints after the PR commands)
-    let rows = [
-        (serde_json::Value::Null, ""),
+    let rows: [(Option<&[&str]>, &str); 3] = [
+        (None, ""),
+        (Some(&[]), "<div>open questions about its spec: none</div>"),
         (
-            serde_json::json!([]),
-            "<div>open questions about its spec: none</div>",
-        ),
-        (
-            serde_json::json!(["q-1 asks <b> & why", "q-2 asks how"]),
+            Some(&["q-1 asks <b> & why", "q-2 asks how"]),
             "<div>open questions about its spec:</div><div>q-1 asks &lt;b&gt; &amp; why</div>\
              <div>q-2 asks how</div>",
         ),
     ];
     let mut driver = String::from("const banner = [];\n");
-    for (named, _) in &rows {
+    for (named, printed) in rows {
         let mut state = state.clone();
-        if !named.is_null() {
-            state["release_ready"]["open_questions"] = named.clone();
+        if let Some(named) = named {
+            state["release_ready"]["open_questions"] = serde_json::json!(named);
         }
         driver.push_str(&format!(
             "render({state}); banner.push(el(\"release\").innerHTML.split('</code>').pop());\n"
         ));
+        let ready = ReleaseReady {
+            run_branch: "rigger-run".to_string(),
+            base: "main".to_string(),
+            integrated_units: 1,
+            pr_command: "the PR command".to_string(),
+            open_questions: named.map(|named| named.iter().map(|q| q.to_string()).collect()),
+        };
+        let escaped = |line: &String| {
+            let text = line.trim_start().replace('&', "&amp;").replace('<', "&lt;");
+            format!("<div>{}</div>", text.replace('>', "&gt;"))
+        };
+        let status: String = ready.lines()[2..].iter().map(escaped).collect();
+        assert_eq!(status, printed, "`rigger status` says the same");
     }
     let expected = serde_json::json!(rows.map(|(_, printed)| printed));
     driver.push_str(&format!(

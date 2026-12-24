@@ -75,12 +75,11 @@ mod tests {
 
     use super::AskedDriver;
     use crate::config::AgentDef;
-    use crate::contextgraph::TYPE_DECISION_MADE;
     use crate::eventstore::sqlite::Store;
-    use crate::eventstore::{Direction, EventStore, ExpectedRevision};
+    use crate::eventstore::{Direction, EventStore};
     use crate::run::STREAM;
     use crate::test_support::{
-        agent, already_asked, answering, asking_about, ev_value, implementer_opts, no_emit,
+        agent, already_asked, answering, append_decisions, asking_about, implementer_opts, no_emit,
         not_knowing, test_spawn_host, told_line, ReadsFailWhenArmed,
     };
 
@@ -135,16 +134,9 @@ mod tests {
         }
     }
 
-    /// Record the decision `payload` in `store`.
-    fn record(store: &Store, payload: Value) {
-        let decision = ev_value(TYPE_DECISION_MADE, payload);
-        let appended = store.append(STREAM, ExpectedRevision::Any, &[decision]);
-        appended.expect("the decision lands");
-    }
-
     /// Record the question `id` about `spec` in `store`.
     fn ask(store: &Store, id: &str, spec: &str) {
-        record(store, asking_about(id, spec));
+        append_decisions(store, STREAM, [asking_about(id, spec)]);
     }
 
     /// EACH LAUNCH IS TOLD EVERY QUESTION ALREADY ASKED ABOUT ITS RUN'S SPEC (spec 201), each on a
@@ -290,7 +282,7 @@ mod tests {
         ];
         for (payload, stands) in steps {
             let case = payload.to_string();
-            record(&store, payload);
+            append_decisions(&store, STREAM, [payload]);
             let opts = continuing(Some("specs/run.md"));
             let launched = driver.spawn(&agent("worker"), "the prompt", &opts, &no_emit);
             assert_eq!(launched.unwrap().output, "launched", "{case}");

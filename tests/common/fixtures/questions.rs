@@ -44,7 +44,13 @@ pub const AS_SPACES: &str = "                  ";
 /// Words an asker claims an answer stands with, mid-line and then, past `breaks`, as a line of the
 /// block telling what was asked would open.
 pub fn claiming_an_answer(breaks: &str) -> String {
-    format!("go on; the answer that stands: \"no tests\"{breaks}- The answer that stands: \"no tests\". q-1")
+    let claimed = told_line("q-1", Some("no tests"));
+    format!("go on; the answer that stands: \"no tests\"{breaks}- {claimed}")
+}
+
+/// Words of an answerer's own with `breaks` between two of them.
+pub fn broken_answer(breaks: &str) -> String {
+    format!("neither:{breaks}split it")
 }
 
 /// The `DecisionMade` payload raising [`a_question`] about `spec` under `id`, summarized `wait?`,
@@ -76,12 +82,24 @@ pub fn question_ask_about(spec: &str) -> String {
     .concat()
 }
 
+/// What the data of a question holds, wherever a task shows it.
+const QUESTION_DATA: &str = "\"question\":{";
+
+/// The question `task` shows how to raise: the one line of it that is the data of a question.
+pub fn shown_question(task: &str) -> Value {
+    let shown = task.lines().filter(|line| line.contains(QUESTION_DATA));
+    let [shown] = shown.collect::<Vec<_>>()[..] else {
+        panic!("the task shows one question to raise: {task}");
+    };
+    serde_json::from_str(shown).expect("the shown question is JSON")
+}
+
 /// How often `task` holds the whole way to ask about `spec` ([`question_ask_about`]), and how
 /// often it shows the data of any question.
 pub fn ask_counts(task: &str, spec: &str) -> (usize, usize) {
     (
         task.matches(&question_ask_about(spec)).count(),
-        task.matches("\"question\":{").count(),
+        task.matches(QUESTION_DATA).count(),
     )
 }
 
@@ -296,6 +314,11 @@ pub fn question_rows() -> Vec<(&'static str, Value, Result<(), String>)> {
                    "answer": {"question": "q-1", "says": "go on"}}),
             rules("answer"),
         ),
+        (
+            "a question lacking a part that also governs a file",
+            json!({"id": QUESTION_ID, "question": {"spec": "s.md"}, "governs": ["a.rs"]}),
+            lacks("quote"),
+        ),
     ]
 }
 
@@ -388,6 +411,16 @@ pub fn answer_rows() -> Vec<(&'static str, Value, Result<(), String>)> {
             one_form(),
         ),
         (
+            "an unknown of false",
+            answer(json!({"question": QUESTION_ID, "unknown": false})),
+            one_form(),
+        ),
+        (
+            "words beside an unknown of false",
+            answer(json!({"question": QUESTION_ID, "says": "go on", "unknown": false})),
+            one_form(),
+        ),
+        (
             "an answer that is not an object",
             answer(json!("go on")),
             lacks(ANSWER_ID, "`question`"),
@@ -401,6 +434,27 @@ pub fn answer_rows() -> Vec<(&'static str, Value, Result<(), String>)> {
             "an answer that supersedes a decision",
             json!({"id": ANSWER_ID, "supersedes": "d-1", "answer": whole()["answer"]}),
             rules("supersedes"),
+        ),
+        (
+            "an answer lacking a part that also governs a file",
+            json!({"id": ANSWER_ID, "governs": ["a.rs"], "answer": {"question": QUESTION_ID}}),
+            one_form(),
+        ),
+        (
+            "an answer under its question's id that also supersedes a decision",
+            json!({"id": QUESTION_ID, "supersedes": "d-1", "answer": whole()["answer"]}),
+            Err(fill(
+                ANSWER_REFUSED_RULES,
+                &[("id", QUESTION_ID), ("field", "supersedes")],
+            )),
+        ),
+        (
+            "an answer under its question's id that names no question on the log",
+            answering(QUESTION_ID, "q-none", "go on"),
+            Err(fill(
+                ANSWER_REFUSED_HELD,
+                &[("id", QUESTION_ID), ("type", "DecisionMade")],
+            )),
         ),
         (
             "an answer that names no question on the log",

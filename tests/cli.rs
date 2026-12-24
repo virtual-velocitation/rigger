@@ -16917,26 +16917,17 @@ fn each_agent_a_run_starts_is_shown_every_question_already_asked_about_its_spec(
         );
         commit_definitions(root);
         common::cli::init_event_log(root);
-        let ask = |id: &str, spec: &str| {
-            common::cli::emit(root, "DecisionMade", &asking_about(id, spec).to_string())
-        };
-        let answer = |id: &str, question: &str, says: &str| {
-            let answer = answering(id, question, says);
-            common::cli::emit(root, "DecisionMade", &answer.to_string())
-        };
-        let unsure = |id: &str, question: &str| {
-            let unsure = not_knowing(id, question);
-            common::cli::emit(root, "DecisionMade", &unsure.to_string())
-        };
-        ask(EARLIER[0], &format!("./{about}"));
-        answer("a-first", EARLIER[0], "wait");
+        let record = |payload: serde_json::Value| common::cli::emit_decision(root, &payload);
+        record(asking_about(EARLIER[0], &format!("./{about}")));
+        record(answering("a-first", EARLIER[0], "wait"));
         let earlier_run = r#"{"run":"r0","spec":"specs/z.md","criteria":["an earlier one"]}"#;
         seed_run_events(root, &[("RunStarted", earlier_run)]);
-        ask(EARLIER[1], root.join(about).to_str().unwrap());
-        ask(EARLIER[2], about);
-        answer("a-later", EARLIER[0], "go on");
-        unsure("a-unsure-after", EARLIER[0]);
-        unsure("a-unsure-only", EARLIER[2]);
+        let absolute = root.join(about);
+        record(asking_about(EARLIER[1], absolute.to_str().unwrap()));
+        record(asking_about(EARLIER[2], about));
+        record(answering("a-later", EARLIER[0], "go on"));
+        record(not_knowing("a-unsure-after", EARLIER[0]));
+        record(not_knowing("a-unsure-only", EARLIER[2]));
         let earlier = common::cli::told_lines(
             root,
             &[
@@ -16953,8 +16944,8 @@ fn each_agent_a_run_starts_is_shown_every_question_already_asked_about_its_spec(
         let (out, err, ok, fake) = run_on_arms_beside(root, args, scratch.path(), &arms, |fake| {
             hold(fake);
             if !asked_while_held.get() && !closed_launches(root).is_empty() {
-                ask(WHILE_HELD, about);
-                answer("a-while-held", EARLIER[1], "wait");
+                record(asking_about(WHILE_HELD, about));
+                record(answering("a-while-held", EARLIER[1], "wait"));
                 asked_while_held.set(true);
             }
             release(fake);
@@ -29803,12 +29794,13 @@ fn release_ready_is_silent_on_status_for_a_spec_defective_run() {
 /// the page `rigger dash --export` writes from below it, and the state a serving dash answers for its own project and for that project attached as an
 /// instance. Given a finished run, each names every question open about the run's spec, asked before
 /// any run, in an earlier run or in this one, by either path of the spec, two on the same words
-/// apart, each on one line, or says none where the only question is about another spec. For a run
+/// apart, each on one line, one only an "I don't know" was said to included and one an answer
+/// settles left out, or says none where every question is about another spec. For a run
 /// started with no spec each says ready and nothing of questions, and for an unfinished run each
 /// says neither.
 #[test]
 fn every_ready_to_merge_place_names_the_open_questions_about_the_runs_spec_or_none() {
-    use common::fixtures::asking_about;
+    use common::fixtures::{answering, asking_about, not_knowing};
     // (the case, the spec the run started with, whether its unit integrated, the spec the questions
     // are about, the ids every place names)
     type Case<'a> = (
@@ -29824,7 +29816,7 @@ fn every_ready_to_merge_place_names_the_open_questions_about_the_runs_spec_or_no
             "./specs/x.md",
             true,
             "specs/x.md",
-            Some(Some(&["q-1", "q-2", "q-3", "q-4"])),
+            Some(Some(&["q-1", "q-2", "q-3", "q-4", "q-unsure"])),
         ),
         (
             "questions about another spec",
@@ -29845,19 +29837,17 @@ fn every_ready_to_merge_place_names_the_open_questions_about_the_runs_spec_or_no
     for (case, spec, integrated, about, named) in cases {
         let dir = temp_store_project();
         let root = dir.path();
-        let ask = |id: &str, spec: &str| {
-            common::cli::emit(root, "DecisionMade", &asking_about(id, spec).to_string())
-        };
-        let start = |run: &str, spec: &str| {
-            let started = serde_json::json!({"run": run, "spec": spec}).to_string();
-            seed_run_events(root, &[("RunStarted", &started)]);
-        };
-        ask("q-1", about);
+        let record = |payload: serde_json::Value| common::cli::emit_decision(root, &payload);
+        let start = |run: &str, spec: &str| common::cli::start_run(root, run, spec);
+        record(asking_about("q-1", about));
         start("r1", "specs/z.md");
-        ask("q-2", root.join(about).to_str().unwrap());
+        record(asking_about("q-2", root.join(about).to_str().unwrap()));
         start("r2", spec);
-        ask("q-3", about);
-        ask("q-4", about);
+        for id in ["q-3", "q-4", "q-settled", "q-unsure"] {
+            record(asking_about(id, about));
+        }
+        record(answering("a-1", "q-settled", "go on"));
+        record(not_knowing("a-2", "q-unsure"));
         seed_run_events(root, &[("UnitStarted", r#"{"id":"u1","agent":"worker"}"#)]);
         if integrated {
             seed_run_events(root, &[("UnitIntegrated", r#"{"id":"u1","commit":"abc"}"#)]);
@@ -29918,10 +29908,12 @@ fn every_ready_to_merge_place_names_the_open_questions_about_the_runs_spec_or_no
 
 /// THE END OF `rigger run` NAMES THE OPEN QUESTIONS (spec 201), through a real run: given questions
 /// asked before the run, by either path of its spec, the run that lands its unit ends its hand-over
-/// with each of them; given one about another spec alone, it ends with none; and started with no
-/// spec, it says nothing of them, though questions are on the log.
+/// with each still open, one only an "I don't know" was said to included, and with none an answer
+/// settles; given questions about another spec alone, it ends with none; and started with no spec, it
+/// says nothing of them, though questions are on the log.
 #[test]
 fn the_end_of_a_run_names_the_open_questions_about_its_spec_or_none() {
+    use common::fixtures::{answering, asking_about, not_knowing};
     const FAN_OUT_MERGING_WORKFLOW: WorkflowFixture = WorkflowFixture {
         worker: ISOLATED_WORKER,
         body: "defaults:\n  grounder: nop\nstages:\n  implement:\n    agent: worker\n    \
@@ -29934,10 +29926,10 @@ fn the_end_of_a_run_names_the_open_questions_about_its_spec_or_none() {
             "questions about its spec",
             &["run", "specs/x.md"],
             "specs/x.md",
-            Some(&["q-1", "q-2"]),
+            Some(&["q-1", "q-2", "q-unsure"]),
         ),
         (
-            "a question about another spec",
+            "questions about another spec",
             &["run", "specs/x.md"],
             "specs/y.md",
             Some(&[]),
@@ -29956,9 +29948,16 @@ fn the_end_of_a_run_names_the_open_questions_about_its_spec_or_none() {
         .unwrap();
         commit_definitions(root);
         common::cli::init_event_log(root);
-        for (id, spec) in [("q-1", about), ("q-2", root.join(about).to_str().unwrap())] {
-            let question = common::fixtures::asking_about(id, spec).to_string();
-            common::cli::emit(root, "DecisionMade", &question);
+        let absolute = root.join(about);
+        for payload in [
+            asking_about("q-1", about),
+            asking_about("q-2", absolute.to_str().unwrap()),
+            asking_about("q-settled", about),
+            asking_about("q-unsure", about),
+            answering("a-1", "q-settled", "go on"),
+            not_knowing("a-2", "q-unsure"),
+        ] {
+            common::cli::emit_decision(root, &payload);
         }
         let scratch = tempfile::tempdir().unwrap();
         let (out, err, ok, _fake) = common::cli::run_recording(root, args, scratch.path());
@@ -37910,9 +37909,7 @@ fn rigger_owed_lists_each_open_question_with_its_spec_and_age_and_marks_none_ove
     let root = dir.path();
     common::cli::init_event_log(root);
     let two_hours = Duration::from_secs(7200);
-    let ask = |id: &str, spec: &str| {
-        common::cli::emit(root, "DecisionMade", &asking_about(id, spec).to_string())
-    };
+    let ask = |id: &str, spec: &str| common::cli::emit_decision(root, &asking_about(id, spec));
     let no_bound = "no obligation age bound declared (defaults.obligation_age_bound in \
                     .rigger/workflow.yml): nothing is marked overdue";
     let an_hour = "an obligation older than 3600s is overdue (defaults.obligation_age_bound in \

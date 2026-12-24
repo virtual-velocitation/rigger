@@ -966,6 +966,11 @@ pub fn emit(root: &Path, typ: &str, json: &str) {
     assert!(ok, "emit {typ} must succeed; stderr: {err}");
 }
 
+/// [`emit`] of the `DecisionMade` `payload`.
+pub fn emit_decision(root: &Path, payload: &serde_json::Value) {
+    emit(root, "DecisionMade", &payload.to_string());
+}
+
 /// What the emit surface answers the type `typ`, which no agent may emit: the sentence of its
 /// refusal that names the type and the types an agent may emit.
 pub fn emit_refused(typ: &str) -> String {
@@ -1256,6 +1261,12 @@ pub fn seed_run_events(root: &Path, events: &[(&str, &str)]) {
     let rigger_dir = root.join(".rigger");
     std::fs::create_dir_all(&rigger_dir).unwrap();
     with_run_store(root, |store| append_run_events(store, events));
+}
+
+/// Start run `run` on `root`'s log from the spec at `spec`, from none for an empty one.
+pub fn start_run(root: &Path, run: &str, spec: &str) {
+    let started = serde_json::json!({"run": run, "spec": spec}).to_string();
+    seed_run_events(root, &[(rigger::run::TYPE_RUN_STARTED, &started)]);
 }
 
 /// Append `(type, json body)` run events to `store`'s run stream, in order, one append each.
@@ -1590,20 +1601,48 @@ pub fn question_line(root: &Path, id: &str, who: &str, quote: &str) -> String {
 }
 
 /// How a list of questions names each of `ids`, raised at the terminal under no name by
-/// [`asking_about`](super::fixtures::asking_about): its [`question_line`], on one line.
+/// [`asking_about`](super::fixtures::asking_about): its [`question_line`] and what was said to it
+/// ([`answers_said`]), on one line.
 pub fn question_lines(root: &Path, ids: &[&str]) -> Vec<String> {
-    let line = |id: &&str| question_line(root, id, "no name given", "holds no work");
+    let line = |id: &&str| {
+        question_line(root, id, "no name given", "holds no work") + &answers_said(root, id)
+    };
     ids.iter().map(line).collect()
 }
 
+/// What the line of the question `question` says of each answer `root`'s log holds to it, each
+/// given at the terminal under no name: the last that says something as given, on one line, any
+/// before it as replaced, and each "I don't know" as settling nothing. Spelled whole, as
+/// [`question_line`] is.
+fn answers_said(root: &Path, question: &str) -> String {
+    let answers: Vec<(serde_json::Value, SystemTime)> = (read_run_events(root).into_iter())
+        .filter_map(|e| Some((e.decode::<serde_json::Value>()?, e.recorded_at)))
+        .filter(|(payload, _)| payload["answer"]["question"] == question)
+        .collect();
+    let stands = answers
+        .iter()
+        .rposition(|(a, _)| a["answer"]["says"].is_string());
+    let said = answers.iter().enumerate().map(|(n, (payload, at))| {
+        let id = payload["id"].as_str().unwrap();
+        let at = rigger::eventstore::utc(*at);
+        let Some(says) = payload["answer"]["says"].as_str() else {
+            return format!(
+                "; {id} \"I don't know\" said by no name given at {at}, which settles nothing"
+            );
+        };
+        let says = says.replace(|c| super::fixtures::BREAKS_AND_CONTROLS.contains(c), " ");
+        let replaced = if stands == Some(n) { "" } else { " (replaced)" };
+        format!("; {id} answered by no name given at {at}: \"{says}\"{replaced}")
+    });
+    said.collect()
+}
+
 /// What an agent is told of `questions`, each an id with the words of the answer that stands for
-/// it, on one line, as `root`'s log holds them now: each question's line through
+/// it, on one line, as `root`'s log holds them now: each of [`question_lines`] through
 /// [`told_line`](super::fixtures::told_line).
 pub fn told_lines(root: &Path, questions: &[(&str, Option<&str>)]) -> Vec<String> {
-    let asked = rigger::questions::asked(&read_run_events(root));
     let line = |(id, stands): &(&str, Option<&str>)| {
-        let question = asked.iter().find(|q| q.id == *id).expect("asked");
-        super::fixtures::told_line(&rigger::questions::one_line(question), *stands)
+        super::fixtures::told_line(&question_lines(root, &[id])[0], *stands)
     };
     questions.iter().map(line).collect()
 }

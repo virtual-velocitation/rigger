@@ -776,10 +776,7 @@ fn watch_once_prints_each_open_question_about_the_runs_spec_from_any_run_and_non
             let question = common::fixtures::asking_about(id, about);
             common::cli::seed_aged_decision(root, &question, two_hours);
         };
-        let start = |run: &str, spec: &str| {
-            let started = serde_json::json!({"run": run, "spec": spec}).to_string();
-            seed_run_events(root, &[(rigger::run::TYPE_RUN_STARTED, &started)]);
-        };
+        let start = |run: &str, spec: &str| common::cli::start_run(root, run, spec);
         ask("q-3", "specs/x.md");
         ask("q-0", "specs/y.md");
         if let Some(spec) = spec {

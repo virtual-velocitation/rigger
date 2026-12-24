@@ -20,11 +20,12 @@ use crate::common;
 use std::path::Path;
 
 use common::cli::{
-    assert_selected_server, critique_finding_id, declare_grep_guard, emit, init_event_log,
-    no_result_failure, pin_identity, question_line, read_run_events, recorded_progress, resolve,
-    rigger_file, run_payloads, run_rigger, run_rigger_envs, run_rigger_envs_ok, run_rigger_ok,
-    run_stream_identity, seed_a_run, seed_critique, seed_critique_spawn, seed_on_the_run,
-    seed_store, temp_project, temp_repoless_project, told_lines, write_spec_project,
+    assert_selected_server, critique_finding_id, declare_grep_guard, emit, emit_decision,
+    init_event_log, no_result_failure, pin_identity, question_line, read_run_events,
+    recorded_progress, resolve, rigger_file, run_payloads, run_rigger, run_rigger_envs,
+    run_rigger_envs_ok, run_rigger_ok, run_stream_identity, seed_a_run, seed_critique,
+    seed_critique_spawn, seed_on_the_run, seed_store, temp_project, temp_repoless_project,
+    told_lines, write_spec_project,
 };
 use common::fixtures::{
     already_asked, answering, asking_about, claiming_an_answer, composed_system_prompt, git_ok,
@@ -2613,7 +2614,7 @@ fn the_critic_is_given_the_questions_asked_about_the_spec_and_the_answers_that_s
     let root = dir.path().to_path_buf();
     scaffold(&root, CRITIC_WORKFLOW);
     init_event_log(&root);
-    let record = |payload: Value| emit(&root, "DecisionMade", &payload.to_string());
+    let record = |payload: Value| emit_decision(&root, &payload);
     record(asking_about("q-settled", SPEC_REL));
     record(asking_about("q-other", "specs/other.md"));
     record(asking_about("q-open", &format!("./{SPEC_REL}")));
@@ -2643,7 +2644,7 @@ fn the_critic_is_given_the_questions_asked_about_the_spec_and_the_answers_that_s
             answering("a-3", "q-open", "neither"),
             not_knowing("a-4", "q-settled"),
         ] {
-            emit(&held, "DecisionMade", &payload.to_string());
+            emit_decision(&held, &payload);
         }
     });
     let (_, err, ok) = critique(&root, SPEC_REL, &path, &root.join("scratch"));

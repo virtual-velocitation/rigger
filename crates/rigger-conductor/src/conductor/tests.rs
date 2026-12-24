@@ -20242,17 +20242,6 @@ fn a_planned_unit_rejected_then_in_conflict(repo: &str, run_at: &RunAtMap) -> (C
     (cfg, driver)
 }
 
-/// The question a task's text shows how to raise: the one line of it that is the data of a
-/// question.
-fn shown_question(prompt: &str) -> Value {
-    let lines: Vec<&str> = prompt
-        .lines()
-        .filter(|line| line.contains("\"question\":{"))
-        .collect();
-    assert_eq!(lines.len(), 1, "the task shows one question to raise");
-    serde_json::from_str(lines[0]).expect("the shown question is JSON")
-}
-
 /// A [`Stub`] whose every spawn opens, from the directory it works in, each path a `SPEC: ` line
 /// of its task names.
 struct SpecOpener {
@@ -20325,10 +20314,9 @@ impl AgentDriver for SpecOpener {
 /// that spec, its path in it as the run recorded it wherever the file is, and a task of a run
 /// started with no spec shows none.
 ///
-/// THE QUESTIONS ALREADY ASKED (spec 201): the same task also tells, once, of the question an
-/// earlier run asked about that spec and gives the answer that stands for it, recorded before this
-/// run, and a task of a run started with no spec tells of none. The
-/// run's driver is behind [`AskedDriver`](crate::asked::AskedDriver), as `rigger run` drives it.
+/// THE QUESTIONS ALREADY ASKED (spec 201): the same task also tells, once, of the question asked
+/// about that spec before the run and gives the answer that stands for it, recorded before the run
+/// too, and a task of a run started with no spec tells of none. The run's driver is behind [`AskedDriver`](crate::asked::AskedDriver), as `rigger run` drives it.
 ///
 /// Each row drives one run whose agents are all of them: the planner and, after the critique's
 /// first reject, the re-planner; the critique's adversary and adjudicator; of a unit with a
@@ -20466,11 +20454,8 @@ fn each_agents_first_task_names_the_runs_spec_and_how_to_question_it() {
         let earlier = [
             crate::test_support::asking_about("q-earlier", SPEC),
             crate::test_support::answering("a-earlier", "q-earlier", "wait"),
-        ]
-        .map(|data| crate::test_support::ev_value(contextgraph::TYPE_DECISION_MADE, data));
-        store
-            .append(STREAM, ExpectedRevision::Any, &earlier)
-            .unwrap();
+        ];
+        crate::test_support::append_decisions(&store, STREAM, earlier);
         let driver = crate::asked::AskedDriver::new(&opener, &store);
         let asked = rigger_domain::questions::asked(
             &store.read_stream(STREAM, 0, Direction::Forward).unwrap(),
@@ -20531,7 +20516,9 @@ fn each_agents_first_task_names_the_runs_spec_and_how_to_question_it() {
 ///
 /// The question the same task shows how to raise (spec 201) is about the path the run recorded,
 /// by its place in the project where it is in it and as recorded where it is not, whatever the
-/// tree holds; and the emit guard takes it as shown, from a run's spawn, as a question.
+/// tree holds; and the emit guard takes it as shown, from a run's spawn, as a question, and refuses
+/// it, whoever raises it, with any one of the rules the words after it state broken: judged here as
+/// the operator's, since a spawn's `owed` is refused a step earlier, as the ledger's.
 #[test]
 fn the_spec_line_names_the_recorded_path_only_where_the_agents_tree_holds_a_file_there() {
     const FILE: &str = "/launched/from/here.md";
@@ -20655,14 +20642,81 @@ fn the_spec_line_names_the_recorded_path_only_where_the_agents_tree_holds_a_file
         let prompts = driver.prompts_for("a");
         let first_lines: Vec<_> = prompts.iter().map(|p| p.lines().next().unwrap()).collect();
         assert_eq!(first_lines, [format!("SPEC: {names}")], "{case}");
-        let shown = shown_question(&prompts[0]);
+        let shown = crate::test_support::shown_question(&prompts[0]);
         assert_eq!(shown["question"]["spec"], json!(asked), "{case}");
-        let raised = crate::test_support::ev_value(contextgraph::TYPE_DECISION_MADE, shown)
-            .with_meta(META_SPAWN, "s/implementer#0");
         let guard = Store::open(":memory:").unwrap();
-        let judged = crate::contextgraph::check_emit(&guard, STREAM, &raised);
-        assert_eq!(judged, Ok(()), "{case}");
-        assert!(rigger_domain::questions::is_question(&raised), "{case}");
+        let judged = |data: Value, spawn: &str| {
+            let raised = crate::test_support::ev_value(contextgraph::TYPE_DECISION_MADE, data)
+                .with_meta(META_SPAWN, spawn);
+            let asks = rigger_domain::questions::is_question(&raised);
+            crate::contextgraph::check_emit(&guard, STREAM, &raised).map(|()| asks)
+        };
+        let by_spawn = judged(shown.clone(), "s/implementer#0");
+        assert_eq!(by_spawn, Ok(true), "{case}");
+
+        use rigger_domain::prompt_surface::{QUESTION_REFUSED_LACKS, QUESTION_REFUSED_RULES};
+        // (where the shown question is changed, to what, the refusal, what it names)
+        let broken = [
+            (
+                "/question/spec",
+                json!(" "),
+                QUESTION_REFUSED_LACKS,
+                "part",
+                "spec",
+            ),
+            (
+                "/question/quote",
+                json!(" "),
+                QUESTION_REFUSED_LACKS,
+                "part",
+                "quote",
+            ),
+            (
+                "/question/choices",
+                json!([]),
+                QUESTION_REFUSED_LACKS,
+                "part",
+                "choices",
+            ),
+            (
+                "/question/recommends",
+                json!("<One choice>"),
+                QUESTION_REFUSED_LACKS,
+                "part",
+                "recommends",
+            ),
+            (
+                "/governs",
+                json!(["a.rs"]),
+                QUESTION_REFUSED_RULES,
+                "field",
+                "governs",
+            ),
+            (
+                "/supersedes",
+                json!("d-1"),
+                QUESTION_REFUSED_RULES,
+                "field",
+                "supersedes",
+            ),
+            (
+                "/owed",
+                json!({"owner": "byran", "reason": "r", "closes": "c"}),
+                QUESTION_REFUSED_RULES,
+                "field",
+                "owed",
+            ),
+        ];
+        for (at, value, refusal, slot, named) in broken {
+            let mut data = shown.clone();
+            match at.strip_prefix("/question/") {
+                Some(part) => data["question"][part] = value,
+                None => data[&at[1..]] = value,
+            }
+            let id = data["id"].as_str().unwrap().to_string();
+            let refused = fill(refusal, &[("id", &id), (slot, named)]);
+            assert_eq!(judged(data, ""), Err(refused), "{case}: {at}");
+        }
     }
 }
 
