@@ -19,7 +19,9 @@
 //! After the close, the same reset reaps the project's items (spec 163). It deletes an item whose
 //! last run is done on the base that run recorded, together with its tree, but only when nothing
 //! drives a run and the store's owning root is its repository's main checkout. It keeps every
-//! other item and names each one.
+//! other item and names each one. Where it judges, it then names each `rigger-item-` directory
+//! under the scratch root that no item names (spec 169), removing an empty one git lists no tree
+//! at and leaving every other.
 //!
 //! These drive the COMPILED binary against a real git repo and `.rigger/events.db`, because the
 //! observable contract is the log the operator's next `rigger status` folds, and the branches and
@@ -35,7 +37,8 @@ use common::cli::{
 use common::fixtures::{
     closed_unit_line, git_answer, git_ok, git_ok_with_identity, git_out, item_deleted_line,
     item_kept_line, item_run, linked_worktree, physical, registry_entries, seed_registry,
-    temp_git_project_with_commit, STEP_LOCK_REASON,
+    temp_git_project_with_commit, unnamed_dir_kept_line, unnamed_dir_removed_line,
+    GIT_LISTS_A_TREE, STEP_LOCK_REASON,
 };
 use rigger::eventstore::ExpectedRevision;
 use rigger::registry::{self, Writer};
@@ -105,7 +108,10 @@ fn project(commit_work: bool, land: bool) -> tempfile::TempDir {
 
 /// What stands around the run while `reset --runs` reads its liveness - the three signals spec
 /// 101 defines a live run by, each quiet unless a case sets it.
-struct Around {
+struct Around<'a> {
+    /// The scratch root the reset reads, when the case makes it and reads it again after the
+    /// reset (`None`: one made for the reset and dropped with it).
+    scratch: Option<&'a Path>,
     /// The in-flight spawn's liveness marker, touched this many seconds ago (`None`: no marker).
     marker_secs_ago: Option<u64>,
     /// A `rigger run` holds the step lock for the whole reset.
@@ -144,7 +150,8 @@ struct ItemRun {
 
 /// No signal at all: nothing is driving the run. Each case sets the one signal it stands up over
 /// this.
-const QUIET: Around = Around {
+const QUIET: Around<'static> = Around {
+    scratch: None,
     marker_secs_ago: None,
     step_lock: false,
     heartbeat_ms_ago: None,
@@ -153,15 +160,16 @@ const QUIET: Around = Around {
 };
 
 /// Stands up the signals `around` names, its item's run first so `events` follow that run,
-/// seeds `events` into `root`, runs `rigger reset --runs`, and returns the run events before and
-/// after the reset, and what the reset printed.
+/// seeds `events` into `root`, runs `rigger reset --runs` over the scratch root `around` names
+/// or else one of its own, and returns the run events before and after the reset, and what the
+/// reset printed.
 fn reset_runs_over(
     root: &Path,
     events: &[(&str, &str)],
-    around: Around,
+    around: Around<'_>,
 ) -> (Vec<String>, Vec<String>, String) {
     let scratch = tempfile::tempdir().unwrap();
-    let scratch_root = scratch.path().to_str().unwrap();
+    let scratch_root = around.scratch.unwrap_or(scratch.path()).to_str().unwrap();
     if let Some(item) = around.item {
         stand_up_item(root, scratch_root, item);
     }
@@ -349,7 +357,7 @@ fn reset_runs_closes_a_dead_run_whose_checkin_is_landed_on_its_item() {
 
 /// Asserts `reset --runs` over [`DEAD_RUN`], with `around` standing, closes the landed
 /// `checkin` unit.
-fn assert_dead_run_closed(around: Around) {
+fn assert_dead_run_closed(around: Around<'_>) {
     let dir = project(true, true);
     let root = dir.path();
     let (before, after, out) = reset_runs_over(root, DEAD_RUN, around);
@@ -387,7 +395,7 @@ fn assert_left_open(
     commit_work: bool,
     land: bool,
     extra: &[(&str, &str)],
-    around: Around,
+    around: Around<'_>,
     why: &str,
 ) -> (String, String) {
     let dir = project(commit_work, land);
@@ -1036,4 +1044,75 @@ fn reset_runs_deletes_the_item_of_a_run_its_own_close_just_finished_and_keeps_an
         ),
         "stdout:\n{out}"
     );
+}
+
+// ---------------------------------------------------------------------------------------
+// The reap's last step: a `rigger-item-` directory no item names
+// ---------------------------------------------------------------------------------------
+
+/// Given an empty `rigger-item-` directory and a detached tree of the repository under the
+/// scratch root, neither named by an item, `rigger reset --runs` removes the empty directory and
+/// leaves the tree, printing one line for each, only where its reap judges: with the step lock
+/// held, and with the store in a linked worktree of the repository, both stay and no line names
+/// either.
+#[test]
+fn reset_runs_names_each_item_directory_no_item_names_only_where_its_reap_judges() {
+    // (row, where the store lies, the step lock held, the reap judges)
+    let rows = [
+        ("no driver and no item", StoreAt::Top, false, true),
+        ("the step lock held", StoreAt::Top, true, false),
+        (
+            "the store in a linked worktree",
+            StoreAt::LinkedWorktree,
+            false,
+            false,
+        ),
+    ];
+    for (row, at, step_lock, judged) in rows {
+        let dir = temp_git_project_with_commit();
+        let repo = dir.path();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let store = match at {
+            StoreAt::LinkedWorktree => linked_worktree(repo, elsewhere.path().join("linked")),
+            _ => repo.to_path_buf(),
+        };
+        init_event_log(&store);
+        let scratch = tempfile::tempdir().unwrap();
+        let under = |name: &str| format!("{}/{name}", scratch.path().to_str().unwrap());
+        let (empty, tree) = (under("rigger-item-empty"), under("rigger-item-detached"));
+        std::fs::create_dir(&empty).unwrap();
+        git_ok(repo, &["worktree", "add", "-q", "--detach", &tree]);
+
+        let (_, _, out) = reset_runs_over(
+            &store,
+            &[],
+            Around {
+                scratch: Some(scratch.path()),
+                step_lock,
+                ..QUIET
+            },
+        );
+
+        assert_eq!(
+            [&empty, &tree].map(|dir| Path::new(dir).exists()),
+            [!judged, true],
+            "{row}: the empty directory goes only where the reap judges, and the tree stays; \
+             stdout:\n{out}"
+        );
+        let lines = [
+            (&empty, unnamed_dir_removed_line(&empty)),
+            (&tree, unnamed_dir_kept_line(&tree, GIT_LISTS_A_TREE)),
+        ];
+        for (dir, line) in lines {
+            assert_eq!(
+                (
+                    out.contains(&format!("reset --runs: {line}\n")),
+                    out.contains(dir.as_str())
+                ),
+                (judged, judged),
+                "{row}: the line for {dir} is printed where the reap judges, and nothing names \
+                 it elsewhere; stdout:\n{out}"
+            );
+        }
+    }
 }

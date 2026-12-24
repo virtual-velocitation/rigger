@@ -335,7 +335,13 @@ with its -wal and -shm, once you no longer want those\n                         
 runs' mechanics. With no driver alive, it also deletes\n                              \
 an item whose last run is done on the base that run\n                              \
 recorded, with its clean, unheld tree and any file git\n                              \
-ignores in it, and names each item it keeps and why.\n                              \
+ignores in it, and names each item it keeps and why; it\n                              \
+also judges each `rigger-item-` directory under the\n                              \
+scratch root that no item names, removing one at which\n                              \
+git lists no tree of this repository and that holds no\n                              \
+`.git`, no file and no process, and naming each other\n                              \
+with what this repository's git reports there, leaving\n                              \
+it for the operator.\n                              \
 It removes a stale graph.db.pruned,\n                              \
 the pruned copy a rebuild's stopped swap\n                              \
 left, unless another `rigger setup` or `rigger reset` holds graph.db.lock\n  \
