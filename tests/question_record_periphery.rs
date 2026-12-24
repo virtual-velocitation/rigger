@@ -4,10 +4,10 @@
 //! through the built binary over a temp project's store, and the question read back by its id.
 //!
 //! OWNED HERE: the refusal the binary prints on stderr for either writer and the tool answers its
-//! agent with, the event a landed question leaves on disk, a question raised with and without a run started, what `rigger graph
-//! --show <id>` and the `rigger_graph` tool's `show` answer for one, from the graph and from the
-//! log, and the decision lists that leave one out: `rigger peers`, `rigger_peers` and `rigger
-//! prime`.
+//! agent with, the event a landed question leaves on disk, a question raised with and without a run
+//! started, what `rigger graph --show <id>` and the `rigger_graph` tool's `show` answer for one,
+//! from the graph and from the log, and the decision lists that leave one out: `rigger peers`,
+//! `rigger_peers` and `rigger prime`.
 //!
 //! NOT OWNED HERE: the guard's step, the fold and the line over hand-built events
 //! (`rigger-domain`'s `questions.rs` tests, which share [`question_rows`] with this suite), and the
