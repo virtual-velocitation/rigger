@@ -16767,27 +16767,47 @@ fn a_relaunch_of_a_renamed_spec_with_no_repository_adopts_its_run() {
 /// agent is served opens by naming that spec, right before the unit's block: by the path the
 /// operator typed where the item's tree holds the file, else, the spec being uncommitted, by the
 /// absolute path of the file the run was started from. Given no spec, the task names none.
+///
+/// The same task shows, once, how to raise a question about that spec (spec 201), its path in it
+/// by its place in the project however it was typed and whether or not the tree holds the file;
+/// given no spec, it shows no way to ask.
 #[cfg(unix)]
 #[test]
 fn a_run_names_its_spec_to_its_agent_by_a_path_that_opens_where_the_agent_works() {
-    use common::fixtures::{physical, served_task};
+    use common::fixtures::{physical, question_ask_about, served_task};
     type Opens = fn(&Path) -> String;
     let unit = "UNIT: solo\n";
-    // (case, whether the spec is committed, what the run is handed, how the task opens)
-    let rows: [(&str, bool, &[&str], Opens); 3] = [
-        ("a committed spec", true, &["run", FOO_SPEC], |_| {
-            format!("SPEC: {FOO_SPEC}\n")
-        }),
-        ("an uncommitted spec", false, &["run", FOO_SPEC], |root| {
-            format!("SPEC: {}/{FOO_SPEC}\n", physical(root))
-        }),
-        ("no spec", true, &["run"], |_| String::new()),
+    // (case, whether the spec is committed, what the run is handed, how the task opens, how often
+    // it shows the way to ask)
+    let rows: [(&str, bool, &[&str], Opens, usize); 4] = [
+        (
+            "a committed spec",
+            true,
+            &["run", FOO_SPEC],
+            |_| format!("SPEC: {FOO_SPEC}\n"),
+            1,
+        ),
+        (
+            "a committed spec, typed from the root",
+            true,
+            &["run", "./specs/foo.md"],
+            |_| format!("SPEC: ./{FOO_SPEC}\n"),
+            1,
+        ),
+        (
+            "an uncommitted spec",
+            false,
+            &["run", FOO_SPEC],
+            |root| format!("SPEC: {}/{FOO_SPEC}\n", physical(root)),
+            1,
+        ),
+        ("no spec", true, &["run"], |_| String::new(), 0),
     ];
     let workflow = &REVIEWLESS_GIT_UNIT_WORKFLOW;
     let arms = format!(
         "  *\"Do the unit.\"*)\n{RECORD_EACH_LAUNCH}    echo 'pub fn work() {{}}' > work.rs\n    ;;\n"
     );
-    for (case, committed, args, opens) in rows {
+    for (case, committed, args, opens, asks) in rows {
         let dir = temp_git_project_with_commit();
         let root = dir.path();
         common::cli::write_spec_project(
@@ -16811,6 +16831,15 @@ fn a_run_names_its_spec_to_its_agent_by_a_path_that_opens_where_the_agent_works(
             task.get(..opening.len()),
             Some(opening.as_str()),
             "{case}: how the agent's task opens:\n{task}"
+        );
+        assert_eq!(
+            (
+                task.matches(&question_ask_about(FOO_SPEC)).count(),
+                task.matches("\"question\":{").count()
+            ),
+            (asks, asks),
+            "{case}: how often the task shows the way to ask about {FOO_SPEC}, and how often any \
+             question's data:\n{task}"
         );
     }
 }
