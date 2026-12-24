@@ -154,6 +154,10 @@ from the implement-stage prompt**.
   holds a file there, so an amendment committed to the run is what the agent reads, else the absolute
   path of the file the run was last started from. A resumed session is not told again.
   The same tasks show once how to raise a question about that spec, naming it by the recorded path.
+- **Every start tells of the questions already asked.** Each launch of an agent of such a run, one
+  that resumes or relaunches a session included, ends its task with every question already asked
+  about that spec, from any run, and the word not to ask one again. The list is read as the agent
+  launches, so a question asked while the run was held is in it, and none is left out for length.
 - **The guaranteed layer is unchanged.** `write_design_intent` already renders exactly the bound
   governing intent, deterministically ordered; it stays. This is the measured, immediate-ROI step.
 
