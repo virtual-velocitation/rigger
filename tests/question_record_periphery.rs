@@ -18,12 +18,11 @@ use crate::common;
 use std::path::Path;
 
 use common::cli::{
-    emit, emit_folded_line, graph_ok, read_run_events, run_rigger_envs, run_rigger_envs_ok,
-    run_rigger_ok, seed_run_events, temp_store_project,
+    emit, emit_folded_line, graph_ok, question_line, read_run_events, run_rigger_envs,
+    run_rigger_envs_ok, run_rigger_ok, seed_run_events, temp_store_project,
 };
 use common::fixtures::{a_question, held_id_rows, question_rows, raising};
 use common::mcp::{peer_listing, peer_surfaces, McpSession};
-use rigger::eventstore::utc;
 use serde_json::{json, Value};
 
 /// The spawn every stamped question is raised by.
@@ -97,21 +96,6 @@ fn logged_decisions(root: &Path) -> Vec<(u64, Value, Option<String>)> {
         .collect()
 }
 
-/// The line the question `id` on `root`'s log reads as, asked by `who`: [`a_question`] summarized
-/// `wait?` and quoting `quote`, at the time its record was written.
-fn expected_line(root: &Path, id: &str, who: &str, quote: &str) -> String {
-    let event = read_run_events(root)
-        .into_iter()
-        .find(|e| rigger::run::graph_node_id(e).as_deref() == Some(id))
-        .expect("the question is on the log");
-    format!(
-        "{id} asked by {who} at {} about specs/x.md: wait? (quotes: \"{quote}\"; choices: (1) \
-         wait, leading to: the piece stops; (2) go on, leading to: the piece lands; recommends: \
-         go on)",
-        utc(event.recorded_at)
-    )
-}
-
 /// What [`shown`] answers for the question `id` reading as `line`, under the source note `note`.
 fn expected_show(id: &str, line: &str, note: Option<&str>) -> (String, Value, Value) {
     let suffix = note.map_or(String::new(), |note| format!("  ({note})\n"));
@@ -174,7 +158,7 @@ fn a_question_reads_by_its_id_with_who_asked_when_and_on_which_piece() {
     raise("q-spawn", Some("byran"), &[("RIGGER_SPAWN", SPAWN)]);
     emit(root, "DecisionMade", r#"{"id":"d-1","summary":"chose"}"#);
 
-    let line = |id: &str, who: &str| expected_line(root, id, who, "holds\nno work");
+    let line = |id: &str, who: &str| question_line(root, id, who, "holds\nno work");
     let asked = [
         ("q-bare", line("q-bare", "no name given")),
         ("q-named", line("q-named", "byran")),
@@ -260,7 +244,7 @@ fn a_question_raised_by_the_rigger_emit_tool_reads_the_bound_spawn_as_who_asked(
     data["by"] = json!("byran");
     let (_, error) = raise_by_tool(root, &data);
     assert_eq!(error, Value::Null);
-    let line = expected_line(root, "q-tool", "implementer on u1", "holds no work");
+    let line = question_line(root, "q-tool", "implementer on u1", "holds no work");
     assert_eq!(shown(root, "q-tool"), expected_show("q-tool", &line, None));
 }
 
@@ -378,7 +362,7 @@ fn a_question_restated_under_its_own_id_lands_and_keeps_who_first_asked_it() {
         question["quote"] = json!(quote);
         let data = raising("q-1", "wait?", &question).to_string();
         run_rigger_envs_ok(root, &["emit", "DecisionMade", &data], envs);
-        let line = expected_line(root, "q-1", "implementer on u1", quote);
+        let line = question_line(root, "q-1", "implementer on u1", quote);
         assert_eq!(shown(root, "q-1"), expected_show("q-1", &line, None));
     }
 }

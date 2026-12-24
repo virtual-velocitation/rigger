@@ -20,7 +20,7 @@
 //! the compiled `rigger watch` binary, driven for real, over real time, against a real store.
 //! Spec 138's overdue-obligation signal is driven through the same binary: its line printed past a
 //! declared age bound, over an obligation older than the current run, and its absence with no
-//! bound.
+//! bound. So is spec 201's: every open question about the run's spec, from any run, never overdue.
 //!
 //! NOT OWNED here: `watch::detect`/`Signal`/`Anomaly`/`WatchInputs`/`Dedup`/the threshold
 //! constants (`src/watch.rs`) - the pure domain core, exhaustively covered by the implementer's
@@ -736,5 +736,79 @@ fn watch_once_prints_each_overdue_obligation_line_whole_across_a_later_run_and_n
             })
             .collect();
         assert_eq!(printed, expected, "{case}");
+    }
+}
+
+/// WATCH SHOWS EVERY OPEN QUESTION ABOUT ITS RUN'S SPEC (spec 201), each line whole, through the
+/// real binary. Given questions raised at the terminal before any run, in an earlier run on another
+/// spec and in the current run, two of them on the same words, two hours old where the workflow
+/// declares an age bound of an hour, `rigger watch --once` prints one `open question` line for each
+/// about the current run's spec, ordered by id, however either path of it is written, and none
+/// about another spec; it raises none as overdue. It prints none for a run started with no spec, and
+/// none where no run has started.
+#[test]
+fn watch_once_prints_each_open_question_about_the_runs_spec_from_any_run_and_none_overdue() {
+    let two_hours = Duration::from_secs(7200);
+    // (the case, the spec the current run started with, `None` with no run at all, the ids printed)
+    let cases: [(&str, Option<&str>, &[&str]); 4] = [
+        (
+            "a run about the spec three ask about",
+            Some("./specs/x.md"),
+            &["q-1", "q-2", "q-3"],
+        ),
+        (
+            "a run about the spec one asks about",
+            Some("specs/y.md"),
+            &["q-0"],
+        ),
+        ("a run with no spec", Some(""), &[]),
+        ("no run", None, &[]),
+    ];
+    for (case, spec, raised) in cases {
+        let dir = temp_project();
+        let root = dir.path();
+        common::cli::init_event_log(root);
+        common::workflow_probe::write_workflow(
+            &root.join(rigger::config::RIGGER_DIR),
+            "defaults:\n  obligation_age_bound: 3600\n",
+        );
+        let ask = |id: &str, about: &str| {
+            let question = common::fixtures::asking_about(id, about);
+            common::cli::seed_aged_decision(root, &question, two_hours);
+        };
+        let start = |run: &str, spec: &str| {
+            let started = serde_json::json!({"run": run, "spec": spec}).to_string();
+            seed_run_events(root, &[(rigger::run::TYPE_RUN_STARTED, &started)]);
+        };
+        ask("q-3", "specs/x.md");
+        ask("q-0", "specs/y.md");
+        if let Some(spec) = spec {
+            start("r1", "specs/z.md");
+            ask("q-1", root.join("specs/x.md").to_str().unwrap());
+            start("r2", spec);
+        }
+        ask("q-2", "specs/x.md");
+
+        let (questions, others): (Vec<String>, Vec<String>) = watch_once(root, case)
+            .into_iter()
+            .partition(|line| line.starts_with("open question: "));
+        let expected: Vec<String> = (raised.iter())
+            .zip(common::cli::question_lines(root, raised))
+            .map(|(id, line)| {
+                format!(
+                    "open question: {id} - {line} (respond: read it and what each choice leads \
+                     to; it holds no work back)"
+                )
+            })
+            .collect();
+        assert_eq!(questions, expected, "{case}");
+        assert_eq!(
+            others
+                .iter()
+                .filter(|line| line.contains("overdue"))
+                .count(),
+            0,
+            "{case}: no question is overdue: {others:?}"
+        );
     }
 }

@@ -1548,11 +1548,11 @@ pub fn scoped_run_stream(root: &Path) -> String {
     Namespaced::scoped_name(&run_stream_identity(root), rigger::conductor::STREAM)
 }
 
-/// Date the well-shaped obligation [`obligation`](super::fixtures::obligation) `id` of `summary`
-/// `age` before now on `root`'s run stream, at the revision after its newest (revision 1 on an
-/// empty stream), through [`insert_aged_rows`](super::fixtures::insert_aged_rows): the one way a
-/// test ages an obligation that a built binary, reading the real clock, folds.
-pub fn seed_aged_obligation(root: &Path, id: &str, summary: &str, age: Duration) {
+/// Date the `DecisionMade` `payload` `age` before now on `root`'s run stream, at the revision after
+/// its newest (revision 1 on an empty stream), through
+/// [`insert_aged_rows`](super::fixtures::insert_aged_rows): the one way a test ages a record that a
+/// built binary, reading the real clock, folds.
+pub fn seed_aged_decision(root: &Path, payload: &serde_json::Value, age: Duration) {
     let revision = read_run_events(root).last().map_or(1, |e| e.revision + 1);
     super::fixtures::insert_aged_rows(
         &rigger_file(root, "events.db"),
@@ -1560,10 +1560,40 @@ pub fn seed_aged_obligation(root: &Path, id: &str, summary: &str, age: Duration)
         &[(
             revision,
             rigger::contextgraph::TYPE_DECISION_MADE,
-            super::fixtures::obligation(id, summary).to_string(),
+            payload.to_string(),
             now_nanos() - age.as_nanos() as i64,
         )],
     );
+}
+
+/// [`seed_aged_decision`] of the well-shaped obligation
+/// [`obligation`](super::fixtures::obligation) `id` of `summary`.
+pub fn seed_aged_obligation(root: &Path, id: &str, summary: &str, age: Duration) {
+    seed_aged_decision(root, &super::fixtures::obligation(id, summary), age);
+}
+
+/// The line the question `id` on `root`'s log reads as, asked by `who`:
+/// [`a_question`](super::fixtures::a_question) about the spec its record names, summarized `wait?`
+/// and quoting `quote`, at the time that record was written.
+pub fn question_line(root: &Path, id: &str, who: &str, quote: &str) -> String {
+    let event = read_run_events(root)
+        .into_iter()
+        .find(|e| rigger::run::graph_node_id(e).as_deref() == Some(id))
+        .expect("the question is on the log");
+    let spec = event.decode::<serde_json::Value>().unwrap()["question"]["spec"].take();
+    format!(
+        "{id} asked by {who} at {} about {}: wait? (quotes: \"{quote}\"; choices: (1) wait, \
+         leading to: the piece stops; (2) go on, leading to: the piece lands; recommends: go on)",
+        rigger::eventstore::utc(event.recorded_at),
+        spec.as_str().unwrap(),
+    )
+}
+
+/// How a list of questions names each of `ids`, raised at the terminal under no name by
+/// [`asking_about`](super::fixtures::asking_about): its [`question_line`], on one line.
+pub fn question_lines(root: &Path, ids: &[&str]) -> Vec<String> {
+    let line = |id: &&str| question_line(root, id, "no name given", "holds no work");
+    ids.iter().map(line).collect()
 }
 
 /// The position of the newest event in `root`'s namespaced run stream ([`read_run_events`]).

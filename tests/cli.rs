@@ -29591,6 +29591,200 @@ fn release_ready_is_silent_on_status_for_a_spec_defective_run() {
     );
 }
 
+/// What a place that says a run's work is ready to merge says of questions: `None` when it does not
+/// say ready, `Some(None)` when it says ready and nothing of questions, else the questions it
+/// names, none of them for the `none` it prints.
+type SaidOfQuestions = Option<Option<Vec<String>>>;
+
+/// What `printed`, the stdout of a command that hands a ready run over, says of questions: what
+/// follows the PR commands, the hand-over's last lines.
+fn printed_of_questions(printed: &str) -> SaidOfQuestions {
+    let (_, after) = printed.split_once("  gh pr create ")?;
+    let (_, said) = after.split_once('\n').expect("the command ends its line");
+    let mut lines = said.lines();
+    Some(match lines.next() {
+        None => None,
+        Some("  open questions about its spec: none") => {
+            assert_eq!(lines.next(), None, "nothing follows none: {printed}");
+            Some(Vec::new())
+        }
+        Some(header) => {
+            assert_eq!(header, "  open questions about its spec:", "{printed}");
+            let named = lines.map(|line| line.strip_prefix("    ").expect("an indented question"));
+            Some(named.map(str::to_string).collect())
+        }
+    })
+}
+
+/// What the run snapshot `state` says of questions.
+fn state_of_questions(state: &serde_json::Value) -> SaidOfQuestions {
+    let ready = state.get("release_ready")?;
+    let named = ready.get("open_questions");
+    Some(named.map(|named| serde_json::from_value(named.clone()).expect("a list of lines")))
+}
+
+/// EVERY PLACE THAT SAYS A RUN'S WORK IS READY TO MERGE NAMES THE OPEN QUESTIONS (spec 201), driven
+/// through the built binary: `rigger status`, the page `rigger dash --export` writes, and the
+/// state a serving dash answers for its own project and for that project attached as an
+/// instance. Given a finished run, each names every question open about the run's spec, asked before
+/// any run, in an earlier run or in this one, by either path of the spec, two on the same words
+/// apart, each on one line, or says none where the only question is about another spec. For a run
+/// started with no spec each says ready and nothing of questions, and for an unfinished run each
+/// says neither.
+#[test]
+fn every_ready_to_merge_place_names_the_open_questions_about_the_runs_spec_or_none() {
+    use common::fixtures::asking_about;
+    // (the case, the spec the run started with, whether its unit integrated, the spec the questions
+    // are about, the ids every place names)
+    type Case<'a> = (
+        &'a str,
+        &'a str,
+        bool,
+        &'a str,
+        Option<Option<&'a [&'a str]>>,
+    );
+    let cases: [Case; 4] = [
+        (
+            "questions about its spec",
+            "./specs/x.md",
+            true,
+            "specs/x.md",
+            Some(Some(&["q-1", "q-2", "q-3", "q-4"])),
+        ),
+        (
+            "questions about another spec",
+            "./specs/x.md",
+            true,
+            "specs/y.md",
+            Some(Some(&[])),
+        ),
+        ("a run with no spec", "", true, "specs/x.md", Some(None)),
+        (
+            "an unfinished run",
+            "./specs/x.md",
+            false,
+            "specs/x.md",
+            None,
+        ),
+    ];
+    for (case, spec, integrated, about, named) in cases {
+        let dir = temp_store_project();
+        let root = dir.path();
+        let ask = |id: &str, spec: &str| {
+            common::cli::emit(root, "DecisionMade", &asking_about(id, spec).to_string())
+        };
+        let start = |run: &str, spec: &str| {
+            let started = serde_json::json!({"run": run, "spec": spec}).to_string();
+            seed_run_events(root, &[("RunStarted", &started)]);
+        };
+        ask("q-1", about);
+        start("r1", "specs/z.md");
+        ask("q-2", root.join(about).to_str().unwrap());
+        start("r2", spec);
+        ask("q-3", about);
+        ask("q-4", about);
+        seed_run_events(root, &[("UnitStarted", r#"{"id":"u1","agent":"worker"}"#)]);
+        if integrated {
+            seed_run_events(root, &[("UnitIntegrated", r#"{"id":"u1","commit":"abc"}"#)]);
+        }
+
+        let status = printed_of_questions(&run_rigger_ok(root, &["status"]));
+        run_rigger_ok(root, &common::cli::DASH_SNAPSHOT_ARGS);
+        let page = std::fs::read_to_string(root.join("snapshot.html")).unwrap();
+        let exported = (page.lines())
+            .find_map(|line| line.strip_prefix("const EMBEDDED_STATE = "))
+            .and_then(|state| state.strip_suffix(';'))
+            .expect("the page embeds its state");
+        let exported = state_of_questions(&serde_json::from_str(exported).unwrap());
+
+        let state = tempfile::tempdir().unwrap();
+        let regdir = rigger::registry::instances_dir(state.path());
+        let project = run_stream_identity(root);
+        write_live_instance(&regdir, &project, root.to_str().unwrap());
+        let (_, instance) = common::fixtures::registry_entries(state.path()).remove(0);
+        let port = free_loopback_port();
+        let dash = rigger::dash::ReapedChild::new(
+            common::rigger_courier()
+                .args(["dash", "--port", &port.to_string()])
+                .current_dir(root)
+                .env("XDG_STATE_HOME", state.path())
+                .env_remove("RIGGER_NO_DASH")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("failed to spawn `rigger dash`"),
+        );
+        let served = |view: String| {
+            let response = http_get_path(port, &view);
+            state_of_questions(&served_ok_json(&view, response))
+        };
+        let own = served("/api/state".to_string());
+        let attached = served(format!("/api/state?instance={}", instance.id()));
+        drop(dash);
+
+        let expected = named.map(|named| named.map(|ids| common::cli::question_lines(root, ids)));
+        assert_eq!(
+            [
+                ("rigger status", status),
+                ("the exported page", exported),
+                ("the served state", own),
+                ("the attached instance's state", attached),
+            ],
+            [
+                "rigger status",
+                "the exported page",
+                "the served state",
+                "the attached instance's state",
+            ]
+            .map(|place| (place, expected.clone())),
+            "{case}"
+        );
+    }
+}
+
+/// THE END OF `rigger run` NAMES THE OPEN QUESTIONS (spec 201), through a real run on a real spec:
+/// given questions asked before the run, by either path of its spec, the run that lands
+/// its unit ends its hand-over with each of them; given one about another spec alone, it ends with
+/// none.
+#[test]
+fn the_end_of_a_run_names_the_open_questions_about_its_spec_or_none() {
+    const FAN_OUT_MERGING_WORKFLOW: WorkflowFixture = WorkflowFixture {
+        worker: ISOLATED_WORKER,
+        body: "defaults:\n  grounder: nop\nstages:\n  implement:\n    agent: worker\n    \
+               strategy: fan-out\n    on_pass: merge\n",
+    };
+    let cases: [(&str, &str, &[&str]); 2] = [
+        ("questions about its spec", "specs/x.md", &["q-1", "q-2"]),
+        ("a question about another spec", "specs/y.md", &[]),
+    ];
+    for (case, about, named) in cases {
+        let dir = temp_git_project_with_commit();
+        let root = dir.path();
+        write_workflow_fixture(root, &FAN_OUT_MERGING_WORKFLOW);
+        std::fs::create_dir_all(root.join("specs")).unwrap();
+        std::fs::write(
+            root.join("specs/x.md"),
+            "# Spec\n\n## Done when\n\n- [ ] widget\n",
+        )
+        .unwrap();
+        commit_definitions(root);
+        common::cli::init_event_log(root);
+        for (id, spec) in [("q-1", about), ("q-2", root.join(about).to_str().unwrap())] {
+            let question = common::fixtures::asking_about(id, spec).to_string();
+            common::cli::emit(root, "DecisionMade", &question);
+        }
+        let scratch = tempfile::tempdir().unwrap();
+        let (out, err, ok, _fake) =
+            common::cli::run_recording(root, &["run", "specs/x.md"], scratch.path());
+        assert!(ok, "{case}: the run lands; stderr: {err}\nstdout: {out}");
+        assert_eq!(
+            printed_of_questions(&out),
+            Some(Some(common::cli::question_lines(root, named))),
+            "{case}: {out}"
+        );
+    }
+}
+
 /// Seed a done run whose `RunStarted` carries a PERSISTED release base in `META_BASE`
 /// metadata (spec 38, criterion 3), the way `runscope::start_fresh` stamps the resolved
 /// `--base` at mint - so a later `rigger status`, which runs without the run's `--base` on
@@ -36062,7 +36256,9 @@ fn prime_names_the_instructions_in_force_after_what_is_owed_on_the_recent_decisi
 /// judges each open obligation by it: `1 (0 overdue)` for a fresh one, `2 (1 overdue)` beside one
 /// seeded two hours back through `seed_aged_obligation`, `1 (1 overdue)` once the fresh one is
 /// closed, `2 (2 overdue)` once a later run has started and a second is seeded two hours back in
-/// it, and over a bound that is not a number the count with no overdue part, as with no bound.
+/// it, and over a bound that is not a number the count with no overdue part, as with no bound. An
+/// open question (spec 201) is counted beside them and never as overdue: `2 (2 overdue), open
+/// questions: 1` for one seeded two hours back under the bound.
 /// Outside a run the built-in seat block (spec 144) follows the in-force line. Inside a run
 /// (`SPAWN_ENV`, or a gate's channel) over the log holding no obligation, its stdout is the
 /// in-force line then the decisions block, as before spec 138. Over the store's `events.db` then
@@ -36092,7 +36288,7 @@ fn prime_outside_a_run_opens_with_what_is_owed_then_the_instructions_in_force() 
     };
     let inside =
         format!("{BUILT_INS_ONLY_IN_FORCE_LINE}\n# Rigger: recent decisions\n- d-1: chose one\n");
-    let steps: [PrimeStep; 12] = [
+    let steps: [PrimeStep; 13] = [
         (
             "no store",
             Box::new(|| {}),
@@ -36213,6 +36409,20 @@ fn prime_outside_a_run_opens_with_what_is_owed_then_the_instructions_in_force() 
             }),
             &[],
             opened("open obligations: 2 - rigger owed lists them", closed_three),
+            true,
+        ),
+        (
+            "a question seeded two hours back beside them, under the bound again",
+            Box::new(|| {
+                std::fs::write(&workflow, "defaults:\n  obligation_age_bound: 3600\n").unwrap();
+                let question = common::fixtures::asking_about("q-1", "specs/x.md");
+                common::cli::seed_aged_decision(root, &question, two_hours);
+            }),
+            &[],
+            opened(
+                "open obligations: 2 (2 overdue), open questions: 1 - rigger owed lists them",
+                closed_three,
+            ),
             true,
         ),
         (
@@ -37498,6 +37708,122 @@ fn rigger_owed_lists_each_open_obligation_then_the_age_bound_line() {
         ),
         "a workflow that does not parse: store resolution's refusal alone, and nothing appended"
     );
+}
+
+/// RIGGER OWED LISTS EVERY OPEN QUESTION (spec 201), and `rigger prime` counts them: given one
+/// project taken step by step, `rigger owed` prints each question asked, whatever spec it is about,
+/// after the open obligations and in the order they were asked, each at its age in whole seconds,
+/// on one line, then the bound line. Two on the same words are two lines. One two hours old
+/// under a declared bound of an hour stands unmarked beside an OVERDUE obligation, and with a
+/// question open neither command says `nothing owed`.
+#[test]
+fn rigger_owed_lists_each_open_question_with_its_spec_and_age_and_marks_none_overdue() {
+    use common::cli::{question_lines, seed_aged_decision, seed_aged_obligation};
+    use common::fixtures::asking_about;
+    let dir = temp_project();
+    let root = dir.path();
+    common::cli::init_event_log(root);
+    let two_hours = Duration::from_secs(7200);
+    let ask = |id: &str, spec: &str| {
+        common::cli::emit(root, "DecisionMade", &asking_about(id, spec).to_string())
+    };
+    let no_bound = "no obligation age bound declared (defaults.obligation_age_bound in \
+                    .rigger/workflow.yml): nothing is marked overdue";
+    let an_hour = "an obligation older than 3600s is overdue (defaults.obligation_age_bound in \
+                   .rigger/workflow.yml)";
+    // (the case, the step taken before the calls, the obligation lines without their ages, the ids
+    // of the questions listed, the bound line, prime's first line)
+    type Case<'a> = (
+        &'a str,
+        Box<dyn Fn() + 'a>,
+        &'a [&'a str],
+        &'a [&'a str],
+        &'a str,
+        &'a str,
+    );
+    let cases: [Case; 4] = [
+        (
+            "one question and no obligation",
+            Box::new(|| ask("q-1", "specs/x.md")),
+            &[],
+            &["q-1"],
+            no_bound,
+            "open obligations: 0, open questions: 1 - rigger owed lists them",
+        ),
+        (
+            "a second on the same words and one about another spec",
+            Box::new(|| {
+                ask("q-2", "specs/x.md");
+                ask("q-3", "specs/y.md");
+            }),
+            &[],
+            &["q-1", "q-2", "q-3"],
+            no_bound,
+            "open obligations: 0, open questions: 3 - rigger owed lists them",
+        ),
+        (
+            "an obligation and a question both past a declared bound",
+            Box::new(|| {
+                common::workflow_probe::write_workflow(
+                    &root.join(rigger::config::RIGGER_DIR),
+                    "defaults:\n  obligation_age_bound: 3600\n",
+                );
+                seed_aged_obligation(root, "o-1", "rotate the key", two_hours);
+                seed_aged_decision(root, &asking_about("q-4", "specs/x.md"), two_hours);
+            }),
+            &["o-1 OVERDUE"],
+            &["q-1", "q-2", "q-3", "q-4"],
+            an_hour,
+            "open obligations: 1 (1 overdue), open questions: 4 - rigger owed lists them",
+        ),
+        (
+            "that obligation closed",
+            Box::new(|| {
+                common::cli::emit(
+                    root,
+                    "DecisionMade",
+                    r#"{"id":"o-1-done","summary":"rotated the key","supersedes":"o-1"}"#,
+                )
+            }),
+            &[],
+            &["q-1", "q-2", "q-3", "q-4"],
+            an_hour,
+            "open obligations: 0 (0 overdue), open questions: 4 - rigger owed lists them",
+        ),
+    ];
+    for (case, step, obligations, questions, bound, counted) in cases {
+        step();
+        let age_of = |id: &str| -> u64 {
+            let asked = (read_run_events(root).into_iter())
+                .find(|e| rigger::run::graph_node_id(e).as_deref() == Some(id));
+            asked.unwrap().recorded_at.elapsed().unwrap().as_secs()
+        };
+        let ages = || questions.iter().map(|id| age_of(id)).collect::<Vec<_>>();
+        let early = ages();
+        let out = run_rigger_ok(root, &["owed"]);
+        let late = ages();
+        let mut printed = out.lines();
+        for owed in obligations {
+            let line = printed.next().unwrap_or_default();
+            let (_, line) = line.split_once("s ").unwrap_or_default();
+            assert_eq!(line.get(..owed.len()), Some(*owed), "{case}: {out}");
+        }
+        for (at, line) in question_lines(root, questions).iter().enumerate() {
+            let shown = printed.next().unwrap_or_default();
+            let (age, shown) = shown.split_once("s ").unwrap_or_default();
+            assert_eq!(shown, line, "{case}: {out}");
+            let age: u64 = age.parse().expect("the age in whole seconds");
+            assert!(
+                (early[at]..=late[at]).contains(&age),
+                "{case}: {age}s is no age between {}s and {}s",
+                early[at],
+                late[at]
+            );
+        }
+        assert_eq!(printed.collect::<Vec<_>>(), [bound], "{case}: {out}");
+        let primed = run_rigger_ok(root, &["prime"]);
+        assert_eq!(primed.lines().next(), Some(counted), "{case}");
+    }
 }
 
 /// RIGGER OWED LISTS WHAT IS OWED (spec 138): `rigger owed` folds every decision `read_run` reads,

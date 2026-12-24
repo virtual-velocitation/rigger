@@ -1,6 +1,6 @@
-//! Question fixtures (spec 201): a whole question about a spec, and the rows the emit guard judges
-//! with the text it answers each, and the records a question may not take the id of, the tables the
-//! domain's own test and the emit surfaces' periphery share.
+//! Question fixtures (spec 201): a whole question about a spec, the payload raising one, the rows
+//! the emit guard judges with the text it answers each, and the records a question may not take the
+//! id of. The domain's own test and the binary's periphery share them.
 
 use rigger_domain::prompt_surface::{
     fill, QUESTION_REFUSED_HELD, QUESTION_REFUSED_LACKS, QUESTION_REFUSED_RULES,
@@ -26,6 +26,17 @@ pub fn a_question() -> Value {
 /// The `DecisionMade` payload raising `question` under `id`, summarized `summary`.
 pub fn raising(id: &str, summary: &str, question: &Value) -> Value {
     json!({"id": id, "summary": summary, "question": question})
+}
+
+/// The `DecisionMade` payload raising [`a_question`] about `spec` under `id`, summarized `wait?`,
+/// its quoted words on two lines.
+pub fn asking_about(id: &str, spec: &str) -> Value {
+    let question = with(a_question(), "/spec", json!(spec));
+    raising(
+        id,
+        "wait?",
+        &with(question, "/quote", json!("holds\nno work")),
+    )
 }
 
 /// `value` with the value at the JSON pointer `at` replaced by `with`.

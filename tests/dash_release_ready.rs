@@ -25,9 +25,12 @@
 //! `vm` (the same hermetic runtime-harness pattern this suite already uses in
 //! `dash_decisions_progressive_disclosure.rs`), fed the SAME JSON this file's socket test above
 //! proves crosses the wire, and asserts the resulting DOM node's content - not its source text.
+//!
+//! Spec 201's open questions are read off the same banner, as `render()` prints them; that the
+//! state names them is `tests/cli.rs`'s, over the built binary.
 
 use crate::common;
-use crate::vm_harness::{DomShim, Fetch, Fields};
+use crate::vm_harness::{vm_harness, DomShim, Fetch, Fields};
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -35,8 +38,7 @@ use std::net::TcpListener;
 use std::process::Command;
 
 use common::fixtures::tool_available;
-use common::served::connect_with_retry;
-use common::served::page_script;
+use common::served::{connect_with_retry, node_harness_claims, page_script};
 use rigger::contextgraph::Graph;
 use rigger::dash::{self, DashInputs};
 use rigger::eventstore::Event;
@@ -395,5 +397,56 @@ fn release_ready_pr_command_survives_render_into_the_dom_with_its_newline_intact
     assert!(
         stdout.contains("OK pr-command-newline-survives-render"),
         "the render harness must confirm the newline survived render():\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}"
+    );
+}
+
+/// THE DASH PAGE NAMES THE OPEN QUESTIONS (spec 201): the served page's own `render()`, run under
+/// node over a finished run's wire state, prints under the PR commands each question the state
+/// names, its markup escaped, or that there is none; over a state that names no questions, a run
+/// started with no spec, it prints nothing of them.
+#[test]
+fn the_release_banner_prints_each_open_question_or_none_and_nothing_without_a_spec() {
+    let state = served_state(positioned(&[
+        ("RunStarted", r#"{"run":"r1"}"#),
+        ("UnitStarted", r#"{"id":"u1"}"#),
+        ("UnitIntegrated", r#"{"id":"u1","commit":"abc"}"#),
+    ]));
+    // (the questions the state names, what the banner prints after the PR commands)
+    let rows = [
+        (serde_json::Value::Null, ""),
+        (
+            serde_json::json!([]),
+            "<div>open questions about its spec: none</div>",
+        ),
+        (
+            serde_json::json!(["q-1 asks <b> & why", "q-2 asks how"]),
+            "<div>open questions about its spec:</div><div>q-1 asks &lt;b&gt; &amp; why</div>\
+             <div>q-2 asks how</div>",
+        ),
+    ];
+    let mut driver = String::from("const banner = [];\n");
+    for (named, _) in &rows {
+        let mut state = state.clone();
+        if !named.is_null() {
+            state["release_ready"]["open_questions"] = named.clone();
+        }
+        driver.push_str(&format!(
+            "render({state}); banner.push(el(\"release\").innerHTML.split('</code>').pop());\n"
+        ));
+    }
+    let expected = serde_json::json!(rows.map(|(_, printed)| printed));
+    driver.push_str(&format!(
+        "const got = JSON.stringify(banner), expected = JSON.stringify({expected});\n\
+         if (got !== expected) throw new Error(\"the banner printed \" + got);\n\
+         console.log(\"OK open-questions-render\");\n"
+    ));
+    node_harness_claims(
+        &vm_harness(
+            &[&RENDER_DOM.render()],
+            &driver,
+            "dash-release-questions.js",
+        ),
+        "OK open-questions-render",
+        "the release banner must print the open questions the state names",
     );
 }
