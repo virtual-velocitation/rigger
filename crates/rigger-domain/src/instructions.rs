@@ -329,7 +329,10 @@ mod tests {
             "SOLID",
             "DRY",
             "KISS",
-            "YAGNI",
+            "\n\n**YAGNI.** Build exactly the unit's share of what the spec asks for: its criterion, \
+             within the\nspec's goal and constraints. No speculative parameter, interface method, \
+             config key, feature flag\nor \"for later\" abstraction. Anything the spec does not ask \
+             for and no caller uses is removed\nbefore review.\n\n",
             "TDD",
             "BDD",
         ] {

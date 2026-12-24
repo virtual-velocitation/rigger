@@ -22058,8 +22058,9 @@ fn review_identity(review: crate::config::ReviewPanel) -> (Vec<String>, String) 
 /// Assert the CANONICAL IDENTITY SURFACE of `review` (spec 120, criterion 6): the review
 /// spawns and the verdict [`review_identity`] reads equal `golden`, captured on the tree
 /// before the review panel ran as a sequence of steps, its prompt hashes re-taken over the
-/// protocols spec 121 cut, the adjudicator's rows for its silent members and the next
-/// attempt's protocol, choice and models block spec 136 tells the adjudicator.
+/// protocols spec 121 cut, the adjudicator's rows for its silent members, the next
+/// attempt's protocol, choice and models block spec 136 tells the adjudicator and the task
+/// block's words spec 200 changed.
 fn assert_review_identity(review: crate::config::ReviewPanel, golden: &[&str]) {
     let (lines, prompts) = review_identity(review);
     assert_eq!(lines, golden, "the review task prompts:\n{prompts}");
@@ -22084,16 +22085,17 @@ fn tiered_review_panel(high_risk_paths: &[&str]) -> crate::config::ReviewPanel {
 // cut the cadence and method clauses out of the decision and finding protocols, and each
 // adjudicator's again once it was told each member of its roster that recorded no finding,
 // and again once it was told the next attempt's protocol, its own attempt's choice and the
-// host's models (spec 136): each review spawn, then each status stamp.
-const ARCHITECTURE_LENS_SPAWN: &str = r#"s/lens:architecture-reviewer#0 [] b7e40a3070fb1689"#;
-const SDET_LENS_SPAWN: &str = r#"s/lens:sdet#0 [] f30fefa68bbcc6e5"#;
+// host's models (spec 136), and every review prompt's once the task block called the criterion
+// what the unit must deliver (spec 200): each review spawn, then each status stamp.
+const ARCHITECTURE_LENS_SPAWN: &str = r#"s/lens:architecture-reviewer#0 [] ece5ac91a7de0cde"#;
+const SDET_LENS_SPAWN: &str = r#"s/lens:sdet#0 [] 3eae181f1f847bea"#;
 const ADVERSARY_SPAWN: &str =
-    r#"s/adversary#0 ["lens:architecture-reviewer", "lens:sdet"] a184517608c490fb"#;
+    r#"s/adversary#0 ["lens:architecture-reviewer", "lens:sdet"] 44a859da1d2c663c"#;
 const ADJUDICATOR_AFTER_LENSES_AND_ADVERSARY_SPAWN: &str =
-    r#"s/adjudicator#0 ["lens:architecture-reviewer", "lens:sdet", "adversary"] bf4f04733776e109"#;
+    r#"s/adjudicator#0 ["lens:architecture-reviewer", "lens:sdet", "adversary"] 9b486d1ffeff7746"#;
 const ADJUDICATOR_AFTER_LENSES_SPAWN: &str =
-    r#"s/adjudicator#0 ["lens:architecture-reviewer", "lens:sdet"] 875ef5b44c64f81e"#;
-const ADJUDICATOR_AFTER_SDET_SPAWN: &str = r#"s/adjudicator#0 ["lens:sdet"] ffabce8091e7bd4f"#;
+    r#"s/adjudicator#0 ["lens:architecture-reviewer", "lens:sdet"] 2d74fd653967ca3b"#;
+const ADJUDICATOR_AFTER_SDET_SPAWN: &str = r#"s/adjudicator#0 ["lens:sdet"] ee18963a6cc04c36"#;
 const GREEN_STAMP: &str = r#""green" {"green":"implemented by worker"} Some("worker-model")"#;
 const VERIFIED_STAMP: &str = r#""verified" {} Some("worker-model")"#;
 const LIGHT_TIER_STAMP: &str = r#""review-tier" {"blast-radius":"1","empty-radius":"false","flapped":"false","high-risk-path":"","review-tier":"light","threshold":"5"} None"#;
@@ -27984,7 +27986,9 @@ fn every_reviewer_prompt_carries_only_the_contract_and_its_system_prompt_the_met
 /// protocol, each grounding section rendered over one node and the run notes over one note keep
 /// their shapes and nouns, byte for byte, with every cadence or method clause cut, and a
 /// built-in states each cut clause, each sentence once: the communication body the cadence, the
-/// working-discipline body the grounding method and the notes' review rule.
+/// working-discipline body the grounding method and the notes' review rule. The task block keeps
+/// its words byte for byte too: it calls the criterion what the unit must deliver, and no
+/// built-in states a clause of it.
 #[test]
 fn every_task_prompt_text_keeps_its_shape_and_leaves_its_cadence_and_method_to_a_built_in() {
     use crate::test_support::{
@@ -28031,7 +28035,7 @@ fn every_task_prompt_text_keeps_its_shape_and_leaves_its_cadence_and_method_to_a
     };
     // Each built-in a row's cut clauses moved to, with the one sentence that states it there.
     type Stated<'a> = Vec<(&'a str, &'a str)>;
-    let rows: [(&str, String, String, Stated); 9] = [
+    let rows: [(&str, String, String, Stated); 10] = [
         (
             "the decision protocol",
             emit_protocol(),
@@ -28105,6 +28109,16 @@ fn every_task_prompt_text_keeps_its_shape_and_leaves_its_cadence_and_method_to_a
                 .iter()
                 .map(|sentence| (discipline, *sentence))
                 .collect(),
+        ),
+        (
+            "the task block",
+            task_block(&Stage {
+                name: "u".into(),
+                coverage: "c".into(),
+                ..Default::default()
+            }),
+            "UNIT: u\nACCEPTANCE CRITERION (what this unit must deliver):\nc\n\n".to_string(),
+            vec![],
         ),
     ];
     for (what, text, want, stated) in rows {

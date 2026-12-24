@@ -251,9 +251,8 @@ pub const SPEC_LINE: &str = "SPEC: {path}\n";
 
 /// FRAMING: the unit's task block, its `{name}` and its criterion `{criterion}` verbatim, printed
 /// only for a non-producer stage that owns a criterion.
-pub const TASK_BLOCK: &str = "UNIT: {name}\nACCEPTANCE CRITERION (verbatim from the spec - this \
-     is your whole contract; the reviewer judges the unit against exactly this text):\n\
-     {criterion}\n\n";
+pub const TASK_BLOCK: &str =
+    "UNIT: {name}\nACCEPTANCE CRITERION (what this unit must deliver):\n{criterion}\n\n";
 
 /// FRAMING: a re-entry after a halted spawn, naming the `{commit}` its uncommitted work was
 /// captured as; printed only when a halted spawn's tree was captured.
