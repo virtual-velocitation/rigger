@@ -357,7 +357,8 @@ impl RunCtx<'_> {
                 &prior_reason,
                 self.re_plan_proposed(plan_name, attempts)?,
             );
-            let prompt = format!("{}{critique}{}", self.spec_line(dir), self.question_ask());
+            let prompt = format!("{}{critique}", self.spec_line(dir));
+            let ask = self.question_ask();
             // TIER 2: the adversary reviews the DAG and emits its findings to the graph
             // (the review_protocol), so the adjudicator - grounding after it - reads them.
             // `None`: like `run_fan_out_review_loop`, this gate reviews in a throwaway
@@ -376,7 +377,7 @@ impl RunCtx<'_> {
                     ReviewerOutput::Findings,
                     false,
                     &format!(
-                        "{prompt}{}",
+                        "{prompt}{}{ask}",
                         review_protocol(ROLE_ADVERSARY, self.reviewer_has_build_cache(dir)?)
                     ),
                     None,
@@ -401,7 +402,7 @@ impl RunCtx<'_> {
                     false,
                     ReviewerOutput::Verdict,
                     false,
-                    &prompt,
+                    &format!("{prompt}{ask}"),
                     None,
                     None,
                     // No lens tier at the DAG level, so the shared helper's roster reduces to
