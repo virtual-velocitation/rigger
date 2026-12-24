@@ -51,20 +51,183 @@ pub struct Asked {
     pub at: SystemTime,
 }
 
-pub fn asked(_events: &[Event]) -> Vec<Asked> {
-    Vec::new()
+/// THE FOLD of what was asked: every question `events` holds, once per id, in the order each id was
+/// first asked. `events` is any read holding the `DecisionMade`s in log order. A question restated
+/// under its id takes the newest summary and `question` and keeps its first record's asker, piece
+/// and time; a later record of that id without `question` drops nothing, and neither does one
+/// whose `supersedes` names it.
+pub fn asked(events: &[Event]) -> Vec<Asked> {
+    let mut asked: Vec<Asked> = Vec::new();
+    for next in events.iter().filter_map(read) {
+        match asked.iter_mut().find(|first| first.id == next.id) {
+            Some(first) => {
+                first.summary = next.summary;
+                first.question = next.question;
+            }
+            None => asked.push(next),
+        }
+    }
+    asked
 }
 
-pub fn is_question(_event: &Event) -> bool {
-    false
+/// Whether `event` is a question: a `DecisionMade` with an id whose `question` holds every part.
+pub fn is_question(event: &Event) -> bool {
+    read(event).is_some()
 }
 
-pub fn line(_asked: &Asked) -> String {
-    String::new()
+/// The one renderer of a question, through [`QUESTION_LINE`]: its id, who asked, [`QUESTION_PIECE`]
+/// when it was raised on a piece, when in UTC ([`utc`]), its spec, summary and quoted words, each
+/// choice as a numbered [`QUESTION_CHOICE`], and the one it recommends. Its words print as given.
+pub fn line(asked: &Asked) -> String {
+    let piece = (asked.piece.as_deref()).map_or_else(String::new, |piece| {
+        fill(QUESTION_PIECE, &[("piece", piece)])
+    });
+    let choices = (asked.question.choices.iter().zip(1..))
+        .map(|(choice, n)| {
+            fill(
+                QUESTION_CHOICE,
+                &[
+                    ("n", &n.to_string()),
+                    ("choice", &choice.choice),
+                    ("leads_to", &choice.leads_to),
+                ],
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    fill(
+        QUESTION_LINE,
+        &[
+            ("id", &asked.id),
+            ("by", &asked.by),
+            ("piece", &piece),
+            ("at", &utc(asked.at)),
+            ("spec", &asked.question.spec),
+            ("summary", &asked.summary),
+            ("quote", &asked.question.quote),
+            ("choices", &choices),
+            ("recommends", &asked.question.recommends),
+        ],
+    )
 }
 
-pub fn refuse_emit(_event: &Event, _run: Option<&[Event]>) -> Result<(), String> {
+/// The emit guard's question step, which every emit surface runs through `check_emit`, for any
+/// writer. It judges a `DecisionMade` carrying `question` alone, and refuses one with a blank id or
+/// lacking a part ([`parse`]), naming the first it lacks ([`QUESTION_REFUSED_LACKS`]); then one that
+/// also carries `governs`, `supersedes` or `owed`, through which it would read as a ruling
+/// ([`QUESTION_REFUSED_RULES`]); then, given `run`, one whose id a question recorded before the
+/// run's start holds, since [`asked`] would restate that one ([`QUESTION_REFUSED_REPLACES`]).
+/// `run` is the one read of the run `check_emit` makes for a stamped emit, `None` for the
+/// operator's, who may restate any question.
+pub fn refuse_emit(event: &Event, run: Option<&[Event]>) -> Result<(), String> {
+    let Some((payload, question)) = raised(event) else {
+        return Ok(());
+    };
+    let id = said(&payload, "id");
+    let shown = debug_escaped(
+        payload
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+    );
+    let refused =
+        |text: &str, slot: &str, value: &str| Err(fill(text, &[("id", &shown), (slot, value)]));
+    let Some(id) = id else {
+        return refused(QUESTION_REFUSED_LACKS, "part", "id");
+    };
+    if let Err(part) = parse(&question) {
+        return refused(QUESTION_REFUSED_LACKS, "part", &part);
+    }
+    let carried = |key: &&str| match payload.get(*key) {
+        None | Some(Value::Null) => false,
+        Some(Value::String(named)) => !named.is_empty(),
+        Some(Value::Array(named)) => !named.is_empty(),
+        Some(_) => true,
+    };
+    if let Some(field) = ["governs", "supersedes", "owed"]
+        .iter()
+        .find(|key| carried(key))
+    {
+        return refused(QUESTION_REFUSED_RULES, "field", field);
+    }
+    let run = run.unwrap_or_default();
+    let start = current_run_start(run).map(|started| started.position);
+    let replaces = (run.iter())
+        .filter(|earlier| start.is_some_and(|start| earlier.position < start))
+        .filter_map(read)
+        .any(|earlier| earlier.id == id);
+    if replaces {
+        return Err(fill(QUESTION_REFUSED_REPLACES, &[("id", &shown)]));
+    }
     Ok(())
+}
+
+/// The one read of an event as a question: `None` for one [`raised`] does not find, with no id, or
+/// lacking a part ([`parse`]).
+fn read(event: &Event) -> Option<Asked> {
+    let (payload, question) = raised(event)?;
+    let spawn = event.meta.get(META_SPAWN).filter(|spawn| !spawn.is_empty());
+    let by = match spawn {
+        Some(spawn) => spawn_role(spawn).to_string(),
+        None => said(&payload, "by").unwrap_or_else(|| QUESTION_NO_NAME.to_string()),
+    };
+    Some(Asked {
+        id: said(&payload, "id")?,
+        summary: said(&payload, "summary").unwrap_or_default(),
+        question: parse(&question).ok()?,
+        by,
+        piece: spawn.and_then(|spawn| unit_of(spawn)).map(str::to_string),
+        at: event.recorded_at,
+    })
+}
+
+/// The payload of a `DecisionMade` that carries `question`, and that `question`; `None` for any
+/// other event, a `question` of `null` read as an absent one.
+fn raised(event: &Event) -> Option<(Value, Value)> {
+    if event.type_ != TYPE_DECISION_MADE {
+        return None;
+    }
+    let payload: Value = event.decode()?;
+    let question = payload.get("question").filter(|q| !q.is_null())?.clone();
+    Some((payload, question))
+}
+
+/// THE SHAPE: `question` as a [`Question`], or the first part it lacks, in the order spec, quote,
+/// choices, each choice's name and what it leads to, recommends. A part is lacking when it is
+/// absent, blank or not text, and `recommends` also when it is none of the choices. It reads each
+/// part by its key, so a question or a choice written as an array lacks every one.
+fn parse(question: &Value) -> Result<Question, String> {
+    let part = |key: &str| said(question, key).ok_or_else(|| key.to_string());
+    let (spec, quote) = (part("spec")?, part("quote")?);
+    let listed = question.get("choices").and_then(Value::as_array);
+    let choices = (listed.filter(|listed| !listed.is_empty()))
+        .ok_or("choices")?
+        .iter()
+        .enumerate()
+        .map(|(n, choice)| {
+            let part = |key: &str| said(choice, key).ok_or_else(|| format!("choices[{n}].{key}"));
+            Ok(Choice {
+                choice: part("choice")?,
+                leads_to: part("leads_to")?,
+            })
+        })
+        .collect::<Result<Vec<Choice>, String>>()?;
+    let recommends = part("recommends")?;
+    if !choices.iter().any(|choice| choice.choice == recommends) {
+        return Err("recommends".to_string());
+    }
+    Ok(Question {
+        spec,
+        quote,
+        choices,
+        recommends,
+    })
+}
+
+/// The text `object` holds under `key`, as given; `None` when it holds none, or only blanks.
+fn said(object: &Value, key: &str) -> Option<String> {
+    let text = object.get(key)?.as_str()?;
+    (!text.trim().is_empty()).then(|| text.to_string())
 }
 
 #[cfg(test)]

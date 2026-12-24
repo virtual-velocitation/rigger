@@ -14,7 +14,7 @@ use crate::contextgraph::query::referenced_id;
 use crate::eventstore::{self, Event, EventStore, Position};
 use crate::run;
 use crate::spawn::{review_step_of, spawn_role, unit_of, META_SPAWN};
-use rigger_domain::obligations;
+use rigger_domain::{obligations, questions};
 
 /// A peer's decision, as the side-car surfaces it to an agent.
 #[derive(Clone, Debug, Deserialize)]
@@ -204,7 +204,7 @@ pub enum Label {
 }
 
 /// The evidence one read holds against its records, gathered over the whole read before
-/// obligations leave it ([`Sidecar::read`]): for each id, every DecisionMade whose `supersedes`
+/// obligations and questions leave it ([`Sidecar::read`]): for each id, every DecisionMade whose `supersedes`
 /// names it ([`Peer::SUPERSEDES`]), as that decision's [`Event::position`] and own id; for each
 /// id, the position of the latest record carrying it in its own `id` field; and the position of
 /// the read's `RunStarted`, the latest one ([`run::current_run_start`]), `None` when the read
@@ -314,6 +314,24 @@ fn is_ceremony(e: &Event) -> bool {
             || e.meta.contains_key(run::META_DEFINITION))
 }
 
+/// Whether `e` is listed among what peers decided and found: every record but an obligation
+/// ([`obligations::is_obligation`], spec 138), which is the operator's ledger, and a question about
+/// a spec ([`questions::is_question`], spec 201), whose recommendation would read as a ruling. The
+/// one rule the peer reads and `rigger prime` leave a record out by.
+pub fn is_listed(e: &Event) -> bool {
+    !obligations::is_obligation(e) && !questions::is_question(e)
+}
+
+/// `site` with the question the records `seen` of its id raised, when they raised one, under
+/// [`contextgraph::ATTR_QUESTION`] as [`questions::line`] prints it.
+fn with_question(mut site: contextgraph::EntitySite, seen: &[Event]) -> contextgraph::EntitySite {
+    if let Some(asked) = questions::asked(seen).first() {
+        let attr = contextgraph::ATTR_QUESTION.to_string();
+        site.attrs.insert(attr, questions::line(asked));
+    }
+    site
+}
+
 /// How many distinct files of `scope` the references `refs` name, each side read through
 /// [`referenced_id`].
 fn files_named(scope: &HashSet<&str>, refs: &[String]) -> usize {
@@ -362,8 +380,8 @@ struct Rank {
 
 /// Sidecar is ONE read of the run's peer records (spec 101): the run's own events from its
 /// boundary and every run's carried-over decisions, lessons and findings, as
-/// [`crate::run::read::read_run`] hands them back less every obligation ([`Sidecar::read`]) - never
-/// a replay of the whole log from position 0, so
+/// [`crate::run::read::read_run`] hands them back less every obligation and every question
+/// ([`Sidecar::read`]) - never a replay of the whole log from position 0, so
 /// a one-shot `rigger peers` or an MCP `rigger_peers` call costs the run and its carry-over, not
 /// the project's history. A caller that wants what peers recorded since reads again: each call
 /// sees every record committed before it.
@@ -373,18 +391,16 @@ pub struct Sidecar {
 }
 
 impl Sidecar {
-    /// Read the peer records of the current run on `stream`, leaving out every obligation
-    /// ([`obligations::is_obligation`], spec 138): what is owed is the operator's ledger, never a
-    /// peer's decision. One pass first gathers the evidence each record's [`Label`] reads over the
-    /// whole read, obligations included, so an obligation's `supersedes` and its id are evidence:
-    /// the superseding decisions' positions, the latest position of each id's carrier, and the
-    /// position of the read's latest `RunStarted`; every before and after it compares is an
-    /// [`Event::position`], never an index into the read, which leaving obligations out makes
-    /// shorter.
+    /// Read the peer records of the current run on `stream`, leaving out every obligation and every
+    /// question ([`is_listed`]). One pass first gathers the evidence each record's [`Label`] reads
+    /// over the whole read, those included, so an obligation's `supersedes` and its id are
+    /// evidence: the superseding decisions' positions, the latest position of each id's carrier,
+    /// and the position of the read's latest `RunStarted`; every before and after it compares is an
+    /// [`Event::position`], never an index into the read, which leaving records out makes shorter.
     pub fn read(store: &dyn EventStore, stream: &str) -> Result<Self, eventstore::Error> {
         let mut seen = run::read::read_run(store, stream)?;
         let evidence = Evidence::gather(&seen);
-        seen.retain(|e| !obligations::is_obligation(e));
+        seen.retain(is_listed);
         Ok(Sidecar { seen, evidence })
     }
 
@@ -412,21 +428,37 @@ impl Sidecar {
     /// [`Self::site_of`] of `id` over `stream`'s log, read for that id alone
     /// ([`EventStore::read_by_record_id`]): the decisions, lessons and findings whose id is `id`.
     /// A run read holds every one of them, as it reads the carry-over types over the whole
-    /// stream, but this by-id read keeps an obligation, which [`Self::read`] drops, so `rigger
-    /// graph --show <id>` still resolves one. A show surface's read of a record the graph no
-    /// longer holds, or of an id no record holds, costs those records and never the run or its
+    /// stream, but this by-id read keeps an obligation and a question, which [`Self::read`] drops,
+    /// so `rigger graph --show <id>` still resolves one, a question with who asked, when and on
+    /// which piece ([`questions::line`]). A show surface's read of a record the graph no longer
+    /// holds, or of an id no record holds, costs those records and never the run or its
     /// carry-over.
     pub fn logged_site(
         store: &dyn EventStore,
         stream: &str,
         id: &str,
     ) -> Result<Option<contextgraph::EntitySite>, eventstore::Error> {
-        let seen = store.read_by_record_id(stream, &run::read::CARRY_OVER_TYPES, id)?;
-        Ok(Sidecar {
-            seen,
+        let sidecar = Sidecar {
+            seen: store.read_by_record_id(stream, &run::read::CARRY_OVER_TYPES, id)?,
             evidence: Evidence::default(),
+        };
+        let site = sidecar.site_of(id);
+        Ok(site.map(|site| with_question(site, &sidecar.seen)))
+    }
+
+    /// `site`, a node the graph holds, with the question the `DecisionMade`s of its id raised
+    /// ([`questions::line`]), which `read` answers from the log by that id: the graph folds a
+    /// question as a decision and keeps neither who asked nor when. A node naming a file is no
+    /// record, so nothing is read for one.
+    pub fn stated_question<E>(
+        site: contextgraph::EntitySite,
+        read: impl FnOnce(&str) -> Result<Vec<Event>, E>,
+    ) -> Result<contextgraph::EntitySite, E> {
+        if site.file.is_some() {
+            return Ok(site);
         }
-        .site_of(id))
+        let seen = read(&site.id)?;
+        Ok(with_question(site, &seen))
     }
 
     /// The peer records of kind `T` scoped to an agent's blast-radius (§5.3): a peer record is
@@ -686,6 +718,30 @@ mod tests {
                 "the decision, finding and lesson scoped to {blast_radius}"
             );
         }
+    }
+
+    /// A question is read from the log for a node naming no file alone, by the node's id, and a
+    /// read that fails is its error; a node naming a file, and one whose records raised none, come
+    /// back as they were. What a raised one prints is the periphery's.
+    #[test]
+    fn a_stated_question_is_read_for_a_node_naming_no_file_alone() {
+        let node = |id: &str, file: Option<&str>| contextgraph::EntitySite {
+            id: id.to_string(),
+            kind: contextgraph::KIND_DECISION.to_string(),
+            file: file.map(str::to_string),
+            line: 0,
+            degree: 0,
+            attrs: Default::default(),
+            unresolved: Vec::new(),
+            doc_comment: None,
+            referrers: Vec::new(),
+        };
+        let failing = |site| Sidecar::stated_question(site, |id| Err(format!("read {id}")));
+        let code = node("a.rs::f", Some("a.rs"));
+        assert_eq!(failing(code.clone()), Ok(code));
+        assert_eq!(failing(node("d-1", None)), Err("read d-1".to_string()));
+        let decided = Sidecar::stated_question(node("d-1", None), |_| Ok::<_, String>(vec![]));
+        assert_eq!(decided, Ok(node("d-1", None)));
     }
 
     /// A record a superseded run left in the log reads back by its id as the show surfaces print

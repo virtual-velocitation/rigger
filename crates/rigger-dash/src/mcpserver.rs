@@ -491,9 +491,9 @@ impl<'a> Server<'a> {
     /// List peers' decisions, lessons, AND review findings, optionally scoped to a
     /// blast-radius (§5.3). When the caller passes a `files` array (the agent's
     /// blast-radius), only decisions whose `governs`, lessons whose `about`, and findings
-    /// whose `about` intersect it come back; absent or empty, every one does, an obligation never
-    /// (the side-car's read leaves it out) - ranked for the spawn this server is bound to (none on
-    /// the other surfaces) and kept under one budget (see [`peers_json`]). The findings are how
+    /// whose `about` intersect it come back; absent or empty, every one does, an obligation or a
+    /// question never (the side-car's read leaves it out) - ranked for the spawn this server is
+    /// bound to (none on the other surfaces) and kept under one budget (see [`peers_json`]). The findings are how
     /// concurrent review lenses see each other's findings LIVE, before any of them grounds again - the same
     /// side-car channel that surfaces peer decisions and lessons.
     fn tool_peers(&self, args: &Value) -> Result<Value, ToolError> {
@@ -640,7 +640,7 @@ impl<'a> Server<'a> {
             return Ok(match located {
                 // A record the graph no longer holds (pruned by `rigger reset --runs`, whose log
                 // keeps every decision, lesson and finding) is read from the run store's log by its
-                // id alone, an obligation included, which `rigger peers` leaves out.
+                // id alone, an obligation or a question included, which `rigger peers` leaves out.
                 Located::None => match Sidecar::logged_site(self.store, &self.stream, show)
                     .map_err(|e| e.to_string())?
                 {
@@ -654,12 +654,21 @@ impl<'a> Server<'a> {
                     None => none_answer(graph, show, label, tests_hidden)?,
                 },
                 Located::Many(cands) => many_answer(label, &cands, tests_hidden),
-                Located::One(site) => json!({
-                    "label": label,
-                    "status": "one",
-                    "site": site_object(&site, &[]),
-                    "tests_hidden": tests_hidden,
-                }),
+                Located::One(site) => {
+                    // A question about a spec is read from the log too: the graph keeps neither
+                    // who asked it nor when.
+                    let site = Sidecar::stated_question(site, |id| {
+                        let types = [crate::contextgraph::TYPE_DECISION_MADE];
+                        self.store.read_by_record_id(&self.stream, &types, id)
+                    })
+                    .map_err(|e| e.to_string())?;
+                    json!({
+                        "label": label,
+                        "status": "one",
+                        "site": site_object(&site, &[]),
+                        "tests_hidden": tests_hidden,
+                    })
+                }
             });
         }
         let answer =

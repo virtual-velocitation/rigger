@@ -175,9 +175,11 @@ pub fn check_fold_payload(type_: &str, data: &[u8]) -> Result<(), String> {
 /// fold, then a lesson or finding naming no location ([`refuse_a_record_naming_no_location`]),
 /// then a decision whose `owed` is malformed or leaves a field empty, and a record a run's spawn
 /// wrote that writes the ledger of what is owed ([`rigger_domain::obligations::refuse_emit`]),
+/// then a question about a spec that lacks a part, rules something, or, from a run's spawn, takes
+/// an earlier run's question's id ([`rigger_domain::questions::refuse_emit`]),
 /// then a record whose id another author's kept record holds ([`refuse_another_authors_id`]). A
 /// stamped emit of one of the three record types reads the run once ([`run::read::read_run`]),
-/// and the obligation step and the id step both judge over that read; any other emit reads
+/// and the obligation, question and id steps all judge over that read; any other emit reads
 /// nothing. The error reads "refusing to emit ..."; each surface prefixes its own name.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub fn check_emit(store: &dyn EventStore, stream: &str, event: &Event) -> Result<(), String> {
@@ -189,7 +191,9 @@ pub fn check_emit(store: &dyn EventStore, stream: &str, event: &Event) -> Result
         .map(|emitter| run::read::read_run(store, stream).map(|events| (emitter, events)))
         .transpose()
         .map_err(|e| e.to_string())?;
-    rigger_domain::obligations::refuse_emit(event, read.as_ref().map(|(_, events)| &events[..]))?;
+    let run = read.as_ref().map(|(_, events)| &events[..]);
+    rigger_domain::obligations::refuse_emit(event, run)?;
+    rigger_domain::questions::refuse_emit(event, run)?;
     match read {
         Some((emitter, events)) => refuse_another_authors_id(&emitter, event, &events),
         None => Ok(()),

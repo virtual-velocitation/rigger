@@ -35,14 +35,16 @@ fn start_run(root: &Path, run: &str) {
     seed_run_events(root, &[("RunStarted", &started)]);
 }
 
+/// One writer of a question: its name, whether a run was started, and the environment it emits from.
+type Writer<'a> = (&'a str, bool, &'a [(&'a str, &'a str)]);
+
 /// Given a project where no run was started, or one was, when the operator or a run's spawn runs
 /// `rigger emit DecisionMade` with each question row, then a row that lands prints the emitted
 /// line and leaves exactly its payload on the log; a row the guard refuses prints the guard's text
 /// on stderr, fails and leaves nothing.
 #[test]
 fn rigger_emit_lands_a_whole_question_and_refuses_one_lacking_a_part_from_any_writer() {
-    // (the writer, whether a run was started, the environment it emits from)
-    let writers: [(&str, bool, &[(&str, &str)]); 3] = [
+    let writers: [Writer; 3] = [
         ("the operator, no run", false, &[]),
         ("the operator, in a run", true, &[]),
         ("a spawn of the run", true, &[("RIGGER_SPAWN", SPAWN)]),

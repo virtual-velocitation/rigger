@@ -282,8 +282,15 @@ anomalies and exits (cron/CI); default streams (poll every\n                    
 with the driver dead\n  \
 rigger ground <query> [k]   print up to k (default 8) repo references the project's\n                              \
 configured grounder finds for <query>, as `file:line: text`\n  \
-rigger emit <type> <json>   append {{type, data:<json>}} to the event store and fold\n                              \
-it into the context graph (the CLI form of rigger_emit)\n  \
+rigger emit <type> <json>   append {type, data:<json>} to the event store and fold\n                              \
+it into the context graph (the CLI form of rigger_emit).\n                              \
+A question about a spec is a DecisionMade carrying\n                              \
+{\"id\": \"<id>\", \"summary\": \"<the doubt>\", \"by\": \"<you>\",\n                              \
+\"question\": {\"spec\": \"<path>\", \"quote\": \"<its words>\",\n                              \
+\"choices\": [{\"choice\": \"<a choice>\", \"leads_to\":\n                              \
+\"<what follows>\"}], \"recommends\": \"<a choice>\"}},\n                              \
+raised with or without a run and read back with\n                              \
+`rigger graph --show <id>`; `by` may be left out\n  \
 rigger gate <id>            ask the driver serving this run to run declared gate <id>\n                              \
 on this unit worktree's committed tree; it signs and\n                              \
 records the verdict and reuses a green one for that commit\n                              \

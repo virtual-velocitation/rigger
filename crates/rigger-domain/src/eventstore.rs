@@ -200,8 +200,28 @@ pub fn from_nanos(n: i64) -> SystemTime {
 
 /// `t` as the UTC calendar time a person reads, to the second: `2026-12-24T16:05:09Z`. A time before
 /// the epoch reads as the epoch, as [`to_nanos`] stores one.
-pub fn utc(_t: SystemTime) -> String {
-    String::new()
+pub fn utc(t: SystemTime) -> String {
+    let secs = t
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let (days, secs) = (secs / 86_400, secs % 86_400);
+    // Howard Hinnant's `civil_from_days`, for a day on or after the epoch: years start in March,
+    // so a leap day ends one, and an era is the calendar's 400-year cycle.
+    let shifted = days + 719_468;
+    let (era, day) = (shifted / 146_097, shifted % 146_097);
+    let year = (day - day / 1_460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let march_month = (5 * day + 2) / 153;
+    let day = day - (153 * march_month + 2) / 5 + 1;
+    let month = (march_month + 2) % 12 + 1;
+    let year = era * 400 + year + u64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        secs / 3_600,
+        secs / 60 % 60,
+        secs % 60
+    )
 }
 
 /// What an [`EventStore::append`] actually wrote: ONE entry per event the store was

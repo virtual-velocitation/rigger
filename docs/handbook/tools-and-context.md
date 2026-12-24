@@ -65,6 +65,18 @@ A record's id belongs to the unit and role that recorded it, because the graph k
 
 Only the operator writes the ledger of what is owed. An agent's emit that is a decision carrying `owed`, reuses an open obligation's id, or is a decision naming one in `supersedes` is refused before the id check, naming the key it met; the agent records what it found as a decision or finding of its own under a fresh id.
 
+A doubt about a spec is raised as a question, the same way by every agent of a run and by you at the terminal, whether or not a run is live: a `DecisionMade` carrying `question`.
+
+```
+rigger emit DecisionMade '{"id": "q-hold", "summary": "Does an open question stop the piece?",
+  "question": {"spec": "specs/x.md", "quote": "holds no work",
+    "choices": [{"choice": "wait", "leads_to": "the piece stops until an answer"},
+                {"choice": "go on", "leads_to": "the piece lands on its own reading"}],
+    "recommends": "go on"}}'
+```
+
+It names the spec's path, quotes the words it is about, gives at least one choice with what each leads to, and recommends one of them, spelled as its `choice` is. One that lacks any of these is refused, and the refusal names the first part it lacks; the quoted words are recorded as given and compared with no copy of the spec. A question decides nothing, so one that also carries `governs`, `supersedes` or `owed` is refused, and `rigger peers` and `rigger prime` do not list it among the decisions. `rigger graph --show <id>` prints it whole with who asked, when, and on which piece where there was one: an agent's reads its role and unit, and one from the terminal reads the name its optional top-level `by` gives, or "no name given". Restating your own question under its id replaces its words and keeps who first asked it and when; an agent's question may not take the id of one raised before its run.
+
 Live progress (`rigger progress <id> '<activity>'`) is presentation only and lives outside the log, in `.rigger/progress.db`, on one stream per run, so `rigger status`, the dash and the `rigger_activity` tool read the current run's reports and nothing older. A binary that predates the per-run streams wrote every run's reports to one shared stream. Refreshing the binary to one with per-run progress streams in the middle of a run drops that run's earlier reports from these views (a recorded stop-failure class included); each agent's line fills again with its next report, and nothing in the event log is lost.
 
 ## 3. Gates: the tools that judge

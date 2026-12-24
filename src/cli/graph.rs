@@ -246,20 +246,43 @@ fn print_around_subgraph(g: &contextgraph::Graph, around: &str, unresolved: &[St
 const SHOW_MAX_BODY_LINES: u32 = 60;
 
 /// The decision, lesson or finding `id` names, read from the run store's log by its id alone
-/// ([`Sidecar::logged_site`], which keeps an obligation `rigger peers` leaves out), for an id the
-/// graph no longer holds: a `rigger reset --runs` prune drops a superseded run's records from the
-/// graph, and the log keeps every decision, lesson and finding. A project
-/// with no store yet holds no such record. The store is the one `site` resolves.
+/// ([`Sidecar::logged_site`], which keeps an obligation and a question `rigger peers` leaves out),
+/// for an id the graph no longer holds: a `rigger reset --runs` prune drops a superseded run's
+/// records from the graph, and the log keeps every decision, lesson and finding. A project with no
+/// store yet holds no such record.
 fn logged_site(
     site: &Site,
     id: &str,
 ) -> Result<Option<contextgraph::EntitySite>, Box<dyn std::error::Error>> {
+    let logged = over_the_log(site, |store| {
+        Sidecar::logged_site(store, conductor::STREAM, id)
+    })?;
+    Ok(logged.flatten())
+}
+
+/// `located`, a node the graph holds, with the question about a spec its id raised, when it raised
+/// one, read from the run store's log by its id alone ([`Sidecar::stated_question`]).
+fn with_its_question(
+    site: &Site,
+    located: contextgraph::EntitySite,
+) -> Result<contextgraph::EntitySite, Box<dyn std::error::Error>> {
+    Sidecar::stated_question(located, |id| {
+        let raised = over_the_log(site, |store| {
+            store.read_by_record_id(conductor::STREAM, &[contextgraph::TYPE_DECISION_MADE], id)
+        })?;
+        Ok(raised.unwrap_or_default())
+    })
+}
+
+/// What `read` answers over the run store `site` resolves, or `None` for a project with no store.
+fn over_the_log<R>(
+    site: &Site,
+    read: impl FnOnce(&dyn rigger::eventstore::EventStore) -> Result<R, rigger::eventstore::Error>,
+) -> Result<Option<R>, Box<dyn std::error::Error>> {
     let Some((loc, selection)) = store_if_any_in(site)? else {
         return Ok(None);
     };
-    over_the_run_store_at(&loc, &selection, |store| {
-        Ok(Sidecar::logged_site(store, conductor::STREAM, id)?)
-    })
+    over_the_run_store_at(&loc, &selection, |store| Ok(Some(read(store)?)))
 }
 
 /// `rigger graph --lookup <term>...`: the combined lookup, the same reply `rigger_graph`'s
@@ -302,7 +325,8 @@ fn cmd_graph_lookup(terms: &[String], tests: Tests) -> Res {
 ///
 /// - ONE match: prints the definition SITE (`file:line`), the entity's KIND and one-hop DEGREE, its
 ///   remaining `site_fields` entries one line each ([`print_entity_site`]; a node naming no file
-///   prints no site, no body and no note), and
+///   prints no site, no body and no note, and one that raised a question about a spec prints it
+///   whole, read from the log by its id, [`with_its_question`]), and
 ///   the definition BODY read from the WORKING TREE at that location - line-numbered and bounded by
 ///   the extent the code store's own extraction derives ([`locate_definition_extent`]: a declared
 ///   extractor's `end_line`, else the grammar's own node boundary), clamped to a max window. A
@@ -316,10 +340,10 @@ fn cmd_graph_lookup(terms: &[String], tests: Tests) -> Res {
 /// - NONE: a not-found note (never an error), [`print_not_found`], the same not-found an
 ///   `--around` whose walk holds no node answers.
 ///
-/// It writes no record and no file of its own: it reads the projection and the working tree, and
-/// a declared extractor's answer through a session it closes, though its read, as every reader's,
-/// may advance the code store and memo a changed file's facts; deterministic for a given tree,
-/// graph and extractor.
+/// It writes no record and no file of its own: it reads the projection, the log for a record's id,
+/// and the working tree, and a declared extractor's answer through a session it closes, though its
+/// read, as every reader's, may advance the code store and memo a changed file's facts;
+/// deterministic for a given tree, graph, log and extractor.
 fn cmd_graph_show(entity: &str, tests: Tests) -> Res {
     let site = Site::here();
     let records = owning_graph_to_read(&site)?;
@@ -351,9 +375,10 @@ fn print_show(site: &Site, graph: &dyn ContextGraph, entity: &str) -> Res {
             None => print_not_found("show", entity, graph, hidden)?,
         },
         Located::Many(cands) => print_candidates("show", entity, &cands),
-        Located::One(site) => {
-            let stored_end = graph.definition_end(&site)?;
-            print_entity_site(&tree, &root, &site, stored_end);
+        Located::One(found) => {
+            let stored_end = graph.definition_end(&found)?;
+            let found = with_its_question(site, found)?;
+            print_entity_site(&tree, &root, &found, stored_end);
         }
     }
     Ok(())
