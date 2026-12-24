@@ -275,6 +275,7 @@ signals (escalated blockers, heartbeat staleness, dash\n                        
 liveness, reject-recurrence trend, frontier progress) plus\n                              \
 store integrity and a red CI check on the run branch's tip\n                              \
 (read with gh; a CI gh cannot read is noted on stderr),\n                              \
+and every open question about the run's spec,\n                              \
 printing one line per anomaly naming signal, subject,\n                              \
 and response. --once prints standing\n                              \
 anomalies and exits (cron/CI); default streams (poll every\n                              \
@@ -418,8 +419,9 @@ rigger docs --check         check every rendered output against a fresh render,\
 writing nothing: prints `fresh <path>` or `drifted <path>`\n                              \
 per output on disk; exits 1 when any drifted\n  \
 rigger prime [<spec>]       print what the hook runs: outside a run, first the count\n                              \
-of the open obligations, and of the overdue ones when an\n                              \
-age bound is declared; then the instructions in force,\n                              \
+of the open obligations, of the overdue ones when an\n                              \
+age bound is declared, and of the open questions about\n                              \
+a spec; then the instructions in force,\n                              \
 outside a run the seat .rigger/seat/ resolves to, and\n                              \
 the recent decisions. Given a spec path, also names\n                              \
 `rigger validate <spec>` (the pre-launch spec lint) as a\n                              \
