@@ -1,28 +1,25 @@
 //! THE QUESTIONS ALREADY ASKED (spec 201): the [`AgentDriver`] decorator that tells every agent a
 //! run starts on a spec of each question already asked about that spec, from any run, and not to
-//! ask one again.
+//! ask one again, and gives it the answer that stands for each, to work and judge by
+//! ([`questions::told`]).
 //!
 //! A start is a launch: `rigger run` drives its host behind this, itself behind the held-run
-//! decorator ([`crate::held::HeldDriver`]), so the questions are read when a session starts, is
-//! continued, or is relaunched once a hold is released, never when the conductor wrote the task,
-//! which a hold may precede by hours and a rerun of the spawn reuses. The task is told of them
-//! last, and the options carry them for a host to tell a session it continues
+//! decorator ([`crate::held::HeldDriver`]), so the questions and their answers are read when a
+//! session starts, is continued, or is relaunched once a hold is released, never when the conductor
+//! wrote the task, which a hold may precede by hours and a rerun of the spawn reuses. The task is
+//! told of them last, and the options carry them for a host to tell a session it continues
 //! ([`SpawnOpts::questions`]).
 
-use rigger_domain::agent::{store_fault, AgentDriver, AgentResult, Error, RunSpec, SpawnOpts};
-use rigger_domain::prompt_surface::fill;
+use rigger_domain::agent::{store_fault, AgentDriver, AgentResult, Error, SpawnOpts};
 use rigger_domain::questions;
 use serde_json::Value;
 
 use crate::config::AgentDef;
-use crate::contextgraph::TYPE_DECISION_MADE;
-use crate::eventstore::{EventStore, TypeSelection};
-use crate::prompt_surface::{QUESTIONS_ASKED, QUESTIONS_ASKED_ROW};
-use crate::run::STREAM;
+use crate::eventstore::EventStore;
 
 /// An [`AgentDriver`] that tells each launch of `inner` the questions already asked about the
-/// run's spec ([`SpawnHost::spec`](rigger_domain::agent::SpawnHost::spec)), as `store` holds them
-/// then.
+/// run's spec ([`SpawnHost::spec`](rigger_domain::agent::SpawnHost::spec)), with the answer that
+/// stands for each, as `store` holds them then.
 pub struct AskedDriver<'a> {
     inner: &'a dyn AgentDriver,
     store: &'a dyn EventStore,
@@ -33,36 +30,11 @@ impl<'a> AskedDriver<'a> {
     pub fn new(inner: &'a dyn AgentDriver, store: &'a dyn EventStore) -> Self {
         AskedDriver { inner, store }
     }
-
-    /// The questions already asked about `spec`, by its place in the project however either path is
-    /// written ([`questions::is_about`]), as one text ([`questions_asked`]). A read that fails is a
-    /// store fault, since no launch ran.
-    fn asked_about(&self, spec: &RunSpec) -> Result<String, Error> {
-        let decisions = TypeSelection::Only(&[TYPE_DECISION_MADE]);
-        let read = self.store.read_stream_typed(STREAM, 0, decisions);
-        let mut asked = questions::asked(&read.map_err(|e| store_fault(Error::from(e)))?);
-        asked.retain(|question| questions::is_about(question, &spec.recorded, &spec.root));
-        Ok(questions_asked(&asked))
-    }
-}
-
-/// What an agent is told of `asked`: [`QUESTIONS_ASKED`], then a [`QUESTIONS_ASKED_ROW`] each,
-/// whole and in the order they were asked, none left out for length and none joined to another.
-/// Empty for none.
-fn questions_asked(asked: &[questions::Asked]) -> String {
-    if asked.is_empty() {
-        return String::new();
-    }
-    let rows = asked.iter().map(|question| {
-        fill(
-            QUESTIONS_ASKED_ROW,
-            &[("question", &questions::one_line(question))],
-        )
-    });
-    QUESTIONS_ASKED.to_string() + &rows.collect::<String>()
 }
 
 impl AgentDriver for AskedDriver<'_> {
+    /// Launch `inner` with the questions about the run's spec read now. A read that fails is a
+    /// store fault, since no launch ran.
     fn spawn(
         &self,
         agent: &AgentDef,
@@ -71,7 +43,10 @@ impl AgentDriver for AskedDriver<'_> {
         emit: &dyn Fn(&str, Value) -> Result<(), Error>,
     ) -> Result<AgentResult, Error> {
         let asked = match &opts.host.spec {
-            Some(spec) => self.asked_about(spec)?,
+            Some(spec) => {
+                let read = questions::read_about(self.store, &spec.recorded, &spec.root);
+                questions::told(&read.map_err(|e| store_fault(Error::from(e)))?)
+            }
             None => String::new(),
         };
         if asked.is_empty() {

@@ -19,7 +19,7 @@ use crate::prompt_surface::{
     fill, CRITIQUE_FRAMING, CRITIQUE_OUTPUT_CONTRACT, CRITIQUE_RECORDED_FINDINGS,
     CRITIQUE_SPEC_TAIL,
 };
-use crate::questions::Asked;
+use crate::questions::{self, Asked};
 use crate::spawn::{
     attempt_of, latest_results_lenient, requests, result_of, review_step_role, spawn_id,
     Adjudication, ReviewKind, SpawnEvent, SpawnResult, ROLE_ADVERSARY, TYPE_SPAWN_REQUESTED,
@@ -329,14 +329,17 @@ pub fn adjudicator_roster(lenses: &[String], adversary_id: &str) -> Vec<String> 
 /// and its text verbatim as the tail ([`CRITIQUE_SPEC_TAIL`]) - in that order. With `recorded`
 /// findings (spec 123), the [`CRITIQUE_RECORDED_FINDINGS`] clause and one line per finding, its
 /// [`summary`](CritiqueFinding::summary), in the order given, then a blank line, stand between
-/// the output contract and the tail; with none, the output contract runs straight into the tail.
-/// The method stands in the critic's persona; a persona without it still critiques under the
-/// output contract.
+/// the output contract and the tail. With questions already `asked` about the spec (spec 201), what
+/// every agent started on it is told of them, the answer that stands for each included
+/// ([`questions::told`]), then a blank line, stand right before the tail. With neither, the output
+/// contract runs straight into the tail. The critic is shown no way to raise a question: its own
+/// stay in its critique. The method stands in the critic's persona; a persona without it still
+/// critiques under the output contract.
 pub fn spec_critique_prompt<'a>(
     spec_path: &str,
     spec_text: &str,
     recorded: impl IntoIterator<Item = &'a CritiqueFinding>,
-    _asked: &[Asked],
+    asked: &[Asked],
 ) -> String {
     let lines: String = recorded
         .into_iter()
@@ -347,11 +350,15 @@ pub fn spec_critique_prompt<'a>(
     } else {
         format!("{CRITIQUE_RECORDED_FINDINGS}\n{lines}\n")
     };
+    let mut told = questions::told(asked);
+    if !told.is_empty() {
+        told.push_str("\n\n");
+    }
     let tail = fill(
         CRITIQUE_SPEC_TAIL,
         &[("spec_path", spec_path), ("spec_text", spec_text)],
     );
-    format!("{CRITIQUE_FRAMING}{CRITIQUE_OUTPUT_CONTRACT}{recorded}{tail}")
+    format!("{CRITIQUE_FRAMING}{CRITIQUE_OUTPUT_CONTRACT}{recorded}{told}{tail}")
 }
 
 /// The tools the critic runs with, in place of its persona's own: it reads and looks things up
@@ -843,7 +850,6 @@ mod tests {
     use super::*;
     use crate::critique_fixtures::{finding, pass_at, CLEAN_CRITIQUE, NO_VERDICT};
     use crate::event_fixtures::{ev_at, ev_value, HandBuiltLog};
-    use crate::questions;
     use crate::spawn::TYPE_SPAWN_RESULT;
     use crate::test_support::{already_asked, answering, asking_about, standing_answer};
     use serde_json::json;

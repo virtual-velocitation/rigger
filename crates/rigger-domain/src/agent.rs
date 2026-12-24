@@ -257,10 +257,10 @@ pub struct SpawnOpts {
     /// once: a relaunch whose carried task already holds it sends only that task. A launch that
     /// is no relaunch ignores it; empty sends nothing.
     pub relaunch_task: String,
-    /// The questions already asked about the run's spec (spec 201), as the agent is told of them. A
-    /// host tells a session it continues of them once, after whatever else it sends it, whether it
-    /// resumes or relaunches the session; the full `prompt` ends with them already, so a fresh
-    /// launch ignores this. Empty tells nothing.
+    /// The questions already asked about the run's spec and the answers that stand (spec 201), as
+    /// the agent is told of them. A host tells a session it continues of them once, after whatever
+    /// else it sends it, whether it resumes or relaunches the session; the full `prompt` ends with
+    /// them already, so a fresh launch ignores this. Empty tells nothing.
     pub questions: String,
     /// What the conductor takes from this spawn's worktree ([`dir`](Self::dir)) once its session
     /// ends. Set at the conductor's writing spawn sites alone; [`TreeDuty::None`] everywhere

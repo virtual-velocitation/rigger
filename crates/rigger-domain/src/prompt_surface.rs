@@ -10,8 +10,9 @@
 //! emit guard's obligation refusals, of a malformed `owed` and of a run's spawn writing the
 //! ledger, an open obligation's line with its overdue mark, the watch's overdue-obligation
 //! signal name with its response, the emit guard's refusals of a question and of an answer to one,
-//! a question's line with its parts and its answers, its line where what is owed is listed, and the
-//! watch's open-question signal name with its response. It is pure and compiles in the `core` lane.
+//! a question's line with its parts and its answers, its line where what is owed is listed, what an
+//! agent is told of the questions already asked about its spec, and the watch's open-question signal
+//! name with its response. It is pure and compiles in the `core` lane.
 
 /// One sentence group of one class on one surface: `surface` names the renderer that prints it,
 /// `name` is its const's identifier and `text` is that const, whose `{slot}` placeholders
@@ -257,6 +258,22 @@ pub const QUESTION_NO_NAME: &str = "no name given";
 /// `{age}` and its [`QUESTION_LINE`], on one line, in `{question}`.
 pub const QUESTION_OWED_LINE: &str = "{age}s {question}";
 
+/// FRAMING: the lead-in to the questions already asked about the spec an agent works on, by any run
+/// or none, with the word not to repeat one and to work and judge by the answer that stands (spec
+/// 201), a [`QUESTIONS_ASKED_ROW`] each after it; told to every agent a run starts on a spec, at
+/// each start, and to the critic that reads one before a run, and never on one nobody asked about.
+pub const QUESTIONS_ASKED: &str = "Questions already asked about the spec you are working on. Do \
+     not ask one of them again. Where a question names the answer that stands, work and judge by \
+     that answer; one that names none is still open.";
+
+/// FRAMING: one question already asked, after [`QUESTIONS_ASKED`]: its [`QUESTION_LINE`], on one
+/// line, in `{question}`, and [`QUESTIONS_ASKED_STANDS`] or nothing in `{stands}`.
+pub const QUESTIONS_ASKED_ROW: &str = "\n- {question}{stands}";
+
+/// FRAMING: the answer that stands for a question, in [`QUESTIONS_ASKED_ROW`]'s `{stands}`, its
+/// words on one line in `{says}` (spec 201).
+pub const QUESTIONS_ASKED_STANDS: &str = "; the answer that stands: \"{says}\"";
+
 /// FRAMING: the signal `rigger watch` names a question open about its run's spec by (spec 201),
 /// which the watch skill names too.
 pub const QUESTION_OPEN_SIGNAL: &str = "open question";
@@ -272,7 +289,8 @@ pub const QUESTION_OPEN_RESPONSE: &str =
 /// and of a spawn's record writing the ledger, then an open obligation's line and its overdue
 /// mark, then the watch's overdue-obligation signal name and its response, then the emit guard's
 /// five question refusals and five answer refusals, then a question's line and what fills it, its
-/// answers included, then its line where what is owed is listed.
+/// answers included, then its line where what is owed is listed, then what an agent is told of the
+/// questions already asked about its spec.
 pub fn prompt_groups() -> &'static [Group] {
     crate::prompt_groups![
         "instructions::compose" => [INSTRUCTIONS_HEADING],
@@ -316,6 +334,11 @@ pub fn prompt_groups() -> &'static [Group] {
             ANSWER_UNKNOWN_LINE,
         ],
         "questions::owed_line" => [QUESTION_OWED_LINE],
+        "questions::told" => [
+            QUESTIONS_ASKED,
+            QUESTIONS_ASKED_ROW,
+            QUESTIONS_ASKED_STANDS,
+        ],
     ]
 }
 
@@ -349,6 +372,9 @@ mod tests {
         ("OBLIGATION_REFUSED_EMPTY", "FRAMING"),
         ("OBLIGATION_REFUSED_SHAPE", "FRAMING"),
         ("OBLIGATION_REFUSED_SPAWN", "FRAMING"),
+        ("QUESTIONS_ASKED", "FRAMING"),
+        ("QUESTIONS_ASKED_ROW", "FRAMING"),
+        ("QUESTIONS_ASKED_STANDS", "FRAMING"),
         ("QUESTION_CHOICE", "FRAMING"),
         ("QUESTION_LINE", "FRAMING"),
         ("QUESTION_NO_NAME", "FRAMING"),

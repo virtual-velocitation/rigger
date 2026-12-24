@@ -9,11 +9,12 @@
 //! one fold of what was asked and answered ([`asked`], answering each [`Asked`] with who asked,
 //! when, on which piece, and its answers), which answer stands ([`Asked::standing`]), which
 //! questions are open ([`open`]), the one test of whether one is about a spec ([`is_about`]) and
-//! what is open about a run's ([`open_about_run`]), and the one renderer of a question with its
-//! answers ([`line`]), whose texts are the registry's `questions::line` group, with its forms for a
-//! list ([`one_line`]) and for the list of what is owed ([`owed_line`]). It is pure, reads no
-//! clock, and compiles in the `core` lane, but for the two that read a spec's path as
-//! [`crate::review`] does.
+//! what is open about a run's ([`open_about_run`]), the one read of every question asked about a
+//! spec ([`read_about`]), the one renderer of a question with its answers ([`line`]), whose texts
+//! are the registry's `questions::line` group, with its forms for a list ([`one_line`]) and for the
+//! list of what is owed ([`owed_line`]), and what an agent started on a spec is told of the
+//! questions asked about it ([`told`]). It reads no clock, and is pure and compiles in the `core`
+//! lane but for those that read a store or a spec's path, as [`crate::review`] does.
 
 #[cfg(any(feature = "store", not(feature = "core")))]
 use std::path::Path;
@@ -23,11 +24,14 @@ use serde_json::Value;
 
 use crate::contextgraph::TYPE_DECISION_MADE;
 use crate::eventstore::{utc, Event};
+#[cfg(any(feature = "store", not(feature = "core")))]
+use crate::eventstore::{Error as StoreError, EventStore, TypeSelection};
 use crate::prompt_surface::{
     debug_escaped, fill, ANSWER_LINE, ANSWER_REFUSED_HELD, ANSWER_REFUSED_LACKS,
     ANSWER_REFUSED_NO_QUESTION, ANSWER_REFUSED_RULES, ANSWER_REFUSED_SPAWN, ANSWER_REPLACED,
-    ANSWER_UNKNOWN_LINE, QUESTION_CHOICE, QUESTION_LINE, QUESTION_NO_NAME, QUESTION_OWED_LINE,
-    QUESTION_PIECE, QUESTION_REFUSED_ANSWERED, QUESTION_REFUSED_HELD, QUESTION_REFUSED_LACKS,
+    ANSWER_UNKNOWN_LINE, QUESTIONS_ASKED, QUESTIONS_ASKED_ROW, QUESTIONS_ASKED_STANDS,
+    QUESTION_CHOICE, QUESTION_LINE, QUESTION_NO_NAME, QUESTION_OWED_LINE, QUESTION_PIECE,
+    QUESTION_REFUSED_ANSWERED, QUESTION_REFUSED_HELD, QUESTION_REFUSED_LACKS,
     QUESTION_REFUSED_REPLACES, QUESTION_REFUSED_RULES,
 };
 use crate::run::current_run_start;
@@ -144,9 +148,27 @@ pub fn open_about_run(read: &[Event], root: &Path) -> Option<Vec<Asked>> {
     if spec.is_empty() {
         return None;
     }
-    let mut open = open(read);
-    open.retain(|asked| is_about(asked, &spec, root));
-    Some(open)
+    Some(about(open(read), &spec, root))
+}
+
+/// Every question about the spec at `spec` ([`is_about`]), settled ones included, whichever run
+/// asked it, as `store`'s run stream holds them now: [`asked`] over one read of its decisions.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub fn read_about(
+    store: &dyn EventStore,
+    spec: &str,
+    root: &Path,
+) -> Result<Vec<Asked>, StoreError> {
+    let decisions = TypeSelection::Only(&[TYPE_DECISION_MADE]);
+    let read = store.read_stream_typed(crate::run::STREAM, 0, decisions)?;
+    Ok(about(asked(&read), spec, root))
+}
+
+/// Those of `questions` about the spec at `spec` ([`is_about`]), in order.
+#[cfg(any(feature = "store", not(feature = "core")))]
+fn about(mut questions: Vec<Asked>, spec: &str, root: &Path) -> Vec<Asked> {
+    questions.retain(|asked| is_about(asked, spec, root));
+    questions
 }
 
 /// Whether `event` is a question: a `DecisionMade` with an id whose `question` holds every part.
@@ -229,9 +251,28 @@ pub fn one_line(asked: &Asked) -> String {
     line(asked).replace('\n', " ")
 }
 
-/// What an agent started on a spec is told of `asked`.
-pub fn told(_asked: &[Asked]) -> String {
-    String::new()
+/// What an agent started on a spec is told of the questions `asked` about it, through
+/// [`QUESTIONS_ASKED`]: a [`QUESTIONS_ASKED_ROW`] each, its [`one_line`] whole and in the order they
+/// were asked, none left out for length and none joined to another, a settled one with the words of
+/// the answer that stands ([`Asked::standing`]) after it. Empty for none.
+pub fn told(asked: &[Asked]) -> String {
+    if asked.is_empty() {
+        return String::new();
+    }
+    let rows = asked.iter().map(|question| {
+        let says = question.standing().and_then(|answer| answer.says.as_ref());
+        let stands = says.map_or_else(String::new, |says| {
+            fill(
+                QUESTIONS_ASKED_STANDS,
+                &[("says", &says.replace('\n', " "))],
+            )
+        });
+        fill(
+            QUESTIONS_ASKED_ROW,
+            &[("question", &one_line(question)), ("stands", &stands)],
+        )
+    });
+    QUESTIONS_ASKED.to_string() + &rows.collect::<String>()
 }
 
 /// The line of an open question where what is owed is listed, through [`QUESTION_OWED_LINE`]: its
