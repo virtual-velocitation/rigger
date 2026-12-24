@@ -3,7 +3,8 @@
 //! the critic's `claude`. Given a project whose workflow names a critic, when the operator
 //! critiques a spec, then the plan-critique adversary runs on the spec text through the headless
 //! host, pass after pass with the recorded findings in its prompt until a pass adds none or the
-//! ceiling stops it (spec 123, criterion 2), each pass's findings and verdict are recorded keyed on
+//! ceiling stops it (spec 123, criterion 2), each pass also told the questions asked about the spec
+//! and the answers that stand (spec 201), each pass's findings and verdict are recorded keyed on
 //! the spec's content hash and copied into the graph, and a second call on unchanged text answers
 //! from the store with zero spawns; an edited text is critiqued afresh and inherits none of the
 //! earlier findings. A session

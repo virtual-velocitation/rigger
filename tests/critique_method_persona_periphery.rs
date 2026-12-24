@@ -10,8 +10,8 @@
 //! spawn of the gate, byte for byte, that persona composed with the instruction layers as its
 //! system prompt and then only the task framing, the output contract and the way to raise a
 //! question about the run's spec (spec 201) as its task, closed by any question already asked
-//! about that spec, which the planner and its re-plan are shown too - the prompt's "rules in your
-//! persona" naming a persona the spawn really carries - and that a
+//! about that spec and the answer that stands for it, which the planner and its re-plan are shown
+//! too - the prompt's "rules in your persona" naming a persona the spawn really carries - and that a
 //! consumer's persona with no such section is kept across a re-run of the scaffolding verbs and
 //! still critiques over the same task. `rigger critique`'s task is held by
 //! `tests/spec_critique_periphery.rs`, which compares it to `spec_critique_prompt`, and that
@@ -46,9 +46,9 @@
 use crate::common;
 
 use common::cli::{
-    emit, emit_unit_proposed, init_event_log, loaded_config, read_run_events, rigger_file,
-    run_on_arms_beside, run_rigger_envs_ok, run_rigger_ok, temp_repoless_project, told_lines,
-    widget_unit, with_run_store,
+    emit, emit_unit_proposed, init_event_log, loaded_config, question_lines, read_run_events,
+    rigger_file, run_on_arms_beside, run_rigger_envs_ok, run_rigger_ok, temp_repoless_project,
+    told_lines, widget_unit, with_run_store,
 };
 use common::fixtures::{
     already_asked, answering, asking_about, assert_holds_its_critique_method,
@@ -470,9 +470,14 @@ fn each_gate_spawn_is_served_its_own_persona_then_only_the_framing_and_its_contr
                 record(not_knowing("a-unsure", id));
             }
         }
-        let stands = answered.map(|says| says.replace('\n', " "));
-        let questions: Vec<_> = asked.iter().map(|id| (*id, stands.as_deref())).collect();
-        let lines = told_lines(root, &questions);
+        let lines = match answered {
+            None => question_lines(root, asked),
+            Some(says) => {
+                let stands = says.replace('\n', " ");
+                let settled: Vec<_> = asked.iter().map(|id| (*id, Some(&*stands))).collect();
+                told_lines(root, &settled)
+            }
+        };
         let (told, shown) = if lines.is_empty() {
             (String::new(), vec![])
         } else {
