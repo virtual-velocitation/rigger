@@ -23,86 +23,165 @@ so this work includes recording it.
 
 **Plain-words accounts, written as part of the work.**
 - When an agent finishes a piece of work it records, in sentences a person who does not read code
-  can follow, what it changed in what the system does, and why.
-- When work creates or changes a file, the file's account is either rewritten or confirmed as
-  still true by the agent, and says which. The account of a group of code or a concept is rewritten
-  only when the work changes what that part is for. Functions and types are described by the
-  comment the code itself carries; the page shows that comment as such.
+  can follow, what it changed in what the system does, why, and what it was asked for and did not
+  do. For work that changes nothing a person would notice, "the system behaves as before; this makes
+  X easier to change" is a proper account. This account is always required.
+- For each file the work changed, tests excepted, the agent gives one of these answers, and the page
+  uses these words. It writes the file's account. It confirms "my change does not make this untrue".
+  It says "this part of the account no longer holds", naming the part; that disputes the account
+  once the work is merged. Where the file has no account yet, it says "I only know this part" and
+  describes that part, or leaves it "not recorded" and says so; neither may replace an account that
+  exists. Or, where the file itself says so, it answers "generated, nobody writes this". A file
+  marked as written by nobody is not asked about again. Only silence about a file stops a landing.
+- The account of a group of code or a concept is rewritten only when the work changes what that part
+  is for; one that should have been rewritten and was not is a reviewer's finding, not a refusal.
+  Functions and types are described by the comment the code itself carries; the page shows that
+  comment as such.
 - An account follows a file that is renamed. When a group or a concept splits, merges or
   disappears because the code moved, its account stays readable as the account of something that
   no longer exists, reachable from the parts that took over its members; those parts say "not
   recorded" until work writes theirs.
-- When a run starts, two things are recorded: the owner's own words, when whoever starts the run
-  has them, and the goal text the run starts from, with who wrote it. A run starts without the
-  owner's words; the page then says they were not given and never presents another's text as the
-  owner's. When it ends, a closing account says what of the goal was planned, what was delivered, and what
-  was dropped or changed on the way.
+- When a run starts, two things are recorded: the owner's own words, when whoever starts the run has
+  them, and the goal text the run starts from, with who wrote it. A run starts without the owner's
+  words; the page then says they were not given and never presents another's text as the owner's.
+- When a run ends, a closing account says what of the goal was planned, what was delivered, and what
+  was dropped or changed on the way. It is written by someone who has the whole run in front of
+  them: the orchestrator, or an agent given the goal, the plan and every piece's account. Someone
+  other than its writer checks it against the owner's own words or, where none were given, against
+  the goal text, and the page says which. Unchecked, it says "not reviewed". For a run of one piece,
+  the piece's reviewed account serves, if it says what was asked and not done. An account written
+  late says so. One written before the merge says "built and reviewed", never "on the main line".
 - The project holds one short account of what the whole system is and what its main parts are, kept
   current by the runs that change it.
 - An account is part of the work it describes. Review reads it with the change, a reviewer's
-  disagreement is a finding like any other, and work with no account or a rejected one does not
-  land. This holds in every project. So an account the page shows as "reviewed with the work" has
-  been checked by someone other than its author. One written outside review (by the owner, by a run
-  that died, or in a project whose workflow declares no review) says "not reviewed".
-- Each account says who wrote it and when. The owner can correct any of them. When a later run
-  changes the part, it writes the new account from the one that stands; the newest stands, every
-  earlier version stays readable, and a run that revised the owner's words says so in its closing
-  account.
-- Accounts are part of the project's memory. Agents are given them and can look them up as they
-  are decisions and lessons, the page shows which agents received which account, and an owner's
-  correction reaches later agents as a ruling does.
+  disagreement is a finding like any other, and rigger does not land work whose account is missing
+  or rejected. This holds in every project, and before a project's first run rigger says that
+  reviewing accounts is part of what its reviewer will be asked. "Reviewed" always means checked by
+  someone other than the author. One written outside review (by the owner, by a run that died, or in
+  a project whose workflow declares no review) says "not reviewed", and why. Work landed by hand is
+  not refused for want of an account; it shows as changes nobody looked at.
+- An account travels with the change that wrote it. A part shows the account that reached the main
+  line with its code, however it got there, a hand merge included. The account of a run that is not
+  merged is shown as pending, marked with its run, and agents in a run are given their own run's
+  version. When two runs rewrote one account, whoever merges the second reconciles them, as they do
+  the code; an account combined at a merge says "not reviewed" and names both runs.
+- Each account says who wrote it and when, and every earlier version stays readable. The owner can
+  correct any of them. A correction comes with no code change, so it is the one exception: it stands
+  until a later account is written with sight of it, or until the owner accepts the one shown beside
+  it, which says "written before your correction". An account waiting beside a correction waits on
+  that part and is not something that needs the owner. A run that revised the owner's words says so
+  in its closing account. An account the owner wrote and a later reviewed run confirmed keeps the
+  owner's name and date and adds which run confirmed it.
+- Accounts are part of the project's memory. An agent is given the accounts of the parts it is
+  changing and can look up the rest, as it can decisions and lessons; the page shows which agents
+  received which account, and an owner's correction reaches later agents as a ruling does.
+- An agent can say that an account it was given was wrong all along, with what it saw, whether or
+  not its own change touches that part. It can record a question it asked of the memory and could
+  not answer ("why does this retry only twice?"); "nothing was missing" is a respectable entry. An
+  agent given an account is given the disputes and questions standing on that part too.
 - Nothing is described by setting rigger up. In an existing project the accounts say "not recorded"
-  until work reaches a part, or until the owner gives rigger the goal of describing the system or a
-  part of it, which is work like any other.
+  until work writes one, or until the owner gives rigger the goal of describing the system or a part
+  of it, which is work like any other.
+
+**One home for what is understood.** Every plain-words account and every memory record is held in
+the project's knowledge graph, attached to the part, run or goal it describes. The page, a lookup at
+the terminal and what an agent is given all read the same thing there, and the page keeps no copy of
+its own. A saved file is a copy taken out of the graph for someone who cannot reach it, never a
+second home.
 
 **The facts of a run that today leave only traces.** That a run ended, and how. That the driver
-stopped and started again. The workflow the run was started with. What each agent was given from
-the project's memory and what it looked up. Every search of the code's text an agent runs, with what
-it typed. Which records an agent says it acted on. Who acted: the owner at the page, the
-orchestrator (which says who it is), or someone at the terminal.
+stopped and started again. The workflow the run was started with. What each agent was given from the
+project's memory and what it looked up. Every search of the code's text an agent runs, with what it
+typed; that is for the orchestrator, at the terminal, and not for the page. Which records an agent
+says it acted on, meaning those that changed a choice it made. That one run replaces another. That
+the orchestrator has taken a matter, what it is waiting for and by when. Who acted: the owner at the
+page, the orchestrator, which acts at the terminal under its own name and never through the page, or
+someone at the terminal.
 
 **A question about the goal.** An agent or the orchestrator can ask the owner a question, with the
 choices, what each leads to and a recommendation. Only the piece of work that asked waits for the
-answer. The owner answers with a choice or in their own words.
+answer. The owner answers with a choice, with "I don't know", or in their own words; "leave that
+out" is an answer, and the piece goes on without it.
 
 For anything done before these were recorded, the page says "not recorded at that time". It never
 shows a zero, a blank or a guess in their place, and "none" always means none.
 
 **Two kinds of decision.** A decision about the system (what it is, how it must behave, what was
-ruled) is the project's memory. An agent's working note about the process of a run belongs to that
-run and is read there. From now on the writer says which kind it is. Decisions recorded before that
-are shown as a third group, "kind not recorded"; they still appear on the parts they name, under
-that heading, are still given to agents as today, and are kept like the memory. The owner can move
-any record between the groups.
+ruled) is the project's memory. Like a lesson or a finding, it is written in plain words, with the
+reason and what was turned down, or says "no reason recorded" or "no alternative considered". An
+agent's working note about the process of a run is not asked for that. It belongs to its run, is
+read there, and is given to later agents of the same run only; that is a change from today. From now
+on the writer says which kind it is. Decisions recorded before that are a third group, "kind not
+recorded": they still appear under that heading on the parts they name, are given to agents as
+today, and are kept like the memory. The owner can move any record between the groups.
 
 **The memory outlives the run.** Decisions about the system, lessons, findings and the owner's own
-rulings stay in the project's memory when the run they came from is archived or cleared, and agents
-go on being given them. So do the accounts of parts, the owner's answers, and the record of which
-agents received which record. They keep the run's name and say its record was cleared. Agents are
-never given something the owner cannot read. Clearing a run removes its detail: its story, its working
-notes, its agents' sessions, and its checks and reviews. What stays readable when the run is opened
-is its goal, its closing account, its ending, its pieces' accounts and its cost, with each removed
-part saying it was cleared. Sessions are kept for every run until then. Figures over a span of runs
-leave a cleared run out and say how many they left out.
+rulings stay in the project's memory when the run they came from is archived, and agents go on being
+given them. So do the accounts of parts, the owner's answers, and the record of which agents
+received which record. They keep the run's name. Agents are never given something the owner cannot
+read. Archiving earlier runs is the one act there is for putting them away, and an archived run
+opens like any other. If the archive is missing or unreadable, the page says it could not be read.
+
+**Agents' sessions are kept.** They are kept through archiving, and they are no longer removed when
+a run is torn down, which is new behaviour. Sessions therefore only grow. That is meant, and rigger
+says how much space they take. Sessions already removed before this say they are no longer held.
+Agents are told before they start that what they print is kept and may be shared. An agent that
+notices it printed a secret can say so, without repeating it, where the owner will see it. The one
+thing that leaves the record, here or anywhere else in it, is text the owner strikes.
 
 ## The questions a person can answer on it
 
+Each question opens with what is seen first, before the owner asks for anything. Apart from what
+needs the owner or is shown to them when it arrives, every other thing in this text is reached by
+asking.
+
 ### 1. What is my system?
 
-- I can read, in a few sentences, what the whole system is and what its main parts are, and read
-  earlier versions of that account to see how it has changed.
+- First I see a short account, in a few sentences, of what the whole system is and what its main
+  parts are, or "nobody has described this yet; you can ask for that" with how many files there are
+  in which languages. Then the map. I can read earlier versions of that account to see how it has
+  changed.
 - I can see the codebase as a map I can read, grouped by what the code is for, by file, and by
   concept. It describes the main line as it is on this machine, names that state, and says when the
-  files on disk differ from it. It exists whether or not a run has ever happened. A run's work that
-  is not yet merged is marked on the parts it changes until it is merged or the run is cleared.
-  Files the map cannot read into are still on it as files, and counted.
-- For any part I can read what it is for: its account, with author and date, whether it was
-  reviewed with the work, and how the part has changed since: how many changes came with the
-  account confirmed as still true, and how many were made with nobody looking at it again (by
-  hand, or before this was recorded), each with its run where it had one. The
-  account of a group, a concept or the whole system says instead how many of the parts beneath it
-  have changed since it was written, out of how many. Where nothing is recorded the page says so,
-  and I can see what share of my files and groups are undescribed.
+  files on disk differ from it. It exists whether or not a run has ever happened. An unmerged run's
+  work is marked on the parts it changes, and a new file from it is drawn as a pending part, marked
+  with the run. These stay on the map until the work is found on the main line, the run is replaced,
+  I answer "I don't want this", or the orchestrator or I say "this is already merged"; after that
+  they are read in the run only. Files the map cannot read into are still on it as files, and
+  counted.
+- For any part I can read what it is for: its account. The account's first line answers "can I
+  believe this?": "reviewed with the work", "reviewed, changed since", or "not reviewed, and why",
+  always with the date it was last reviewed if it ever was. That line also says when the account is
+  disputed, naming the part of it that no longer holds where the agent said so, or was written
+  knowing only part. When several are true, disputed comes first, then knowing only part, then
+  changed since. "Changed since" counts only changes made with nobody looking at the account. For a
+  group, a concept or the whole system the first line says how many of the parts beneath it have
+  changed since it was written ("40 of 50 parts changed since"), those whose own accounts were
+  confirmed included; the count starts again only when its own account is written again.
+- After "this is already merged", the part shows that run's new account, reading "reviewed; the
+  owner says it was merged, perhaps in altered form", or the orchestrator where it was the one who
+  said so.
+- Everything else about an account is a step further in: its author and date, any pending account
+  with its run, and how many changes came with "my change does not make this untrue" and how many
+  with nobody looking at the account (by hand, or before this was recorded), each with its run where
+  it had one. Where an agent left a file "not recorded", I can go from there to the piece of work
+  that changed it and read what it did and why.
+- Where nothing is recorded the page says so, and I can see what share of my files and groups are
+  undescribed. That share leaves out tests, and files written by nobody (lock files, generated
+  files), and says how many of those. I can mark such files myself; the page never asks me to. A
+  file whose account is not reviewed, or that has changed since, counts as described. Beside the
+  share is one tally of the accounts that are disputed, not reviewed, or written knowing only part.
+- An account that an agent says was wrong all along is shown as disputed at once, with what the
+  agent saw. When a change not yet merged makes part of an account untrue, the doubt stays with that
+  work and reaches the part when the work is merged. A dispute ends with a new reviewed account or a
+  recorded answer that the old one stands, and the ending says whether it was wrong all along, or
+  true until the code changed.
+- A question stays on the part it concerns with its date ("asked in March, nobody has answered"). I
+  can ask for any part to be looked at again: that is recorded as such a question, starts no work
+  from the page, and I am told if nobody has taken it up. Disputes and questions go to the
+  orchestrator first. They never become mine by time alone, only when work waits on one or the
+  orchestrator says only I can know. My answer goes into the memory. "I don't know" is an answer I
+  can give, and the part then says so.
 - For any part I can see everything in it, what it uses and what uses it (the two directions told
   apart), and which tests exercise it. "Exercise" means the test refers to it through the code; the
   page does not claim a test passed unless a recorded check says so. I can see which parts no test
@@ -119,44 +198,76 @@ leave a cleared run out and say how many they left out.
 
 ### 2. Why is it the way it is, and what has the project learned?
 
+- First I see the rulings in force, newest first, or "nothing learned yet; this fills as work is
+  done".
 - For any part I can read the decisions about the system, the lessons and the findings that name it
   or anything inside it, each with its run and date. A record made outside a run says so. A record
   whose run was never stamped says "run not recorded".
 - I can read all of the project's memory in one place and narrow it by part of the code, by run and
-  by kind. What an agent starting now would be given comes first; what is historical is marked and
-  one step further. A record that names no part of the code is found here, under "about no
-  particular part".
+  by kind. It holds everything still in force; what is historical is marked and one step further. A
+  record that names no part of the code is found here, under "about no particular part".
 - A decision that a later one replaced is shown as replaced wherever it appears and leads to its
   latest replacement, with the steps between. A finding that review refuted or that was later fixed
   still appears, marked so.
-- I can see knowledge passing. For an agent: what it was given before it started, what it looked up
-  while working, and which of those it says it acted on. For a record: which later agents received
-  it. The page shows these beside the work. It does not itself claim that a record changed what an
-  agent did. "Given to nobody yet" is said in words.
+- I can see knowledge passing. For an agent, on that agent's own page: what it was actually given
+  before it started, what it looked up while working, and which of those it says it acted on,
+  meaning those that changed a choice it made. A record cut from its list to fit a budget was not
+  given. For a record: which later agents received it. The page shows these beside the work. It does
+  not itself claim that a record changed what an agent did. "Given to nobody yet" is said in words.
 - I can correct the memory from the page: replace a decision with my own ruling, withdraw a lesson,
-  or mark a finding wrong. Mine are shown as mine. Marking a finding wrong corrects the memory; a
-  ruling already made on a piece of work stands, and the next review of that work does not count
-  the finding. A withdrawn or replaced record stays visible,
-  marked so, and I can reverse my own act the same way. Agents that start afterwards work under my
-  ruling. The page names the agents still working that started before it; they are not interrupted,
-  and their work is reviewed under the new ruling. It also lists the work that landed under the
-  decision I replaced. It does not judge whether that work now breaks my ruling.
+  or mark a finding wrong. These are shown as "recorded as yours". Marking a finding wrong corrects
+  the memory; a ruling already made on a piece of work stands, and the next review of that work does
+  not count the finding. A withdrawn or replaced record stays visible, marked so, and I can reverse
+  an act recorded as mine the same way. Agents that start afterwards work under my ruling. The page
+  names the agents still working that started before it; they are not interrupted, and their work is
+  reviewed under the new ruling. It also lists the work that landed under the decision I replaced or
+  the ruling I reversed: on top, work whose agent "says it acted on this"; then, as a count I can
+  open, work whose agent "was given this; nothing says it was used". The page says that neither
+  means the work is now wrong. For work from before this was recorded, it says that it cannot be
+  told.
+- I can strike text from the record, such as a password an agent printed, giving a reason. It goes
+  from everywhere rigger holds it: the session, a record that quoted it, earlier versions, archived
+  runs, and what agents are given. What remains says text was removed, by whom, when and why.
+- Before and after a strike the page says, first of all, to change the password. Then it says that a
+  strike cannot be undone; how many places the text is removed from, and that other forms of it may
+  remain; that files already saved, the project's own code history and other copies outside rigger
+  are not reached; and that agents may already have been given it and may write it again.
+- Struck text reads "text removed" wherever the page, or a file saved afterwards, shows the
+  project's code: every change, today's code and its comments. The page says that the project's own
+  history still has it and, where it is still in today's code, that agents working there will go on
+  reading it.
 
 ### 3. What happened?
 
-- I can open any run of the project, not only the latest, from a list that says for each what it
-  set out to do, when, and how it ended. Endings a person can tell apart: its work is on the main
-  line; landed, not merged; landed, merge not known; stopped with work unfinished; handed to a
-  person and never resumed; replaced by another run; held, by whom and since when; waiting for the owner since
-  a given time; no sign of life since a given time. A run that ended in parts says the numbers
-  ("3 of 5 pieces on the main line, 2 unfinished"). When more than one fits, the latest fact stands
-  and the story holds the rest. The page recognises a run's
-  work on the main line however it got there. It does not follow whether merged work was later taken
-  out; a part's history shows that. An archived run opens like any other. A cleared run stays on
-  the list and says cleared.
+- First I see the latest run, what I asked for and what came of it, or "no runs yet".
+- I can open any run of the project, not only the latest, from a list that says for each what it set
+  out to do, when, and how it ended or stands: found on the main line, and when; not found on the
+  main line; cannot tell yet; stopped with work unfinished; replaced, and by which run; held, by
+  whom and since when; waiting for the owner since a given time, with who handed it over and why; no
+  sign of life since a given time. A run in parts says the numbers ("3 of 5 pieces found on the main
+  line, 2 unfinished").
+- A run is replaced only when someone says so, when starting the later run or afterwards; never
+  because another run is newer or shares its goal.
+- A run is live while it shows signs of life, is held, or is waiting for an answer. One with no sign
+  of life is not called live. It reads "no sign of life since 02:10" and never drops out of sight by
+  age.
+- The page looks for a run's work on the main line and says what it knows: "found on the main line
+  on 3 March", and that nobody has looked since whether it is still there. Work once found stays
+  found: the page does not track removals, and a part's history shows them. Otherwise it says "not
+  found on the main line; it may have been merged in altered form", with when this machine's main
+  line was last brought up to date, and promises nothing more. Where the main line is also kept
+  somewhere else, and this machine's has not been brought up to date since the run ended, the run
+  reads "cannot tell yet, last updated" and when. A project whose only main line is on this machine
+  always knows.
+- A hold and a silent driver are both shown ("held for quota until 15:00" and "no sign of the driver
+  since 13:20"). Otherwise, when more than one of these fits, the latest fact stands and the story
+  holds the rest. A run with one piece waiting for me while others work says a piece is waiting. For
+  a run from before landings were recorded, the page says "not recorded".
 - For a run I first read a short account: what I asked for, what was planned from it, and what I
   got, with what was dropped or changed on the way. A run that died without one says "no closing
   account was written" over the recorded facts.
+- I can see that several runs came from one sentence of mine, what came of it altogether, and what
+  the orchestrator added.
 - Then, as far down as I want, the story in order, in words: what was planned; each piece of work
   starting and landing; where it struggled (a check that failed, a review that rejected, attempts
   used); what changed its course (a hold, a release, a resume, each with who did it and the reason
@@ -164,80 +275,182 @@ leave a cleared run out and say how many they left out.
   changed mid-run; a quota running out; a question to the owner and its answer); how it ended.
   Routine progress is not in the story; it is read inside each agent's session. A run resumed after
   an ending keeps both endings in its story.
-- I can step through a run's time. A step is one line of the story. At each step everything about
-  that run is as it was then, its cost so far and its doubts included, and what did not exist yet is
-  absent. The map and the project's memory do not go back: they stay as of now and say so. If new
-  things happen while I am stepped back, I stay where I am, see that there is more, and can return
-  to now. What needs me now still reaches me there, as now's.
+- I can step through a run's time. That replays what was recorded in the run, in order: what was
+  asked, said, decided, reviewed and changed. It is there so that I can see how decisions were
+  reached and how the work evolved, which the story is too short to show. It rebuilds no other view:
+  the map, the accounts and the memory show today, and say so. If new things happen while I am
+  stepped back, I stay where I am, see that there is more, and can return to now. What needs me now
+  still reaches me there.
 - For each piece of work I can read its account, then what it changed in the code (the landed
   change, and each rejected attempt's), the checks it went through, the reviews and their arguments,
-  the ruling, and each agent's session: what it was asked, what it did, what it answered. Where a
-  session was cut, masked or is no longer held, it says so at that place.
+  the ruling, and each agent's session: what it was asked, what it did, what it answered. Each
+  argument, the ruling, and what each attempt ran into is given in a plain sentence, with the detail
+  a step further in. A review or ruling shows what was known when it was made.
+- Where a session was cut, masked, struck or is no longer held, it says so at that place. rigger
+  masks its own credentials in sessions (the agent's token and the store's connection string) and
+  nothing else; it does not find or remove other secrets an agent printed.
 - A run is drawn with the workflow it was started with. For a run from before that was recorded,
   the page draws the steps the run's own records show and says the workflow itself was not recorded.
 - After a good ending I can still see what is doubtful in that run: findings that were raised and
   overruled, things put off, a check the project declares that did not run for a landed piece, and
-  anything an agent recorded as not checked. The page infers no other doubt. One place lists what is still owed across all
-  runs: each thing someone recorded as owed, by whom and why, until a later record closes it. I can
-  close one from the page with my own ruling.
+  anything an agent recorded as not checked. The page infers no other doubt. One place lists what is
+  still owed across all runs: each thing someone recorded as owed, by whom and why, until a later
+  record closes it. I can close one from the page with my own ruling.
 - I can see where development struggles: for each check and review, how often it ran and how often
-  it failed, over the span I choose, so I can see better or worse over time; and every search of
-  the code's text agents ran, with what they typed and, where they said it, what the project's
-  memory had failed to answer. Counts from before searches were recorded are labelled "as reported
-  by the agent".
+  it failed, over the span I choose, so I can see better or worse over time.
 
 ### 4. What is happening now, and does it need me?
 
+- First I see "nothing needs you", or what does. Beside "nothing needs you" is one count, "from
+  before this was recorded".
 - Opening the page with nothing chosen shows every project on the machine: which are live, which
-  need me, and what finished recently, a finished run not yet merged among them. With one project,
-  I land in that project.
+  need me, and what finished in the last seven days, finished work not found on the main line among
+  it. With one project, I land in that project. Inside a project I land on the live run; when two
+  are live, on the list of runs, live ones on top; when none is, on the system's account. Above any
+  of these is each run with no sign of life, with who has it ("the orchestrator has it until 17:00",
+  or "nobody yet; yours at 14:40"), until someone settles it. "Nothing needs you" stands until it is
+  mine.
 - I can see a live run drawn as the workflow the project declared, with each piece of work in its
-  place and its state in the words rigger uses everywhere, each explained where I meet it. Two live
-  runs in one project are both shown as live.
-- A slow or stuck piece says who is dealing with it and since when: rigger, the orchestrator, or
-  nobody yet. "Nobody yet" says the time at which it becomes mine: a time the project sets, or
-  rigger's own when the project sets none, which the page says. It becomes mine at once when the
-  orchestrator hands it to me on record.
-- "Needs me" means: a hold recorded as one for a person; a question about the goal; something handed to me
-  by the orchestrator, or left by everyone past that time. It does not mean a hold I placed myself (shown as held by me), a retry in
-  progress, a quota that will return (the page says when), or anything being handled without me; those I can
-  see, marked so. What needs me reaches me on every view of every project and at every screen
-  width. It says what the question is, the choices, what each leads to, what happens if I do
-  nothing, and what is recommended; where none of that was recorded it says so and offers what
-  rigger can do for that kind of need.
-- I can act from the page on what rigger itself can do: answer, release a hold, grant more
-  attempts, resume, and hold a live run even when nothing asks me. A hold starts nothing new, lets
-  working agents finish, and can be released. The page does the act, starts the work again where
-  that is what the act means, shows the result, and says so when it failed or was already done. An
-  action outside rigger (pushing a branch, opening a pull request) is shown as the command to run.
-- I can look back at what I was asked and what I decided, apart from what the agents decided.
+  place and its state in the words rigger uses everywhere, each explained where I meet it.
+- Work that has stopped or gone quiet, anything waiting, and finished work not merged is a matter.
+  It says who has it (rigger, the orchestrator, or nobody yet), when they last acted, and when it
+  becomes mine. A replaced run is not a matter. The page does not claim that work is stuck. It says
+  what is known, against a number that is the project's or rigger's own, and says which: "nothing
+  recorded since 13:20; the agent still shows signs of life".
+- There are two allowed times: a long one for finished work waiting to be merged, and a short one
+  for every other matter. Each is a number the project sets, or rigger's own, and the page says
+  which. A quiet agent that still shows signs of life is the orchestrator's to look at, and becomes
+  mine only at the long time, if nobody has taken it. When nobody has taken a matter, the time runs
+  from when the trouble began; for work gone quiet that is the last recorded sign of it, for a
+  quota, when the quota came back and nothing resumed, and for work not found on the main line, when
+  that could first be told. When the time is up the matter is mine. rigger's own retries restart
+  nothing: they are bounded by the attempt limit, and a piece that runs out of attempts is "nobody
+  yet" with its time, not mine at once.
+- The orchestrator takes a matter by saying what it is waiting for and by when, and I read that:
+  "the orchestrator, waiting on checks, expects it by 17:00". If it gives no time, the allowed time
+  applies. Only an act about that matter renews the claim, and a renewal says what is different this
+  time. When the claim lapses the matter is mine at that moment, with no second period, and it is
+  mine at once when the orchestrator hands it to me on record. If the orchestrator takes a matter
+  back after its time, I see that it has.
+- If the orchestrator names a time beyond the allowed one, or keeps a matter past it by renewing, I
+  am told at once, with its reason, what it tried and what changed. It keeps the matter, which stays
+  in my sight until it is settled.
+- A hold typed at the terminal with no name reads "held at the terminal, no name given" and goes the
+  same way: nobody yet, then mine.
+- What reaches me is told by cause first, then by run. Several runs stopped for one recorded reason
+  are one line with the runs under it, and one stopped run is one matter, not one for each of its
+  pieces. Where no cause is recorded the runs are listed and nothing is guessed. The orchestrator
+  can take a whole stop at once.
+- Bringing this machine's main line up to date is the orchestrator's job, and doing it never touches
+  files I am changing. Finished work that reads "cannot tell yet" is not a matter run by run. If
+  nobody brings the machine up to date, that is one matter for the whole project, mine after the
+  long time: "this machine's main line was last updated Tuesday; four finished runs can't be told
+  until it is".
+- The orchestrator has the same list at the terminal, and hears whatever I answer or correct.
+- "Needs me" means a matter that is mine, and only that breaks "nothing needs you". Some are mine
+  from the start: a hold recorded as one for a person, a question about the goal, something the
+  orchestrator handed to me, and a dispute or question on a part that has come to me. The rest are
+  mine because their time ran out. Among those is finished work not found on the main line, which
+  reads "ready to merge" with the command to run and the caution that it may have been merged in
+  altered form. "Needs me" does not mean a hold I placed myself (shown as held by me), a retry in
+  progress, a quota that will return (the page says when), or anything being handled without me;
+  those I can see, marked so.
+- Some things are shown to me without needing me. A strike or a newly allowed browser recorded as
+  mine stays until I answer "it was mine" or "that wasn't me". Rulings and answers recorded as mine,
+  and an agent's word that it printed a secret, are shown once when they arrive and then go quiet.
+- Those two answers sit beside anything recorded as mine. "That wasn't me" tells me plainly that
+  someone may be acting as me, and tells the orchestrator. A denied ruling is reversed, and agents
+  working under it are told. A denied browser is shut out; I see what was recorded from it, and that
+  what it read is not undone. A denied strike brings nothing back: the page says where it was, when,
+  how much and the reason given.
+- Some things are counted and never press me: goals for me to close, open questions on a part, and
+  what is "from before this was recorded".
+- What needs me reaches me on every view of every project and at every screen width. It says what
+  the question is, the choices, what each leads to, what happens if I do nothing, and what is
+  recommended; where none of that was recorded it says so and offers what rigger can do for that
+  kind of need.
+- A piece that is mine only because its time ran out says that nobody has looked into it and that
+  there is no recommendation. It says what was asked, what each attempt ran into, whether they
+  failed the same way, and what more attempts would spend. For a piece out of attempts the page also
+  shows how to drop it at the terminal.
+- To any matter that is mine I can answer "not now", with a note. That silences it on every view
+  until something new happens to the matter itself (a new failure, a new question, new work
+  landing), not because time passed, and it touches nothing else. The page then reads "nothing new
+  needs you; one you put off". If I say it to a question, the page says the piece that asked is
+  still waiting.
+- To unmerged work nobody is still doing, whether finished or left by a run that died, I can answer
+  "I don't want this". That stays no until I reverse it and takes the work's marks off the map, and
+  the page asks me there whether I still want the goal. It is never an answer to a question or a
+  hold.
+- To finished work I can also answer "this is already merged". It shows as my word, takes the marks
+  off the map and stops the asking. The page asks me there whether the goal is delivered; it never
+  assumes so. The orchestrator can say "this is already merged" too, when it knows. That shows as
+  its word, I am not asked, I can reverse it, and the goal leaves the list only as the goal rules
+  below say.
+- In a project with history, anything these rules would make waiting or mine, but that belongs to a
+  run already over, or a goal written, before this was recorded, is in one counted group, "from
+  before this was recorded". Each leaves the count when I open it. I can close it, and it never
+  needs me. A run still live on that day keeps its holds as they were recorded, and those for a
+  person reach me.
+- I can act from the page on what rigger itself can do: answer, release a hold, grant more attempts,
+  resume, and hold a live run even when nothing asks me. A hold starts nothing new, lets working
+  agents finish, and can be released. The page does the act, shows the result, and says so when it
+  failed or was already done. Answering, releasing a hold and granting attempts start the work again
+  when the driver is gone, as resume does. While any hold is open, whoever placed it, these acts are
+  recorded and the page says the run stays held and whose hold keeps it so. An action outside rigger
+  (pushing a branch, opening a pull request) is shown as the command to run.
+- I can look back at what I was asked and what is recorded as my decision, apart from what the
+  agents decided.
 - I can see what a run cost: tokens, and money where it was recorded, said as "at least" with how
-  many of the run's agents reported it when some did not. I can compare the cost of a piece of work
-  with the project's usual. For a live run I see roughly when it will finish and what that rests
-  on, or that there is nothing yet to base it on.
-- I can see what is waiting: goals written down in the project that no run has delivered in full,
-  each saying which runs took it up and how far they got, and what is owed. A goal written before
-  that was recorded says "not recorded whether a run took this up". I read these here; starting
-  work is done where goals are given.
+  many of the run's agents reported it when some did not. For a live run I see roughly when it will
+  finish and what that rests on, or that there is nothing yet to base it on.
+- I can see what is waiting: goals not yet delivered in full, each saying which runs took it up and
+  how far they got, and what is owed. A goal is a spec file in the project or the goal text a run
+  was started from. It waits until all of it is found on the main line, or said to be already
+  merged, and a closing account that someone checked says so, or until I say it is delivered or
+  close it. Nothing an agent drops removes it: the run reads "delivered, with X not done" and the
+  goal stays waiting for the rest.
+- A goal delivered across several runs leaves the list naming them, and I can put it back. A goal
+  whose work was finished by hand, or by runs with a closing account missing or not checked, stays
+  in the counted list with what is known and that question to me beside it, until I close it. It
+  never breaks "nothing needs you". For a spec from before this was recorded, the page says which
+  run took it up and that delivery in full was not recorded.
+- I can close a goal, with my reason. That takes it off the waiting list, can be reversed, and stops
+  no run. It does not silence finished work that exists. Starting work is done where goals are
+  given.
 - I can tell two projects of one name apart everywhere they are named, by where they are on disk.
   A project is on the list once rigger has been set up in it. One whose folder is gone says so.
 
 ### 5. Can I keep it, hand it on, and come back to it?
 
+- Nothing about keeping or handing on is shown until I ask for it.
 - I can save any run on record as one file that opens with no server and no network, shows that run
-  in the console, and can be stepped through. It holds the run's story, accounts, reviews, changes
-  and sessions, and the parts of the map and memory the run touched, as they were on the day of
-  saving, which it says. Something it points to that is not in it is named and says "not in this
-  copy".
+  in the console, and can be stepped through. It holds the run's story, accounts, reviews and
+  changes, the short account of the whole system, the parts it changed, the records it made and the
+  records its agents were given. It tells apart what the agents were given then from what is true on
+  the day of saving, and says that day. What its agents only looked up, and anything else it points
+  to that is not in it, is named and says "not in this copy".
+- I can save a run with or without its agents' sessions. Where they were left out by choice, the
+  file says so at each place one is referred to.
 - I can save the project's understanding the same way: the account of the system, the map, the
-  accounts of its parts and the project's memory, as one file to hand to someone taking over.
-- Before either file is written I am told what kinds of content it will hold, that sessions and code
-  may be among them, and its size; I accept or cancel. Saving is the owner's act. What is masked on the page is masked in the
-  file. Every view of a saved copy says it is one, of which project, saved when; nothing in it
-  appears live, ages are fixed at the time of saving, and it cannot act. A part that needs the live
-  dashboard says so in a sentence.
-- Any place on the page (a part of the code, a record, a moment in a run) has an address I can keep
-  and return to; it opens exactly there, and the same holds inside a saved copy. When what it
+  accounts of its parts and the project's memory, with what I last asked for and what came of it,
+  the list of runs with their short accounts and doubts, what is owed, the goals waiting, the
+  unmerged work in flight, and what I put off, refused or never answered, as one file to hand to
+  someone taking over.
+- Before either file is written I am told its size and what kinds of content it will hold, naming
+  the list of runs and what I put off, refused or never answered where it carries them; that nobody
+  has checked it for secrets; and that rigger masks only its own credentials. I accept or cancel.
+  The file itself also says what kinds of content it holds and that nobody checked it for secrets,
+  with or without sessions. What is masked on the page is masked in the file.
+- Every view of a saved copy says it is one, of which project, saved when; nothing in it appears to
+  be happening now, ages are fixed at the time of saving, and it cannot act. A run that was live
+  then says it had not ended. It names the owner and never says "you" or "me". Whatever was waiting,
+  expected or ready to merge reads as the owner's position on that date. An account's first line
+  reads "as of the day of saving". An act recorded as the owner's names them and carries the same
+  caution as on the page; one the owner denied says so. A part that needs the dashboard itself says
+  so in a sentence.
+- Any place on the page (a part of the code, a record, a line of a run's story) has an address I can
+  keep and return to; it opens exactly there, and the same holds inside a saved copy. When what it
   pointed to is gone, the page names what it was and says so.
 
 ## What is true of every part of the page
@@ -247,8 +460,8 @@ leave a cleared run out and say how many they left out.
   and each says its moment.
 - **The project, not the machinery.** rigger's machinery appears where it explains what happened to
   the work, or what the work cost, and nowhere else.
-- **It says how current it is.** Now, a past moment, or stopped updating are always told apart, and
-  a page that stopped updating keeps what it had and says since when.
+- **It says how current it is.** Now, the replay of a run, or stopped updating are always told
+  apart, and a page that stopped updating keeps what it had and says since when.
 - **Empty, unknown and broken never look alike.** Nothing to show, not recorded, and could not be
   read each say so in words, the last with its reason. One unreadable part does not take the rest of
   the page with it.
@@ -256,15 +469,24 @@ leave a cleared run out and say how many they left out.
   project declared. A step the project does not declare is said to be not declared.
 - **Words are explained where they are met,** and a control says what it does and what it will
   start, spend or lose, without needing a mouse.
-- **Acting is safe.** Only the owner, at this machine, can act. Another web page, another account on
-  the machine and a saved copy cannot. Another account on the machine can read everything on the
-  page, and the page says so.
+- **Acting is safe, and the page does not overstate it.** Acting is done in a browser the owner has
+  allowed, at this machine. The page says that other accounts and other web pages are kept out, and
+  that the owner's own agents, which run under the owner's account, are discouraged and not
+  prevented. So an act shown as the owner's reads "recorded as yours". A saved copy cannot act.
+- **Who can read.** Nothing about a project is shown except in a browser the owner has allowed. A
+  browser not yet allowed says only that a dashboard is here, that it shows nothing on purpose, and
+  how the owner allows it.
 - **Usable at any width.** At a phone's width a person can see and act on what needs them and read
   the accounts and the story. The map and the workflow must be legible there, not fully workable.
 - **Times** are shown in the reader's own zone and say so.
-- **Simple.** A person who has never seen the page, asked the five questions above about a project
-  they know, can answer each from the page without a manual. Anything that does not help answer one
-  of them does not belong.
+- **Simple.** After half an hour with the page, without opening code and without a manual, an owner
+  can say what the system does and its main parts; for one part someone else picks, what it is for,
+  what depends on it, and one decision that shaped it and why; what they last asked for, what they
+  got and what was left out; whether anything needs them; and what is not known or not checked.
+  After half an hour with only the saved file of the project's understanding, a stranger to the
+  project can say the same as of the day of saving, and also what is owed, waiting and unmerged.
+  Saying something wrong with confidence is a worse failure than saying "it told me that is not
+  recorded". Anything that does not help answer one of the five questions does not belong.
 - **One page.** The old dashboard page goes; its address opens the console; old links to a project
   open that project. Data addresses nothing reads any more go with it.
 
@@ -272,12 +494,13 @@ leave a cleared run out and say how many they left out.
 
 Projects on another machine, and reaching the page from another machine. More than one owner, or a
 guest account. Telling the owner something needs them when they are not looking at the page.
-Starting, reordering or dropping work from the page, ending a run for good, and clearing a run:
-those are done at the terminal. Editing code or specs from the page. Changing
-the project's workflow. Noticing that two decisions contradict each other, or that existing code
-breaks a ruling. What is released to the project's users: the page says what is on the main line
-and claims nothing beyond it. A digest across several runs: the list of runs with their short
-accounts, and the versions of the system's account, serve that.
+Starting, reordering or dropping work from the page: those are done at the terminal. (Closing a goal
+only takes it off the waiting list, and "I don't want this" only stops the asking and takes its
+marks off the map.) Removing agents' sessions automatically. Editing code or specs from the page.
+Changing the project's workflow. Noticing that two decisions contradict each other, or that existing
+code breaks a ruling. What is released to the project's users: the page says what was found on the
+main line and claims nothing beyond it. A digest across several runs: the list of runs with their
+short accounts, and the versions of the system's account, serve that.
 
 ## What already exists
 
