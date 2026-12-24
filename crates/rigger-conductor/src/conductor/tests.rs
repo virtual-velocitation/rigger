@@ -20300,12 +20300,7 @@ impl AgentDriver for SpecOpener {
         let named = SpecNamed {
             lines: opened.collect(),
             in_place: place.and_then(|at| prompt.lines().nth(at).and_then(path_of)),
-            asks: (
-                prompt
-                    .matches(&crate::test_support::question_ask_about("specs/run.md"))
-                    .count(),
-                prompt.matches("\"question\":{").count(),
-            ),
+            asks: crate::test_support::ask_counts(prompt, "specs/run.md"),
         };
         self.named.lock().unwrap().insert(opts.id.clone(), named);
         self.stub.spawn(a, prompt, opts, emit)

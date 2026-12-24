@@ -16774,7 +16774,7 @@ fn a_relaunch_of_a_renamed_spec_with_no_repository_adopts_its_run() {
 #[cfg(unix)]
 #[test]
 fn a_run_names_its_spec_to_its_agent_by_a_path_that_opens_where_the_agent_works() {
-    use common::fixtures::{physical, question_ask_about, served_task};
+    use common::fixtures::{ask_counts, physical, served_task};
     type Opens = fn(&Path) -> String;
     let unit = "UNIT: solo\n";
     // (case, whether the spec is committed, what the run is handed, how the task opens, how often
@@ -16833,10 +16833,7 @@ fn a_run_names_its_spec_to_its_agent_by_a_path_that_opens_where_the_agent_works(
             "{case}: how the agent's task opens:\n{task}"
         );
         assert_eq!(
-            (
-                task.matches(&question_ask_about(FOO_SPEC)).count(),
-                task.matches("\"question\":{").count()
-            ),
+            ask_counts(&task, FOO_SPEC),
             (asks, asks),
             "{case}: how often the task shows the way to ask about {FOO_SPEC}, and how often any \
              question's data:\n{task}"

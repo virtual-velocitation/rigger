@@ -47,6 +47,15 @@ pub fn question_ask_about(spec: &str) -> String {
     .concat()
 }
 
+/// How often `task` holds the whole way to ask about `spec` ([`question_ask_about`]), and how
+/// often it shows the data of any question.
+pub fn ask_counts(task: &str, spec: &str) -> (usize, usize) {
+    (
+        task.matches(&question_ask_about(spec)).count(),
+        task.matches("\"question\":{").count(),
+    )
+}
+
 /// `value` with the value at the JSON pointer `at` replaced by `with`.
 fn with(mut value: Value, at: &str, with: Value) -> Value {
     *value.pointer_mut(at).expect("the pointer names a value") = with;
