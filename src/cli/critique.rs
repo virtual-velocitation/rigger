@@ -423,7 +423,7 @@ impl CriticHost<'_> {
         };
         let attempt = review::next_critique_attempt(self.critiques, hash)?;
         let unit = review::critique_unit(hash);
-        let prompt = review::spec_critique_prompt(spec, text, union.findings());
+        let prompt = review::spec_critique_prompt(spec, text, union.findings(), &[]);
         let opts = SpawnOpts {
             id: review::critique_spawn_id(hash, attempt),
             unit: unit.clone(),

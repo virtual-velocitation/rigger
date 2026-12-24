@@ -19,6 +19,7 @@ use crate::prompt_surface::{
     fill, CRITIQUE_FRAMING, CRITIQUE_OUTPUT_CONTRACT, CRITIQUE_RECORDED_FINDINGS,
     CRITIQUE_SPEC_TAIL,
 };
+use crate::questions::Asked;
 use crate::spawn::{
     attempt_of, latest_results_lenient, requests, result_of, review_step_role, spawn_id,
     Adjudication, ReviewKind, SpawnEvent, SpawnResult, ROLE_ADVERSARY, TYPE_SPAWN_REQUESTED,
@@ -335,6 +336,7 @@ pub fn spec_critique_prompt<'a>(
     spec_path: &str,
     spec_text: &str,
     recorded: impl IntoIterator<Item = &'a CritiqueFinding>,
+    _asked: &[Asked],
 ) -> String {
     let lines: String = recorded
         .into_iter()
@@ -840,8 +842,10 @@ pub fn run_notes(events: &[Event]) -> Result<Vec<RunNote>, serde_json::Error> {
 mod tests {
     use super::*;
     use crate::critique_fixtures::{finding, pass_at, CLEAN_CRITIQUE, NO_VERDICT};
-    use crate::event_fixtures::{ev_at, HandBuiltLog};
+    use crate::event_fixtures::{ev_at, ev_value, HandBuiltLog};
+    use crate::questions;
     use crate::spawn::TYPE_SPAWN_RESULT;
+    use crate::test_support::{already_asked, answering, asking_about, standing_answer};
     use serde_json::json;
     use std::path::{Path, PathBuf};
 
@@ -1380,7 +1384,7 @@ mod tests {
     fn the_spec_critique_prompt_is_only_its_framing_voided_duties_and_output_contract() {
         let text = "# 9 - A spec\n\n## Done when\n\n- [ ] a test proves X\n";
         assert_eq!(
-            spec_critique_prompt("specs/9-a.md", text, []),
+            spec_critique_prompt("specs/9-a.md", text, [], &[]),
             format!(
                 "This is a critique of a SPEC, not code: the text below is a design and its \
                  Done-when criteria, written before any run builds them. In your persona's \
@@ -1424,7 +1428,7 @@ mod tests {
             ),
         ];
         assert_eq!(
-            spec_critique_prompt("specs/9-a.md", text, &recorded),
+            spec_critique_prompt("specs/9-a.md", text, &recorded, &[]),
             format!(
                 "{CRITIQUE_FRAMING}{CRITIQUE_OUTPUT_CONTRACT}The findings already recorded for \
                  this text follow, one per line as <severity> | <location> | <reading> | <fix>. A \
@@ -1437,6 +1441,47 @@ mod tests {
                  The spec under critique, `specs/9-a.md`, verbatim:\n\n{text}"
             )
         );
+    }
+
+    /// Spec 201, THE CRITIC BEFORE A RUN is told of the questions already asked about the spec and
+    /// the answer that stands for each, as every agent of a run is, then a blank line, after the
+    /// output contract and any recorded findings and before the spec text, which stays the verbatim
+    /// tail. It is shown no way to raise one.
+    #[test]
+    fn the_spec_critique_prompt_tells_of_the_questions_asked_before_the_spec_text() {
+        let decided = |data| ev_value(TYPE_DECISION_MADE, data);
+        let asked = questions::asked(&[
+            decided(asking_about("q-1", "specs/9-a.md")),
+            decided(asking_about("q-2", "specs/9-a.md")),
+            decided(answering("a-1", "q-1", "go on")),
+        ]);
+        let told = already_asked(&[
+            standing_answer(&questions::one_line(&asked[0]), "go on"),
+            questions::one_line(&asked[1]),
+        ]);
+        let fields = ["C1", "criterion 1", "reads two ways", "say which"];
+        // (the findings recorded, what the prompt holds of them)
+        let rows = [
+            (vec![], String::new()),
+            (
+                vec![finding("sc-0123456789abcdef-0-1", true, fields)],
+                format!(
+                    "{CRITIQUE_RECORDED_FINDINGS}\nBLOCKING | criterion 1 | reads two ways | say \
+                     which\n\n"
+                ),
+            ),
+        ];
+        for (findings, recorded) in rows {
+            assert_eq!(
+                spec_critique_prompt("specs/9-a.md", "# 9\n", &findings, &asked),
+                format!(
+                    "{CRITIQUE_FRAMING}{CRITIQUE_OUTPUT_CONTRACT}{recorded}{told}\n\nThe spec \
+                     under critique, `specs/9-a.md`, verbatim:\n\n# 9\n"
+                ),
+                "with {} recorded",
+                findings.len()
+            );
+        }
     }
 
     /// Spec 121, criterion 16: over the placeholder fixture the critique prompt is its registry
@@ -1480,7 +1525,7 @@ mod tests {
             ),
         ];
         for (case, findings, expected) in cases {
-            let render = spec_critique_prompt("{spec_path}", "{spec_text}", &findings);
+            let render = spec_critique_prompt("{spec_path}", "{spec_text}", &findings, &[]);
             assert_renders(case, &render, &expected);
         }
     }

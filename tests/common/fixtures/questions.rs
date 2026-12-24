@@ -3,7 +3,8 @@
 //! id of, and the same for an answer to one, which the domain's own test and the binary's periphery
 //! share; the text a run's task shows the way to raise a question with, which the conductor's tests
 //! and the plan critics' periphery share; and the text telling an agent of the questions already
-//! asked about its spec, which the conductor's tests and the binary's share.
+//! asked about its spec and of the answer that stands for each, which the domain's tests, the
+//! conductor's and the binary's share.
 
 use rigger_domain::prompt_surface::{
     fill, ANSWER_REFUSED_HELD, ANSWER_REFUSED_LACKS, ANSWER_REFUSED_NO_QUESTION,
@@ -70,13 +71,21 @@ pub fn ask_counts(task: &str, spec: &str) -> (usize, usize) {
     )
 }
 
-/// What an agent started on a spec is told ahead of the questions already asked about it (spec
-/// 201), spelled whole, as [`question_ask_about`] is.
-const ALREADY_ASKED: &str = "Questions already asked about the spec this run was started from. Do \
-                             not ask one of them again.";
+/// What an agent started on a spec, a run's or the critic before one, is told ahead of the
+/// questions already asked about it (spec 201), spelled whole, as [`question_ask_about`] is.
+const ALREADY_ASKED: &str =
+    "Questions already asked about the spec you are working on. Do not ask \
+                             one of them again. Where a question names the answer that stands, \
+                             work and judge by that answer; one that names none is still open.";
+
+/// The `line` of a question already asked, as an agent is told of it once an answer that says
+/// `says`, on one line, stands for it.
+pub fn standing_answer(line: &str, says: &str) -> String {
+    format!("{line}; the answer that stands: \"{says}\"")
+}
 
 /// The whole text telling an agent of the questions already asked about its spec, `lines` each of
-/// them on one line, in the order they were asked.
+/// them on one line, a settled one's through [`standing_answer`], in the order they were asked.
 pub fn already_asked(lines: &[String]) -> String {
     let rows = lines.iter().map(|line| format!("\n- {line}"));
     ALREADY_ASKED.to_string() + &rows.collect::<String>()

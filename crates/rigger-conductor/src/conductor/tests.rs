@@ -20321,7 +20321,8 @@ impl AgentDriver for SpecOpener {
 /// started with no spec shows none.
 ///
 /// THE QUESTIONS ALREADY ASKED (spec 201): the same task also tells, once, of the question an
-/// earlier run asked about that spec, and a task of a run started with no spec tells of none. The
+/// earlier run asked about that spec and gives the answer that stands for it, recorded before this
+/// run, and a task of a run started with no spec tells of none. The
 /// run's driver is behind [`AskedDriver`](crate::asked::AskedDriver), as `rigger run` drives it.
 ///
 /// Each row drives one run whose agents are all of them: the planner and, after the critique's
@@ -20457,12 +20458,13 @@ fn each_agents_first_task_names_the_runs_spec_and_how_to_question_it() {
         ]);
         let opener = SpecOpener::over(stub);
         let store = Store::open(":memory:").unwrap();
-        let question = crate::test_support::ev_value(
-            contextgraph::TYPE_DECISION_MADE,
+        let earlier = [
             crate::test_support::asking_about("q-earlier", SPEC),
-        );
+            crate::test_support::answering("a-earlier", "q-earlier", "wait"),
+        ]
+        .map(|data| crate::test_support::ev_value(contextgraph::TYPE_DECISION_MADE, data));
         store
-            .append(STREAM, ExpectedRevision::Any, &[question])
+            .append(STREAM, ExpectedRevision::Any, &earlier)
             .unwrap();
         let driver = crate::asked::AskedDriver::new(&opener, &store);
         let asked = rigger_domain::questions::asked(
@@ -20470,6 +20472,7 @@ fn each_agents_first_task_names_the_runs_spec_and_how_to_question_it() {
         );
         let asked: Vec<String> = (asked.iter())
             .map(rigger_domain::questions::one_line)
+            .map(|line| crate::test_support::standing_answer(&line, "wait"))
             .collect();
         let deps = Deps {
             run_branch: branch_of(&repo_path),

@@ -105,8 +105,8 @@ mod tests {
     use crate::eventstore::{Direction, EventStore, ExpectedRevision};
     use crate::run::STREAM;
     use crate::test_support::{
-        agent, already_asked, asking_about, ev_value, implementer_opts, no_emit, test_spawn_host,
-        ReadsFailWhenArmed,
+        agent, already_asked, answering, asking_about, ev_value, implementer_opts, no_emit,
+        not_knowing, standing_answer, test_spawn_host, ReadsFailWhenArmed,
     };
 
     /// What one launch was handed: its prompt, then its options' `questions`, `resumed_from`,
@@ -160,11 +160,16 @@ mod tests {
         }
     }
 
+    /// Record the decision `payload` in `store`.
+    fn record(store: &Store, payload: Value) {
+        let decision = ev_value(TYPE_DECISION_MADE, payload);
+        let appended = store.append(STREAM, ExpectedRevision::Any, &[decision]);
+        appended.expect("the decision lands");
+    }
+
     /// Record the question `id` about `spec` in `store`.
     fn ask(store: &Store, id: &str, spec: &str) {
-        let question = ev_value(TYPE_DECISION_MADE, asking_about(id, spec));
-        let appended = store.append(STREAM, ExpectedRevision::Any, &[question]);
-        appended.expect("the question lands");
+        record(store, asking_about(id, spec));
     }
 
     /// EACH LAUNCH IS TOLD EVERY QUESTION ALREADY ASKED ABOUT ITS RUN'S SPEC (spec 201), each on a
@@ -283,6 +288,49 @@ mod tests {
                 *host.0.lock().unwrap(),
                 [handed(first), handed(second)],
                 "{case}: what each launch was handed"
+            );
+        }
+    }
+
+    /// EACH LAUNCH IS GIVEN THE ANSWER THAT STANDS WHEN IT STARTS (spec 201), in its prompt and in
+    /// the options a host tells a continued session from: the latest that says something, beside
+    /// its question, whatever launch of the same spawn came before it. An "I don't know" and an
+    /// answer to another question change none, and a question no answer stands for names none.
+    #[test]
+    fn each_launch_is_given_the_answer_that_stands_as_it_starts() {
+        let store = Store::open(":memory:").unwrap();
+        ask(&store, "q-0", "specs/run.md");
+        ask(&store, "q-1", "specs/run.md");
+        ask(&store, "q-other", "specs/other.md");
+        let host = Host::default();
+        let driver = AskedDriver::new(&host, &store);
+        // (what is recorded before the launch, the words of the answer then standing for `q-0`)
+        let steps = [
+            (not_knowing("a-0", "q-0"), None),
+            (answering("a-1", "q-0", "wait"), Some("wait")),
+            (answering("a-2", "q-0", "go on"), Some("go on")),
+            (not_knowing("a-3", "q-0"), Some("go on")),
+            (answering("a-4", "q-other", "wait"), Some("go on")),
+        ];
+        for (payload, stands) in steps {
+            let case = payload.to_string();
+            record(&store, payload);
+            let opts = continuing(Some("specs/run.md"));
+            let launched = driver.spawn(&agent("worker"), "the prompt", &opts, &no_emit);
+            assert_eq!(launched.unwrap().output, "launched", "{case}");
+
+            let log = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
+            let asked = questions::asked(&log);
+            let first = questions::one_line(&asked[0]);
+            let told = already_asked(&[
+                stands.map_or(first.clone(), |says| standing_answer(&first, says)),
+                questions::one_line(&asked[1]),
+            ]);
+            let (prompt, [carried, ..]) = host.0.lock().unwrap().pop().unwrap();
+            assert_eq!(
+                (prompt, carried),
+                (format!("the prompt\n\n{told}"), told),
+                "after {case}"
             );
         }
     }

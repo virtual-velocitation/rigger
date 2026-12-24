@@ -229,6 +229,11 @@ pub fn one_line(asked: &Asked) -> String {
     line(asked).replace('\n', " ")
 }
 
+/// What an agent started on a spec is told of `asked`.
+pub fn told(_asked: &[Asked]) -> String {
+    String::new()
+}
+
 /// The line of an open question where what is owed is listed, through [`QUESTION_OWED_LINE`]: its
 /// age at `now` in whole seconds, 0 for one recorded later, then its [`one_line`].
 pub fn owed_line(asked: &Asked, now: SystemTime) -> String {
@@ -492,8 +497,9 @@ mod tests {
     use crate::contextgraph::TYPE_LESSON_LEARNED;
     use crate::run::TYPE_RUN_STARTED;
     use crate::test_support::{
-        a_question, an_owed, answer_held_id_rows, answer_rows, answering, asking_about, at, ev_at,
-        ev_value, held_id_rows, named, not_knowing, question_rows, raising, ANSWER_ID, QUESTION_ID,
+        a_question, already_asked, an_owed, answer_held_id_rows, answer_rows, answering,
+        asking_about, at, ev_at, ev_value, held_id_rows, named, not_knowing, question_rows,
+        raising, standing_answer, ANSWER_ID, QUESTION_ID,
     };
     use serde_json::json;
     use std::time::Duration;
@@ -1232,6 +1238,48 @@ mod tests {
                 "{case}, in a list"
             );
         }
+    }
+
+    /// WHAT AN AGENT IS TOLD: every question asked, each whole on a line of its own in the order
+    /// asked, and after a settled one's the words of the one answer that stands, never a replaced
+    /// one's; a question with no answer, or with "I don't know"s alone, names none. With no
+    /// question asked it is told nothing.
+    #[test]
+    fn an_agent_is_told_each_question_asked_and_the_one_answer_that_stands_for_it() {
+        let says = |id: &str, words: &str| (answering(id, QUESTION_ID, words), None);
+        let unknown = |id: &str| (not_knowing(id, QUESTION_ID), None);
+        // (the case, the answers, the words of the one that stands, on one line)
+        let rows = [
+            ("no answer", vec![], None),
+            ("an I don't know", vec![unknown("a-1")], None),
+            ("an answer", vec![says("a-1", "go on")], Some("go on")),
+            (
+                "a later answer",
+                vec![says("a-1", "wait"), says("a-2", "go on")],
+                Some("go on"),
+            ),
+            (
+                "an I don't know after an answer",
+                vec![says("a-1", "wait"), unknown("a-2")],
+                Some("wait"),
+            ),
+            (
+                "an answer on two lines",
+                vec![says("a-1", "neither:\nsplit it")],
+                Some("neither: split it"),
+            ),
+        ];
+        for (case, answers, stands) in rows {
+            let mut log = answered_log(&answers);
+            log.push(recorded(asking_about("q-2", "specs/x.md"), 9, None));
+            let questions = asked(&log);
+            let mut lines: Vec<String> = questions.iter().map(one_line).collect();
+            if let Some(says) = stands {
+                lines[0] = standing_answer(&lines[0], says);
+            }
+            assert_eq!(told(&questions), already_asked(&lines), "{case}");
+        }
+        assert_eq!(told(&[]), "", "none asked");
     }
 
     /// THE ONE RENDERER prints the whole question with who asked, when, and the piece where there
