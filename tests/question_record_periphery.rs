@@ -32,7 +32,7 @@ use common::fixtures::{
     not_knowing, question_rows, raising, ANSWER_ID, QUESTION_ID,
 };
 use common::mcp::{peer_listing, peer_surfaces, McpSession};
-use rigger_domain::prompt_surface::{fill, ANSWER_REFUSED_SPAWN};
+use rigger_domain::prompt_surface::{fill, ANSWER_REFUSED_SPAWN, QUESTION_REFUSED_ANSWERED};
 use serde_json::{json, Value};
 
 /// The spawn every stamped question is raised by.
@@ -379,6 +379,13 @@ fn a_question_or_answer_under_another_records_id_is_refused_and_the_record_reads
     }
 }
 
+/// The question `id` as [`a_question`] puts it, summarized `wait?` and quoting `quote`.
+fn quoting(id: &str, quote: &str) -> Value {
+    let mut question = a_question();
+    question["quote"] = json!(quote);
+    raising(id, "wait?", &question)
+}
+
 /// Given a question a run's spawn raised, when the same spawn and then the operator raise it again
 /// under its id with other words, and the operator once more after a later run has started, then
 /// each lands, and it reads with its newest words as asked by the spawn at the time it was first
@@ -398,9 +405,7 @@ fn a_question_restated_under_its_own_id_lands_and_keeps_who_first_asked_it() {
         if let Some(run) = run {
             start_run(root, run);
         }
-        let mut question = a_question();
-        question["quote"] = json!(quote);
-        let data = raising("q-1", "wait?", &question).to_string();
+        let data = quoting("q-1", quote).to_string();
         run_rigger_envs_ok(root, &["emit", "DecisionMade", &data], envs);
         let line = question_line(root, "q-1", "implementer on u1", quote);
         assert_eq!(shown(root, "q-1"), expected_show("q-1", &line, None));
@@ -419,18 +424,16 @@ fn an_answered_question_is_restated_by_no_writer() {
     let root = dir.path();
     start_run(root, "r1");
     let spawn: &[(&str, &str)] = &[("RIGGER_SPAWN", SPAWN)];
-    let asking = |id: &str, quote: &str| {
-        let mut question = a_question();
-        question["quote"] = json!(quote);
-        raising(id, "wait?", &question)
-    };
     let raise = |payload: &Value, envs: &[(&str, &str)]| {
         run_rigger_envs(root, &["emit", "DecisionMade", &payload.to_string()], envs)
     };
     let answer = |payload: Value| emit(root, "DecisionMade", &payload.to_string());
-    assert!(raise(&asking("q-1", "first words"), spawn).2);
+    assert!(raise(&quoting("q-1", "first words"), spawn).2);
     answer(not_knowing("a-1", "q-1"));
-    assert!(raise(&asking("q-1", "second words"), spawn).2, "still open");
+    assert!(
+        raise(&quoting("q-1", "second words"), spawn).2,
+        "still open"
+    );
     answer(answering("a-2", "q-1", "go on"));
 
     let said = |id: &str, said: &str| answer_text(root, id, said);
@@ -443,7 +446,7 @@ fn an_answered_question_is_restated_by_no_writer() {
     let reads = || (shown(root, "q-1"), read_run_events(root).len());
     let before = reads();
     assert_eq!(before.0, expected_show("q-1", &line, None));
-    let reworded = asking("q-1", "third words");
+    let reworded = quoting("q-1", "third words");
     let text =
         "refusing to emit DecisionMade \"q-1\": the question that holds that id is answered, \
                 and its answer was given to the words it has. Raise this question under a new id.";
@@ -469,9 +472,55 @@ fn an_answered_question_is_restated_by_no_writer() {
     assert_eq!(reads(), before, "nothing landed");
     assert_eq!(owed_questions(root), [""; 0]);
 
-    assert!(raise(&asking("q-2", "third words"), spawn).2);
+    assert!(raise(&quoting("q-2", "third words"), spawn).2);
     let line = question_line(root, "q-2", "implementer on u1", "third words");
     assert_eq!(owed_questions(root), [line]);
+}
+
+/// Given the operator's question, restated while open and then answered, with no run started,
+/// before the first run or in an earlier one, when the operator restates it, then that is refused,
+/// the log gains nothing and it reads as it did. A restatement already on the log, past the guard,
+/// changes no word of what it reads as.
+#[test]
+fn an_answered_question_keeps_its_words_with_no_run_and_from_an_earlier_run() {
+    // (the case, the run started before the question, the one started after its answer)
+    for (case, asked_in, restated_in) in [
+        ("no run", None, None),
+        ("answered before the first run", None, Some("r1")),
+        ("answered in an earlier run", Some("r1"), Some("r2")),
+    ] {
+        let dir = temp_store_project();
+        let root = dir.path();
+        let start = |run: Option<&str>| run.into_iter().for_each(|run| start_run(root, run));
+        start(asked_in);
+        for quote in ["first words", "second words"] {
+            emit(root, "DecisionMade", &quoting("q-1", quote).to_string());
+        }
+        let answer = answering("a-1", "q-1", "go on").to_string();
+        emit(root, "DecisionMade", &answer);
+        start(restated_in);
+        let line = question_line(root, "q-1", "no name given", "second words")
+            + &answer_text(root, "a-1", "answered by no name given at {at}: \"go on\"");
+        let reads = || (shown(root, "q-1"), read_run_events(root).len());
+        let before = reads();
+        assert_eq!(before.0, expected_show("q-1", &line, None), "{case}");
+
+        let reworded = quoting("q-1", "third words").to_string();
+        let refusal = fill(QUESTION_REFUSED_ANSWERED, &[("id", "q-1")]);
+        assert_eq!(
+            run_rigger_envs(root, &["emit", "DecisionMade", &reworded], &[]),
+            (
+                String::new(),
+                format!("rigger: rigger_emit: {refusal}\n"),
+                false
+            ),
+            "{case}"
+        );
+        assert_eq!(reads(), before, "{case}: nothing landed");
+
+        seed_run_events(root, &[("DecisionMade", &reworded)]);
+        assert_eq!(shown(root, "q-1"), before.0, "{case}: past the guard");
+    }
 }
 
 /// Given a question on the log, with no run started and with one, when the operator runs `rigger
