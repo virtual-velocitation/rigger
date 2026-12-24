@@ -23,9 +23,9 @@ use std::time::SystemTime;
 use serde_json::Value;
 
 use crate::contextgraph::TYPE_DECISION_MADE;
-use crate::eventstore::{utc, Event};
+use crate::eventstore::{age_at, utc, Event};
 #[cfg(any(feature = "store", not(feature = "core")))]
-use crate::eventstore::{Error as StoreError, EventStore, TypeSelection};
+use crate::eventstore::{Error as StoreError, EventStore};
 use crate::prompt_surface::{
     debug_escaped, fill, ANSWER_LINE, ANSWER_REFUSED_HELD, ANSWER_REFUSED_LACKS,
     ANSWER_REFUSED_NO_QUESTION, ANSWER_REFUSED_RULES, ANSWER_REFUSED_SPAWN, ANSWER_REPLACED,
@@ -34,6 +34,8 @@ use crate::prompt_surface::{
     QUESTION_PIECE, QUESTION_REFUSED_ANSWERED, QUESTION_REFUSED_HELD, QUESTION_REFUSED_LACKS,
     QUESTION_REFUSED_REPLACES, QUESTION_REFUSED_RULES,
 };
+#[cfg(any(feature = "store", not(feature = "core")))]
+use crate::review::spec_name;
 use crate::run::current_run_start;
 use crate::spawn::{spawn_role, unit_of, META_SPAWN};
 
@@ -129,14 +131,10 @@ pub fn open(events: &[Event]) -> Vec<Asked> {
 }
 
 /// Whether `asked` is about the spec at `spec`: both paths name one file of the project at `root`,
-/// however each is written ([`crate::review::normalize_spec_path`]). A path outside `root` is
-/// compared as it was recorded.
+/// however each is written ([`spec_name`]). A path outside `root` is compared as it was recorded.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub fn is_about(asked: &Asked, spec: &str, root: &Path) -> bool {
-    let named = |path: &str| {
-        crate::review::normalize_spec_path(root, path).unwrap_or_else(|| path.to_string())
-    };
-    named(&asked.question.spec) == named(spec)
+    spec_name(root, &asked.question.spec) == spec_name(root, spec)
 }
 
 /// The [`open`] questions about the spec of `read`'s current run ([`is_about`]), whichever run
@@ -159,8 +157,7 @@ pub fn read_about(
     spec: &str,
     root: &Path,
 ) -> Result<Vec<Asked>, StoreError> {
-    let decisions = TypeSelection::Only(&[TYPE_DECISION_MADE]);
-    let read = store.read_stream_typed(crate::run::STREAM, 0, decisions)?;
+    let read = crate::run::read::read_decisions(store, crate::run::STREAM)?;
     Ok(about(asked(&read), spec, root))
 }
 
@@ -285,11 +282,10 @@ pub fn told(asked: &[Asked]) -> String {
 /// The line of an open question where what is owed is listed, through [`QUESTION_OWED_LINE`]: its
 /// age at `now` in whole seconds, 0 for one recorded later, then its [`one_line`].
 pub fn owed_line(asked: &Asked, now: SystemTime) -> String {
-    let age = now.duration_since(asked.at).unwrap_or_default();
     fill(
         QUESTION_OWED_LINE,
         &[
-            ("age", &age.as_secs().to_string()),
+            ("age", &age_at(asked.at, now).as_secs().to_string()),
             ("question", &one_line(asked)),
         ],
     )

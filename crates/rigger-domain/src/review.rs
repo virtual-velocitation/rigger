@@ -734,6 +734,13 @@ pub fn normalize_spec_path(root: &Path, path: &str) -> Option<String> {
     Some(relative.join("/"))
 }
 
+/// The name of the spec at `path`: its place in the project at `root` ([`normalize_spec_path`]),
+/// or, for one outside the project, `path` as it was given. A question names its spec by it, and
+/// two paths name one spec when their names are equal.
+pub fn spec_name(root: &Path, path: &str) -> String {
+    normalize_spec_path(root, path).unwrap_or_else(|| path.to_string())
+}
+
 /// The string entries of a JSON array, none when `value` is no array.
 fn string_entries(value: &Value) -> impl Iterator<Item = &str> {
     value

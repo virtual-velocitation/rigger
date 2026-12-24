@@ -18,8 +18,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::Value;
 
 use crate::agent::{
-    classify_failure, launch_interrupted, no_result_error, store_fault, AgentDriver, AgentFailure,
-    AgentResult, Disposition, Error, SpawnOpts, API_UNSTABLE, SPAWN_BOUND_TOOLS,
+    classify_failure, launch_interrupted, no_result_error, store_fault, task_of, AgentDriver,
+    AgentFailure, AgentResult, Disposition, Error, SpawnOpts, API_UNSTABLE, SPAWN_BOUND_TOOLS,
     SPAWN_PROGRESS_TOOL,
 };
 use crate::claude_auth::SessionHost;
@@ -487,16 +487,8 @@ impl Driver<'_> {
         let session = LaunchSession::relaunch(launched, interrupted, &chain, opts);
         let carried = session.task(prompt, opts);
         let told = opts.relaunch_task.trim();
-        let told = (!told.is_empty() && !carried.contains(told)).then_some(told);
-        let task = [
-            Some(note.as_str()),
-            told,
-            Some(carried.as_str()).filter(|t| !t.is_empty()),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join("\n\n");
+        let told = if carried.contains(told) { "" } else { told };
+        let task = task_of([&note, told, &carried]);
         Ok(FirstLaunch {
             session,
             task,

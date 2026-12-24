@@ -186,7 +186,7 @@ pub fn check_fold_payload(type_: &str, data: &[u8]) -> Result<(), String> {
 /// and rules nothing, stamped or not, also reads the records its id holds, and an unstamped one
 /// whose id a question holds then reads the run as well; an unstamped answer that is whole and
 /// rules nothing reads those of its own id and of the question's it names
-/// ([`EventStore::read_by_record_id`]). Any other emit reads nothing. The error reads "refusing to
+/// ([`run::read::read_records`]). Any other emit reads nothing. The error reads "refusing to
 /// emit ..."; each surface prefixes its own name.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub fn check_emit(store: &dyn EventStore, stream: &str, event: &Event) -> Result<(), String> {
@@ -194,19 +194,14 @@ pub fn check_emit(store: &dyn EventStore, stream: &str, event: &Event) -> Result
     refuse_a_record_naming_no_location(event)?;
     let stamped =
         seat(event).filter(|_| run::read::CARRY_OVER_TYPES.contains(&event.type_.as_str()));
+    let read_run = || run::read::read_run(store, stream).map_err(|e| e.to_string());
     let read = stamped
-        .map(|emitter| run::read::read_run(store, stream).map(|events| (emitter, events)))
-        .transpose()
-        .map_err(|e| e.to_string())?;
+        .map(|emitter| read_run().map(|events| (emitter, events)))
+        .transpose()?;
     let run = read.as_ref().map(|(_, events)| &events[..]);
     rigger_domain::obligations::refuse_emit(event, run)?;
-    let held = |id: &str| {
-        store
-            .read_by_record_id(stream, &run::read::CARRY_OVER_TYPES, id)
-            .map_err(|e| e.to_string())
-    };
-    let decisions = || run::read::read_run(store, stream).map_err(|e| e.to_string());
-    rigger_domain::questions::refuse_emit(event, run, held, decisions)?;
+    let held = |id: &str| run::read::read_records(store, stream, id).map_err(|e| e.to_string());
+    rigger_domain::questions::refuse_emit(event, run, held, read_run)?;
     match read {
         Some((emitter, events)) => refuse_another_authors_id(&emitter, event, &events),
         None => Ok(()),

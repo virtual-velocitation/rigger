@@ -1950,7 +1950,7 @@ impl RunStartCritique<'_> {
             return Ok(());
         }
         let path = review::normalize_spec_path(self.root, spec);
-        let named = path.as_deref().unwrap_or(spec);
+        let named = review::spec_name(self.root, spec);
         let Some(critic) = rigger::wave::critic_of(self.workflow) else {
             rigger::whole_line::say(format_args!(
                 "{}: no spec critique for {named}: {}",
@@ -1965,7 +1965,7 @@ impl RunStartCritique<'_> {
         };
         match refusal {
             None => Ok(()),
-            Some(refusal) => Err(new_run_refusal(self.command, named, refusal).into()),
+            Some(refusal) => Err(new_run_refusal(self.command, &named, refusal).into()),
         }
     }
 

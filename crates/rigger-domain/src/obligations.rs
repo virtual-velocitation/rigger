@@ -17,7 +17,7 @@ use serde::Deserialize;
 
 use crate::config::Defaults;
 use crate::contextgraph::{path_field, superseded, TYPE_DECISION_MADE};
-use crate::eventstore::Event;
+use crate::eventstore::{age_at, Event};
 use crate::prompt_surface::{
     debug_escaped, fill, OBLIGATION_LINE, OBLIGATION_OVERDUE, OBLIGATION_REFUSED_EMPTY,
     OBLIGATION_REFUSED_SHAPE, OBLIGATION_REFUSED_SPAWN,
@@ -89,7 +89,7 @@ pub fn open(events: &[Event], now: SystemTime) -> Vec<Obligation> {
                 id,
                 summary,
                 owed,
-                age: now.duration_since(since).unwrap_or_default(),
+                age: age_at(since, now),
             })
         })
         .collect()

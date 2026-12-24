@@ -11,7 +11,7 @@ use serde::Deserialize;
 
 use crate::contextgraph;
 use crate::contextgraph::query::referenced_id;
-use crate::eventstore::{self, Event, EventStore, Position, TypeSelection};
+use crate::eventstore::{self, Event, EventStore, Position};
 use crate::run;
 use crate::spawn::{review_step_of, spawn_role, unit_of, META_SPAWN};
 use rigger_domain::{obligations, questions};
@@ -349,8 +349,7 @@ fn question_records(
     if !held.iter().any(questions::asks_or_answers) {
         return Ok(held);
     }
-    let decisions = TypeSelection::Only(&[contextgraph::TYPE_DECISION_MADE]);
-    store.read_stream_typed(stream, 0, decisions)
+    run::read::read_decisions(store, stream)
 }
 
 /// How many distinct files of `scope` the references `refs` name, each side read through
@@ -447,7 +446,7 @@ impl Sidecar {
     }
 
     /// [`Self::site_of`] of `id` over `stream`'s log, read for that id alone
-    /// ([`EventStore::read_by_record_id`]): the decisions, lessons and findings whose id is `id`.
+    /// ([`run::read::read_records`]): the decisions, lessons and findings whose id is `id`.
     /// A run read holds every one of them, as it reads the carry-over types over the whole
     /// stream, but this by-id read keeps an obligation, a question and an answer, which
     /// [`Self::read`] drops, so `rigger graph --show <id>` still resolves one, a question or an
@@ -461,7 +460,7 @@ impl Sidecar {
         id: &str,
     ) -> Result<Option<contextgraph::EntitySite>, eventstore::Error> {
         let sidecar = Sidecar {
-            seen: store.read_by_record_id(stream, &run::read::CARRY_OVER_TYPES, id)?,
+            seen: run::read::read_records(store, stream, id)?,
             evidence: Evidence::default(),
         };
         let Some(site) = sidecar.site_of(id) else {
@@ -478,12 +477,7 @@ impl Sidecar {
         stream: &str,
         id: &str,
     ) -> Result<Vec<Event>, eventstore::Error> {
-        let decisions = [contextgraph::TYPE_DECISION_MADE];
-        question_records(
-            store,
-            stream,
-            store.read_by_record_id(stream, &decisions, id)?,
-        )
+        question_records(store, stream, run::read::read_records(store, stream, id)?)
     }
 
     /// `site`, a node the graph holds, with the question its id raised or answered, whole with every

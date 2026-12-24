@@ -10,7 +10,7 @@
 
 use std::path::PathBuf;
 
-use crate::agent::{Error, SpawnHost, SpawnOpts};
+use crate::agent::{task_of, Error, SpawnHost, SpawnOpts};
 use crate::config::AgentDef;
 use crate::hooks;
 use crate::progress::SpawnLaunched;
@@ -274,11 +274,7 @@ impl LaunchSession {
             return prompt.to_string();
         }
         let resume_task = self.sends_resume_task.then_some(opts.resume_task.as_str());
-        let sent = [resume_task.unwrap_or_default(), &opts.questions];
-        sent.into_iter()
-            .filter(|text| !text.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n\n")
+        task_of([resume_task.unwrap_or_default(), &opts.questions])
     }
 
     /// The session the launch continued, as the spawn's result records it

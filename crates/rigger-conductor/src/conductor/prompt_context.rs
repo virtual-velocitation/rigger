@@ -288,17 +288,15 @@ impl RunCtx<'_> {
     }
 
     /// The [`QUESTION_ASK`] of this run's spawns (spec 201): how to raise a question about the
-    /// spec the run was started from, named by the recorded path, by its place in the project
-    /// ([`rigger_domain::review::normalize_spec_path`]) where it is in it. It names the spec and
+    /// spec the run was started from, by its name ([`rigger_domain::review::spec_name`]). It names the spec and
     /// opens no file, so unlike [`Self::spec_line`] it reads the same in every tree. Empty in a
     /// run started with no spec.
     pub(super) fn question_ask(&self) -> String {
         let Some(spec) = &self.deps.spawn_host.spec else {
             return String::new();
         };
-        let path = rigger_domain::review::normalize_spec_path(&spec.root, &spec.recorded)
-            .unwrap_or_else(|| spec.recorded.clone());
-        fill(QUESTION_ASK, &[("spec", &Value::from(path).to_string())])
+        let name = rigger_domain::review::spec_name(&spec.root, &spec.recorded);
+        fill(QUESTION_ASK, &[("spec", &Value::from(name).to_string())])
     }
 
     /// Build a REVIEW agent's prompt: the grounded base prompt (which already

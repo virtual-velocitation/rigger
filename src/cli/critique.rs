@@ -361,11 +361,7 @@ pub(crate) fn open_blocking_ids(
     spec: &str,
     root: &Path,
 ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-    let decisions = project.read_stream_typed(
-        conductor::STREAM,
-        0,
-        TypeSelection::Only(&[contextgraph::TYPE_DECISION_MADE]),
-    )?;
+    let decisions = rigger::run::read::read_decisions(project, conductor::STREAM)?;
     Ok(review::open_findings(critique, &decisions, spec, root))
 }
 

@@ -127,8 +127,8 @@ impl RunCtx<'_> {
     }
 
     /// THE AGENT EMIT: an event an agent's spawn emits through the driver's in-process emit
-    /// callback - built like [`emit_meta`](RunCtx::emit_meta) with the spawn's `stamps`,
-    /// then judged by the one emit guard every emit surface runs ([`Deps::check_emit`]) before it
+    /// callback - built like [`emit_meta`](RunCtx::emit_meta), stamped with who acts, `actor`
+    /// ([`contextgraph::META_ACTOR`]), and its `spawn` id ([`META_SPAWN`]), then judged by the one emit guard every emit surface runs ([`Deps::check_emit`]) before it
     /// is appended. A record the guard refuses lands nothing, and the refusal is the callback's
     /// error, so it is the spawn's, marked with [`EMIT_REFUSED_MARKER`]: the implementer's
     /// attempt is charged with it, and every other author's spawn re-runs once told why
@@ -139,9 +139,11 @@ impl RunCtx<'_> {
         &self,
         type_: &str,
         payload: Value,
-        stamps: &[(&str, &str)],
+        actor: &str,
+        spawn: &str,
     ) -> Result<(), Error> {
-        let ev = event_with_meta(type_, payload, stamps)?;
+        let stamps = [(contextgraph::META_ACTOR, actor), (META_SPAWN, spawn)];
+        let ev = event_with_meta(type_, payload, &stamps)?;
         (self.deps.check_emit)(self.deps.store, STREAM, &ev)
             .map_err(|refusal| Error(format!("{EMIT_REFUSED_MARKER}{refusal}")))?;
         self.append_and_fold(ev)

@@ -10,7 +10,7 @@
 //! told of them last, and the options carry them for a host to tell a session it continues
 //! ([`SpawnOpts::questions`]).
 
-use rigger_domain::agent::{store_fault, AgentDriver, AgentResult, Error, SpawnOpts};
+use rigger_domain::agent::{store_fault, task_of, AgentDriver, AgentResult, Error, SpawnOpts};
 use rigger_domain::questions;
 use serde_json::Value;
 
@@ -52,7 +52,7 @@ impl AgentDriver for AskedDriver<'_> {
         if asked.is_empty() {
             return self.inner.spawn(agent, prompt, opts, emit);
         }
-        let prompt = format!("{prompt}\n\n{asked}");
+        let prompt = task_of([prompt, &asked]);
         let told = SpawnOpts {
             questions: asked,
             ..opts.clone()

@@ -198,6 +198,12 @@ pub fn from_nanos(n: i64) -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_nanos(n.max(0) as u64)
 }
 
+/// The age at `now` of a record made at `since`: the time between them, zero for one recorded later
+/// than `now`.
+pub fn age_at(since: SystemTime, now: SystemTime) -> Duration {
+    now.duration_since(since).unwrap_or_default()
+}
+
 /// `t` as the UTC calendar time a person reads, to the second: `2026-12-24T16:05:09Z`. A time before
 /// the epoch reads as the epoch, as [`to_nanos`] stores one.
 pub fn utc(t: SystemTime) -> String {

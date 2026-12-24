@@ -384,6 +384,13 @@ pub fn spawn_request(agent: &AgentDef, prompt: &str, opts: &SpawnOpts) -> SpawnR
     }
 }
 
+/// A task of `parts`, those that are not empty, in order with a blank line between them: how every
+/// text that holds more than one thing to tell a session is put together.
+pub fn task_of<const N: usize>(parts: [&str; N]) -> String {
+    let told: Vec<&str> = parts.into_iter().filter(|part| !part.is_empty()).collect();
+    told.join("\n\n")
+}
+
 /// AgentDriver spawns an agent to completion. The agent records events it emits
 /// during its run: the workflow and headless drivers' agents record through the `rigger`
 /// MCP server while the spawn runs, so both leave `emit` unused, and the blocking cli

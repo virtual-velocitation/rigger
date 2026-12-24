@@ -97,16 +97,7 @@ impl RunCtx<'_> {
             // matching fix at the initial planner spawn site (`run_single_stage`) - see its
             // comment for why. A re-plan is a distinct PLAN-EPISODE from the initial wave
             // (and from any earlier re-plan), so it needs its own stamp here too.
-            let emit = |t: &str, v: Value| {
-                self.emit_agent(
-                    t,
-                    v,
-                    &[
-                        (contextgraph::META_ACTOR, plan_st.agent.as_str()),
-                        (META_SPAWN, id.as_str()),
-                    ],
-                )
-            };
+            let emit = |t: &str, v: Value| self.emit_agent(t, v, &plan_st.agent, &id);
             // The planner runs where `dir` points: the gate's review tree when it is isolated,
             // empty, so it works in the run's checkout, when it is not.
             //
