@@ -14,8 +14,8 @@
 //! --export` writes) once it stands.
 //!
 //! NOT OWNED HERE: the guard's step, the fold and the line over hand-built events
-//! (`rigger-domain`'s `questions.rs` tests, which share [`question_rows`], [`held_id_rows`] and
-//! [`answer_rows`] with this suite), and the stamps of the conductor's in-process emits
+//! (`rigger-domain`'s `questions.rs` tests, which share [`question_rows`], [`answer_rows`],
+//! [`held_id_rows`] and [`answer_held_id_rows`] with this suite), and the stamps of the conductor's in-process emits
 //! (`rigger-conductor`'s tests).
 
 use crate::common;
@@ -28,8 +28,8 @@ use common::cli::{
     seed_run_events, state_of_questions, temp_store_project,
 };
 use common::fixtures::{
-    a_question, answer_rows, answering, asking_about, held_id_rows, named, not_knowing,
-    question_rows, raising, ANSWER_ID, QUESTION_ID,
+    a_question, answer_held_id_rows, answer_rows, answering, asking_about, held_id_rows, named,
+    not_knowing, question_rows, raising, ANSWER_ID, QUESTION_ID,
 };
 use common::mcp::{peer_listing, peer_surfaces, McpSession};
 use rigger_domain::prompt_surface::{fill, ANSWER_REFUSED_SPAWN};
@@ -294,15 +294,17 @@ fn a_later_runs_question_never_replaces_an_earlier_runs() {
 
 /// Given a decision governing a file, a lesson and a finding, recorded in the run or in an earlier
 /// one, when the operator runs `rigger emit`, a run's spawn does, or a spawn's agent
-/// calls `rigger_emit`, each raising a question under the id of one of them, then it is refused
-/// naming the holder's type, the log gains nothing, and the holder reads by its id and lists among
-/// the peers' records as it did.
+/// calls `rigger_emit`, each raising a question under the id of one of them, and when the operator
+/// answers a question under that id, then each is refused naming the holder's type, the log gains
+/// nothing, and the holder reads by its id and lists among the peers' records as it did.
 #[test]
-fn a_question_under_another_records_id_is_refused_and_the_record_reads_as_it_did() {
+fn a_question_or_answer_under_another_records_id_is_refused_and_the_record_reads_as_it_did() {
     for earlier in [true, false] {
         let dir = temp_store_project();
         let root = dir.path();
         start_run(root, "r1");
+        let asked = raising(QUESTION_ID, "wait?", &a_question());
+        emit(root, "DecisionMade", &asked.to_string());
         for (type_, holder, _) in held_id_rows() {
             emit(root, type_, &holder.to_string());
         }
@@ -320,8 +322,20 @@ fn a_question_under_another_records_id_is_refused_and_the_record_reads_as_it_did
             )
         };
         let before = reads();
-        for (_, holder, answer) in held_id_rows() {
+        let rows = held_id_rows().into_iter().zip(answer_held_id_rows());
+        for ((_, holder, answer), (_, _, answered)) in rows {
             let id = holder["id"].as_str().unwrap();
+            let refused = answered.expect_err("each holder refuses the answer");
+            let by_operator = answering(id, QUESTION_ID, "go on").to_string();
+            assert_eq!(
+                run_rigger_envs(root, &["emit", "DecisionMade", &by_operator], &[]),
+                (
+                    String::new(),
+                    format!("rigger: rigger_emit: {refused}\n"),
+                    false
+                ),
+                "an answer under {id}, held by an earlier run: {earlier}"
+            );
             let text = answer.expect_err("each holder refuses the question");
             let question = raising(id, "wait?", &a_question());
             let argv = ["emit", "DecisionMade", &question.to_string()];
