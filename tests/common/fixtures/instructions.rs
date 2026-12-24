@@ -1,6 +1,7 @@
 //! Built-in instruction fixtures, shared by the instruction layer's unit tests, the conductor's
 //! prompt tests, the binary's shipped-text tests and the integration suites: the working-discipline
-//! body's section headings, the grounding method its one-pass section holds, the bounded-audit
+//! body's section headings, the grounding method its one-pass section holds, its whole-spec
+//! section, the bounded-audit
 //! bullet, the gate-verb sentence and the table-driven-tests check its hand-over section holds and
 //! the gate clause that check no longer holds, the lookup method its fan-out section holds and the review
 //! method its `## When you review` section holds; the
@@ -29,6 +30,29 @@ pub const GROUNDING_METHOD: &str = "When your task prompt shows the grounding of
      touch, read their code neighborhood first, honor the design intent that governs them, do not \
      repeat the mistakes in the lessons already learned about them, and address or refute the \
      findings other reviewers have already raised about them.";
+
+/// The working-discipline body's turn's-end section heading.
+pub const TURN_END_HEADING: &str = "## Your turn's end is your session's end";
+
+/// The working-discipline body's whole-spec section (spec 200), in its order: the heading, the
+/// opening paragraph and its five bullets.
+pub const WHOLE_SPEC: [&str; 7] = [
+    "## The whole spec",
+    "When your task names a spec, read that file whole before you start. The criterion you are \
+     given is one line of it: the part your unit builds.",
+    "- The test is what is true once the change lands. If the change does what the goal or a \
+     constraint forbids, or what the spec leaves out, or leaves something broken or false, the work \
+     is not done, whatever the criterion's words say, and putting it right is the builder's.",
+    "- A promise in the goal or a constraint that no criterion carries, not built but with nothing \
+     worse than before, is not the unit's failure. It is a question about the spec: record it as \
+     one.",
+    "- Where it cites a document that says what the work is for, read the part it cites.",
+    "- A spec states what a person or a caller will observe. Where it names no mechanism, the \
+     mechanism is yours to choose with the code in front of you, by the project's engineering \
+     principles. Do not treat an unnamed mechanism as a gap in the spec.",
+    "- Where it leaves you unable to tell what a person should observe, record that as a question \
+     before you build on a guess.",
+];
 
 /// The working-discipline body's hand-over section heading.
 pub const HAND_OVER_HEADING: &str = "## Hand over a tree the gates only confirm";

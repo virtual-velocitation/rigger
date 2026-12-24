@@ -56,7 +56,7 @@ use common::fixtures::test_spawn_host;
 use common::fixtures::{define_member, file_half, NESTED_METHOD, RANGE_ARTIFACT};
 use common::fixtures::{
     CHECK_THE_PEERS, GROUNDING_METHOD, LOOKUP_METHOD, LOOKUP_POINTER, RECORD_EACH_DECISION,
-    RECORD_EACH_FINDING, SUPERSEDE_A_PEER, WHEN_YOU_REVIEW,
+    RECORD_EACH_FINDING, SUPERSEDE_A_PEER, WHEN_YOU_REVIEW, WHOLE_SPEC,
 };
 
 /// The opening words of the code-neighborhood section's header.
@@ -935,8 +935,9 @@ fn the_review_prompt_carries_the_three_verb_lookup_pointer() {
 
 /// Spec 121's THE LOOKUP POINTER NAMES ONLY THE TOOLS and THE TASK PROMPTS CARRY NO CADENCE OR
 /// METHOD, at the review boundary end to end, with spec 120's THE REVIEWER PROMPT CARRIES ONLY THE
-/// CONTRACT: each method a prompt text no longer carries reaches every spawn through the built-in
-/// its system prompt composes. The rows are the review method the reviewer discipline left to
+/// CONTRACT: each method the prompt texts leave to a built-in reaches every spawn through the
+/// built-in its system prompt composes. The rows are spec 200's `working-discipline` section
+/// `## The whole spec`; the review method the reviewer discipline left to
 /// `working-discipline`'s `## When you review` section; the lookup method the grounding pointer
 /// left to its Fan out section; the grounding method the grounding sections' headers and
 /// `review_protocol` left to its One-pass section; and, each left to `communication`, the record
@@ -948,7 +949,8 @@ fn the_review_prompt_carries_the_three_verb_lookup_pointer() {
 /// sentences.
 ///
 /// Non-vacuous: restoring the Fan out section's former `lookup` bullet ending, the one rule in
-/// another wording, reddens the lookup row on every tier; dropping the One-pass section's grounding
+/// another wording, reddens the lookup row on every tier; dropping the whole-spec section reddens
+/// the whole-spec row on every tier; dropping the One-pass section's grounding
 /// paragraph reddens the grounding row on every tier; spelling a row's sentence a second time in
 /// any built-in reddens that row on every tier, and spelling it once in a task-prompt text reddens
 /// that row on each tier the text reaches. A task-prompt text restoring a cut clause in its own
@@ -972,7 +974,8 @@ fn every_review_spawn_receives_each_method_left_to_a_built_in_once_through_its_s
         (vec!["lens", "adversary", "adj"], 3),
         "the three review tiers spawn once each, in order, each with a system prompt"
     );
-    let moved: [(&str, &[&str]); 5] = [
+    let moved: [(&str, &[&str]); 6] = [
+        ("whole spec", &WHOLE_SPEC),
         ("review method", &WHEN_YOU_REVIEW),
         ("lookup method", &LOOKUP_METHOD),
         ("grounding method", &[GROUNDING_METHOD]),

@@ -626,7 +626,7 @@ mod tests {
     #[test]
     fn the_working_discipline_states_once_that_a_turns_end_is_the_sessions_end() {
         let body = working_discipline();
-        const HEADING: &str = "## Your turn's end is your session's end";
+        use crate::test_support::TURN_END_HEADING as HEADING;
         assert_eq!(
             body.matches(HEADING).count(),
             1,
