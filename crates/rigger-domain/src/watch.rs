@@ -233,7 +233,7 @@ impl Signal {
     /// escalation skill; store integrity names the documented repair reference (spec 71),
     /// since it has no skill of its own; a red CI check names its directive, read the
     /// failed logs and fix at root; an overdue obligation names its directive, do what it
-    /// owes and supersede it (spec 138); an open question names its own, read it (spec 201).
+    /// owes and supersede it (spec 138); an open question names its own, answer it (spec 201).
     pub fn response(&self) -> &'static str {
         match self {
             Signal::Escalated => "rigger-handle-an-escalation",
@@ -748,11 +748,12 @@ pub fn detect(inputs: &WatchInputs) -> Vec<Anomaly> {
     }
 
     // Signal 9 (beyond the skill's five): each open question about the run's spec, raised whether
-    // or not a run is live and never as overdue (spec 201).
+    // or not a run is live and never as overdue (spec 201). An open question's answers are the "I
+    // don't know"s said to it, so each new one prints it again.
     out.extend(inputs.questions.iter().map(|q| Anomaly {
         signal: Signal::QuestionOpen,
         subject: q.id.clone(),
-        magnitude: 0,
+        magnitude: q.answers.len() as u32,
         detail: questions::one_line(q),
     }));
 

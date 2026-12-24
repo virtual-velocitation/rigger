@@ -612,7 +612,7 @@ pub fn capped<T>(items: &[T], cap: usize, sep: &str, text: impl Fn(&T) -> String
 
 /// The attrs [`site_fields`] gives after the site entries, in their order: the closed list a show
 /// surface prints (`title` and `doc` a knowledge node's, `by`, `unit` and `summary` a finding's,
-/// [`ATTR_QUESTION`] a question's, `partial` a degraded parse's; the MCP `around` drops
+/// [`ATTR_QUESTION`] a question's or an answer's, `partial` a degraded parse's; the MCP `around` drops
 /// `summary`); an attr outside it is never printed.
 const SITE_ATTRS: [&str; 9] = [
     "name",
@@ -626,8 +626,9 @@ const SITE_ATTRS: [&str; 9] = [
     "partial",
 ];
 
-/// The attr a show surface puts a question about a spec under, whole ([`crate::questions::line`]):
-/// read from the log at the show, since the graph keeps no asker and no time, so no node holds it.
+/// The attr a show surface puts a question about a spec under, whole with its answers
+/// ([`crate::questions::line`]), for the question's id and for an answer's: read from the log at the
+/// show, since the graph keeps no asker, no answerer and no time, so no node holds it.
 pub const ATTR_QUESTION: &str = "question";
 
 /// The [`EntitySite`] of `node` at `degree` (spec 119, SHOW IS ONE RENDERER): the ONE rule set

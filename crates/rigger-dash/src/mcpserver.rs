@@ -640,7 +640,8 @@ impl<'a> Server<'a> {
             return Ok(match located {
                 // A record the graph no longer holds (pruned by `rigger reset --runs`, whose log
                 // keeps every decision, lesson and finding) is read from the run store's log by its
-                // id alone, an obligation or a question included, which `rigger peers` leaves out.
+                // id, an obligation, a question or an answer included, which `rigger peers` leaves
+                // out.
                 Located::None => match Sidecar::logged_site(self.store, &self.stream, show)
                     .map_err(|e| e.to_string())?
                 {
@@ -655,11 +656,10 @@ impl<'a> Server<'a> {
                 },
                 Located::Many(cands) => many_answer(label, &cands, tests_hidden),
                 Located::One(site) => {
-                    // A question about a spec is read from the log too: the graph keeps neither
-                    // who asked it nor when.
+                    // A question about a spec, with its answers, is read from the log too: the
+                    // graph keeps neither who asked or answered nor when.
                     let site = Sidecar::stated_question(site, |id| {
-                        let types = [crate::contextgraph::TYPE_DECISION_MADE];
-                        self.store.read_by_record_id(&self.stream, &types, id)
+                        Sidecar::records_stating(self.store, &self.stream, id)
                     })
                     .map_err(|e| e.to_string())?;
                     json!({

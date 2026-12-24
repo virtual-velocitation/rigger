@@ -1,14 +1,19 @@
 //! A question about a spec (spec 201): a `DecisionMade` carrying `question {spec, quote, choices,
-//! recommends}`, raised by an agent of a run or at the terminal. It decides nothing. This module
-//! declares the record's shape once ([`Question`], read by one parse), the test that marks an
-//! event a question ([`is_question`]), the emit guard's question step ([`refuse_emit`]), whose
-//! refusals are the domain registry's `questions::refuse_emit` texts, the one fold of what was
-//! asked ([`asked`], answering each [`Asked`] with who asked, when and on which piece), which of
-//! them are open ([`open`]), the one test of whether one is about a spec ([`is_about`]) and what is
-//! open about a run's ([`open_about_run`]), and the one renderer of a question ([`line`]), whose
-//! texts are the registry's `questions::line` group, with its forms for a list ([`one_line`]) and
-//! for the list of what is owed ([`owed_line`]). It is pure, reads no clock, and compiles in the
-//! `core` lane, but for the two that read a spec's path as [`crate::review`] does.
+//! recommends}`, raised by an agent of a run or at the terminal, and an answer to one: a
+//! `DecisionMade` carrying `answer {question, says}`, or `answer {question, unknown: true}` for an
+//! "I don't know", recorded at the terminal alone. A question decides nothing, and an answer
+//! settles the one question it names. This module declares each record's shape once ([`Question`]
+//! and [`Answer`], each read by one parse), the tests that mark an event a question
+//! ([`is_question`]) or either record ([`asks_or_answers`]), the emit guard's question step
+//! ([`refuse_emit`]), whose refusals are the domain registry's `questions::refuse_emit` texts, the
+//! one fold of what was asked and answered ([`asked`], answering each [`Asked`] with who asked,
+//! when, on which piece, and its answers), which answer stands ([`Asked::standing`]), which
+//! questions are open ([`open`]), the one test of whether one is about a spec ([`is_about`]) and
+//! what is open about a run's ([`open_about_run`]), and the one renderer of a question with its
+//! answers ([`line`]), whose texts are the registry's `questions::line` group, with its forms for a
+//! list ([`one_line`]) and for the list of what is owed ([`owed_line`]). It is pure, reads no
+//! clock, and compiles in the `core` lane, but for the two that read a spec's path as
+//! [`crate::review`] does.
 
 #[cfg(any(feature = "store", not(feature = "core")))]
 use std::path::Path;
@@ -19,7 +24,9 @@ use serde_json::Value;
 use crate::contextgraph::TYPE_DECISION_MADE;
 use crate::eventstore::{utc, Event};
 use crate::prompt_surface::{
-    debug_escaped, fill, QUESTION_CHOICE, QUESTION_LINE, QUESTION_NO_NAME, QUESTION_OWED_LINE,
+    debug_escaped, fill, ANSWER_LINE, ANSWER_REFUSED_HELD, ANSWER_REFUSED_LACKS,
+    ANSWER_REFUSED_NO_QUESTION, ANSWER_REFUSED_RULES, ANSWER_REFUSED_SPAWN, ANSWER_REPLACED,
+    ANSWER_UNKNOWN_LINE, QUESTION_CHOICE, QUESTION_LINE, QUESTION_NO_NAME, QUESTION_OWED_LINE,
     QUESTION_PIECE, QUESTION_REFUSED_HELD, QUESTION_REFUSED_LACKS, QUESTION_REFUSED_REPLACES,
     QUESTION_REFUSED_RULES,
 };
@@ -46,7 +53,8 @@ pub struct Choice {
 /// A question as [`asked`] folds it: its id, the newest summary and `question` its id was stated
 /// with, and who asked, on which piece and when, each read from the id's first record. A record a
 /// run's spawn stamped was asked by that spawn's role on its unit, whatever name it gives; any
-/// other was asked by the `by` it gives, or by [`QUESTION_NO_NAME`], on no piece.
+/// other was asked by the `by` it gives, or by [`QUESTION_NO_NAME`], on no piece. Its `answers` are
+/// every [`Answer`] recorded to it, in log order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Asked {
     pub id: String,
@@ -58,8 +66,9 @@ pub struct Asked {
     pub answers: Vec<Answer>,
 }
 
-/// One answer to a question: its id, its words, `None` for an "I don't know", who answered and
-/// when.
+/// One answer to a question: its id, what it `says`, one of the question's choices or the
+/// answerer's own words as given, `None` for an "I don't know", who answered, the `by` it gives or
+/// [`QUESTION_NO_NAME`], and when.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Answer {
     pub id: String,
@@ -69,38 +78,47 @@ pub struct Answer {
 }
 
 impl Asked {
+    /// THE ANSWER THAT STANDS: the latest that says something, which settles the question. An "I
+    /// don't know" settles nothing and replaces nothing, so with those alone, or none, it is
+    /// `None` and the question is open.
     pub fn standing(&self) -> Option<&Answer> {
-        None
+        self.answers.iter().rfind(|answer| answer.says.is_some())
     }
 }
 
-pub fn asks_or_answers(event: &Event) -> bool {
-    is_question(event)
-}
-
-/// THE FOLD of what was asked: every question `events` holds, once per id, in the order each id was
-/// first asked. `events` is any read holding the `DecisionMade`s in log order. A question restated
-/// under its id takes the newest summary and `question` and keeps its first record's asker, piece
-/// and time; a later record of that id without `question` drops nothing, and neither does one
-/// whose `supersedes` names it.
+/// THE FOLD of what was asked and answered: every question `events` holds, settled ones included,
+/// once per id, in the order each id was first asked. `events` is any read holding every
+/// `DecisionMade` in log order. A question restated under its id takes the newest summary and
+/// `question` and keeps its first record's asker, piece and time, and its answers, so one restated
+/// after it was settled stays settled; a later record of that id without `question` drops nothing,
+/// and neither does one whose `supersedes` names it. An answer joins the question it names, when
+/// that was asked before it.
 pub fn asked(events: &[Event]) -> Vec<Asked> {
     let mut asked: Vec<Asked> = Vec::new();
-    for next in events.iter().filter_map(read) {
-        match asked.iter_mut().find(|first| first.id == next.id) {
-            Some(first) => {
-                first.summary = next.summary;
-                first.question = next.question;
+    for (event, payload) in events.iter().filter_map(|e| Some((e, payload(e)?))) {
+        if let Some(next) = read_question(event, &payload) {
+            match asked.iter_mut().find(|first| first.id == next.id) {
+                Some(first) => {
+                    first.summary = next.summary;
+                    first.question = next.question;
+                }
+                None => asked.push(next),
             }
-            None => asked.push(next),
+        } else if let Some((question, answer)) = read_answer(event, &payload) {
+            if let Some(answered) = asked.iter_mut().find(|first| first.id == question) {
+                answered.answers.push(answer);
+            }
         }
     }
     asked
 }
 
-/// The questions `events` leave open, as [`asked`] folds them: every one asked, since no record
-/// closes one.
+/// The questions `events` leave open, as [`asked`] folds them: each with no answer that stands
+/// ([`Asked::standing`]).
 pub fn open(events: &[Event]) -> Vec<Asked> {
-    asked(events)
+    let mut open = asked(events);
+    open.retain(|asked| asked.standing().is_none());
+    open
 }
 
 /// Whether `asked` is about the spec at `spec`: both paths name one file of the project at `root`,
@@ -130,12 +148,21 @@ pub fn open_about_run(read: &[Event], root: &Path) -> Option<Vec<Asked>> {
 
 /// Whether `event` is a question: a `DecisionMade` with an id whose `question` holds every part.
 pub fn is_question(event: &Event) -> bool {
-    read(event).is_some()
+    payload(event).is_some_and(|payload| read_question(event, &payload).is_some())
+}
+
+/// Whether `event` is a question ([`is_question`]) or an answer to one: a `DecisionMade` with an id
+/// whose `answer` is whole and which no run's spawn stamped.
+pub fn asks_or_answers(event: &Event) -> bool {
+    payload(event).is_some_and(|payload| {
+        read_question(event, &payload).is_some() || read_answer(event, &payload).is_some()
+    })
 }
 
 /// The one renderer of a question, through [`QUESTION_LINE`]: its id, who asked, [`QUESTION_PIECE`]
 /// when it was raised on a piece, when in UTC ([`utc`]), its spec, summary and quoted words, each
-/// choice as a numbered [`QUESTION_CHOICE`], and the one it recommends. Its words print as given.
+/// choice as a numbered [`QUESTION_CHOICE`], the one it recommends, and each of its answers in the
+/// order recorded ([`answer_line`]). Its words and theirs print as given.
 pub fn line(asked: &Asked) -> String {
     let piece = (asked.piece.as_deref()).map_or_else(String::new, |piece| {
         fill(QUESTION_PIECE, &[("piece", piece)])
@@ -153,6 +180,10 @@ pub fn line(asked: &Asked) -> String {
         })
         .collect::<Vec<_>>()
         .join("; ");
+    let stands = asked.standing();
+    let answers: String = (asked.answers.iter())
+        .map(|answer| answer_line(answer, stands))
+        .collect();
     fill(
         QUESTION_LINE,
         &[
@@ -165,7 +196,28 @@ pub fn line(asked: &Asked) -> String {
             ("quote", &asked.question.quote),
             ("choices", &choices),
             ("recommends", &asked.question.recommends),
+            ("answers", &answers),
         ],
+    )
+}
+
+/// `answer` on its question's [`line`], with who and when: an "I don't know" through
+/// [`ANSWER_UNKNOWN_LINE`], any other through [`ANSWER_LINE`], marked [`ANSWER_REPLACED`] when it is
+/// not the one that `stands`.
+fn answer_line(answer: &Answer, stands: Option<&Answer>) -> String {
+    let at = utc(answer.at);
+    let (id, by, at) = (("id", &*answer.id), ("by", &*answer.by), ("at", &*at));
+    let Some(says) = &answer.says else {
+        return fill(ANSWER_UNKNOWN_LINE, &[id, by, at]);
+    };
+    let replaced = if stands == Some(answer) {
+        ""
+    } else {
+        ANSWER_REPLACED
+    };
+    fill(
+        ANSWER_LINE,
+        &[id, by, at, ("says", says), ("replaced", replaced)],
     )
 }
 
@@ -187,49 +239,51 @@ pub fn owed_line(asked: &Asked, now: SystemTime) -> String {
     )
 }
 
-/// The emit guard's question step, which every emit surface runs through `check_emit`, for any
-/// writer. It judges a `DecisionMade` carrying `question` alone, and refuses one with a blank id or
-/// lacking a part ([`parse`]), naming the first it lacks ([`QUESTION_REFUSED_LACKS`]); then one that
-/// also carries `governs`, `supersedes` or `owed`, through which it would read as a ruling
-/// ([`QUESTION_REFUSED_RULES`]); then one whose id a record that is no question holds, whichever run
-/// recorded it, since the two would read as one ([`QUESTION_REFUSED_HELD`]); then, given `run`, one
-/// whose id a question recorded before the run's start holds, since [`asked`] would restate that
-/// one ([`QUESTION_REFUSED_REPLACES`]). `held` reads the decisions, lessons and findings the log
-/// holds under an id, and is called for a whole question alone. `run` is the one read of the run
-/// `check_emit` makes for a stamped emit, `None` for the operator's, who may restate any question.
+/// The emit guard's question step, which every emit surface runs through `check_emit`. It judges a
+/// `DecisionMade` carrying `question` ([`refuse_a_question`]) or `answer` ([`refuse_an_answer`]),
+/// one carrying both as a question, and passes every other record. `held` reads the decisions,
+/// lessons and findings the log holds under an id, and is called only for a record whose own shape
+/// passes. `run` is the one read of the run `check_emit` makes for a stamped emit, `None` for the
+/// operator's.
 pub fn refuse_emit(
     event: &Event,
     run: Option<&[Event]>,
-    held: impl FnOnce(&str) -> Result<Vec<Event>, String>,
+    held: impl Fn(&str) -> Result<Vec<Event>, String>,
 ) -> Result<(), String> {
-    let Some((payload, question)) = raised(event) else {
+    let Some(payload) = payload(event) else {
         return Ok(());
     };
-    let id = said(&payload, "id");
-    let shown = debug_escaped(
-        payload
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or_default(),
-    );
+    match (carried(&payload, "question"), carried(&payload, "answer")) {
+        (Some(question), _) => refuse_a_question(&payload, question, run, held),
+        (None, Some(answer)) => refuse_an_answer(event, &payload, answer, held),
+        (None, None) => Ok(()),
+    }
+}
+
+/// THE QUESTION RULE, for any writer: it refuses one with a blank id or lacking a part ([`parse`]),
+/// naming the first it lacks ([`QUESTION_REFUSED_LACKS`]); then one that also carries `answer`, or
+/// `governs`, `supersedes` or `owed`, through which it would read as a ruling
+/// ([`QUESTION_REFUSED_RULES`]); then one whose id a record that is no question holds, whichever run
+/// recorded it, since the two would read as one ([`QUESTION_REFUSED_HELD`]); then, given `run`, one
+/// whose id a question recorded before the run's start holds, since [`asked`] would restate that
+/// one ([`QUESTION_REFUSED_REPLACES`]), which the operator may do to any question.
+fn refuse_a_question(
+    payload: &Value,
+    question: &Value,
+    run: Option<&[Event]>,
+    held: impl Fn(&str) -> Result<Vec<Event>, String>,
+) -> Result<(), String> {
+    let shown = shown_id(payload);
     let refused =
         |text: &str, slot: &str, value: &str| Err(fill(text, &[("id", &shown), (slot, value)]));
-    let Some(id) = id else {
+    let Some(id) = said(payload, "id") else {
         return refused(QUESTION_REFUSED_LACKS, "part", "id");
     };
-    if let Err(part) = parse(&question) {
+    if let Err(part) = parse(question) {
         return refused(QUESTION_REFUSED_LACKS, "part", &part);
     }
-    let carried = |key: &&str| match payload.get(*key) {
-        None | Some(Value::Null) => false,
-        Some(Value::String(named)) => !named.is_empty(),
-        Some(Value::Array(named)) => !named.is_empty(),
-        Some(_) => true,
-    };
-    if let Some(field) = ["governs", "supersedes", "owed"]
-        .iter()
-        .find(|key| carried(key))
-    {
+    let field = (carried(payload, "answer").map(|_| "answer")).or_else(|| ruling_key(payload));
+    if let Some(field) = field {
         return refused(QUESTION_REFUSED_RULES, "field", field);
     }
     let holders = held(&id)?;
@@ -243,35 +297,137 @@ pub fn refuse_emit(
     Ok(())
 }
 
-/// The one read of an event as a question: `None` for one [`raised`] does not find, with no id, or
-/// lacking a part ([`parse`]).
-fn read(event: &Event) -> Option<Asked> {
-    let (payload, question) = raised(event)?;
-    let spawn = event.meta.get(META_SPAWN).filter(|spawn| !spawn.is_empty());
-    let by = match spawn {
-        Some(spawn) => spawn_role(spawn).to_string(),
-        None => said(&payload, "by").unwrap_or_else(|| QUESTION_NO_NAME.to_string()),
+/// THE ANSWER RULE: only the orchestrator or a person answers, so it refuses any answer a run's
+/// spawn stamped, whatever its shape and whatever name it gives ([`ANSWER_REFUSED_SPAWN`]); then
+/// one with a blank id or lacking a part ([`parse_answer`]), naming the first it lacks
+/// ([`ANSWER_REFUSED_LACKS`]); then one that also carries `governs`, `supersedes` or `owed`, through
+/// which it would settle more than its question ([`ANSWER_REFUSED_RULES`]); then one whose id any
+/// record holds, an earlier answer included ([`ANSWER_REFUSED_HELD`]); then one naming an id no
+/// question was raised under, a later ruling's under that id hiding none
+/// ([`ANSWER_REFUSED_NO_QUESTION`]).
+fn refuse_an_answer(
+    event: &Event,
+    payload: &Value,
+    answer: &Value,
+    held: impl Fn(&str) -> Result<Vec<Event>, String>,
+) -> Result<(), String> {
+    let shown = shown_id(payload);
+    let refused =
+        |text: &str, slot: &str, value: &str| Err(fill(text, &[("id", &shown), (slot, value)]));
+    if stamp(event).is_some() {
+        return Err(fill(ANSWER_REFUSED_SPAWN, &[("id", &shown)]));
+    }
+    let Some(id) = said(payload, "id") else {
+        return refused(ANSWER_REFUSED_LACKS, "part", "an `id` of its own");
     };
+    let question = match parse_answer(answer) {
+        Ok((question, _)) => question,
+        Err(part) => return refused(ANSWER_REFUSED_LACKS, "part", part),
+    };
+    if let Some(field) = ruling_key(payload) {
+        return refused(ANSWER_REFUSED_RULES, "field", field);
+    }
+    if let Some(holder) = held(&id)?.first() {
+        return refused(ANSWER_REFUSED_HELD, "type", &holder.type_);
+    }
+    if !held(&question)?.iter().any(is_question) {
+        let question = debug_escaped(&question);
+        return refused(ANSWER_REFUSED_NO_QUESTION, "question", &question);
+    }
+    Ok(())
+}
+
+/// The first key of a ruling `payload` carries, of `governs`, `supersedes` and `owed`: one whose
+/// value is not null, an empty text or an empty list.
+fn ruling_key(payload: &Value) -> Option<&'static str> {
+    let rules = |key: &&str| match carried(payload, key) {
+        None => false,
+        Some(Value::String(named)) => !named.is_empty(),
+        Some(Value::Array(named)) => !named.is_empty(),
+        Some(_) => true,
+    };
+    ["governs", "supersedes", "owed"].into_iter().find(rules)
+}
+
+/// The id `payload` gives as a refusal shows it ([`debug_escaped`]), empty for one that is not
+/// text.
+fn shown_id(payload: &Value) -> String {
+    debug_escaped(payload["id"].as_str().unwrap_or_default())
+}
+
+/// The one read of a `DecisionMade` of `payload` as a question: `None` for one that carries no
+/// `question`, has no id or lacks a part ([`parse`]).
+fn read_question(event: &Event, payload: &Value) -> Option<Asked> {
+    let spawn = stamp(event);
     Some(Asked {
-        id: said(&payload, "id")?,
-        summary: said(&payload, "summary").unwrap_or_default(),
-        question: parse(&question).ok()?,
-        by,
-        piece: spawn.and_then(|spawn| unit_of(spawn)).map(str::to_string),
+        id: said(payload, "id")?,
+        summary: said(payload, "summary").unwrap_or_default(),
+        question: parse(carried(payload, "question")?).ok()?,
+        by: spawn.map_or_else(|| name(payload), |spawn| spawn_role(spawn).to_string()),
+        piece: spawn.and_then(unit_of).map(str::to_string),
         at: event.recorded_at,
         answers: Vec::new(),
     })
 }
 
-/// The payload of a `DecisionMade` that carries `question`, and that `question`; `None` for any
-/// other event, a `question` of `null` read as an absent one.
-fn raised(event: &Event) -> Option<(Value, Value)> {
-    if event.type_ != TYPE_DECISION_MADE {
+/// The one read of a `DecisionMade` of `payload` as an answer, beside the id of the question it
+/// names: `None` for one that carries no `answer`, has no id or lacks a part ([`parse_answer`]),
+/// and for one a run's spawn stamped, which the guard refuses and no reader takes should it reach
+/// the log another way.
+fn read_answer(event: &Event, payload: &Value) -> Option<(String, Answer)> {
+    if stamp(event).is_some() {
         return None;
     }
-    let payload: Value = event.decode()?;
-    let question = payload.get("question").filter(|q| !q.is_null())?.clone();
-    Some((payload, question))
+    let (question, says) = parse_answer(carried(payload, "answer")?).ok()?;
+    let answer = Answer {
+        id: said(payload, "id")?,
+        says,
+        by: name(payload),
+        at: event.recorded_at,
+    };
+    Some((question, answer))
+}
+
+/// The payload of a `DecisionMade`; `None` for any other event, and one that does not decode.
+fn payload(event: &Event) -> Option<Value> {
+    (event.type_ == TYPE_DECISION_MADE)
+        .then(|| event.decode())
+        .flatten()
+}
+
+/// What `object` carries under `key`, a `null` read as an absent one.
+fn carried<'a>(object: &'a Value, key: &str) -> Option<&'a Value> {
+    object.get(key).filter(|value| !value.is_null())
+}
+
+/// The spawn stamped on `event`; `None` for an unstamped one, the terminal's.
+fn stamp(event: &Event) -> Option<&str> {
+    let spawn = event.meta.get(META_SPAWN)?;
+    (!spawn.is_empty()).then_some(spawn)
+}
+
+/// The name an unstamped record gives in its `by`, or [`QUESTION_NO_NAME`].
+fn name(payload: &Value) -> String {
+    said(payload, "by").unwrap_or_else(|| QUESTION_NO_NAME.to_string())
+}
+
+/// THE ANSWER'S SHAPE: the id of the question `answer` names, and what it says, `None` for an "I
+/// don't know"; or the first part it lacks: the question's id, then exactly one of `says`, text
+/// that is not blank, and `unknown`, which is `true`. `says` spelled as "I don't know", by its
+/// letters whatever their case, is one, since those words settle nothing.
+fn parse_answer(answer: &Value) -> Result<(String, Option<String>), &'static str> {
+    const ONE_FORM: &str = "exactly one of `says` and `unknown`";
+    let question = said(answer, "question").ok_or("`question`")?;
+    let says = match (carried(answer, "says"), carried(answer, "unknown")) {
+        (Some(_), None) => Some(said(answer, "says").ok_or(ONE_FORM)?),
+        (None, Some(Value::Bool(true))) => None,
+        _ => return Err(ONE_FORM),
+    };
+    let is_unknown = |says: &String| {
+        let letters = says.chars().filter(|c| c.is_alphabetic());
+        letters.flat_map(char::to_lowercase).eq("idontknow".chars())
+    };
+    Ok((question, says.filter(|says| !is_unknown(says))))
 }
 
 /// THE SHAPE: `question` as a [`Question`], or the first part it lacks, in the order spec, quote,
@@ -316,9 +472,6 @@ fn said(object: &Value, key: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::contextgraph::TYPE_LESSON_LEARNED;
-    use crate::prompt_surface::{
-        ANSWER_REFUSED_HELD, ANSWER_REFUSED_NO_QUESTION, ANSWER_REFUSED_SPAWN,
-    };
     use crate::run::TYPE_RUN_STARTED;
     use crate::test_support::{
         a_question, an_owed, answer_held_id_rows, answer_rows, answering, asking_about, at, ev_at,

@@ -11,7 +11,7 @@ use serde::Deserialize;
 
 use crate::contextgraph;
 use crate::contextgraph::query::referenced_id;
-use crate::eventstore::{self, Event, EventStore, Position};
+use crate::eventstore::{self, Event, EventStore, Position, TypeSelection};
 use crate::run;
 use crate::spawn::{review_step_of, spawn_role, unit_of, META_SPAWN};
 use rigger_domain::{obligations, questions};
@@ -204,7 +204,7 @@ pub enum Label {
 }
 
 /// The evidence one read holds against its records, gathered over the whole read before
-/// obligations and questions leave it ([`Sidecar::read`]): for each id, every DecisionMade whose `supersedes`
+/// obligations, questions and answers leave it ([`Sidecar::read`]): for each id, every DecisionMade whose `supersedes`
 /// names it ([`Peer::SUPERSEDES`]), as that decision's [`Event::position`] and own id; for each
 /// id, the position of the latest record carrying it in its own `id` field; and the position of
 /// the read's `RunStarted`, the latest one ([`run::current_run_start`]), `None` when the read
@@ -316,20 +316,41 @@ fn is_ceremony(e: &Event) -> bool {
 
 /// Whether `e` is listed among what peers decided and found: every record but an obligation
 /// ([`obligations::is_obligation`], spec 138), which is the operator's ledger, and a question about
-/// a spec ([`questions::is_question`], spec 201), whose recommendation would read as a ruling. The
-/// one rule the peer reads and `rigger prime` leave a record out by.
+/// a spec or an answer to one ([`questions::asks_or_answers`], spec 201): a question's
+/// recommendation would read as a ruling, and an answer reads with its question. The one rule the
+/// peer reads and `rigger prime` leave a record out by.
 pub fn is_listed(e: &Event) -> bool {
-    !obligations::is_obligation(e) && !questions::is_question(e)
+    !obligations::is_obligation(e) && !questions::asks_or_answers(e)
 }
 
-/// `site` with the question the records `seen` of its id raised, when they raised one, under
-/// [`contextgraph::ATTR_QUESTION`] as [`questions::line`] prints it.
+/// `site` with the question its id raised or answered among the records `seen`
+/// ([`question_records`]), when it did either, under [`contextgraph::ATTR_QUESTION`] as
+/// [`questions::line`] prints it, with every answer to it.
 fn with_question(mut site: contextgraph::EntitySite, seen: &[Event]) -> contextgraph::EntitySite {
-    if let Some(asked) = questions::asked(seen).first() {
+    let asked = questions::asked(seen);
+    let named =
+        |q: &&questions::Asked| q.id == site.id || q.answers.iter().any(|a| a.id == site.id);
+    if let Some(question) = asked.iter().find(named).map(questions::line) {
         let attr = contextgraph::ATTR_QUESTION.to_string();
-        site.attrs.insert(attr, questions::line(asked));
+        site.attrs.insert(attr, question);
     }
     site
+}
+
+/// The records a show reads the question of an id from, given `held`, the records of that id on
+/// `stream`: `held` itself, or, when one of them asks or answers, every decision of the stream,
+/// since each answer to a question holds an id of its own and names the question in its payload
+/// alone.
+fn question_records(
+    store: &dyn EventStore,
+    stream: &str,
+    held: Vec<Event>,
+) -> Result<Vec<Event>, eventstore::Error> {
+    if !held.iter().any(questions::asks_or_answers) {
+        return Ok(held);
+    }
+    let decisions = TypeSelection::Only(&[contextgraph::TYPE_DECISION_MADE]);
+    store.read_stream_typed(stream, 0, decisions)
 }
 
 /// How many distinct files of `scope` the references `refs` name, each side read through
@@ -380,7 +401,7 @@ struct Rank {
 
 /// Sidecar is ONE read of the run's peer records (spec 101): the run's own events from its
 /// boundary and every run's carried-over decisions, lessons and findings, as
-/// [`crate::run::read::read_run`] hands them back less every obligation and every question
+/// [`crate::run::read::read_run`] hands them back less every obligation, question and answer
 /// ([`Sidecar::read`]) - never a replay of the whole log from position 0, so
 /// a one-shot `rigger peers` or an MCP `rigger_peers` call costs the run and its carry-over, not
 /// the project's history. A caller that wants what peers recorded since reads again: each call
@@ -391,8 +412,8 @@ pub struct Sidecar {
 }
 
 impl Sidecar {
-    /// Read the peer records of the current run on `stream`, leaving out every obligation and every
-    /// question ([`is_listed`]). One pass first gathers the evidence each record's [`Label`] reads
+    /// Read the peer records of the current run on `stream`, leaving out every obligation, question
+    /// and answer ([`is_listed`]). One pass first gathers the evidence each record's [`Label`] reads
     /// over the whole read, those included, so an obligation's `supersedes` and its id are
     /// evidence: the superseding decisions' positions, the latest position of each id's carrier,
     /// and the position of the read's latest `RunStarted`; every before and after it compares is an
@@ -428,11 +449,12 @@ impl Sidecar {
     /// [`Self::site_of`] of `id` over `stream`'s log, read for that id alone
     /// ([`EventStore::read_by_record_id`]): the decisions, lessons and findings whose id is `id`.
     /// A run read holds every one of them, as it reads the carry-over types over the whole
-    /// stream, but this by-id read keeps an obligation and a question, which [`Self::read`] drops,
-    /// so `rigger graph --show <id>` still resolves one, a question with who asked, when and on
-    /// which piece ([`questions::line`]). A show surface's read of a record the graph no longer
-    /// holds, or of an id no record holds, costs those records and never the run or its
-    /// carry-over.
+    /// stream, but this by-id read keeps an obligation, a question and an answer, which
+    /// [`Self::read`] drops, so `rigger graph --show <id>` still resolves one, a question or an
+    /// answer to it as the question whole with every answer ([`questions::line`]). A show surface's
+    /// read of a record the graph no longer holds, or of an id no record holds, costs those records
+    /// and never the run or its carry-over, but for a question or an answer, which costs one read of
+    /// the stream's decisions beside them ([`question_records`]).
     pub fn logged_site(
         store: &dyn EventStore,
         stream: &str,
@@ -442,14 +464,33 @@ impl Sidecar {
             seen: store.read_by_record_id(stream, &run::read::CARRY_OVER_TYPES, id)?,
             evidence: Evidence::default(),
         };
-        let site = sidecar.site_of(id);
-        Ok(site.map(|site| with_question(site, &sidecar.seen)))
+        let Some(site) = sidecar.site_of(id) else {
+            return Ok(None);
+        };
+        let seen = question_records(store, stream, sidecar.seen)?;
+        Ok(Some(with_question(site, &seen)))
     }
 
-    /// `site`, a node the graph holds, with the question the `DecisionMade`s of its id raised
-    /// ([`questions::line`]), which `read` answers from the log by that id: the graph folds a
-    /// question as a decision and keeps neither who asked nor when. A node naming a file is no
-    /// record, so nothing is read for one.
+    /// The records [`Self::stated_question`] reads the question of the node `id` from, over
+    /// `stream`'s log ([`question_records`]).
+    pub fn records_stating(
+        store: &dyn EventStore,
+        stream: &str,
+        id: &str,
+    ) -> Result<Vec<Event>, eventstore::Error> {
+        let decisions = [contextgraph::TYPE_DECISION_MADE];
+        question_records(
+            store,
+            stream,
+            store.read_by_record_id(stream, &decisions, id)?,
+        )
+    }
+
+    /// `site`, a node the graph holds, with the question its id raised or answered, whole with every
+    /// answer ([`questions::line`]), from the records `read` answers for that id
+    /// ([`Self::records_stating`]): the graph folds a question and an answer as decisions and keeps
+    /// neither who recorded one nor when. A node naming a file is no record, so nothing is read for
+    /// one.
     pub fn stated_question<E>(
         site: contextgraph::EntitySite,
         read: impl FnOnce(&str) -> Result<Vec<Event>, E>,

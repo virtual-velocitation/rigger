@@ -290,8 +290,14 @@ A question about a spec is a DecisionMade carrying\n                            
 \"question\": {\"spec\": \"<path>\", \"quote\": \"<its words>\",\n                              \
 \"choices\": [{\"choice\": \"<a choice>\", \"leads_to\":\n                              \
 \"<what follows>\"}], \"recommends\": \"<a choice>\"}},\n                              \
-raised with or without a run and read back with\n                              \
-`rigger graph --show <id>`; `by` may be left out\n  \
+raised with or without a run and read back, with its\n                              \
+answers, by `rigger graph --show <id>`. You or the\n                              \
+orchestrator answer one, and no agent of a run does,\n                              \
+with a DecisionMade carrying {\"id\": \"<id>\",\n                              \
+\"by\": \"<you>\", \"answer\": {\"question\": \"<its id>\",\n                              \
+\"says\": \"<a choice or your own words>\"}}; an answer\n                              \
+with \"unknown\": true in place of `says` says \"I don't\n                              \
+know\" and settles nothing. `by` may be left out of both\n  \
 rigger gate <id>            ask the driver serving this run to run declared gate <id>\n                              \
 on this unit worktree's committed tree; it signs and\n                              \
 records the verdict and reuses a green one for that commit\n                              \

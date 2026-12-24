@@ -219,9 +219,10 @@ pub const ANSWER_REFUSED_NO_QUESTION: &str = "refusing to emit DecisionMade \"{i
 /// FRAMING: one question's line (spec 201): its id in `{id}`, who asked in `{by}`,
 /// [`QUESTION_PIECE`] or nothing in `{piece}`, when in `{at}`, the spec it is about in `{spec}`,
 /// its summary in `{summary}`, the words it quotes in `{quote}`, its choices in `{choices}`, each
-/// a [`QUESTION_CHOICE`], and the one it recommends in `{recommends}`.
+/// a [`QUESTION_CHOICE`], the one it recommends in `{recommends}`, and what was answered in
+/// `{answers}`, each an [`ANSWER_LINE`] or an [`ANSWER_UNKNOWN_LINE`], in the order recorded.
 pub const QUESTION_LINE: &str = "{id} asked by {by}{piece} at {at} about {spec}: {summary} \
-     (quotes: \"{quote}\"; choices: {choices}; recommends: {recommends})";
+     (quotes: \"{quote}\"; choices: {choices}; recommends: {recommends}){answers}";
 
 /// FRAMING: the piece a question was raised on, in [`QUESTION_LINE`]'s `{piece}` (spec 201).
 pub const QUESTION_PIECE: &str = " on {piece}";
@@ -257,7 +258,8 @@ pub const QUESTION_OPEN_SIGNAL: &str = "open question";
 /// FRAMING: the response to an open question, which `rigger watch` prints beside
 /// [`QUESTION_OPEN_SIGNAL`] and the watch skill names.
 pub const QUESTION_OPEN_RESPONSE: &str =
-    "read it and what each choice leads to; it holds no work back";
+    "read what each choice leads to, then emit a `DecisionMade` whose `answer` gives its id as \
+     `question` and a choice or your own words as `says`; it holds no work back";
 
 /// The domain's groups: the composed system prompt's heading, then the spec critique prompt's
 /// four in render order, then the emit guard's three obligation refusals, of a malformed `owed`

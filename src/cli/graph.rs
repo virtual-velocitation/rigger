@@ -245,8 +245,9 @@ fn print_around_subgraph(g: &contextgraph::Graph, around: &str, unresolved: &[St
 /// omitted-line count), so a bounded body is never mistaken for the whole definition.
 const SHOW_MAX_BODY_LINES: u32 = 60;
 
-/// The decision, lesson or finding `id` names, read from the run store's log by its id alone
-/// ([`Sidecar::logged_site`], which keeps an obligation and a question `rigger peers` leaves out),
+/// The decision, lesson or finding `id` names, read from the run store's log by its id
+/// ([`Sidecar::logged_site`], which keeps an obligation, a question and an answer `rigger peers`
+/// leaves out),
 /// for an id the graph no longer holds: a `rigger reset --runs` prune drops a superseded run's
 /// records from the graph, and the log keeps every decision, lesson and finding. A project with no
 /// store yet holds no such record.
@@ -260,15 +261,16 @@ fn logged_site(
     Ok(logged.flatten())
 }
 
-/// `located`, a node the graph holds, with the question about a spec its id raised, when it raised
-/// one, read from the run store's log by its id alone ([`Sidecar::stated_question`]).
+/// `located`, a node the graph holds, with the question about a spec its id raised or answered,
+/// when it did either, whole with every answer, read from the run store's log
+/// ([`Sidecar::stated_question`]).
 fn with_its_question(
     site: &Site,
     located: contextgraph::EntitySite,
 ) -> Result<contextgraph::EntitySite, Box<dyn std::error::Error>> {
     Sidecar::stated_question(located, |id| {
         let raised = over_the_log(site, |store| {
-            store.read_by_record_id(conductor::STREAM, &[contextgraph::TYPE_DECISION_MADE], id)
+            Sidecar::records_stating(store, conductor::STREAM, id)
         })?;
         Ok(raised.unwrap_or_default())
     })
@@ -325,8 +327,8 @@ fn cmd_graph_lookup(terms: &[String], tests: Tests) -> Res {
 ///
 /// - ONE match: prints the definition SITE (`file:line`), the entity's KIND and one-hop DEGREE, its
 ///   remaining `site_fields` entries one line each ([`print_entity_site`]; a node naming no file
-///   prints no site, no body and no note, and one that raised a question about a spec prints it
-///   whole, read from the log by its id, [`with_its_question`]), and
+///   prints no site, no body and no note, and one that raised or answered a question about a spec
+///   prints that question whole with every answer, read from the log, [`with_its_question`]), and
 ///   the definition BODY read from the WORKING TREE at that location - line-numbered and bounded by
 ///   the extent the code store's own extraction derives ([`locate_definition_extent`]: a declared
 ///   extractor's `end_line`, else the grammar's own node boundary), clamped to a max window. A
@@ -928,9 +930,9 @@ pub(crate) fn cmd_emit(args: &[String]) -> Res {
     // the worker's own spawn id here, exactly as the cli emit callback and the spawn MCP server
     // stamp their emits, so the recording the conductor later reads already names its emitting
     // spawn and is correlated by identity, never a shared-stream position.
-    // Without the flag, the spawn id the host exported to its worker
+    // Without the flag, or with an empty one, the spawn id the host exported to its worker
     // ([`SPAWN_ENV`](rigger::driver::SPAWN_ENV)) stamps the emit, so an agent session's emit is
-    // attributed even when it never passes the flag; the operator's own shell exports none.
+    // attributed whatever it passes; the operator's own shell exports none.
     let mut spawn: Option<String> = None;
     let mut positional: Vec<&String> = Vec::new();
     let mut it = args.iter();
@@ -945,7 +947,9 @@ pub(crate) fn cmd_emit(args: &[String]) -> Res {
             positional.push(a);
         }
     }
-    let spawn = spawn.or_else(|| std::env::var(rigger::driver::SPAWN_ENV).ok());
+    let spawn = spawn
+        .filter(|spawn| !spawn.is_empty())
+        .or_else(|| std::env::var(rigger::driver::SPAWN_ENV).ok());
     let typ = positional
         .first()
         .ok_or("emit: expected a type: rigger emit [--spawn <id>] <type> '<json-object>'")?;

@@ -441,7 +441,8 @@ fn an_answer_from_an_agent_of_a_run_is_refused_whatever_name_it_gives() {
     ] {
         let data = payload.to_string();
         // (the arguments after `rigger emit`, the environment)
-        let ways: [(&[&str], &[(&str, &str)]); 3] = [
+        type Way<'a> = (&'a [&'a str], &'a [(&'a str, &'a str)]);
+        let ways: [Way; 3] = [
             (&["DecisionMade", &data], exported),
             (&["--spawn", SPAWN, "DecisionMade", &data], &[]),
             (&["--spawn", "", "DecisionMade", &data], exported),

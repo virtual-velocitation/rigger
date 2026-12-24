@@ -867,7 +867,8 @@ pub trait EventStore: Send + Sync {
 
     /// The events on `stream` of one of `types` whose data holds the record id `id`
     /// ([`record_id_of`]), in log (position) order: what a show surface reads a decision, lesson
-    /// or finding the graph no longer holds by, and the emit guard the holders of a question's id.
+    /// or finding the graph no longer holds by, and the emit guard the holders of a question's or
+    /// an answer's id and the question an answer names.
     /// A backend answers from its own index of the
     /// record id where it keeps one, so the read costs the events holding the id and never the
     /// stream; one that keeps none reads `types` from its type index and hands back only the
