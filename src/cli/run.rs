@@ -1113,8 +1113,10 @@ fn reconcile_open_launches(
 /// the progress store holds open ([`reconcile_open_launches`]). In a repository it drives the
 /// configuration its item's tree holds, loaded once the anchor has made or reused that tree, and
 /// refuses a tree whose configuration does not load or whose `defaults.workdir` is not the main
-/// checkout's. The machine stays awake through `sleep` from the moment the loop starts driving
-/// until this returns ([`keep_awake`]).
+/// checkout's; before that anchor it refuses, making no item, while the main checkout holds an
+/// uncommitted definition edit the commit its item starts from lacks
+/// ([`refuse_an_uncommitted_definition`]). The machine stays awake through `sleep` from the
+/// moment the loop starts driving until this returns ([`keep_awake`]).
 fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
     let command = "rigger run";
     // DISCOVERABILITY (spec 66, criterion 5): `rigger run <spec>` is a REAL pre-launch
@@ -1257,7 +1259,7 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
         std::env::var("RIGGER_BASE").ok().as_deref(),
     );
     let (tree, base_tip) = match &item {
-        Some((scratch, item, _)) => {
+        Some((scratch, item, own)) => {
             // An item name git cannot hold apart refuses first (spec 165).
             refuse_an_item_git_cannot_hold(&repo, parsed.spec.as_deref(), item, command)?;
             // Then a base naming an item, on every plan (spec 165).
@@ -1271,6 +1273,9 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
             // that branches from nowhere.
             refuse_when_base_unreachable(&repo, item, command, &base, planned)?;
             refuse_when_base_lacks_spec_paths(&repo, item, command, &base, planned, &criteria)?;
+            // Last, on every plan: a definition edit the main checkout holds uncommitted, which
+            // the commit the item starts from lacks, would reach no run of the item (spec 171).
+            refuse_an_uncommitted_definition(&repo, item, own, command, &base, planned)?;
             anchor_run_branch(&repo, item, command, &base, base_explicit, scratch)?
         }
         None => (String::new(), String::new()),
