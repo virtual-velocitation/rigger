@@ -1,6 +1,7 @@
-//! Item fixtures (specs 163 and 164): the directory an item's tree lies in, the run `rigger reset
-//! --runs` judges an item by, the line its close gives for a unit landed on one, and the lines it
-//! gives when it deletes one and when it keeps one.
+//! Item fixtures (specs 163, 164 and 169): the directory an item's tree lies in, the run `rigger
+//! reset --runs` judges an item by, the line its close gives for a unit landed on one, the lines
+//! it gives when it deletes one and when it keeps one, and the lines it gives for a `rigger-item-`
+//! directory no item names.
 
 use std::path::{Path, PathBuf};
 
@@ -63,4 +64,27 @@ pub fn item_deleted_line(item: &str, tip: &str) -> String {
 /// The whole line the reap gives when it keeps `item`, saying `why`.
 pub fn item_kept_line(item: &str, why: &str) -> String {
     format!("kept the item {item}: {why}")
+}
+
+/// What the reap says git reports at a `rigger-item-` directory this repository's git lists a
+/// tree at, before any mark git gives it.
+pub const GIT_LISTS_A_TREE: &str = "git lists a tree of this repository there";
+
+/// What the reap says git reports at a `rigger-item-` directory this repository's git lists no
+/// tree at.
+pub const GIT_LISTS_NO_TREE: &str = "git lists no tree of this repository there";
+
+/// The whole line the reap gives for the `rigger-item-` directory `dir` no item names when it
+/// leaves it, `state` being what git reports there.
+pub fn unnamed_dir_kept_line(dir: &str, state: &str) -> String {
+    format!("{dir}: no item names it; {state}; rigger leaves it for the operator to judge")
+}
+
+/// The whole line the reap gives when it removes the empty `rigger-item-` directory `dir` no
+/// item names.
+pub fn unnamed_dir_removed_line(dir: &str) -> String {
+    format!(
+        "{dir}: no item names it; {GIT_LISTS_NO_TREE} and it held no .git and no file; it is \
+         removed"
+    )
 }

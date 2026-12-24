@@ -1249,13 +1249,21 @@ fn the_help_and_the_rendered_skills_state_that_the_guard_reads_liveness() {
         help.contains(landing),
         "the --runs help must state where a hand landing merges; got {help:?}"
     );
-    // The reap's clause (spec 163), which the help and both skills each say.
-    let reap = "deletes an item whose last run is done on the base that run recorded, with its \
-                clean, unheld tree and any file git ignores in it, and names each item it keeps \
-                and why";
+    // The reap's clause (spec 163), which the help and both skills each say, and after it the
+    // clause on the directories no item names (spec 169), their prefix read from its one home.
+    let reap = format!(
+        "deletes an item whose last run is done on the base that run recorded, with its clean, \
+         unheld tree and any file git ignores in it, and names each item it keeps and why; it \
+         also judges each `{}` directory under the scratch root that no item names, removing one \
+         at which git lists no tree of this repository and that holds no `.git`, no file and no \
+         process, and naming each other with what this repository's git reports there, leaving \
+         it for the operator.",
+        rigger::spawn::ITEM_TREE_PREFIX
+    );
     assert!(
         help.contains(&format!("With no driver alive, it also {reap}")),
-        "the --runs help must state the reap; got {help:?}"
+        "the --runs help must state the reap and what it does with a directory no item names; \
+         got {help:?}"
     );
 
     let (out, err, ok) = run_rigger(root, &["docs"]);
@@ -1299,10 +1307,11 @@ fn the_help_and_the_rendered_skills_state_that_the_guard_reads_liveness() {
         "the reset-store skill must state the branch the close reads and where a hand landing \
          merges; got {reset_store:?}"
     );
-    let reaps = format!("With no driver alive, `rigger reset --runs` also {reap}.");
+    let reaps = format!("With no driver alive, `rigger reset --runs` also {reap}");
     assert!(
         reset_store.contains(&reaps),
-        "the reset-store skill must state the reap; got {reset_store:?}"
+        "the reset-store skill must state the reap and what it does with a directory no item \
+         names; got {reset_store:?}"
     );
     assert!(
         !reset_store.contains("no spawn awaits a result"),
@@ -1328,7 +1337,8 @@ fn the_help_and_the_rendered_skills_state_that_the_guard_reads_liveness() {
     );
     assert!(
         using.contains(&reaps),
-        "the using-rigger skill must state the reap; got {using:?}"
+        "the using-rigger skill must state the reap and what it does with a directory no item \
+         names; got {using:?}"
     );
     assert!(
         !using.contains("not yet terminal"),

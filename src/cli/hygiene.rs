@@ -2475,12 +2475,14 @@ mod tests {
     /// THE REAP (spec 163): an item is deleted, with its clean, unheld tree, only when its run
     /// reads done on its base; each other arm keeps it, saying why in one line - git's words
     /// re-asked where git refused - and leaves its tree, its branch and any process holding the
-    /// tree as they were.
+    /// tree as they were. Its last step names the unnamed directories (spec 169): with no item
+    /// it removes an empty `rigger-item-` directory, named, and where the items cannot be read
+    /// it says git's words alone and the directory stays.
     #[test]
     fn reap_items_deletes_a_landed_item_with_its_tree_and_keeps_every_other_saying_why() {
         use crate::test_support::{
             git_answer, git_ok, item_deleted_line, item_kept_line, item_run, sleeper_in,
-            wait_until, OwnedChild,
+            unnamed_dir_removed_line, wait_until, OwnedChild,
         };
         #[derive(Clone, Copy, PartialEq)]
         enum Case {
@@ -2537,6 +2539,11 @@ mod tests {
                 _ => "specs/x.md",
             };
             let events = item_run("r1", spec, "main", true);
+            // An empty directory with the item-tree prefix that no item names.
+            let unnamed = format!("{root}/rigger-item-unnamed");
+            if matches!(case, Case::NoRepository | Case::NoItem) {
+                std::fs::create_dir(&unnamed).unwrap();
+            }
             let mut child = None;
             match case {
                 Case::NoItem => {
@@ -2593,8 +2600,9 @@ mod tests {
                      -r {tree} removes it once nothing in it is wanted"
                 ))
             };
-            // (the lines, the item's tree there, the item there, the child running)
-            let expected: (Vec<String>, bool, bool, Option<bool>) = match case {
+            // (the lines, the item's tree there, the item there, the child running, the unnamed
+            // directory there)
+            let expected: (Vec<String>, bool, bool, Option<bool>, bool) = match case {
                 Case::NoRepository => (
                     vec![rigger::worktree::item_branches(&desk)
                         .unwrap_err()
@@ -2602,11 +2610,22 @@ mod tests {
                     false,
                     true,
                     None,
+                    true,
                 ),
-                Case::NoItem => (Vec::new(), false, false, None),
-                Case::NoRunNamesIt => {
-                    (kept("no run in the log names it".into()), false, true, None)
-                }
+                Case::NoItem => (
+                    vec![unnamed_dir_removed_line(&unnamed)],
+                    false,
+                    false,
+                    None,
+                    false,
+                ),
+                Case::NoRunNamesIt => (
+                    kept("no run in the log names it".into()),
+                    false,
+                    true,
+                    None,
+                    false,
+                ),
                 Case::RegistryUnreadable => (
                     kept(
                         rigger::worktree::registered_branch_at(&desk, &tree)
@@ -2616,6 +2635,7 @@ mod tests {
                     false,
                     true,
                     None,
+                    false,
                 ),
                 Case::TreeHeld => (
                     kept(format!(
@@ -2626,6 +2646,7 @@ mod tests {
                     true,
                     true,
                     Some(true),
+                    false,
                 ),
                 Case::TreeDirty => (
                     kept(
@@ -2636,9 +2657,10 @@ mod tests {
                     true,
                     true,
                     None,
+                    false,
                 ),
                 Case::PlainDirAtTheName | Case::OtherBranchAtTheName => {
-                    (plain_dir(), true, true, None)
+                    (plain_dir(), true, true, None, false)
                 }
                 Case::BranchHeldElsewhere => (
                     kept(
@@ -2649,10 +2671,15 @@ mod tests {
                     false,
                     true,
                     None,
+                    false,
                 ),
-                Case::LandedWithItsTree | Case::LandedWithNoTree => {
-                    (vec![item_deleted_line(item, &tip)], false, false, None)
-                }
+                Case::LandedWithItsTree | Case::LandedWithNoTree => (
+                    vec![item_deleted_line(item, &tip)],
+                    false,
+                    false,
+                    None,
+                    false,
+                ),
             };
             let present = git_answer(
                 &repo_desk,
@@ -2664,7 +2691,13 @@ mod tests {
                 ],
             );
             assert_eq!(
-                (lines, Path::new(&tree).exists(), present.is_some(), running),
+                (
+                    lines,
+                    Path::new(&tree).exists(),
+                    present.is_some(),
+                    running,
+                    Path::new(&unnamed).exists()
+                ),
                 expected,
                 "{row}"
             );
@@ -2680,10 +2713,14 @@ mod tests {
 
     /// Two repositories sharing one scratch root, each with a landed item `rigger/item/x` and its
     /// tree: the reap over one removes that repository's tree and item alone, since each tree's
-    /// name is keyed on its repository.
+    /// name is keyed on its repository, and names the other's tree as a directory no item of
+    /// this repository names, at which its git lists no tree, and leaves it.
     #[test]
     fn reap_items_over_one_repository_leaves_anothers_item_tree_in_a_shared_scratch_root() {
-        use crate::test_support::{git_answer, git_ok, item_deleted_line, item_run};
+        use crate::test_support::{
+            git_answer, git_ok, item_deleted_line, item_run, unnamed_dir_kept_line,
+            GIT_LISTS_NO_TREE,
+        };
         let item = "rigger/item/x";
         let (_one, one, _scratch, root, one_tree, one_tip) = item_repo();
         let (_two, two, _unused, _, _, _) = item_repo();
@@ -2717,12 +2754,453 @@ mod tests {
                 present(&two),
             ),
             (
-                vec![item_deleted_line(item, &one_tip)],
+                vec![
+                    item_deleted_line(item, &one_tip),
+                    unnamed_dir_kept_line(&two_tree, GIT_LISTS_NO_TREE)
+                ],
                 false,
                 false,
                 true,
                 true
             )
         );
+    }
+
+    /// THE UNNAMED DIRECTORIES (spec 169): each directory directly under the scratch root whose
+    /// name starts with `rigger-item-` and that no listed item names gets one line, in name
+    /// order. One this repository's git lists a tree at stays, named with what git lists there,
+    /// its mark included; one git lists no tree at stays, named, while it holds a `.git`, a file
+    /// or a process, and is removed, named, when it holds only directories. A read or a removal
+    /// the OS refuses is one line naming the path it failed on, the directory's own included,
+    /// nothing more of that directory goes, and the next directory is judged; a list git refuses
+    /// is one line in git's words, and no directory is judged after it. A link or a file with the
+    /// prefix, a tree an item names, a `rigger-wt-` tree and a directory without the prefix are
+    /// neither named nor touched.
+    #[test]
+    fn name_unnamed_item_dirs_names_each_directory_no_item_names_and_removes_only_an_empty_unlisted_one(
+    ) {
+        use crate::test_support::{
+            git_ok, git_out, init_repo, physical, run_git, unnamed_dir_kept_line as kept,
+            unnamed_dir_removed_line as removed, OwnedChild, GIT_LISTS_A_TREE, GIT_LISTS_NO_TREE,
+        };
+        #[cfg(unix)]
+        use crate::test_support::{sleeper_in, wait_until};
+        #[cfg(unix)]
+        use std::os::unix::fs::PermissionsExt;
+
+        #[derive(Clone, Copy, PartialEq)]
+        enum Case {
+            CleanTreeOnABranch,
+            TreeOfARenamedRepository,
+            LockedTree,
+            TreeWithoutItsGitFile,
+            HoldsAFile,
+            HoldsAnEmptyGitDirectory,
+            HoldsOnlyEmptyDirectories,
+            #[cfg(unix)]
+            HeldByAChild,
+            #[cfg(unix)]
+            CannotBeSearched,
+            #[cfg(unix)]
+            CannotBeRead,
+            #[cfg(unix)]
+            CannotBeRemoved,
+            NotJudged,
+            SixteenShuffled,
+            EmptyListing,
+            NoRepository,
+            NoScratchRoot,
+            FileAtTheScratchRoot,
+        }
+        #[cfg(unix)]
+        let set_mode = |path: &str, mode: u32| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
+        };
+        let rows = vec![
+            ("a clean tree on a branch", Case::CleanTreeOnABranch),
+            (
+                "a tree of a repository renamed after git made it",
+                Case::TreeOfARenamedRepository,
+            ),
+            ("a tree git marks locked", Case::LockedTree),
+            (
+                "a tree whose .git file was removed",
+                Case::TreeWithoutItsGitFile,
+            ),
+            ("plain directories holding a file", Case::HoldsAFile),
+            (
+                "a plain directory holding an empty .git directory",
+                Case::HoldsAnEmptyGitDirectory,
+            ),
+            (
+                "a plain directory holding only empty directories",
+                Case::HoldsOnlyEmptyDirectories,
+            ),
+            (
+                "a link and a file with the prefix, the item's own tree, a rigger-wt- tree and \
+                 a directory without the prefix",
+                Case::NotJudged,
+            ),
+            (
+                "sixteen plain directories made in shuffled order",
+                Case::SixteenShuffled,
+            ),
+            (
+                "an empty item listing beside an empty directory",
+                Case::EmptyListing,
+            ),
+            (
+                "a desk holding no repository beside two directories",
+                Case::NoRepository,
+            ),
+            ("a scratch root that does not exist", Case::NoScratchRoot),
+            (
+                "a file at the scratch root's path",
+                Case::FileAtTheScratchRoot,
+            ),
+        ];
+        // Unix only: Windows reports no process's working directory and has no mode bits.
+        #[cfg(unix)]
+        let rows = {
+            let mut rows = rows;
+            rows.push((
+                "an empty directory a child process has as its working directory",
+                Case::HeldByAChild,
+            ));
+            // The effective uid 0 reads and removes whatever the modes say.
+            if !rustix::process::geteuid().is_root() {
+                rows.push((
+                    "a directory that cannot be searched",
+                    Case::CannotBeSearched,
+                ));
+                rows.push((
+                    "a directory holding one that cannot be read, and one that cannot be read \
+                     itself",
+                    Case::CannotBeRead,
+                ));
+                rows.push((
+                    "a directory whose empty directory cannot be removed, and one that cannot be \
+                     removed itself",
+                    Case::CannotBeRemoved,
+                ));
+            }
+            rows
+        };
+        let item = "rigger/item/a";
+        for (row, case) in rows {
+            // One directory holds the repository and, beside it, the scratch root.
+            let holder = tempfile::tempdir().unwrap();
+            let home = physical(holder.path());
+            let (made, root) = (format!("{home}/made"), format!("{home}/scratch"));
+            let plain = |path: &str| std::fs::create_dir_all(path).unwrap();
+            plain(&made);
+            if case != Case::NoRepository {
+                init_repo(&made);
+            }
+            if !matches!(case, Case::NoScratchRoot | Case::FileAtTheScratchRoot) {
+                plain(&root);
+            }
+            let under = |name: &str| format!("{root}/{name}");
+            let (one, two) = (under("rigger-item-one"), under("rigger-item-two"));
+            let numbered = |n: usize| under(&format!("rigger-item-{n:02}"));
+            // A tree of the repository at `at`, before any rename.
+            let tree = |at: &str, how: &[&str]| {
+                git_ok(
+                    &made,
+                    &[&["worktree", "add", "-q"][..], how, &[at]].concat(),
+                );
+            };
+            let mut child: Option<OwnedChild> = None;
+            // What the row makes under the scratch root, each path read again after the pass.
+            let stood: Vec<String> = match case {
+                Case::CleanTreeOnABranch => {
+                    tree(&one, &["-b", "other"]);
+                    vec![one.clone()]
+                }
+                Case::TreeOfARenamedRepository => {
+                    tree(&one, &["--detach"]);
+                    vec![one.clone()]
+                }
+                Case::LockedTree => {
+                    tree(&one, &["--detach"]);
+                    git_ok(
+                        &made,
+                        &["worktree", "lock", "--reason", "kept by hand", &one],
+                    );
+                    vec![one.clone()]
+                }
+                // Its directory is then empty, and git marks its entry prunable.
+                Case::TreeWithoutItsGitFile => {
+                    tree(&one, &["--detach"]);
+                    std::fs::remove_file(format!("{one}/.git")).unwrap();
+                    vec![one.clone()]
+                }
+                Case::HoldsAFile => {
+                    plain(&one);
+                    plain(&format!("{two}/deep"));
+                    let files = vec![format!("{one}/kept.txt"), format!("{two}/deep/kept.txt")];
+                    for file in &files {
+                        std::fs::write(file, "kept\n").unwrap();
+                    }
+                    files
+                }
+                Case::HoldsAnEmptyGitDirectory => {
+                    plain(&format!("{one}/.git"));
+                    vec![format!("{one}/.git")]
+                }
+                Case::HoldsOnlyEmptyDirectories => {
+                    plain(&format!("{one}/x/y"));
+                    plain(&format!("{one}/z"));
+                    vec![one.clone()]
+                }
+                #[cfg(unix)]
+                Case::HeldByAChild => {
+                    plain(&one);
+                    let held = OwnedChild::new(sleeper_in(Path::new(&one)));
+                    let id = held.id();
+                    assert!(
+                        wait_until(
+                            || rigger::holders::processes_holding(Path::new(&one)).contains(&id)
+                        ),
+                        "{row}: the child holds the directory"
+                    );
+                    child = Some(held);
+                    vec![one.clone()]
+                }
+                // Nothing in it can be reached, its `.git` included.
+                #[cfg(unix)]
+                Case::CannotBeSearched => {
+                    plain(&one);
+                    set_mode(&one, 0o000);
+                    vec![one.clone()]
+                }
+                // The second can be searched, so nothing is read at its `.git`, but not listed.
+                #[cfg(unix)]
+                Case::CannotBeRead => {
+                    plain(&format!("{one}/sealed"));
+                    plain(&two);
+                    set_mode(&format!("{one}/sealed"), 0o000);
+                    set_mode(&two, 0o300);
+                    vec![format!("{one}/sealed"), two.clone()]
+                }
+                // The empty directory beside the shut one is one a removal that went on past the
+                // refusal would take. The second is empty, and the scratch root is shut before
+                // the pass, once the item's tree is in it.
+                #[cfg(unix)]
+                Case::CannotBeRemoved => {
+                    plain(&format!("{one}/open"));
+                    plain(&format!("{one}/shut/inner"));
+                    plain(&two);
+                    set_mode(&format!("{one}/shut"), 0o555);
+                    vec![
+                        format!("{one}/open"),
+                        format!("{one}/shut/inner"),
+                        two.clone(),
+                    ]
+                }
+                // The directory without the prefix is empty, so only its name keeps it.
+                Case::NotJudged => {
+                    let (wt, file, other) = (
+                        under("rigger-wt-u1"),
+                        under("rigger-item-file"),
+                        under("other"),
+                    );
+                    tree(&wt, &["--detach"]);
+                    std::fs::write(&file, "kept\n").unwrap();
+                    plain(&other);
+                    // Unix only: making a link takes a privilege on Windows.
+                    #[cfg(unix)]
+                    let link = {
+                        let link = under("rigger-item-link");
+                        std::os::unix::fs::symlink(&wt, &link).unwrap();
+                        Some(link)
+                    };
+                    #[cfg(not(unix))]
+                    let link = None;
+                    [wt, file, other].into_iter().chain(link).collect()
+                }
+                Case::SixteenShuffled => {
+                    for n in [11, 3, 14, 0, 7, 9, 2, 15, 5, 12, 1, 8, 13, 4, 10, 6] {
+                        plain(&numbered(n));
+                    }
+                    (0..16).map(numbered).collect()
+                }
+                Case::EmptyListing => {
+                    plain(&one);
+                    vec![one.clone()]
+                }
+                Case::NoRepository => {
+                    plain(&one);
+                    plain(&two);
+                    vec![one.clone(), two.clone()]
+                }
+                Case::NoScratchRoot => Vec::new(),
+                Case::FileAtTheScratchRoot => {
+                    std::fs::write(&root, "a file\n").unwrap();
+                    vec![root.clone()]
+                }
+            };
+            let desk = match case {
+                Case::TreeOfARenamedRepository => {
+                    let renamed = format!("{home}/renamed");
+                    std::fs::rename(&made, &renamed).unwrap();
+                    renamed
+                }
+                _ => made.clone(),
+            };
+            // The item and its tree, made after the rename, in every row but the four that hand
+            // an empty listing.
+            let listing_empty = matches!(
+                case,
+                Case::EmptyListing
+                    | Case::NoRepository
+                    | Case::NoScratchRoot
+                    | Case::FileAtTheScratchRoot
+            );
+            let own_tree = under(&rigger::spawn::item_tree_name(&desk, item));
+            let items: Vec<String> = if listing_empty {
+                Vec::new()
+            } else {
+                git_ok(&desk, &["branch", item]);
+                git_ok(&desk, &["worktree", "add", "-q", &own_tree, item]);
+                vec![item.to_string()]
+            };
+            // The scratch root shut, so the empty directory in it cannot be removed.
+            #[cfg(unix)]
+            if case == Case::CannotBeRemoved {
+                set_mode(&root, 0o555);
+            }
+
+            let mut lines = Vec::new();
+            name_unnamed_item_dirs(&desk, &root, &items, |line| lines.push(line));
+
+            // The words git or the OS gives where the pass asked, asked again here in the order
+            // it asked, and the modes a row set put back so its directories can be dropped.
+            let words: Vec<String> = match case {
+                Case::TreeWithoutItsGitFile => {
+                    vec![git_out(&desk, &["worktree", "list", "--porcelain"])
+                        .lines()
+                        .find(|line| line.starts_with("prunable "))
+                        .expect("git marks the tree prunable")
+                        .to_string()]
+                }
+                Case::NoRepository => {
+                    let refused = run_git(&desk, &["worktree", "list", "--porcelain"]);
+                    vec![String::from_utf8_lossy(&refused.stderr)
+                        .trim_end()
+                        .lines()
+                        .last()
+                        .expect("git refuses the list in words")
+                        .to_string()]
+                }
+                Case::FileAtTheScratchRoot => {
+                    vec![std::fs::read_dir(&root).unwrap_err().to_string()]
+                }
+                #[cfg(unix)]
+                Case::CannotBeSearched => {
+                    let asked = std::fs::symlink_metadata(format!("{one}/.git"));
+                    set_mode(&one, 0o755);
+                    vec![asked.unwrap_err().to_string()]
+                }
+                #[cfg(unix)]
+                Case::CannotBeRead => {
+                    let asked = [
+                        std::fs::read_dir(format!("{one}/sealed")),
+                        std::fs::read_dir(&two),
+                    ];
+                    set_mode(&format!("{one}/sealed"), 0o755);
+                    set_mode(&two, 0o755);
+                    asked.map(|answer| answer.unwrap_err().to_string()).to_vec()
+                }
+                #[cfg(unix)]
+                Case::CannotBeRemoved => {
+                    let asked = [
+                        std::fs::remove_dir(format!("{one}/shut/inner")),
+                        std::fs::remove_dir(&two),
+                    ];
+                    set_mode(&format!("{one}/shut"), 0o755);
+                    set_mode(&root, 0o755);
+                    asked.map(|answer| answer.unwrap_err().to_string()).to_vec()
+                }
+                _ => Vec::new(),
+            };
+            let gone: Vec<&String> = stood
+                .iter()
+                .filter(|path| std::fs::symlink_metadata(path).is_err())
+                .collect();
+            let running = child
+                .as_mut()
+                .map(|c| matches!(c.child().try_wait(), Ok(None)));
+            let own_tree_there = Path::new(&own_tree).join(".git").exists();
+            // (the lines, what is gone of what the row made, the child running)
+            let expected: (Vec<String>, Vec<&String>, Option<bool>) = match case {
+                Case::CleanTreeOnABranch | Case::TreeOfARenamedRepository => {
+                    (vec![kept(&one, GIT_LISTS_A_TREE)], Vec::new(), None)
+                }
+                Case::LockedTree => (
+                    vec![kept(
+                        &one,
+                        &format!("{GIT_LISTS_A_TREE}, locked kept by hand"),
+                    )],
+                    Vec::new(),
+                    None,
+                ),
+                Case::TreeWithoutItsGitFile => (
+                    vec![kept(&one, &format!("{GIT_LISTS_A_TREE}, {}", words[0]))],
+                    Vec::new(),
+                    None,
+                ),
+                Case::HoldsAFile => (
+                    vec![kept(&one, GIT_LISTS_NO_TREE), kept(&two, GIT_LISTS_NO_TREE)],
+                    Vec::new(),
+                    None,
+                ),
+                Case::HoldsAnEmptyGitDirectory => {
+                    (vec![kept(&one, GIT_LISTS_NO_TREE)], Vec::new(), None)
+                }
+                Case::HoldsOnlyEmptyDirectories | Case::EmptyListing => {
+                    (vec![removed(&one)], vec![&one], None)
+                }
+                #[cfg(unix)]
+                Case::HeldByAChild => (vec![kept(&one, GIT_LISTS_NO_TREE)], Vec::new(), Some(true)),
+                #[cfg(unix)]
+                Case::CannotBeSearched => {
+                    (vec![format!("{one}/.git: {}", words[0])], Vec::new(), None)
+                }
+                #[cfg(unix)]
+                Case::CannotBeRead => (
+                    vec![
+                        format!("{one}/sealed: {}", words[0]),
+                        format!("{two}: {}", words[1]),
+                    ],
+                    Vec::new(),
+                    None,
+                ),
+                #[cfg(unix)]
+                Case::CannotBeRemoved => (
+                    vec![
+                        format!("{one}/shut/inner: {}", words[0]),
+                        format!("{two}: {}", words[1]),
+                    ],
+                    Vec::new(),
+                    None,
+                ),
+                Case::NotJudged | Case::NoScratchRoot => (Vec::new(), Vec::new(), None),
+                Case::SixteenShuffled => (
+                    (0..16).map(|n| removed(&numbered(n))).collect(),
+                    stood.iter().collect(),
+                    None,
+                ),
+                Case::NoRepository => (vec![format!("{desk}: {}", words[0])], Vec::new(), None),
+                Case::FileAtTheScratchRoot => {
+                    (vec![format!("{root}: {}", words[0])], Vec::new(), None)
+                }
+            };
+            assert_eq!((lines, gone, running), expected, "{row}");
+            assert_eq!(
+                own_tree_there, !listing_empty,
+                "{row}: the item's own tree is as the row made it"
+            );
+        }
     }
 }
