@@ -15,6 +15,8 @@
 // by function: where a file mixed both (`spawn.rs`, `run.rs`, `progress.rs`), the impure
 // half moved to its own `_store` file (`spawn_store`, `run_store`, `progress_store`).
 
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub use rigger_conductor::asked;
 /// The write half of [`canary`] (spec 93, criterion 1): see that module's own doc.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_conductor::canary_store;

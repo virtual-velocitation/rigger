@@ -265,18 +265,20 @@ impl LaunchSession {
         }
     }
 
-    /// What the launch sends of the spawn's task: the full `prompt` when it starts fresh,
-    /// [`SpawnOpts::resume_task`] when it continues a session that carried it (the session
-    /// already holds the rest), and nothing otherwise. A relaunch puts its interruption note and
+    /// What the launch sends of the spawn's task: the full `prompt` when it starts fresh; when it
+    /// continues a session, which already holds the rest, [`SpawnOpts::resume_task`] if the session
+    /// carried it, then the [`SpawnOpts::questions`]. A relaunch puts its interruption note and
     /// the [`SpawnOpts::relaunch_task`] this task does not already hold in front of it.
-    pub fn task<'a>(&self, prompt: &'a str, opts: &'a SpawnOpts) -> &'a str {
+    pub fn task(&self, prompt: &str, opts: &SpawnOpts) -> String {
         if !self.resumed() {
-            prompt
-        } else if self.sends_resume_task {
-            &opts.resume_task
-        } else {
-            ""
+            return prompt.to_string();
         }
+        let resume_task = self.sends_resume_task.then_some(opts.resume_task.as_str());
+        let sent = [resume_task.unwrap_or_default(), &opts.questions];
+        sent.into_iter()
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n")
     }
 
     /// The session the launch continued, as the spawn's result records it

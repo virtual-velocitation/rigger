@@ -5545,7 +5545,7 @@ impl RunCtx<'_> {
                     Ok(())
                 };
                 // A RE-ATTEMPT CONTINUES THE IMPLEMENTER'S SESSION: a later attempt resumes the
-                // session its earlier attempt ran as, sent the prior-failure block alone - the
+                // session its earlier attempt ran as, its resume task the prior-failure block - the
                 // session already holds the criterion and the slice. A rerun after a missed
                 // handover resumes the session that missed instead.
                 // The ONE build-environment authority resolved at this spawn's own per-unit

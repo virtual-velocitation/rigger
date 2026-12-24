@@ -126,8 +126,8 @@ impl Driver {
     }
 
     /// Launch `agent` as the session `opts` asks for and return the exited process with the
-    /// session it ran as. A RESUME sends only [`SpawnOpts::resume_task`]; when Claude Code
-    /// refuses it because the session's transcript is gone ([`MISSING_SESSION`] on stderr,
+    /// session it ran as. A RESUME sends only what [`LaunchSession::task`] sends one; when Claude
+    /// Code refuses it because the session's transcript is gone ([`MISSING_SESSION`] on stderr,
     /// before any turn ran), the spawn falls back to a fresh session with the full `prompt` -
     /// the path every spawn took before sessions were continued - and the returned session
     /// says so ([`LaunchSession::resumed`] false).
@@ -140,7 +140,7 @@ impl Driver {
         let session = LaunchSession::of(opts);
         let out = self.run_to_exit(
             agent,
-            framed(session.task(prompt, opts), opts),
+            framed(&session.task(prompt, opts), opts),
             opts,
             &session,
         )?;

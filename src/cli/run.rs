@@ -1,5 +1,6 @@
 use super::*;
 
+use rigger::asked::AskedDriver;
 use rigger::driver::claude_code;
 use rigger::eventstore::TypeSelection;
 use rigger::held::HeldDriver;
@@ -1104,7 +1105,8 @@ fn reconcile_open_launches(
 }
 
 /// The standalone CLI path: ground, host the agents as headless `claude` sessions
-/// ([`claude_code::Driver`]) behind the [`HeldDriver`] that launches nothing while the run is
+/// ([`claude_code::Driver`]), each launch told the questions already asked about the run's spec
+/// ([`AskedDriver`]), behind the [`HeldDriver`] that launches nothing while the run is
 /// held, drive the DAG to integration with the supervisor [`beating`] and the hold controller
 /// ([`rigger::hold_controller::probe_an_owed_hold`] each [`HOLD_POLL_INTERVAL`]) [`ticking`] beside it, and reclaim a done
 /// run's scratch. The store is selected by flag and wrapped in the per-project namespace
@@ -1415,11 +1417,14 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
         hold_sink: Some(&folding),
         containment: session_containment(),
     };
+    // Inside the held-run decorator, so each launch it lets through, a hold's relaunch included,
+    // is told the questions asked by then.
+    let asked = AskedDriver::new(&driver, &folding);
     // The decorator records the errors it hands the conductor on the folding store the host
     // records results on, so the graph folds them as it folds the host's.
     // An adopting driver parks on an operator hold, so the hold stops it rather than keeping it
     // waiting with the step lock held.
-    let held = HeldDriver::new(&driver, &folding, &pause_a_hold_poll);
+    let held = HeldDriver::new(&asked, &folding, &pause_a_hold_poll);
     let held = if parsed.adopt.is_some() {
         held.parking_on_an_operator_hold()
     } else {
