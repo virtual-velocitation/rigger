@@ -1,10 +1,10 @@
 //! Periphery for spec 201, A QUESTION ABOUT A SPEC IS RAISED AND READ: `rigger emit` of a
 //! `DecisionMade` carrying `question`, by the operator and by a run's spawn (`RIGGER_SPAWN`
-//! exported), driven through the built binary over a temp project's store, and the question read
-//! back by its id.
+//! exported), and the `rigger_emit` tool of a spawn's own server (`rigger mcp --spawn`), driven
+//! through the built binary over a temp project's store, and the question read back by its id.
 //!
-//! OWNED HERE: the refusal the binary prints on stderr for either writer, the event a landed
-//! question leaves on disk, a question raised with and without a run started, what `rigger graph
+//! OWNED HERE: the refusal the binary prints on stderr for either writer and the tool answers its
+//! agent with, the event a landed question leaves on disk, a question raised with and without a run started, what `rigger graph
 //! --show <id>` and the `rigger_graph` tool's `show` answer for one, from the graph and from the
 //! log, and the decision lists that leave one out: `rigger peers`, `rigger_peers` and `rigger
 //! prime`.
@@ -58,12 +58,11 @@ fn rigger_emit_lands_a_whole_question_and_refuses_one_lacking_a_part_from_any_wr
             }
             let argv = ["emit", "DecisionMade", &payload.to_string()];
             let observed = run_rigger_envs(root, &argv, envs);
-            let log: Vec<(u64, Value)> = read_run_events(root)
-                .into_iter()
-                .filter(|e| e.type_ == "DecisionMade")
-                .map(|e| (e.position, serde_json::from_slice(&e.data).unwrap()))
+            let log = logged_decisions(root);
+            let position = log.first().map_or(0, |(position, _, _)| *position);
+            let log: Vec<(u64, Value)> = (log.into_iter())
+                .map(|(position, data, _)| (position, data))
                 .collect();
-            let position = log.first().map_or(0, |(position, _)| *position);
             let (printed, landed) = match answer {
                 Ok(()) => (
                     (
@@ -87,6 +86,46 @@ fn rigger_emit_lands_a_whole_question_and_refuses_one_lacking_a_part_from_any_wr
     }
 }
 
+/// Every `DecisionMade` on `root`'s log: its position, its payload and the spawn stamped on it.
+fn logged_decisions(root: &Path) -> Vec<(u64, Value, Option<String>)> {
+    (read_run_events(root).into_iter())
+        .filter(|e| e.type_ == "DecisionMade")
+        .map(|e| {
+            let spawn = e.meta.get(rigger::conductor::META_SPAWN).cloned();
+            (e.position, serde_json::from_slice(&e.data).unwrap(), spawn)
+        })
+        .collect()
+}
+
+/// The line the question `id` on `root`'s log reads as, asked by `who`: [`a_question`] summarized
+/// `wait?` and quoting `quote`, at the time its record was written.
+fn expected_line(root: &Path, id: &str, who: &str, quote: &str) -> String {
+    let event = read_run_events(root)
+        .into_iter()
+        .find(|e| rigger::run::graph_node_id(e).as_deref() == Some(id))
+        .expect("the question is on the log");
+    format!(
+        "{id} asked by {who} at {} about specs/x.md: wait? (quotes: \"{quote}\"; choices: (1) \
+         wait, leading to: the piece stops; (2) go on, leading to: the piece lands; recommends: \
+         go on)",
+        utc(event.recorded_at)
+    )
+}
+
+/// What [`shown`] answers for the question `id` reading as `line`, under the source note `note`.
+fn expected_show(id: &str, line: &str, note: Option<&str>) -> (String, Value, Value) {
+    let suffix = note.map_or(String::new(), |note| format!("  ({note})\n"));
+    (
+        format!(
+            "show {id}\n  kind decision   degree 0\n  summary wait?\n  question {}\n{suffix}",
+            line.replace('\n', " ")
+        ),
+        json!({"id": id, "kind": "decision", "degree": 0, "summary": "wait?",
+               "question": line}),
+        json!(note),
+    )
+}
+
 /// What `rigger graph --show <id>` prints under its label in `root`, and the `rigger_graph` tool's
 /// `site` and `note` for the same `show`.
 fn shown(root: &Path, id: &str) -> (String, Value, Value) {
@@ -95,6 +134,18 @@ fn shown(root: &Path, id: &str) -> (String, Value, Value) {
     let mut answer = mcp.graph_tool(json!({"show": id}));
     mcp.finish_cleanly();
     (printed, answer["site"].take(), answer["note"].take())
+}
+
+/// The structured answer and the error of one `rigger_emit` call raising `data` as a
+/// `DecisionMade`, made to [`SPAWN`]'s own server over `root`; the one not answered is null.
+fn raise_by_tool(root: &Path, data: &Value) -> (Value, Value) {
+    let mut mcp = McpSession::start_with(root, &["mcp", "--spawn", SPAWN]);
+    let mut reply = mcp.tool_call("rigger_emit", json!({"type": "DecisionMade", "data": data}));
+    mcp.finish_cleanly();
+    (
+        reply["result"]["structuredContent"].take(),
+        reply["error"].take(),
+    )
 }
 
 /// Given a question raised at the terminal with no run live, one raised there under a name in a
@@ -123,39 +174,16 @@ fn a_question_reads_by_its_id_with_who_asked_when_and_on_which_piece() {
     raise("q-spawn", Some("byran"), &[("RIGGER_SPAWN", SPAWN)]);
     emit(root, "DecisionMade", r#"{"id":"d-1","summary":"chose"}"#);
 
-    let line = |id: &str, who: &str| {
-        let event = read_run_events(root)
-            .into_iter()
-            .find(|e| rigger::run::graph_node_id(e).as_deref() == Some(id))
-            .expect("the question is on the log");
-        format!(
-            "{id} asked by {who} at {} about specs/x.md: wait? (quotes: \"holds\nno work\"; \
-             choices: (1) wait, leading to: the piece stops; (2) go on, leading to: the piece \
-             lands; recommends: go on)",
-            utc(event.recorded_at)
-        )
-    };
+    let line = |id: &str, who: &str| expected_line(root, id, who, "holds\nno work");
     let asked = [
         ("q-bare", line("q-bare", "no name given")),
         ("q-named", line("q-named", "byran")),
         ("q-spawn", line("q-spawn", "implementer on u1")),
     ];
-    let expected = |id: &str, line: &str, note: Option<&str>| {
-        let suffix = note.map_or(String::new(), |note| format!("  ({note})\n"));
-        (
-            format!(
-                "show {id}\n  kind decision   degree 0\n  summary wait?\n  question {}\n{suffix}",
-                line.replace('\n', " ")
-            ),
-            json!({"id": id, "kind": "decision", "degree": 0, "summary": "wait?",
-                   "question": line}),
-            json!(note),
-        )
-    };
     for (id, line) in &asked {
         assert_eq!(
             shown(root, id),
-            expected(id, line, None),
+            expected_show(id, line, None),
             "{id}, from the graph"
         );
     }
@@ -175,10 +203,65 @@ fn a_question_reads_by_its_id_with_who_asked_when_and_on_which_piece() {
     for (id, line) in &asked {
         assert_eq!(
             shown(root, id),
-            expected(id, line, note),
+            expected_show(id, line, note),
             "{id}, from the log"
         );
     }
+}
+
+/// Given a run's spawn's own server, with no run started and with one, when its agent calls
+/// `rigger_emit` with each question row, then a row that lands answers its position as folded and
+/// leaves exactly its payload on the log, stamped with the bound spawn; a row the guard refuses
+/// answers the guard's text as the call's error and leaves nothing.
+#[test]
+fn a_spawns_rigger_emit_tool_lands_a_whole_question_and_refuses_one_lacking_a_part() {
+    for started in [false, true] {
+        for (case, payload, answer) in question_rows() {
+            let dir = temp_store_project();
+            let root = dir.path();
+            if started {
+                start_run(root, "r1");
+            }
+            let replied = raise_by_tool(root, &payload);
+            let log = logged_decisions(root);
+            let (expected, landed) = match answer {
+                Ok(()) => {
+                    let position = log.first().map_or(0, |(position, _, _)| *position);
+                    (
+                        (json!({"position": position, "folded": true}), Value::Null),
+                        vec![(position, payload, Some(SPAWN.to_string()))],
+                    )
+                }
+                Err(text) => (
+                    (
+                        Value::Null,
+                        json!({"code": -32603, "message": format!("rigger_emit: {text}")}),
+                    ),
+                    vec![],
+                ),
+            };
+            assert_eq!(
+                (replied, log),
+                (expected, landed),
+                "run started: {started}: {case}"
+            );
+        }
+    }
+}
+
+/// Given a question a spawn's agent raises through its server's `rigger_emit`, naming itself
+/// someone else, when it is read by its id, then it reads as asked by the bound spawn's role on its
+/// piece.
+#[test]
+fn a_question_raised_by_the_rigger_emit_tool_reads_the_bound_spawn_as_who_asked() {
+    let dir = temp_store_project();
+    let root = dir.path();
+    let mut data = raising("q-tool", "wait?", &a_question());
+    data["by"] = json!("byran");
+    let (_, error) = raise_by_tool(root, &data);
+    assert_eq!(error, Value::Null);
+    let line = expected_line(root, "q-tool", "implementer on u1", "holds no work");
+    assert_eq!(shown(root, "q-tool"), expected_show("q-tool", &line, None));
 }
 
 /// Given a question an earlier run raised, when a spawn of a later run raises another under the
