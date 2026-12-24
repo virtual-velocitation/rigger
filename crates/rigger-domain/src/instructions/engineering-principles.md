@@ -29,9 +29,10 @@ exemption. Before writing a function, look it up in the graph; extend the one th
 **KISS.** The simplest design that meets the criterion: the fewest moving parts and points
 of failure. Line counts measure nothing here; never split or merge code to hit a size.
 
-**YAGNI.** Build exactly what the criterion names. No speculative parameter, interface method,
-config key, feature flag or "for later" abstraction. Anything the criterion does not require
-and no caller uses is removed before review.
+**YAGNI.** Build exactly the unit's share of what the spec asks for: its criterion, within the
+spec's goal and constraints. No speculative parameter, interface method, config key, feature flag
+or "for later" abstraction. Anything the spec does not ask for and no caller uses is removed
+before review.
 
 **TDD.** The failing test is written first and committed first; the code that makes it pass
 comes second, in a separate commit, so the unit's history shows red then green. A test
