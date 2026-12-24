@@ -743,8 +743,8 @@ fn watch_once_prints_each_overdue_obligation_line_whole_across_a_later_run_and_n
 /// real binary. Given questions raised at the terminal before any run, in an earlier run on another
 /// spec and in the current run, two of them on the same words, two hours old where the workflow
 /// declares an age bound of an hour, `rigger watch --once` prints one `open question` line for each
-/// about the current run's spec, ordered by id, however either path of it is written, and none
-/// about another spec; it raises none as overdue. It prints none for a run started with no spec, and
+/// about the current run's spec, ordered by id, however either path of it is written and from a
+/// directory below the project root as from the root, and none about another spec; it raises none as overdue. It prints none for a run started with no spec, and
 /// none where no run has started.
 #[test]
 fn watch_once_prints_each_open_question_about_the_runs_spec_from_any_run_and_none_overdue() {
@@ -788,10 +788,14 @@ fn watch_once_prints_each_open_question_about_the_runs_spec_from_any_run_and_non
             start("r2", spec);
         }
         ask("q-2", "specs/x.md");
+        let below = root.join("below");
+        std::fs::create_dir(&below).unwrap();
 
-        let (questions, others): (Vec<String>, Vec<String>) = watch_once(root, case)
-            .into_iter()
-            .partition(|line| line.starts_with("open question: "));
+        let is_question = |line: &String| line.starts_with("open question: ");
+        let (questions, others): (Vec<String>, Vec<String>) =
+            watch_once(root, case).into_iter().partition(is_question);
+        let mut from_below = watch_once(&below, case);
+        from_below.retain(is_question);
         let expected: Vec<String> = (raised.iter())
             .zip(common::cli::question_lines(root, raised))
             .map(|(id, line)| {
@@ -802,6 +806,7 @@ fn watch_once_prints_each_open_question_about_the_runs_spec_from_any_run_and_non
             })
             .collect();
         assert_eq!(questions, expected, "{case}");
+        assert_eq!(from_below, expected, "{case}: from below the root");
         assert_eq!(
             others
                 .iter()

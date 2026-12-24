@@ -29623,8 +29623,8 @@ fn state_of_questions(state: &serde_json::Value) -> SaidOfQuestions {
 }
 
 /// EVERY PLACE THAT SAYS A RUN'S WORK IS READY TO MERGE NAMES THE OPEN QUESTIONS (spec 201), driven
-/// through the built binary: `rigger status`, the page `rigger dash --export` writes, and the
-/// state a serving dash answers for its own project and for that project attached as an
+/// through the built binary: `rigger status`, from the project root and from a directory below it,
+/// the page `rigger dash --export` writes, and the state a serving dash answers for its own project and for that project attached as an
 /// instance. Given a finished run, each names every question open about the run's spec, asked before
 /// any run, in an earlier run or in this one, by either path of the spec, two on the same words
 /// apart, each on one line, or says none where the only question is about another spec. For a run
@@ -29688,6 +29688,9 @@ fn every_ready_to_merge_place_names_the_open_questions_about_the_runs_spec_or_no
         }
 
         let status = printed_of_questions(&run_rigger_ok(root, &["status"]));
+        let below = root.join("below");
+        std::fs::create_dir(&below).unwrap();
+        let from_below = printed_of_questions(&run_rigger_ok(&below, &["status"]));
         run_rigger_ok(root, &common::cli::DASH_SNAPSHOT_ARGS);
         let page = std::fs::read_to_string(root.join("snapshot.html")).unwrap();
         let exported = (page.lines())
@@ -29725,12 +29728,14 @@ fn every_ready_to_merge_place_names_the_open_questions_about_the_runs_spec_or_no
         assert_eq!(
             [
                 ("rigger status", status),
+                ("rigger status below the root", from_below),
                 ("the exported page", exported),
                 ("the served state", own),
                 ("the attached instance's state", attached),
             ],
             [
                 "rigger status",
+                "rigger status below the root",
                 "the exported page",
                 "the served state",
                 "the attached instance's state",
@@ -29741,10 +29746,10 @@ fn every_ready_to_merge_place_names_the_open_questions_about_the_runs_spec_or_no
     }
 }
 
-/// THE END OF `rigger run` NAMES THE OPEN QUESTIONS (spec 201), through a real run on a real spec:
-/// given questions asked before the run, by either path of its spec, the run that lands
-/// its unit ends its hand-over with each of them; given one about another spec alone, it ends with
-/// none.
+/// THE END OF `rigger run` NAMES THE OPEN QUESTIONS (spec 201), through a real run: given questions
+/// asked before the run, by either path of its spec, the run that lands its unit ends its hand-over
+/// with each of them; given one about another spec alone, it ends with none; and started with no
+/// spec, it says nothing of them, though questions are on the log.
 #[test]
 fn the_end_of_a_run_names_the_open_questions_about_its_spec_or_none() {
     const FAN_OUT_MERGING_WORKFLOW: WorkflowFixture = WorkflowFixture {
@@ -29752,11 +29757,24 @@ fn the_end_of_a_run_names_the_open_questions_about_its_spec_or_none() {
         body: "defaults:\n  grounder: nop\nstages:\n  implement:\n    agent: worker\n    \
                strategy: fan-out\n    on_pass: merge\n",
     };
-    let cases: [(&str, &str, &[&str]); 2] = [
-        ("questions about its spec", "specs/x.md", &["q-1", "q-2"]),
-        ("a question about another spec", "specs/y.md", &[]),
+    // (the case, the run's arguments, the spec the questions are about, the ids the end names)
+    type Case<'a> = (&'a str, &'a [&'a str], &'a str, Option<&'a [&'a str]>);
+    let cases: [Case; 3] = [
+        (
+            "questions about its spec",
+            &["run", "specs/x.md"],
+            "specs/x.md",
+            Some(&["q-1", "q-2"]),
+        ),
+        (
+            "a question about another spec",
+            &["run", "specs/x.md"],
+            "specs/y.md",
+            Some(&[]),
+        ),
+        ("a run with no spec", &["run"], "specs/x.md", None),
     ];
-    for (case, about, named) in cases {
+    for (case, args, about, named) in cases {
         let dir = temp_git_project_with_commit();
         let root = dir.path();
         write_workflow_fixture(root, &FAN_OUT_MERGING_WORKFLOW);
@@ -29773,12 +29791,11 @@ fn the_end_of_a_run_names_the_open_questions_about_its_spec_or_none() {
             common::cli::emit(root, "DecisionMade", &question);
         }
         let scratch = tempfile::tempdir().unwrap();
-        let (out, err, ok, _fake) =
-            common::cli::run_recording(root, &["run", "specs/x.md"], scratch.path());
+        let (out, err, ok, _fake) = common::cli::run_recording(root, args, scratch.path());
         assert!(ok, "{case}: the run lands; stderr: {err}\nstdout: {out}");
         assert_eq!(
             printed_of_questions(&out),
-            Some(Some(common::cli::question_lines(root, named))),
+            Some(named.map(|ids| common::cli::question_lines(root, ids))),
             "{case}: {out}"
         );
     }
@@ -37712,7 +37729,7 @@ fn rigger_owed_lists_each_open_obligation_then_the_age_bound_line() {
 /// RIGGER OWED LISTS EVERY OPEN QUESTION (spec 201), and `rigger prime` counts them: given one
 /// project taken step by step, `rigger owed` prints each question asked, whatever spec it is about,
 /// after the open obligations and in the order they were asked, each at its age in whole seconds,
-/// on one line, then the bound line. Two on the same words are two lines. One two hours old
+/// on one line, then the bound line, a later run's start taking none away. Two on the same words are two lines. One two hours old
 /// under a declared bound of an hour stands unmarked beside an OVERDUE obligation, and with a
 /// question open neither command says `nothing owed`.
 #[test]
@@ -37740,7 +37757,7 @@ fn rigger_owed_lists_each_open_question_with_its_spec_and_age_and_marks_none_ove
         &'a str,
         &'a str,
     );
-    let cases: [Case; 4] = [
+    let cases: [Case; 5] = [
         (
             "one question and no obligation",
             Box::new(|| ask("q-1", "specs/x.md")),
@@ -37782,6 +37799,19 @@ fn rigger_owed_lists_each_open_question_with_its_spec_and_age_and_marks_none_ove
                     root,
                     "DecisionMade",
                     r#"{"id":"o-1-done","summary":"rotated the key","supersedes":"o-1"}"#,
+                )
+            }),
+            &[],
+            &["q-1", "q-2", "q-3", "q-4"],
+            an_hour,
+            "open obligations: 0 (0 overdue), open questions: 4 - rigger owed lists them",
+        ),
+        (
+            "a later run on a spec none of them is about",
+            Box::new(|| {
+                seed_run_events(
+                    root,
+                    &[("RunStarted", r#"{"run":"r2","spec":"specs/z.md"}"#)],
                 )
             }),
             &[],
