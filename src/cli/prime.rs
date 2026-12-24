@@ -1,5 +1,6 @@
 //! `rigger prime`, what the SessionStart hook runs: outside a run, first the count of the
-//! obligations open on the project's log, [`PRIME_OBLIGATIONS`] or [`NOTHING_OWED`] (spec 138);
+//! obligations (spec 138) and of the questions about a spec (spec 201) open on the project's log,
+//! [`PRIME_OBLIGATIONS`] or [`NOTHING_OWED`];
 //! then, after the domain's `INSTRUCTIONS_HEADING`, the instruction layers in force; outside a run
 //! next the seat, the operator session's own layer `.rigger/seat/` resolves over the built-in
 //! seat (spec 144), as its in-force line and sections; then the project's recent decisions,
@@ -10,25 +11,35 @@ use super::*;
 use rigger::config::SEAT_DIR;
 use rigger::prompt_surface::{
     NOTHING_OWED, PRIME_DECISIONS_HEADER, PRIME_IN_FORCE, PRIME_NONE_YET, PRIME_NO_STORE,
-    PRIME_OBLIGATIONS, PRIME_OBLIGATIONS_OVERDUE, PRIME_OPERATOR_FILES, PRIME_SEAT_IN_FORCE,
-    PRIME_SEAT_UNREADABLE,
+    PRIME_OBLIGATIONS, PRIME_OBLIGATIONS_OVERDUE, PRIME_OPERATOR_FILES, PRIME_QUESTIONS,
+    PRIME_SEAT_IN_FORCE, PRIME_SEAT_UNREADABLE,
 };
 use rigger_domain::obligations;
 use rigger_domain::prompt_surface::{fill, INSTRUCTIONS_HEADING};
 
-/// The count line `rigger prime` prints first outside a run: [`NOTHING_OWED`] when `open` is 0,
-/// else [`PRIME_OBLIGATIONS`] over `open`, whose `{overdue}` is [`PRIME_OBLIGATIONS_OVERDUE`] over
-/// `overdue` when an age bound is declared (`Some`), and nothing when none is (`None`).
-fn owed_line(open: usize, overdue: Option<usize>) -> String {
-    if open == 0 {
+/// The count line `rigger prime` prints first outside a run: [`NOTHING_OWED`] when `open` and
+/// `questions` are 0, else [`PRIME_OBLIGATIONS`] over `open`, whose `{overdue}` is
+/// [`PRIME_OBLIGATIONS_OVERDUE`] over `overdue` when an age bound is declared (`Some`), and nothing
+/// when none is (`None`), and whose `{questions}` is [`PRIME_QUESTIONS`] over `questions` when one
+/// is open.
+fn owed_line(open: usize, overdue: Option<usize>, questions: usize) -> String {
+    if open == 0 && questions == 0 {
         return NOTHING_OWED.to_string();
     }
     let overdue = overdue.map_or_else(String::new, |k| {
         fill(PRIME_OBLIGATIONS_OVERDUE, &[("k", &k.to_string())])
     });
+    let questions = match questions {
+        0 => String::new(),
+        q => fill(PRIME_QUESTIONS, &[("q", &q.to_string())]),
+    };
     fill(
         PRIME_OBLIGATIONS,
-        &[("n", &open.to_string()), ("overdue", &overdue)],
+        &[
+            ("n", &open.to_string()),
+            ("overdue", &overdue),
+            ("questions", &questions),
+        ],
     )
 }
 
@@ -144,7 +155,8 @@ fn decisions_block(shown: Option<&[PeerDecision]>) -> String {
 /// a seat directory or a seat file it cannot read prints its error line and prime goes on. Its
 /// first line there is [`owed_line`]: the obligations [`obligations::open`] folds over the same
 /// typed read of every decision, each judged overdue by [`obligations::overdue`] against the
-/// bound [`super::workflow_defaults`] reads, a workflow it cannot read counting as no bound; with
+/// bound [`super::workflow_defaults`] reads, a workflow it cannot read counting as no bound, and
+/// the questions [`rigger_domain::questions::open`] folds over that read, none judged overdue; with
 /// no store it is [`owed_line`] over none open, [`NOTHING_OWED`]. The seat block follows the
 /// in-force line.
 pub(crate) fn cmd_prime(args: &[String]) -> Res {
@@ -186,7 +198,7 @@ pub(crate) fn cmd_prime(args: &[String]) -> Res {
         ))
     });
     if outside_a_run {
-        let (open, overdue) = read.as_ref().map_or((0, None), |(loc, decisions)| {
+        let (open, overdue, questions) = read.as_ref().map_or((0, None, 0), |(loc, decisions)| {
             let bound = obligations::bound(&super::workflow_defaults(loc).0);
             let open = obligations::open(decisions, std::time::SystemTime::now());
             let overdue = bound.map(|_| {
@@ -194,9 +206,10 @@ pub(crate) fn cmd_prime(args: &[String]) -> Res {
                     .filter(|o| obligations::overdue(o.age, bound))
                     .count()
             });
-            (open.len(), overdue)
+            let questions = rigger_domain::questions::open(decisions).len();
+            (open.len(), overdue, questions)
         });
-        println!("{}", owed_line(open, overdue));
+        println!("{}", owed_line(open, overdue, questions));
     }
     println!("{in_force}");
     if let Some(seat) = &seat {

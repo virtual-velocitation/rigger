@@ -3831,9 +3831,11 @@ fn ci_probe_from_check_runs(sha: &str, body: &str) -> watch::CiProbe {
 /// [`watch_poll`] over an already-opened run store: every store input [`watch::detect`] needs
 /// comes from ONE read of the run stream ([`runscope::read::read_run`], spec 101), so a poll costs
 /// the run's own events plus the carried-over knowledge, never the project's history. The current
-/// run's slice ([`runscope::read::current_of`]) feeds every signal but the overdue obligation, and
-/// the open obligations ([`rigger::obligations::open`]) fold over the whole read at the poll's
-/// `now`, against the age bound [`workflow_defaults`] reads (none over an unreadable workflow).
+/// run's slice ([`runscope::read::current_of`]) feeds every signal but the overdue obligation and
+/// the open question. The open obligations ([`rigger::obligations::open`]) fold over the whole read
+/// at the poll's `now`, against the age bound [`workflow_defaults`] reads (none over an unreadable
+/// workflow), and so do the open questions about the run's spec
+/// ([`rigger::questions::open_about_run`]), against no bound.
 /// Its one take of the step lock reads the driver's record left in the lock and stats the
 /// relaunched driver's output file ([`relaunch::relaunched_driver_output`]) before it drops.
 fn watch_poll_over(
@@ -3845,6 +3847,8 @@ fn watch_poll_over(
 
     let read = runscope::read::read_run(run_store, conductor::STREAM)?;
     let obligations = rigger::obligations::open(&read, now);
+    let questions =
+        rigger::questions::open_about_run(&read, Path::new(&loc.repo_root())).unwrap_or_default();
     let (run_events, run_id) = runscope::read::current_of(&read);
     let last_event_at = run_events.last().map(|e| e.recorded_at);
     // When THIS run began - its own leading `RunStarted`'s `recorded_at` (`current_run`
@@ -4051,6 +4055,7 @@ fn watch_poll_over(
         ci,
         obligations: &obligations,
         obligation_age_bound,
+        questions: &questions,
     };
     Ok(watch::detect(&inputs))
 }
@@ -6252,6 +6257,7 @@ fn docs_context() -> rigger::docs::DocsContext {
         ]
         .map(fact),
         obligation_signal: fact(watch::Signal::ObligationOverdue),
+        question_signal: fact(watch::Signal::QuestionOpen),
         watch_poll_interval_secs: watch::DEFAULT_INTERVAL_SECS,
         reject_recurrence_diagnose_threshold: blocker::REJECT_RECURRENCE_DIAGNOSE_THRESHOLD,
         // Spec 92, criterion 4 (IN EVERY SESSION'S HAND): the discipline docs' "Looking
@@ -7814,8 +7820,7 @@ mod tests {
             &[],
             &HashMap::new(),
             max_retries,
-            RUN_BRANCH,
-            DEFAULT_BASE_REF,
+            dash::Release::unasked(RUN_BRANCH, DEFAULT_BASE_REF),
         )
         .unwrap();
         let dash_lines: Vec<String> = state.blockers.iter().map(|b| b.line.clone()).collect();

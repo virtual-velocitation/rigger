@@ -8,7 +8,8 @@
 //! declared age bound (spec 138).
 //! "Covers every signal the watch skill names" (spec 69, Done-when) is a superset
 //! relation, not equality - each is the automation's own addition, not a look-signal a
-//! human is asked to check by hand.
+//! human is asked to check by hand. Beside them it raises each question open about the run's
+//! spec (spec 201), which is no fault of the run.
 //!
 //! Everything here is PURE over already-gathered inputs ([`detect`] takes a
 //! [`WatchInputs`] built from data the caller already read) so it is unit-testable
@@ -16,8 +17,8 @@
 //! driver - exactly the process that may be dead (spec 69: "it must work with the
 //! driver dead"). The composition root (`src/cli/observe.rs::cmd_watch`, through
 //! `watch_poll`) does the I/O: one read of the run stream, whose current run's slice feeds
-//! every store input but the open obligations (store integrity included) and whose whole read
-//! the open obligations fold over, the age bound the workflow's `defaults:` declares, the step
+//! every store input but the open obligations and questions (store integrity included) and whose
+//! whole read those two fold over, the age bound the workflow's `defaults:` declares, the step
 //! lock and, inside its one take, the driver's record left in it and the size of the relaunched
 //! driver's output file, liveness-marker ages, the dash probe and the run tip's CI - then hands the
 //! resolved facts in here.
@@ -36,7 +37,7 @@ use serde::Deserialize;
 
 use crate::eventstore::{Event, Position, Revision, NO_STREAM};
 use crate::spawn::SpawnEvent;
-use crate::{blocker, hold_probe, ledger, obligations, prompt_surface, spawn};
+use crate::{blocker, hold_probe, ledger, obligations, prompt_surface, questions, spawn};
 
 /// The doc location a STORE INTEGRITY anomaly names for the documented repair
 /// procedure (spec 71: "repair stays a documented operator procedure, not a
@@ -161,7 +162,7 @@ pub const DEFAULT_INTERVAL_SECS: u64 = 180;
 /// signals are named BY THE SAME STRING `rigger-watch-a-run` uses (see [`Signal::name`]);
 /// [`Signal::SpecDefect`], the two holds, [`Signal::StoreIntegrity`], [`Signal::CiRed`] and
 /// [`Signal::ObligationOverdue`] are the automation's own additions beyond the skill's
-/// five-signal human skim (module doc).
+/// five-signal human skim (module doc), and [`Signal::QuestionOpen`] is no fault at all.
 /// Declared in the spec's own listed order, a stopped gate directly after the escalated
 /// blockers as the attention wire ranks it, so a derived [`Ord`] sorts anomalies in that order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -187,6 +188,8 @@ pub enum Signal {
     /// An open obligation older than the age bound `defaults.obligation_age_bound` declares
     /// (spec 138, [`obligations::overdue`]), one anomaly per obligation.
     ObligationOverdue,
+    /// A question open about the run's spec (spec 201), one anomaly per question, however old.
+    QuestionOpen,
 }
 
 /// The five signal names, in Design order, verbatim against `rigger-watch-a-run`'s
@@ -217,6 +220,7 @@ impl Signal {
             Signal::StoreIntegrity => "store integrity",
             Signal::CiRed => "ci checks",
             Signal::ObligationOverdue => prompt_surface::OBLIGATION_OVERDUE_SIGNAL,
+            Signal::QuestionOpen => prompt_surface::QUESTION_OPEN_SIGNAL,
         }
     }
 
@@ -229,7 +233,7 @@ impl Signal {
     /// escalation skill; store integrity names the documented repair reference (spec 71),
     /// since it has no skill of its own; a red CI check names its directive, read the
     /// failed logs and fix at root; an overdue obligation names its directive, do what it
-    /// owes and supersede it (spec 138).
+    /// owes and supersede it (spec 138); an open question names its own, read it (spec 201).
     pub fn response(&self) -> &'static str {
         match self {
             Signal::Escalated => "rigger-handle-an-escalation",
@@ -249,13 +253,14 @@ impl Signal {
                  next landing"
             }
             Signal::ObligationOverdue => prompt_surface::OBLIGATION_OVERDUE_RESPONSE,
+            Signal::QuestionOpen => prompt_surface::QUESTION_OPEN_RESPONSE,
         }
     }
 }
 
 /// One printed anomaly line's content: the [`Signal`], the SUBJECT it is about (a
-/// unit id, a spawn id, a stream name, an obligation id, or a fixed label for a run-level
-/// condition),
+/// unit id, a spawn id, a stream name, an obligation id, a question id, or a fixed label for a
+/// run-level condition),
 /// a numeric MAGNITUDE driving dedup, where a changed magnitude prints again (a streak or result
 /// count; `0` for a signal with no natural magnitude, and one signal's lines may carry different
 /// magnitudes, as the dead driver's do, so a switch between two lines of different magnitudes
@@ -357,18 +362,19 @@ pub enum CiProbe {
 }
 
 /// Everything [`detect`] needs, already gathered by the caller (store, process
-/// table, and status - never the driver). Every signal but [`Signal::ObligationOverdue`]
-/// reads ONE event slice: this project's CURRENT RUN (mirroring `rigger status`'s own scope),
-/// so a poll costs the run's own events and never the project's history (spec 101); that one
-/// reads the open obligations the caller folded over the same read of the run stream (spec
-/// 138), since an obligation outlives the run that opened it. Store integrity is
+/// table, and status - never the driver). Every signal but [`Signal::ObligationOverdue`] and
+/// [`Signal::QuestionOpen`] reads ONE event slice: this project's CURRENT RUN (mirroring `rigger
+/// status`'s own scope), so a poll costs the run's own events and never the project's history
+/// (spec 101); those two read what the caller folded over the same read of the run stream, the
+/// open obligations (spec 138) and the open questions about the run's spec (spec 201), since each
+/// outlives the run that recorded it. Store integrity is
 /// therefore judged over the run too: a row a stale writer reissued INTO the run is
 /// reported, while a disorder anywhere else in the log is `rigger validate`'s
 /// whole-store order-signature detector's to report (spec 71), not a poll's.
 pub struct WatchInputs<'a> {
     /// This project's current run's event slice (`conductor::STREAM`, run-scoped), in
-    /// position order - the input of every signal but [`Signal::ObligationOverdue`], store
-    /// integrity included.
+    /// position order - the input of every signal but [`Signal::ObligationOverdue`] and
+    /// [`Signal::QuestionOpen`], store integrity included.
     pub run_events: &'a [Event],
     /// The moment the caller gathered these inputs.
     pub now: SystemTime,
@@ -448,6 +454,9 @@ pub struct WatchInputs<'a> {
     /// The age bound `defaults.obligation_age_bound` declares ([`obligations::bound`]), or
     /// `None` when none is declared or the workflow is unreadable: no obligation is overdue.
     pub obligation_age_bound: Option<Duration>,
+    /// The open questions about the run's spec ([`questions::open_about_run`]), none for a run
+    /// with no spec.
+    pub questions: &'a [questions::Asked],
 }
 
 #[derive(Deserialize)]
@@ -737,6 +746,15 @@ pub fn detect(inputs: &WatchInputs) -> Vec<Anomaly> {
             });
         }
     }
+
+    // Signal 9 (beyond the skill's five): each open question about the run's spec, raised whether
+    // or not a run is live and never as overdue (spec 201).
+    out.extend(inputs.questions.iter().map(|q| Anomaly {
+        signal: Signal::QuestionOpen,
+        subject: q.id.clone(),
+        magnitude: 0,
+        detail: questions::one_line(q),
+    }));
 
     out.sort_by_key(|a| (a.signal, a.subject.clone()));
     out

@@ -298,13 +298,12 @@ fn status_over(
 ) -> Res {
     let now = std::time::SystemTime::now();
 
-    // The current run's slice of the run stream, and its id.
-    let (run_slice, run_id) = over_the_run_store_at(loc, selection, |run_store| {
-        Ok(runscope::read::read_current_run(
-            run_store,
-            conductor::STREAM,
-        )?)
+    // One read of the run stream: the current run's slice of it with its id, and beside them every
+    // run's decisions, which the open questions about the run's spec fold over.
+    let read = over_the_run_store_at(loc, selection, |run_store| {
+        Ok(runscope::read::read_run(run_store, conductor::STREAM)?)
     })?;
+    let (run_slice, run_id) = runscope::read::current_of(&read);
     let run_events = run_slice.as_slice();
 
     // Spec 94, criterion 5: `--line` needs only the run's event slice and the configured
@@ -392,17 +391,19 @@ fn status_over(
 
     // The ready-to-release handoff (spec 38, criterion 3): surfaced on this status surface
     // when the run is DONE (every unit integrated, no failed deferred gate), naming the run
-    // branch, the release-target base, the integrated-unit count, and the PR command. Empty
-    // for a run that is not done, so an unfinished run surfaces NO release-ready signal. The
-    // base is the one PERSISTED on this run's RunStarted, so status names the SAME base the run
-    // anchored on - `rigger status` runs without the run's `--base` flag on its argv and so
-    // cannot re-resolve it. A run predating base persistence (or with no repo) carries none, so
-    // fall back to the `RIGGER_BASE` env / load-bearing default. A done run has no live spawns,
-    // so this must also print in the no-agents-in-flight branch below, never only in the
-    // agents-in-flight path.
+    // branch, the release-target base, the integrated-unit count, the PR command, and the open
+    // questions about the run's spec. Empty for a run that is not done, so an unfinished run
+    // surfaces NO release-ready signal. The base is the one PERSISTED on this run's RunStarted, so
+    // status names the SAME base the run anchored on - `rigger status` runs without the run's
+    // `--base` flag on its argv and so cannot re-resolve it. A run predating base persistence (or
+    // with no repo) carries none, so fall back to the `RIGGER_BASE` env / load-bearing default. A
+    // done run has no live spawns, so this must also print in the no-agents-in-flight branch below,
+    // never only in the agents-in-flight path.
     let release_base = runscope::current_run_base(run_events)
         .unwrap_or_else(|| resolve_run_base(None, std::env::var("RIGGER_BASE").ok().as_deref()).0);
-    let release_lines = release_ready_lines(run_events, RUN_BRANCH, &release_base);
+    let release_lines = release_ready_lines(run_events, RUN_BRANCH, &release_base, || {
+        rigger::questions::open_about_run(&read, Path::new(&loc.repo_root()))
+    });
 
     // WHAT A PERSON SEES (spec 105): a held run's status opens with its HELD line, ahead of
     // every other line, so the hold is the first thing an operator reads.
@@ -524,15 +525,20 @@ pub(crate) fn held_line(
 
 /// The ready-to-release handoff lines `rigger status` prints (spec 38, criterion 3): empty
 /// for any run that is NOT done, else the summary naming the run branch, the release-target
-/// base, the integrated-unit count, and the exact PR command. Pure over the run's event
-/// slice plus the resolved run branch/base, so it is unit-testable without a store and
-/// renders identically wherever it is surfaced - the single authority is
+/// base, the integrated-unit count, the exact PR command, and the open `questions` about the run's
+/// spec. Pure over the run's event slice plus the resolved run branch/base, so it is unit-testable
+/// without a store and renders identically wherever it is surfaced - the single authority is
 /// [`ledger::RunState::release_ready`] + [`ledger::ReleaseReady::lines`], never a second
 /// derivation. A projection hiccup yields no lines rather than failing the status read.
-fn release_ready_lines(run_events: &[Event], run_branch: &str, base: &str) -> Vec<String> {
+fn release_ready_lines(
+    run_events: &[Event],
+    run_branch: &str,
+    base: &str,
+    questions: impl FnOnce() -> Option<Vec<rigger::questions::Asked>>,
+) -> Vec<String> {
     ledger::project(run_events)
         .ok()
-        .and_then(|rs| rs.release_ready(run_branch, base))
+        .and_then(|rs| rs.release_ready(run_branch, base, questions))
         .map(|rr| rr.lines())
         .unwrap_or_default()
 }
@@ -655,13 +661,15 @@ pub(crate) fn cmd_peers(args: &[String]) -> Res {
 }
 
 /// `rigger owed` (spec 138): each obligation open on this project's log, oldest first, through
-/// [`obligations::line`], or [`NOTHING_OWED`], then the age bound line: [`OWED_BOUND`] with
-/// `defaults.obligation_age_bound` declared, [`OWED_NO_BOUND`] with none, and over a workflow
-/// store resolution reads and [`workflow_defaults`] cannot, [`OWED_BOUND_UNREADABLE`] naming that
-/// read's error, with nothing marked overdue. With no store it prints [`NOTHING_OWED`] alone; a
-/// workflow store resolution cannot read (YAML that does not parse, a file that cannot be opened)
-/// fails there, naming that refusal and printing nothing. The open obligations
-/// are [`obligations::open`] over one [`rigger::run::read::read_run`] of the store
+/// [`obligations::line`], then each open question about a spec (spec 201), in the order they were
+/// asked and never marked overdue, through [`rigger::questions::owed_line`], or [`NOTHING_OWED`]
+/// with neither open, then the age bound line: [`OWED_BOUND`] with `defaults.obligation_age_bound`
+/// declared, [`OWED_NO_BOUND`] with none, and over a workflow store resolution reads and
+/// [`workflow_defaults`] cannot, [`OWED_BOUND_UNREADABLE`] naming that read's error, with nothing
+/// marked overdue. With no store it prints [`NOTHING_OWED`] alone; a workflow store resolution
+/// cannot read (YAML that does not parse, a file that cannot be opened) fails there, naming that
+/// refusal and printing nothing. The open obligations are [`obligations::open`], and the open
+/// questions [`rigger::questions::open`], over one [`rigger::run::read::read_run`] of the store
 /// [`store_if_any`] resolves, at the clock's now. It reads no argument, appends nothing and takes
 /// no lock.
 pub(crate) fn cmd_owed() -> Res {
@@ -674,12 +682,17 @@ pub(crate) fn cmd_owed() -> Res {
     })?;
     let (defaults, unreadable) = workflow_defaults(&loc);
     let bound = obligations::bound(&defaults);
-    let open = obligations::open(&events, SystemTime::now());
-    if open.is_empty() {
+    let now = SystemTime::now();
+    let open = obligations::open(&events, now);
+    let questions = rigger::questions::open(&events);
+    if open.is_empty() && questions.is_empty() {
         println!("{NOTHING_OWED}");
     }
     for obligation in &open {
         println!("{}", obligations::line(obligation, bound));
+    }
+    for question in &questions {
+        println!("{}", rigger::questions::owed_line(question, now));
     }
     let bound_line = match (unreadable, bound) {
         (Some(error), _) => fill(OWED_BOUND_UNREADABLE, &[("error", &error.to_string())]),
@@ -980,7 +993,7 @@ mod tests {
                 br#"{"id":"u1","commit":"abc"}"#.to_vec(),
             ),
         ];
-        let lines = release_ready_lines(&done, RUN_BRANCH, DEFAULT_BASE_REF);
+        let lines = release_ready_lines(&done, RUN_BRANCH, DEFAULT_BASE_REF, || None);
         assert!(
             !lines.is_empty(),
             "a done run surfaces the release-ready handoff"
@@ -1018,7 +1031,7 @@ mod tests {
             Event::new(ledger::TYPE_UNIT_STARTED, br#"{"id":"u2"}"#.to_vec()),
         ];
         assert!(
-            release_ready_lines(&running, RUN_BRANCH, DEFAULT_BASE_REF).is_empty(),
+            release_ready_lines(&running, RUN_BRANCH, DEFAULT_BASE_REF, || None).is_empty(),
             "an unfinished run surfaces no release-ready signal"
         );
     }
@@ -1076,7 +1089,7 @@ mod tests {
         // actual base - not `main` - while the head (unaffected by base) is this run's
         // per-run-unique `pr/<run-short-id>` branch (no spec was seeded, so the head degrades
         // to the run-short-id alone).
-        let text = release_ready_lines(&events, RUN_BRANCH, &status_base).join("\n");
+        let text = release_ready_lines(&events, RUN_BRANCH, &status_base, || None).join("\n");
         assert!(
             text.contains("gh pr create --base release/2.0 --head pr/r1"),
             "the PR command targets the run's persisted base: {text}"

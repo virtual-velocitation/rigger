@@ -1555,12 +1555,20 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
     // the base PERSISTED on this run's RunStarted, so the end-of-run summary, `rigger status`,
     // and `rigger dash` all name the ONE base the run anchored on. A run started before base
     // persistence existed (or without a repo) carries none, so fall back to the base this
-    // start resolved.
-    let release_base = runscope::read::read_current_run(&store, conductor::STREAM)
-        .ok()
-        .and_then(|(events, _)| runscope::current_run_base(&events))
-        .unwrap_or(base);
-    print_run_state(&rs, deps.run_branch.as_deref(), &release_base);
+    // start resolved. The same read answers the open questions about the run's spec, from any run
+    // (spec 201); one that fails says so, since the handoff below then names none.
+    let read = runscope::read::read_run(&store, conductor::STREAM).unwrap_or_else(|e| {
+        stderr_line(&format!(
+            "rigger run: the run could not be read back, so no open question about its spec is \
+             named: {e}"
+        ));
+        Vec::new()
+    });
+    let release_base = runscope::current_run_base(&read).unwrap_or(base);
+    let project = loc.repo_root();
+    print_run_state(&rs, deps.run_branch.as_deref(), &release_base, || {
+        rigger::questions::open_about_run(&read, Path::new(&project))
+    });
     if let Some(line) = halted_line(&rs) {
         println!("{line}");
     }
@@ -2489,7 +2497,12 @@ fn fold_recorded_result(
     }
 }
 
-fn print_run_state(rs: &RunState, run_branch: Option<&str>, base: &str) {
+fn print_run_state(
+    rs: &RunState,
+    run_branch: Option<&str>,
+    base: &str,
+    questions: impl FnOnce() -> Option<Vec<rigger::questions::Asked>>,
+) {
     println!("run state:");
     for (name, u) in &rs.units {
         println!("  {:<20} {}", name, u.status.as_str());
@@ -2500,11 +2513,12 @@ fn print_run_state(rs: &RunState, run_branch: Option<&str>, base: &str) {
         println!("incomplete: not every unit integrated");
     }
     // The ready-to-release handoff (spec 38, criterion 3): on a DONE run, surface the run
-    // branch, the release-target base, the integrated-unit count, and the exact PR command
-    // the human runs to open the release PR - the same one-authority render `rigger status`
-    // shows. The loop STOPS here: it surfaces the handoff, it never merges to the base. A run
-    // with no repository has no run branch (`None`), so it has nothing to hand over.
-    if let Some(rr) = run_branch.and_then(|branch| rs.release_ready(branch, base)) {
+    // branch, the release-target base, the integrated-unit count, the exact PR command
+    // the human runs to open the release PR, and the open `questions` about its spec - the same
+    // one-authority render `rigger status` shows. The loop STOPS here: it surfaces the handoff, it
+    // never merges to the base. A run with no repository has no run branch (`None`), so it has
+    // nothing to hand over.
+    if let Some(rr) = run_branch.and_then(|branch| rs.release_ready(branch, base, questions)) {
         for line in rr.lines() {
             println!("{line}");
         }

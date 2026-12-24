@@ -858,10 +858,38 @@ pub fn should_reap_singleton(
 }
 
 /// What the dash's data provider yields per request: the run's events, this run's progress
-/// reports (spec 14), and each in-flight spawn's liveness-marker age. The run's context subgraph
-/// is no part of it: only `/api/state` draws one, through its own provider. Factored into a `type`
-/// so the provider signature stays readable across the server, its callers, and the tests.
-pub type DashInputs = (Vec<Event>, Vec<Event>, HashMap<String, u64>);
+/// reports (spec 14), each in-flight spawn's liveness-marker age, and the open questions about the
+/// run's spec ([`OpenQuestions`]). The run's context subgraph is no part of it: only `/api/state`
+/// draws one, through its own provider. Factored into a `type` so the provider signature stays
+/// readable across the server, its callers, and the tests.
+pub type DashInputs = (Vec<Event>, Vec<Event>, HashMap<String, u64>, OpenQuestions);
+
+/// The questions open about the run's spec, whichever run asked them, `None` for a run with no
+/// spec (spec 201). They fold over every run's decisions, which no other view of the dash reads,
+/// so they are answered only when called, by a run ready to merge
+/// ([`ledger::RunState::release_ready`]), and never by a poll of an unfinished one.
+pub type OpenQuestions = Box<dyn FnOnce() -> Option<Vec<rigger_domain::questions::Asked>>>;
+
+/// What the ready-to-release handoff of a done run says beyond the run's own events (spec 38,
+/// criterion 3): the run branch, the serving command's fallback release-target base, and the open
+/// questions about the run's spec.
+pub struct Release<'a> {
+    pub run_branch: &'a str,
+    pub base: &'a str,
+    pub questions: OpenQuestions,
+}
+
+impl<'a> Release<'a> {
+    /// A release over a run read with no log of the questions beside it, which says nothing of
+    /// them.
+    pub fn unasked(run_branch: &'a str, base: &'a str) -> Release<'a> {
+        Release {
+            run_branch,
+            base,
+            questions: Box::new(|| None),
+        }
+    }
+}
 
 /// One row of the dash's LANDING view (spec 50, criterion 3): a registered rigger instance the
 /// operator can ATTACH to. It is the presentation projection of a [`crate::registry::Instance`],
@@ -1316,8 +1344,8 @@ pub struct ConsoleSnapshotView {
 /// `configured_max_retries` is `defaults.max_retries` (the caller's config, unresolved): the
 /// `#n/max` bound a `reject-recurrence` current-blocker line names when the unit's failure
 /// carries no stamped bound (one an older binary wrote); every failure the conductor records
-/// carries the bound it escalates that unit at, which the line names. `run_branch`/`base` name the release target for the
-/// ready-to-release handoff (spec 38, criterion 3), threaded from the serving command.
+/// carries the bound it escalates that unit at, which the line names. `release` is what the
+/// ready-to-release handoff names (spec 38, criterion 3), threaded from the serving command.
 #[allow(clippy::too_many_arguments)]
 pub fn build_state(
     events: &[Event],
@@ -1327,18 +1355,18 @@ pub fn build_state(
     progress_events: &[Event],
     liveness_ages: &HashMap<String, u64>,
     configured_max_retries: u32,
-    run_branch: &str,
-    base: &str,
+    release: Release<'_>,
 ) -> Result<StateView, serde_json::Error> {
     let run = ledger::project(events)?;
     // The ready-to-release handoff (spec 38, criterion 3): `Some` only on a done run, from the
     // SAME authority `rigger status` reads, so the two surfaces cannot drift. The release-target
     // base is the one PERSISTED on this run's RunStarted (read from the same `events`), so the
     // dash names the base the run actually anchored on - the auto-started dash inherits only the
-    // environment and so cannot see the run's `--base` flag. `base` (the serving command's
+    // environment and so cannot see the run's `--base` flag. `release.base` (the serving command's
     // env/default resolution) is the fallback for a run started before base persistence existed.
-    let effective_base = crate::run::current_run_base(events).unwrap_or_else(|| base.to_string());
-    let release_ready = run.release_ready(run_branch, &effective_base);
+    let effective_base =
+        crate::run::current_run_base(events).unwrap_or_else(|| release.base.to_string());
+    let release_ready = run.release_ready(release.run_branch, &effective_base, release.questions);
     let m = metrics::project(events);
     let step = spawn::step_result(events)?;
     // The live per-agent view, folded from the frontier + this run's progress + the marker
@@ -2854,8 +2882,7 @@ pub fn state_json(
     progress_events: &[Event],
     liveness_ages: &HashMap<String, u64>,
     configured_max_retries: u32,
-    run_branch: &str,
-    base: &str,
+    release: Release<'_>,
 ) -> Result<String, serde_json::Error> {
     serde_json::to_string(&build_state(
         events,
@@ -2865,8 +2892,7 @@ pub fn state_json(
         progress_events,
         liveness_ages,
         configured_max_retries,
-        run_branch,
-        base,
+        release,
     )?)
 }
 
@@ -2973,8 +2999,7 @@ pub fn render_export(
     progress_events: &[Event],
     liveness_ages: &HashMap<String, u64>,
     configured_max_retries: u32,
-    run_branch: &str,
-    base: &str,
+    release: Release<'_>,
 ) -> Result<String, serde_json::Error> {
     let json = serde_json::to_string(&build_state(
         events,
@@ -2984,8 +3009,7 @@ pub fn render_export(
         progress_events,
         liveness_ages,
         configured_max_retries,
-        run_branch,
-        base,
+        release,
     )?)?;
     Ok(PAGE_TEMPLATE.replace(STATE_PLACEHOLDER, &escape_for_script(&json)))
 }
@@ -3138,7 +3162,8 @@ impl Response {
 /// is a `405`, which is the structural guarantee that the dash exposes NO mutating
 /// endpoint. Pure over the projected inputs, so it is unit-testable without a socket.
 /// `run_branch`/`base` name the release target for the ready-to-release handoff (spec 38,
-/// criterion 3) the `/api/state` body carries on a done run.
+/// criterion 3) the `/api/state` body carries on a done run, which says nothing of questions here:
+/// the server answers them beside its events ([`DashInputs`]).
 #[allow(clippy::too_many_arguments)]
 pub fn route(
     method: &str,
@@ -3163,8 +3188,7 @@ pub fn route(
         progress_events,
         liveness_ages,
         configured_max_retries,
-        run_branch,
-        base,
+        Release::unasked(run_branch, base),
         instances,
     )
 }
@@ -3300,8 +3324,7 @@ fn route_hiding(
     progress_events: &[Event],
     liveness_ages: &HashMap<String, u64>,
     configured_max_retries: u32,
-    run_branch: &str,
-    base: &str,
+    release: Release<'_>,
     instances: &[InstanceView],
 ) -> Response {
     if method != "GET" {
@@ -3337,7 +3360,7 @@ fn route_hiding(
         // identity, the console-event feed, progress lines, liveness ages, and the
         // definition names this run's events actually recorded. See `console_snapshot_json`.
         "/api/console/snapshot" => {
-            match console_snapshot_json(events, progress_events, liveness_ages, base) {
+            match console_snapshot_json(events, progress_events, liveness_ages, release.base) {
                 Ok(body) => Response::rendered(200, JSON_CONTENT_TYPE, body),
                 Err(e) => Response::text(500, &format!("dash: console snapshot failed: {e}")),
             }
@@ -3352,8 +3375,7 @@ fn route_hiding(
                 progress_events,
                 liveness_ages,
                 configured_max_retries,
-                run_branch,
-                base,
+                release,
             ) {
                 Ok(body) => Response::rendered(200, JSON_CONTENT_TYPE, body),
                 Err(e) => Response::text(500, &format!("dash: state projection failed: {e}")),
@@ -3946,7 +3968,7 @@ where
                     answer
                 } else {
                     match provider(instance) {
-                        Ok((events, progress, liveness)) => {
+                        Ok((events, progress, liveness, questions)) => {
                             // Only the run snapshot draws the run-seeded graph, and states what
                             // that read describes in its body, beside the decisions it draws;
                             // every other `/api/*` path answers from the run inputs alone.
@@ -3966,8 +3988,11 @@ where
                                 &progress,
                                 &liveness,
                                 configured_max_retries,
-                                run_branch,
-                                base,
+                                Release {
+                                    run_branch,
+                                    base,
+                                    questions,
+                                },
                                 &[],
                             );
                             drawn = read.graph;
@@ -4123,7 +4148,7 @@ fn serve_console_stream<F>(
     // from the fresh head - rather than replaying a position the store can never serve
     // again.
     if since > 0 {
-        if let Ok((events, _, _)) = provider(instance) {
+        if let Ok((events, ..)) = provider(instance) {
             if let Some(floor) = events.iter().map(|e| e.position).min() {
                 if since < floor {
                     write_retained_window_gone(&mut stream, since, floor);
@@ -4158,7 +4183,7 @@ fn serve_console_stream<F>(
     let mut last_heartbeat = Instant::now();
 
     loop {
-        if let Ok((events, progress_events, liveness_ages)) = provider(instance) {
+        if let Ok((events, progress_events, liveness_ages, _)) = provider(instance) {
             let mut new_events: Vec<&Event> = events
                 .iter()
                 .filter(|e| is_console_event(e) && e.position > last_event)
@@ -4861,7 +4886,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let port = addr.port();
         let provider = |_instance: Option<&str>| -> Result<DashInputs, String> {
-            Ok((Vec::new(), Vec::new(), HashMap::new()))
+            Ok((Vec::new(), Vec::new(), HashMap::new(), Box::new(|| None)))
         };
         let graph_provider = |_instance: Option<&str>, _tests: Tests, _: f64| Graph::default();
         let instances_provider = Vec::new;
@@ -7404,8 +7429,7 @@ mod tests {
             &progress_events,
             &liveness,
             3,
-            "rigger-run",
-            "origin/main",
+            Release::unasked("rigger-run", "origin/main"),
         )
         .unwrap();
         assert_eq!(
@@ -7427,8 +7451,7 @@ mod tests {
             &progress_events,
             &liveness,
             3,
-            "rigger-run",
-            "origin/main",
+            Release::unasked("rigger-run", "origin/main"),
         )
         .unwrap();
         assert!(
@@ -7477,8 +7500,7 @@ mod tests {
             &progress_events,
             &liveness,
             3,
-            "rigger-run",
-            "origin/main",
+            Release::unasked("rigger-run", "origin/main"),
         )
         .unwrap();
         assert_eq!(
@@ -7498,8 +7520,7 @@ mod tests {
             &progress_events,
             &liveness,
             3,
-            "rigger-run",
-            "origin/main",
+            Release::unasked("rigger-run", "origin/main"),
         )
         .unwrap();
         assert!(
@@ -7591,8 +7612,7 @@ mod tests {
             &progress_events,
             &liveness,
             3,
-            "rigger-run",
-            "origin/main",
+            Release::unasked("rigger-run", "origin/main"),
         )
         .unwrap();
         let tree = &state.tree;
@@ -7694,8 +7714,7 @@ mod tests {
             &progress_events,
             &liveness,
             3,
-            "rigger-run",
-            "origin/main",
+            Release::unasked("rigger-run", "origin/main"),
         )
         .unwrap();
         assert!(
@@ -7798,8 +7817,7 @@ mod tests {
             &[],
             &HashMap::new(),
             3,
-            "rigger-run",
-            "origin/main",
+            Release::unasked("rigger-run", "origin/main"),
         )
         .unwrap();
         let unit = &state.tree[0].children[0];
@@ -7845,8 +7863,7 @@ mod tests {
             &[],
             &HashMap::new(),
             3,
-            "rigger-run",
-            "origin/main",
+            Release::unasked("rigger-run", "origin/main"),
         )
         .unwrap();
         assert_eq!(state.metrics.review_reject, m.review_reject);
@@ -7915,8 +7932,7 @@ mod tests {
             &[],
             &HashMap::new(),
             3,
-            "rigger-run",
-            "origin/main",
+            Release::unasked("rigger-run", "origin/main"),
         )
         .unwrap();
         assert!(
@@ -7954,8 +7970,7 @@ mod tests {
             &[],
             &HashMap::new(),
             3,
-            "rigger-run",
-            "origin/main",
+            Release::unasked("rigger-run", "origin/main"),
         )
         .unwrap();
 
@@ -8634,8 +8649,7 @@ mod tests {
                 &[],
                 &HashMap::new(),
                 3,
-                "run",
-                "base",
+                Release::unasked("run", "base"),
                 &[],
             );
             let json: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
@@ -10381,8 +10395,7 @@ mod tests {
             &[],
             &HashMap::new(),
             3,
-            "rigger-run",
-            "origin/main",
+            Release::unasked("rigger-run", "origin/main"),
         )
         .unwrap();
         assert_eq!(
@@ -10431,8 +10444,7 @@ mod tests {
             &[],
             &HashMap::new(),
             3,
-            "rigger-run",
-            "origin/main",
+            Release::unasked("rigger-run", "origin/main"),
         )
         .unwrap();
         assert!(state.run.units.is_empty());
@@ -10471,8 +10483,7 @@ mod tests {
             &[],
             &HashMap::new(),
             3,
-            "rigger-run",
-            "origin/main",
+            Release::unasked("rigger-run", "origin/main"),
         )
         .unwrap();
         let rr = state
@@ -10499,8 +10510,7 @@ mod tests {
             &[],
             &HashMap::new(),
             3,
-            "rigger-run",
-            "origin/main",
+            Release::unasked("rigger-run", "origin/main"),
         )
         .unwrap();
         assert!(
@@ -10527,8 +10537,7 @@ mod tests {
             &[],
             &HashMap::new(),
             3,
-            "rigger-run",
-            "origin/main",
+            Release::unasked("rigger-run", "origin/main"),
         )
         .unwrap();
         assert!(state.release_ready.is_none());
@@ -10539,8 +10548,7 @@ mod tests {
             &[],
             &HashMap::new(),
             3,
-            "rigger-run",
-            "origin/main",
+            Release::unasked("rigger-run", "origin/main"),
         )
         .unwrap();
         assert!(!body.contains("release_ready"), "{body}");
@@ -10580,8 +10588,7 @@ mod tests {
             &[],
             &HashMap::new(),
             3,
-            "rigger-run",
-            "origin/main",
+            Release::unasked("rigger-run", "origin/main"),
         )
         .unwrap();
         let rr = state
@@ -10679,7 +10686,7 @@ mod tests {
             let events = store
                 .read_stream(conductor::STREAM, 0, Direction::Forward)
                 .map_err(|e| e.to_string())?;
-            Ok((events, Vec::new(), HashMap::new()))
+            Ok((events, Vec::new(), HashMap::new(), Box::new(|| None)))
         };
 
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -10954,7 +10961,7 @@ mod tests {
             let calls_seen = Arc::new(Mutex::new(Vec::new()));
             let (g, c) = (Arc::clone(&graph_seen), Arc::clone(&calls_seen));
             let provider = |_: Option<&str>| -> Result<DashInputs, String> {
-                Ok((Vec::new(), Vec::new(), HashMap::new()))
+                Ok((Vec::new(), Vec::new(), HashMap::new(), Box::new(|| None)))
             };
             let graph_provider = move |_: Option<&str>, tests: Tests, _: f64| {
                 g.lock().unwrap().push(tests);
@@ -11059,7 +11066,7 @@ mod tests {
 
         let ask = |read: Option<GraphLabel>| -> (String, serde_json::Value) {
             let provider = Arc::new(|_: Option<&str>| -> Result<DashInputs, String> {
-                Ok((Vec::new(), Vec::new(), HashMap::new()))
+                Ok((Vec::new(), Vec::new(), HashMap::new(), Box::new(|| None)))
             });
             let state_graph = move |_: Option<&str>, _: &[Event]| GraphRead {
                 label: read.clone(),
@@ -11137,7 +11144,7 @@ mod tests {
 
         let ask = |target: &str, read: Option<GraphLabel>| -> String {
             let provider = Arc::new(|_: Option<&str>| -> Result<DashInputs, String> {
-                Ok((Vec::new(), Vec::new(), HashMap::new()))
+                Ok((Vec::new(), Vec::new(), HashMap::new(), Box::new(|| None)))
             });
             let whole = read.clone();
             // The read withheld `x` alone: a view counts the withheld hits of its own answer.
@@ -11300,7 +11307,7 @@ mod tests {
 
         // The polled provider: the cheap run-scoped inputs `/api/state` and `/api/events` ride.
         let provider = |_instance: Option<&str>| -> Result<DashInputs, String> {
-            Ok((Vec::new(), Vec::new(), HashMap::new()))
+            Ok((Vec::new(), Vec::new(), HashMap::new(), Box::new(|| None)))
         };
 
         // The SEPARATE whole-graph provider: it counts every consultation and yields a fixture
@@ -11437,7 +11444,7 @@ mod tests {
             let polled_by_provider = Arc::clone(&polled);
             let provider = Arc::new(move |_: Option<&str>| -> Result<DashInputs, String> {
                 polled_by_provider.fetch_add(1, Ordering::SeqCst);
-                Ok((Vec::new(), Vec::new(), HashMap::new()))
+                Ok((Vec::new(), Vec::new(), HashMap::new(), Box::new(|| None)))
             });
             let drawn = AtomicUsize::new(0);
             let state_graph = |_: Option<&str>, _: &[Event]| {
@@ -11512,7 +11519,7 @@ mod tests {
         let polled_by_provider = Arc::clone(&polled);
         let provider = Arc::new(move |_: Option<&str>| -> Result<DashInputs, String> {
             polled_by_provider.fetch_add(1, Ordering::SeqCst);
-            Ok((Vec::new(), Vec::new(), HashMap::new()))
+            Ok((Vec::new(), Vec::new(), HashMap::new(), Box::new(|| None)))
         });
         let drawn = AtomicUsize::new(0);
         let state_graph = |_: Option<&str>, _: &[Event]| {

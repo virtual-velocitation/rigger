@@ -68,6 +68,9 @@ pub struct DocsContext {
     /// 138), its name and response read from `crate::watch::Signal::ObligationOverdue` by the
     /// composition root like [`Self::watch_signals`]'.
     pub obligation_signal: WatchSignalFact,
+    /// The `rigger watch` signal a question open about the run's spec raises (spec 201), its name
+    /// and response read from `crate::watch::Signal::QuestionOpen` the same way.
+    pub question_signal: WatchSignalFact,
     /// The default `rigger watch` poll interval in seconds
     /// (`crate::watch::DEFAULT_INTERVAL_SECS`).
     pub watch_poll_interval_secs: u64,
@@ -1300,7 +1303,8 @@ fn render_handle_an_escalation_skill(ctx: &DocsContext) -> String {
 /// Render the `rigger-watch-a-run` skill (spec 69, criterion 1): the manual-look monitoring
 /// protocol for a launched run. The FIVE SIGNAL NAMES and each one's RESPONSE text are
 /// interpolated from `ctx.watch_signals`, the overdue-obligation signal's from
-/// `ctx.obligation_signal`, and the poll interval from `ctx.watch_poll_interval_secs` - all
+/// `ctx.obligation_signal`, the open-question signal's from `ctx.question_signal`, and the poll
+/// interval from `ctx.watch_poll_interval_secs` - all
 /// populated by the composition root straight from
 /// `crate::watch::Signal` (`name()`/`response()`) and `crate::watch::DEFAULT_INTERVAL_SECS`,
 /// the exact values `rigger watch` itself prints on an anomaly line (`src/watch.rs`) - so
@@ -1362,12 +1366,16 @@ fn render_watch_a_run_skill(ctx: &DocsContext) -> String {
                  who resolves it (you, the orchestrator, first; a person once your fix has not \
                  held) and its response. It also prints an `{}` line for every open obligation \
                  older than the age bound `.rigger/workflow.yml` declares in \
-                 `defaults.obligation_age_bound`, and its response: {}. The manual look \
+                 `defaults.obligation_age_bound`, and its response: {}. And it prints an `{}` \
+                 line for every question open about the run's spec, whatever run asked it, and \
+                 its response: {}. The manual look \
                  above is the FALLBACK for when nothing is armed, exercised at least once per \
                  remediation cycle even while `rigger watch` is running.\n",
                 ctx.watch_poll_interval_secs,
                 ctx.obligation_signal.name,
-                ctx.obligation_signal.response
+                ctx.obligation_signal.response,
+                ctx.question_signal.name,
+                ctx.question_signal.response
             ),
         ],
         "Do not make polling `git log` or `ps` by hand the PRIMARY view - a shell only shows \

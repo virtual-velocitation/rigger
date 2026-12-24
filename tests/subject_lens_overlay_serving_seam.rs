@@ -153,8 +153,7 @@ fn the_export_page_carries_the_c4_seam_and_degrades_its_live_only_affordance() {
         &[],
         &ages,
         3,
-        "rigger-run",
-        "origin/main",
+        dash::Release::unasked("rigger-run", "origin/main"),
     )
     .expect("render_export serializes a valid snapshot");
 

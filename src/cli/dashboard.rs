@@ -248,14 +248,20 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
         move |instance: Option<&str>| -> Result<dash::DashInputs, String> {
             match dash_resolve_attach(instance, registry_dir.as_deref()) {
                 DashAttach::Local => {
-                    let (events, run_id) =
-                        dash_read_run(&events_db, &identity).map_err(|e| e.to_string())?;
+                    let read = dash_read_run(&events_db, &identity).map_err(|e| e.to_string())?;
+                    let (events, run_id) = runscope::read::current_of(&read);
                     let progress = dash_read_progress(&progress_db, &identity, &run_id);
                     let liveness = dash_read_liveness(&events, &scratch_root, &run_id);
-                    Ok((events, progress, liveness))
+                    let questions = dash_open_questions(read, loc.repo_root());
+                    Ok((events, progress, liveness, questions))
                 }
                 DashAttach::Instance(inst) => Ok(dash_attach_inputs(&inst)),
-                DashAttach::Empty => Ok((Vec::new(), Vec::new(), std::collections::HashMap::new())),
+                DashAttach::Empty => Ok((
+                    Vec::new(),
+                    Vec::new(),
+                    std::collections::HashMap::new(),
+                    Box::new(|| None),
+                )),
             }
         }
     };
@@ -288,7 +294,7 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
     match export {
         Some(path) => {
             // An exported snapshot is always of the dash's own local project (no attach selector).
-            let (events, progress, liveness) =
+            let (events, progress, liveness, questions) =
                 provider(None).map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
             let graph = state_graph_provider(None, &events);
             let html = dash::render_export(
@@ -297,8 +303,11 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
                 &progress,
                 &liveness,
                 max_retries,
-                RUN_BRANCH,
-                &release_base,
+                dash::Release {
+                    run_branch: RUN_BRANCH,
+                    base: &release_base,
+                    questions,
+                },
             )?;
             std::fs::write(&path, html)?;
             println!("wrote dash snapshot to {path}");
@@ -536,14 +545,21 @@ fn exit_once_stdin_closes() {
     std::process::exit(0);
 }
 
-/// Read this project's CURRENT-run events and run id from `events_db` under `identity` through
-/// the one-shot read of the run ([`runscope::read::read_current_run`], spec 101). An absent db is an empty run
-/// and NO file is created (the guard precedes [`Store::open`], which would otherwise fabricate
-/// one).
+/// The open questions about the spec of `read`'s current run, for the dash's one place that says a
+/// run is ready to merge (spec 201): `read` is the whole one-shot read of a project's run stream,
+/// every run's decisions included, and `root` that project's root.
+fn dash_open_questions(read: Vec<Event>, root: String) -> dash::OpenQuestions {
+    Box::new(move || rigger::questions::open_about_run(&read, Path::new(&root)))
+}
+
+/// Read this project's run from `events_db` under `identity` through the one-shot read of the run
+/// ([`runscope::read::read_run`], spec 101), every earlier run's decisions included. An absent db
+/// is an empty run and NO file is created (the guard precedes [`Store::open`], which would
+/// otherwise fabricate one).
 fn dash_read_run(
     events_db: &str,
     identity: &str,
-) -> Result<(Vec<Event>, String), Box<dyn std::error::Error>> {
+) -> Result<Vec<Event>, Box<dyn std::error::Error>> {
     // Resolve WHICH backend through the one authority, and SURFACE a genuine selection failure
     // (an unreadable `.rigger/store.conn`, an unreadable/malformed `workflow.yml`, an invalid
     // `store.backend`) with `?` - matching every other real-run-stream read (`canary_stats_lines`,
@@ -553,7 +569,7 @@ fn dash_read_run(
     // against a live server (d-u2rr-observer-selection-loud, spec-19c loud-failure-surfacing).
     let sel = store_selection(None, None)?;
     Ok(with_project_store(events_db, identity, &sel, |store| {
-        runscope::read::read_current_run(store, conductor::STREAM)
+        runscope::read::read_run(store, conductor::STREAM)
     })?
     .unwrap_or_default())
 }
@@ -807,13 +823,13 @@ fn instance_rigger_dir(inst: &rigger::registry::Instance) -> PathBuf {
     Path::new(&inst.root).join(RIGGER_DIR)
 }
 
-/// Read a registered instance's current-run events, read-only (spec 50, criterion 3). A Local
-/// instance is opened directly as sqlite at its registered log path; a Shared instance resolves
-/// its connection through the store-resolution authority at the instance's OWN `.rigger` (the same
-/// config that lets a worker report to that shared store lets the dash read it), read under the
-/// instance's namespace identity. Best-effort: an absent, unreachable, or unreadable store degrades
-/// to an empty run - "an empty store renders an empty state, never an error" - because the selected
-/// instance is discovery metadata, not a source of truth.
+/// Read a registered instance's run ([`runscope::read::read_run`]), read-only (spec 50, criterion
+/// 3). A Local instance is opened directly as sqlite at its registered log path; a Shared instance
+/// resolves its connection through the store-resolution authority at the instance's OWN `.rigger`
+/// (the same config that lets a worker report to that shared store lets the dash read it), read
+/// under the instance's namespace identity. Best-effort: an absent, unreachable, or unreadable
+/// store degrades to an empty run - "an empty store renders an empty state, never an error" -
+/// because the selected instance is discovery metadata, not a source of truth.
 ///
 /// Read an instance's `run` stream from an embedded sqlite event log at `path`, READ-ONLY: an
 /// ABSENT file degrades to an empty run (`Ok(Vec::new())`) rather than opening it, because
@@ -828,7 +844,7 @@ fn dash_read_sqlite_stream_readonly(
 ) -> Result<Vec<Event>, Box<dyn std::error::Error>> {
     Ok(
         with_project_store(path, project, &StoreSelection::Sqlite, |store| {
-            Ok(runscope::read::read_current_run(store, conductor::STREAM)?.0)
+            Ok(runscope::read::read_run(store, conductor::STREAM)?)
         })?
         .unwrap_or_default(),
     )
@@ -862,7 +878,7 @@ fn dash_attach_run(inst: &rigger::registry::Instance) -> Vec<Event> {
                     StoreSelection::Server(_) => {
                         let backend = resolve_store(&sel, &events_db_path)?;
                         let store = Namespaced::new(backend.as_ref(), &inst.project);
-                        runscope::read::read_current_run(&store, conductor::STREAM)?.0
+                        runscope::read::read_run(&store, conductor::STREAM)?
                     }
                 }
             }
@@ -872,20 +888,26 @@ fn dash_attach_run(inst: &rigger::registry::Instance) -> Vec<Event> {
     read().unwrap_or_default()
 }
 
-/// The cheap per-request inputs for an ATTACHED instance (spec 50, criterion 3): its run events
-/// and this-run progress, from that instance's stores, read read-only. Progress is ALWAYS the
-/// instance's LOCAL projection under its `.rigger`; only the event store may be remote. Liveness
-/// ages are the LOCAL run's scratch, which a possibly-remote instance has none of reachable here,
-/// so its per-agent ages are simply absent.
+/// The cheap per-request inputs for an ATTACHED instance (spec 50, criterion 3): its run events,
+/// this-run progress and the open questions about its run's spec, from that instance's stores, read
+/// read-only. Progress is ALWAYS the instance's LOCAL projection under its `.rigger`; only the
+/// event store may be remote. Liveness ages are the LOCAL run's scratch, which a possibly-remote
+/// instance has none of reachable here, so its per-agent ages are simply absent.
 fn dash_attach_inputs(inst: &rigger::registry::Instance) -> dash::DashInputs {
-    let events = dash_attach_run(inst);
+    let read = dash_attach_run(inst);
+    let (events, run_id) = runscope::read::current_of(&read);
     let progress_db = instance_rigger_dir(inst)
         .join("progress.db")
         .to_string_lossy()
         .into_owned();
-    let run_id = runscope::current_run_id(&events).unwrap_or_default();
     let progress = dash_read_progress(&progress_db, &inst.project, &run_id);
-    (events, progress, std::collections::HashMap::new())
+    let questions = dash_open_questions(read, inst.root.clone());
+    (
+        events,
+        progress,
+        std::collections::HashMap::new(),
+        questions,
+    )
 }
 
 /// The WHOLE knowledge-graph projection for an ATTACHED instance (spec 50, criterion 3), the

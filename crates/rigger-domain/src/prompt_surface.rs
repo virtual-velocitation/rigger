@@ -9,8 +9,9 @@
 //! domain's own texts: the spec critique prompt's, the composed system prompt's heading, the
 //! emit guard's obligation refusals, of a malformed `owed` and of a run's spawn writing the
 //! ledger, an open obligation's line with its overdue mark, the watch's overdue-obligation
-//! signal name with its response, the emit guard's question refusals, and a question's line with
-//! its parts. It is pure and compiles in the `core` lane.
+//! signal name with its response, the emit guard's question refusals, a question's line with its
+//! parts, its line where what is owed is listed, and the watch's open-question signal name with its
+//! response. It is pure and compiles in the `core` lane.
 
 /// One sentence group of one class on one surface: `surface` names the renderer that prints it,
 /// `name` is its const's identifier and `text` is that const, whose `{slot}` placeholders
@@ -197,6 +198,19 @@ pub const QUESTION_CHOICE: &str = "({n}) {choice}, leading to: {leads_to}";
 /// FRAMING: who asked, for a question raised at the terminal with no name (spec 201).
 pub const QUESTION_NO_NAME: &str = "no name given";
 
+/// FRAMING: an open question where what is owed is listed (spec 201), its age in whole seconds in
+/// `{age}` and its [`QUESTION_LINE`], on one line, in `{question}`.
+pub const QUESTION_OWED_LINE: &str = "{age}s {question}";
+
+/// FRAMING: the signal `rigger watch` names a question open about its run's spec by (spec 201),
+/// which the watch skill names too.
+pub const QUESTION_OPEN_SIGNAL: &str = "open question";
+
+/// FRAMING: the response to an open question, which `rigger watch` prints beside
+/// [`QUESTION_OPEN_SIGNAL`] and the watch skill names.
+pub const QUESTION_OPEN_RESPONSE: &str =
+    "read it and what each choice leads to; it holds no work back";
+
 /// The domain's groups: the composed system prompt's heading, then the spec critique prompt's
 /// four in render order, then the emit guard's three obligation refusals, of a malformed `owed`
 /// and of a spawn's record writing the ledger, then an open obligation's line and its overdue
@@ -217,7 +231,12 @@ pub fn prompt_groups() -> &'static [Group] {
             OBLIGATION_REFUSED_SPAWN,
         ],
         "obligations::line" => [OBLIGATION_LINE, OBLIGATION_OVERDUE],
-        "watch::detect" => [OBLIGATION_OVERDUE_SIGNAL, OBLIGATION_OVERDUE_RESPONSE],
+        "watch::detect" => [
+            OBLIGATION_OVERDUE_SIGNAL,
+            OBLIGATION_OVERDUE_RESPONSE,
+            QUESTION_OPEN_SIGNAL,
+            QUESTION_OPEN_RESPONSE,
+        ],
         "questions::refuse_emit" => [
             QUESTION_REFUSED_LACKS,
             QUESTION_REFUSED_RULES,
@@ -225,6 +244,7 @@ pub fn prompt_groups() -> &'static [Group] {
             QUESTION_REFUSED_REPLACES,
         ],
         "questions::line" => [QUESTION_LINE, QUESTION_PIECE, QUESTION_CHOICE, QUESTION_NO_NAME],
+        "questions::owed_line" => [QUESTION_OWED_LINE],
     ]
 }
 

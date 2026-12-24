@@ -9,6 +9,7 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 
 use crate::eventstore::{Event, Revision};
+use crate::questions;
 use crate::run::{
     RunHeld, RunReleased, HOLD_BY_CONDUCTOR, HOLD_BY_OPERATOR, TYPE_RUN_HELD, TYPE_RUN_RELEASED,
     TYPE_RUN_STARTED,
@@ -526,9 +527,10 @@ impl AttentionEntry {
 
 /// The ready-to-release handoff (spec 38, criterion 3): the human-facing summary the loop
 /// surfaces on a DONE run so the operator can open the release PR. It is a pure projection
-/// over the run state plus the run's branch/base config - NO new event and no auto-merge, so
-/// a resume-by-replay re-reaches the identical summary and the loop stops at "ready to open a
-/// PR" (the human owns release). Built only by [`RunState::release_ready`], which returns
+/// over the run state, the run's branch/base config and the open questions about its spec - NO new
+/// event and no auto-merge, so a resume-by-replay of the same log re-reaches the identical summary
+/// and the loop stops at "ready to open a PR" (the human owns release). Built only by
+/// [`RunState::release_ready`], which returns
 /// `None` for any run that is not [`RunState::done`], so an unfinished run surfaces nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ReleaseReady {
@@ -548,13 +550,19 @@ pub struct ReleaseReady {
     /// own [`Self::lines`], and the dash's `/api/state` DTO, which carries this field
     /// verbatim) is responsible for its own newline handling.
     pub pr_command: String,
+    /// Each question open about the run's spec, whichever run asked it, on one line
+    /// ([`questions::one_line`]): empty when none is open, and absent, on the wire too, for a run
+    /// started with no spec, of which nothing is said.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_questions: Option<Vec<String>>,
 }
 
 impl ReleaseReady {
     /// The status-surface render: the human-readable lines `rigger status` and the run's
     /// end-of-run summary print, naming the run branch, the base, the integrated-unit count,
     /// and the two-command PR handoff - each command its OWN indented line (spec 82,
-    /// criterion 1). ONE render authority so every surface reads identically.
+    /// criterion 1) - then each open question about the run's spec, or that there is none
+    /// (spec 201). ONE render authority so every surface reads identically.
     pub fn lines(&self) -> Vec<String> {
         let plural = if self.integrated_units == 1 { "" } else { "s" };
         let mut lines = vec![format!(
@@ -563,6 +571,14 @@ impl ReleaseReady {
             self.run_branch, self.base, self.integrated_units, plural
         )];
         lines.extend(self.pr_command.split('\n').map(|cmd| format!("  {cmd}")));
+        match self.open_questions.as_deref() {
+            None => {}
+            Some([]) => lines.push("  open questions about its spec: none".to_string()),
+            Some(open) => {
+                lines.push("  open questions about its spec:".to_string());
+                lines.extend(open.iter().map(|question| format!("    {question}")));
+            }
+        }
         lines
     }
 }
@@ -1010,10 +1026,13 @@ impl RunState {
     /// itself, so a merged PR's deleted head is never the loop's live anchor and successive
     /// PRs from the same spec never conflate. The spec stem and run id are read from `self`
     /// ([`Self::spec_path`], [`Self::run_id`]), folded from this run's own `RunStarted` by
-    /// [`Self::apply`] - so this method's signature stays exactly `(run_branch, base)`, and
-    /// every caller (the dash's `build_state` included) needs no new parameter to reach the
-    /// unique-head flow. Purely derived (no new event, no auto-merge, no network action taken
-    /// by rigger itself): a resume-by-replay re-reaches the identical handoff.
+    /// [`Self::apply`]. Purely derived (no new event, no auto-merge, no network action taken
+    /// by rigger itself): a resume-by-replay of the same log re-reaches the identical handoff.
+    ///
+    /// `questions` answers the open questions about the run's spec, `None` for a run with no spec:
+    /// every place that says a run is ready to merge names them too (spec 201), so none can take
+    /// the handoff without them. It is called only once the run is ready, since it folds every
+    /// run's decisions.
     ///
     /// The gate is [`Self::done`] AND no flagged spec defect - together the full "done"
     /// predicate (§4.1, R6: "every criterion covered + every unit integrated + every gate
@@ -1024,7 +1043,12 @@ impl RunState {
     /// though every unit it did plan integrated (so `done()` alone is true), the run has NOT
     /// finished the job, so it must not advertise a release PR. Spec-38-c3 binds release-ready
     /// to the "every criterion covered" sense, not the narrower `done()`.
-    pub fn release_ready(&self, run_branch: &str, base: &str) -> Option<ReleaseReady> {
+    pub fn release_ready(
+        &self,
+        run_branch: &str,
+        base: &str,
+        questions: impl FnOnce() -> Option<Vec<questions::Asked>>,
+    ) -> Option<ReleaseReady> {
         if !self.done() || self.spec_defect {
             return None;
         }
@@ -1047,6 +1071,7 @@ impl RunState {
             base,
             integrated_units,
             pr_command,
+            open_questions: questions().map(|open| open.iter().map(questions::one_line).collect()),
         })
     }
 

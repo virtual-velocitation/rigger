@@ -3,10 +3,15 @@
 //! declares the record's shape once ([`Question`], read by one parse), the test that marks an
 //! event a question ([`is_question`]), the emit guard's question step ([`refuse_emit`]), whose
 //! refusals are the domain registry's `questions::refuse_emit` texts, the one fold of what was
-//! asked ([`asked`], answering each [`Asked`] with who asked, when and on which piece), and the one
-//! renderer of a question ([`line`]), whose texts are the registry's `questions::line` group. It is
-//! pure, reads no clock, and compiles in the `core` lane.
+//! asked ([`asked`], answering each [`Asked`] with who asked, when and on which piece), which of
+//! them are open ([`open`]), the one test of whether one is about a spec ([`is_about`]) and what is
+//! open about a run's ([`open_about_run`]), and the one renderer of a question ([`line`]), whose
+//! texts are the registry's `questions::line` group, with its forms for a list ([`one_line`]) and
+//! for the list of what is owed ([`owed_line`]). It is pure, reads no clock, and compiles in the
+//! `core` lane, but for the two that read a spec's path as [`crate::review`] does.
 
+#[cfg(any(feature = "store", not(feature = "core")))]
+use std::path::Path;
 use std::time::SystemTime;
 
 use serde_json::Value;
@@ -14,8 +19,8 @@ use serde_json::Value;
 use crate::contextgraph::TYPE_DECISION_MADE;
 use crate::eventstore::{utc, Event};
 use crate::prompt_surface::{
-    debug_escaped, fill, QUESTION_CHOICE, QUESTION_LINE, QUESTION_NO_NAME, QUESTION_PIECE,
-    QUESTION_REFUSED_HELD, QUESTION_REFUSED_LACKS, QUESTION_REFUSED_REPLACES,
+    debug_escaped, fill, QUESTION_CHOICE, QUESTION_LINE, QUESTION_NO_NAME, QUESTION_OWED_LINE,
+    QUESTION_PIECE, QUESTION_REFUSED_HELD, QUESTION_REFUSED_LACKS, QUESTION_REFUSED_REPLACES,
     QUESTION_REFUSED_RULES,
 };
 use crate::run::current_run_start;
@@ -71,6 +76,37 @@ pub fn asked(events: &[Event]) -> Vec<Asked> {
     asked
 }
 
+/// The questions `events` leave open, as [`asked`] folds them: every one asked, since no record
+/// closes one.
+pub fn open(events: &[Event]) -> Vec<Asked> {
+    asked(events)
+}
+
+/// Whether `asked` is about the spec at `spec`: both paths name one file of the project at `root`,
+/// however each is written ([`crate::review::normalize_spec_path`]). A path outside `root` is
+/// compared as it was recorded.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub fn is_about(asked: &Asked, spec: &str, root: &Path) -> bool {
+    let named = |path: &str| {
+        crate::review::normalize_spec_path(root, path).unwrap_or_else(|| path.to_string())
+    };
+    named(&asked.question.spec) == named(spec)
+}
+
+/// The [`open`] questions about the spec of `read`'s current run ([`is_about`]), whichever run
+/// asked them: `read` holds every run's decisions, as [`crate::run::read::read_run`]'s does.
+/// `None` for a run started with no spec, and with no run started, of which nothing is said.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub fn open_about_run(read: &[Event], root: &Path) -> Option<Vec<Asked>> {
+    let spec = crate::run::current_run_spec_path(read);
+    if spec.is_empty() {
+        return None;
+    }
+    let mut open = open(read);
+    open.retain(|asked| is_about(asked, &spec, root));
+    Some(open)
+}
+
 /// Whether `event` is a question: a `DecisionMade` with an id whose `question` holds every part.
 pub fn is_question(event: &Event) -> bool {
     read(event).is_some()
@@ -108,6 +144,24 @@ pub fn line(asked: &Asked) -> String {
             ("quote", &asked.question.quote),
             ("choices", &choices),
             ("recommends", &asked.question.recommends),
+        ],
+    )
+}
+
+/// [`line`] on one line, for a list of questions: each line break its words hold is a space.
+pub fn one_line(asked: &Asked) -> String {
+    line(asked).replace('\n', " ")
+}
+
+/// The line of an open question where what is owed is listed, through [`QUESTION_OWED_LINE`]: its
+/// age at `now` in whole seconds, 0 for one recorded later, then its [`one_line`].
+pub fn owed_line(asked: &Asked, now: SystemTime) -> String {
+    let age = now.duration_since(asked.at).unwrap_or_default();
+    fill(
+        QUESTION_OWED_LINE,
+        &[
+            ("age", &age.as_secs().to_string()),
+            ("question", &one_line(asked)),
         ],
     )
 }

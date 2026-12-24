@@ -310,8 +310,10 @@ rigger peers [file ...]     print peer decisions, lessons, and findings from the
 context graph, scoped to the given files (the CLI form of\n                              \
 rigger_peers)\n  \
 rigger owed                 print each open obligation on the log, oldest first,\n                              \
-or `nothing owed`, then the age bound that marks\n                              \
-one overdue (defaults.obligation_age_bound in\n                              \
+then each open question about a spec, or\n                              \
+`nothing owed`, then the age bound that marks an\n                              \
+obligation overdue, never a question\n                              \
+(defaults.obligation_age_bound in\n                              \
 .rigger/workflow.yml); with no store, `nothing owed`\n                              \
 alone\n  \
 rigger reset --runs         drop every superseded / dead run's decisions and\n                              \
