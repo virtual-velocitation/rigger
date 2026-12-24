@@ -93,11 +93,12 @@ second home.
 **The facts of a run that today leave only traces.** That a run ended, and how. That the driver
 stopped and started again. The workflow the run was started with. What each agent was given from the
 project's memory and what it looked up. Every search of the code's text an agent runs, with what it
-typed; that is for the orchestrator, at the terminal, and not for the page. Which records an agent
-says it acted on, meaning those that changed a choice it made. That one run replaces another. That
-the orchestrator has taken a matter, what it is waiting for and by when. Who acted: the owner at the
-page, the orchestrator, which acts at the terminal under its own name and never through the page, or
-someone at the terminal.
+typed: each is a place where the memory did not tell the agent what it needed. The orchestrator
+reads that list at the terminal, and the page counts it. Which records an agent says it acted on,
+meaning those that changed a choice it made. That one run replaces another. That the orchestrator
+has taken a matter, what it is waiting for and by when. Who acted: the owner at the page, the
+orchestrator, which acts at the terminal under its own name and never through the page, or someone
+at the terminal.
 
 **A question about the goal.** An agent or the orchestrator can ask the owner a question, with the
 choices, what each leads to and a recommendation. Only the piece of work that asked waits for the
@@ -230,8 +231,9 @@ asking.
   means the work is now wrong. For work from before this was recorded, it says that it cannot be
   told.
 - I can strike text from the record, such as a password an agent printed, giving a reason. It goes
-  from everywhere rigger holds it: the session, a record that quoted it, earlier versions, archived
-  runs, and what agents are given. What remains says text was removed, by whom, when and why.
+  from everywhere rigger holds it: the session, the feed, what was typed in a search, a record that
+  quoted it, earlier versions, archived runs, and what agents are given. What remains says text was
+  removed, by whom, when and why.
 - Before and after a strike the page says, first of all, to change the password. Then it says that a
   strike cannot be undone; how many places the text is removed from, and that other forms of it may
   remain; that files already saved, the project's own code history and other copies outside rigger
@@ -277,14 +279,17 @@ asking.
   used); what changed its course (a hold, a release, a resume, each with who did it and the reason
   given or "no reason given"; the driver stopping and starting; a limit raised; a rule or decision
   changed mid-run; a quota running out; a question to the owner and its answer); how it ended.
-  Routine progress is not in the story; it is read inside each agent's session. A run resumed after
-  an ending keeps both endings in its story.
+  Routine progress is not in the story; it is read in the feed and inside each agent's session. A
+  run resumed after an ending keeps both endings in its story.
+- I can read a run's feed: everything recorded in the run, in order, as one list that I can read
+  down and narrow to what I am looking for. The story is the short account, the feed is the whole
+  list, and stepping through the run replays it.
 - I can step through a run's time. That replays what was recorded in the run, in order: what was
   asked, said, decided, reviewed and changed. It is there so that I can see how decisions were
-  reached and how the work evolved, which the story is too short to show. It rebuilds no other view:
-  the map, the accounts and the memory show today, and say so. If new things happen while I am
-  stepped back, I stay where I am, see that there is more, and can return to now. What needs me now
-  still reaches me there.
+  reached and how the work evolved, which the story is too short to show and the feed only lists. It
+  rebuilds no other view: the map, the accounts and the memory show today, and say so. If new things
+  happen while I am stepped back, I stay where I am, see that there is more, and can return to now.
+  What needs me now still reaches me there.
 - For each piece of work I can read its account, then what it changed in the code (the landed
   change, and each rejected attempt's), the checks it went through, the reviews and their arguments,
   the ruling, and each agent's session: what it was asked, what it did, what it answered. Each
@@ -300,8 +305,14 @@ asking.
   anything an agent recorded as not checked. The page infers no other doubt. One place lists what is
   still owed across all runs: each thing someone recorded as owed, by whom and why, until a later
   record closes it. I can close one from the page with my own ruling.
-- I can see where development struggles: for each check and review, how often it ran and how often
-  it failed, over the span I choose, so I can see better or worse over time.
+- I can see where development struggles, for one run or across the runs in a span I choose, so I can
+  see better or worse over time. For each check and review: how often it ran and how often it
+  failed. How much of the work passed review at its first attempt, which tells me how often work
+  comes out right without being done again. How much of it was handed to a person, which tells me
+  how often the agents could not finish by themselves. And how many times agents fell back from the
+  memory to searching the code's text, which tells me how often the memory did not give them what
+  they needed. Each share says how many of how many. Counts from before searches were recorded are
+  labelled "as reported by the agent".
 
 ### 4. What is happening now, and does it need me?
 
@@ -429,7 +440,7 @@ asking.
 
 - Nothing about keeping or handing on is shown until I ask for it.
 - I can save any run on record as one file that opens with no server and no network, shows that run
-  in the console, and can be stepped through. It holds the run's story, accounts, reviews and
+  in the console, and can be stepped through. It holds the run's story, feed, accounts, reviews and
   changes, the short account of the whole system, the parts it changed, the records it made and the
   records its agents were given. It tells apart what the agents were given then from what is true on
   the day of saving, and says that day. What its agents only looked up, and anything else it points
