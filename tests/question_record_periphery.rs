@@ -10,7 +10,8 @@
 //! from the graph and from the log, and the decision lists that leave one out: `rigger peers`,
 //! `rigger_peers` and `rigger prime`; and for an answer, who may give one, what it leaves on disk,
 //! what a show of its question or of itself prints, the same lists, and every list of open
-//! questions (`rigger owed`, `rigger prime`, `rigger watch`, `rigger status`) once it stands.
+//! questions (`rigger owed`, `rigger prime`, `rigger watch`, `rigger status`, the page `rigger dash
+//! --export` writes) once it stands.
 //!
 //! NOT OWNED HERE: the guard's step, the fold and the line over hand-built events
 //! (`rigger-domain`'s `questions.rs` tests, which share [`question_rows`], [`held_id_rows`] and
@@ -22,8 +23,9 @@ use crate::common;
 use std::path::Path;
 
 use common::cli::{
-    emit, emit_folded_line, graph_ok, question_line, question_lines, read_run_events,
-    run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, seed_run_events, temp_store_project,
+    emit, emit_folded_line, exported_state, graph_ok, printed_of_questions, question_line,
+    question_lines, read_run_events, run_rigger_envs, run_rigger_envs_ok, run_rigger_ok,
+    seed_run_events, state_of_questions, temp_store_project,
 };
 use common::fixtures::{
     a_question, answer_rows, answering, asking_about, held_id_rows, named, not_knowing,
@@ -555,10 +557,10 @@ fn a_question_reads_by_its_id_with_every_answer_by_whom_when_and_how() {
 
 /// A SETTLED QUESTION LEAVES EVERY LIST OF OPEN ONES, and one answered "I don't know" stays in each
 /// saying so: given two questions about the spec of a run ready to merge, taken step by step, when
-/// a person runs `rigger owed`, `rigger prime`, `rigger watch --once` and `rigger status`, then each
-/// names the questions still open, each with who said "I don't know" to it and when, counts them,
-/// or says none; an "I don't know" said after an answer, and a later run of the same spec, open
-/// nothing again.
+/// a person runs `rigger owed`, `rigger prime`, `rigger watch --once` and `rigger status`, and
+/// exports the dashboard page, then each names the questions still open, each with who said "I don't
+/// know" to it and when, counts them, or says none; an "I don't know" said after an answer, and a
+/// later run of the same spec, open nothing again.
 #[test]
 fn an_answered_question_leaves_every_list_and_an_i_dont_know_shows_in_each() {
     let dir = temp_store_project();
@@ -640,15 +642,11 @@ fn an_answered_question_leaves_every_list_and_an_i_dont_know_shows_in_each() {
             .filter_map(|line| line.split_once(" - ")?.1.split(" (respond: ").next())
             .collect();
         assert_eq!(watched, lines, "{case}: watch");
-        let status = run_rigger_ok(root, &["status"]);
-        let (_, said) = status
-            .split_once("  open questions about its spec:")
-            .expect("a ready run says which questions are open");
-        let expected = match &lines[..] {
-            [] => " none\n".to_string(),
-            named => format!("\n    {}\n", named.join("\n    ")),
-        };
-        assert_eq!(said, expected, "{case}: status");
+        let named = Some(Some(lines));
+        let status = printed_of_questions(&run_rigger_ok(root, &["status"]));
+        assert_eq!(status, named, "{case}: status");
+        let page = state_of_questions(&exported_state(root));
+        assert_eq!(page, named, "{case}: the exported page");
     }
 }
 

@@ -1596,6 +1596,49 @@ pub fn question_lines(root: &Path, ids: &[&str]) -> Vec<String> {
     ids.iter().map(line).collect()
 }
 
+/// What a place that says a run's work is ready to merge says of questions: `None` when it does not
+/// say ready, `Some(None)` when it says ready and nothing of questions, else the questions it
+/// names, none of them for the `none` it prints.
+pub type SaidOfQuestions = Option<Option<Vec<String>>>;
+
+/// What `printed`, the stdout of a command that hands a ready run over, says of questions: what
+/// follows the PR commands, the hand-over's last lines.
+pub fn printed_of_questions(printed: &str) -> SaidOfQuestions {
+    let (_, after) = printed.split_once("  gh pr create ")?;
+    let (_, said) = after.split_once('\n').expect("the command ends its line");
+    let mut lines = said.lines();
+    Some(match lines.next() {
+        None => None,
+        Some("  open questions about its spec: none") => {
+            assert_eq!(lines.next(), None, "nothing follows none: {printed}");
+            Some(Vec::new())
+        }
+        Some(header) => {
+            assert_eq!(header, "  open questions about its spec:", "{printed}");
+            let named = lines.map(|line| line.strip_prefix("    ").expect("an indented question"));
+            Some(named.map(str::to_string).collect())
+        }
+    })
+}
+
+/// What the run snapshot `state` says of questions.
+pub fn state_of_questions(state: &serde_json::Value) -> SaidOfQuestions {
+    let ready = state.get("release_ready")?;
+    let named = ready.get("open_questions");
+    Some(named.map(|named| serde_json::from_value(named.clone()).expect("a list of lines")))
+}
+
+/// The run snapshot `rigger dash --export`, run in `dir`, embeds in the page it writes there.
+pub fn exported_state(dir: &Path) -> serde_json::Value {
+    run_rigger_ok(dir, &DASH_SNAPSHOT_ARGS);
+    let page = std::fs::read_to_string(dir.join("snapshot.html")).unwrap();
+    let state = (page.lines())
+        .find_map(|line| line.strip_prefix("const EMBEDDED_STATE = "))
+        .and_then(|state| state.strip_suffix(';'))
+        .expect("the page embeds its state");
+    serde_json::from_str(state).unwrap()
+}
+
 /// The position of the newest event in `root`'s namespaced run stream ([`read_run_events`]).
 pub fn run_log_head(root: &Path) -> u64 {
     read_run_events(root).last().unwrap().position

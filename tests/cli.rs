@@ -24,6 +24,7 @@ use common::cli::build_report_lines;
 use common::cli::graph_node_ids;
 use common::cli::path_without;
 use common::cli::pin_identity;
+use common::cli::printed_of_questions;
 use common::cli::read_run_events;
 use common::cli::reported_reclaimed_bytes;
 use common::cli::run_around;
@@ -35,6 +36,7 @@ use common::cli::seed_order_signature;
 use common::cli::seed_run_events;
 use common::cli::seed_store;
 use common::cli::setup_ok;
+use common::cli::state_of_questions;
 use common::cli::temp_project;
 use common::cli::temp_repoless_project;
 use common::cli::temp_store_project;
@@ -29616,38 +29618,6 @@ fn release_ready_is_silent_on_status_for_a_spec_defective_run() {
     );
 }
 
-/// What a place that says a run's work is ready to merge says of questions: `None` when it does not
-/// say ready, `Some(None)` when it says ready and nothing of questions, else the questions it
-/// names, none of them for the `none` it prints.
-type SaidOfQuestions = Option<Option<Vec<String>>>;
-
-/// What `printed`, the stdout of a command that hands a ready run over, says of questions: what
-/// follows the PR commands, the hand-over's last lines.
-fn printed_of_questions(printed: &str) -> SaidOfQuestions {
-    let (_, after) = printed.split_once("  gh pr create ")?;
-    let (_, said) = after.split_once('\n').expect("the command ends its line");
-    let mut lines = said.lines();
-    Some(match lines.next() {
-        None => None,
-        Some("  open questions about its spec: none") => {
-            assert_eq!(lines.next(), None, "nothing follows none: {printed}");
-            Some(Vec::new())
-        }
-        Some(header) => {
-            assert_eq!(header, "  open questions about its spec:", "{printed}");
-            let named = lines.map(|line| line.strip_prefix("    ").expect("an indented question"));
-            Some(named.map(str::to_string).collect())
-        }
-    })
-}
-
-/// What the run snapshot `state` says of questions.
-fn state_of_questions(state: &serde_json::Value) -> SaidOfQuestions {
-    let ready = state.get("release_ready")?;
-    let named = ready.get("open_questions");
-    Some(named.map(|named| serde_json::from_value(named.clone()).expect("a list of lines")))
-}
-
 /// EVERY PLACE THAT SAYS A RUN'S WORK IS READY TO MERGE NAMES THE OPEN QUESTIONS (spec 201), driven
 /// through the built binary: `rigger status`, from the project root and from a directory below it,
 /// the page `rigger dash --export` writes from below it, and the state a serving dash answers for its own project and for that project attached as an
@@ -29717,13 +29687,7 @@ fn every_ready_to_merge_place_names_the_open_questions_about_the_runs_spec_or_no
         let below = root.join("below");
         std::fs::create_dir(&below).unwrap();
         let from_below = printed_of_questions(&run_rigger_ok(&below, &["status"]));
-        run_rigger_ok(&below, &common::cli::DASH_SNAPSHOT_ARGS);
-        let page = std::fs::read_to_string(below.join("snapshot.html")).unwrap();
-        let exported = (page.lines())
-            .find_map(|line| line.strip_prefix("const EMBEDDED_STATE = "))
-            .and_then(|state| state.strip_suffix(';'))
-            .expect("the page embeds its state");
-        let exported = state_of_questions(&serde_json::from_str(exported).unwrap());
+        let exported = state_of_questions(&common::cli::exported_state(&below));
 
         let state = tempfile::tempdir().unwrap();
         let regdir = rigger::registry::instances_dir(state.path());
