@@ -1615,26 +1615,42 @@ pub fn question_lines(root: &Path, ids: &[&str]) -> Vec<String> {
 /// before it as replaced, and each "I don't know" as settling nothing. Spelled whole, as
 /// [`question_line`] is.
 fn answers_said(root: &Path, question: &str) -> String {
-    let answers: Vec<(serde_json::Value, SystemTime)> = (read_run_events(root).into_iter())
-        .filter_map(|e| Some((e.decode::<serde_json::Value>()?, e.recorded_at)))
-        .filter(|(payload, _)| payload["answer"]["question"] == question)
+    let answers: Vec<serde_json::Value> = (read_run_events(root).iter())
+        .filter_map(|e| e.decode::<serde_json::Value>())
+        .filter(|payload| payload["answer"]["question"] == question)
         .collect();
-    let stands = answers
-        .iter()
-        .rposition(|(a, _)| a["answer"]["says"].is_string());
-    let said = answers.iter().enumerate().map(|(n, (payload, at))| {
+    let stands = (answers.iter()).rposition(|payload| payload["answer"]["says"].is_string());
+    let said = answers.iter().enumerate().map(|(n, payload)| {
         let id = payload["id"].as_str().unwrap();
-        let at = rigger::eventstore::utc(*at);
         let Some(says) = payload["answer"]["says"].as_str() else {
-            return format!(
-                "; {id} \"I don't know\" said by no name given at {at}, which settles nothing"
-            );
+            return unsure_text(root, id, "no name given");
         };
         let says = says.replace(|c| super::fixtures::BREAKS_AND_CONTROLS.contains(c), " ");
         let replaced = if stands == Some(n) { "" } else { " (replaced)" };
-        format!("; {id} answered by no name given at {at}: \"{says}\"{replaced}")
+        answered_text(root, id, "no name given", &says) + replaced
     });
     said.collect()
+}
+
+/// What a question's line says of the answer `id` on `root`'s log, given by `who` in the words
+/// `says`.
+pub fn answered_text(root: &Path, id: &str, who: &str, says: &str) -> String {
+    let at = recorded_at(root, id);
+    format!("; {id} answered by {who} at {at}: \"{says}\"")
+}
+
+/// What a question's line says of the "I don't know" `id` on `root`'s log, said by `who`.
+pub fn unsure_text(root: &Path, id: &str, who: &str) -> String {
+    let at = recorded_at(root, id);
+    format!("; {id} \"I don't know\" said by {who} at {at}, which settles nothing")
+}
+
+/// When the first record of the id `id` on `root`'s log was written, in UTC.
+fn recorded_at(root: &Path, id: &str) -> String {
+    let event = (read_run_events(root).into_iter())
+        .find(|e| rigger::run::graph_node_id(e).as_deref() == Some(id))
+        .expect("the record is on the log");
+    rigger::eventstore::utc(event.recorded_at)
 }
 
 /// What an agent is told of `questions`, each an id with the words of the answer that stands for

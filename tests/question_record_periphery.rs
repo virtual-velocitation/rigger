@@ -23,10 +23,10 @@ use crate::common;
 use std::path::Path;
 
 use common::cli::{
-    emit, emit_decision, emit_folded_line, exported_state, graph_ok, open_graph,
+    answered_text, emit, emit_decision, emit_folded_line, exported_state, graph_ok, open_graph,
     printed_of_questions, question_line, question_lines, read_run_events, run_rigger_envs,
     run_rigger_envs_ok, run_rigger_ok, seed_run_events, start_run, state_of_questions,
-    temp_store_project,
+    temp_store_project, unsure_text,
 };
 use common::fixtures::{
     a_question, answer_held_id_rows, answer_rows, answering, asking_about, folds, held_id_rows,
@@ -435,13 +435,9 @@ fn an_answered_question_is_restated_by_no_writer() {
     );
     answer(answering("a-2", "q-1", "go on"));
 
-    let said = |id: &str, said: &str| answer_text(root, id, said);
     let line = question_line(root, "q-1", "implementer on u1", "second words")
-        + &said(
-            "a-1",
-            "\"I don't know\" said by no name given at {at}, which settles nothing",
-        )
-        + &said("a-2", "answered by no name given at {at}: \"go on\"");
+        + &unsure_text(root, "a-1", "no name given")
+        + &answered_text(root, "a-2", "no name given", "go on");
     let reads = || (shown(root, "q-1"), read_run_events(root).len());
     let before = reads();
     assert_eq!(before.0, expected_show("q-1", &line, None));
@@ -488,7 +484,7 @@ fn an_answered_question_keeps_its_words_whichever_run_it_was_asked_and_answered_
         emit_decision(root, &answering("a-1", "q-1", "go on"));
         start(restated_in);
         let line = question_line(root, "q-1", "no name given", "second words")
-            + &answer_text(root, "a-1", "answered by no name given at {at}: \"go on\"");
+            + &answered_text(root, "a-1", "no name given", "go on");
         let reads = || (shown(root, "q-1"), read_run_events(root).len());
         let before = reads();
         assert_eq!(before.0, expected_show("q-1", &line, None), "{case}");
@@ -597,17 +593,6 @@ fn owed_questions(root: &Path) -> Vec<String> {
         .collect()
 }
 
-/// What a question's line says of the record `id` on `root`'s log, an answer or an "I don't know",
-/// as `; <id> <said>` with its time in `said`'s `{at}`.
-fn answer_text(root: &Path, id: &str, said: &str) -> String {
-    let events = read_run_events(root);
-    let answer = (events.iter())
-        .find(|e| rigger::run::graph_node_id(e).as_deref() == Some(id))
-        .expect("the answer is on the log");
-    let at = rigger::eventstore::utc(answer.recorded_at);
-    format!("; {id} {}", said.replace("{at}", &at))
-}
-
 /// Given a question a run's spawn raised, and then, each at the terminal, an "I don't know", an
 /// answer in one of its choices by no name, a later one in a person's own words once another run
 /// has started, and another "I don't know", when the question or any of those records is read by
@@ -625,16 +610,14 @@ fn a_question_reads_by_its_id_with_every_answer_by_whom_when_and_how() {
     let spawn = [("RIGGER_SPAWN", SPAWN)];
     run_rigger_envs_ok(root, &["emit", "DecisionMade", &raised], &spawn);
     let mut line = question_line(root, "q-1", "implementer on u1", "holds no work");
-    let unknown = "\"I don't know\" said by sam at {at}, which settles nothing";
-    let standing = |words: &str| format!("answered by no name given at {{at}}: \"{words}\"");
 
     assert_eq!(shown(root, "q-1"), expected_show("q-1", &line, None));
     answer(named(not_knowing("a-1", "q-1"), "sam"));
-    line += &answer_text(root, "a-1", unknown);
+    line += &unsure_text(root, "a-1", "sam");
     assert_eq!(shown(root, "q-1"), expected_show("q-1", &line, None));
     answer(answering("a-2", "q-1", "wait"));
-    let first = format!("{line}{}", answer_text(root, "a-2", &standing("wait")));
-    assert_eq!(shown(root, "q-1"), expected_show("q-1", &first, None));
+    line += &answered_text(root, "a-2", "no name given", "wait");
+    assert_eq!(shown(root, "q-1"), expected_show("q-1", &line, None));
 
     start_run(root, "r2", SPEC);
     answer(named(
@@ -642,10 +625,9 @@ fn a_question_reads_by_its_id_with_every_answer_by_whom_when_and_how() {
         "byran",
     ));
     answer(named(not_knowing("a-4", "q-1"), "sam"));
-    line += &answer_text(root, "a-2", &format!("{} (replaced)", standing("wait")));
-    let own_words = "answered by byran at {at}: \"neither: split the piece\"";
-    line += &answer_text(root, "a-3", own_words);
-    line += &answer_text(root, "a-4", unknown);
+    line += " (replaced)";
+    line += &answered_text(root, "a-3", "byran", "neither: split the piece");
+    line += &unsure_text(root, "a-4", "sam");
     let of_answer = |id: &str, note: Option<&str>| expected_site(id, None, &line, note);
     let noted = Some(rigger::sidecar::LOGGED_SITE_NOTE);
     assert_eq!(shown(root, "q-1"), expected_show("q-1", &line, None));
@@ -730,10 +712,9 @@ fn an_answered_question_leaves_every_list_and_an_i_dont_know_shows_in_each() {
     ];
     for (case, step, open) in steps {
         step();
-        let unknown = "\"I don't know\" said by sam at {at}, which settles nothing";
         let lines: Vec<String> = (open.iter())
             .map(|(id, unknowns)| {
-                let said = unknowns.iter().map(|a| answer_text(root, a, unknown));
+                let said = unknowns.iter().map(|a| unsure_text(root, a, "sam"));
                 let quote = match *id {
                     "q-2" => format!("holds{AS_SPACES}no work"),
                     _ => "holds no work".to_string(),
@@ -759,6 +740,34 @@ fn an_answered_question_leaves_every_list_and_an_i_dont_know_shows_in_each() {
         assert_eq!(status, named, "{case}: status");
         let page = state_of_questions(&exported_state(root));
         assert_eq!(page, named, "{case}: the exported page");
+    }
+}
+
+/// Given an open question and one answered, when the operator records a decision, a lesson or a
+/// finding under the first one's id and under the answer's, then each lands, a show of the id
+/// prints that record's summary and the question whole as it read, and `rigger owed` still lists
+/// the first question alone.
+#[test]
+fn a_later_record_under_a_questions_or_an_answers_id_leaves_the_question_as_it_was() {
+    for (type_, holder, _) in held_id_rows() {
+        let dir = temp_store_project();
+        let root = dir.path();
+        emit_decision(root, &quoting("q-open", "holds no work"));
+        emit_decision(root, &quoting("q-settled", "holds no work"));
+        emit_decision(root, &answering("a-1", "q-settled", "go on"));
+        let lines = question_lines(root, &["q-open", "q-settled"]);
+        for (id, line) in [("q-open", &lines[0]), ("a-1", &lines[1])] {
+            let mut later = holder.clone();
+            later["id"] = json!(id);
+            emit(root, type_, &later.to_string());
+            let (_, site, _) = shown(root, id);
+            assert_eq!(
+                (&site["summary"], &site["question"]),
+                (&holder["summary"], &json!(line)),
+                "a {type_} under {id}"
+            );
+        }
+        assert_eq!(owed_questions(root), lines[..1], "{type_}");
     }
 }
 
