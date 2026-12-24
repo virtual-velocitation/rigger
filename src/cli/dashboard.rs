@@ -844,7 +844,7 @@ fn dash_read_sqlite_stream_readonly(
 ) -> Result<Vec<Event>, Box<dyn std::error::Error>> {
     Ok(
         with_project_store(path, project, &StoreSelection::Sqlite, |store| {
-            Ok(runscope::read::read_run(store, conductor::STREAM)?)
+            runscope::read::read_run(store, conductor::STREAM)
         })?
         .unwrap_or_default(),
     )
