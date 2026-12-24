@@ -67,11 +67,15 @@ the spec is, to read it whole, and that its criterion is the unit's share of it.
 
 - In the test that checks for "YAGNI", that phrase becomes the whole new paragraph and the blank
   line on each side. A project that replaces a built-in with its own file keeps its own words.
-- One prompt text is added, `SPEC: {path}\n`, labelled `FRAMING` in the prompt registry. The first
-  task text of the planner, the plan's critics, the unit's authors and its reviewers holds it once.
-  For a unit it stands right before `UNIT:`. A run started with no spec prints no such line.
-- `{path}` is the recorded path where the item's tree holds that file, else the absolute path of the
-  file the run was started from.
+- One prompt text is added, `SPEC: {path}\n`, labelled `FRAMING` in the prompt registry. In a run
+  started from a spec, the first task text of every agent the run starts holds it once: right before
+  `UNIT:` where the text has one, else as its first line. That covers the planner, the plan's
+  critics, every stage's authors and reviewers whether or not the stage states a criterion, and the
+  agent that resolves a merge conflict. A run started with no spec prints no such line.
+- `{path}` is the recorded path where the agent's tree holds a file there, whatever its text: the
+  tree is where an amendment to a live run's spec is committed, so the agent reads the spec as its
+  run now has it. Where the tree holds no file there, it is the absolute path of the file the run
+  was last started from.
 - `working-discipline` gains this section, right after its one-pass section. A built-in of its own
   would also change every list of the built-ins and the tests that hold them. The question it tells an
   agent to record gets its road from spec 201; the section holds without it.
@@ -114,7 +118,8 @@ the spec is, to read it whole, and that its criterion is the unit's share of it.
   owner of that paragraph.
 - [ ] a test proves each agent's first task text names the run's spec by a path that opens from where that agent works.
   A table in `crates/rigger-conductor/src/conductor/tests.rs` covers the planner, a plan critic, an
-  author and a reviewer, each with the spec in the item's tree, with it outside, and with no spec.
+  author and a reviewer of a stage with a criterion and of one without, and a conflict resolver,
+  each with the spec in the agent's tree, with it outside, and with no spec.
   This criterion is the one owner of the `SPEC:` line.
 - [ ] a test proves every agent rigger starts is told to read the whole spec its task names, in the words the constraints give.
   `the_working_discipline_holds_each_moved_method_in_its_slot` (`src/cli/setup.rs`) finds it in
@@ -126,6 +131,8 @@ the spec is, to read it whole, and that its criterion is the unit's share of it.
 
 - The review rule: which findings block a change, and whether wrong code blocks when no criterion
   names it. Spec 130 decides that.
+- A spec whose text in the agent's tree differs from the file its criteria were read from at the
+  start. The line names the tree's file; saying so at the start is owed separately.
 - What the planner is told about criteria, and test comments that say a reviewer judges a unit
   against its criterion, keep their words, which stay true.
 - The lines of the planning skill and the planning field guide that call a criterion "a unit's whole
