@@ -27635,7 +27635,9 @@ fn every_reviewer_prompt_carries_only_the_contract_and_its_system_prompt_the_met
 /// protocol, each grounding section rendered over one node and the run notes over one note keep
 /// their shapes and nouns, byte for byte, with every cadence or method clause cut, and a
 /// built-in states each cut clause, each sentence once: the communication body the cadence, the
-/// working-discipline body the grounding method and the notes' review rule.
+/// working-discipline body the grounding method and the notes' review rule. The task block keeps
+/// its words byte for byte too: it calls the criterion what the unit must deliver, and no
+/// built-in states a clause of it.
 #[test]
 fn every_task_prompt_text_keeps_its_shape_and_leaves_its_cadence_and_method_to_a_built_in() {
     use crate::test_support::{
@@ -27682,7 +27684,7 @@ fn every_task_prompt_text_keeps_its_shape_and_leaves_its_cadence_and_method_to_a
     };
     // Each built-in a row's cut clauses moved to, with the one sentence that states it there.
     type Stated<'a> = Vec<(&'a str, &'a str)>;
-    let rows: [(&str, String, String, Stated); 9] = [
+    let rows: [(&str, String, String, Stated); 10] = [
         (
             "the decision protocol",
             emit_protocol(),
@@ -27756,6 +27758,16 @@ fn every_task_prompt_text_keeps_its_shape_and_leaves_its_cadence_and_method_to_a
                 .iter()
                 .map(|sentence| (discipline, *sentence))
                 .collect(),
+        ),
+        (
+            "the task block",
+            task_block(&Stage {
+                name: "u".into(),
+                coverage: "c".into(),
+                ..Default::default()
+            }),
+            "UNIT: u\nACCEPTANCE CRITERION (what this unit must deliver):\nc\n\n".to_string(),
+            vec![],
         ),
     ];
     for (what, text, want, stated) in rows {
