@@ -687,6 +687,32 @@ mod tests {
         }
     }
 
+    /// A launch that continues a session, a resume or a relaunch, is sent the questions its spawn
+    /// carries once, last, behind the resume task when it sends one; a fresh one is sent its prompt
+    /// alone, which holds them already.
+    #[test]
+    fn a_continued_session_is_told_the_questions_asked_and_a_fresh_one_its_prompt_alone() {
+        let fresh = LaunchSession::fresh;
+        let resume = || LaunchSession::new("s".into(), Some("s".into()), true);
+        let relaunch = || LaunchSession::new("fork".into(), Some("s".into()), false);
+        // (the case, the launch's session, the questions its spawn carries, what it is sent)
+        let rows = [
+            ("a fresh launch", fresh(), "asked", "the prompt"),
+            ("a resume", resume(), "asked", "what changed\n\nasked"),
+            ("a resume, none asked", resume(), "", "what changed"),
+            ("a relaunch", relaunch(), "asked", "asked"),
+            ("a relaunch, none asked", relaunch(), "", ""),
+        ];
+        for (case, session, questions, sent) in rows {
+            let opts = SpawnOpts {
+                resume_task: "what changed".into(),
+                questions: questions.into(),
+                ..implementer_opts("u/implementer#1")
+            };
+            assert_eq!(session.task("the prompt", &opts), sent, "{case}");
+        }
+    }
+
     /// Both readers of the spawn host's helpers read the copies the host carries and nothing
     /// else: `spawn_config_args` builds `--agents` from them and `allowed_tools_args` pre-approves
     /// the rigger tools they declare, and a copy that does not parse fails both, naming it.

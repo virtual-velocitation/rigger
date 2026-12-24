@@ -20267,6 +20267,8 @@ struct SpecNamed {
     /// How often the task holds the whole way to ask about `specs/run.md`, and how often it shows the data
     /// of a question.
     asks: (usize, usize),
+    /// Each list of questions already asked the task tells of.
+    asked: Vec<Vec<String>>,
 }
 
 impl SpecOpener {
@@ -20301,6 +20303,7 @@ impl AgentDriver for SpecOpener {
             lines: opened.collect(),
             in_place: place.and_then(|at| prompt.lines().nth(at).and_then(path_of)),
             asks: crate::test_support::ask_counts(prompt, "specs/run.md"),
+            asked: crate::test_support::shown_as_asked(prompt),
         };
         self.named.lock().unwrap().insert(opts.id.clone(), named);
         self.stub.spawn(a, prompt, opts, emit)
@@ -20316,6 +20319,10 @@ impl AgentDriver for SpecOpener {
 /// THE ONE WAY TO ASK (spec 201): the same task also shows, once, how to raise a question about
 /// that spec, its path in it as the run recorded it wherever the file is, and a task of a run
 /// started with no spec shows none.
+///
+/// THE QUESTIONS ALREADY ASKED (spec 201): the same task also tells, once, of the question an
+/// earlier run asked about that spec, and a task of a run started with no spec tells of none. The
+/// run's driver is behind [`AskedDriver`](crate::asked::AskedDriver), as `rigger run` drives it.
 ///
 /// Each row drives one run whose agents are all of them: the planner and, after the critique's
 /// first reject, the re-planner; the critique's adversary and adjudicator; of a unit with a
@@ -20448,8 +20455,22 @@ fn each_agents_first_task_names_the_runs_spec_and_how_to_question_it() {
             ),
             ("bare/adjudicator#0".into(), REJECT_FEATURE.into()),
         ]);
-        let driver = SpecOpener::over(stub);
+        let opener = SpecOpener::over(stub);
         let store = Store::open(":memory:").unwrap();
+        let question = crate::test_support::ev_value(
+            contextgraph::TYPE_DECISION_MADE,
+            crate::test_support::asking_about("q-earlier", SPEC),
+        );
+        store
+            .append(STREAM, ExpectedRevision::Any, &[question])
+            .unwrap();
+        let driver = crate::asked::AskedDriver::new(&opener, &store);
+        let asked = rigger_domain::questions::asked(
+            &store.read_stream(STREAM, 0, Direction::Forward).unwrap(),
+        );
+        let asked: Vec<String> = (asked.iter())
+            .map(rigger_domain::questions::one_line)
+            .collect();
         let deps = Deps {
             run_branch: branch_of(&repo_path),
             repo: repo_path.clone(),
@@ -20474,6 +20495,7 @@ fn each_agents_first_task_names_the_runs_spec_and_how_to_question_it() {
                         lines: Vec::new(),
                         in_place: None,
                         asks: (0, 0),
+                        asked: Vec::new(),
                     }
                 }
             };
@@ -20481,6 +20503,7 @@ fn each_agents_first_task_names_the_runs_spec_and_how_to_question_it() {
                 lines: vec![(path.clone(), text.to_string())],
                 in_place: Some(path),
                 asks: (1, 1),
+                asked: vec![asked.clone()],
             }
         };
         let expected: BTreeMap<String, SpecNamed> = PLANNERS
@@ -20488,7 +20511,7 @@ fn each_agents_first_task_names_the_runs_spec_and_how_to_question_it() {
             .map(|id| (id.to_string(), named(planners)))
             .chain(THE_REST.iter().map(|id| (id.to_string(), named(rest))))
             .collect();
-        assert_eq!(snapshot(&driver.named), expected, "{case}");
+        assert_eq!(snapshot(&opener.named), expected, "{case}");
     }
 }
 

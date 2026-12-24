@@ -1,8 +1,9 @@
 //! Question fixtures (spec 201): a whole question about a spec, the payload raising one, the rows
 //! the emit guard judges with the text it answers each, and the records a question may not take the
-//! id of, which the domain's own test and the binary's periphery share; and the text a run's task
+//! id of, which the domain's own test and the binary's periphery share; the text a run's task
 //! shows the way to raise a question with, which the conductor's tests and the plan critics'
-//! periphery share.
+//! periphery share; and the text telling an agent of the questions already asked about its spec,
+//! which the conductor's tests and the binary's share.
 
 use rigger_domain::prompt_surface::{
     fill, QUESTION_REFUSED_HELD, QUESTION_REFUSED_LACKS, QUESTION_REFUSED_RULES,
@@ -66,6 +67,31 @@ pub fn ask_counts(task: &str, spec: &str) -> (usize, usize) {
         task.matches(&question_ask_about(spec)).count(),
         task.matches("\"question\":{").count(),
     )
+}
+
+/// What an agent started on a spec is told ahead of the questions already asked about it (spec
+/// 201), spelled whole, as [`question_ask_about`] is.
+const ALREADY_ASKED: &str = "Questions already asked about the spec this run was started from. Do \
+                             not ask one of them again.";
+
+/// The whole text telling an agent of the questions already asked about its spec, `lines` each of
+/// them on one line, in the order they were asked.
+pub fn already_asked(lines: &[String]) -> String {
+    let rows = lines.iter().map(|line| format!("\n- {line}"));
+    ALREADY_ASKED.to_string() + &rows.collect::<String>()
+}
+
+/// The questions `task` tells its agent were already asked, one list per time it tells of them.
+pub fn shown_as_asked(task: &str) -> Vec<Vec<String>> {
+    let told = task.split(ALREADY_ASKED).skip(1);
+    told.map(|after| {
+        let rows = after
+            .lines()
+            .skip(1)
+            .map_while(|row| row.strip_prefix("- "));
+        rows.map(str::to_string).collect()
+    })
+    .collect()
 }
 
 /// `value` with the value at the JSON pointer `at` replaced by `with`.

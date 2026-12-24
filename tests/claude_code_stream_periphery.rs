@@ -4424,6 +4424,9 @@ const RELAUNCH_SENT: &str = "the tree you left is commit c0ffee";
 /// A resume task that already holds [`RELAUNCH_SENT`], as the conductor's prior-failure block does.
 const RESUME_HOLDING: &str = "the tree you left is commit c0ffee\n\nfix exactly these";
 
+/// The questions already asked, as a [`relaunch_cases`] row's spawn carries them.
+const QUESTIONS: &str = "Questions already asked:\n- one";
+
 /// What a [`relaunch_cases`] row's undecodable run-stream event carries.
 const UNDECODABLE: &[u8] = b"not json";
 
@@ -4466,6 +4469,8 @@ struct Relaunch {
     resume_task: &'static str,
     /// The spawn's relaunch task.
     relaunch_task: &'static str,
+    /// The questions already asked the spawn carries.
+    questions: &'static str,
     /// The fixture agent's ending of a `--resume` launch, empty answering.
     resume_ending: &'static str,
     sink: Sink,
@@ -4770,6 +4775,35 @@ fn relaunch_cases() -> Vec<Relaunch> {
             ..Default::default()
         },
         Relaunch {
+            name: "a fresh launch the restart interrupted, telling the questions asked last",
+            seeded: vec![
+                Opened(0, INTERRUPTED, None),
+                Closed(0, INTERRUPTED, "interrupted", "", None),
+            ],
+            relaunch_task: RELAUNCH_TASK,
+            questions: QUESTIONS,
+            appended: relaunched(1, INTERRUPTED),
+            tasks: vec![format!("{RESTARTED}\n\n{RELAUNCH_SENT}\n\n{QUESTIONS}")],
+            answered: (FORKED, INTERRUPTED),
+            ..Default::default()
+        },
+        Relaunch {
+            name: "a resume whose resume task holds its relaunch task, sending it and the \
+                questions asked once each",
+            seeded: vec![
+                Opened(0, PRIOR_SESSION, Some(PRIOR_SESSION)),
+                Closed(0, PRIOR_SESSION, "interrupted", "", None),
+            ],
+            resumed: true,
+            resume_task: RESUME_HOLDING,
+            relaunch_task: RELAUNCH_TASK,
+            questions: QUESTIONS,
+            appended: relaunched(1, PRIOR_SESSION),
+            tasks: vec![format!("{RESTARTED}\n\n{RESUME_HOLDING}\n\n{QUESTIONS}")],
+            answered: (FORKED, PRIOR_SESSION),
+            ..Default::default()
+        },
+        Relaunch {
             name: "a relaunch of a fallback the restart interrupted, sending its relaunch task \
                 and no resume task",
             seeded: vec![
@@ -5013,7 +5047,8 @@ fn relaunch_cases() -> Vec<Relaunch> {
 /// release past the close's stamp ended, the supervisor's restart for a close of no class, the
 /// class alone otherwise), then the spawn's `relaunch_task` unless the task it carries holds it,
 /// then the `resume_task` when that launch carried it, as its record says
-/// (its session or the session it resumed is the one the spawn names), recording only its answer,
+/// (its session or the session it resumed is the one the spawn names), then the questions the spawn
+/// carries, recording only its answer,
 /// so no attempt is charged. Any other latest launch, or a prior run's, launches fresh, a relaunch
 /// with no `system/init` takes the fallback, and a hold sink the host cannot read or fold launches
 /// nothing: its error is marked a store fault and the spawn's scratch is kept, which a spawn that
@@ -5056,6 +5091,7 @@ fn an_interrupted_launch_relaunches_its_session_as_its_close_decides() {
             env: fx.ending_env(case.resume_ending, "answer"),
             resume_task,
             relaunch_task: case.relaunch_task.to_string(),
+            questions: case.questions.to_string(),
             ..base
         };
         let root = fx.scratch_root.path().to_string_lossy().into_owned();
