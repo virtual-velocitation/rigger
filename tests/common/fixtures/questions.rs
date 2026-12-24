@@ -1,6 +1,8 @@
 //! Question fixtures (spec 201): a whole question about a spec, the payload raising one, the rows
 //! the emit guard judges with the text it answers each, and the records a question may not take the
-//! id of. The domain's own test and the binary's periphery share them.
+//! id of, which the domain's own test and the binary's periphery share; and the text a run's task
+//! shows the way to raise a question with, which the conductor's tests and the plan critics'
+//! periphery share.
 
 use rigger_domain::prompt_surface::{
     fill, QUESTION_REFUSED_HELD, QUESTION_REFUSED_LACKS, QUESTION_REFUSED_RULES,
@@ -36,6 +38,33 @@ pub fn asking_about(id: &str, spec: &str) -> Value {
         id,
         "wait?",
         &with(question, "/quote", json!("holds\nno work")),
+    )
+}
+
+/// The whole text a task of a run started from `spec`, a plain relative path, shows its agent the
+/// one way to raise a question about it with (spec 201), spelled whole: an oracle reading the
+/// production text would pass over a sentence added to it.
+pub fn question_ask_about(spec: &str) -> String {
+    [
+        "\n\nRaise a question about this spec by calling the rigger_emit tool with type ",
+        "\"DecisionMade\" and data:\n",
+        r#"{"id":"<new-short-id>","summary":"<the question, one line>","question":{"spec":""#,
+        spec,
+        r#"","quote":"<the words of the spec it is about>","choices":[{"choice":"<one choice>","leads_to":"<what it leads to>"},{"choice":"<another choice>","leads_to":"<what that one leads to>"}],"recommends":"<one choice>"}}"#,
+        "\nA question is not a finding and holds no work. It needs every part shown, with at least ",
+        "one choice; `recommends` is spelled as the `choice` it recommends is; and it carries no ",
+        "`governs`, `supersedes` or `owed`. Where the spec says nothing on a point, quote the ",
+        "nearest words and say in the summary that the spec is silent there.",
+    ]
+    .concat()
+}
+
+/// How often `task` holds the whole way to ask about `spec` ([`question_ask_about`]), and how
+/// often it shows the data of any question.
+pub fn ask_counts(task: &str, spec: &str) -> (usize, usize) {
+    (
+        task.matches(&question_ask_about(spec)).count(),
+        task.matches("\"question\":{").count(),
     )
 }
 

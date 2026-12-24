@@ -287,6 +287,20 @@ impl RunCtx<'_> {
         fill(SPEC_LINE, &[("path", &spec_path(spec, tree))])
     }
 
+    /// The [`QUESTION_ASK`] of this run's spawns (spec 201): how to raise a question about the
+    /// spec the run was started from, named by the recorded path, by its place in the project
+    /// ([`rigger_domain::review::normalize_spec_path`]) where it is in it. It names the spec and
+    /// opens no file, so unlike [`Self::spec_line`] it reads the same in every tree. Empty in a
+    /// run started with no spec.
+    pub(super) fn question_ask(&self) -> String {
+        let Some(spec) = &self.deps.spawn_host.spec else {
+            return String::new();
+        };
+        let path = rigger_domain::review::normalize_spec_path(&spec.root, &spec.recorded)
+            .unwrap_or_else(|| spec.recorded.clone());
+        fill(QUESTION_ASK, &[("spec", &Value::from(path).to_string())])
+    }
+
     /// Build a REVIEW agent's prompt: the grounded base prompt (which already
     /// surfaces, via `graph_context`, the decisions, lessons, AND findings other
     /// reviewers raised about the unit's files) with the gate evidence of the tree in `dir`
@@ -369,7 +383,8 @@ impl RunCtx<'_> {
     /// Assemble the prompt of a stage's spawn working in `dir`. Sections, in order: `lead`; the
     /// [`Self::spec_line`], naming the spec the run was started from; the unit's [`task_block`]
     /// (its name and verbatim acceptance criterion, for every non-producer stage that owns one -
-    /// implementers and the review tiers alike); the grounding context; the emit protocol; and,
+    /// implementers and the review tiers alike); the grounding context; the emit protocol; the
+    /// [`Self::question_ask`], how to raise a question about that spec; and,
     /// for the producer/planner only, the refine protocol carrying every criterion. A stage with
     /// no task block reads the spec line first, ahead of `lead`.
     fn assemble_prompt(
@@ -398,6 +413,7 @@ impl RunCtx<'_> {
         let seed = self.grounded_seed(st);
         b.push_str(&self.graph_context(&seed, slice));
         b.push_str(&emit_protocol());
+        b.push_str(&self.question_ask());
         // A planner stage carries the refine protocol + the spec's acceptance criteria,
         // so it knows the baseline already exists and refines it, never re-decomposing.
         b.push_str(&self.plan_protocol(st));

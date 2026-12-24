@@ -153,6 +153,7 @@ from the implement-stage prompt**.
   and the conflict resolver's. It names the path the run recorded where the tree the agent works in
   holds a file there, so an amendment committed to the run is what the agent reads, else the absolute
   path of the file the run was last started from. A resumed session is not told again.
+  The same tasks show once how to raise a question about that spec, naming it by the recorded path.
 - **The guaranteed layer is unchanged.** `write_design_intent` already renders exactly the bound
   governing intent, deterministically ordered; it stays. This is the measured, immediate-ROI step.
 

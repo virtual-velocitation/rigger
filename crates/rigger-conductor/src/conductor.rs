@@ -8349,7 +8349,11 @@ impl RunCtx<'_> {
             crate::worktree::UNIT_CACHE_PREFIX,
         );
         let spec = self.spec_line(&wt.dir);
-        let prompt = format!("{spec}{}", conflict_resolution_prompt(&st.name, source));
+        let prompt = format!(
+            "{spec}{}{}",
+            conflict_resolution_prompt(&st.name, source),
+            self.question_ask()
+        );
         let prompt = refused.task(&prompt);
         let emit = |t: &str, v: Value| {
             self.emit_agent(
