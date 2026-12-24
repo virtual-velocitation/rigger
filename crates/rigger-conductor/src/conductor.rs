@@ -4998,9 +4998,6 @@ impl RunCtx<'_> {
             resume_task.push_str(&handover);
         }
         let resume_task = Some(resume_task);
-        let sdet_emit = |t: &str, v: Value| {
-            self.emit_agent(t, v, &[(contextgraph::META_ACTOR, ROLE_SDET_AUTHOR)])
-        };
         let window = review_retry_window(ordinal);
         let first_retry = *window.start();
         // A crash names the stage and the seam, its failure class stripped, as a review tier's
@@ -5008,6 +5005,16 @@ impl RunCtx<'_> {
         let crashed = |e: &Error| spawn_crash_of(&st.name, "sdet author", e);
         rerun_once_on_refusal(window, |retry, refused| {
             let sdet_id = spawn_retry_id(&st.name, ROLE_SDET_AUTHOR, attempt, retry);
+            let sdet_emit = |t: &str, v: Value| {
+                self.emit_agent(
+                    t,
+                    v,
+                    &[
+                        (contextgraph::META_ACTOR, ROLE_SDET_AUTHOR),
+                        (META_SPAWN, sdet_id.as_str()),
+                    ],
+                )
+            };
             let opts = match self.reviewer_spawn_opts(
                 &sdet_id,
                 ROLE_SDET_AUTHOR,
@@ -6234,7 +6241,14 @@ impl RunCtx<'_> {
             // and a session that ended without the line loses the lane as a crash does.
             prompt.push_str(&author_handover());
             let emit = |t: &str, v: Value| {
-                self.emit_agent(t, v, &[(contextgraph::META_ACTOR, st.agent.as_str())])
+                self.emit_agent(
+                    t,
+                    v,
+                    &[
+                        (contextgraph::META_ACTOR, st.agent.as_str()),
+                        (META_SPAWN, impl_id.as_str()),
+                    ],
+                )
             };
             let isolation_check = self.assert_isolated_cwd("implementer", &st.agent, &dir);
             // The ONE build-environment authority resolved at this lane's own per-unit cache:
