@@ -1363,6 +1363,7 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
     // adopts this just-minted boundary instead of the (possibly wedged) latest run. See
     // `runscope_store::start_fresh` - the evented restart for a terminal escalation on an
     // unchanged spec.
+    let spec_root = review::spec_root(&cwd, &repo);
     let run = fresh_run_if_requested(
         parsed,
         &folding,
@@ -1375,12 +1376,20 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
             backend: backend.as_ref(),
             identity: &identity,
             workflow: &desk.workflow,
-            root: &review::spec_root(&cwd, &repo),
+            root: &spec_root,
             project: Path::new(&cfg.dir),
             helpers: &spawn_host.helpers,
             text: &text,
         },
     )?;
+    // The spec that run records, which each agent's first task names.
+    let (started, _) = runscope::read::read_current_run(&store, conductor::STREAM)?;
+    spawn_host.spec = run_spec(
+        runscope::current_run_spec_path(&started),
+        parsed.spec.as_deref(),
+        &cwd,
+        spec_root,
+    );
     step_record.keep(parsed, &cwd, &loc.dir, &run);
     // The orphan sweep runs behind `--fresh`'s mint, so a superseded run's scratch reads as dead.
     if let Some((root, ..)) = &item {
@@ -1769,6 +1778,19 @@ fn fresh_run_if_requested(
         println!("rigger: --fresh: began a new run {run} (the prior run stays in the log)");
     }
     enforce_definition_pin(store, criteria, &definition, parsed, base, base_tip, tree)
+}
+
+/// What the run tells its agents of the spec it records at `recorded`, a path in the project at
+/// `root`: none when it records none. The file is the one this start was handed, `typed` from
+/// `cwd`; a start handed none that adopts a run with one reads the recorded path from there too.
+fn run_spec(
+    recorded: String,
+    typed: Option<&str>,
+    cwd: &Path,
+    root: PathBuf,
+) -> Option<conductor::RunSpec> {
+    let _ = (recorded, typed, cwd, root);
+    None
 }
 
 /// Where an adopting start reads what it refuses on: the item's tree `repo` (`""` where there is
@@ -2516,6 +2538,56 @@ mod tests {
             })
             .map_err(str::to_string);
         assert_eq!(got, want, "rigger result {args:?}");
+    }
+
+    /// The spec a run's agents are told of (spec 200) is the one the run records, its file the one
+    /// this start was handed: a spec renamed since names the new file, a path typed absolute stands
+    /// as typed, and a start handed none that adopts a run with one names the recorded path from
+    /// its own directory, never an empty one. A run that records none tells of none.
+    #[test]
+    fn a_runs_spec_is_the_one_it_records_at_the_file_this_start_was_handed() {
+        const RECORDED: &str = "specs/s.md";
+        let [cwd, root] = ["/work/desk", "/work/root"].map(PathBuf::from);
+        // (case, the path the run records, the path this start was handed, the file named)
+        let rows = [
+            (
+                "the recorded path",
+                RECORDED,
+                Some(RECORDED),
+                Some("/work/desk/specs/s.md"),
+            ),
+            (
+                "a spec renamed since",
+                RECORDED,
+                Some("specs/renamed.md"),
+                Some("/work/desk/specs/renamed.md"),
+            ),
+            (
+                "a path typed absolute",
+                RECORDED,
+                Some("/elsewhere/s.md"),
+                Some("/elsewhere/s.md"),
+            ),
+            (
+                "a start handed none",
+                RECORDED,
+                None,
+                Some("/work/desk/specs/s.md"),
+            ),
+            ("a run recording none", "", Some(RECORDED), None),
+            ("no spec at all", "", None, None),
+        ];
+        for (case, recorded, typed, file) in rows {
+            assert_eq!(
+                run_spec(recorded.to_string(), typed, &cwd, root.clone()),
+                file.map(|file| conductor::RunSpec {
+                    recorded: recorded.to_string(),
+                    root: root.clone(),
+                    file: file.into(),
+                }),
+                "{case}"
+            );
+        }
     }
 
     /// THE DRIFT LINE: a start whose definition differs from its run's pin halts naming both

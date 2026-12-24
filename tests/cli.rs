@@ -16763,6 +16763,58 @@ fn a_relaunch_of_a_renamed_spec_with_no_repository_adopts_its_run() {
     }
 }
 
+/// Given a spec with one criterion, when the operator runs `rigger run <spec>`, then the task its
+/// agent is served opens by naming that spec, right before the unit's block: by the path the
+/// operator typed where the item's tree holds the file, else, the spec being uncommitted, by the
+/// absolute path of the file the run was started from. Given no spec, the task names none.
+#[cfg(unix)]
+#[test]
+fn a_run_names_its_spec_to_its_agent_by_a_path_that_opens_where_the_agent_works() {
+    use common::fixtures::{physical, served_task};
+    type Opens = fn(&Path) -> String;
+    let unit = "UNIT: solo\n";
+    // (case, whether the spec is committed, what the run is handed, how the task opens)
+    let rows: [(&str, bool, &[&str], Opens); 3] = [
+        ("a committed spec", true, &["run", FOO_SPEC], |_| {
+            format!("SPEC: {FOO_SPEC}\n")
+        }),
+        ("an uncommitted spec", false, &["run", FOO_SPEC], |root| {
+            format!("SPEC: {}/{FOO_SPEC}\n", physical(root))
+        }),
+        ("no spec", true, &["run"], |_| String::new()),
+    ];
+    let workflow = &REVIEWLESS_GIT_UNIT_WORKFLOW;
+    let arms = format!(
+        "  *\"Do the unit.\"*)\n{RECORD_EACH_LAUNCH}    echo 'pub fn work() {{}}' > work.rs\n    ;;\n"
+    );
+    for (case, committed, args, opens) in rows {
+        let dir = temp_git_project_with_commit();
+        let root = dir.path();
+        common::cli::write_spec_project(
+            root,
+            &[("worker", workflow.worker)],
+            &format!("{}    coverage: foo\n", workflow.body),
+            FOO_SPEC,
+            FOO_SPEC_TEXT,
+        );
+        commit_definitions(root);
+        if committed {
+            git_ok(root, &["add", FOO_SPEC]);
+            git_ok(root, &["commit", "-q", "-m", "the spec"]);
+        }
+        let scratch = tempfile::tempdir().unwrap();
+        let (out, err, ok, fake) = run_on_arms(root, args, scratch.path(), &arms);
+        assert!(ok, "{case}: the run succeeds; stderr: {err}\nstdout: {out}");
+        let task = served_task(&fake.path().join("bin/launches"), "solo/implementer#0");
+        let opening = format!("{}{unit}", opens(root));
+        assert_eq!(
+            task.get(..opening.len()),
+            Some(opening.as_str()),
+            "{case}: how the agent's task opens:\n{task}"
+        );
+    }
+}
+
 /// The workflow of [`a_tree_less_stage_grounds_on_what_its_run_landed_on_the_item`]: under the
 /// symbols grounder, stage `a`'s worker lands `work.rs` on the item, and stage `b`'s reader, after
 /// it and with no tree of its own, grounds on the code `work` names.
