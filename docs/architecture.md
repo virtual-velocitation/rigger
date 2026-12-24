@@ -369,9 +369,9 @@ spawn's Claude Code session id is recorded in the run log on a `spawn-session` m
 next attempt's implementer and sdet-author, and after a review round sent the unit back its
 lenses, adversary and adjudicator, resume the session their role last ran as on the unit in
 the same worktree (`claude -p --resume`),
-sent only what changed - the prior-failure block, or the round's delta and REQUIRED list. A
-role with no recorded session, or whose session transcript is gone, starts fresh on the full
-prompt.
+sent only what changed - the prior-failure block, or the round's delta and REQUIRED list - and
+the questions already asked about the run's spec. A role with no recorded session, or whose
+session transcript is gone, starts fresh on the full prompt.
 
 ```mermaid
 flowchart LR
@@ -954,6 +954,12 @@ carries it onto the parked spawn request (`SpawnRequest.blast_radius`).
   `emit`: it records through its spawn-bound `rigger mcp --spawn <id>` server, whose tools each
   launch pre-approves, so this driver leaves `emit` unused. `driver::cli::Driver`, the blocking
   subprocess host, stays as the host `rigger canary` probes with.
+- **Two decorators stand between the conductor and that host.** `HeldDriver`
+  (`crates/rigger-conductor/src/held.rs`) launches nothing while the run is held and relaunches a
+  session a hold ended. Inside it `AskedDriver` (`crates/rigger-conductor/src/asked.rs`) reads the
+  questions already asked about the run's spec at each launch it lets through and tells the agent
+  of them, so what an agent is told is as old as its launch and never as old as its prompt.
+
 **Runaway-proof by construction:** the implementer agent def declares `recurse: false` (no
 Agent/spawn capability), and a unit runs only while its blast radius is disjoint from every unit in flight, so parallel
 worktrees cannot conflict and an agent cannot fan out.

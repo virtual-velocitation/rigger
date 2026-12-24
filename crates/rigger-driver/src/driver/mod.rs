@@ -265,18 +265,20 @@ impl LaunchSession {
         }
     }
 
-    /// What the launch sends of the spawn's task: the full `prompt` when it starts fresh,
-    /// [`SpawnOpts::resume_task`] when it continues a session that carried it (the session
-    /// already holds the rest), and nothing otherwise. A relaunch puts its interruption note and
+    /// What the launch sends of the spawn's task: the full `prompt` when it starts fresh; when it
+    /// continues a session, which already holds the rest, [`SpawnOpts::resume_task`] if the session
+    /// carried it, then the [`SpawnOpts::questions`]. A relaunch puts its interruption note and
     /// the [`SpawnOpts::relaunch_task`] this task does not already hold in front of it.
-    pub fn task<'a>(&self, prompt: &'a str, opts: &'a SpawnOpts) -> &'a str {
+    pub fn task(&self, prompt: &str, opts: &SpawnOpts) -> String {
         if !self.resumed() {
-            prompt
-        } else if self.sends_resume_task {
-            &opts.resume_task
-        } else {
-            ""
+            return prompt.to_string();
         }
+        let resume_task = self.sends_resume_task.then_some(opts.resume_task.as_str());
+        let sent = [resume_task.unwrap_or_default(), &opts.questions];
+        sent.into_iter()
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n")
     }
 
     /// The session the launch continued, as the spawn's result records it
@@ -684,6 +686,32 @@ mod tests {
             let mut request = serde_json::to_value(spawn_request(agent, "task", &opts)).unwrap();
             let request = serde_json::Value::Object(take_chosen(request.as_object_mut().unwrap()));
             assert_eq!(request, case.request, "{}: the request", case.name);
+        }
+    }
+
+    /// A launch that continues a session, a resume or a relaunch, is sent the questions its spawn
+    /// carries once, last, behind the resume task when it sends one; a fresh one is sent its prompt
+    /// alone, which holds them already.
+    #[test]
+    fn a_continued_session_is_told_the_questions_asked_and_a_fresh_one_its_prompt_alone() {
+        let fresh = LaunchSession::fresh;
+        let resume = || LaunchSession::new("s".into(), Some("s".into()), true);
+        let relaunch = || LaunchSession::new("fork".into(), Some("s".into()), false);
+        // (the case, the launch's session, the questions its spawn carries, what it is sent)
+        let rows = [
+            ("a fresh launch", fresh(), "asked", "the prompt"),
+            ("a resume", resume(), "asked", "what changed\n\nasked"),
+            ("a resume, none asked", resume(), "", "what changed"),
+            ("a relaunch", relaunch(), "asked", "asked"),
+            ("a relaunch, none asked", relaunch(), "", ""),
+        ];
+        for (case, session, questions, sent) in rows {
+            let opts = SpawnOpts {
+                resume_task: "what changed".into(),
+                questions: questions.into(),
+                ..implementer_opts("u/implementer#1")
+            };
+            assert_eq!(session.task("the prompt", &opts), sent, "{case}");
         }
     }
 

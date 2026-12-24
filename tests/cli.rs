@@ -16843,6 +16843,155 @@ fn a_run_names_its_spec_to_its_agent_by_a_path_that_opens_where_the_agent_works(
     }
 }
 
+/// EVERY AGENT STARTED ON A SPEC IS SHOWN THE QUESTIONS ALREADY ASKED ABOUT IT (spec 201), through
+/// `rigger run`: given questions about its spec, asked before any run and in an earlier one, by
+/// either path of the file, two of them on the same words, each agent the run starts is shown each
+/// of them once, on a line of its own, last in its task and with the word not to ask one again: the
+/// implementer and each reviewer, on a first attempt and in the session a second one continues. A
+/// question asked while the run is held shows to the session the release relaunches, though its
+/// launch began before the question, and to every agent started after it. A question about another
+/// spec shows to none, and a run started with no spec shows none. A continued session is shown the
+/// questions and not, a second time, the way to raise one.
+#[cfg(unix)]
+#[test]
+fn each_agent_a_run_starts_is_shown_every_question_already_asked_about_its_spec() {
+    use common::fixtures::{
+        already_asked, ask_counts, asking_about, first_message_task, shown_as_asked,
+    };
+    const EARLIER: [&str; 3] = ["q-before", "q-earlier-run", "q-same-words"];
+    const WHILE_HELD: &str = "q-while-held";
+    let arms = format!(
+        r#"  *"Do the unit."*)
+{RECORD_EACH_LAUNCH}    case "$RIGGER_SPAWN" in
+    */implementer#0)
+{SESSION_WAITS_FOR_A_HOLD}{FIRST_SESSION_DIES}        echo "pub fn work() {{}}" >> work.rs ;;
+    */implementer#*) echo "pub fn more() {{}}" >> work.rs ;;
+    */adjudicator#0) echo '{REQUIRED_REJECT}' ;;
+    */adjudicator#*) echo '{{"verdict":"approve"}}' ;;
+    *) echo done ;;
+    esac
+    ;;
+"#
+    );
+    // (the case, what the run is handed, the spec the questions are about, whether its agents are
+    // shown them, how often a fresh task shows the way to ask)
+    let cases: [(&str, &[&str], &str, bool, usize); 3] = [
+        (
+            "questions about its spec",
+            &["run", FOO_SPEC],
+            FOO_SPEC,
+            true,
+            1,
+        ),
+        (
+            "questions about another spec",
+            &["run", FOO_SPEC],
+            BAR_SPEC,
+            false,
+            1,
+        ),
+        ("a run with no spec", &["run"], FOO_SPEC, false, 0),
+    ];
+    for (case, args, about, shown, asks) in cases {
+        let dir = temp_git_project_with_commit();
+        let root = dir.path();
+        let personas = ["worker", "lens", "adv", "judge"]
+            .map(|agent| (agent, persona_stating(agent, "model: sonnet\n")));
+        let agents: Vec<(&str, &str)> = personas
+            .iter()
+            .map(|(agent, persona)| (*agent, persona.as_str()))
+            .collect();
+        common::cli::write_spec_project(
+            root,
+            &agents,
+            &format!("{}    coverage: foo\n", FULLY_REVIEWED_UNIT_WORKFLOW.body),
+            FOO_SPEC,
+            FOO_SPEC_TEXT,
+        );
+        commit_definitions(root);
+        common::cli::init_event_log(root);
+        let ask = |id: &str, spec: &str| {
+            common::cli::emit(root, "DecisionMade", &asking_about(id, spec).to_string())
+        };
+        ask(EARLIER[0], &format!("./{about}"));
+        let earlier_run = r#"{"run":"r0","spec":"specs/z.md","criteria":["an earlier one"]}"#;
+        seed_run_events(root, &[("RunStarted", earlier_run)]);
+        ask(EARLIER[1], root.join(about).to_str().unwrap());
+        ask(EARLIER[2], about);
+
+        let scratch = tempfile::tempdir().unwrap();
+        let mut hold = landing_on_the_live_session(|| seed_a_hold_by(root, "operator"));
+        let asked_while_held = std::cell::Cell::new(false);
+        let mut release = releasing_holds(root, 1, |_| asked_while_held.get());
+        let (out, err, ok, fake) = run_on_arms_beside(root, args, scratch.path(), &arms, |fake| {
+            hold(fake);
+            if !asked_while_held.get() && !closed_launches(root).is_empty() {
+                ask(WHILE_HELD, about);
+                asked_while_held.set(true);
+            }
+            release(fake);
+        });
+        assert!(ok, "{case}: the run succeeds; stderr: {err}\nstdout: {out}");
+
+        let earlier = common::cli::question_lines(root, &EARLIER);
+        let all = [
+            &earlier[..],
+            &common::cli::question_lines(root, &[WHILE_HELD]),
+        ]
+        .concat();
+        let mut launches: Vec<_> = stand_in_launches(&fake.path().join("bin/launches"))
+            .iter()
+            .map(|launch| {
+                let first = launch.first_message.as_deref().expect("a recorded task");
+                let task = first_message_task(first);
+                let told = shown_as_asked(&task);
+                let last = told.iter().all(|lines| {
+                    task.ends_with(&format!(
+                        "\n\n{}{}",
+                        already_asked(lines),
+                        headless_progress_frame()
+                    ))
+                });
+                (
+                    launch.spawn.clone(),
+                    launch.argv.iter().any(|arg| arg == "--resume"),
+                    told,
+                    last,
+                    ask_counts(&task, FOO_SPEC),
+                )
+            })
+            .collect();
+        launches.sort();
+        // (the spawn, whether it continues a session, the questions asked before it launched)
+        let expected: Vec<_> = [
+            ("solo/adjudicator#0", false, &all),
+            ("solo/adjudicator#1", true, &all),
+            ("solo/adversary#0", false, &all),
+            ("solo/adversary#1", true, &all),
+            ("solo/implementer#0", false, &earlier),
+            ("solo/implementer#0", true, &all),
+            ("solo/implementer#1", true, &all),
+            ("solo/lens:lens#0", false, &all),
+            ("solo/lens:lens#1", true, &all),
+        ]
+        .map(|(spawn, continued, questions)| {
+            let told = if shown {
+                vec![questions.clone()]
+            } else {
+                vec![]
+            };
+            let asks = if continued { 0 } else { asks };
+            (spawn.to_string(), continued, told, true, (asks, asks))
+        })
+        .into();
+        assert_eq!(
+            launches, expected,
+            "{case}: each launch, whether it continues a session, each list of questions it is \
+             shown, whether that closes its task, and how often it shows the way to ask"
+        );
+    }
+}
+
 /// The workflow of [`a_tree_less_stage_grounds_on_what_its_run_landed_on_the_item`]: under the
 /// symbols grounder, stage `a`'s worker lands `work.rs` on the item, and stage `b`'s reader, after
 /// it and with no tree of its own, grounds on the code `work` names.

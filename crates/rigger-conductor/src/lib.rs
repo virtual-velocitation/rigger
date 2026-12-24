@@ -5,6 +5,8 @@
 //! edge recorded in tests/boundary_audit.rs EDGE_ALLOWLIST); the root `rigger` crate re-exports
 //! it under its historical `rigger::conductor` path.
 
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub mod asked;
 /// Spec 16 unit 2 - the partitioning + routing SAFETY EVAL (architecture 5.5.8). A GATE, not a
 /// runtime surface: it is compiled ONLY under `cfg(test)`, adds no API and no event, and its
 /// quantified arms are feature-gated behind `symbols` internally. It authorizes unit 3 wiring

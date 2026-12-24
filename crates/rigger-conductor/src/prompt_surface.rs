@@ -1,10 +1,12 @@
 //! The conductor's and the canary's prompt texts (spec 121, criterion 16), each one `pub const`
 //! whose doc comment opens with its class: the decision and finding protocols, how to raise a
-//! question about the run's spec, the planner's refine protocol, the models the session host offers, the adjudicator's verdict contract, the
-//! retry, review-round and gate-evidence blocks, the grounding sections and their elision notes,
-//! the DAG critique and re-plan prompts, and the canary's review and adjudicator prompts. A
-//! renderer in `conductor.rs` or `canary_store.rs` formats from these through `fill` wherever a
-//! const carries a `{slot}`. The registry types and `fill` are `rigger_domain::prompt_surface`'s.
+//! question about the run's spec and the questions already asked about it, the planner's refine
+//! protocol, the models the session host offers, the adjudicator's verdict contract, the retry,
+//! review-round and gate-evidence blocks, the grounding sections and their elision notes, the DAG
+//! critique and re-plan prompts, and the canary's review and adjudicator prompts. A renderer in
+//! the `conductor` module, `asked.rs` or `canary_store.rs` formats from these through `fill`
+//! wherever a const carries a `{slot}`. The registry types and `fill` are
+//! `rigger_domain::prompt_surface`'s.
 //! The module holds the consts and their registry, [`prompt_groups`], both pure, so it compiles
 //! in every lane.
 
@@ -263,6 +265,15 @@ pub const QUESTION_ASK: &str = "\n\nRaise a question about this spec by calling 
      recommends is; and it carries no `governs`, `supersedes` or `owed`. Where the spec says \
      nothing on a point, quote the nearest words and say in the summary that the spec is silent \
      there.";
+
+/// FRAMING: the lead-in to the questions already asked about the run's spec, by any run or none, and
+/// the word not to repeat one (spec 201), a [`QUESTIONS_ASKED_ROW`] each after it; told to every
+/// agent at each start, and never in a run started with no spec or on one nobody asked about.
+pub const QUESTIONS_ASKED: &str = "Questions already asked about the spec this run was started \
+     from. Do not ask one of them again.";
+
+/// FRAMING: one question already asked, after [`QUESTIONS_ASKED`], its whole line `{question}`.
+pub const QUESTIONS_ASKED_ROW: &str = "\n- {question}";
 
 /// FRAMING: the unit's task block, its `{name}` and its criterion `{criterion}` verbatim, printed
 /// only for a non-producer stage that owns a criterion.
@@ -663,6 +674,7 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
         "conductor::RefusedRecord::task" => [REFUSED_RECORD_NOTE],
         "conductor::RunCtx::spec_line" => [SPEC_LINE],
         "conductor::RunCtx::question_ask" => [QUESTION_ASK],
+        "asked::questions_asked" => [QUESTIONS_ASKED, QUESTIONS_ASKED_ROW],
         "conductor::task_block" => [TASK_BLOCK],
         "conductor::PriorFailure::block" => [
             PRIOR_HALTED,
@@ -902,6 +914,8 @@ mod tests {
         ("ROUND_REQUIRED_NONE", "FRAMING"),
         ("RUN_NOTES_CLOSING", "FRAMING"),
         ("RUN_NOTES_HEADER", "FRAMING"),
+        ("QUESTIONS_ASKED", "FRAMING"),
+        ("QUESTIONS_ASKED_ROW", "FRAMING"),
         ("QUESTION_ASK", "CONTRACT"),
         ("SPEC_LINE", "FRAMING"),
         ("TASK_BLOCK", "FRAMING"),
