@@ -23,13 +23,12 @@ use common::cli::{
     no_result_failure, pin_identity, read_run_events, recorded_progress, resolve, rigger_file,
     run_payloads, run_rigger, run_rigger_envs, run_rigger_ok, run_stream_identity, seed_a_run,
     seed_critique, seed_critique_spawn, seed_on_the_run, seed_store, temp_project,
-    temp_repoless_project, write_spec_project,
+    temp_repoless_project, told_lines, write_spec_project,
 };
 use common::fixtures::{
     already_asked, answering, asking_about, composed_system_prompt, git_ok, held_event,
-    helper_copies_in, helper_files, sorted_dir_names, standing_answer,
-    temp_git_project_with_commit, write_helper_copies, HelperFile, ADVISORY, CLEAN_CRITIQUE,
-    NO_VERDICT, OPERATOR_HELPER_COPIES,
+    helper_copies_in, helper_files, not_knowing, sorted_dir_names, temp_git_project_with_commit,
+    write_helper_copies, HelperFile, ADVISORY, CLEAN_CRITIQUE, NO_VERDICT, OPERATOR_HELPER_COPIES,
 };
 use common::repo::{
     assert_carries_spawn_hooks, collect_files, critique_stub_argv, critique_stub_launch_helpers,
@@ -2602,7 +2601,9 @@ fn the_critic_runs_again_with_the_recorded_findings_until_a_pass_adds_none() {
 /// Spec 201, THE CRITIC BEFORE A RUN: given questions already asked about the spec, one of them
 /// answered, and one about another spec, when the spec is critiqued, then the critic is told of
 /// each question about it with the answer that stands, before the spec text and with the word not to
-/// ask one again; and an answer recorded while a pass runs is given to the next pass.
+/// ask one again, those asked and answered before the current run started included; an answer
+/// recorded while a pass runs is given to the next pass, and an "I don't know" recorded then
+/// displaces no answer.
 #[test]
 fn the_critic_is_given_the_questions_asked_about_the_spec_and_the_answers_that_stand() {
     let dir = temp_project();
@@ -2615,28 +2616,23 @@ fn the_critic_is_given_the_questions_asked_about_the_spec_and_the_answers_that_s
     record(asking_about("q-open", &format!("./{SPEC_REL}")));
     record(answering("a-1", "q-settled", "wait"));
     record(answering("a-2", "q-settled", "go on"));
+    seed_a_run(&root);
     // What the critic is told, given the words of the answer standing for `q-open`.
     let told = |open: Option<&str>| {
-        let asked = rigger::questions::asked(&read_run_events(&root));
-        let line = |id: &str| {
-            let question = asked.iter().find(|q| q.id == id).expect("asked");
-            rigger::questions::one_line(question)
-        };
-        let open = open.map_or(line("q-open"), |says| {
-            standing_answer(&line("q-open"), says)
-        });
-        already_asked(&[standing_answer(&line("q-settled"), "go on"), open])
+        let settled = ("q-settled", Some("go on"));
+        already_asked(&told_lines(&root, &[settled, ("q-open", open)]))
     };
     let before = told(None);
 
     let (work, path) = stub(REJECT);
     let held = root.clone();
     let hold = hold_critique_stub(work.path(), move || {
-        emit(
-            &held,
-            "DecisionMade",
-            &answering("a-3", "q-open", "neither").to_string(),
-        );
+        for payload in [
+            answering("a-3", "q-open", "neither"),
+            not_knowing("a-4", "q-settled"),
+        ] {
+            emit(&held, "DecisionMade", &payload.to_string());
+        }
     });
     let (_, err, ok) = critique(&root, SPEC_REL, &path, &root.join("scratch"));
     hold.join().unwrap();

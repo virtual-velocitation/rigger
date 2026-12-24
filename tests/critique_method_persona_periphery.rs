@@ -46,17 +46,18 @@
 use crate::common;
 
 use common::cli::{
-    emit, emit_unit_proposed, init_event_log, loaded_config, question_lines, read_run_events,
-    rigger_file, run_on_arms_beside, run_rigger_envs_ok, run_rigger_ok, temp_repoless_project,
+    emit, emit_unit_proposed, init_event_log, loaded_config, read_run_events, rigger_file,
+    run_on_arms_beside, run_rigger_envs_ok, run_rigger_ok, temp_repoless_project, told_lines,
     widget_unit, with_run_store,
 };
 use common::fixtures::{
-    already_asked, asking_about, assert_holds_its_critique_method, critique_method_by_persona,
-    critique_reject, dag_critique_prompt_stating, markdown_section, payloads_of_type, persona,
-    physical, plan_protocol_text, policy_counts, question_ask_about, read_text,
-    scaffolded_operator_layer, served_task, shown_as_asked, stand_in_launches,
-    DAG_DISJOINT_OVERLAP, DAG_PRIOR_REJECT_HEADER, NO_CHOICE_STATED, RECORD_EACH_LAUNCH,
-    REPLAN_CHOICE_RULES, WHEN_YOU_CRITIQUE_HEADING, WIDGET_CRITERION, WIDGET_UNIT,
+    already_asked, answering, asking_about, assert_holds_its_critique_method,
+    critique_method_by_persona, critique_reject, dag_critique_prompt_stating, markdown_section,
+    not_knowing, payloads_of_type, persona, physical, plan_protocol_text, policy_counts,
+    question_ask_about, read_text, scaffolded_operator_layer, served_task, shown_as_asked,
+    stand_in_launches, DAG_DISJOINT_OVERLAP, DAG_PRIOR_REJECT_HEADER, NO_CHOICE_STATED,
+    RECORD_EACH_LAUNCH, REPLAN_CHOICE_RULES, WHEN_YOU_CRITIQUE_HEADING, WIDGET_CRITERION,
+    WIDGET_UNIT,
 };
 use common::repo::repo_text;
 use rigger::conductor::TYPE_UNIT_PROPOSED;
@@ -422,20 +423,30 @@ fn rigger_init_writes_each_critiquing_persona_its_method_under_the_critique_sect
 /// re-plans, `rigger run` serves each gate spawn that persona composed with the layers and then
 /// the same task: the framing, the output contract and the way to raise a question, byte for
 /// byte. Given a question already asked about the spec before the run, each gate spawn's task then
-/// closes with it (spec 201), and the planner and its re-plan are shown it too.
+/// closes with it (spec 201), and the planner and its re-plan are shown it too; given one answered
+/// before the run, each of them is given with it the answer that stands, the later one, on one line
+/// though its words were written on two, and an "I don't know" said after it displaces nothing.
 #[test]
 fn each_gate_spawn_is_served_its_own_persona_then_only_the_framing_and_its_contracts() {
-    // (given, what it does to the project, the questions asked about the spec before the run)
-    let givens: [(&str, Arrange, &[&str]); 3] = [
-        ("the personas rigger init wrote", |_| {}, &[]),
+    // (given, what it does to the project, the questions asked about the spec before the run,
+    // the words of the answer then standing for them, as they were written)
+    let givens: [(&str, Arrange, &[&str], Option<&str>); 4] = [
+        ("the personas rigger init wrote", |_| {}, &[], None),
         (
             "a consumer's personas with no critique section",
             strike_the_critique_sections,
             &[],
+            None,
         ),
-        ("a question already asked", |_| {}, &["q-before"]),
+        ("a question already asked", |_| {}, &["q-before"], None),
+        (
+            "a question already answered",
+            |_| {},
+            &["q-before"],
+            Some("neither:\nsplit it"),
+        ),
     ];
-    for (given, arrange, asked) in givens {
+    for (given, arrange, asked, answered) in givens {
         let dir = scaffolded_project();
         let root = dir.path();
         arrange(root);
@@ -450,10 +461,18 @@ fn each_gate_spawn_is_served_its_own_persona_then_only_the_framing_and_its_contr
             );
         }
         init_event_log(root);
+        let record = |payload: Value| emit(root, "DecisionMade", &payload.to_string());
         for id in asked {
-            emit(root, "DecisionMade", &asking_about(id, SPEC).to_string());
+            record(asking_about(id, SPEC));
+            if let Some(says) = answered {
+                record(answering("a-first", id, "wait"));
+                record(answering("a-later", id, says));
+                record(not_knowing("a-unsure", id));
+            }
         }
-        let lines = question_lines(root, asked);
+        let stands = answered.map(|says| says.replace('\n', " "));
+        let questions: Vec<_> = asked.iter().map(|id| (*id, stands.as_deref())).collect();
+        let lines = told_lines(root, &questions);
         let (told, shown) = if lines.is_empty() {
             (String::new(), vec![])
         } else {

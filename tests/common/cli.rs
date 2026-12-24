@@ -1596,6 +1596,21 @@ pub fn question_lines(root: &Path, ids: &[&str]) -> Vec<String> {
     ids.iter().map(line).collect()
 }
 
+/// What an agent is told of `questions`, each an id with the words of the answer that stands for
+/// it, on one line, as `root`'s log holds them now: each question's line, and after a settled one's
+/// its [`standing_answer`](super::fixtures::standing_answer).
+pub fn told_lines(root: &Path, questions: &[(&str, Option<&str>)]) -> Vec<String> {
+    let asked = rigger::questions::asked(&read_run_events(root));
+    let line = |(id, stands): &(&str, Option<&str>)| {
+        let question = asked.iter().find(|q| q.id == *id).expect("asked");
+        let line = rigger::questions::one_line(question);
+        stands.map_or(line.clone(), |says| {
+            super::fixtures::standing_answer(&line, says)
+        })
+    };
+    questions.iter().map(line).collect()
+}
+
 /// What a place that says a run's work is ready to merge says of questions: `None` when it does not
 /// say ready, `Some(None)` when it says ready and nothing of questions, else the questions it
 /// names, none of them for the `none` it prints.

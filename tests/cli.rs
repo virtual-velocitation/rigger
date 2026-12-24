@@ -16854,15 +16854,16 @@ fn a_run_names_its_spec_to_its_agent_by_a_path_that_opens_where_the_agent_works(
 /// questions and not, a second time, the way to raise one.
 ///
 /// EVERY AGENT STARTED AFTER AN ANSWER IS GIVEN THE ONE THAT STANDS, to work and judge by: of a
-/// question answered twice before the run, the later answer, from the first launch on; and of one
-/// answered while the run is held, that answer, from the relaunch the release makes on, in new and
-/// continued sessions alike.
+/// question answered twice before the run, the later answer, from the first launch on, an "I don't
+/// know" said after it displacing nothing; and of one answered while the run is held, that answer,
+/// from the relaunch the release makes on, in new and continued sessions alike. A question with
+/// only an "I don't know" names no answer.
 #[cfg(unix)]
 #[test]
 fn each_agent_a_run_starts_is_shown_every_question_already_asked_about_its_spec() {
     use common::fixtures::{
-        already_asked, answering, ask_counts, asking_about, first_message_task, shown_as_asked,
-        standing_answer,
+        already_asked, answering, ask_counts, asking_about, first_message_task, not_knowing,
+        shown_as_asked,
     };
     const EARLIER: [&str; 3] = ["q-before", "q-earlier-run", "q-same-words"];
     const WHILE_HELD: &str = "q-while-held";
@@ -16923,15 +16924,9 @@ fn each_agent_a_run_starts_is_shown_every_question_already_asked_about_its_spec(
             let answer = answering(id, question, says);
             common::cli::emit(root, "DecisionMade", &answer.to_string())
         };
-        // Each question, with the words of the answer that stands for it, as the log now holds it.
-        let told = |questions: &[(&str, Option<&str>)]| -> Vec<String> {
-            let asked = rigger::questions::asked(&common::cli::read_run_events(root));
-            let line = |(id, stands): &(&str, Option<&str>)| {
-                let question = asked.iter().find(|q| q.id == *id).expect("asked");
-                let line = rigger::questions::one_line(question);
-                stands.map_or(line.clone(), |says| standing_answer(&line, says))
-            };
-            questions.iter().map(line).collect()
+        let unsure = |id: &str, question: &str| {
+            let unsure = not_knowing(id, question);
+            common::cli::emit(root, "DecisionMade", &unsure.to_string())
         };
         ask(EARLIER[0], &format!("./{about}"));
         answer("a-first", EARLIER[0], "wait");
@@ -16940,11 +16935,16 @@ fn each_agent_a_run_starts_is_shown_every_question_already_asked_about_its_spec(
         ask(EARLIER[1], root.join(about).to_str().unwrap());
         ask(EARLIER[2], about);
         answer("a-later", EARLIER[0], "go on");
-        let earlier = told(&[
-            (EARLIER[0], Some("go on")),
-            (EARLIER[1], None),
-            (EARLIER[2], None),
-        ]);
+        unsure("a-unsure-after", EARLIER[0]);
+        unsure("a-unsure-only", EARLIER[2]);
+        let earlier = common::cli::told_lines(
+            root,
+            &[
+                (EARLIER[0], Some("go on")),
+                (EARLIER[1], None),
+                (EARLIER[2], None),
+            ],
+        );
 
         let scratch = tempfile::tempdir().unwrap();
         let mut hold = landing_on_the_live_session(|| seed_a_hold_by(root, "operator"));
@@ -16961,12 +16961,15 @@ fn each_agent_a_run_starts_is_shown_every_question_already_asked_about_its_spec(
         });
         assert!(ok, "{case}: the run succeeds; stderr: {err}\nstdout: {out}");
 
-        let all = told(&[
-            (EARLIER[0], Some("go on")),
-            (EARLIER[1], Some("wait")),
-            (EARLIER[2], None),
-            (WHILE_HELD, None),
-        ]);
+        let all = common::cli::told_lines(
+            root,
+            &[
+                (EARLIER[0], Some("go on")),
+                (EARLIER[1], Some("wait")),
+                (EARLIER[2], None),
+                (WHILE_HELD, None),
+            ],
+        );
         let mut launches: Vec<_> = stand_in_launches(&fake.path().join("bin/launches"))
             .iter()
             .map(|launch| {
