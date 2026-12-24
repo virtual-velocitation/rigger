@@ -1,28 +1,36 @@
-//! Periphery for spec 201, A QUESTION ABOUT A SPEC IS RAISED AND READ: `rigger emit` of a
-//! `DecisionMade` carrying `question`, by the operator and by a run's spawn (`RIGGER_SPAWN`
-//! exported), and the `rigger_emit` tool of a spawn's own server (`rigger mcp --spawn`), driven
-//! through the built binary over a temp project's store, and the question read back by its id.
+//! Periphery for spec 201, A QUESTION ABOUT A SPEC IS RAISED, ANSWERED AND READ: `rigger emit` of
+//! a `DecisionMade` carrying `question`, or `answer`, by the operator and by a run's spawn
+//! (`RIGGER_SPAWN` exported), and the `rigger_emit` tool of a spawn's own server (`rigger mcp
+//! --spawn`), driven through the built binary over a temp project's store, and the question read
+//! back by its id with its answers.
 //!
 //! OWNED HERE: the refusal the binary prints on stderr for either writer and the tool answers its
 //! agent with, the event a landed question leaves on disk, a question raised with and without a run
 //! started, what `rigger graph --show <id>` and the `rigger_graph` tool's `show` answer for one,
 //! from the graph and from the log, and the decision lists that leave one out: `rigger peers`,
-//! `rigger_peers` and `rigger prime`.
+//! `rigger_peers` and `rigger prime`; and for an answer, who may give one, what it leaves on disk,
+//! what a show of its question or of itself prints, the same lists, and every list of open
+//! questions (`rigger owed`, `rigger prime`, `rigger watch`, `rigger status`) once it stands.
 //!
 //! NOT OWNED HERE: the guard's step, the fold and the line over hand-built events
-//! (`rigger-domain`'s `questions.rs` tests, which share [`question_rows`] and [`held_id_rows`] with
-//! this suite), and the stamps of the conductor's in-process emits (`rigger-conductor`'s tests).
+//! (`rigger-domain`'s `questions.rs` tests, which share [`question_rows`], [`held_id_rows`] and
+//! [`answer_rows`] with this suite), and the stamps of the conductor's in-process emits
+//! (`rigger-conductor`'s tests).
 
 use crate::common;
 
 use std::path::Path;
 
 use common::cli::{
-    emit, emit_folded_line, graph_ok, question_line, read_run_events, run_rigger_envs,
-    run_rigger_envs_ok, run_rigger_ok, seed_run_events, temp_store_project,
+    emit, emit_folded_line, graph_ok, question_line, question_lines, read_run_events,
+    run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, seed_run_events, temp_store_project,
 };
-use common::fixtures::{a_question, held_id_rows, question_rows, raising};
+use common::fixtures::{
+    a_question, answer_rows, answering, asking_about, held_id_rows, named, not_knowing,
+    question_rows, raising, ANSWER_ID, QUESTION_ID,
+};
 use common::mcp::{peer_listing, peer_surfaces, McpSession};
+use rigger_domain::prompt_surface::{fill, ANSWER_REFUSED_SPAWN};
 use serde_json::{json, Value};
 
 /// The spawn every stamped question is raised by.
@@ -367,11 +375,288 @@ fn a_question_restated_under_its_own_id_lands_and_keeps_who_first_asked_it() {
     }
 }
 
-/// NOT A PEER DECISION: given a decision and a question raised after it, when an agent or the
-/// operator lists the decisions, through `rigger peers`, `rigger_peers` and `rigger prime`, then
-/// each lists the decision alone, since a question's recommendation is no ruling.
+/// Given a question on the log, with no run started and with one, when the operator runs `rigger
+/// emit DecisionMade` with each answer row, then a row that lands prints the emitted line and
+/// leaves exactly its payload on the log after the question; a row the guard refuses prints the
+/// guard's text on stderr, fails and leaves nothing.
 #[test]
-fn a_question_is_listed_with_no_decision() {
+fn rigger_emit_lands_the_operators_whole_answer_and_refuses_one_lacking_a_part() {
+    for started in [false, true] {
+        for (case, payload, answer) in answer_rows() {
+            let dir = temp_store_project();
+            let root = dir.path();
+            if started {
+                start_run(root, "r1");
+            }
+            let question = raising(QUESTION_ID, "wait?", &a_question());
+            emit(root, "DecisionMade", &question.to_string());
+            let argv = ["emit", "DecisionMade", &payload.to_string()];
+            let observed = run_rigger_envs(root, &argv, &[]);
+            let mut log = logged_decisions(root);
+            assert_eq!(log.remove(0).1, question, "{case}");
+            let expected = match answer {
+                Ok(()) => {
+                    let position = log.first().map_or(0, |(position, _, _)| *position);
+                    let line = emit_folded_line("DecisionMade", position);
+                    ((line, String::new(), true), vec![(position, payload, None)])
+                }
+                Err(text) => (
+                    (
+                        String::new(),
+                        format!("rigger: rigger_emit: {text}\n"),
+                        false,
+                    ),
+                    vec![],
+                ),
+            };
+            assert_eq!((observed, log), expected, "run started: {started}: {case}");
+        }
+    }
+}
+
+/// AN AGENT'S ANSWER IS REFUSED: given a question on the log of a run, when an agent working in
+/// that run answers it, under no name or a person's, with a choice or an "I don't know", through
+/// `rigger emit` with its spawn exported, named by `--spawn`, or hidden behind an empty `--spawn`,
+/// or through its server's `rigger_emit`, then the refusal says who may answer, the log gains
+/// nothing and `rigger owed` still lists the question as it did. The operator's own empty `--spawn`
+/// stamps nothing, and that answer lands.
+#[test]
+fn an_answer_from_an_agent_of_a_run_is_refused_whatever_name_it_gives() {
+    let dir = temp_store_project();
+    let root = dir.path();
+    start_run(root, "r1");
+    emit(
+        root,
+        "DecisionMade",
+        &asking_about(QUESTION_ID, "specs/x.md").to_string(),
+    );
+    let before = logged_decisions(root);
+    let text = fill(ANSWER_REFUSED_SPAWN, &[("id", ANSWER_ID)]);
+    let says = answering(ANSWER_ID, QUESTION_ID, "go on");
+    let exported: &[(&str, &str)] = &[("RIGGER_SPAWN", SPAWN)];
+    for payload in [
+        says.clone(),
+        named(says.clone(), "byran"),
+        named(not_knowing(ANSWER_ID, QUESTION_ID), "byran"),
+    ] {
+        let data = payload.to_string();
+        // (the arguments after `rigger emit`, the environment)
+        let ways: [(&[&str], &[(&str, &str)]); 3] = [
+            (&["DecisionMade", &data], exported),
+            (&["--spawn", SPAWN, "DecisionMade", &data], &[]),
+            (&["--spawn", "", "DecisionMade", &data], exported),
+        ];
+        for (args, envs) in ways {
+            assert_eq!(
+                run_rigger_envs(root, &[&["emit"], args].concat(), envs),
+                (
+                    String::new(),
+                    format!("rigger: rigger_emit: {text}\n"),
+                    false
+                ),
+                "{args:?} from {envs:?}"
+            );
+        }
+        assert_eq!(
+            raise_by_tool(root, &payload),
+            (
+                Value::Null,
+                json!({"code": -32603, "message": format!("rigger_emit: {text}")})
+            ),
+            "{payload}, from the tool"
+        );
+    }
+    assert_eq!(logged_decisions(root), before, "nothing landed");
+    assert_eq!(owed_questions(root), question_lines(root, &[QUESTION_ID]));
+
+    let argv = ["emit", "--spawn", "", "DecisionMade", &says.to_string()];
+    run_rigger_envs_ok(root, &argv, &[]);
+    assert_eq!(logged_decisions(root).last().unwrap().2, None);
+    assert_eq!(owed_questions(root), [""; 0]);
+}
+
+/// The questions `rigger owed` lists in `root`, a project owing nothing else, each less its age.
+fn owed_questions(root: &Path) -> Vec<String> {
+    let printed = run_rigger_ok(root, &["owed"]);
+    let lines = printed.lines().filter_map(|line| line.split_once("s "));
+    lines
+        .filter(|(age, _)| age.bytes().all(|b| b.is_ascii_digit()))
+        .map(|(_, question)| question.to_string())
+        .collect()
+}
+
+/// What a question's line says of the record `id` on `root`'s log, an answer or an "I don't know",
+/// as `; <id> <said>` with its time in `said`'s `{at}`.
+fn answer_text(root: &Path, id: &str, said: &str) -> String {
+    let events = read_run_events(root);
+    let answer = (events.iter())
+        .find(|e| rigger::run::graph_node_id(e).as_deref() == Some(id))
+        .expect("the answer is on the log");
+    let at = rigger::eventstore::utc(answer.recorded_at);
+    format!("; {id} {}", said.replace("{at}", &at))
+}
+
+/// Given a question a run's spawn raised, and then, each at the terminal, an "I don't know", an
+/// answer in one of its choices by no name, a later one in a person's own words once another run
+/// has started, and another "I don't know", when the question or any of those records is read by
+/// its id, then `rigger graph --show` and the `rigger_graph` tool print the question whole with
+/// each of them in order: who, when, the words, the earlier answer as replaced, and each "I don't
+/// know" as settling nothing. Once `rigger reset --runs` drops the earlier run's records from the
+/// graph, each reads the same from the log.
+#[test]
+fn a_question_reads_by_its_id_with_every_answer_by_whom_when_and_how() {
+    let dir = temp_store_project();
+    let root = dir.path();
+    let answer = |payload: Value| emit(root, "DecisionMade", &payload.to_string());
+    start_run(root, "r1");
+    let raised = raising("q-1", "wait?", &a_question()).to_string();
+    let spawn = [("RIGGER_SPAWN", SPAWN)];
+    run_rigger_envs_ok(root, &["emit", "DecisionMade", &raised], &spawn);
+    let mut line = question_line(root, "q-1", "implementer on u1", "holds no work");
+    let unknown = "\"I don't know\" said by sam at {at}, which settles nothing";
+    let standing = |words: &str| format!("answered by no name given at {{at}}: \"{words}\"");
+
+    assert_eq!(shown(root, "q-1"), expected_show("q-1", &line, None));
+    answer(named(not_knowing("a-1", "q-1"), "sam"));
+    line += &answer_text(root, "a-1", unknown);
+    assert_eq!(shown(root, "q-1"), expected_show("q-1", &line, None));
+    answer(answering("a-2", "q-1", "wait"));
+    let first = format!("{line}{}", answer_text(root, "a-2", &standing("wait")));
+    assert_eq!(shown(root, "q-1"), expected_show("q-1", &first, None));
+
+    start_run(root, "r2");
+    answer(named(
+        answering("a-3", "q-1", "neither: split the piece"),
+        "byran",
+    ));
+    answer(named(not_knowing("a-4", "q-1"), "sam"));
+    line += &answer_text(root, "a-2", &format!("{} (replaced)", standing("wait")));
+    let own_words = "answered by byran at {at}: \"neither: split the piece\"";
+    line += &answer_text(root, "a-3", own_words);
+    line += &answer_text(root, "a-4", unknown);
+    let of_answer = |id: &str, note: Option<&str>| {
+        let suffix = note.map_or(String::new(), |note| format!("  ({note})\n"));
+        (
+            format!("show {id}\n  kind decision   degree 0\n  question {line}\n{suffix}"),
+            json!({"id": id, "kind": "decision", "degree": 0, "question": line}),
+            json!(note),
+        )
+    };
+    let noted = Some(rigger::sidecar::LOGGED_SITE_NOTE);
+    assert_eq!(shown(root, "q-1"), expected_show("q-1", &line, None));
+    for id in ["a-1", "a-2", "a-3", "a-4"] {
+        assert_eq!(shown(root, id), of_answer(id, None), "{id}, from the graph");
+    }
+    run_rigger_ok(root, &["reset", "--runs"]);
+    assert_eq!(shown(root, "q-1"), expected_show("q-1", &line, noted));
+    assert_eq!(shown(root, "a-2"), of_answer("a-2", noted), "from the log");
+}
+
+/// A SETTLED QUESTION LEAVES EVERY LIST OF OPEN ONES, and one answered "I don't know" stays in each
+/// saying so: given two questions about the spec of a run ready to merge, taken step by step, when
+/// a person runs `rigger owed`, `rigger prime`, `rigger watch --once` and `rigger status`, then each
+/// names the questions still open, each with who said "I don't know" to it and when, counts them,
+/// or says none; an "I don't know" said after an answer, and a later run of the same spec, open
+/// nothing again.
+#[test]
+fn an_answered_question_leaves_every_list_and_an_i_dont_know_shows_in_each() {
+    let dir = temp_store_project();
+    let root = dir.path();
+    let answer = |payload: Value| emit(root, "DecisionMade", &payload.to_string());
+    let ready_run = |run: &str| {
+        start_run(root, run);
+        seed_run_events(
+            root,
+            &[
+                ("UnitStarted", r#"{"id":"u1","agent":"worker"}"#),
+                ("UnitIntegrated", r#"{"id":"u1","commit":"abc"}"#),
+            ],
+        );
+    };
+    let ask = |id: &str| answer(asking_about(id, "specs/x.md"));
+    // (the case, the step taken, the ids left open, each with the "I don't know"s said to it)
+    type Step<'a> = (&'a str, Box<dyn Fn() + 'a>, &'a [(&'a str, &'a [&'a str])]);
+    let steps: [Step; 7] = [
+        (
+            "two asked",
+            Box::new(|| {
+                ready_run("r1");
+                ask("q-1");
+                ask("q-2");
+            }),
+            &[("q-1", &[]), ("q-2", &[])],
+        ),
+        (
+            "an I don't know to the first",
+            Box::new(|| answer(named(not_knowing("a-1", "q-1"), "sam"))),
+            &[("q-1", &["a-1"]), ("q-2", &[])],
+        ),
+        (
+            "another",
+            Box::new(|| answer(named(not_knowing("a-2", "q-1"), "sam"))),
+            &[("q-1", &["a-1", "a-2"]), ("q-2", &[])],
+        ),
+        (
+            "the first answered",
+            Box::new(|| answer(answering("a-3", "q-1", "go on"))),
+            &[("q-2", &[])],
+        ),
+        (
+            "an I don't know after that answer",
+            Box::new(|| answer(not_knowing("a-4", "q-1"))),
+            &[("q-2", &[])],
+        ),
+        (
+            "a later run of the same spec",
+            Box::new(|| ready_run("r2")),
+            &[("q-2", &[])],
+        ),
+        (
+            "the second answered in the answerer's own words",
+            Box::new(|| answer(answering("a-5", "q-2", "neither"))),
+            &[],
+        ),
+    ];
+    for (case, step, open) in steps {
+        step();
+        let unknown = "\"I don't know\" said by sam at {at}, which settles nothing";
+        let lines: Vec<String> = (open.iter())
+            .map(|(id, unknowns)| {
+                let said = unknowns.iter().map(|a| answer_text(root, a, unknown));
+                question_lines(root, &[id]).remove(0) + &said.collect::<String>()
+            })
+            .collect();
+        assert_eq!(owed_questions(root), lines, "{case}: owed");
+        let counted = match lines.len() {
+            0 => rigger::prompt_surface::NOTHING_OWED.to_string(),
+            n => format!("open obligations: 0, open questions: {n} - rigger owed lists them"),
+        };
+        let primed = run_rigger_ok(root, &["prime"]);
+        assert_eq!(primed.lines().next(), Some(&counted[..]), "{case}: prime");
+        let watched = run_rigger_ok(root, &["watch", "--once"]);
+        let watched: Vec<&str> = (watched.lines())
+            .filter_map(|line| line.strip_prefix("open question: "))
+            .filter_map(|line| line.split_once(" - ")?.1.split(" (respond: ").next())
+            .collect();
+        assert_eq!(watched, lines, "{case}: watch");
+        let status = run_rigger_ok(root, &["status"]);
+        let (_, said) = status
+            .split_once("  open questions about its spec:")
+            .expect("a ready run says which questions are open");
+        let expected = match &lines[..] {
+            [] => " none\n".to_string(),
+            named => format!("\n    {}\n", named.join("\n    ")),
+        };
+        assert_eq!(said, expected, "{case}: status");
+    }
+}
+
+/// NOT A PEER DECISION: given a decision, and a question and an answer to it recorded after it,
+/// when an agent or the operator lists the decisions, through `rigger peers`, `rigger_peers` and
+/// `rigger prime`, then each lists the decision alone, since a question's recommendation is no
+/// ruling and an answer reads with its question.
+#[test]
+fn a_question_and_its_answer_are_listed_with_no_decision() {
     let dir = temp_store_project();
     let root = dir.path();
     emit(root, "DecisionMade", r#"{"id":"d-1","summary":"chose"}"#);
@@ -379,6 +664,11 @@ fn a_question_is_listed_with_no_decision() {
         root,
         "DecisionMade",
         &raising("q-1", "wait?", &a_question()).to_string(),
+    );
+    emit(
+        root,
+        "DecisionMade",
+        &answering("a-1", "q-1", "go on").to_string(),
     );
     assert_eq!(
         peer_surfaces(root, &[]),

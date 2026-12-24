@@ -800,8 +800,9 @@ fn watch_once_prints_each_open_question_about_the_runs_spec_from_any_run_and_non
             .zip(common::cli::question_lines(root, raised))
             .map(|(id, line)| {
                 format!(
-                    "open question: {id} - {line} (respond: read it and what each choice leads \
-                     to; it holds no work back)"
+                    "open question: {id} - {line} (respond: read what each choice leads to, then \
+                     emit a `DecisionMade` whose `answer` gives its id as `question` and a choice \
+                     or your own words as `says`; it holds no work back)"
                 )
             })
             .collect();

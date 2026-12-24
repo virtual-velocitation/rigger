@@ -55,6 +55,27 @@ pub struct Asked {
     pub by: String,
     pub piece: Option<String>,
     pub at: SystemTime,
+    pub answers: Vec<Answer>,
+}
+
+/// One answer to a question: its id, its words, `None` for an "I don't know", who answered and
+/// when.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Answer {
+    pub id: String,
+    pub says: Option<String>,
+    pub by: String,
+    pub at: SystemTime,
+}
+
+impl Asked {
+    pub fn standing(&self) -> Option<&Answer> {
+        None
+    }
+}
+
+pub fn asks_or_answers(event: &Event) -> bool {
+    is_question(event)
 }
 
 /// THE FOLD of what was asked: every question `events` holds, once per id, in the order each id was
@@ -238,6 +259,7 @@ fn read(event: &Event) -> Option<Asked> {
         by,
         piece: spawn.and_then(|spawn| unit_of(spawn)).map(str::to_string),
         at: event.recorded_at,
+        answers: Vec::new(),
     })
 }
 
@@ -294,10 +316,13 @@ fn said(object: &Value, key: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::contextgraph::TYPE_LESSON_LEARNED;
+    use crate::prompt_surface::{
+        ANSWER_REFUSED_HELD, ANSWER_REFUSED_NO_QUESTION, ANSWER_REFUSED_SPAWN,
+    };
     use crate::run::TYPE_RUN_STARTED;
     use crate::test_support::{
-        a_question, an_owed, asking_about, at, ev_at, ev_value, held_id_rows, question_rows,
-        raising, QUESTION_ID,
+        a_question, an_owed, answer_held_id_rows, answer_rows, answering, asking_about, at, ev_at,
+        ev_value, held_id_rows, named, not_knowing, question_rows, raising, ANSWER_ID, QUESTION_ID,
     };
     use serde_json::json;
     use std::time::Duration;
@@ -574,6 +599,7 @@ mod tests {
                     by: who.to_string(),
                     piece: piece.map(str::to_string),
                     at: at(7),
+                    answers: vec![],
                 }],
                 "stamped {stamp:?}, by {by}"
             );
@@ -611,6 +637,7 @@ mod tests {
                 by: by.to_string(),
                 piece: piece.map(str::to_string),
                 at: at(secs),
+                answers: vec![],
             };
         assert_eq!(
             asked(&events),
@@ -619,6 +646,337 @@ mod tests {
                 read("q-2", "other", "b.md", "no name given", None, 2),
             ]
         );
+    }
+
+    /// A log whose question [`QUESTION_ID`] was asked at second 1, then `answers`, each `(its
+    /// payload, the spawn stamped on it)`, a second apart from second 2.
+    fn answered_log(answers: &[(Value, Option<&str>)]) -> Vec<Event> {
+        let asked = recorded(raising(QUESTION_ID, "wait?", &a_question()), 1, None);
+        let later = (answers.iter().zip(2..))
+            .map(|((answer, spawn), secs)| recorded(answer.clone(), secs, *spawn));
+        std::iter::once(asked).chain(later).collect()
+    }
+
+    /// WHICH ANSWER STANDS: the latest that says something settles its question, whether its words
+    /// are a choice or the answerer's own, and settles no other; an "I don't know" is kept with
+    /// who said it and when, settles nothing and replaces nothing; and a record that reached the
+    /// log stamped by a run's spawn, that is no whole answer, or that answers before its question
+    /// was asked, is no answer. A question restated once answered stays settled.
+    #[test]
+    fn the_latest_answer_that_says_something_stands_and_an_unknown_settles_nothing() {
+        let says = |id: &str, words: &str| (answering(id, QUESTION_ID, words), None);
+        let unknown = |id: &str| (not_knowing(id, QUESTION_ID), None);
+        let by = |(payload, spawn): (Value, Option<&'static str>), name: &str| {
+            (named(payload, name), spawn)
+        };
+        let answer = |id: &str, says: Option<&str>, by: &str, secs| Answer {
+            id: id.to_string(),
+            says: says.map(str::to_string),
+            by: by.to_string(),
+            at: at(secs),
+        };
+        let nameless = "no name given";
+        let restated = (raising(QUESTION_ID, "wait longer?", &a_question()), None);
+        // (the case, the records after the question, its answers, the id of the one that stands)
+        type Row<'a> = (
+            &'a str,
+            Vec<(Value, Option<&'a str>)>,
+            Vec<Answer>,
+            Option<&'a str>,
+        );
+        let rows: Vec<Row> = vec![
+            ("no answer", vec![], vec![], None),
+            (
+                "a choice, by a name",
+                vec![by(says("a-1", "go on"), "byran")],
+                vec![answer("a-1", Some("go on"), "byran", 2)],
+                Some("a-1"),
+            ),
+            (
+                "the answerer's own words, by a blank name",
+                vec![by(says("a-1", "neither"), " ")],
+                vec![answer("a-1", Some("neither"), nameless, 2)],
+                Some("a-1"),
+            ),
+            (
+                "a later answer",
+                vec![says("a-1", "wait"), by(says("a-2", "go on"), "byran")],
+                vec![
+                    answer("a-1", Some("wait"), nameless, 2),
+                    answer("a-2", Some("go on"), "byran", 3),
+                ],
+                Some("a-2"),
+            ),
+            (
+                "an I don't know",
+                vec![by(unknown("a-1"), "byran")],
+                vec![answer("a-1", None, "byran", 2)],
+                None,
+            ),
+            (
+                "those words said",
+                vec![
+                    says("a-1", "I don't know"),
+                    says("a-2", " i don\u{2019}t KNOW. "),
+                ],
+                vec![
+                    answer("a-1", None, nameless, 2),
+                    answer("a-2", None, nameless, 3),
+                ],
+                None,
+            ),
+            (
+                "words that only hold those",
+                vec![says("a-1", "I don't know, so wait")],
+                vec![answer("a-1", Some("I don't know, so wait"), nameless, 2)],
+                Some("a-1"),
+            ),
+            (
+                "an I don't know after an answer",
+                vec![says("a-1", "wait"), unknown("a-2")],
+                vec![
+                    answer("a-1", Some("wait"), nameless, 2),
+                    answer("a-2", None, nameless, 3),
+                ],
+                Some("a-1"),
+            ),
+            (
+                "an answer after an I don't know",
+                vec![unknown("a-1"), says("a-2", "wait")],
+                vec![
+                    answer("a-1", None, nameless, 2),
+                    answer("a-2", Some("wait"), nameless, 3),
+                ],
+                Some("a-2"),
+            ),
+            (
+                "an answer to another question",
+                vec![
+                    (raising("q-2", "s", &a_question()), None),
+                    (answering("a-1", "q-2", "wait"), None),
+                ],
+                vec![],
+                None,
+            ),
+            (
+                "a question restated once answered",
+                vec![says("a-1", "wait"), restated],
+                vec![answer("a-1", Some("wait"), nameless, 2)],
+                Some("a-1"),
+            ),
+            (
+                "a stamped answer, one of no form, and a decision that supersedes the question",
+                vec![
+                    (
+                        answering("a-1", QUESTION_ID, "wait"),
+                        Some("u1/implementer#0"),
+                    ),
+                    (
+                        json!({"id": "a-2", "answer": {"question": QUESTION_ID}}),
+                        None,
+                    ),
+                    (json!({"id": "d-1", "supersedes": QUESTION_ID}), None),
+                ],
+                vec![],
+                None,
+            ),
+        ];
+        for (case, later, answers, stands) in rows {
+            let log = answered_log(&later);
+            let read = asked(&log);
+            let question = read.iter().find(|q| q.id == QUESTION_ID).expect("asked");
+            assert_eq!(question.answers, answers, "{case}");
+            assert_eq!(question.standing().map(|a| a.id.as_str()), stands, "{case}");
+            let is_open = open(&log).iter().any(|q| q.id == QUESTION_ID);
+            assert_eq!(is_open, stands.is_none(), "{case}: whether it is open");
+        }
+        let mut early = answered_log(&[says("a-1", "wait")]);
+        early.reverse();
+        assert_eq!(asked(&early)[0].answers, [], "answered before it was asked");
+    }
+
+    /// SETTLED ALONE: an answer to one question leaves every other open, in the order they were
+    /// asked.
+    #[test]
+    fn an_answer_settles_the_question_it_names_and_no_other() {
+        let ask = |id: &str, secs| recorded(raising(id, "s", &a_question()), secs, None);
+        let mut log = vec![ask("q-1", 1), ask("q-2", 2), ask("q-3", 3)];
+        log.push(recorded(answering("a-1", "q-2", "wait"), 4, None));
+        let ids = |questions: Vec<Asked>| questions.into_iter().map(|q| q.id).collect::<Vec<_>>();
+        assert_eq!(ids(open(&log)), ["q-1", "q-3"]);
+        assert_eq!(ids(asked(&log)), ["q-1", "q-2", "q-3"]);
+    }
+
+    /// THE EMIT GUARD answers the operator each answer row as the table says, over a log holding
+    /// the question it names, and every row it passes reads as an answer, so none lands that a
+    /// reader takes for a decision. A run's spawn's row is refused whatever it holds and whatever
+    /// name it gives, and a row that reached the log so stamped reads as no answer.
+    #[test]
+    fn the_guard_takes_a_whole_answer_from_the_operator_alone() {
+        let log = answered_log(&[]);
+        for (case, payload, answer) in answer_rows() {
+            let id = debug_escaped(payload["id"].as_str().unwrap());
+            let event = recorded(payload.clone(), 9, None);
+            assert_eq!(judged_over(&event, None, &log), answer, "{case}");
+            assert!(answer.is_err() || asks_or_answers(&event), "{case}");
+            let stamped = recorded(named(payload, "byran"), 9, Some("u1/implementer#0"));
+            assert_eq!(
+                judged_over(&stamped, Some(&log), &log),
+                Err(fill(ANSWER_REFUSED_SPAWN, &[("id", &id)])),
+                "{case}, by a spawn"
+            );
+            assert!(!asks_or_answers(&stamped), "{case}, by a spawn");
+        }
+    }
+
+    /// AN ANSWER HAS AN ID OF ITS OWN: one under the id a decision, a lesson, a finding, its own
+    /// question or an earlier answer holds is refused naming the holder's type. It answers a
+    /// question whose id a later ruling holds too, and no record that asks none.
+    #[test]
+    fn an_answer_takes_no_held_id_and_names_a_record_that_asks() {
+        let mut log = answered_log(&[(answering("a-1", QUESTION_ID, "wait"), None)]);
+        log.push(recorded(
+            json!({"id": QUESTION_ID, "summary": "ruled"}),
+            5,
+            None,
+        ));
+        let answer_to = |id: &str, question: &str| {
+            judged_over(
+                &recorded(answering(id, question, "go on"), 9, None),
+                None,
+                &log,
+            )
+        };
+        let held = |id: &str| {
+            Err(fill(
+                ANSWER_REFUSED_HELD,
+                &[("id", id), ("type", TYPE_DECISION_MADE)],
+            ))
+        };
+        assert_eq!(answer_to("a-1", QUESTION_ID), held("a-1"));
+        assert_eq!(answer_to(QUESTION_ID, QUESTION_ID), held(QUESTION_ID));
+        assert_eq!(answer_to(ANSWER_ID, QUESTION_ID), Ok(()));
+        assert_eq!(
+            answer_to(ANSWER_ID, "a-1"),
+            Err(fill(
+                ANSWER_REFUSED_NO_QUESTION,
+                &[("id", ANSWER_ID), ("question", "a-1")]
+            )),
+            "an answer asks nothing"
+        );
+        for (type_, holder, refusal) in answer_held_id_rows() {
+            let id = holder["id"].as_str().unwrap();
+            let log = [&log[..], &[ev_at(6, type_, holder.clone())]].concat();
+            let answer = recorded(answering(id, QUESTION_ID, "go on"), 9, None);
+            assert_eq!(judged_over(&answer, None, &log), refusal, "{id}");
+        }
+    }
+
+    /// The refusal's own words for each answer the guard refuses: the text a person or an agent
+    /// reads, whole.
+    #[test]
+    fn each_refused_answer_says_what_is_wrong_and_what_to_do() {
+        let log = answered_log(&[(json!({"id": "d-1", "summary": "s"}), None)]);
+        // (the payload, the spawn stamped on it, the refusal)
+        let cases = [
+            (
+                answering("a\"1", QUESTION_ID, "go on"),
+                Some("u1/implementer#0"),
+                "refusing to emit DecisionMade \"a\\\"1\": a run's spawn wrote it, and only the \
+                 orchestrator or a person answers a question about a spec, at the terminal, \
+                 whatever name the record gives. Record what you decided without `answer`.",
+            ),
+            (
+                json!({"id": "a-1", "answer": {"question": QUESTION_ID}}),
+                None,
+                "refusing to emit DecisionMade \"a-1\": its answer lacks exactly one of `says` and \
+                 `unknown`. An answer has an `id` of its own and an `answer` object of `question`, \
+                 the id of the question it answers, and exactly one of `says`, one of that \
+                 question's choices or words of your own, and `unknown`: true, an \"I don't know\" \
+                 that settles nothing.",
+            ),
+            (
+                json!({"id": "a-1", "owed": an_owed(),
+                       "answer": {"question": QUESTION_ID, "says": "go on"}}),
+                None,
+                "refusing to emit DecisionMade \"a-1\": it carries both `answer` and `owed`, and an \
+                 answer settles the question it names and nothing else. Answer without `owed`, and \
+                 record a decision under an id of its own.",
+            ),
+            (
+                answering("d-1", QUESTION_ID, "go on"),
+                None,
+                "refusing to emit DecisionMade \"d-1\": a DecisionMade holds that id, and an answer \
+                 has an id of its own. Pick a new id; a later answer to a question replaces an \
+                 earlier one whatever their ids.",
+            ),
+            (
+                answering("a-1", "q\"2", "go on"),
+                None,
+                "refusing to emit DecisionMade \"a-1\": it answers \"q\\\"2\", and no question on \
+                 the log has that id. `rigger owed` lists each open question with its id.",
+            ),
+        ];
+        for (payload, spawn, refusal) in cases {
+            assert_eq!(
+                judged_over(&recorded(payload, 9, spawn), None, &log),
+                Err(refusal.to_string())
+            );
+        }
+    }
+
+    /// A QUESTION READS WITH ITS ANSWERS, after its own words and in the order they were
+    /// recorded, each with its id, who and when: the one that stands, each earlier one marked
+    /// replaced, and each "I don't know" as said and settling nothing, all on one line in a list.
+    #[test]
+    fn a_question_renders_each_answer_with_who_when_and_whether_it_was_replaced() {
+        let says = |id: &str, words: &str| (answering(id, QUESTION_ID, words), None);
+        let sam = |id: &str| (named(not_knowing(id, QUESTION_ID), "sam"), None);
+        let unknown = |id: &str, secs: u32| {
+            format!(
+                "; {id} \"I don't know\" said by sam at 1970-01-01T00:00:0{secs}Z, which settles \
+                 nothing"
+            )
+        };
+        let answer = |id: &str, secs: u32, end: &str| {
+            format!("; {id} answered by no name given at 1970-01-01T00:00:0{secs}Z: {end}")
+        };
+        // (the case, the answers, what the line ends with after the question)
+        let rows = [
+            ("no answer", vec![], String::new()),
+            ("an I don't know", vec![sam("a-1")], unknown("a-1", 2)),
+            (
+                "one answer",
+                vec![says("a-1", "go on")],
+                answer("a-1", 2, "\"go on\""),
+            ),
+            (
+                "an answer, an I don't know, then two more answers",
+                vec![
+                    says("a-1", "wait"),
+                    sam("a-2"),
+                    says("a-3", "go on"),
+                    says("a-4", "neither:\nsplit it"),
+                ],
+                [
+                    answer("a-1", 2, "\"wait\" (replaced)"),
+                    unknown("a-2", 3),
+                    answer("a-3", 4, "\"go on\" (replaced)"),
+                    answer("a-4", 5, "\"neither:\nsplit it\""),
+                ]
+                .concat(),
+            ),
+        ];
+        let unanswered = line(&asked(&answered_log(&[]))[0]);
+        for (case, answers, end) in rows {
+            let question = &asked(&answered_log(&answers))[0];
+            assert_eq!(line(question), format!("{unanswered}{end}"), "{case}");
+            assert_eq!(
+                one_line(question),
+                format!("{unanswered}{}", end.replace('\n', " ")),
+                "{case}, in a list"
+            );
+        }
     }
 
     /// THE ONE RENDERER prints the whole question with who asked, when, and the piece where there

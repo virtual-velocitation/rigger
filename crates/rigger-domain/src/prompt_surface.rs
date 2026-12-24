@@ -9,9 +9,9 @@
 //! domain's own texts: the spec critique prompt's, the composed system prompt's heading, the
 //! emit guard's obligation refusals, of a malformed `owed` and of a run's spawn writing the
 //! ledger, an open obligation's line with its overdue mark, the watch's overdue-obligation
-//! signal name with its response, the emit guard's question refusals, a question's line with its
-//! parts, its line where what is owed is listed, and the watch's open-question signal name with its
-//! response. It is pure and compiles in the `core` lane.
+//! signal name with its response, the emit guard's refusals of a question and of an answer to one,
+//! a question's line with its parts and its answers, its line where what is owed is listed, and the
+//! watch's open-question signal name with its response. It is pure and compiles in the `core` lane.
 
 /// One sentence group of one class on one surface: `surface` names the renderer that prints it,
 /// `name` is its const's identifier and `text` is that const, whose `{slot}` placeholders
@@ -181,6 +181,41 @@ pub const QUESTION_REFUSED_HELD: &str = "refusing to emit DecisionMade \"{id}\":
 pub const QUESTION_REFUSED_REPLACES: &str = "refusing to emit DecisionMade \"{id}\": a question \
      raised before this run holds that id, and this one would replace it. Pick a new id.";
 
+/// FRAMING: the emit guard's refusal of a run's spawn's answer to a question (spec 201), the
+/// decision's id in `{id}` as its `Debug` form prints it between its quotes.
+pub const ANSWER_REFUSED_SPAWN: &str = "refusing to emit DecisionMade \"{id}\": a run's spawn \
+     wrote it, and only the orchestrator or a person answers a question about a spec, at the \
+     terminal, whatever name the record gives. Record what you decided without `answer`.";
+
+/// FRAMING: the emit guard's refusal of an answer that lacks one of its parts (spec 201), the
+/// decision's id in `{id}` as its `Debug` form prints it between its quotes and the first part it
+/// lacks in `{part}`.
+pub const ANSWER_REFUSED_LACKS: &str = "refusing to emit DecisionMade \"{id}\": its answer lacks \
+     {part}. An answer has an `id` of its own and an `answer` object of `question`, the id of the \
+     question it answers, and exactly one of `says`, one of that question's choices or words of \
+     your own, and `unknown`: true, an \"I don't know\" that settles nothing.";
+
+/// FRAMING: the emit guard's refusal of an answer that also carries a key a ruling does (spec
+/// 201), the decision's id in `{id}` as its `Debug` form prints it between its quotes and the key
+/// in `{field}`.
+pub const ANSWER_REFUSED_RULES: &str = "refusing to emit DecisionMade \"{id}\": it carries both \
+     `answer` and `{field}`, and an answer settles the question it names and nothing else. Answer \
+     without `{field}`, and record a decision under an id of its own.";
+
+/// FRAMING: the emit guard's refusal of an answer whose id another record holds, an earlier answer
+/// included (spec 201), that id in `{id}` as its `Debug` form prints it between its quotes and the
+/// holder's record type in `{type}`.
+pub const ANSWER_REFUSED_HELD: &str = "refusing to emit DecisionMade \"{id}\": a {type} holds \
+     that id, and an answer has an id of its own. Pick a new id; a later answer to a question \
+     replaces an earlier one whatever their ids.";
+
+/// FRAMING: the emit guard's refusal of an answer to a question the log does not hold (spec 201),
+/// the decision's id in `{id}` and the id it names in `{question}`, each as its `Debug` form
+/// prints it between its quotes.
+pub const ANSWER_REFUSED_NO_QUESTION: &str = "refusing to emit DecisionMade \"{id}\": it answers \
+     \"{question}\", and no question on the log has that id. `rigger owed` lists each open \
+     question with its id.";
+
 /// FRAMING: one question's line (spec 201): its id in `{id}`, who asked in `{by}`,
 /// [`QUESTION_PIECE`] or nothing in `{piece}`, when in `{at}`, the spec it is about in `{spec}`,
 /// its summary in `{summary}`, the words it quotes in `{quote}`, its choices in `{choices}`, each
@@ -195,7 +230,20 @@ pub const QUESTION_PIECE: &str = " on {piece}";
 /// in `{choice}` and what it leads to in `{leads_to}`.
 pub const QUESTION_CHOICE: &str = "({n}) {choice}, leading to: {leads_to}";
 
-/// FRAMING: who asked, for a question raised at the terminal with no name (spec 201).
+/// FRAMING: one answer on a question's line (spec 201): its id in `{id}`, who answered in `{by}`,
+/// when in `{at}`, its words in `{says}`, and [`ANSWER_REPLACED`] or nothing in `{replaced}`.
+pub const ANSWER_LINE: &str = "; {id} answered by {by} at {at}: \"{says}\"{replaced}";
+
+/// FRAMING: the mark [`ANSWER_LINE`] carries in `{replaced}` for an answer a later one replaced
+/// (spec 201).
+pub const ANSWER_REPLACED: &str = " (replaced)";
+
+/// FRAMING: one "I don't know" on a question's line (spec 201): its id in `{id}`, who said it in
+/// `{by}` and when in `{at}`.
+pub const ANSWER_UNKNOWN_LINE: &str =
+    "; {id} \"I don't know\" said by {by} at {at}, which settles nothing";
+
+/// FRAMING: who asked or answered, for a record made at the terminal with no name (spec 201).
 pub const QUESTION_NO_NAME: &str = "no name given";
 
 /// FRAMING: an open question where what is owed is listed (spec 201), its age in whole seconds in
@@ -215,7 +263,8 @@ pub const QUESTION_OPEN_RESPONSE: &str =
 /// four in render order, then the emit guard's three obligation refusals, of a malformed `owed`
 /// and of a spawn's record writing the ledger, then an open obligation's line and its overdue
 /// mark, then the watch's overdue-obligation signal name and its response, then the emit guard's
-/// four question refusals, then a question's line and what fills it.
+/// four question refusals and five answer refusals, then a question's line and what fills it, its
+/// answers included, then its line where what is owed is listed.
 pub fn prompt_groups() -> &'static [Group] {
     crate::prompt_groups![
         "instructions::compose" => [INSTRUCTIONS_HEADING],
@@ -242,8 +291,21 @@ pub fn prompt_groups() -> &'static [Group] {
             QUESTION_REFUSED_RULES,
             QUESTION_REFUSED_HELD,
             QUESTION_REFUSED_REPLACES,
+            ANSWER_REFUSED_SPAWN,
+            ANSWER_REFUSED_LACKS,
+            ANSWER_REFUSED_RULES,
+            ANSWER_REFUSED_HELD,
+            ANSWER_REFUSED_NO_QUESTION,
         ],
-        "questions::line" => [QUESTION_LINE, QUESTION_PIECE, QUESTION_CHOICE, QUESTION_NO_NAME],
+        "questions::line" => [
+            QUESTION_LINE,
+            QUESTION_PIECE,
+            QUESTION_CHOICE,
+            QUESTION_NO_NAME,
+            ANSWER_LINE,
+            ANSWER_REPLACED,
+            ANSWER_UNKNOWN_LINE,
+        ],
         "questions::owed_line" => [QUESTION_OWED_LINE],
     ]
 }
@@ -258,6 +320,14 @@ mod tests {
 
     /// THE CLASS TABLE's domain rows: each const and the class its doc comment opens with.
     const CLASS_TABLE: &[(&str, &str)] = &[
+        ("ANSWER_LINE", "FRAMING"),
+        ("ANSWER_REFUSED_HELD", "FRAMING"),
+        ("ANSWER_REFUSED_LACKS", "FRAMING"),
+        ("ANSWER_REFUSED_NO_QUESTION", "FRAMING"),
+        ("ANSWER_REFUSED_RULES", "FRAMING"),
+        ("ANSWER_REFUSED_SPAWN", "FRAMING"),
+        ("ANSWER_REPLACED", "FRAMING"),
+        ("ANSWER_UNKNOWN_LINE", "FRAMING"),
         ("CRITIQUE_FRAMING", "FRAMING"),
         ("CRITIQUE_OUTPUT_CONTRACT", "CONTRACT"),
         ("CRITIQUE_RECORDED_FINDINGS", "CONTRACT"),

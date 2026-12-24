@@ -2201,6 +2201,40 @@ mod tests {
 
     // --- Signal 9 (beyond the skill's five): an open question about the run's spec ---
 
+    /// AN "I DON'T KNOW" IS NEWS (spec 201): a streaming watch prints an open question once, and
+    /// again for each "I don't know" said to it, that line naming who said it.
+    #[test]
+    fn a_streaming_watch_prints_an_open_question_again_for_each_i_dont_know() {
+        use crate::contextgraph::TYPE_DECISION_MADE;
+        use crate::questions::{one_line, open};
+        use crate::test_support::{asking_about, ev_value, not_knowing};
+        let mut log = vec![ev_value(
+            TYPE_DECISION_MADE,
+            asking_about("q-1", "specs/x.md"),
+        )];
+        let mut dedup = Dedup::new();
+        let no_heartbeats = BTreeMap::new();
+        // (the "I don't know" said before the poll, whether the poll prints the question)
+        let polls = [
+            (None, true),
+            (None, false),
+            (Some("a-1"), true),
+            (None, false),
+            (Some("a-2"), true),
+        ];
+        for (n, (said, prints)) in polls.into_iter().enumerate() {
+            log.extend(said.map(|id| ev_value(TYPE_DECISION_MADE, not_knowing(id, "q-1"))));
+            let questions = open(&log);
+            let printed = dedup.step(detect(&WatchInputs {
+                questions: &questions,
+                ..empty_inputs(&[], &no_heartbeats)
+            }));
+            let details: Vec<String> = printed.into_iter().map(|raised| raised.detail).collect();
+            let expected: Vec<String> = questions.iter().filter(|_| prints).map(one_line).collect();
+            assert_eq!(details, expected, "poll {n}");
+        }
+    }
+
     /// WATCH RAISES EVERY OPEN QUESTION (spec 201): each question given raises one `QuestionOpen`,
     /// its id the subject, magnitude 0 and the question on one line the detail, whatever its age,
     /// the age bound declared or not and the run finished or not, after every other signal and by
@@ -2252,8 +2286,9 @@ mod tests {
         assert_eq!(
             raised_for(&questions[1]).line(),
             format!(
-                "open question: q-1 - {} (respond: read it and what each choice leads to; it \
-                 holds no work back)",
+                "open question: q-1 - {} (respond: read what each choice leads to, then emit a \
+                 `DecisionMade` whose `answer` gives its id as `question` and a choice or your own \
+                 words as `says`; it holds no work back)",
                 one_line(&questions[1])
             )
         );

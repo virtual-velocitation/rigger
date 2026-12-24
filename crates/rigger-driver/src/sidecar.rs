@@ -888,6 +888,50 @@ mod tests {
         }
     }
 
+    /// A QUESTION IS SHOWN WITH ITS ANSWERS, which hold ids of their own: the logged site of a
+    /// question, and of each answer to it, holds the whole question with every answer and "I don't
+    /// know" given to it, for the records of the id and one read of the log's decisions. A decision
+    /// costs its own records alone and holds no question.
+    #[test]
+    fn a_logged_question_or_answer_is_read_with_every_answer() {
+        use crate::test_support::{a_question, answering, not_knowing, raising};
+        let decisions = [
+            raising("q-1", "wait?", &a_question()),
+            answering("a-1", "q-1", "wait"),
+            raising("q-2", "stop?", &a_question()),
+            answering("a-2", "q-1", "go on"),
+            not_knowing("a-3", "q-1"),
+            serde_json::json!({"id": "d-1", "summary": "chose"}),
+        ]
+        .map(|payload| stamped(contextgraph::TYPE_DECISION_MADE, payload, &[]));
+        let inner = Store::open(":memory:").unwrap();
+        inner
+            .append("run", ExpectedRevision::Any, &decisions)
+            .unwrap();
+        let lesson = serde_json::json!({"id": "l-1", "summary": "s", "about": ["a.rs"]});
+        let lesson = stamped(contextgraph::TYPE_LESSON_LEARNED, lesson, &[]);
+        inner
+            .append("run", ExpectedRevision::Any, &[lesson])
+            .unwrap();
+        let asked = questions::asked(&run::read::read_run(&inner, "run").unwrap());
+        let whole = |at: usize| Some(questions::line(&asked[at]));
+        assert_eq!(asked[0].answers.len(), 3, "the first question's answers");
+        let by_type = decisions.len();
+        // (the id, the question its site holds, the events the store hands back)
+        for (id, question, read) in [
+            ("q-1", whole(0), 1 + by_type),
+            ("a-1", whole(0), 1 + by_type),
+            ("a-3", whole(0), 1 + by_type),
+            ("q-2", whole(1), 1 + by_type),
+            ("d-1", None, 1),
+        ] {
+            let store = ReadCountingStore::new(&inner);
+            let site = Sidecar::logged_site(&store, "run", id).unwrap().unwrap();
+            let shown = site.attrs.get(contextgraph::ATTR_QUESTION).cloned();
+            assert_eq!((shown, store.materialized()), (question, read), "{id}");
+        }
+    }
+
     /// `n` decisions, lessons and findings, each under its own id, as a run carries over.
     fn seed_carry_over(n: usize) -> Vec<Event> {
         let kinds = [

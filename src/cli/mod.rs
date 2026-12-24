@@ -7431,7 +7431,9 @@ mod tests {
             ctx.question_signal,
             rigger::docs::WatchSignalFact {
                 name: "open question".to_string(),
-                response: "read it and what each choice leads to; it holds no work back"
+                response: "read what each choice leads to, then emit a `DecisionMade` whose \
+                           `answer` gives its id as `question` and a choice or your own words as \
+                           `says`; it holds no work back"
                     .to_string(),
             }
         );

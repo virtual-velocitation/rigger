@@ -2580,8 +2580,9 @@ mod tests {
         assert!(
             out.contains(
                 "And it prints an `open question` line for every question open about the run's \
-                 spec, whatever run asked it, and its response: read it and what each choice \
-                 leads to; it holds no work back."
+                 spec, whatever run asked it, and its response: read what each choice leads to, \
+                 then emit a `DecisionMade` whose `answer` gives its id as `question` and a choice \
+                 or your own words as `says`; it holds no work back."
             ),
             "the FIRST instruction names the open-question signal and its response"
         );

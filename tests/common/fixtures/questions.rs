@@ -1,11 +1,12 @@
 //! Question fixtures (spec 201): a whole question about a spec, the payload raising one, the rows
 //! the emit guard judges with the text it answers each, and the records a question may not take the
-//! id of, which the domain's own test and the binary's periphery share; and the text a run's task
-//! shows the way to raise a question with, which the conductor's tests and the plan critics'
-//! periphery share.
+//! id of, and the same for an answer to one, which the domain's own test and the binary's periphery
+//! share; and the text a run's task shows the way to raise a question with, which the conductor's
+//! tests and the plan critics' periphery share.
 
 use rigger_domain::prompt_surface::{
-    fill, QUESTION_REFUSED_HELD, QUESTION_REFUSED_LACKS, QUESTION_REFUSED_RULES,
+    fill, ANSWER_REFUSED_HELD, ANSWER_REFUSED_LACKS, ANSWER_REFUSED_NO_QUESTION,
+    ANSWER_REFUSED_RULES, QUESTION_REFUSED_HELD, QUESTION_REFUSED_LACKS, QUESTION_REFUSED_RULES,
 };
 use serde_json::{json, Value};
 
@@ -235,6 +236,126 @@ pub fn question_rows() -> Vec<(&'static str, Value, Result<(), String>)> {
             json!({"id": QUESTION_ID, "question": a_question(), "supersedes": "d-1"}),
             rules("supersedes"),
         ),
+        (
+            "a question that answers one",
+            json!({"id": QUESTION_ID, "question": a_question(),
+                   "answer": {"question": "q-1", "says": "go on"}}),
+            rules("answer"),
+        ),
+    ]
+}
+
+/// The id of the decision every answer row emits.
+pub const ANSWER_ID: &str = "a-x";
+
+/// The `DecisionMade` payload answering the question `question` with the words `says`, under `id`.
+pub fn answering(id: &str, question: &str, says: &str) -> Value {
+    json!({"id": id, "answer": {"question": question, "says": says}})
+}
+
+/// The `DecisionMade` payload saying "I don't know" to the question `question`, under `id`.
+pub fn not_knowing(id: &str, question: &str) -> Value {
+    json!({"id": id, "answer": {"question": question, "unknown": true}})
+}
+
+/// `payload` with `by` naming `name`.
+pub fn named(mut payload: Value, name: &str) -> Value {
+    payload["by"] = json!(name);
+    payload
+}
+
+/// THE ANSWER ROWS, each (the case, the `DecisionMade` payload, the emit guard's answer to the
+/// operator over a log whose one question is [`QUESTION_ID`]'s): `Ok` for a row that lands, else
+/// the guard's refusal, before a surface prefixes its own name.
+pub fn answer_rows() -> Vec<(&'static str, Value, Result<(), String>)> {
+    let whole = || answering(ANSWER_ID, QUESTION_ID, "go on");
+    let lacks =
+        |id: &str, part: &str| Err(fill(ANSWER_REFUSED_LACKS, &[("id", id), ("part", part)]));
+    let one_form = || lacks(ANSWER_ID, "exactly one of `says` and `unknown`");
+    let rules = |field: &str| {
+        Err(fill(
+            ANSWER_REFUSED_RULES,
+            &[("id", ANSWER_ID), ("field", field)],
+        ))
+    };
+    let answer = |answer: Value| json!({"id": ANSWER_ID, "answer": answer});
+    vec![
+        ("one of its choices", whole(), Ok(())),
+        (
+            "words of the answerer's own, on two lines",
+            answering(ANSWER_ID, QUESTION_ID, "neither:\n  split the piece"),
+            Ok(()),
+        ),
+        ("I don't know", not_knowing(ANSWER_ID, QUESTION_ID), Ok(())),
+        (
+            "empty keys of a ruling, a name that is not text and an extra key",
+            json!({"id": ANSWER_ID, "by": 7, "governs": [], "supersedes": "", "owed": null,
+                   "answer": {"question": QUESTION_ID, "says": "wait", "unknown": null, "why": 1}}),
+            Ok(()),
+        ),
+        (
+            "a blank id",
+            answering(" ", QUESTION_ID, "go on"),
+            lacks(" ", "an `id` of its own"),
+        ),
+        (
+            "no question named",
+            answer(json!({"says": "go on"})),
+            lacks(ANSWER_ID, "`question`"),
+        ),
+        (
+            "a blank question id",
+            answering(ANSWER_ID, " ", "go on"),
+            lacks(ANSWER_ID, "`question`"),
+        ),
+        (
+            "neither form",
+            answer(json!({"question": QUESTION_ID})),
+            one_form(),
+        ),
+        (
+            "both forms",
+            answer(json!({"question": QUESTION_ID, "says": "go on", "unknown": true})),
+            one_form(),
+        ),
+        (
+            "blank words",
+            answering(ANSWER_ID, QUESTION_ID, " \n"),
+            one_form(),
+        ),
+        (
+            "words that are not text",
+            answer(json!({"question": QUESTION_ID, "says": 7})),
+            one_form(),
+        ),
+        (
+            "an unknown that is not true",
+            answer(json!({"question": QUESTION_ID, "unknown": "yes"})),
+            one_form(),
+        ),
+        (
+            "an answer that is not an object",
+            answer(json!("go on")),
+            lacks(ANSWER_ID, "`question`"),
+        ),
+        (
+            "an answer that governs a file",
+            json!({"id": ANSWER_ID, "governs": ["a.rs"], "answer": whole()["answer"]}),
+            rules("governs"),
+        ),
+        (
+            "an answer that supersedes a decision",
+            json!({"id": ANSWER_ID, "supersedes": "d-1", "answer": whole()["answer"]}),
+            rules("supersedes"),
+        ),
+        (
+            "an answer that names no question on the log",
+            answering(ANSWER_ID, "q-none", "go on"),
+            Err(fill(
+                ANSWER_REFUSED_NO_QUESTION,
+                &[("id", ANSWER_ID), ("question", "q-none")],
+            )),
+        ),
     ]
 }
 
@@ -242,6 +363,16 @@ pub fn question_rows() -> Vec<(&'static str, Value, Result<(), String>)> {
 /// question under that payload's id): one holder of each record type. The answer is the
 /// same whoever writes the question and whichever run recorded the holder.
 pub fn held_id_rows() -> Vec<(&'static str, Value, Result<(), String>)> {
+    held_by_each_type(QUESTION_REFUSED_HELD)
+}
+
+/// [`held_id_rows`] for an answer under the payload's id.
+pub fn answer_held_id_rows() -> Vec<(&'static str, Value, Result<(), String>)> {
+    held_by_each_type(ANSWER_REFUSED_HELD)
+}
+
+/// One holder of each record type: its type, its payload and `refusal` filled for its id.
+fn held_by_each_type(refusal: &str) -> Vec<(&'static str, Value, Result<(), String>)> {
     [
         (
             "DecisionMade",
@@ -259,7 +390,7 @@ pub fn held_id_rows() -> Vec<(&'static str, Value, Result<(), String>)> {
     .into_iter()
     .map(|(type_, holder)| {
         let id = holder["id"].as_str().expect("a holder has an id");
-        let refusal = fill(QUESTION_REFUSED_HELD, &[("id", id), ("type", type_)]);
+        let refusal = fill(refusal, &[("id", id), ("type", type_)]);
         (type_, holder, Err(refusal))
     })
     .collect()
