@@ -29,7 +29,7 @@ use common::cli::{
 };
 use common::fixtures::{
     a_question, answer_held_id_rows, answer_rows, answering, asking_about, held_id_rows, named,
-    not_knowing, question_rows, raising, ANSWER_ID, QUESTION_ID,
+    not_knowing, question_rows, raising, ANSWER_ID, AS_SPACES, LINE_BREAKS, QUESTION_ID,
 };
 use common::mcp::{peer_listing, peer_surfaces, McpSession};
 use rigger_domain::prompt_surface::{fill, ANSWER_REFUSED_SPAWN, QUESTION_REFUSED_ANSWERED};
@@ -708,7 +708,8 @@ fn a_question_reads_by_its_id_with_every_answer_by_whom_when_and_how() {
 /// a person runs `rigger owed`, `rigger prime`, `rigger watch --once` and `rigger status`, and
 /// exports the dashboard page, then each names the questions still open, each with who said "I don't
 /// know" to it and when, counts them, or says none; an "I don't know" said after an answer, and a
-/// later run of the same spec, open nothing again.
+/// later run of the same spec, open nothing again. The second question quotes words holding each
+/// kind of line break, and each prints it on one line.
 #[test]
 fn an_answered_question_leaves_every_list_and_an_i_dont_know_shows_in_each() {
     let dir = temp_store_project();
@@ -725,6 +726,11 @@ fn an_answered_question_leaves_every_list_and_an_i_dont_know_shows_in_each() {
         );
     };
     let ask = |id: &str| answer(asking_about(id, "specs/x.md"));
+    let ask_broken = |id: &str| {
+        let mut question = asking_about(id, "specs/x.md");
+        question["question"]["quote"] = json!(format!("holds{LINE_BREAKS}no work"));
+        answer(question);
+    };
     // (the case, the step taken, the ids left open, each with the "I don't know"s said to it)
     type Step<'a> = (&'a str, Box<dyn Fn() + 'a>, &'a [(&'a str, &'a [&'a str])]);
     let steps: [Step; 7] = [
@@ -733,7 +739,7 @@ fn an_answered_question_leaves_every_list_and_an_i_dont_know_shows_in_each() {
             Box::new(|| {
                 ready_run("r1");
                 ask("q-1");
-                ask("q-2");
+                ask_broken("q-2");
             }),
             &[("q-1", &[]), ("q-2", &[])],
         ),
@@ -774,7 +780,11 @@ fn an_answered_question_leaves_every_list_and_an_i_dont_know_shows_in_each() {
         let lines: Vec<String> = (open.iter())
             .map(|(id, unknowns)| {
                 let said = unknowns.iter().map(|a| answer_text(root, a, unknown));
-                question_lines(root, &[id]).remove(0) + &said.collect::<String>()
+                let quote = match *id {
+                    "q-2" => format!("holds{AS_SPACES}no work"),
+                    _ => "holds no work".to_string(),
+                };
+                question_line(root, id, "no name given", &quote) + &said.collect::<String>()
             })
             .collect();
         assert_eq!(owed_questions(root), lines, "{case}: owed");

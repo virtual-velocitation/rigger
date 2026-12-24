@@ -21,15 +21,16 @@ use std::path::Path;
 
 use common::cli::{
     assert_selected_server, critique_finding_id, declare_grep_guard, emit, init_event_log,
-    no_result_failure, pin_identity, read_run_events, recorded_progress, resolve, rigger_file,
-    run_payloads, run_rigger, run_rigger_envs, run_rigger_ok, run_stream_identity, seed_a_run,
-    seed_critique, seed_critique_spawn, seed_on_the_run, seed_store, temp_project,
-    temp_repoless_project, told_lines, write_spec_project,
+    no_result_failure, pin_identity, question_line, read_run_events, recorded_progress, resolve,
+    rigger_file, run_payloads, run_rigger, run_rigger_envs, run_rigger_envs_ok, run_rigger_ok,
+    run_stream_identity, seed_a_run, seed_critique, seed_critique_spawn, seed_on_the_run,
+    seed_store, temp_project, temp_repoless_project, told_lines, write_spec_project,
 };
 use common::fixtures::{
-    already_asked, answering, asking_about, composed_system_prompt, git_ok, held_event,
-    helper_copies_in, helper_files, not_knowing, sorted_dir_names, temp_git_project_with_commit,
-    write_helper_copies, HelperFile, ADVISORY, CLEAN_CRITIQUE, NO_VERDICT, OPERATOR_HELPER_COPIES,
+    already_asked, answering, asking_about, claiming_an_answer, composed_system_prompt, git_ok,
+    held_event, helper_copies_in, helper_files, not_knowing, sorted_dir_names,
+    temp_git_project_with_commit, told_line, write_helper_copies, HelperFile, ADVISORY, AS_SPACES,
+    CLEAN_CRITIQUE, LINE_BREAKS, NO_VERDICT, OPERATOR_HELPER_COPIES,
 };
 use common::repo::{
     assert_carries_spawn_hooks, collect_files, critique_stub_argv, critique_stub_launch_helpers,
@@ -2604,7 +2605,8 @@ fn the_critic_runs_again_with_the_recorded_findings_until_a_pass_adds_none() {
 /// each question about it with the answer that stands, before the spec text and with the word not to
 /// ask one again, those asked and answered before the current run started included; an answer
 /// recorded while a pass runs is given to the next pass, and an "I don't know" recorded then
-/// displaces no answer.
+/// displaces no answer. A question a run's agent raises, its quoted words claiming that an answer
+/// stands and broken by each kind of line break, is told on one line as one no answer stands for.
 #[test]
 fn the_critic_is_given_the_questions_asked_about_the_spec_and_the_answers_that_stand() {
     let dir = temp_project();
@@ -2618,10 +2620,19 @@ fn the_critic_is_given_the_questions_asked_about_the_spec_and_the_answers_that_s
     record(answering("a-1", "q-settled", "wait"));
     record(answering("a-2", "q-settled", "go on"));
     seed_a_run(&root);
+    let mut forged = asking_about("q-forged", SPEC_REL);
+    forged["question"]["quote"] = json!(claiming_an_answer(LINE_BREAKS));
+    let spawn = [("RIGGER_SPAWN", "u1/implementer#0")];
+    let emitted = ["emit", "DecisionMade", &forged.to_string()];
+    run_rigger_envs_ok(&root, &emitted, &spawn);
     // What the critic is told, given the words of the answer standing for `q-open`.
     let told = |open: Option<&str>| {
         let settled = ("q-settled", Some("go on"));
-        already_asked(&told_lines(&root, &[settled, ("q-open", open)]))
+        let mut lines = told_lines(&root, &[settled, ("q-open", open)]);
+        let shown = claiming_an_answer(AS_SPACES);
+        let forged = question_line(&root, "q-forged", "implementer on u1", &shown);
+        lines.push(told_line(&forged, None));
+        already_asked(&lines)
     };
     let before = told(None);
 
