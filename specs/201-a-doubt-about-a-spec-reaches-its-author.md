@@ -2,94 +2,112 @@
 
 ## Goal
 
-A question about the goal is raised by the agent that meets it, reaches whoever can answer, and comes
-back answered. A **doubt about a spec** is such a question: it faults what the spec asks for, or leaves
-out, and not how the work met it.
-
-- A builder or a reviewer can say a spec looks wrong without a builder being sent back for it.
-- The check-in, the stage that repairs a run's notes on the merged result, does not undo what is in question.
-- The orchestrator is told while the run goes on; the owner, only for what needs them.
+An agent that doubts its spec, or cannot tell what it means, asks. The question reaches the
+orchestrator without anyone carrying it, is answered on record, and the agents that start afterwards
+work by the answer. A later run of the same spec does not ask it again.
 
 This is the one road for what `docs/design/console-intent.md` calls a question about the goal, so no
-other piece builds a second. A later console piece shows these on the page and lets the owner answer
-there. It serves "A goal becomes finished work" (`docs/vision.md`): a person is brought in only for what
-truly needs one.
+other piece builds a second. It serves "A shared mind" (`docs/vision.md`): what one agent asked and
+was told, every later one knows.
 
-Nothing here makes a piece of work wait. Spec 202, which runs after this one, does that.
+It runs after spec 200, whose built-in section "The whole spec" tells every agent to record a
+question about its spec. This gives that instruction its road, and tells agents nothing new about
+when to ask.
+
+It is the channel and nothing else. A question here holds no work back; the later slices named in
+Out say what it does to the work.
 
 ## What exists today
 
-- A finding stops a change or is a note
-  (`crates/rigger-domain/src/instructions/working-discipline.md:114-118`). The check-in is given every
-  upheld finding of a piece that landed, as an id, places and text
-  (`crates/rigger-domain/src/review.rs:798`), and told to fix each one still true
-  (`crates/rigger-conductor/src/prompt_surface.rs:114`), on its first attempt only
-  (`crates/rigger-conductor/src/conductor.rs:5474`).
-- A builder's task shows how to record a decision (`crates/rigger-conductor/src/prompt_surface.rs:13`);
-  only a reviewer's shows how to record a finding (`crates/rigger-conductor/src/prompt_surface.rs:181`).
-  This project tells them to record a question when a spec is unclear
-  (`.rigger/instructions/30-the-whole-spec.md:14`); no text says where it goes.
-- Nobody is told of a question. The watch reports no finding (`crates/rigger-domain/src/watch.rs:162`);
-  a person finds one by looking (`src/cli/observe.rs:639`). None is marked answered. The list of what is
-  owed takes nothing from an agent of a run (`crates/rigger-domain/src/obligations.rs:170`).
-- The hand-over of a finished run names no open question (`crates/rigger-domain/src/ledger.rs:1027`).
+- A builder's task shows how to record a decision
+  (`crates/rigger-conductor/src/prompt_surface.rs:13`); only a reviewer's shows how to record a
+  finding (`:181`). No text says where a question goes, and nothing marks one answered.
+- Nobody is told of a question. The watch reports none (`crates/rigger-domain/src/watch.rs:162`); a
+  person finds one by looking through the records (`src/cli/observe.rs:639`).
+- The list of what is owed refuses what an agent of a run writes to it
+  (`crates/rigger-domain/src/obligations.rs:170`), and what stays in it past the project's age bound
+  is marked overdue and raised in the watch (`crates/rigger-domain/src/watch.rs:189`).
+- The hand-over of a finished run names no open question
+  (`crates/rigger-domain/src/ledger.rs:1027`).
 
 ## Constraints
 
-- **What the spec asks for** is the whole spec: criterion, the design it points to, goal, constraints.
-- Who a question goes to, when it becomes the owner's, and what an answer can be are as
-  `docs/design/console-intent.md` says under "A question about the goal". No agent working in the run
-  answers one. A name on an answer is what was claimed, not proof.
-- In a review with a final verdict, that verdict decides whether a reviewer's doubt stands, as for any
-  finding. Any other doubt stands as raised.
-- Where a criterion says an agent is told or shown something, that is what is checked, not that it obeys.
-- The event log's vocabulary stays closed: no event type is added, and each new fact rides an existing
-  type as a status or a meta key (`.rigger/gates/content.sh:27`).
-- Nothing assumes a language, a workflow or an operating system. No command, flag or config key is added
-  unless a criterion cannot be met without one, and then the hand-back names it.
-- A session continued across a change of binary keeps the turns it already holds.
+- A question belongs to its **spec**, the file a run is started from, and not to a run. It stays
+  under the path of the spec it was raised on, and readable there, when the spec's text is changed.
+  A run started with no spec has nothing to ask about, and its agents are shown no way to ask.
+- A question is **open** until an answer stands. "I don't know" settles nothing, though
+  `docs/design/console-intent.md` lists it among what an owner may say.
+- A question holds nothing, and changes nothing a builder, a review or the check-in does. It is not
+  a finding: it stops no change and is no note for the check-in. What an agent works by is an
+  answer.
+- Everyone who answers counts alike here, and so does an answer with no name. A name is what was
+  claimed, not proof.
+- Where a line says an agent is told or shown something, that is what is checked, not that it obeys.
+- The event log's vocabulary stays closed: no event type is added, and each new fact rides an
+  existing type as a status or a meta key (`.rigger/gates/content.sh:27`).
+- Nothing assumes a language, a workflow or an operating system. No command, flag or config key is
+  added unless a criterion cannot be met without one, and then the hand-back names it.
 
 ## Done when
 
-- [ ] The review rule gives one test of whose defect a finding is: what is true once the change lands,
-  and could the builder repair it and still do what the spec asks for, in its words?
-  It is the builder's when the change does what a constraint forbids, or leaves something broken or
-  false, and no words of the spec forbid the repair. A dashboard that breaks when a criterion removes a
-  field, but could work without the field, is the builder's. It is a doubt when the reviewer can quote
-  words that forbid the repair, or when the spec promises something that is simply not built, no
-  criterion carries it, and nothing is worse than before.
-- [ ] The review rule says a criterion that asks for what a project-wide rule forbids is a doubt.
-- [ ] A doubt never sends a builder back and never appears among the check-in's notes.
-- [ ] The task of every builder and every reviewer shows the same one way to raise a question.
-- [ ] A builder told to build something clear that looks wrong is told to raise a doubt and build it as
-  asked.
-- [ ] A builder or reviewer who sees a promise in the goal that no criterion carries is told to raise a
-  doubt; no piece is stopped for leaving it out, and none builds it unasked.
-- [ ] An agent that cannot tell from the spec what a person should observe is told to ask, and told that
-  choosing how to build something is not a question.
-  A reviewer who cannot tell, where the builder could and built it, is told to judge the code on what
-  the spec does say.
-- [ ] From the moment a question is raised, it shows in the list of what is owed and in the watch of the
-  run.
-  It says who asks, on which piece, the words of the spec it concerns, the harm if any, the choices and
-  what each leads to, and a recommendation.
-- [ ] The question reads as the owner's at once when the orchestrator says only the owner can know, or
-  answers "I don't know".
-- [ ] A question that no work waits on never becomes the owner's by time.
-- [ ] The orchestrator's own question about the goal reads as the owner's from the start.
-- [ ] An answer names the question it answers.
-- [ ] Whoever raised a question, or reads the run, can see whether it is answered, by whom, when and how.
-- [ ] On every attempt the check-in is shown each open doubt, marked as not its to fix, and each answered
-  one with its answer, and is told to leave behaviour under an open doubt as it is.
-- [ ] The check-in is told to raise a doubt, and leave the code as it is, when repairing code that was
-  already wrong would change what a spec asked for.
-- [ ] Whoever reads that a run's work is ready to merge sees there every question still open, or "none".
+Each piece lands on the ones before it. The lines under a piece are what a tester checks.
+
+- [ ] Every agent a run starts on a spec, and the orchestrator, can raise a question about it in
+  one way.
+  - The same one way is shown to the planner, the plan's critics, builders and test authors,
+    reviewers, the agent that gives the final verdict, the agent that resolves a merge conflict, and
+    the check-in.
+  - The orchestrator raises one the same way at the terminal, whether or not a run is live.
+  - A question says which spec it is about, quotes the words it is about, gives the choices and what
+    each leads to, and recommends one. One that lacks any of these is refused, and the refusal says
+    which. The quoted words are recorded as given and are not checked against any copy of the spec.
+  - It reads with who asked, when, and on which piece where there was one.
+- [ ] A question shows from the moment it is raised, to whoever can answer it and whoever works on
+  its spec.
+  - Every open question shows in the list of what is owed, with its spec and its age.
+  - It is never marked or raised as overdue, there or in the watch.
+  - The watch of a run shows every open question about that run's spec, from any run.
+  - Every place that says a run's work is ready to merge, today's dashboard page included, names
+    every question still open about that spec, from any run, or says "none". For a run started with
+    no spec it says nothing about questions.
+  - Every agent started on a spec is shown the questions already asked about it, from any run, and
+    told not to repeat one.
+  - rigger joins no questions: a second one about the same words shows as a question of its own.
+- [ ] A question is answered on record, and whoever starts on that spec afterwards works by the
+  answer.
+  - The orchestrator, or a person, answers at the terminal, and the answer names its question.
+    An answer is one of the choices or the answerer's own words; either settles that question and no
+    other.
+  - An answer recorded by an agent working in a run is refused, whatever name it gives, and the
+    question stays open.
+  - An answer given with no name is taken, and reads "no name given".
+  - The latest answer stands, and an earlier one shows as replaced.
+  - "I don't know" is recorded, and an open question stays open and shows that it was said, by whom
+    and when. It never replaces an answer that stands: it shows beside it, and the question stays
+    settled.
+  - Whoever raised a question, or reads the run, can see whether it is answered, by whom, when and
+    how.
+  - Every agent started on that spec after an answer, in this run or a later one, is given the
+    answer that stands and told to work and judge by it. A new attempt and a session continued both
+    count as a start. The critic that reads a spec before a run is given the questions already asked
+    about that spec and the answers that stand, and is told not to ask one again; its own questions
+    stay in its critique, as today.
 
 ## Out
 
-- A piece that waits for an answer, and going on after one: spec 202.
-- Which findings stop a change, and in which round: spec 130.
-- Showing or answering a question on the page. Here both are done at the terminal.
+What a question does to the work comes in three later slices, each landing on the one before:
+
+1. A piece waits for its answer: what holds a piece, which piece waits, and how an answer sets it
+   going. This is spec 202, which is to be rewritten for it.
+2. What the builder, the review rule and the check-in do with a question: when to stop and ask,
+   whose a defect is when the spec is at fault, and what the check-in leaves alone.
+3. A question becomes the owner's: how the orchestrator hands it over, the allowed times, whose
+   question it is after "I don't know", and the owner's answer standing over the orchestrator's.
+
+Also out:
+
+- Telling an answer to an agent already at work: spec 203.
+- The new console's own views of questions, and answering one on a page.
+- Carrying questions to a spec that is renamed. They stay under the path they were raised on.
 - Refusing to merge while a question is open. It is shown; whoever merges decides.
-- Changing a piece that has landed because an answer changed the spec: new work, for the orchestrator.
-- How a spec or a plan is judged before work starts, and questions from runs before this.
+- Changing work that has already landed because of an answer: new work, for the orchestrator.
