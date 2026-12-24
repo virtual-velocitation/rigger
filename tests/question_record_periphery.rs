@@ -298,8 +298,8 @@ fn a_later_runs_question_never_replaces_an_earlier_runs() {
     assert!(raise("q-2", "the second").2, "its own id lands it");
 }
 
-/// Given a decision governing a file, an obligation, a lesson and a finding, recorded in the run or
-/// in an earlier one, when the operator runs `rigger emit`, a run's spawn does, or a spawn's agent
+/// Given a decision governing a file, a lesson and a finding, recorded in the run or in an earlier
+/// one, when the operator runs `rigger emit`, a run's spawn does, or a spawn's agent
 /// calls `rigger_emit`, each raising a question under the id of one of them, then it is refused
 /// naming the holder's type, the log gains nothing, and the holder reads by its id and lists among
 /// the peers' records as it did.

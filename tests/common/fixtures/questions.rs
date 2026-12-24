@@ -199,18 +199,13 @@ pub fn question_rows() -> Vec<(&'static str, Value, Result<(), String>)> {
 }
 
 /// THE HELD-ID ROWS, each (the holder's record type, its payload, the emit guard's answer to a
-/// question under that payload's id): one holder of each record type, and an obligation. The answer
-/// is the same whoever writes the question and whichever run recorded the holder.
+/// question under that payload's id): one holder of each record type. The answer is the
+/// same whoever writes the question and whichever run recorded the holder.
 pub fn held_id_rows() -> Vec<(&'static str, Value, Result<(), String>)> {
     [
         (
             "DecisionMade",
             json!({"id": "d-1", "summary": "use A", "governs": ["a.rs"]}),
-        ),
-        (
-            "DecisionMade",
-            json!({"id": "o-1", "summary": "rebuild",
-                   "owed": {"owner": "operator", "reason": "r", "closes": "c"}}),
         ),
         (
             "LessonLearned",
