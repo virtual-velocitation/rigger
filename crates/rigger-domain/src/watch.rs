@@ -2219,13 +2219,13 @@ mod tests {
             detail: one_line(q),
         };
         let expected = [raised_for(&questions[1]), raised_for(&questions[0])];
-        let done = [
+        let done = positioned(vec![
             ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"u1"}"#),
             ev(
                 ledger::TYPE_UNIT_INTEGRATED,
                 r#"{"id":"u1","commit":"abc"}"#,
             ),
-        ];
+        ]);
         let no_heartbeats = BTreeMap::new();
         for run in [&[][..], &done[..]] {
             for bound in [None, Some(Duration::from_secs(1))] {
