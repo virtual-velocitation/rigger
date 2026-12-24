@@ -993,9 +993,9 @@ pub struct StateView {
     pub events: Option<Vec<EventView>>,
     /// The ready-to-release handoff (spec 38, criterion 3): present ONLY when the run is done
     /// (every unit integrated, no failed deferred gate), naming the run branch, the
-    /// release-target base, the integrated-unit count, and the PR command - so the dash and
-    /// `rigger status` surface the SAME handoff from the SAME authority
-    /// ([`ledger::RunState::release_ready`]). Absent (`None`) for a run that is not done, so an
+    /// release-target base, the integrated-unit count, the PR command, and the open questions about
+    /// the run's spec - so the dash and `rigger status` surface the SAME handoff from the SAME
+    /// authority ([`ledger::RunState::release_ready`]). Absent (`None`) for a run that is not done, so an
     /// unfinished run surfaces no release-ready signal here either.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub release_ready: Option<ledger::ReleaseReady>,
@@ -3682,7 +3682,8 @@ fn report_error(
 ///
 /// The graph is read by need (spec 45, criterion 1): `provider` yields the cheap run-scoped
 /// inputs (events, progress, liveness) every `/api/*` request rides - including the 1.5s state
-/// poll and every console stream poll - while `state_graph_provider` draws the run-seeded graph
+/// poll and every console stream poll - and the open questions a run ready to merge is asked for,
+/// while `state_graph_provider` draws the run-seeded graph
 /// from those events for `/api/state` alone, and `graph_provider` opens the projection and reads
 /// the whole graph LAZILY, consulted ONLY on a `/api/graph` request. So no poll but the state
 /// poll reads a graph, and none reads the whole one.
