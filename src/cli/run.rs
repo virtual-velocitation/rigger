@@ -1562,13 +1562,10 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
     // persistence existed (or without a repo) carries none, so fall back to the base this
     // start resolved. The same read answers the open questions about the run's spec, from any run
     // (spec 201); one that fails says so, since the handoff below then names none.
-    let read = runscope::read::read_run(&store, conductor::STREAM).unwrap_or_else(|e| {
-        stderr_line(&format!(
-            "rigger run: the run could not be read back, so no open question about its spec is \
-             named: {e}"
-        ));
-        Vec::new()
-    });
+    let read = read_back(
+        runscope::read::read_run(&store, conductor::STREAM),
+        &mut stderr_line,
+    );
     let release_base = runscope::current_run_base(&read).unwrap_or(base);
     let project = loc.repo_root();
     print_run_state(&rs, deps.run_branch.as_deref(), &release_base, || {
@@ -2502,6 +2499,21 @@ fn fold_recorded_result(
     }
 }
 
+/// The run as `read` answers it once the run has ended; for a read that failed, one line to `say`
+/// why the hand-over names no question, and no event, so nothing is said of them there.
+fn read_back(
+    read: Result<Vec<Event>, rigger::eventstore::Error>,
+    say: &mut dyn FnMut(&str),
+) -> Vec<Event> {
+    read.unwrap_or_else(|e| {
+        say(&format!(
+            "rigger run: the run could not be read back, so no open question about its spec is \
+             named: {e}"
+        ));
+        Vec::new()
+    })
+}
+
 fn print_run_state(
     rs: &RunState,
     run_branch: Option<&str>,
@@ -2541,6 +2553,34 @@ fn halted_line(rs: &RunState) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// THE END OF A RUN THAT CANNOT BE READ BACK says so and names no question: one line with the
+    /// read's error, and a read of which the hand-over says nothing of questions, never `none`. A
+    /// run read back is answered as it was read, with nothing said.
+    #[test]
+    fn the_end_of_a_run_that_cannot_be_read_back_says_so_and_names_no_question() {
+        let started = Event::new(
+            runscope::TYPE_RUN_STARTED,
+            br#"{"run":"r1","spec":"specs/x.md"}"#.to_vec(),
+        );
+        let failed = rigger::eventstore::Error::Backend("the disk is gone".to_string());
+        let why = format!(
+            "rigger run: the run could not be read back, so no open question about its spec is \
+             named: {failed}"
+        );
+        // (the read, the lines said, how many questions the hand-over names, `None` for nothing
+        // said of them)
+        let rows = [
+            (Ok(vec![started]), vec![], Some(0)),
+            (Err(failed), vec![why], None),
+        ];
+        for (read, lines, named) in rows {
+            let mut said = Vec::new();
+            let events = read_back(read, &mut |line| said.push(line.to_string()));
+            let open = rigger::questions::open_about_run(&events, Path::new("/project"));
+            assert_eq!((said, open.map(|open| open.len())), (lines, named));
+        }
+    }
 
     /// What `rigger result <args>` parses to: `Ok((id, text, is_error, supersede))`, or the
     /// error it refuses with.
