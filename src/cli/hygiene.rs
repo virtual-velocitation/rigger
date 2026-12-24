@@ -1348,8 +1348,10 @@ fn reap_item(desk: &str, scratch: &str, events: &[Event], item: &str) -> Result<
 /// after which nothing more of that directory is removed. A worktree list git refuses is one
 /// line, `<desk>: ` and the last line git said, and no further directory is judged.
 ///
-/// It deletes no branch, removes nothing this repository's git lists, prints no command, runs no
-/// git command in a judged directory, reaps no process and writes no event.
+/// It deletes no branch, removes no judged directory this repository's git lists a tree at, prints
+/// no command, runs no git command in a judged directory, reaps no process and writes no event.
+/// Git is asked about the judged directory alone: one holding only directories goes even where git
+/// still lists a tree at an empty directory inside it.
 fn name_unnamed_item_dirs(
     desk: &str,
     scratch: &str,
@@ -1396,7 +1398,8 @@ fn name_unnamed_item_dirs(
             Err(e) if not_found(&e) => {}
             Err(e) => return Err((dot_git, e)),
         }
-        // Level order, so every directory comes before those it holds.
+        // Level order, so every directory comes before those it holds, and a file beside a
+        // directory that cannot be read keeps `dir` before that directory is read.
         let mut found = vec![dir.to_path_buf()];
         let mut read = 0;
         while read < found.len() {
@@ -2928,7 +2931,8 @@ mod tests {
     /// nothing more of that directory goes, and the next directory is judged; a list git refuses
     /// is one line in git's words, and no directory is judged after it. A link or a file with the
     /// prefix, a tree an item names, a `rigger-wt-` tree and a directory without the prefix are
-    /// neither named nor touched.
+    /// neither named nor touched. A link inside a judged directory keeps it and is not followed,
+    /// and of several directories in one that cannot be read the first by name is the one named.
     #[test]
     fn name_unnamed_item_dirs_names_each_directory_no_item_names_and_removes_only_an_empty_unlisted_one(
     ) {
@@ -2953,9 +2957,13 @@ mod tests {
             #[cfg(unix)]
             HeldByAChild,
             #[cfg(unix)]
+            HoldsALinkOut,
+            #[cfg(unix)]
             CannotBeSearched,
             #[cfg(unix)]
             CannotBeRead,
+            #[cfg(unix)]
+            SixteenCannotBeRead,
             #[cfg(unix)]
             CannotBeRemoved,
             NotJudged,
@@ -3012,13 +3020,18 @@ mod tests {
                 Case::FileAtTheScratchRoot,
             ),
         ];
-        // Unix only: Windows reports no process's working directory and has no mode bits.
+        // Unix only: Windows reports no process's working directory, takes a privilege to make a
+        // link and has no mode bits.
         #[cfg(unix)]
         let rows = {
             let mut rows = rows;
             rows.push((
                 "an empty directory a child process has as its working directory",
                 Case::HeldByAChild,
+            ));
+            rows.push((
+                "a directory holding a link to one outside the scratch root",
+                Case::HoldsALinkOut,
             ));
             // The effective uid 0 reads and removes whatever the modes say.
             if !rustix::process::geteuid().is_root() {
@@ -3032,6 +3045,10 @@ mod tests {
                     Case::CannotBeRead,
                 ));
                 rows.push((
+                    "a directory holding sixteen that cannot be read, made in shuffled order",
+                    Case::SixteenCannotBeRead,
+                ));
+                rows.push((
                     "a directory whose empty directory cannot be removed, and one that cannot be \
                      removed itself",
                     Case::CannotBeRemoved,
@@ -3040,6 +3057,7 @@ mod tests {
             rows
         };
         let item = "rigger/item/a";
+        let shuffled = [11, 3, 14, 0, 7, 9, 2, 15, 5, 12, 1, 8, 13, 4, 10, 6];
         for (row, case) in rows {
             // One directory holds the repository and, beside it, the scratch root.
             let holder = tempfile::tempdir().unwrap();
@@ -3056,6 +3074,8 @@ mod tests {
             let under = |name: &str| format!("{root}/{name}");
             let (one, two) = (under("rigger-item-one"), under("rigger-item-two"));
             let numbered = |n: usize| under(&format!("rigger-item-{n:02}"));
+            #[cfg(unix)]
+            let sealed = |n: usize| format!("{one}/{n:02}");
             // A tree of the repository at `at`, before any rename.
             let tree = |at: &str, how: &[&str]| {
                 git_ok(
@@ -3120,6 +3140,16 @@ mod tests {
                     child = Some(held);
                     vec![one.clone()]
                 }
+                // A walk that followed the link would find only directories, and take the empty one
+                // the link leads to.
+                #[cfg(unix)]
+                Case::HoldsALinkOut => {
+                    let outside = format!("{home}/outside");
+                    plain(&one);
+                    plain(&format!("{outside}/empty"));
+                    std::os::unix::fs::symlink(&outside, format!("{one}/out")).unwrap();
+                    vec![format!("{one}/out"), format!("{outside}/empty")]
+                }
                 // Nothing in it can be reached, its `.git` included.
                 #[cfg(unix)]
                 Case::CannotBeSearched => {
@@ -3135,6 +3165,14 @@ mod tests {
                     set_mode(&format!("{one}/sealed"), 0o000);
                     set_mode(&two, 0o300);
                     vec![format!("{one}/sealed"), two.clone()]
+                }
+                #[cfg(unix)]
+                Case::SixteenCannotBeRead => {
+                    for n in shuffled {
+                        plain(&sealed(n));
+                        set_mode(&sealed(n), 0o000);
+                    }
+                    (0..16).map(sealed).collect()
                 }
                 // The empty directory beside the shut one is one a removal that went on past the
                 // refusal would take. The second is empty, and the scratch root is shut before
@@ -3173,7 +3211,7 @@ mod tests {
                     [wt, file, other].into_iter().chain(link).collect()
                 }
                 Case::SixteenShuffled => {
-                    for n in [11, 3, 14, 0, 7, 9, 2, 15, 5, 12, 1, 8, 13, 4, 10, 6] {
+                    for n in shuffled {
                         plain(&numbered(n));
                     }
                     (0..16).map(numbered).collect()
@@ -3266,6 +3304,14 @@ mod tests {
                     asked.map(|answer| answer.unwrap_err().to_string()).to_vec()
                 }
                 #[cfg(unix)]
+                Case::SixteenCannotBeRead => {
+                    let asked = std::fs::read_dir(sealed(0));
+                    for n in shuffled {
+                        set_mode(&sealed(n), 0o755);
+                    }
+                    vec![asked.unwrap_err().to_string()]
+                }
+                #[cfg(unix)]
                 Case::CannotBeRemoved => {
                     let asked = [
                         std::fs::remove_dir(format!("{one}/shut/inner")),
@@ -3311,6 +3357,8 @@ mod tests {
                 Case::HoldsAnEmptyGitDirectory => {
                     (vec![kept(&one, GIT_LISTS_NO_TREE)], Vec::new(), None)
                 }
+                #[cfg(unix)]
+                Case::HoldsALinkOut => (vec![kept(&one, GIT_LISTS_NO_TREE)], Vec::new(), None),
                 Case::HoldsOnlyEmptyDirectories | Case::EmptyListing => {
                     (vec![removed(&one)], vec![&one], None)
                 }
@@ -3326,6 +3374,12 @@ mod tests {
                         format!("{one}/sealed: {}", words[0]),
                         format!("{two}: {}", words[1]),
                     ],
+                    Vec::new(),
+                    None,
+                ),
+                #[cfg(unix)]
+                Case::SixteenCannotBeRead => (
+                    vec![format!("{}: {}", sealed(0), words[0])],
                     Vec::new(),
                     None,
                 ),
