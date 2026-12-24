@@ -127,6 +127,7 @@ from the implement-stage prompt**.
    BEFORE (push, capped)                        AFTER (hybrid)
    ┌───────────────────────────────┐            ┌───────────────────────────────┐
    │ prior-failure block           │            │ prior-failure block           │
+   │                               │            │ SPEC: path to the run's spec  │
    │                               │            │ UNIT + verbatim criterion     │
    │ code neighborhood (depth-2)   │            │ code neighborhood (compact)   │
    │ DESIGN INTENT     ~2.8 KiB  ◄──┼ guaranteed │ DESIGN INTENT     ~2.8 KiB  ◄──┼ guaranteed
@@ -143,9 +144,15 @@ from the implement-stage prompt**.
   to the sub-problem.
 - **Every non-planner spawn is told its task first.** Right after the prior-failure block (which
   leads a retry so the fix list is read first), the prompt names the unit and quotes its acceptance
-  criterion verbatim - the exact text the review tiers judge the unit against, which they receive
-  in the same block. The grounding below it is context for that task, never a substitute for it.
+  criterion verbatim - what the unit must deliver, which the review tiers receive in the same
+  block. The grounding below it is context for that task, never a substitute for it.
   The planner's refine protocol already lists every criterion, so it gets no per-unit block.
+- **Every spawn is told where the spec is.** In a run started from a spec, each agent's first task
+  text holds one `SPEC:` line, right before the unit's block where it has one, else as its first
+  line: the planner's and the re-planner's, the plan critics', every stage's authors' and reviewers',
+  and the conflict resolver's. It names the path the run recorded where the tree the agent works in
+  holds a file there, so an amendment committed to the run is what the agent reads, else the absolute
+  path of the file the run was last started from. A resumed session is not told again.
 - **The guaranteed layer is unchanged.** `write_design_intent` already renders exactly the bound
   governing intent, deterministically ordered; it stays. This is the measured, immediate-ROI step.
 

@@ -57,8 +57,8 @@ pub use rigger_domain::wave::{blast_radius_conflicts, normalize_ws, ungated_fan_
 // implement it without naming the conductor; re-exported so every `conductor::` path holds.
 pub use rigger_domain::agent::{
     classify_failure, no_result_error, parked_spawn, spawn_request, store_fault,
-    strip_failure_marker, AgentDriver, AgentFailure, AgentResult, Error, HelperCopy, SpawnHost,
-    SpawnOpts, TreeDuty, STORE_FAULT_MARKER, TYPE_UNIT_PROPOSED,
+    strip_failure_marker, AgentDriver, AgentFailure, AgentResult, Error, HelperCopy, RunSpec,
+    SpawnHost, SpawnOpts, TreeDuty, STORE_FAULT_MARKER, TYPE_UNIT_PROPOSED,
 };
 use rigger_domain::agent::{
     in_producer_output, HostModel, EMIT_REFUSED_MARKER, INTERRUPTED_MARKER, PARKED_MARKER,
@@ -4958,6 +4958,7 @@ impl RunCtx<'_> {
             &PriorFailure::default(),
             attempt,
             GroundingSlice::Implement,
+            dir,
         )?;
         // The doc-only fact is framing, never a gate: a delta that cannot be read leaves the
         // prompt without it, so reading it adds no error to this seam.
@@ -5467,7 +5468,7 @@ impl RunCtx<'_> {
                 // via `implement_slice`: a true implement stage gets the trimmed slice, a producer
                 // keeps the FULL context (adv-u36c1-planner-first-spawn-trimmed).
                 let mut prompt =
-                    self.build_prompt_with_failure(st, &prior, attempts, implement_slice(st))?;
+                    self.build_prompt_with_failure(st, &prior, attempts, implement_slice(st), dir)?;
                 // The check-in stage's first attempt is the run's note sweep: its prompt ends
                 // with the notes the run's review upheld, read from the log at stage entry. A
                 // later attempt answers its gates, as every stage's does.
@@ -6222,8 +6223,13 @@ impl RunCtx<'_> {
             // Speculation lanes are implementer candidates by construction (`speculates` excludes
             // producers), so each candidate gets the trimmed implement slice - byte-identical to the
             // single-lane implementer's, since the lanes differ only in SCHEDULING, not assembly.
-            let mut prompt =
-                self.build_prompt_with_failure(st, &logged, attempt, GroundingSlice::Implement)?;
+            let mut prompt = self.build_prompt_with_failure(
+                st,
+                &logged,
+                attempt,
+                GroundingSlice::Implement,
+                &dir,
+            )?;
             // A lane's implementer is an author: its prompt ends with the handover contract,
             // and a session that ended without the line loses the lane as a crash does.
             prompt.push_str(&author_handover());
@@ -8328,7 +8334,8 @@ impl RunCtx<'_> {
             &wt.dir,
             crate::worktree::UNIT_CACHE_PREFIX,
         );
-        let prompt = conflict_resolution_prompt(&st.name, source);
+        let spec = self.spec_line(&wt.dir);
+        let prompt = format!("{spec}{}", conflict_resolution_prompt(&st.name, source));
         let prompt = refused.task(&prompt);
         let emit = |t: &str, v: Value| {
             self.emit_agent(
@@ -8991,7 +8998,7 @@ fn needs_closure<'a>(stages: &'a BTreeMap<String, Stage>, name: &str) -> BTreeSe
     reached
 }
 
-/// The lead a re-plan's prompt opens with, ahead of the planner's own prompt: the plan
+/// The lead of a re-plan's prompt, ahead of the planner's own prompt: the plan
 /// critique's rejection `feedback` ([`REPLAN_LEAD`]), then how the re-plan's ids refine or replace
 /// the units an earlier pass proposed ([`REPLAN_ID_CONTRACT`]).
 fn re_plan_lead(feedback: &str) -> String {
@@ -9525,11 +9532,11 @@ const CODE_NEIGHBORHOOD_VERBATIM_N: usize = 24;
 const CODE_NEIGHBORHOOD_BUDGET_BYTES: usize = 24 * 1024;
 
 /// The unit's task block: its name and its acceptance criterion, verbatim. A worker's prompt is
-/// its whole assignment, so the criterion it owns - the exact text the reviewer judges the unit
-/// against - is stated in the prompt itself rather than left for the worker to infer from the
-/// grounding context. Empty for the producer/planner (its refine protocol already lists every
-/// criterion) and for a stage that owns no criterion (a plan-critique gate or conflict-resolution
-/// spawn), whose prompts are unchanged.
+/// its whole assignment, so the criterion it owns - what the unit must deliver - is stated in the
+/// prompt itself rather than left for the worker to infer from the grounding context. Empty for
+/// the producer/planner (its refine protocol already lists every criterion) and for a stage that
+/// owns no criterion (a plan-critique gate or conflict-resolution spawn), whose prompts are
+/// unchanged.
 fn task_block(st: &Stage) -> String {
     let criterion = st.coverage.trim();
     if is_producer(st) || criterion.is_empty() {

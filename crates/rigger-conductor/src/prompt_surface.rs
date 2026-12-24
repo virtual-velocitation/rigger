@@ -244,11 +244,15 @@ pub const GRAPH_AROUND_ONE: &str = "`rigger graph --around {seed}`";
 /// holding them space-separated.
 pub const GRAPH_AROUND_EACH: &str = "`rigger graph --around <file>` on each of: {seeds}";
 
+/// FRAMING: the spec the run was started from, its `{path}` one that opens from where the agent
+/// works; printed once in each agent's first task text, right before [`TASK_BLOCK`] where the text
+/// has one, else as its first line, and never in a run started with no spec.
+pub const SPEC_LINE: &str = "SPEC: {path}\n";
+
 /// FRAMING: the unit's task block, its `{name}` and its criterion `{criterion}` verbatim, printed
 /// only for a non-producer stage that owns a criterion.
-pub const TASK_BLOCK: &str = "UNIT: {name}\nACCEPTANCE CRITERION (verbatim from the spec - this \
-     is your whole contract; the reviewer judges the unit against exactly this text):\n\
-     {criterion}\n\n";
+pub const TASK_BLOCK: &str =
+    "UNIT: {name}\nACCEPTANCE CRITERION (what this unit must deliver):\n{criterion}\n\n";
 
 /// FRAMING: a re-entry after a halted spawn, naming the `{commit}` its uncommitted work was
 /// captured as; printed only when a halted spawn's tree was captured.
@@ -558,7 +562,7 @@ pub const DAG_CRITIQUE_CONTRACT: &str = "\nRender your final verdict as a JSON l
      a unit owning no criterion, a split the planner chose). When unsure, \
      \"cause\":\"decomposition-conflict\".\n";
 
-/// FRAMING: the plan critique's rejection `{feedback}` a re-plan opens with, and the revise
+/// FRAMING: the plan critique's rejection `{feedback}` a re-plan is led by, and the revise
 /// sentence.
 pub const REPLAN_LEAD: &str = "The plan-critique gate REJECTED your previous \
      decomposition:\n{feedback}\n\nRevise the unit DAG to resolve it, then re-emit your \
@@ -642,6 +646,7 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
         ],
         "conductor::notes_block" => [RUN_NOTES_HEADER, RUN_NOTES_CLOSING],
         "conductor::RefusedRecord::task" => [REFUSED_RECORD_NOTE],
+        "conductor::RunCtx::spec_line" => [SPEC_LINE],
         "conductor::task_block" => [TASK_BLOCK],
         "conductor::PriorFailure::block" => [
             PRIOR_HALTED,
@@ -881,6 +886,7 @@ mod tests {
         ("ROUND_REQUIRED_NONE", "FRAMING"),
         ("RUN_NOTES_CLOSING", "FRAMING"),
         ("RUN_NOTES_HEADER", "FRAMING"),
+        ("SPEC_LINE", "FRAMING"),
         ("TASK_BLOCK", "FRAMING"),
         ("UPHELD_NOTES", "FRAMING"),
         ("UPHELD_PROTOCOL", "CONTRACT"),

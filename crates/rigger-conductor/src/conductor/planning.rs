@@ -83,13 +83,13 @@ impl RunCtx<'_> {
                 plan_st.agent
             ))
         })?;
-        let prompt = format!("{}{}", re_plan_lead(feedback), self.build_prompt(plan_st)?);
-        let build_env = self.build_env()?;
         let dir = if self.agent_isolated(&plan_st.agent) {
             review_dir
         } else {
             ""
         };
+        let prompt = self.build_prompt(plan_st, dir, &re_plan_lead(feedback))?;
+        let build_env = self.build_env()?;
         rerun_once_on_refusal(review_retry_window(0), |retry, refused| {
             let id = spawn_retry_id(plan_name, ROLE_REPLAN, critique_attempt, retry);
             // spec 72 round-2 REJECT fix (adv-u72c1-metaspawn-remedy-viable-but-undercosted):
@@ -349,7 +349,7 @@ impl RunCtx<'_> {
                 .pairs
                 .iter()
                 .all(|(a, other, _)| self.partition_holds_apart(stages, a, other));
-            let prompt = build_dag_critique_prompt(
+            let critique = build_dag_critique_prompt(
                 stages,
                 &radii,
                 &overlap,
@@ -357,6 +357,7 @@ impl RunCtx<'_> {
                 &prior_reason,
                 self.re_plan_proposed(plan_name, attempts)?,
             );
+            let prompt = format!("{}{critique}", self.spec_line(dir));
             // TIER 2: the adversary reviews the DAG and emits its findings to the graph
             // (the review_protocol), so the adjudicator - grounding after it - reads them.
             // `None`: like `run_fan_out_review_loop`, this gate reviews in a throwaway

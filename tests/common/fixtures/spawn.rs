@@ -27,8 +27,8 @@ pub fn test_request(
 /// exactly the [`OPERATOR_HELPER_COPIES`] and declaring no specs location, so its producer output
 /// is `specs/`; a spawn that reads its helpers anywhere but the host carries the embedded text
 /// instead of these copies, and a test pinning the copies goes red. The models the host offers
-/// are unread, as that resolver leaves them. A test that needs another value of a field spreads
-/// this one.
+/// are unread and no spec is named, as that resolver leaves them. A test that needs another value
+/// of a field spreads this one.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub fn test_spawn_host() -> rigger_domain::agent::SpawnHost {
     rigger_domain::agent::SpawnHost {
@@ -43,6 +43,7 @@ pub fn test_spawn_host() -> rigger_domain::agent::SpawnHost {
             .collect(),
         producer_output: "specs/".to_string(),
         offered: None,
+        spec: None,
     }
 }
 

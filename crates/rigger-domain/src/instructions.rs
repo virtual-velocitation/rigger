@@ -37,11 +37,11 @@ pub struct Instruction {
 /// replaces or switches it off ([`resolve_layers`]). The first entry is the engineering law
 /// the project holds every change to: Clean Architecture, SOLID, DRY, KISS, YAGNI, TDD and
 /// BDD where relevant. The second is the working discipline every agent follows: one pass by
-/// excellence, a turn's end being the session's end (every job waited on inside the turn), the
-/// hand-over an author's tree meets before it reports (each outcome with the
-/// check that proves it), the review method with the rule that only wrong code, an unmet
-/// Done-when criterion or a missing test for a behaviour one names blocks, every other finding
-/// a note, and fanning mechanical work out to the `lookup` and `verify` helpers.
+/// excellence, reading the whole spec a task names, a turn's end being the session's end (every
+/// job waited on inside the turn), the hand-over an author's tree meets before it reports (each
+/// outcome with the check that proves it), the review method with the rule that only wrong code,
+/// an unmet Done-when criterion or a missing test for a behaviour one names blocks, every other
+/// finding a note, and fanning mechanical work out to the `lookup` and `verify` helpers.
 /// The third is the communication discipline: each decision and finding recorded the moment it
 /// is made, peers checked between actions, a peer's decision superseded explicitly.
 /// A harness-wide rule lives here once,
@@ -329,7 +329,10 @@ mod tests {
             "SOLID",
             "DRY",
             "KISS",
-            "YAGNI",
+            "\n\n**YAGNI.** Build exactly the unit's share of what the spec asks for: its criterion, \
+             within the\nspec's goal and constraints. No speculative parameter, interface method, \
+             config key, feature flag\nor \"for later\" abstraction. Anything the spec does not ask \
+             for and no caller uses is removed\nbefore review.\n\n",
             "TDD",
             "BDD",
         ] {
@@ -623,7 +626,7 @@ mod tests {
     #[test]
     fn the_working_discipline_states_once_that_a_turns_end_is_the_sessions_end() {
         let body = working_discipline();
-        const HEADING: &str = "## Your turn's end is your session's end";
+        use crate::test_support::TURN_END_HEADING as HEADING;
         assert_eq!(
             body.matches(HEADING).count(),
             1,

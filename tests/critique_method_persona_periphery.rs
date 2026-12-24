@@ -26,18 +26,20 @@
 //! proposals they append, render the critique prompt over stages they build and look for rules in
 //! the task a stub driver's re-plan receives. What this file adds is that a proposal's `run_at`
 //! reaches the log through the real record courier as the planner wrote it, that the re-plan's task
-//! opens with the reject and the whole re-emit contract, `run_at` included, that each round's
+//! holds the reject and the whole re-emit contract, `run_at` included, that each round's
 //! adversary and adjudicator are served the choices the run took from the proposal and then from
 //! the refine the reject drives, and that a second `rigger run` over the same store, the hold the
 //! failed re-plan left released, serves the third round the choices the log holds.
 //!
 //! The critique rows are each round's adversary and adjudicator: the first round's for the prompt
-//! no reject precedes, the re-plan round's for the prompt that opens with the reject. Of the third
-//! round's tasks, only the adjudicator's is compared, from the gate's framing on, below the lines
-//! the reject opens it with. Each task is compared as the headless host frames it ([`framed`]), and
-//! each system prompt with its trailing newlines trimmed, as the fake host reads its file. Every run
-//! is minted through `run_store::start_fresh` and adopted by `rigger run`. The driven workflow
-//! differs from what the verb wrote only in its pinned grounder.
+//! no reject precedes, the re-plan round's for the prompt the reject leads. Of the third round's
+//! tasks, only the adjudicator's is compared, from the gate's framing on, below the lines the
+//! reject leads it with. The first line of every task compared whole names the spec the run records
+//! (spec 200), which the start adopting the run was not handed and the project holds no file at.
+//! Each task is compared as the headless host frames it ([`framed`]), and each system prompt with
+//! its trailing newlines trimmed, as the fake host reads its file. Every run is minted through
+//! `run_store::start_fresh` and adopted by `rigger run`. The driven workflow differs from what the
+//! verb wrote only in its pinned grounder.
 
 use crate::common;
 
@@ -47,10 +49,11 @@ use common::cli::{
 };
 use common::fixtures::{
     assert_holds_its_critique_method, critique_method_by_persona, critique_reject,
-    dag_critique_prompt_stating, markdown_section, payloads_of_type, persona, plan_protocol_text,
-    policy_counts, read_text, scaffolded_operator_layer, served_task, stand_in_launches,
-    DAG_DISJOINT_OVERLAP, DAG_PRIOR_REJECT_HEADER, NO_CHOICE_STATED, RECORD_EACH_LAUNCH,
-    REPLAN_CHOICE_RULES, WHEN_YOU_CRITIQUE_HEADING, WIDGET_CRITERION, WIDGET_UNIT,
+    dag_critique_prompt_stating, markdown_section, payloads_of_type, persona, physical,
+    plan_protocol_text, policy_counts, read_text, scaffolded_operator_layer, served_task,
+    stand_in_launches, DAG_DISJOINT_OVERLAP, DAG_PRIOR_REJECT_HEADER, NO_CHOICE_STATED,
+    RECORD_EACH_LAUNCH, REPLAN_CHOICE_RULES, WHEN_YOU_CRITIQUE_HEADING, WIDGET_CRITERION,
+    WIDGET_UNIT,
 };
 use common::repo::repo_text;
 use rigger::conductor::TYPE_UNIT_PROPOSED;
@@ -63,6 +66,9 @@ use std::time::SystemTime;
 
 /// The agent the scaffolded workflow's implement template fans out to.
 const WORKER: &str = "implementer";
+
+/// The spec each run records; no file is there, and `rigger run` is handed none.
+const SPEC: &str = "specs/widget.md";
 
 /// The blast radius a unit of a project with no grounded source lists.
 const NONE_GROUNDED: &str = "(none grounded)";
@@ -196,7 +202,7 @@ fn served_over_a_proposal_and_its_refine(
 ) -> ([Served; 2], [Served; 4]) {
     pin_the_nop_grounder(root);
     with_run_store(root, |store| {
-        start_fresh(store, &[], "", "", "", "specs/widget.md").unwrap();
+        start_fresh(store, &[], "", "", "", SPEC).unwrap();
     });
     let planners = ["plan/implementer#0", "plan/replan#1"];
     let arm = gate_arm(&[(planners[0], proposed), (planners[1], refined)], reject);
@@ -239,15 +245,23 @@ fn critique_prompt_stating(root: &Path, choices: &str) -> String {
     )
 }
 
+/// The line each task of a run in `root` opens with: [`SPEC`] by its absolute path from `root`, as
+/// the project holds no file there.
+fn spec_line(root: &Path) -> String {
+    format!("SPEC: {}/{SPEC}\n", physical(root))
+}
+
 /// The task each round's adversary and adjudicator must be served over `root`'s scaffolded
 /// workflow after the reject line `reject`, each with the agent file its persona comes from: the
-/// framing, the unit list, its widget line stating its round's `choices`, and the verdict
-/// paragraph, the re-plan round led by the reject and the adversary's closed by its findings
-/// protocol, and nothing else.
+/// [`spec_line`], the framing, the unit list, its widget line stating its round's `choices`, and
+/// the verdict paragraph, the re-plan round led by the reject and the adversary's closed by its
+/// findings protocol, and nothing else.
 fn expected_tasks(root: &Path, reject: &str, choices: [&str; 2]) -> [(&'static str, String); 4] {
     let [first_round, second_round] = choices.map(|choices| critique_prompt_stating(root, choices));
+    let spec = spec_line(root);
+    let first_round = format!("{spec}{first_round}");
     let second_round = format!(
-        "{DAG_PRIOR_REJECT_HEADER}{reject}\n\nThe planner has since revised the DAG; re-review it \
+        "{spec}{DAG_PRIOR_REJECT_HEADER}{reject}\n\nThe planner has since revised the DAG; re-review it \
          below.\n\n{second_round}"
     );
     [
@@ -264,13 +278,14 @@ fn expected_tasks(root: &Path, reject: &str, choices: [&str; 2]) -> [(&'static s
     ]
 }
 
-/// What a re-plan's task opens with after the reject line `reject`, ahead of the planner's own
-/// task: the reject, the revise sentence and what a re-emit does to the unit under its own id or a
-/// new one, its choices with it ([`REPLAN_CHOICE_RULES`]).
-fn expected_re_plan_opening(reject: &str) -> String {
+/// What a re-plan's task in `root` opens with after the reject line `reject`, ahead of the
+/// planner's own task: the [`spec_line`], the reject, the revise sentence and what a re-emit does
+/// to the unit under its own id or a new one, its choices with it ([`REPLAN_CHOICE_RULES`]).
+fn expected_re_plan_opening(root: &Path, reject: &str) -> String {
     let [own_id, new_id] = REPLAN_CHOICE_RULES;
+    let spec = spec_line(root);
     format!(
-        "The plan-critique gate REJECTED your previous decomposition:\n{reject}\n\nRevise the unit \
+        "{spec}The plan-critique gate REJECTED your previous decomposition:\n{reject}\n\nRevise the unit \
          DAG to resolve it, then re-emit your UnitProposed refinements. To REFINE an existing unit, \
          re-emit it under its EXACT existing unit-id - the refinement UPDATES that unit in place: \
          its criterion text, when given, becomes the unit's text, {own_id} The unit keeps the \
@@ -440,12 +455,12 @@ fn each_gate_spawn_is_served_its_own_persona_then_only_the_framing_and_the_outpu
 
 /// Given a project `rigger init` scaffolded whose planner proposes the widget unit with a `run_at`
 /// and whose re-plan refines it with its own or none, when the gate rejects and re-plans, the log
-/// holds both proposals as they were recorded, the re-plan's task opens with the reject and what a
-/// re-emit does to the unit's choices, and `rigger run` serves each round's adversary and
-/// adjudicator the unit's choices: the planner's, then the refine's laid over them per agent id, a
-/// malformed entry dropped. When the hold the failed second re-plan left is released and a later
-/// `rigger run` enters the gate with no planner to answer it, the round it launches is served the
-/// choices the log holds.
+/// holds both proposals as they were recorded, the re-plan's task opens with the spec, the reject
+/// and what a re-emit does to the unit's choices, and `rigger run` serves each round's adversary
+/// and adjudicator the unit's choices: the planner's, then the refine's laid over them per agent
+/// id, a malformed entry dropped. When the hold the failed second re-plan left is released and a
+/// later `rigger run` enters the gate with no planner to answer it, the round it launches is served
+/// the choices the log holds.
 #[test]
 fn each_round_is_served_the_choices_the_planner_stated_and_a_later_run_refolds_them() {
     // (given, the planner's `run_at`, its re-plan's, the choices each round is served)
@@ -501,7 +516,7 @@ fn each_round_is_served_the_choices_the_planner_stated_and_a_later_run_refolds_t
         });
         let ([_, (_, re_plan)], served) =
             served_over_a_proposal_and_its_refine(root, &reject, &proposed, &refined);
-        let opening = expected_re_plan_opening(&reject);
+        let opening = expected_re_plan_opening(root, &reject);
         assert_eq!(
             re_plan.get(..opening.len()),
             Some(opening.as_str()),

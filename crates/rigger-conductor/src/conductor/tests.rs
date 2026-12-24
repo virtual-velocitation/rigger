@@ -7066,10 +7066,10 @@ fn feeds_graph_decisions_into_the_prompt() {
 fn every_unit_prompt_leads_with_its_name_and_verbatim_criterion() {
     // A worker's whole assignment is its prompt: the unit it owns and the acceptance
     // criterion the reviewer will judge it against must be IN that prompt, verbatim, not left
-    // for the worker to recover from the event log. The block follows the prior-failure block
-    // on a retry (which must lead) and precedes the code neighborhood; the review tiers get the
-    // same block; the producer/planner, whose refine protocol already lists every criterion,
-    // gets none.
+    // for the worker to recover from the event log. In a run started with no spec the block follows
+    // the prior-failure block on a retry (which must lead) and precedes the code neighborhood; the
+    // review tiers get the same block; the producer/planner, whose refine protocol already lists
+    // every criterion, gets none.
     let dir = tempfile::tempdir().unwrap();
     let criterion = "  modifier: `rigger reset --derived` drops every superseded generation  ";
     // The criterion text appears in the file, so the literal-match grounder seeds the traversal
@@ -7133,6 +7133,7 @@ fn every_unit_prompt_leads_with_its_name_and_verbatim_criterion() {
             &PriorFailure::default(),
             0,
             GroundingSlice::Implement,
+            "",
         )
         .unwrap();
     assert!(
@@ -7156,7 +7157,7 @@ fn every_unit_prompt_leads_with_its_name_and_verbatim_criterion() {
         ..Default::default()
     };
     let retry = ctx
-        .build_prompt_with_failure(&unit, &prior, 1, GroundingSlice::Implement)
+        .build_prompt_with_failure(&unit, &prior, 1, GroundingSlice::Implement, "")
         .unwrap();
     let lead = prior.block(&unit.name, 1);
     assert!(
@@ -7188,7 +7189,7 @@ fn every_unit_prompt_leads_with_its_name_and_verbatim_criterion() {
     );
 
     // (d) The producer/planner gets no task block.
-    let plan = ctx.build_prompt(&planner).unwrap();
+    let plan = ctx.build_prompt(&planner, "", "").unwrap();
     assert!(
         !plan.contains("UNIT: ") && !plan.contains("ACCEPTANCE CRITERION"),
         "the planner prompt must carry no per-unit task block; prompt was:\n{plan}"
@@ -7206,6 +7207,7 @@ fn every_unit_prompt_leads_with_its_name_and_verbatim_criterion() {
             &PriorFailure::default(),
             0,
             GroundingSlice::Implement,
+            "",
         )
         .unwrap();
     assert!(
@@ -8306,7 +8308,13 @@ fn structural_grounding_is_one_seeded_traversal_over_the_unified_graph() {
     // the implement slice); the code-neighborhood-from-traversal claim holds on both, so this
     // exercises the full slice to keep both halves of the claim in one assembly.
     let prompt = ctx
-        .build_prompt_with_failure(&stage, &PriorFailure::default(), 0, GroundingSlice::Full)
+        .build_prompt_with_failure(
+            &stage,
+            &PriorFailure::default(),
+            0,
+            GroundingSlice::Full,
+            "",
+        )
         .unwrap();
 
     assert!(
@@ -8877,6 +8885,7 @@ fn design_intent_grounding_renders_the_governing_rule_and_specifying_ra_by_trave
             &PriorFailure::default(),
             0,
             GroundingSlice::Implement,
+            "",
         )
         .unwrap();
 
@@ -20166,6 +20175,399 @@ fn stage_agent_lays_the_stages_choice_over_the_persona() {
     );
 }
 
+/// The critiqued plan's workflow and a driver for one run of it over the checkout `repo`: the
+/// planner proposes the unit `u`, its agents chosen to run at `run_at`, and `u`'s first review
+/// rejects it. During its second the run branch takes `rival`, which adds `u`'s own file, so `u`'s
+/// merge conflicts at attempt 1 and its resolver lands it. A standalone `review` stage, which
+/// states no criterion, follows.
+fn a_planned_unit_rejected_then_in_conflict(repo: &str, run_at: &RunAtMap) -> (Config, Stub) {
+    run_git(repo, &["checkout", "-q", "-b", "rival"]);
+    std::fs::write(Path::new(repo).join("feature.rs"), "rival\n").unwrap();
+    run_git(repo, &["add", "feature.rs"]);
+    run_git(repo, &["commit", "-q", "-m", "rival"]);
+    run_git(repo, &["checkout", "-q", "-"]);
+    let mut cfg = critique_cfg();
+    cfg.workflow.stages.insert(
+        "review".into(),
+        Stage {
+            name: "review".into(),
+            needs: vec!["implement".into()],
+            agents: vec!["lens".into()],
+            adjudicator: "judge".into(),
+            ..Default::default()
+        },
+    );
+    let proposal = json!({
+        "id": "u",
+        "agent": "worker",
+        "criterion": WIDGET_CRITERION,
+        "needs": ["plan-critique"],
+        "gates": ["ok"],
+        "run_at": run_at.0,
+    });
+    let take_rival = ["-C", repo, "merge", "-q", "--ff-only", "rival"];
+    let resolve = ["commit", "-q", "-a", "-m", "resolve"];
+    let driver = Stub {
+        emits_by_agent: HashMap::from([(
+            "planner".into(),
+            vec![(TYPE_UNIT_PROPOSED.into(), proposal)],
+        )]),
+        write_files_by_spawn_id: HashMap::from([
+            ("u/implementer#0".into(), vec!["feature.rs".into()]),
+            ("u/implementer#1".into(), vec!["second.rs".into()]),
+            ("u/implementer#1~retry1".into(), vec!["feature.rs".into()]),
+        ]),
+        git_by_spawn_id: HashMap::from([
+            (
+                "u/adjudicator#1".into(),
+                vec![take_rival.map(String::from).to_vec()],
+            ),
+            (
+                "u/implementer#1~retry1".into(),
+                vec![resolve.map(String::from).to_vec()],
+            ),
+        ]),
+        output_by_spawn_id: HashMap::from([(
+            "u/adjudicator#0".into(),
+            r#"{"verdict":"reject","reason":"again"}"#.into(),
+        )]),
+        output: r#"{"verdict":"approve"}"#.into(),
+        ..Stub::new()
+    };
+    (cfg, driver)
+}
+
+/// A [`Stub`] whose every spawn opens, from the directory it works in, each path a `SPEC: ` line
+/// of its task names.
+struct SpecOpener {
+    stub: Stub,
+    /// By spawn id, what its task named the spec by.
+    named: Mutex<BTreeMap<String, SpecNamed>>,
+}
+
+/// What one task names its run's spec by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SpecNamed {
+    /// The path of each `SPEC: ` line of the task and the text it opened.
+    lines: Vec<(String, String)>,
+    /// The path on the line the task's `SPEC: ` belongs on: the one right before `UNIT: ` where
+    /// the task has one, else its first.
+    in_place: Option<String>,
+}
+
+impl SpecOpener {
+    fn over(stub: Stub) -> Self {
+        SpecOpener {
+            stub,
+            named: Mutex::new(BTreeMap::new()),
+        }
+    }
+}
+
+impl AgentDriver for SpecOpener {
+    fn spawn(
+        &self,
+        a: &AgentDef,
+        prompt: &str,
+        opts: &SpawnOpts,
+        emit: &dyn Fn(&str, Value) -> Result<(), Error>,
+    ) -> Result<AgentResult, Error> {
+        let path_of = |line: &str| line.strip_prefix("SPEC: ").map(str::to_string);
+        let lines = prompt.lines().filter_map(path_of);
+        let opened = lines.map(|path| {
+            let text = std::fs::read_to_string(Path::new(opts.working_dir()).join(&path));
+            (path, text.unwrap_or_else(|e| format!("unopened: {e}")))
+        });
+        let unit = prompt.lines().position(|line| line.starts_with("UNIT: "));
+        let place = match unit {
+            Some(at) => at.checked_sub(1),
+            None => Some(0),
+        };
+        let named = SpecNamed {
+            lines: opened.collect(),
+            in_place: place.and_then(|at| prompt.lines().nth(at).and_then(path_of)),
+        };
+        self.named.lock().unwrap().insert(opts.id.clone(), named);
+        self.stub.spawn(a, prompt, opts, emit)
+    }
+}
+
+/// THE SPEC LINE (spec 200): in a run started from a spec, the first task text of every agent the
+/// run starts names that spec once, right before `UNIT:` where the text has one, else on its first
+/// line, by a path that opens from where that agent works: the recorded path where the agent's own
+/// tree holds a file there, whatever its text, else the absolute path of the file the run was last
+/// started from. A run started with no spec prints no such line.
+///
+/// Each row drives one run whose agents are all of them: the planner and, after the critique's
+/// first reject, the re-planner; the critique's adversary and adjudicator; of a unit with a
+/// criterion (`u`) and a stage with none (`bare`), the implementer, the test author, the lens, the
+/// adversary and the adjudicator, on a first attempt and on the one after its reject; the resolver
+/// of `u`'s merge conflict; a standalone review stage's reviewers; and a speculation group's lanes.
+#[test]
+fn each_agents_first_task_names_the_runs_spec_by_a_path_that_opens_where_it_works() {
+    const SPEC: &str = "specs/run.md";
+    const IN_THE_TREE: &str = "# The spec as its run now has it\n";
+    const AS_LAUNCHED: &str = "# The spec as the run was started from it\n";
+    const PLANNERS: [&str; 2] = ["plan/implementer#0", "plan/replan#1"];
+    const THE_REST: [&str; 34] = [
+        "plan-critique/adversary#0",
+        "plan-critique/adjudicator#0",
+        "plan-critique/adversary#1",
+        "plan-critique/adjudicator#1",
+        "u/implementer#0",
+        "u/sdet-author#0",
+        "u/lens:lens#0",
+        "u/adversary#0",
+        "u/adjudicator#0",
+        "u/implementer#1",
+        "u/sdet-author#1",
+        "u/lens:lens#1",
+        "u/adversary#1",
+        "u/adjudicator#1",
+        "u/implementer#1~retry1",
+        "review/lens:lens#0",
+        "review/adjudicator#0",
+        "bare/implementer#0",
+        "bare/sdet-author#0",
+        "bare/lens:lens#0",
+        "bare/adversary#0",
+        "bare/adjudicator#0",
+        "bare/implementer#1",
+        "bare/sdet-author#1",
+        "bare/lens:lens#1",
+        "bare/adversary#1",
+        "bare/adjudicator#1",
+        "lanes/implementer#0",
+        "lanes/sdet-author#0",
+        "lanes/implementer#1",
+        "lanes/sdet-author#1",
+        "lanes/lens:lens#0",
+        "lanes/adversary#0",
+        "lanes/adjudicator#0",
+    ];
+    /// Which file a task names.
+    #[derive(Clone, Copy)]
+    enum Names {
+        TheTrees,
+        TheLaunched,
+        None,
+    }
+    // (case, whether the run is started from a spec, whether the item holds it, the planner's
+    // `isolation`, what the planner's tasks name, what every other task names). The checkout
+    // itself never holds the file, so a tree is named only by an agent that works in one.
+    let rows = [
+        (
+            "the spec in each agent's own tree",
+            (true, true, ""),
+            (Names::TheTrees, Names::TheTrees),
+        ),
+        (
+            "a planner working in a checkout without it",
+            (true, true, "none"),
+            (Names::TheLaunched, Names::TheTrees),
+        ),
+        (
+            "the spec outside every tree",
+            (true, false, ""),
+            (Names::TheLaunched, Names::TheLaunched),
+        ),
+        ("no spec", (false, true, ""), (Names::None, Names::None)),
+    ];
+    for (case, (from_a_spec, held, isolation), (planners, rest)) in rows {
+        let desk = tempfile::tempdir().unwrap();
+        let launched = desk.path().join(SPEC);
+        std::fs::create_dir(desk.path().join("specs")).unwrap();
+        std::fs::write(&launched, AS_LAUNCHED).unwrap();
+        let repo = temp_git_project_with_commit();
+        let repo_path = repo.path().to_str().unwrap().to_string();
+        if held {
+            std::fs::create_dir(repo.path().join("specs")).unwrap();
+            std::fs::write(repo.path().join(SPEC), IN_THE_TREE).unwrap();
+            run_git(&repo_path, &["add", SPEC]);
+            run_git(&repo_path, &["commit", "-q", "-m", "the spec"]);
+        }
+        let (mut cfg, mut stub) =
+            a_planned_unit_rejected_then_in_conflict(&repo_path, &RunAtMap::default());
+        if held {
+            std::fs::remove_file(repo.path().join(SPEC)).unwrap();
+        }
+        declare_test_author(&mut cfg, "author");
+        cfg.agents.insert("lens".into(), agent("lens"));
+        cfg.agents.get_mut("planner").unwrap().isolation = isolation.into();
+        cfg.workflow.defaults.review =
+            crate::test_support::panel_of(&["lens"], "adversary", "judge");
+        cfg.workflow.defaults.workdir = crate::test_support::scratch_cfg(&repo_path)
+            .workflow
+            .defaults
+            .workdir;
+        for (name, needs, speculation_width) in [("bare", "review", 0), ("lanes", "bare", 2)] {
+            let stage = Stage {
+                name: name.into(),
+                agent: "worker".into(),
+                needs: vec![needs.into()],
+                gates: vec!["ok".into()],
+                on_pass: "merge".into(),
+                speculation_width,
+                ..Default::default()
+            };
+            cfg.workflow.stages.insert(name.into(), stage);
+        }
+        stub.output_by_spawn_id.extend([
+            (
+                "plan-critique/adjudicator#0".into(),
+                OWNERSHIP_REJECT.into(),
+            ),
+            ("bare/adjudicator#0".into(), REJECT_FEATURE.into()),
+        ]);
+        let driver = SpecOpener::over(stub);
+        let store = Store::open(":memory:").unwrap();
+        let deps = Deps {
+            run_branch: branch_of(&repo_path),
+            repo: repo_path.clone(),
+            spawn_host: SpawnHost {
+                spec: from_a_spec.then(|| RunSpec {
+                    recorded: SPEC.into(),
+                    root: desk.path().into(),
+                    file: launched.clone(),
+                }),
+                ..test_spawn_host()
+            },
+            ..stub_deps(&store, &driver, vec![WIDGET_CRITERION.to_string()])
+        };
+        run_isolated(&cfg, &deps).unwrap();
+
+        let named = |names: Names| {
+            let (path, text) = match names {
+                Names::TheTrees => (SPEC.to_string(), IN_THE_TREE),
+                Names::TheLaunched => (launched.display().to_string(), AS_LAUNCHED),
+                Names::None => {
+                    return SpecNamed {
+                        lines: Vec::new(),
+                        in_place: None,
+                    }
+                }
+            };
+            SpecNamed {
+                lines: vec![(path.clone(), text.to_string())],
+                in_place: Some(path),
+            }
+        };
+        let expected: BTreeMap<String, SpecNamed> = PLANNERS
+            .iter()
+            .map(|id| (id.to_string(), named(planners)))
+            .chain(THE_REST.iter().map(|id| (id.to_string(), named(rest))))
+            .collect();
+        assert_eq!(snapshot(&driver.named), expected, "{case}");
+    }
+}
+
+/// THE PATH THE SPEC LINE NAMES (spec 200): the recorded path, as recorded, where the agent's tree
+/// holds a file there; a path typed absolute into the project is looked up, and named, by its place
+/// in it. A path outside the project, whether typed absolute or climbing out of it, and one the tree
+/// holds no file at, are named by the absolute path of the file the run was last started from. A run
+/// over no repository has its agents work at the project's root, which is then the tree read.
+#[test]
+fn the_spec_line_names_the_recorded_path_only_where_the_agents_tree_holds_a_file_there() {
+    const FILE: &str = "/launched/from/here.md";
+    let around = tempfile::tempdir().unwrap();
+    let [desk, tree] = ["desk", "tree"].map(|name| around.path().join(name));
+    for dir in [&desk, &tree] {
+        std::fs::create_dir_all(dir.join("specs")).unwrap();
+    }
+    init_repo(&tree);
+    // What the desk alone holds, what the tree alone holds, and what lies beside them both.
+    for file in [
+        desk.join("specs/desk.md"),
+        tree.join("specs/tree.md"),
+        around.path().join("beside.md"),
+    ] {
+        std::fs::write(file, "# S\n").unwrap();
+    }
+    let at = |dir: &Path, file: &str| dir.join(file).to_str().unwrap().to_string();
+    // (case, whether the run has a repository, the recorded path, the path the line names)
+    let rows = [
+        (
+            "a file of the tree",
+            true,
+            "specs/tree.md".to_string(),
+            "specs/tree.md",
+        ),
+        (
+            "a file of the tree, spelled from the root",
+            true,
+            "./specs/tree.md".to_string(),
+            "./specs/tree.md",
+        ),
+        (
+            "a file of the tree, typed absolute into the project",
+            true,
+            at(&desk, "specs/tree.md"),
+            "specs/tree.md",
+        ),
+        (
+            "a file the tree does not hold",
+            true,
+            "specs/desk.md".to_string(),
+            FILE,
+        ),
+        (
+            "a file the tree does not hold, typed absolute into the project",
+            true,
+            at(&desk, "specs/desk.md"),
+            FILE,
+        ),
+        (
+            "a file outside the project",
+            true,
+            at(around.path(), "beside.md"),
+            FILE,
+        ),
+        (
+            "a path climbing out of the project",
+            true,
+            "../beside.md".to_string(),
+            FILE,
+        ),
+        ("a directory of the tree", true, "specs".to_string(), FILE),
+        (
+            "no repository, a file of the project",
+            false,
+            "specs/desk.md".to_string(),
+            "specs/desk.md",
+        ),
+        (
+            "no repository, a file the project no longer holds",
+            false,
+            "specs/tree.md".to_string(),
+            FILE,
+        ),
+    ];
+    let mut cfg = one_gated_stage_cfg("s");
+    cfg.agents.get_mut("a").unwrap().isolation = "none".into();
+    for (case, with_repo, recorded, names) in rows {
+        let repo = with_repo.then(|| tree.to_str().unwrap().to_string());
+        let repo = repo.unwrap_or_default();
+        let (store, driver) = (Store::open(":memory:").unwrap(), Stub::new());
+        let deps = Deps {
+            run_branch: branch_of(&repo),
+            repo,
+            spawn_host: SpawnHost {
+                spec: Some(RunSpec {
+                    recorded,
+                    root: desk.clone(),
+                    file: FILE.into(),
+                }),
+                ..test_spawn_host()
+            },
+            ..stub_deps(&store, &driver, Vec::new())
+        };
+        run_isolated(&cfg, &deps).unwrap();
+        let prompts = driver.prompts_for("a");
+        let first_lines: Vec<_> = prompts.iter().map(|p| p.lines().next().unwrap()).collect();
+        assert_eq!(first_lines, [format!("SPEC: {names}")], "{case}");
+    }
+}
+
 /// Every unit spawn launches at the choice its own stage holds for its agent, at each place
 /// that looks the agent up: the implementer, its test author, each reviewer, an attempt's
 /// conflict resolver and every speculation lane, with each lane's test author and the
@@ -20220,63 +20622,10 @@ fn a_unit_spawn_launches_at_its_stages_choice_and_any_other_at_its_persona() {
         (launches, stamps)
     };
 
-    // The planner's unit `u`, rejected once. During its second review the run branch takes
-    // `rival`, which adds `u`'s own file, so `u`'s merge conflicts at attempt 1.
     let repo = temp_git_project_with_commit();
     let repo_path = repo.path().to_str().unwrap().to_string();
-    run_git(&repo_path, &["checkout", "-q", "-b", "rival"]);
-    std::fs::write(repo.path().join("feature.rs"), "rival\n").unwrap();
-    run_git(&repo_path, &["add", "feature.rs"]);
-    run_git(&repo_path, &["commit", "-q", "-m", "rival"]);
-    run_git(&repo_path, &["checkout", "-q", "-"]);
-    let mut cfg = with_personas(critique_cfg());
-    cfg.workflow.stages.insert(
-        "review".into(),
-        Stage {
-            name: "review".into(),
-            needs: vec!["implement".into()],
-            agents: vec!["lens".into()],
-            adjudicator: "judge".into(),
-            ..Default::default()
-        },
-    );
-    let proposal = json!({
-        "id": "u",
-        "agent": "worker",
-        "criterion": WIDGET_CRITERION,
-        "needs": ["plan-critique"],
-        "gates": ["ok"],
-        "run_at": choices.0,
-    });
-    let take_rival = ["-C", &repo_path, "merge", "-q", "--ff-only", "rival"];
-    let resolve = ["commit", "-q", "-a", "-m", "resolve"];
-    let driver = Stub {
-        emits_by_agent: HashMap::from([(
-            "planner".into(),
-            vec![(TYPE_UNIT_PROPOSED.into(), proposal)],
-        )]),
-        write_files_by_spawn_id: HashMap::from([
-            ("u/implementer#0".into(), vec!["feature.rs".into()]),
-            ("u/implementer#1".into(), vec!["second.rs".into()]),
-            ("u/implementer#1~retry1".into(), vec!["feature.rs".into()]),
-        ]),
-        git_by_spawn_id: HashMap::from([
-            (
-                "u/adjudicator#1".into(),
-                vec![take_rival.map(String::from).to_vec()],
-            ),
-            (
-                "u/implementer#1~retry1".into(),
-                vec![resolve.map(String::from).to_vec()],
-            ),
-        ]),
-        output_by_spawn_id: HashMap::from([(
-            "u/adjudicator#0".into(),
-            r#"{"verdict":"reject","reason":"again"}"#.into(),
-        )]),
-        output: r#"{"verdict":"approve"}"#.into(),
-        ..Stub::new()
-    };
+    let (cfg, driver) = a_planned_unit_rejected_then_in_conflict(&repo_path, &choices);
+    let cfg = with_personas(cfg);
     let store = Store::open(":memory:").unwrap();
     let criteria = vec![WIDGET_CRITERION.to_string()];
     assert_eq!(
@@ -21709,8 +22058,9 @@ fn review_identity(review: crate::config::ReviewPanel) -> (Vec<String>, String) 
 /// Assert the CANONICAL IDENTITY SURFACE of `review` (spec 120, criterion 6): the review
 /// spawns and the verdict [`review_identity`] reads equal `golden`, captured on the tree
 /// before the review panel ran as a sequence of steps, its prompt hashes re-taken over the
-/// protocols spec 121 cut, the adjudicator's rows for its silent members and the next
-/// attempt's protocol, choice and models block spec 136 tells the adjudicator.
+/// protocols spec 121 cut, the adjudicator's rows for its silent members, the next
+/// attempt's protocol, choice and models block spec 136 tells the adjudicator and the task
+/// block's words spec 200 changed.
 fn assert_review_identity(review: crate::config::ReviewPanel, golden: &[&str]) {
     let (lines, prompts) = review_identity(review);
     assert_eq!(lines, golden, "the review task prompts:\n{prompts}");
@@ -21735,16 +22085,17 @@ fn tiered_review_panel(high_risk_paths: &[&str]) -> crate::config::ReviewPanel {
 // cut the cadence and method clauses out of the decision and finding protocols, and each
 // adjudicator's again once it was told each member of its roster that recorded no finding,
 // and again once it was told the next attempt's protocol, its own attempt's choice and the
-// host's models (spec 136): each review spawn, then each status stamp.
-const ARCHITECTURE_LENS_SPAWN: &str = r#"s/lens:architecture-reviewer#0 [] b7e40a3070fb1689"#;
-const SDET_LENS_SPAWN: &str = r#"s/lens:sdet#0 [] f30fefa68bbcc6e5"#;
+// host's models (spec 136), and every review prompt's once the task block called the criterion
+// what the unit must deliver (spec 200): each review spawn, then each status stamp.
+const ARCHITECTURE_LENS_SPAWN: &str = r#"s/lens:architecture-reviewer#0 [] ece5ac91a7de0cde"#;
+const SDET_LENS_SPAWN: &str = r#"s/lens:sdet#0 [] 3eae181f1f847bea"#;
 const ADVERSARY_SPAWN: &str =
-    r#"s/adversary#0 ["lens:architecture-reviewer", "lens:sdet"] a184517608c490fb"#;
+    r#"s/adversary#0 ["lens:architecture-reviewer", "lens:sdet"] 44a859da1d2c663c"#;
 const ADJUDICATOR_AFTER_LENSES_AND_ADVERSARY_SPAWN: &str =
-    r#"s/adjudicator#0 ["lens:architecture-reviewer", "lens:sdet", "adversary"] bf4f04733776e109"#;
+    r#"s/adjudicator#0 ["lens:architecture-reviewer", "lens:sdet", "adversary"] 9b486d1ffeff7746"#;
 const ADJUDICATOR_AFTER_LENSES_SPAWN: &str =
-    r#"s/adjudicator#0 ["lens:architecture-reviewer", "lens:sdet"] 875ef5b44c64f81e"#;
-const ADJUDICATOR_AFTER_SDET_SPAWN: &str = r#"s/adjudicator#0 ["lens:sdet"] ffabce8091e7bd4f"#;
+    r#"s/adjudicator#0 ["lens:architecture-reviewer", "lens:sdet"] 2d74fd653967ca3b"#;
+const ADJUDICATOR_AFTER_SDET_SPAWN: &str = r#"s/adjudicator#0 ["lens:sdet"] ee18963a6cc04c36"#;
 const GREEN_STAMP: &str = r#""green" {"green":"implemented by worker"} Some("worker-model")"#;
 const VERIFIED_STAMP: &str = r#""verified" {} Some("worker-model")"#;
 const LIGHT_TIER_STAMP: &str = r#""review-tier" {"blast-radius":"1","empty-radius":"false","flapped":"false","high-risk-path":"","review-tier":"light","threshold":"5"} None"#;
@@ -27635,7 +27986,9 @@ fn every_reviewer_prompt_carries_only_the_contract_and_its_system_prompt_the_met
 /// protocol, each grounding section rendered over one node and the run notes over one note keep
 /// their shapes and nouns, byte for byte, with every cadence or method clause cut, and a
 /// built-in states each cut clause, each sentence once: the communication body the cadence, the
-/// working-discipline body the grounding method and the notes' review rule.
+/// working-discipline body the grounding method and the notes' review rule. The task block keeps
+/// its words byte for byte too: it calls the criterion what the unit must deliver, and no
+/// built-in states a clause of it.
 #[test]
 fn every_task_prompt_text_keeps_its_shape_and_leaves_its_cadence_and_method_to_a_built_in() {
     use crate::test_support::{
@@ -27682,7 +28035,7 @@ fn every_task_prompt_text_keeps_its_shape_and_leaves_its_cadence_and_method_to_a
     };
     // Each built-in a row's cut clauses moved to, with the one sentence that states it there.
     type Stated<'a> = Vec<(&'a str, &'a str)>;
-    let rows: [(&str, String, String, Stated); 9] = [
+    let rows: [(&str, String, String, Stated); 10] = [
         (
             "the decision protocol",
             emit_protocol(),
@@ -27756,6 +28109,16 @@ fn every_task_prompt_text_keeps_its_shape_and_leaves_its_cadence_and_method_to_a
                 .iter()
                 .map(|sentence| (discipline, *sentence))
                 .collect(),
+        ),
+        (
+            "the task block",
+            task_block(&Stage {
+                name: "u".into(),
+                coverage: "c".into(),
+                ..Default::default()
+            }),
+            "UNIT: u\nACCEPTANCE CRITERION (what this unit must deliver):\nc\n\n".to_string(),
+            vec![],
         ),
     ];
     for (what, text, want, stated) in rows {

@@ -4,6 +4,8 @@
 //! and the items the conductor re-exports keep their `rigger::conductor` path in the root
 //! `rigger` crate.
 
+use std::path::PathBuf;
+
 use serde_json::Value;
 
 use crate::config::AgentDef;
@@ -81,8 +83,8 @@ pub struct AgentResult {
 /// The host values a headless spawn carries, resolved once per command by
 /// `rigger_driver::hooks::resolve_spawn_host` from the workflow's `defaults` and the checkout
 /// the command hands it (a `rigger run`'s item's tree, else the checkout the command runs from),
-/// never set by hand. One field is set after that: the run command sets
-/// [`SpawnHost::offered`] from its own read of the session host.
+/// never set by hand. Two fields are set after that, by the run command: [`SpawnHost::offered`]
+/// from its own read of the session host, and [`SpawnHost::spec`] once its run is begun or adopted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpawnHost {
     /// Whether the spawn's settings carry the PreToolUse grep-guard: `defaults.grep_guard`.
@@ -99,6 +101,23 @@ pub struct SpawnHost {
     /// The models the session host offers, in its order, as `rigger run` reads them each time it
     /// starts. None where that read failed, and in every command that does not make it.
     pub offered: Option<Vec<HostModel>>,
+    /// The spec the run was started from. None for a run that records none, and in every command
+    /// that drives no run of its own.
+    pub spec: Option<RunSpec>,
+}
+
+/// The spec a run was started from, as its agents are told of it: what a spawn's `SPEC:` line
+/// names the file by, whichever tree the spawn works in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunSpec {
+    /// The spec's path as the run recorded it, relative to [`root`](Self::root) unless it was
+    /// typed absolute.
+    pub recorded: String,
+    /// The project's root, which a recorded path lies in, and where a spawn of a run over no
+    /// repository works.
+    pub root: PathBuf,
+    /// The absolute path of the file the run was last started from.
+    pub file: PathBuf,
 }
 
 /// One model the session host offers, as the host states it. Rigger passes these strings on and
