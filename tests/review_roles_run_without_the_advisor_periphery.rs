@@ -199,14 +199,20 @@ fn ids(ids: &[&str]) -> BTreeSet<String> {
 }
 
 /// This repository's personas carry `advisor: false` exactly on the roles its workflow names as
-/// judges, and those are the four review personas.
+/// judges, and those are the four review personas and the questioner, the plan critique's adversary.
 #[test]
 fn this_repositorys_judging_personas_run_without_the_advisor_and_no_other_persona_does() {
     let cfg = loaded_config(&repo_root());
     let judging = judging_roles(&cfg);
     assert_eq!(
         judging,
-        ids(&["adjudicator", "adversary", "architecture-reviewer", "sdet"]),
+        ids(&[
+            "adjudicator",
+            "adversary",
+            "architecture-reviewer",
+            "questioner",
+            "sdet"
+        ]),
         "the workflow's judging roles"
     );
     assert_eq!(

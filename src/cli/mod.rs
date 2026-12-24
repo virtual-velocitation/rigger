@@ -2620,6 +2620,124 @@ fn refuse_when_base_lacks_spec_paths(
     Ok(())
 }
 
+/// The pathspecs, relative to a checkout's root, that name the files [`definition_hash`] folds,
+/// as git reads them: the workflow, each `.md` directly in the agents directory, each `.md`
+/// directly in the instructions directory but its README, and each helper copy
+/// ([`helper_copies`]). A `:(glob)` `*` also matches a file named `.md`, which has no extension
+/// and so is no agent and no instruction, hence the exclude that keeps it out of each directory.
+fn definition_pathspecs() -> Vec<String> {
+    let instructions = format!("{RIGGER_DIR}/{INSTRUCTIONS_DIR}");
+    let readme = config_store::INSTRUCTIONS_README;
+    let mut pathspecs = vec![
+        format!("{RIGGER_DIR}/{WORKFLOW_FILE}"),
+        format!(":(glob){RIGGER_DIR}/agents/*.md"),
+        format!(":(exclude){RIGGER_DIR}/agents/.md"),
+        format!(":(glob){instructions}/*.md"),
+        format!(":(exclude){instructions}/{readme}"),
+        format!(":(exclude){instructions}/.md"),
+    ];
+    pathspecs.extend(helper_copies().map(|(path, _)| path));
+    pathspecs
+}
+
+/// Each helper copy's path relative to a checkout's root, with the text `rigger setup` writes
+/// there, which is the text a checkout holding no copy resolves ([`hooks::resolved_helpers`]).
+fn helper_copies() -> impl Iterator<Item = (String, &'static str)> {
+    let at = |file: &str| format!("{}/{file}", hooks::HELPER_AGENTS_DIR);
+    hooks::HELPER_AGENTS
+        .iter()
+        .map(move |(file, text)| (at(file), *text))
+}
+
+/// THE REFUSAL (spec 171): refuse a `cmd` start while the main checkout `repo` holds an
+/// uncommitted definition edit that the commit its `item` starts from would not carry, since
+/// the run reads its definitions from the item and would drive it without the edit, saying
+/// nothing of it. That commit is the item's own on a [`RunBranchSetup::Reused`] plan, `base`'s
+/// on [`RunBranchSetup::CreatedFromBase`] and the desk's `HEAD`'s on
+/// [`RunBranchSetup::CreatedFromHead`]. A file git lists uncommitted under
+/// [`definition_pathspecs`], ignored ones included
+/// ([`uncommitted_files`](rigger::worktree::uncommitted_files)), is such an edit when its blob
+/// and the commit's at its path differ, one present and the other absent included: the compare
+/// is byte-exact past git's clean filters. A helper copy git does not track is none while it
+/// holds, byte for byte with no filter applied, the text `rigger setup` writes, whatever the
+/// commit holds; a tracked copy is compared as any path is.
+///
+/// The refusal names each such path in git's order, the commit, and what ends it, an
+/// instruction that holds whatever state the item's tree is in: for an item that exists, the
+/// item and `tree`, the path its tree stands at or will; for one to be cut, the ref it is cut
+/// from. A read git or the filesystem cannot answer (that commit, the list, a listed path's
+/// bytes) refuses too, naming what failed. Run last of the base refusals and before the anchor,
+/// on every plan, an adopting start's included, so a start it refuses makes no item.
+fn refuse_an_uncommitted_definition(
+    repo: &str,
+    item: &str,
+    tree: &str,
+    cmd: &str,
+    base: &str,
+    planned: RunBranchSetup,
+) -> Res {
+    let from = match planned {
+        RunBranchSetup::Reused => format!("refs/heads/{item}"),
+        RunBranchSetup::CreatedFromBase => base.to_string(),
+        RunBranchSetup::CreatedFromHead => "HEAD".to_string(),
+    };
+    let unread = |why: String| {
+        format!(
+            "{cmd}: could not read whether the main checkout holds an uncommitted definition \
+             edit, so it refuses and made no item: {why}"
+        )
+    };
+    let object_id =
+        |object: String| rigger::worktree::object_id(repo, &object).map_err(|e| unread(e.0));
+    let commit = object_id(format!("{from}^{{commit}}"))?
+        .ok_or_else(|| unread(format!("{from} names no commit")))?;
+    let pathspecs = definition_pathspecs();
+    let pathspecs: Vec<&str> = pathspecs.iter().map(String::as_str).collect();
+    let listed = rigger::worktree::uncommitted_files(repo, &pathspecs).map_err(|e| unread(e.0))?;
+    let mut edits: Vec<&str> = Vec::new();
+    for file in &listed {
+        let written = helper_copies().find(|(path, _)| *path == file.path);
+        if let Some((path, written)) = written.filter(|_| file.untracked) {
+            let held = std::fs::read(Path::new(repo).join(&path))
+                .map_err(|e| unread(format!("reading {path}: {e}")))?;
+            if held == written.as_bytes() {
+                continue;
+            }
+        }
+        if file.blob != object_id(format!("{commit}:{}", file.path))? {
+            edits.push(&file.path);
+        }
+    }
+    if edits.is_empty() {
+        return Ok(());
+    }
+    let paths = edits.join(", ");
+    let cut = format!("which {item} starts from");
+    let (start, relation, remedy) = match planned {
+        RunBranchSetup::Reused => (
+            item,
+            format!("whose tree path is {tree}"),
+            format!("bring the change onto {item} or undo it at the main checkout"),
+        ),
+        RunBranchSetup::CreatedFromHead => (
+            "HEAD",
+            cut,
+            "commit the change at the main checkout or undo it there".to_string(),
+        ),
+        RunBranchSetup::CreatedFromBase => (
+            base,
+            cut,
+            "start from a commit that carries the change or undo it at the main checkout"
+                .to_string(),
+        ),
+    };
+    Err(format!(
+        "{cmd}: the main checkout's uncommitted definition edit of {paths} is not in {start} at \
+         {commit}, {relation}, and the run reads its definitions from {item}: {remedy}"
+    )
+    .into())
+}
+
 /// The pure read-model core of `rigger stats`: open the embedded `events.db` at `path`,
 /// read `project`'s `run` stream through the per-project [`Namespaced`] decorator (with `all`,
 /// merged with the episode archive beside it, [`with_archived_episodes`]), and
@@ -8024,6 +8142,152 @@ mod tests {
                 )
                 .is_ok(),
                 "a reused run branch must never be refused (resume-safe), even on an empty repo"
+            );
+        }
+    }
+
+    /// What [`rigger::worktree::uncommitted_files`] lists of the tree at `root` under
+    /// [`definition_pathspecs`]: each path, whether it is untracked, and its blob.
+    fn uncommitted_definitions(root: &Path) -> Result<Vec<(String, bool, Option<String>)>, String> {
+        let pathspecs = definition_pathspecs();
+        let pathspecs: Vec<&str> = pathspecs.iter().map(String::as_str).collect();
+        rigger::worktree::uncommitted_files(root.to_str().unwrap(), &pathspecs)
+            .map(|files| {
+                let fields = |file: rigger::worktree::UncommittedFile| {
+                    (file.path, file.untracked, file.blob)
+                };
+                files.into_iter().map(fields).collect()
+            })
+            .map_err(|e| e.0)
+    }
+
+    /// THE DEFINITION PATHSPECS NAME WHAT THE DEFINITION HASH FOLDS (spec 171): over a project
+    /// committing one file of each kind, an edit of one moves [`definition_hash`] over the
+    /// project's files and helper copies exactly when the uncommitted files under
+    /// [`definition_pathspecs`] list its path, and they then list that path alone.
+    #[test]
+    fn the_definition_hash_moves_exactly_when_the_definition_pathspecs_list_the_edit() {
+        // Each row: the file edited, and whether it is part of the definition.
+        let mut rows: Vec<(String, bool)> = [
+            (".rigger/workflow.yml", true),
+            (".rigger/agents/worker.md", true),
+            (".rigger/agents/sub/nested.md", false),
+            (".rigger/instructions/sub/x.md", false),
+            (".rigger/agents/worker.txt", false),
+            (".rigger/agents/.md", false),
+            (".rigger/instructions/.md", false),
+            (".rigger/instructions/house.md", true),
+            (".rigger/instructions/README.md", false),
+            (".claude/agents/other.md", false),
+            (".rigger/seat/seat.md", false),
+            ("notes.txt", false),
+        ]
+        .map(|(path, folded)| (path.to_string(), folded))
+        .to_vec();
+        // Each helper copy holds its embedded text, which parses as the helper it defines.
+        let helpers: Vec<(String, &str)> = hooks::HELPER_AGENTS
+            .iter()
+            .map(|(file, text)| (format!(".claude/agents/{file}"), *text))
+            .collect();
+        rows.extend(helpers.iter().map(|(path, _)| (path.clone(), true)));
+        for (edited, folded) in &rows {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            init_committed_repo(root, "seed.txt", "seed\n");
+            for (path, _) in &rows {
+                let helper = helpers.iter().find(|(helper, _)| helper == path);
+                let text = helper.map_or(path.as_str(), |(_, text)| text);
+                write_file(&root.join(path), text.as_bytes());
+            }
+            // Forced, so a file an ignore rule of the machine names is committed too.
+            git_ok(root, &["add", "-f", "-A"]);
+            git_ok(root, &["commit", "-q", "-m", "one file of each kind"]);
+            let hash = || {
+                let helpers = hooks::resolved_helpers(root).unwrap();
+                definition_hash(root.to_str().unwrap(), &helpers).unwrap()
+            };
+            let (committed, clean) = (hash(), uncommitted_definitions(root));
+
+            let mut text = std::fs::read(root.join(edited)).unwrap();
+            text.extend_from_slice(b"an edit\n");
+            std::fs::write(root.join(edited), text).unwrap();
+
+            let listed: Vec<String> = uncommitted_definitions(root)
+                .unwrap()
+                .into_iter()
+                .map(|(path, ..)| path)
+                .collect();
+            let wanted = if *folded {
+                vec![edited.clone()]
+            } else {
+                vec![]
+            };
+            assert_eq!(
+                (clean, hash() != committed, listed),
+                (Ok(vec![]), *folded, wanted),
+                "{edited}: nothing listed while committed, then whether the hash moved and what \
+                 is listed"
+            );
+        }
+    }
+
+    /// A project holding its workflow alone, no agent, instruction or helper directory: the
+    /// uncommitted files under [`definition_pathspecs`] list the workflow, with the blob git
+    /// stores for it, and git warns of no directory it cannot open.
+    #[test]
+    fn the_definition_pathspecs_list_the_workflow_of_a_tree_holding_it_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        init_committed_repo(root, "seed.txt", "seed\n");
+        write_file(&root.join(".rigger/workflow.yml"), b"defaults:\n");
+
+        let listed = uncommitted_definitions(root);
+
+        git_ok(root, &["add", "-f", ".rigger/workflow.yml"]);
+        let stored =
+            String::from_utf8(git_ok(root, &["rev-parse", ":.rigger/workflow.yml"]).stdout);
+        assert_eq!(
+            listed,
+            Ok(vec![(
+                ".rigger/workflow.yml".to_string(),
+                true,
+                Some(stored.unwrap().trim().to_string())
+            )])
+        );
+    }
+
+    /// A START WHOSE COMMIT CANNOT BE READ REFUSES (spec 171): the commit an item starts from
+    /// that git names none for is a failed read, refused naming what names no commit, on each
+    /// plan.
+    #[test]
+    fn an_uncommitted_definition_read_refuses_a_start_whose_commit_git_does_not_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git_init_quiet(root);
+        let repo = root.to_str().unwrap();
+        // Each row: the plan, and what the refusal says names no commit, the repository holding
+        // no commit at all.
+        let rows = [
+            (RunBranchSetup::Reused, "refs/heads/rigger/item/x"),
+            (RunBranchSetup::CreatedFromBase, "nosuch"),
+            (RunBranchSetup::CreatedFromHead, "HEAD"),
+        ];
+        for (planned, named) in rows {
+            let refused = refuse_an_uncommitted_definition(
+                repo,
+                "rigger/item/x",
+                "/scratch/tree",
+                "rigger run",
+                "nosuch",
+                planned,
+            );
+            assert_eq!(
+                refused.map_err(|e| e.to_string()),
+                Err(format!(
+                    "rigger run: could not read whether the main checkout holds an uncommitted \
+                     definition edit, so it refuses and made no item: {named} names no commit"
+                )),
+                "{planned:?}"
             );
         }
     }

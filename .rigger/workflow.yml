@@ -253,7 +253,7 @@ stages:
   #    untouched.
   plan-critique:
     needs: [plan]
-    adversary: adversary        # tier 2: reviews the DAG and refutes it
+    adversary: questioner       # asks what a spec means; reviews the DAG by the plan rules
     adjudicator: adjudicator    # tier 3: its approve/reject gates the fan-out
 
   # 2. Implement, review, and integrate PER UNIT. One Rust implementer per ready
