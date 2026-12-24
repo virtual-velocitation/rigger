@@ -193,6 +193,14 @@ pub fn ev_value(type_: &str, payload: serde_json::Value) -> Event {
     Event::new(type_, serde_json::to_vec(&payload).unwrap())
 }
 
+/// Payloads of a record that are no JSON object, the first an array the fold reads by position.
+pub const NOT_OBJECTS: [&str; 4] = [r#"["d-1","an array"]"#, "null", "7", r#""d-1""#];
+
+/// The emit guard's refusal of a `type_` whose payload is one of [`NOT_OBJECTS`].
+pub fn not_an_object(type_: &str) -> String {
+    format!("refusing to emit: {type_} payload: not a JSON object")
+}
+
 /// Append a `DecisionMade` of each of `payloads` to `store`'s `stream`, in order.
 pub fn append_decisions<const N: usize>(
     store: &dyn EventStore,

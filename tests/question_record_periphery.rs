@@ -5,7 +5,7 @@
 //! back by its id with its answers.
 //!
 //! OWNED HERE: the refusal the binary prints on stderr for either writer and the tool answers its
-//! agent with, the event a landed question leaves on disk, a question raised with and without a run
+//! agent with, a payload that is no JSON object among them, the event a landed question leaves on disk, a question raised with and without a run
 //! started, what `rigger graph --show <id>` and the `rigger_graph` tool's `show` answer for one,
 //! from the graph and from the log, and the decision lists that leave one out: `rigger peers`,
 //! `rigger_peers` and `rigger prime`; and for an answer, who may give one, what it leaves on disk,
@@ -30,8 +30,8 @@ use common::cli::{
 };
 use common::fixtures::{
     a_question, answer_held_id_rows, answer_rows, answering, asking_about, folds, held_id_rows,
-    named, not_knowing, question_rows, raising, ANSWER_ID, AS_SPACES, BREAKS_AND_CONTROLS,
-    QUESTION_ID,
+    named, not_an_object, not_knowing, question_rows, raising, ANSWER_ID, AS_SPACES,
+    BREAKS_AND_CONTROLS, NOT_OBJECTS, QUESTION_ID,
 };
 use common::mcp::{peer_listing, peer_surfaces, McpSession};
 use rigger_domain::prompt_surface::{fill, ANSWER_REFUSED_SPAWN, QUESTION_REFUSED_ANSWERED};
@@ -269,6 +269,24 @@ fn a_spawns_rigger_emit_tool_lands_a_whole_question_and_refuses_one_lacking_a_pa
                 "run started: {started}: {case}"
             );
         }
+    }
+}
+
+/// Given a run's spawn's own server, when its agent calls `rigger_emit` with a payload that is no
+/// JSON object, an array the fold would read by position included, then the call's error says so and
+/// the log gains nothing.
+#[test]
+fn a_spawns_rigger_emit_tool_refuses_a_payload_that_is_no_json_object() {
+    let dir = temp_store_project();
+    let root = dir.path();
+    start_run(root, "r1", SPEC);
+    for payload in NOT_OBJECTS {
+        let data = serde_json::from_str(payload).expect("the payload is JSON");
+        assert_eq!(
+            (raise_by_tool(root, &data), logged_decisions(root)),
+            (refused_by_tool(&not_an_object("DecisionMade")), vec![]),
+            "{payload}"
+        );
     }
 }
 

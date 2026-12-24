@@ -362,8 +362,8 @@ mod tests {
             let judged = |payload: &str| {
                 check_emit(&log, "run", &Event::new(type_, payload.as_bytes().to_vec()))
             };
-            for payload in [r#"["d-1","an array"]"#, "null", "7", r#""d-1""#] {
-                let refusal = format!("refusing to emit: {type_} payload: not a JSON object");
+            for payload in crate::test_support::NOT_OBJECTS {
+                let refusal = crate::test_support::not_an_object(type_);
                 assert_eq!(judged(payload), Err(refusal), "{type_} of {payload}");
             }
             assert_eq!(judged(r#"{"id":"d-1","summary":"s"}"#), Ok(()), "{type_}");
