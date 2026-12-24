@@ -143,8 +143,8 @@ from the implement-stage prompt**.
   to the sub-problem.
 - **Every non-planner spawn is told its task first.** Right after the prior-failure block (which
   leads a retry so the fix list is read first), the prompt names the unit and quotes its acceptance
-  criterion verbatim - the exact text the review tiers judge the unit against, which they receive
-  in the same block. The grounding below it is context for that task, never a substitute for it.
+  criterion verbatim - what the unit must deliver, which the review tiers receive in the same
+  block. The grounding below it is context for that task, never a substitute for it.
   The planner's refine protocol already lists every criterion, so it gets no per-unit block.
 - **The guaranteed layer is unchanged.** `write_design_intent` already renders exactly the bound
   governing intent, deterministically ordered; it stays. This is the measured, immediate-ROI step.
