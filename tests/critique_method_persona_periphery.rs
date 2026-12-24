@@ -8,7 +8,8 @@
 //! the scaffold templates as text. What they cannot see is what this file pins: that `rigger init`
 //! writes each critiquing persona its method under its critique section, that a run serves each
 //! spawn of the gate, byte for byte, that persona composed with the instruction layers as its
-//! system prompt and then only the task framing and the output contract as its task - the
+//! system prompt and then only the task framing, the output contract and the way to raise a
+//! question about the run's spec (spec 201) as its task - the
 //! prompt's "rules in your persona" naming a persona the spawn really carries - and that a
 //! consumer's persona with no such section is kept across a re-run of the scaffolding verbs and
 //! still critiques over the same task. `rigger critique`'s task is held by
@@ -254,28 +255,29 @@ fn spec_line(root: &Path) -> String {
 /// The task each round's adversary and adjudicator must be served over `root`'s scaffolded
 /// workflow after the reject line `reject`, each with the agent file its persona comes from: the
 /// [`spec_line`], the framing, the unit list, its widget line stating its round's `choices`, the
-/// verdict paragraph and the way to raise a question about [`SPEC`], the re-plan round led by the reject and the adversary's closed by its
-/// findings protocol, and nothing else.
+/// verdict paragraph, the re-plan round led by the reject and the adversary's closed by its
+/// findings protocol, each then closed by the way to raise a question about [`SPEC`], and nothing
+/// else.
 fn expected_tasks(root: &Path, reject: &str, choices: [&str; 2]) -> [(&'static str, String); 4] {
     let [first_round, second_round] = choices.map(|choices| critique_prompt_stating(root, choices));
     let spec = spec_line(root);
     let ask = question_ask_about(SPEC);
-    let first_round = format!("{spec}{first_round}{ask}");
+    let first_round = format!("{spec}{first_round}");
     let second_round = format!(
         "{spec}{DAG_PRIOR_REJECT_HEADER}{reject}\n\nThe planner has since revised the DAG; re-review it \
-         below.\n\n{second_round}{ask}"
+         below.\n\n{second_round}"
     );
     [
         (
             "adversary.md",
-            format!("{first_round}{ADVERSARY_FINDINGS_PROTOCOL}"),
+            format!("{first_round}{ADVERSARY_FINDINGS_PROTOCOL}{ask}"),
         ),
-        ("adjudicator.md", first_round),
+        ("adjudicator.md", format!("{first_round}{ask}")),
         (
             "adversary.md",
-            format!("{second_round}{ADVERSARY_FINDINGS_PROTOCOL}"),
+            format!("{second_round}{ADVERSARY_FINDINGS_PROTOCOL}{ask}"),
         ),
-        ("adjudicator.md", second_round),
+        ("adjudicator.md", format!("{second_round}{ask}")),
     ]
 }
 
@@ -418,7 +420,7 @@ fn rigger_init_writes_each_critiquing_persona_its_method_under_the_critique_sect
 /// re-plans, `rigger run` serves each spawn that persona composed with the layers and then the
 /// same task: the framing and the output contract, byte for byte.
 #[test]
-fn each_gate_spawn_is_served_its_own_persona_then_only_the_framing_and_the_output_contract() {
+fn each_gate_spawn_is_served_its_own_persona_then_only_the_framing_and_its_contracts() {
     let givens: [(&str, Arrange); 2] = [
         ("the personas rigger init wrote", |_| {}),
         (
