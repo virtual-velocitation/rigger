@@ -705,7 +705,8 @@ mod tests {
         };
         let no_run = vec![ask("q-before", "specs/x.md", 1)];
         // (the case, the log, the ids open about its run)
-        let rows: [(&str, Vec<Event>, Option<&[&str]>); 5] = [
+        type Row<'a> = (&'a str, Vec<Event>, Option<&'a [&'a str]>);
+        let rows: [Row; 5] = [
             (
                 "a run several ask about",
                 log("specs/x.md"),
