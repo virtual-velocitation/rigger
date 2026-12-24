@@ -22,21 +22,22 @@ use std::time::SystemTime;
 
 use serde_json::Value;
 
-use crate::contextgraph::TYPE_DECISION_MADE;
+use crate::contextgraph::{superseded, TYPE_DECISION_MADE};
 use crate::eventstore::{age_at, utc, Event};
 #[cfg(any(feature = "store", not(feature = "core")))]
 use crate::eventstore::{Error as StoreError, EventStore};
 use crate::prompt_surface::{
-    debug_escaped, fill, ANSWER_LINE, ANSWER_REFUSED_HELD, ANSWER_REFUSED_LACKS,
-    ANSWER_REFUSED_NO_QUESTION, ANSWER_REFUSED_RULES, ANSWER_REFUSED_SPAWN, ANSWER_REPLACED,
-    ANSWER_UNKNOWN_LINE, QUESTIONS_ASKED, QUESTIONS_ASKED_OPEN, QUESTIONS_ASKED_ROW,
-    QUESTIONS_ASKED_STANDS, QUESTION_CHOICE, QUESTION_LINE, QUESTION_NO_NAME, QUESTION_OWED_LINE,
-    QUESTION_PIECE, QUESTION_REFUSED_ANSWERED, QUESTION_REFUSED_HELD, QUESTION_REFUSED_LACKS,
-    QUESTION_REFUSED_REPLACES, QUESTION_REFUSED_RULES,
+    debug_escaped, fill, ANSWER_LINE, ANSWER_PART_FORM, ANSWER_PART_ID, ANSWER_PART_QUESTION,
+    ANSWER_REFUSED_HELD, ANSWER_REFUSED_LACKS, ANSWER_REFUSED_NO_QUESTION, ANSWER_REFUSED_RULES,
+    ANSWER_REFUSED_SPAWN, ANSWER_REPLACED, ANSWER_UNKNOWN_LINE, QUESTIONS_ASKED,
+    QUESTIONS_ASKED_OPEN, QUESTIONS_ASKED_ROW, QUESTIONS_ASKED_STANDS, QUESTION_CHOICE,
+    QUESTION_LINE, QUESTION_NO_NAME, QUESTION_OWED_LINE, QUESTION_PIECE, QUESTION_REFUSED_ANSWERED,
+    QUESTION_REFUSED_HELD, QUESTION_REFUSED_LACKS, QUESTION_REFUSED_REPLACES,
+    QUESTION_REFUSED_RULES,
 };
 #[cfg(any(feature = "store", not(feature = "core")))]
 use crate::review::spec_name;
-use crate::run::current_run_start;
+use crate::run::{current_run_start, graph_node_id};
 use crate::spawn::{spawn_role, unit_of, META_SPAWN};
 
 /// What a question asks: the path of the spec it is about, the words of it the question quotes,
@@ -298,8 +299,8 @@ pub fn owed_line(asked: &Asked, now: SystemTime) -> String {
 /// one carrying both as a question, and passes every other record. `held` reads the decisions,
 /// lessons and findings the log holds under an id, and is called only for a record whose own shape
 /// passes. `run` is the one read of the run `check_emit` makes for a stamped emit, `None` for the
-/// operator's. `decisions` reads every `DecisionMade` of the log, and is called only for a question
-/// the operator restates.
+/// operator's. `decisions` reads any read of the log holding every `DecisionMade`, `check_emit`'s that
+/// same read of the run, and is called only for a question the operator restates.
 pub fn refuse_emit(
     event: &Event,
     run: Option<&[Event]>,
@@ -310,7 +311,7 @@ pub fn refuse_emit(
         return Ok(());
     };
     match (carried(&payload, "question"), carried(&payload, "answer")) {
-        (Some(question), _) => refuse_a_question(&payload, question, run, held, decisions),
+        (Some(question), _) => refuse_a_question(event, &payload, question, run, held, decisions),
         (None, Some(answer)) => refuse_an_answer(event, &payload, answer, held),
         (None, None) => Ok(()),
     }
@@ -326,13 +327,14 @@ pub fn refuse_emit(
 /// restating a question an answer stands for, since that answer was given to the words the question
 /// has ([`QUESTION_REFUSED_ANSWERED`]).
 fn refuse_a_question(
+    event: &Event,
     payload: &Value,
     question: &Value,
     run: Option<&[Event]>,
     held: impl Fn(&str) -> Result<Vec<Event>, String>,
     decisions: impl Fn() -> Result<Vec<Event>, String>,
 ) -> Result<(), String> {
-    let shown = shown_id(payload);
+    let shown = shown_id(event);
     let refused =
         |text: &str, slot: &str, value: &str| Err(fill(text, &[("id", &shown), (slot, value)]));
     let Some(id) = said(payload, "id") else {
@@ -380,14 +382,14 @@ fn refuse_an_answer(
     answer: &Value,
     held: impl Fn(&str) -> Result<Vec<Event>, String>,
 ) -> Result<(), String> {
-    let shown = shown_id(payload);
+    let shown = shown_id(event);
     let refused =
         |text: &str, slot: &str, value: &str| Err(fill(text, &[("id", &shown), (slot, value)]));
     if stamp(event).is_some() {
         return Err(fill(ANSWER_REFUSED_SPAWN, &[("id", &shown)]));
     }
     let Some(id) = said(payload, "id") else {
-        return refused(ANSWER_REFUSED_LACKS, "part", "an `id` of its own");
+        return refused(ANSWER_REFUSED_LACKS, "part", ANSWER_PART_ID);
     };
     let question = match parse_answer(answer) {
         Ok((question, _)) => question,
@@ -407,21 +409,23 @@ fn refuse_an_answer(
 }
 
 /// The first key of a ruling `payload` carries, of `governs`, `supersedes` and `owed`: one whose
-/// value is not null, an empty text or an empty list.
+/// value is not null, an empty text, which names no decision ([`superseded`]), or an empty list.
+/// `resolves` is none of them: it closes a finding only beside a `governs` naming the spec
+/// ([`crate::review::open_findings`]), so alone it rules nothing.
 fn ruling_key(payload: &Value) -> Option<&'static str> {
     let rules = |key: &&str| match carried(payload, key) {
         None => false,
-        Some(Value::String(named)) => !named.is_empty(),
+        Some(Value::String(named)) => superseded(named).is_some(),
         Some(Value::Array(named)) => !named.is_empty(),
         Some(_) => true,
     };
     ["governs", "supersedes", "owed"].into_iter().find(rules)
 }
 
-/// The id `payload` gives as a refusal shows it ([`debug_escaped`]), empty for one that is not
-/// text.
-fn shown_id(payload: &Value) -> String {
-    debug_escaped(payload["id"].as_str().unwrap_or_default())
+/// The id `event` gives ([`graph_node_id`]) as a refusal shows it ([`debug_escaped`]), empty for one
+/// that is not text.
+fn shown_id(event: &Event) -> String {
+    debug_escaped(&graph_node_id(event).unwrap_or_default())
 }
 
 /// The one read of a `DecisionMade` of `payload` as a question: `None` for one that carries no
@@ -486,12 +490,11 @@ fn name(payload: &Value) -> String {
 /// that is not blank, and `unknown`, which is `true`. `says` spelled as "I don't know", by its
 /// letters whatever their case, is one, since those words settle nothing.
 fn parse_answer(answer: &Value) -> Result<(String, Option<String>), &'static str> {
-    const ONE_FORM: &str = "exactly one of `says` and `unknown`";
-    let question = said(answer, "question").ok_or("`question`")?;
+    let question = said(answer, "question").ok_or(ANSWER_PART_QUESTION)?;
     let says = match (carried(answer, "says"), carried(answer, "unknown")) {
-        (Some(_), None) => Some(said(answer, "says").ok_or(ONE_FORM)?),
+        (Some(_), None) => Some(said(answer, "says").ok_or(ANSWER_PART_FORM)?),
         (None, Some(Value::Bool(true))) => None,
-        _ => return Err(ONE_FORM),
+        _ => return Err(ANSWER_PART_FORM),
     };
     let is_unknown = |says: &String| {
         let letters = says.chars().filter(|c| c.is_alphabetic());
@@ -1022,6 +1025,12 @@ mod tests {
             let is_open = open(&log).iter().any(|q| q.id == QUESTION_ID);
             assert_eq!(is_open, stands.is_none(), "{case}: whether it is open");
         }
+        let printed = ANSWER_UNKNOWN_LINE
+            .split('"')
+            .nth(1)
+            .expect("the words said");
+        let said = answered_log(&[says("a-1", printed)]);
+        assert_eq!(asked(&said)[0].standing(), None, "the words a line prints");
         let mut early = answered_log(&[says("a-1", "wait")]);
         early.reverse();
         assert_eq!(asked(&early)[0].answers, [], "answered before it was asked");

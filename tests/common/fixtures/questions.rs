@@ -176,9 +176,9 @@ pub fn question_rows() -> Vec<(&'static str, Value, Result<(), String>)> {
             Ok(()),
         ),
         (
-            "empty keys of a ruling",
+            "empty keys of a ruling, and a finding named that no ruling closes",
             json!({"id": QUESTION_ID, "question": a_question(), "governs": [],
-                   "supersedes": "", "owed": null}),
+                   "supersedes": "", "owed": null, "resolves": ["b5"]}),
             Ok(()),
         ),
         (

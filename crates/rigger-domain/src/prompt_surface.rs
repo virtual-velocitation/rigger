@@ -202,6 +202,17 @@ pub const ANSWER_REFUSED_LACKS: &str = "refusing to emit DecisionMade \"{id}\": 
      question it answers, and exactly one of `says`, one of that question's choices or words of \
      your own, and `unknown`: true, an \"I don't know\" that settles nothing.";
 
+/// FRAMING: the `{part}` of [`ANSWER_REFUSED_LACKS`] for an answer with no id of its own (spec 201).
+pub const ANSWER_PART_ID: &str = "an `id` of its own";
+
+/// FRAMING: the `{part}` of [`ANSWER_REFUSED_LACKS`] for an answer that names no question (spec
+/// 201).
+pub const ANSWER_PART_QUESTION: &str = "`question`";
+
+/// FRAMING: the `{part}` of [`ANSWER_REFUSED_LACKS`] for an answer that gives neither form, both, or
+/// one that holds nothing (spec 201).
+pub const ANSWER_PART_FORM: &str = "exactly one of `says` and `unknown`";
+
 /// FRAMING: the emit guard's refusal of an answer that also carries a key a ruling does (spec
 /// 201), the decision's id in `{id}` as its `Debug` form prints it between its quotes and the key
 /// in `{field}`.
@@ -293,8 +304,9 @@ pub const QUESTION_OPEN_RESPONSE: &str =
 /// The domain's groups: the composed system prompt's heading, then the spec critique prompt's
 /// four in render order, then the emit guard's three obligation refusals, of a malformed `owed`
 /// and of a spawn's record writing the ledger, then an open obligation's line and its overdue
-/// mark, then the watch's overdue-obligation signal name and its response, then the emit guard's
-/// five question refusals and five answer refusals, then a question's line and what fills it, its
+/// mark, then the watch's overdue-obligation signal name and its response and its open-question
+/// signal name and its response, then the emit guard's five question refusals and five answer
+/// refusals with the parts one of those names, then a question's line and what fills it, its
 /// answers included, then its line where what is owed is listed, then what an agent is told of the
 /// questions already asked about its spec.
 pub fn prompt_groups() -> &'static [Group] {
@@ -326,6 +338,9 @@ pub fn prompt_groups() -> &'static [Group] {
             QUESTION_REFUSED_ANSWERED,
             ANSWER_REFUSED_SPAWN,
             ANSWER_REFUSED_LACKS,
+            ANSWER_PART_ID,
+            ANSWER_PART_QUESTION,
+            ANSWER_PART_FORM,
             ANSWER_REFUSED_RULES,
             ANSWER_REFUSED_HELD,
             ANSWER_REFUSED_NO_QUESTION,
@@ -360,6 +375,9 @@ mod tests {
     /// THE CLASS TABLE's domain rows: each const and the class its doc comment opens with.
     const CLASS_TABLE: &[(&str, &str)] = &[
         ("ANSWER_LINE", "FRAMING"),
+        ("ANSWER_PART_FORM", "FRAMING"),
+        ("ANSWER_PART_ID", "FRAMING"),
+        ("ANSWER_PART_QUESTION", "FRAMING"),
         ("ANSWER_REFUSED_HELD", "FRAMING"),
         ("ANSWER_REFUSED_LACKS", "FRAMING"),
         ("ANSWER_REFUSED_NO_QUESTION", "FRAMING"),

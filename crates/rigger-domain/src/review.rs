@@ -1673,10 +1673,12 @@ mod tests {
                     crate::contextgraph::TYPE_DECISION_MADE,
                     json!({"id": "s", "governs": spec, "resolves": ["b5"]})
                 ),
+                resolution(17, &[], &["b5"]),
             ]),
             ["b1", "b3", "b4", "b5"],
             "a resolution at or before the critique's result, one governing another spec or a \
-             path outside the root, another event type and a governs that is no list close nothing"
+             path outside the root, another event type, a governs that is no list and one that names \
+             nothing, as a question's must, close nothing"
         );
         assert_eq!(
             open_findings(&critique_at_ten(&[("n1", false)]), &[], spec, root),
