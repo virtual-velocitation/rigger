@@ -16857,7 +16857,7 @@ fn a_run_names_its_spec_to_its_agent_by_a_path_that_opens_where_the_agent_works(
 /// question answered twice before the run, the later answer, from the first launch on, an "I don't
 /// know" said after it displacing nothing; and of one answered while the run is held, that answer,
 /// from the relaunch the release makes on, in new and continued sessions alike. A question with
-/// only an "I don't know" names no answer.
+/// only an "I don't know" is told as one no answer stands for.
 #[cfg(unix)]
 #[test]
 fn each_agent_a_run_starts_is_shown_every_question_already_asked_about_its_spec() {

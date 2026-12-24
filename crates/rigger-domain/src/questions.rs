@@ -29,9 +29,9 @@ use crate::eventstore::{Error as StoreError, EventStore, TypeSelection};
 use crate::prompt_surface::{
     debug_escaped, fill, ANSWER_LINE, ANSWER_REFUSED_HELD, ANSWER_REFUSED_LACKS,
     ANSWER_REFUSED_NO_QUESTION, ANSWER_REFUSED_RULES, ANSWER_REFUSED_SPAWN, ANSWER_REPLACED,
-    ANSWER_UNKNOWN_LINE, QUESTIONS_ASKED, QUESTIONS_ASKED_ROW, QUESTIONS_ASKED_STANDS,
-    QUESTION_CHOICE, QUESTION_LINE, QUESTION_NO_NAME, QUESTION_OWED_LINE, QUESTION_PIECE,
-    QUESTION_REFUSED_ANSWERED, QUESTION_REFUSED_HELD, QUESTION_REFUSED_LACKS,
+    ANSWER_UNKNOWN_LINE, QUESTIONS_ASKED, QUESTIONS_ASKED_OPEN, QUESTIONS_ASKED_ROW,
+    QUESTIONS_ASKED_STANDS, QUESTION_CHOICE, QUESTION_LINE, QUESTION_NO_NAME, QUESTION_OWED_LINE,
+    QUESTION_PIECE, QUESTION_REFUSED_ANSWERED, QUESTION_REFUSED_HELD, QUESTION_REFUSED_LACKS,
     QUESTION_REFUSED_REPLACES, QUESTION_REFUSED_RULES,
 };
 use crate::run::current_run_start;
@@ -246,30 +246,37 @@ fn answer_line(answer: &Answer, stands: Option<&Answer>) -> String {
     )
 }
 
-/// [`line`] on one line, for a list of questions: each line break its words hold is a space.
+/// [`line`] on one line ([`unbroken`]), for a list of questions.
 pub fn one_line(asked: &Asked) -> String {
-    line(asked).replace('\n', " ")
+    unbroken(&line(asked))
+}
+
+/// `text` on one line: each character that breaks a line, wherever it is shown, is a space.
+fn unbroken(text: &str) -> String {
+    const BREAKS: [char; 7] = [
+        '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
+    ];
+    text.replace(BREAKS, " ")
 }
 
 /// What an agent started on a spec is told of the questions `asked` about it, through
-/// [`QUESTIONS_ASKED`]: a [`QUESTIONS_ASKED_ROW`] each, its [`one_line`] whole and in the order they
-/// were asked, none left out for length and none joined to another, a settled one with the words of
-/// the answer that stands ([`Asked::standing`]) after it. Empty for none.
+/// [`QUESTIONS_ASKED`]: a [`QUESTIONS_ASKED_ROW`] each, in the order they were asked, none left out
+/// for length and none joined to another. A row opens with the words of the answer that stands
+/// ([`Asked::standing`]) or with [`QUESTIONS_ASKED_OPEN`], and its [`one_line`] follows whole, so
+/// no word an asker wrote is where the block says what stands. Empty for none.
 pub fn told(asked: &[Asked]) -> String {
     if asked.is_empty() {
         return String::new();
     }
     let rows = asked.iter().map(|question| {
         let says = question.standing().and_then(|answer| answer.says.as_ref());
-        let stands = says.map_or_else(String::new, |says| {
-            fill(
-                QUESTIONS_ASKED_STANDS,
-                &[("says", &says.replace('\n', " "))],
-            )
-        });
+        let stands = says.map_or_else(
+            || QUESTIONS_ASKED_OPEN.to_string(),
+            |says| fill(QUESTIONS_ASKED_STANDS, &[("says", &unbroken(says))]),
+        );
         fill(
             QUESTIONS_ASKED_ROW,
-            &[("question", &one_line(question)), ("stands", &stands)],
+            &[("stands", &stands), ("question", &one_line(question))],
         )
     });
     QUESTIONS_ASKED.to_string() + &rows.collect::<String>()
