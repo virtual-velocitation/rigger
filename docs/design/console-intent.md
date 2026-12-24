@@ -110,10 +110,14 @@ work that asked waits for the answer. The owner answers with a choice, with "I d
 their own words; "leave that out" is an answer, and the piece goes on without it.
 
 **A meeting on a spec.** When a spec is refined, the people who will build, test, use and work under
-it are seated and talk it through with its author. rigger records who was seated and in which seat,
-each remark in order with who made it, each settlement the author gave, and which points changed the
-text and where. A meeting held in a run belongs to that run. One held before any run concerns a
-goal, so it belongs to the goal.
+it are seated and talk it through with its author. They talk to each other through rigger: a
+participant speaks by sending what it says through rigger, the others hear it through rigger, and it
+is on record the moment it is said. Nothing is copied in from somewhere else afterwards, and a
+conversation held outside rigger is not a meeting the page can show. An agent at work hears the same
+way what its peers have decided when it touches that agent's parts. rigger records who was seated
+and in which seat, each remark in order with who made it, each settlement the author gave, and which
+points changed the text and where. A meeting held in a run belongs to that run. One held before any
+run concerns a goal, so it belongs to the goal.
 
 For anything done before these were recorded, the page says "not recorded at that time". It never
 shows a zero, a blank or a guess in their place, and "none" always means none.
@@ -134,12 +138,18 @@ received which record. They keep the run's name. Agents are never given somethin
 read. Archiving earlier runs is the one act there is for putting them away, and an archived run
 opens like any other. If the archive is missing or unreadable, the page says it could not be read.
 
-**Agents' sessions are kept.** They are kept through archiving, and they are no longer removed when
-a run is torn down, which is new behaviour. Sessions therefore only grow. That is meant, and rigger
-says how much space they take. Sessions already removed before this say they are no longer held.
-Agents are told before they start that what they print is kept and may be shared. An agent that
-notices it printed a secret can say so, without repeating it, where the owner will see it. The one
-thing that leaves the record, here or anywhere else in it, is text the owner strikes.
+**An agent's session and the record are two things.** A session is the agent's own working history.
+It is kept, through archiving and after a run is torn down, which is new behaviour, and is not
+removed automatically. Compaction keeps it small and current, the way a long session already is, and
+rigger says how much space sessions take. The page, stepping through a run and following a meeting
+never read a session. They read the record. What an agent said or did can be submitted to the
+record. Once there it is a record, no longer the agent's history, and it never changes: not when the
+session is compacted, continued or removed. So what the owner can replay of a run or a meeting is
+what was put on record at the time, and where nothing was, the page says so.
+
+Agents are told before they start that what they print is kept, and may be put on record and shared.
+An agent that notices it printed a secret can say so, without repeating it, where the owner will see
+it. The one thing that ever leaves the record is text the owner strikes.
 
 ## The questions a person can answer on it
 
@@ -153,13 +163,15 @@ asking.
   parts are, or "nobody has described this yet; you can ask for that" with how many files there are
   in which languages. Then the map. I can read earlier versions of that account to see how it has
   changed.
-- I can see the codebase as a map I can read, grouped by what the code is for, and by concept. It
-  describes the main line as it is on this machine, names that state, and says when the files on
-  disk differ from it. It exists whether or not a run has ever happened. An unmerged run's work is
-  marked on the parts it changes, and a new file from it is drawn as a pending part, marked with the
-  run. These stay on the map until the work is found on the main line, the run is replaced, I answer
-  "I don't want this", or the orchestrator or I say "this is already merged"; after that they are
-  read in the run only. Files the map cannot read into are still on it as files, and counted.
+- I can see the codebase as a map I can read, grouped by what the code is for, by concept, or by
+  file. Grouped by file, it shows the files and which of them call or refer to each other. There is
+  no view by folders. It describes the main line as it is on this machine, names that state, and
+  says when the files on disk differ from it. It exists whether or not a run has ever happened. An
+  unmerged run's work is marked on the parts it changes, and a new file from it is drawn as a
+  pending part, marked with the run. These stay on the map until the work is found on the main line,
+  the run is replaced, I answer "I don't want this", or the orchestrator or I say "this is already
+  merged"; after that they are read in the run only. Files the map cannot read into are still on it
+  as files, and counted. The map marks the hubs: the few parts that very many others depend on.
 - For any part I can read what it is for: its account. The account's first line answers "can I
   believe this?": "reviewed with the work", "reviewed, changed since", or "not reviewed, and why",
   always with the date it was last reviewed if it ever was. That line also says when the account is
@@ -201,7 +213,8 @@ asking.
 - For any part I can see everything in it, what it uses and what uses it (the two directions told
   apart), and which tests exercise it. "Exercise" means the test refers to it through the code; the
   page does not claim a test passed unless a recorded check says so. I can see which parts no test
-  exercises. A list cut short says how many of how many, and I can reach the rest.
+  exercises. A list cut short says how many of how many, and I can reach the rest. A member shared
+  by several concepts shows under each, marked as shared.
 - I can see how strongly two parts depend on each other, in each direction, and the actual uses
   that make it up.
 - I can find a part by asking in my own words ("where are failed payments handled?"). I get the
@@ -242,9 +255,9 @@ asking.
   means the work is now wrong. For work from before this was recorded, it says that it cannot be
   told.
 - I can strike text from the record, such as a password an agent printed, giving a reason. It goes
-  from everywhere rigger holds it: the session, the feed, what was typed in a search, a record that
-  quoted it, earlier versions, archived runs, and what agents are given. What remains says text was
-  removed, by whom, when and why.
+  from everywhere rigger holds it: what agents put on record, their sessions, the feed, what was
+  typed in a search, a record that quoted it, earlier versions, archived runs, and what agents are
+  given. What remains says text was removed, by whom, when and why.
 - Before and after a strike the page says, first of all, to change the password. Then it says that a
   strike cannot be undone; how many places the text is removed from, and that other forms of it may
   remain; that files already saved, the project's own code history and other copies outside rigger
@@ -290,29 +303,36 @@ asking.
   used); what changed its course (a hold, a release, a resume, each with who did it and the reason
   given or "no reason given"; the driver stopping and starting; a limit raised; a rule or decision
   changed mid-run; a quota running out; a question about the goal, its answer and who gave it); how
-  it ended. Routine progress is not in the story; it is read in the feed and inside each agent's
-  session. A run resumed after an ending keeps both endings in its story.
+  it ended. Routine progress is not in the story; it is read in the feed. A run resumed after an
+  ending keeps both endings in its story.
 - I can read a run's feed: everything recorded in the run, in order, as one list that I can read
   down and narrow to what I am looking for. The story is the short account, the feed is the whole
-  list, and stepping through the run replays it.
-- I can step through a run's time. That replays what was recorded in the run, in order: what was
-  asked, said, decided, reviewed and changed. It is there so that I can see how decisions were
-  reached and how the work evolved, which the story is too short to show and the feed only lists. It
-  rebuilds no other view: the map, the accounts and the memory show today, and say so. If new things
-  happen while I am stepped back, I stay where I am, see that there is more, and can return to now.
-  What needs me now still reaches me there.
-- I can follow a meeting on a spec as it happens, remark by remark, and read it afterwards. It lets
-  me see how a decision was reached and who it was weighed against. Each settled point opens the
-  place in the spec that it changed. A meeting that belongs to a run is in that run's feed and can
-  be stepped through like any other part of it; one held before any run is read on its goal.
+  list, and stepping through the run shows how things stood at each moment of it.
+- I can step through a run's time. At the moment I choose, every view of that run shows as it stood
+  then: the plan, the work in progress, the reviews, each piece's account, the cost so far and the
+  doubts. What had not happened yet is absent. What I see is what was put on record then; where
+  nothing was, the page says so. Stepping is there so that I can see how decisions were reached and
+  how the work evolved, which the story is too short to show and the feed only lists. The map, the
+  accounts and the memory that are not part of a run show today, and say so. If new things happen
+  while I am stepped back, I stay where I am, see that there is more, and can return to now. What
+  needs me now still reaches me there.
+- I can follow a meeting on a spec as it happens, and read it afterwards. The page is a window on
+  the conversation the participants are having through rigger, so what one says shows as it is said,
+  or as near to that as can be, with no reload. When the page cannot keep up, it says how far behind
+  it is. Following a meeting lets me see how a decision was reached and who it was weighed against.
+  Each settled point opens the place in the spec that it changed. A meeting that belongs to a run is
+  in that run's feed and can be stepped through like any other part of it; one held before any run
+  is read on its goal.
 - For each piece of work I can read its account, then what it changed in the code (the landed
   change, and each rejected attempt's), the checks it went through, the reviews and their arguments,
-  the ruling, and each agent's session: what it was asked, what it did, what it answered. Each
-  argument, the ruling, and what each attempt ran into is given in a plain sentence, with the detail
-  a step further in. A review or ruling shows what was known when it was made.
-- Where a session was cut, masked, struck or is no longer held, it says so at that place. rigger
-  masks its own credentials in sessions (the agent's token and the store's connection string) and
-  nothing else; it does not find or remove other secrets an agent printed.
+  the ruling, what the piece cost, and what each agent put on record: what it was asked, what it
+  did, what it answered. Each argument, the ruling, and what each attempt ran into is given in a
+  plain sentence, with the detail a step further in. A review or ruling shows what was known when it
+  was made.
+- Where what an agent put on record was cut, masked or struck, it says so at that place, and where
+  nothing was put on record, the page says that. rigger masks its own credentials there (the agent's
+  token and the store's connection string) and nothing else; it does not find or remove other
+  secrets an agent printed.
 - A run is drawn with the workflow it was started with. For a run from before that was recorded,
   the page draws the steps the run's own records show and says the workflow itself was not recorded.
 - After a good ending I can still see what is doubtful in that run: findings that were raised and
@@ -422,18 +442,19 @@ asking.
   before this was recorded". Each leaves the count when I open it. I can close it, and it never
   needs me. A run still live on that day keeps its holds as they were recorded, and those for a
   person reach me.
-- I can act from the page on what rigger itself can do: answer, release a hold, grant more attempts,
-  resume, and hold a live run even when nothing asks me. A hold starts nothing new, lets working
-  agents finish, and can be released. The page does the act, shows the result, and says so when it
-  failed or was already done. Answering, releasing a hold and granting attempts start the work again
-  when the driver is gone, as resume does. While any hold is open, whoever placed it, these acts are
-  recorded and the page says the run stays held and whose hold keeps it so. An action outside rigger
-  (pushing a branch, opening a pull request) is shown as the command to run.
+- I can act from the page on what rigger can do: answer, release a hold, grant more attempts,
+  resume, push a branch, open a pull request, and hold a live run even when nothing asks me. A hold
+  starts nothing new, lets working agents finish, and can be released. The page does the act, shows
+  the result, and says so when it failed or was already done. Answering, releasing a hold and
+  granting attempts start the work again when the driver is gone, as resume does. While any hold is
+  open, whoever placed it, these acts are recorded and the page says the run stays held and whose
+  hold keeps it so.
 - I can look back at what I was asked and what is recorded as my decision, apart from what the
   agents decided.
 - I can see what a run cost: tokens, and money where it was recorded, said as "at least" with how
-  many of the run's agents reported it when some did not. For a live run I see roughly when it will
-  finish and what that rests on, or that there is nothing yet to base it on.
+  many of the run's agents reported it when some did not. Beside it, each piece of work shows its
+  own cost: the tokens spent on that piece. For a live run I see roughly when it will finish and
+  what that rests on, or that there is nothing yet to base it on.
 - I can see what is waiting: goals not yet delivered in full, each saying which runs took it up and
   how far they got, and what is owed. A goal is a spec file in the project or the goal text a run
   was started from. It waits until all of it is found on the main line, or said to be already
@@ -448,8 +469,9 @@ asking.
 - I can close a goal, with my reason. That takes it off the waiting list, can be reversed, and stops
   no run. It does not silence finished work that exists. Starting work is done where goals are
   given.
-- I can tell two projects of one name apart everywhere they are named, by where they are on disk.
-  A project is on the list once rigger has been set up in it. One whose folder is gone says so.
+- I can tell two projects of one name apart everywhere they are named, by where they are on disk,
+  and the page says which store each is read from. A project is on the list once rigger has been set
+  up in it. One whose folder is gone says so.
 
 ### 5. Can I keep it, hand it on, and come back to it?
 
@@ -460,8 +482,8 @@ asking.
   records its agents were given, and any meeting that belongs to it. It tells apart what the agents
   were given then from what is true on the day of saving, and says that day. What its agents only
   looked up, and anything else it points to that is not in it, is named and says "not in this copy".
-- I can save a run with or without its agents' sessions. Where they were left out by choice, the
-  file says so at each place one is referred to.
+- I can save a run with or without the record of what its agents said and did. Where that was left
+  out by choice, the file says so at each place it is referred to.
 - I can save the project's understanding the same way: the account of the system, the map, the
   accounts of its parts and the project's memory, with what I last asked for and what came of it,
   the list of runs with their short accounts and doubts, what is owed, the goals waiting with the
@@ -471,7 +493,8 @@ asking.
   the list of runs, the meetings and what I put off, refused or never answered where it carries
   them; that nobody has checked it for secrets; and that rigger masks only its own credentials. I
   accept or cancel. The file itself also says what kinds of content it holds and that nobody checked
-  it for secrets, with or without sessions. What is masked on the page is masked in the file.
+  it for secrets, with or without the record of what agents said and did. What is masked on the page
+  is masked in the file.
 - Every view of a saved copy says it is one, of which project, saved when; nothing in it appears to
   be happening now, ages are fixed at the time of saving, and it cannot act. A run that was live
   then says it had not ended. It names the owner and never says "you" or "me". Whatever was waiting,
@@ -479,9 +502,9 @@ asking.
   reads "as of the day of saving". An act recorded as the owner's names them and carries the same
   caution as on the page; one the owner denied says so. A part that needs the dashboard itself says
   so in a sentence.
-- Any place on the page (a part of the code, a record, a line of a run's story) has an address I can
-  keep and return to; it opens exactly there, and the same holds inside a saved copy. When what it
-  pointed to is gone, the page names what it was and says so.
+- Any place on the page (a part of the code, a record, a line of a run's story, a moment in a run)
+  has an address I can keep, share and return to; it opens exactly there, and the same holds inside
+  a saved copy. When what it pointed to is gone, the page names what it was and says so.
 
 ## What is true of every part of the page
 
@@ -490,7 +513,7 @@ asking.
   and each says its moment.
 - **The project, not the machinery.** rigger's machinery appears where it explains what happened to
   the work, or what the work cost, and nowhere else.
-- **It says how current it is.** Now, the replay of a run, or stopped updating are always told
+- **It says how current it is.** Now, a past moment of a run, or stopped updating are always told
   apart, and a page that stopped updating keeps what it had and says since when.
 - **Empty, unknown and broken never look alike.** Nothing to show, not recorded, and could not be
   read each say so in words, the last with its reason. One unreadable part does not take the rest of
@@ -526,11 +549,12 @@ Projects on another machine, and reaching the page from another machine. More th
 guest account. Telling the owner something needs them when they are not looking at the page.
 Starting, reordering or dropping work from the page: those are done at the terminal. (Closing a goal
 only takes it off the waiting list, and "I don't want this" only stops the asking and takes its
-marks off the map.) Removing agents' sessions automatically. Editing code or specs from the page.
-Changing the project's workflow. Noticing that two decisions contradict each other, or that existing
-code breaks a ruling. What is released to the project's users: the page says what was found on the
-main line and claims nothing beyond it. A digest across several runs: the list of runs with their
-short accounts, and the versions of the system's account, serve that.
+marks off the map.) Removing agents' sessions automatically, and showing a session itself on the
+page. Editing code or specs from the page. Changing the project's workflow. Noticing that two
+decisions contradict each other, or that existing code breaks a ruling. What is released to the
+project's users: the page says what was found on the main line and claims nothing beyond it. A
+digest across several runs: the list of runs with their short accounts, and the versions of the
+system's account, serve that.
 
 ## What already exists
 
