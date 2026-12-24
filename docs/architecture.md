@@ -370,7 +370,7 @@ next attempt's implementer and sdet-author, and after a review round sent the un
 lenses, adversary and adjudicator, resume the session their role last ran as on the unit in
 the same worktree (`claude -p --resume`),
 sent only what changed - the prior-failure block, or the round's delta and REQUIRED list - and
-the questions already asked about the run's spec. A role with no recorded session, or whose
+the questions already asked about the run's spec, with the answers that stand. A role with no recorded session, or whose
 session transcript is gone, starts fresh on the full prompt.
 
 ```mermaid
@@ -958,7 +958,10 @@ carries it onto the parked spawn request (`SpawnRequest.blast_radius`).
   (`crates/rigger-conductor/src/held.rs`) launches nothing while the run is held and relaunches a
   session a hold ended. Inside it `AskedDriver` (`crates/rigger-conductor/src/asked.rs`) reads the
   questions already asked about the run's spec at each launch it lets through and tells the agent
-  of them, so what an agent is told is as old as its launch and never as old as its prompt.
+  of them, with the answer that stands for each to work and judge by, so what an agent is told is
+  as old as its launch and never as old as its prompt. `rigger critique` tells the critic before a
+  run the same way, at each pass, from the one text both share (`questions::told`,
+  `crates/rigger-domain/src/questions.rs`).
 
 **Runaway-proof by construction:** the implementer agent def declares `recurse: false` (no
 Agent/spawn capability), and a unit runs only while its blast radius is disjoint from every unit in flight, so parallel
