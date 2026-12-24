@@ -29624,7 +29624,7 @@ fn state_of_questions(state: &serde_json::Value) -> SaidOfQuestions {
 
 /// EVERY PLACE THAT SAYS A RUN'S WORK IS READY TO MERGE NAMES THE OPEN QUESTIONS (spec 201), driven
 /// through the built binary: `rigger status`, from the project root and from a directory below it,
-/// the page `rigger dash --export` writes, and the state a serving dash answers for its own project and for that project attached as an
+/// the page `rigger dash --export` writes from below it, and the state a serving dash answers for its own project and for that project attached as an
 /// instance. Given a finished run, each names every question open about the run's spec, asked before
 /// any run, in an earlier run or in this one, by either path of the spec, two on the same words
 /// apart, each on one line, or says none where the only question is about another spec. For a run
@@ -29691,8 +29691,8 @@ fn every_ready_to_merge_place_names_the_open_questions_about_the_runs_spec_or_no
         let below = root.join("below");
         std::fs::create_dir(&below).unwrap();
         let from_below = printed_of_questions(&run_rigger_ok(&below, &["status"]));
-        run_rigger_ok(root, &common::cli::DASH_SNAPSHOT_ARGS);
-        let page = std::fs::read_to_string(root.join("snapshot.html")).unwrap();
+        run_rigger_ok(&below, &common::cli::DASH_SNAPSHOT_ARGS);
+        let page = std::fs::read_to_string(below.join("snapshot.html")).unwrap();
         let exported = (page.lines())
             .find_map(|line| line.strip_prefix("const EMBEDDED_STATE = "))
             .and_then(|state| state.strip_suffix(';'))
