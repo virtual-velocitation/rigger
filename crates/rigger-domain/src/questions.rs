@@ -15,7 +15,8 @@ use crate::contextgraph::TYPE_DECISION_MADE;
 use crate::eventstore::{utc, Event};
 use crate::prompt_surface::{
     debug_escaped, fill, QUESTION_CHOICE, QUESTION_LINE, QUESTION_NO_NAME, QUESTION_PIECE,
-    QUESTION_REFUSED_LACKS, QUESTION_REFUSED_REPLACES, QUESTION_REFUSED_RULES,
+    QUESTION_REFUSED_HELD, QUESTION_REFUSED_LACKS, QUESTION_REFUSED_REPLACES,
+    QUESTION_REFUSED_RULES,
 };
 use crate::run::current_run_start;
 use crate::spawn::{spawn_role, unit_of, META_SPAWN};
@@ -115,14 +116,16 @@ pub fn line(asked: &Asked) -> String {
 /// writer. It judges a `DecisionMade` carrying `question` alone, and refuses one with a blank id or
 /// lacking a part ([`parse`]), naming the first it lacks ([`QUESTION_REFUSED_LACKS`]); then one that
 /// also carries `governs`, `supersedes` or `owed`, through which it would read as a ruling
-/// ([`QUESTION_REFUSED_RULES`]); then, given `run`, one whose id a question recorded before the
-/// run's start holds, since [`asked`] would restate that one ([`QUESTION_REFUSED_REPLACES`]).
-/// `run` is the one read of the run `check_emit` makes for a stamped emit, `None` for the
-/// operator's, who may restate any question.
+/// ([`QUESTION_REFUSED_RULES`]); then one whose id a record that is no question holds, whichever run
+/// recorded it, since the two would read as one ([`QUESTION_REFUSED_HELD`]); then, given `run`, one
+/// whose id a question recorded before the run's start holds, since [`asked`] would restate that
+/// one ([`QUESTION_REFUSED_REPLACES`]). `held` reads the decisions, lessons and findings the log
+/// holds under an id, and is called for a whole question alone. `run` is the one read of the run
+/// `check_emit` makes for a stamped emit, `None` for the operator's, who may restate any question.
 pub fn refuse_emit(
     event: &Event,
     run: Option<&[Event]>,
-    _held: impl FnOnce(&str) -> Result<Vec<Event>, String>,
+    held: impl FnOnce(&str) -> Result<Vec<Event>, String>,
 ) -> Result<(), String> {
     let Some((payload, question)) = raised(event) else {
         return Ok(());
@@ -154,13 +157,12 @@ pub fn refuse_emit(
     {
         return refused(QUESTION_REFUSED_RULES, "field", field);
     }
-    let run = run.unwrap_or_default();
-    let start = current_run_start(run).map(|started| started.position);
-    let replaces = (run.iter())
-        .filter(|earlier| start.is_some_and(|start| earlier.position < start))
-        .filter_map(read)
-        .any(|earlier| earlier.id == id);
-    if replaces {
+    let holders = held(&id)?;
+    if let Some(holder) = holders.iter().find(|holder| !is_question(holder)) {
+        return refused(QUESTION_REFUSED_HELD, "type", &holder.type_);
+    }
+    let start = run.and_then(current_run_start);
+    if start.is_some_and(|start| holders.iter().any(|q| q.position < start.position)) {
         return Err(fill(QUESTION_REFUSED_REPLACES, &[("id", &shown)]));
     }
     Ok(())
@@ -285,10 +287,10 @@ mod tests {
         })
     }
 
-    /// A QUESTION TAKES THE ID OF NO OTHER RECORD: one under the id a decision, an obligation, a
-    /// lesson or a finding holds is refused naming the holder's type, from the operator and from a
-    /// run's spawn, whether the holder was recorded in the run or before it, and also when a
-    /// question holds that id too.
+    /// A QUESTION TAKES THE ID OF NO OTHER RECORD: one under the id a decision, a lesson or a
+    /// finding holds is refused naming the holder's type, from the operator and from a run's spawn,
+    /// whether the holder was recorded in the run or before it, and also when a question holds that
+    /// id too.
     #[test]
     fn a_question_may_not_take_the_id_of_a_record_that_asks_none() {
         let started = || ev_at(2, TYPE_RUN_STARTED, json!({"run": "r"}));
