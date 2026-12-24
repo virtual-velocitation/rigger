@@ -257,7 +257,7 @@ impl RunCtx<'_> {
         )
     }
 
-    /// Build the prompt of a spawn that implements nothing, working in `dir`, whose text opens with
+    /// Build the prompt of a spawn that implements nothing, working in `dir`, whose text is led by
     /// `lead` ([`Self::assemble_prompt`]): a review tier's, with none, and a re-plan's, with
     /// [`re_plan_lead`].
     pub(super) fn build_prompt(&self, st: &Stage, dir: &str, lead: &str) -> Result<String, Error> {

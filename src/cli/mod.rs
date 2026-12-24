@@ -5729,8 +5729,9 @@ fn declared_specs_location(root: &Path) -> Result<String, Box<dyn std::error::Er
 /// The host values every spawn of one command carries, as [`hooks::resolve_spawn_host`] resolves
 /// them at `tree`, the checkout whose helper copies the command's spawns are defined from,
 /// leaving [`conductor::SpawnHost::offered`] and [`conductor::SpawnHost::spec`] for `rigger run` to
-/// set; its producer output the [`declared_specs_location`] of the project at `desk`. A run hands its item's tree apart from
-/// the desk its project lies at; a command with one root hands it twice. Fails as either does.
+/// set; its producer output the [`declared_specs_location`] of the project at `desk`. A run hands
+/// its item's tree apart from the desk its project lies at; a command with one root hands it twice.
+/// Fails as either does.
 fn spawn_host(
     defaults: &config::Defaults,
     desk: &Path,

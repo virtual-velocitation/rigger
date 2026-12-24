@@ -9533,9 +9533,10 @@ const CODE_NEIGHBORHOOD_BUDGET_BYTES: usize = 24 * 1024;
 
 /// The unit's task block: its name and its acceptance criterion, verbatim. A worker's prompt is
 /// its whole assignment, so the criterion it owns - what the unit must deliver - is stated in the
-/// prompt itself rather than left for the worker to infer from the grounding context. Empty for the producer/planner (its refine protocol already lists every
-/// criterion) and for a stage that owns no criterion (a plan-critique gate or conflict-resolution
-/// spawn), whose prompts are unchanged.
+/// prompt itself rather than left for the worker to infer from the grounding context. Empty for
+/// the producer/planner (its refine protocol already lists every criterion) and for a stage that
+/// owns no criterion (a plan-critique gate or conflict-resolution spawn), whose prompts are
+/// unchanged.
 fn task_block(st: &Stage) -> String {
     let criterion = st.coverage.trim();
     if is_producer(st) || criterion.is_empty() {

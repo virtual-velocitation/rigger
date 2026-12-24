@@ -1,15 +1,14 @@
 //! Built-in instruction fixtures, shared by the instruction layer's unit tests, the conductor's
 //! prompt tests, the binary's shipped-text tests and the integration suites: the working-discipline
 //! body's section headings, the grounding method its one-pass section holds, its whole-spec
-//! section, the bounded-audit
-//! bullet, the gate-verb sentence and the table-driven-tests check its hand-over section holds and
-//! the gate clause that check no longer holds, the lookup method its fan-out section holds and the review
-//! method its `## When you review` section holds; the
+//! section, the bounded-audit bullet, the gate-verb sentence and the table-driven-tests check its
+//! hand-over section holds and the gate clause that check no longer holds, the lookup method its
+//! fan-out section holds and the review method its `## When you review` section holds; the
 //! communication body's sentences that state the cadence the task prompts leave to it; the
-//! critique method the adversary and adjudicator personas
-//! hold under their `## When you critique a spec or a plan` section and each persona's share of
-//! it; the rule the sdet-author persona states for a documentation-only round and the fact its
-//! prompt states instead; the sdet-author persona `rigger init` seeds, which states that rule; the
+//! critique method the adversary and adjudicator personas hold under their
+//! `## When you critique a spec or a plan` section and each persona's share of it; the
+//! rule the sdet-author persona states for a documentation-only round and the fact its prompt
+//! states instead; the sdet-author persona `rigger init` seeds, which states that rule; the
 //! headings a composed system prompt carries, the handbook chapter that lists the built-in entries
 //! and their checked-in sources, each entry's body by name, a near name that shadows no
 //! built-in, the non-empty bodies that still switch a built-in off, two operator files that shadow

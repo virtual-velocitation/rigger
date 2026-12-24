@@ -253,9 +253,9 @@ fn spec_line(root: &Path) -> String {
 
 /// The task each round's adversary and adjudicator must be served over `root`'s scaffolded
 /// workflow after the reject line `reject`, each with the agent file its persona comes from: the
-/// [`spec_line`], the framing, the unit list, its widget line stating its round's `choices`, and the verdict
-/// paragraph, the re-plan round led by the reject and the adversary's closed by its findings
-/// protocol, and nothing else.
+/// [`spec_line`], the framing, the unit list, its widget line stating its round's `choices`, and
+/// the verdict paragraph, the re-plan round led by the reject and the adversary's closed by its
+/// findings protocol, and nothing else.
 fn expected_tasks(root: &Path, reject: &str, choices: [&str; 2]) -> [(&'static str, String); 4] {
     let [first_round, second_round] = choices.map(|choices| critique_prompt_stating(root, choices));
     let spec = spec_line(root);
@@ -279,8 +279,8 @@ fn expected_tasks(root: &Path, reject: &str, choices: [&str; 2]) -> [(&'static s
 }
 
 /// What a re-plan's task in `root` opens with after the reject line `reject`, ahead of the
-/// planner's own task: the [`spec_line`], the reject, the revise sentence and what a re-emit does to the unit under its own id or a
-/// new one, its choices with it ([`REPLAN_CHOICE_RULES`]).
+/// planner's own task: the [`spec_line`], the reject, the revise sentence and what a re-emit does
+/// to the unit under its own id or a new one, its choices with it ([`REPLAN_CHOICE_RULES`]).
 fn expected_re_plan_opening(root: &Path, reject: &str) -> String {
     let [own_id, new_id] = REPLAN_CHOICE_RULES;
     let spec = spec_line(root);
@@ -455,12 +455,12 @@ fn each_gate_spawn_is_served_its_own_persona_then_only_the_framing_and_the_outpu
 
 /// Given a project `rigger init` scaffolded whose planner proposes the widget unit with a `run_at`
 /// and whose re-plan refines it with its own or none, when the gate rejects and re-plans, the log
-/// holds both proposals as they were recorded, the re-plan's task opens with the
-/// spec, the reject and what a re-emit does to the unit's choices, and `rigger run` serves each round's adversary and
-/// adjudicator the unit's choices: the planner's, then the refine's laid over them per agent id, a
-/// malformed entry dropped. When the hold the failed second re-plan left is released and a later
-/// `rigger run` enters the gate with no planner to answer it, the round it launches is served the
-/// choices the log holds.
+/// holds both proposals as they were recorded, the re-plan's task opens with the spec, the reject
+/// and what a re-emit does to the unit's choices, and `rigger run` serves each round's adversary
+/// and adjudicator the unit's choices: the planner's, then the refine's laid over them per agent
+/// id, a malformed entry dropped. When the hold the failed second re-plan left is released and a
+/// later `rigger run` enters the gate with no planner to answer it, the round it launches is served
+/// the choices the log holds.
 #[test]
 fn each_round_is_served_the_choices_the_planner_stated_and_a_later_run_refolds_them() {
     // (given, the planner's `run_at`, its re-plan's, the choices each round is served)
