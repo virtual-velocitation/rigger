@@ -615,6 +615,15 @@ function rememberDisclosures(container, setOf) {
   }, true);
 }
 
+// What the release banner says of the questions open about the run's spec: each of them, or that
+// there is none, and nothing for a run with no spec, which the server answers with no list.
+function openQuestions(open) {
+  if (!open) return "";
+  if (!open.length) return "<div>open questions about its spec: none</div>";
+  return "<div>open questions about its spec:</div>"
+    + open.map(q => "<div>" + esc(q) + "</div>").join("");
+}
+
 // ATTACH SELECTOR (spec 50 c3): which registered instance the run/graph views are showing. The
 // source of truth is the page's OWN `?instance=` query param, so a selection is shareable, survives
 // a reload, and is exactly the selector the server reads. Empty means the dash's OWN local project
@@ -763,7 +772,8 @@ function render(state) {
 
   // RELEASE-READY handoff (spec 38 c3): present ONLY on a done run. The server ships
   // state.release_ready from the SAME authority `rigger status` prints (run branch, base,
-  // integrated-unit count, PR command); it is absent (undefined) for a run that is not done,
+  // integrated-unit count, PR command, and the open questions about the run's spec, which a run
+  // with no spec names none of); it is absent (undefined) for a run that is not done,
   // so the banner stays hidden - the loop stops at "ready to open a PR", it never merges.
   const rr = state.release_ready;
   const relEl = el("release");
@@ -773,7 +783,8 @@ function render(state) {
     relEl.innerHTML = '<b>Release-ready:</b> run branch <code>' + esc(rr.run_branch)
       + '</code> is ready to open a PR to <code>' + esc(rr.base) + '</code> ('
       + esc(String(n)) + ' unit' + (n === 1 ? '' : 's') + ' integrated)<br>'
-      + '<code class="pr">' + esc(rr.pr_command) + '</code>';
+      + '<code class="pr">' + esc(rr.pr_command) + '</code>'
+      + openQuestions(rr.open_questions);
   } else {
     relEl.hidden = true;
     relEl.innerHTML = "";

@@ -948,7 +948,8 @@ mod tests {
             let run = ledger::project(&events).unwrap();
             assert_eq!(run.done(), done, "{case}: done");
             assert_eq!(
-                run.release_ready("rigger-run", "origin/main").is_some(),
+                run.release_ready("rigger-run", "origin/main", || None)
+                    .is_some(),
                 release_ready,
                 "{case}: release-ready"
             );

@@ -116,17 +116,23 @@ pub const PRIME_DECISIONS_HEADER: &str = "# Rigger: recent decisions";
 /// FRAMING: the line under the decisions header when no decision shows.
 pub const PRIME_NONE_YET: &str = "(none yet)";
 
-/// FRAMING: `rigger prime`'s first line outside a run with an obligation open: their count in
-/// `{n}`, and in `{overdue}` [`PRIME_OBLIGATIONS_OVERDUE`] when an age bound is declared, else
+/// FRAMING: `rigger prime`'s first line outside a run with an obligation or a question open: the
+/// obligations' count in `{n}`, in `{overdue}` [`PRIME_OBLIGATIONS_OVERDUE`] when an age bound is
+/// declared, else nothing, and in `{questions}` [`PRIME_QUESTIONS`] when a question is open, else
 /// nothing.
-pub const PRIME_OBLIGATIONS: &str = "open obligations: {n}{overdue} - rigger owed lists them";
+pub const PRIME_OBLIGATIONS: &str =
+    "open obligations: {n}{overdue}{questions} - rigger owed lists them";
 
 /// FRAMING: the `{overdue}` of [`PRIME_OBLIGATIONS`] with an age bound declared, the count of the
 /// open obligations older than it in `{k}`.
 pub const PRIME_OBLIGATIONS_OVERDUE: &str = " ({k} overdue)";
 
+/// FRAMING: the `{questions}` of [`PRIME_OBLIGATIONS`] with a question about a spec open (spec
+/// 201), their count in `{q}`.
+pub const PRIME_QUESTIONS: &str = ", open questions: {q}";
+
 /// FRAMING: what `rigger owed` prints, and `rigger prime` prints first outside a run, when no
-/// obligation is open or no store exists.
+/// obligation and no question is open or no store exists.
 pub const NOTHING_OWED: &str = "nothing owed";
 
 /// FRAMING: `rigger owed`'s bound line with an age bound declared, in whole seconds in
@@ -146,10 +152,10 @@ pub const OWED_BOUND_UNREADABLE: &str =
 /// This crate's groups by surface, each named by its renderer and in render order: the
 /// discipline docs' grep-guard message, the two guards' deny reasons, `rigger guard-write`'s
 /// exit-2 prefix and refusals, `rigger hook stop`'s reason, `rigger prime`'s fixed texts, its
-/// count line ([`PRIME_OBLIGATIONS`] with the slot-filling [`PRIME_OBLIGATIONS_OVERDUE`], or
-/// [`NOTHING_OWED`]) ahead of its in-force line, the slot-filling [`PRIME_OPERATOR_FILES`]
-/// included, its seat line after it ([`PRIME_SEAT_IN_FORCE`] or [`PRIME_SEAT_UNREADABLE`]), and
-/// `rigger owed`'s [`NOTHING_OWED`] and its three bound lines.
+/// count line ([`PRIME_OBLIGATIONS`] with the slot-filling [`PRIME_OBLIGATIONS_OVERDUE`] and
+/// [`PRIME_QUESTIONS`], or [`NOTHING_OWED`]) ahead of its in-force line, the slot-filling
+/// [`PRIME_OPERATOR_FILES`] included, its seat line after it ([`PRIME_SEAT_IN_FORCE`] or
+/// [`PRIME_SEAT_UNREADABLE`]), and `rigger owed`'s [`NOTHING_OWED`] and its three bound lines.
 pub fn prompt_groups() -> &'static [Group] {
     rigger_domain::prompt_groups![
         "cli::docs_context" => [GREP_GUARD_MESSAGE],
@@ -168,6 +174,7 @@ pub fn prompt_groups() -> &'static [Group] {
         "prime::cmd_prime" => [
             PRIME_OBLIGATIONS,
             PRIME_OBLIGATIONS_OVERDUE,
+            PRIME_QUESTIONS,
             NOTHING_OWED,
             PRIME_IN_FORCE,
             PRIME_OPERATOR_FILES,

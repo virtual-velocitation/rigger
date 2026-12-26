@@ -1,5 +1,6 @@
 use super::*;
 
+use rigger::asked::AskedDriver;
 use rigger::driver::claude_code;
 use rigger::eventstore::TypeSelection;
 use rigger::held::HeldDriver;
@@ -1104,7 +1105,8 @@ fn reconcile_open_launches(
 }
 
 /// The standalone CLI path: ground, host the agents as headless `claude` sessions
-/// ([`claude_code::Driver`]) behind the [`HeldDriver`] that launches nothing while the run is
+/// ([`claude_code::Driver`]), each launch told the questions already asked about the run's spec
+/// ([`AskedDriver`]), behind the [`HeldDriver`] that launches nothing while the run is
 /// held, drive the DAG to integration with the supervisor [`beating`] and the hold controller
 /// ([`rigger::hold_controller::probe_an_owed_hold`] each [`HOLD_POLL_INTERVAL`]) [`ticking`] beside it, and reclaim a done
 /// run's scratch. The store is selected by flag and wrapped in the per-project namespace
@@ -1415,11 +1417,14 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
         hold_sink: Some(&folding),
         containment: session_containment(),
     };
+    // Inside the held-run decorator, so each launch it lets through, a hold's relaunch included,
+    // is told the questions asked by then.
+    let asked = AskedDriver::new(&driver, &folding);
     // The decorator records the errors it hands the conductor on the folding store the host
     // records results on, so the graph folds them as it folds the host's.
     // An adopting driver parks on an operator hold, so the hold stops it rather than keeping it
     // waiting with the step lock held.
-    let held = HeldDriver::new(&driver, &folding, &pause_a_hold_poll);
+    let held = HeldDriver::new(&asked, &folding, &pause_a_hold_poll);
     let held = if parsed.adopt.is_some() {
         held.parking_on_an_operator_hold()
     } else {
@@ -1555,12 +1560,17 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
     // the base PERSISTED on this run's RunStarted, so the end-of-run summary, `rigger status`,
     // and `rigger dash` all name the ONE base the run anchored on. A run started before base
     // persistence existed (or without a repo) carries none, so fall back to the base this
-    // start resolved.
-    let release_base = runscope::read::read_current_run(&store, conductor::STREAM)
-        .ok()
-        .and_then(|(events, _)| runscope::current_run_base(&events))
-        .unwrap_or(base);
-    print_run_state(&rs, deps.run_branch.as_deref(), &release_base);
+    // start resolved. The same read answers the open questions about the run's spec, from any run
+    // (spec 201); one that fails says so, since the handoff below then names none.
+    let read = read_back(
+        runscope::read::read_run(&store, conductor::STREAM),
+        &mut stderr_line,
+    );
+    let release_base = runscope::current_run_base(&read).unwrap_or(base);
+    let project = loc.repo_root();
+    print_run_state(&rs, deps.run_branch.as_deref(), &release_base, || {
+        rigger::questions::open_about_run(&read, Path::new(&project))
+    });
     if let Some(line) = halted_line(&rs) {
         println!("{line}");
     }
@@ -1937,7 +1947,7 @@ impl RunStartCritique<'_> {
             return Ok(());
         }
         let path = review::normalize_spec_path(self.root, spec);
-        let named = path.as_deref().unwrap_or(spec);
+        let named = review::spec_name(self.root, spec);
         let Some(critic) = rigger::wave::critic_of(self.workflow) else {
             rigger::whole_line::say(format_args!(
                 "{}: no spec critique for {named}: {}",
@@ -1952,7 +1962,7 @@ impl RunStartCritique<'_> {
         };
         match refusal {
             None => Ok(()),
-            Some(refusal) => Err(new_run_refusal(self.command, named, refusal).into()),
+            Some(refusal) => Err(new_run_refusal(self.command, &named, refusal).into()),
         }
     }
 
@@ -2489,7 +2499,27 @@ fn fold_recorded_result(
     }
 }
 
-fn print_run_state(rs: &RunState, run_branch: Option<&str>, base: &str) {
+/// The run as `read` answers it once the run has ended; for a read that failed, one line to `say`
+/// why the hand-over names no question, and no event, so nothing is said of them there.
+fn read_back(
+    read: Result<Vec<Event>, rigger::eventstore::Error>,
+    say: &mut dyn FnMut(&str),
+) -> Vec<Event> {
+    read.unwrap_or_else(|e| {
+        say(&format!(
+            "rigger run: the run could not be read back, so no open question about its spec is \
+             named: {e}"
+        ));
+        Vec::new()
+    })
+}
+
+fn print_run_state(
+    rs: &RunState,
+    run_branch: Option<&str>,
+    base: &str,
+    questions: impl FnOnce() -> Option<Vec<rigger::questions::Asked>>,
+) {
     println!("run state:");
     for (name, u) in &rs.units {
         println!("  {:<20} {}", name, u.status.as_str());
@@ -2500,11 +2530,12 @@ fn print_run_state(rs: &RunState, run_branch: Option<&str>, base: &str) {
         println!("incomplete: not every unit integrated");
     }
     // The ready-to-release handoff (spec 38, criterion 3): on a DONE run, surface the run
-    // branch, the release-target base, the integrated-unit count, and the exact PR command
-    // the human runs to open the release PR - the same one-authority render `rigger status`
-    // shows. The loop STOPS here: it surfaces the handoff, it never merges to the base. A run
-    // with no repository has no run branch (`None`), so it has nothing to hand over.
-    if let Some(rr) = run_branch.and_then(|branch| rs.release_ready(branch, base)) {
+    // branch, the release-target base, the integrated-unit count, the exact PR command
+    // the human runs to open the release PR, and the open `questions` about its spec - the same
+    // one-authority render `rigger status` shows. The loop STOPS here: it surfaces the handoff, it
+    // never merges to the base. A run with no repository has no run branch (`None`), so it has
+    // nothing to hand over.
+    if let Some(rr) = run_branch.and_then(|branch| rs.release_ready(branch, base, questions)) {
         for line in rr.lines() {
             println!("{line}");
         }
@@ -2522,6 +2553,34 @@ fn halted_line(rs: &RunState) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// THE END OF A RUN THAT CANNOT BE READ BACK says so and names no question: one line with the
+    /// read's error, and a read of which the hand-over says nothing of questions, never `none`. A
+    /// run read back is answered as it was read, with nothing said.
+    #[test]
+    fn the_end_of_a_run_that_cannot_be_read_back_says_so_and_names_no_question() {
+        let started = Event::new(
+            runscope::TYPE_RUN_STARTED,
+            br#"{"run":"r1","spec":"specs/x.md"}"#.to_vec(),
+        );
+        let failed = rigger::eventstore::Error::Backend("the disk is gone".to_string());
+        let why = format!(
+            "rigger run: the run could not be read back, so no open question about its spec is \
+             named: {failed}"
+        );
+        // (the read, the lines said, how many questions the hand-over names, `None` for nothing
+        // said of them)
+        let rows = [
+            (Ok(vec![started]), vec![], Some(0)),
+            (Err(failed), vec![why], None),
+        ];
+        for (read, lines, named) in rows {
+            let mut said = Vec::new();
+            let events = read_back(read, &mut |line| said.push(line.to_string()));
+            let open = rigger::questions::open_about_run(&events, Path::new("/project"));
+            assert_eq!((said, open.map(|open| open.len())), (lines, named));
+        }
+    }
 
     /// What `rigger result <args>` parses to: `Ok((id, text, is_error, supersede))`, or the
     /// error it refuses with.

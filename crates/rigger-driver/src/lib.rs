@@ -87,6 +87,10 @@ mod event_fixtures;
 mod prompt_surface_fixtures;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 #[allow(dead_code, unused_imports)]
+#[path = "../../../tests/common/fixtures/questions.rs"]
+mod questions_fixtures;
+#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
+#[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/spawn.rs"]
 mod spawn_fixtures;
 // The config and spawn fixtures the conductor fixtures name through `super::`.
@@ -99,5 +103,6 @@ use {
 mod test_support {
     pub use crate::conductor_fixtures::*;
     pub use crate::event_fixtures::*;
+    pub use crate::questions_fixtures::*;
     pub use crate::spawn_fixtures::*;
 }

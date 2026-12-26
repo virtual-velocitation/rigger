@@ -275,6 +275,7 @@ signals (escalated blockers, heartbeat staleness, dash\n                        
 liveness, reject-recurrence trend, frontier progress) plus\n                              \
 store integrity and a red CI check on the run branch's tip\n                              \
 (read with gh; a CI gh cannot read is noted on stderr),\n                              \
+and every open question about the run's spec,\n                              \
 printing one line per anomaly naming signal, subject,\n                              \
 and response. --once prints standing\n                              \
 anomalies and exits (cron/CI); default streams (poll every\n                              \
@@ -282,8 +283,21 @@ anomalies and exits (cron/CI); default streams (poll every\n                    
 with the driver dead\n  \
 rigger ground <query> [k]   print up to k (default 8) repo references the project's\n                              \
 configured grounder finds for <query>, as `file:line: text`\n  \
-rigger emit <type> <json>   append {{type, data:<json>}} to the event store and fold\n                              \
-it into the context graph (the CLI form of rigger_emit)\n  \
+rigger emit <type> <json>   append {type, data:<json>} to the event store and fold\n                              \
+it into the context graph (the CLI form of rigger_emit).\n                              \
+A question about a spec is a DecisionMade carrying\n                              \
+{\"id\": \"<id>\", \"summary\": \"<the doubt>\", \"by\": \"<you>\",\n                              \
+\"question\": {\"spec\": \"<path>\", \"quote\": \"<its words>\",\n                              \
+\"choices\": [{\"choice\": \"<a choice>\", \"leads_to\":\n                              \
+\"<what follows>\"}], \"recommends\": \"<a choice>\"}},\n                              \
+raised with or without a run and read back, with its\n                              \
+answers, by `rigger graph --show <id>`. You or the\n                              \
+orchestrator answer one, and no agent of a run does,\n                              \
+with a DecisionMade carrying {\"id\": \"<id>\",\n                              \
+\"by\": \"<you>\", \"answer\": {\"question\": \"<its id>\",\n                              \
+\"says\": \"<a choice or your own words>\"}}; an answer\n                              \
+with \"unknown\": true in place of `says` says \"I don't\n                              \
+know\" and settles nothing. `by` may be left out of both\n  \
 rigger gate <id>            ask the driver serving this run to run declared gate <id>\n                              \
 on this unit worktree's committed tree; it signs and\n                              \
 records the verdict and reuses a green one for that commit\n                              \
@@ -303,8 +317,10 @@ rigger peers [file ...]     print peer decisions, lessons, and findings from the
 context graph, scoped to the given files (the CLI form of\n                              \
 rigger_peers)\n  \
 rigger owed                 print each open obligation on the log, oldest first,\n                              \
-or `nothing owed`, then the age bound that marks\n                              \
-one overdue (defaults.obligation_age_bound in\n                              \
+then each open question about a spec, or\n                              \
+`nothing owed`, then the age bound that marks an\n                              \
+obligation overdue, never a question\n                              \
+(defaults.obligation_age_bound in\n                              \
 .rigger/workflow.yml); with no store, `nothing owed`\n                              \
 alone\n  \
 rigger reset --runs         drop every superseded / dead run's decisions and\n                              \
@@ -409,8 +425,9 @@ rigger docs --check         check every rendered output against a fresh render,\
 writing nothing: prints `fresh <path>` or `drifted <path>`\n                              \
 per output on disk; exits 1 when any drifted\n  \
 rigger prime [<spec>]       print what the hook runs: outside a run, first the count\n                              \
-of the open obligations, and of the overdue ones when an\n                              \
-age bound is declared; then the instructions in force,\n                              \
+of the open obligations, of the overdue ones when an\n                              \
+age bound is declared, and of the open questions about\n                              \
+a spec; then the instructions in force,\n                              \
 outside a run the seat .rigger/seat/ resolves to, and\n                              \
 the recent decisions. Given a spec path, also names\n                              \
 `rigger validate <spec>` (the pre-launch spec lint) as a\n                              \
@@ -559,6 +576,7 @@ mod prompt_surface_registry {
         ("STOP_HOOK_UNCOMMITTED", "FRAMING"),
         ("PRIME_OBLIGATIONS", "FRAMING"),
         ("PRIME_OBLIGATIONS_OVERDUE", "FRAMING"),
+        ("PRIME_QUESTIONS", "FRAMING"),
         ("PRIME_IN_FORCE", "FRAMING"),
         ("PRIME_OPERATOR_FILES", "FRAMING"),
         ("PRIME_SEAT_IN_FORCE", "FRAMING"),
@@ -600,9 +618,11 @@ mod owed_is_on_the_command_surface {
                 format!(
                     "  rigger owed                 print each open obligation on the log, oldest \
                      first,\n\
-                     \x20                             or `{NOTHING_OWED}`, then the age bound that \
-                     marks\n\
-                     \x20                             one overdue (defaults.obligation_age_bound in\n\
+                     \x20                             then each open question about a spec, or\n\
+                     \x20                             `{NOTHING_OWED}`, then the age bound that marks \
+                     an\n\
+                     \x20                             obligation overdue, never a question\n\
+                     \x20                             (defaults.obligation_age_bound in\n\
                      \x20                             .rigger/workflow.yml); with no store, \
                      `{NOTHING_OWED}`\n\
                      \x20                             alone\n"

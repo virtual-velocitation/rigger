@@ -18,8 +18,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::Value;
 
 use crate::agent::{
-    classify_failure, launch_interrupted, no_result_error, store_fault, AgentDriver, AgentFailure,
-    AgentResult, Disposition, Error, SpawnOpts, API_UNSTABLE, SPAWN_BOUND_TOOLS,
+    classify_failure, launch_interrupted, no_result_error, store_fault, task_of, AgentDriver,
+    AgentFailure, AgentResult, Disposition, Error, SpawnOpts, API_UNSTABLE, SPAWN_BOUND_TOOLS,
     SPAWN_PROGRESS_TOOL,
 };
 use crate::claude_auth::SessionHost;
@@ -319,9 +319,9 @@ impl Driver<'_> {
     /// [`Launch::ordinal`]; a failed read of the record starts nothing.
     ///
     /// A spawn naming a session to continue ([`SpawnOpts::resumed_from`]) is launched as a
-    /// resume of it and sent [`SpawnOpts::resume_task`]; the record carries that session as
-    /// both its id and its `resumed_from`. As on the cli host, a session that is gone falls
-    /// back to a fresh launch: a resume that yields no `system/init` closes `interrupted`
+    /// resume of it and sent what [`LaunchSession::task`] sends one; the record carries that
+    /// session as both its id and its `resumed_from`. As on the cli host, a session that is gone
+    /// falls back to a fresh launch: a resume that yields no `system/init` closes `interrupted`
     /// ([`Driver::read_stream`]) and the spawn launches again fresh, at the next ordinal, with
     /// the full task, unless its class or a run not proved unheld says to launch nothing
     /// ([`Driver::read_stream`]).
@@ -336,7 +336,7 @@ impl Driver<'_> {
         // the ONE session authority the cli host shares ([`LaunchSession`]).
         let session = LaunchSession::of(opts);
         let task = session.task(task, opts);
-        self.launch_as(session, agent, task, opts, store, None)
+        self.launch_as(session, agent, &task, opts, store, None)
     }
 
     /// [`Driver::launch`] as `session`, sending `task` as it stands, at `ordinal` when the caller
@@ -461,9 +461,10 @@ impl Driver<'_> {
     /// [`SpawnOpts::working_dir`], a fork of
     /// the session that launch's close names under a minted id, charged no attempt, sent the
     /// [`Driver::interruption_note`], then the [`SpawnOpts::relaunch_task`] unless what
-    /// [`LaunchSession::task`] sends already holds it, then that task, the
-    /// [`SpawnOpts::resume_task`] when that launch carried it: its record, its open record unless
-    /// it was lost, and the records its chain of sessions leads back through decide. Any other
+    /// [`LaunchSession::task`] sends already holds it, then that task: the
+    /// [`SpawnOpts::resume_task`] when that launch carried it (its record, its open record unless
+    /// it was lost, and the records its chain of sessions leads back through decide), then the
+    /// [`SpawnOpts::questions`]. Any other
     /// spawn runs as [`Driver::launch`] would launch it, [`LaunchSession::of`] its `opts`.
     fn first_launch(&self, prompt: &str, opts: &SpawnOpts) -> Result<FirstLaunch, Error> {
         let chain = progress_store::launch_records(self.progress_store, &opts.run_id, &opts.id)?;
@@ -474,7 +475,7 @@ impl Driver<'_> {
             .filter(|latest| latest.ended.as_deref() == Some(progress::ENDED_INTERRUPTED))
         else {
             let session = LaunchSession::of(opts);
-            let task = session.task(prompt, opts).to_string();
+            let task = session.task(prompt, opts);
             return Ok(FirstLaunch {
                 session,
                 task,
@@ -486,16 +487,8 @@ impl Driver<'_> {
         let session = LaunchSession::relaunch(launched, interrupted, &chain, opts);
         let carried = session.task(prompt, opts);
         let told = opts.relaunch_task.trim();
-        let told = (!told.is_empty() && !carried.contains(told)).then_some(told);
-        let task = [
-            Some(note.as_str()),
-            told,
-            Some(carried).filter(|t| !t.is_empty()),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join("\n\n");
+        let told = if carried.contains(told) { "" } else { told };
+        let task = task_of([&note, told, &carried]);
         Ok(FirstLaunch {
             session,
             task,

@@ -245,21 +245,46 @@ fn print_around_subgraph(g: &contextgraph::Graph, around: &str, unresolved: &[St
 /// omitted-line count), so a bounded body is never mistaken for the whole definition.
 const SHOW_MAX_BODY_LINES: u32 = 60;
 
-/// The decision, lesson or finding `id` names, read from the run store's log by its id alone
-/// ([`Sidecar::logged_site`], which keeps an obligation `rigger peers` leaves out), for an id the
-/// graph no longer holds: a `rigger reset --runs` prune drops a superseded run's records from the
-/// graph, and the log keeps every decision, lesson and finding. A project
-/// with no store yet holds no such record. The store is the one `site` resolves.
+/// The decision, lesson or finding `id` names, read from the run store's log by its id
+/// ([`Sidecar::logged_site`], which keeps an obligation, a question and an answer `rigger peers`
+/// leaves out),
+/// for an id the graph no longer holds: a `rigger reset --runs` prune drops a superseded run's
+/// records from the graph, and the log keeps every decision, lesson and finding. A project with no
+/// store yet holds no such record.
 fn logged_site(
     site: &Site,
     id: &str,
 ) -> Result<Option<contextgraph::EntitySite>, Box<dyn std::error::Error>> {
+    let logged = over_the_log(site, |store| {
+        Sidecar::logged_site(store, conductor::STREAM, id)
+    })?;
+    Ok(logged.flatten())
+}
+
+/// `located`, a node the graph holds, with the question about a spec its id raised or answered,
+/// when it did either, whole with every answer, read from the run store's log
+/// ([`Sidecar::stated_question`]).
+fn with_its_question(
+    site: &Site,
+    located: contextgraph::EntitySite,
+) -> Result<contextgraph::EntitySite, Box<dyn std::error::Error>> {
+    Sidecar::stated_question(located, |id| {
+        let raised = over_the_log(site, |store| {
+            Sidecar::records_stating(store, conductor::STREAM, id)
+        })?;
+        Ok(raised.unwrap_or_default())
+    })
+}
+
+/// What `read` answers over the run store `site` resolves, or `None` for a project with no store.
+fn over_the_log<R>(
+    site: &Site,
+    read: impl FnOnce(&dyn rigger::eventstore::EventStore) -> Result<R, rigger::eventstore::Error>,
+) -> Result<Option<R>, Box<dyn std::error::Error>> {
     let Some((loc, selection)) = store_if_any_in(site)? else {
         return Ok(None);
     };
-    over_the_run_store_at(&loc, &selection, |store| {
-        Ok(Sidecar::logged_site(store, conductor::STREAM, id)?)
-    })
+    over_the_run_store_at(&loc, &selection, |store| Ok(Some(read(store)?)))
 }
 
 /// `rigger graph --lookup <term>...`: the combined lookup, the same reply `rigger_graph`'s
@@ -302,7 +327,8 @@ fn cmd_graph_lookup(terms: &[String], tests: Tests) -> Res {
 ///
 /// - ONE match: prints the definition SITE (`file:line`), the entity's KIND and one-hop DEGREE, its
 ///   remaining `site_fields` entries one line each ([`print_entity_site`]; a node naming no file
-///   prints no site, no body and no note), and
+///   prints no site, no body and no note, and one that raised or answered a question about a spec
+///   prints that question whole with every answer, read from the log, [`with_its_question`]), and
 ///   the definition BODY read from the WORKING TREE at that location - line-numbered and bounded by
 ///   the extent the code store's own extraction derives ([`locate_definition_extent`]: a declared
 ///   extractor's `end_line`, else the grammar's own node boundary), clamped to a max window. A
@@ -316,10 +342,10 @@ fn cmd_graph_lookup(terms: &[String], tests: Tests) -> Res {
 /// - NONE: a not-found note (never an error), [`print_not_found`], the same not-found an
 ///   `--around` whose walk holds no node answers.
 ///
-/// It writes no record and no file of its own: it reads the projection and the working tree, and
-/// a declared extractor's answer through a session it closes, though its read, as every reader's,
-/// may advance the code store and memo a changed file's facts; deterministic for a given tree,
-/// graph and extractor.
+/// It writes no record and no file of its own: it reads the projection, the log for a record's id,
+/// and the working tree, and a declared extractor's answer through a session it closes, though its
+/// read, as every reader's, may advance the code store and memo a changed file's facts;
+/// deterministic for a given tree, graph, log and extractor.
 fn cmd_graph_show(entity: &str, tests: Tests) -> Res {
     let site = Site::here();
     let records = owning_graph_to_read(&site)?;
@@ -351,9 +377,10 @@ fn print_show(site: &Site, graph: &dyn ContextGraph, entity: &str) -> Res {
             None => print_not_found("show", entity, graph, hidden)?,
         },
         Located::Many(cands) => print_candidates("show", entity, &cands),
-        Located::One(site) => {
-            let stored_end = graph.definition_end(&site)?;
-            print_entity_site(&tree, &root, &site, stored_end);
+        Located::One(found) => {
+            let stored_end = graph.definition_end(&found)?;
+            let found = with_its_question(site, found)?;
+            print_entity_site(&tree, &root, &found, stored_end);
         }
     }
     Ok(())
@@ -903,9 +930,10 @@ pub(crate) fn cmd_emit(args: &[String]) -> Res {
     // the worker's own spawn id here, exactly as the cli emit callback and the spawn MCP server
     // stamp their emits, so the recording the conductor later reads already names its emitting
     // spawn and is correlated by identity, never a shared-stream position.
-    // Without the flag, the spawn id the host exported to its worker
+    // Without the flag, or with an empty one, the spawn id the host exported to its worker
     // ([`SPAWN_ENV`](rigger::driver::SPAWN_ENV)) stamps the emit, so an agent session's emit is
-    // attributed even when it never passes the flag; the operator's own shell exports none.
+    // attributed whatever it passes; the operator's own shell exports none, and an empty one
+    // attributes nothing.
     let mut spawn: Option<String> = None;
     let mut positional: Vec<&String> = Vec::new();
     let mut it = args.iter();
@@ -920,7 +948,9 @@ pub(crate) fn cmd_emit(args: &[String]) -> Res {
             positional.push(a);
         }
     }
-    let spawn = spawn.or_else(|| std::env::var(rigger::driver::SPAWN_ENV).ok());
+    let spawn = spawn
+        .filter(|spawn| !spawn.is_empty())
+        .or_else(|| std::env::var(rigger::driver::SPAWN_ENV).ok());
     let typ = positional
         .first()
         .ok_or("emit: expected a type: rigger emit [--spawn <id>] <type> '<json-object>'")?;

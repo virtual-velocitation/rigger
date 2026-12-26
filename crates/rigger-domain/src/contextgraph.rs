@@ -553,7 +553,7 @@ pub enum Located {
 }
 
 /// A single located node (spec 58; spec 119, SHOW IS ONE RENDERER): where it lives, how it sits in
-/// the graph and the attrs it carries, those built by [`entity_site`] alone, so every show surface
+/// the graph and the attrs it carries, which [`entity_site`] alone reads off a node, so every show surface
 /// prints the entries [`site_fields`] gives, the MCP `around` less its `summary`, and the CLI
 /// bounds the body it reads from the working tree. Only the adapter's site read fills its
 /// [`unresolved`](EntitySite::unresolved) leaves, and only the composed graph's
@@ -575,7 +575,9 @@ pub struct EntitySite {
     /// The node's degree: the count of live edges incident to it in the graph it was read from,
     /// so the reader knows how connected it is.
     pub degree: usize,
-    /// The node's attrs, whole; [`site_fields`] gives the closed list of them a surface prints.
+    /// The node's attrs, whole, and for a question or an answer to one [`ATTR_QUESTION`], which no
+    /// node holds and its by-id show adds; [`site_fields`] gives the closed list of them a surface
+    /// prints.
     pub attrs: BTreeMap<String, String>,
     /// A `file` node's unresolved reference leaves (spec 117, READERS), as
     /// [`Neighbors::unresolved`] answers them at its site read; empty for any other node and for a
@@ -612,11 +614,24 @@ pub fn capped<T>(items: &[T], cap: usize, sep: &str, text: impl Fn(&T) -> String
 
 /// The attrs [`site_fields`] gives after the site entries, in their order: the closed list a show
 /// surface prints (`title` and `doc` a knowledge node's, `by`, `unit` and `summary` a finding's,
-/// `partial` a degraded parse's; the MCP `around` drops `summary`); an attr outside it is never
-/// printed.
-const SITE_ATTRS: [&str; 8] = [
-    "name", "lang", "title", "doc", "by", "unit", "summary", "partial",
+/// [`ATTR_QUESTION`] a question's or an answer's, `partial` a degraded parse's; the MCP `around` drops
+/// `summary`); an attr outside it is never printed.
+const SITE_ATTRS: [&str; 9] = [
+    "name",
+    "lang",
+    "title",
+    "doc",
+    "by",
+    "unit",
+    "summary",
+    ATTR_QUESTION,
+    "partial",
 ];
+
+/// The attr a show surface puts a question about a spec under, whole with its answers
+/// ([`crate::questions::line`]), for the question's id and for an answer's: read from the log at the
+/// show, since the graph keeps no asker, no answerer and no time, so no node holds it.
+pub const ATTR_QUESTION: &str = "question";
 
 /// The [`EntitySite`] of `node` at `degree` (spec 119, SHOW IS ONE RENDERER): the ONE rule set
 /// every show surface applies to a node - its file by [`query::node_file`], its `line` attr parsed
@@ -2913,6 +2928,7 @@ mod site_renderer {
             KIND_CODE_ENTITY,
             &[
                 ("partial", "true"),
+                ("question", "q"),
                 ("summary", "s"),
                 ("unit", "u7"),
                 ("by", "lens"),
@@ -2939,6 +2955,7 @@ mod site_renderer {
                 ("by", json!("lens")),
                 ("unit", json!("u7")),
                 ("summary", json!("s")),
+                ("question", json!("q")),
                 ("partial", json!("true")),
             ]
         );

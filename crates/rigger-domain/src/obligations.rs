@@ -17,7 +17,7 @@ use serde::Deserialize;
 
 use crate::config::Defaults;
 use crate::contextgraph::{path_field, superseded, TYPE_DECISION_MADE};
-use crate::eventstore::Event;
+use crate::eventstore::{age_at, Event};
 use crate::prompt_surface::{
     debug_escaped, fill, OBLIGATION_LINE, OBLIGATION_OVERDUE, OBLIGATION_REFUSED_EMPTY,
     OBLIGATION_REFUSED_SHAPE, OBLIGATION_REFUSED_SPAWN,
@@ -89,7 +89,7 @@ pub fn open(events: &[Event], now: SystemTime) -> Vec<Obligation> {
                 id,
                 summary,
                 owed,
-                age: now.duration_since(since).unwrap_or_default(),
+                age: age_at(since, now),
             })
         })
         .collect()
@@ -246,6 +246,7 @@ mod tests {
     use super::*;
     use crate::contextgraph::TYPE_LESSON_LEARNED;
     use crate::run::TYPE_RUN_STARTED;
+    use crate::spawn::META_SPAWN;
     use crate::test_support::{an_owed, at, ev, open_obligation, owed_by};
     use serde_json::json;
 
@@ -381,6 +382,22 @@ mod tests {
         for (case, event, answer) in cases {
             assert_eq!(refuse_emit(&event, None), answer, "{case}");
         }
+    }
+
+    /// The writer rule judges a decision whose payload is an array by the view the fold reads it
+    /// with, so a spawn's restating an open obligation's id is refused by this step too, though the
+    /// emit guard takes no such payload.
+    #[test]
+    fn the_writer_rule_reads_an_array_payload_as_the_fold_does() {
+        let run = [opened("o-1", "s", "operator", 100)];
+        let event = decision(json!(["o-1", "done"]), 200).with_meta(META_SPAWN, "u1/implementer#0");
+        assert_eq!(
+            refuse_emit(&event, Some(&run)),
+            Err(fill(
+                OBLIGATION_REFUSED_SPAWN,
+                &[("type", TYPE_DECISION_MADE), ("id", "o-1"), ("field", "id")],
+            ))
+        );
     }
 
     /// The `now` every fold test folds at, in seconds past the epoch.

@@ -198,6 +198,38 @@ pub fn from_nanos(n: i64) -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_nanos(n.max(0) as u64)
 }
 
+/// The age at `now` of a record made at `since`: the time between them, zero for one recorded later
+/// than `now`.
+pub fn age_at(since: SystemTime, now: SystemTime) -> Duration {
+    now.duration_since(since).unwrap_or_default()
+}
+
+/// `t` as the UTC calendar time a person reads, to the second: `2026-12-24T16:05:09Z`. A time before
+/// the epoch reads as the epoch, as [`to_nanos`] stores one.
+pub fn utc(t: SystemTime) -> String {
+    let secs = t
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let (days, secs) = (secs / 86_400, secs % 86_400);
+    // Howard Hinnant's `civil_from_days`, for a day on or after the epoch: years start in March,
+    // so a leap day ends one, and an era is the calendar's 400-year cycle.
+    let shifted = days + 719_468;
+    let (era, day) = (shifted / 146_097, shifted % 146_097);
+    let year = (day - day / 1_460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let march_month = (5 * day + 2) / 153;
+    let day = day - (153 * march_month + 2) / 5 + 1;
+    let month = (march_month + 2) % 12 + 1;
+    let year = era * 400 + year + u64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        secs / 3_600,
+        secs / 60 % 60,
+        secs % 60
+    )
+}
+
 /// What an [`EventStore::append`] actually wrote: ONE entry per event the store was
 /// handed, in the order it was handed them. `Some(position)` is the global
 /// [`Position`] the store ISSUED for that event; `None` is an event the store
@@ -841,7 +873,9 @@ pub trait EventStore: Send + Sync {
 
     /// The events on `stream` of one of `types` whose data holds the record id `id`
     /// ([`record_id_of`]), in log (position) order: what a show surface reads a decision, lesson
-    /// or finding the graph no longer holds by. A backend answers from its own index of the
+    /// or finding the graph no longer holds by, and the emit guard the holders of a question's or
+    /// an answer's id and the question an answer names.
+    /// A backend answers from its own index of the
     /// record id where it keeps one, so the read costs the events holding the id and never the
     /// stream; one that keeps none reads `types` from its type index and hands back only the
     /// events holding the id.
@@ -946,6 +980,46 @@ pub fn record_read_by_types(
     let mut events = store.read_stream_typed(stream, 0, TypeSelection::Only(types))?;
     events.retain(|e| record_id_of(&e.data).as_deref() == Some(id));
     Ok(events)
+}
+
+#[cfg(test)]
+mod utc_tests {
+    use super::{utc, Duration, SystemTime};
+
+    /// Each side of a day, a month, a leap day, a century that is no leap year and the end of the
+    /// calendar's 400-year cycle reads as its own date, and a time before the epoch as the epoch.
+    #[test]
+    fn a_time_reads_as_its_utc_date_to_the_second() {
+        // (seconds since the epoch, the text)
+        let cases = [
+            (0, "1970-01-01T00:00:00Z"),
+            (59, "1970-01-01T00:00:59Z"),
+            (60, "1970-01-01T00:01:00Z"),
+            (3_600, "1970-01-01T01:00:00Z"),
+            (86_399, "1970-01-01T23:59:59Z"),
+            (86_400, "1970-01-02T00:00:00Z"),
+            (68_169_599, "1972-02-28T23:59:59Z"),
+            (68_169_600, "1972-02-29T00:00:00Z"),
+            (68_256_000, "1972-03-01T00:00:00Z"),
+            (951_782_400, "2000-02-29T00:00:00Z"),
+            (951_868_800, "2000-03-01T00:00:00Z"),
+            (978_307_199, "2000-12-31T23:59:59Z"),
+            (978_307_200, "2001-01-01T00:00:00Z"),
+            (1_798_128_309, "2026-12-24T16:05:09Z"),
+            (4_107_542_399, "2100-02-28T23:59:59Z"),
+            (4_107_542_400, "2100-03-01T00:00:00Z"),
+        ];
+        for (secs, text) in cases {
+            assert_eq!(
+                utc(SystemTime::UNIX_EPOCH + Duration::from_secs(secs)),
+                text
+            );
+        }
+        let fraction = SystemTime::UNIX_EPOCH + Duration::from_millis(1_999);
+        assert_eq!(utc(fraction), "1970-01-01T00:00:01Z");
+        let before = SystemTime::UNIX_EPOCH - Duration::from_secs(1);
+        assert_eq!(utc(before), "1970-01-01T00:00:00Z");
+    }
 }
 
 /// THE ONE MEANING OF AN ABSENCE ON A SINGLE-EVENT APPEND, tested where it is decided.

@@ -1,0 +1,1551 @@
+//! A question about a spec (spec 201): a `DecisionMade` carrying `question {spec, quote, choices,
+//! recommends}`, raised by an agent of a run or at the terminal, and an answer to one: a
+//! `DecisionMade` carrying `answer {question, says}`, or `answer {question, unknown: true}` for an
+//! "I don't know", recorded at the terminal alone. A question decides nothing, and an answer
+//! settles the one question it names. This module declares each record's shape once ([`Question`]
+//! and [`Answer`], each read by one parse), the tests that mark an event a question
+//! ([`is_question`]) or either record ([`asks_or_answers`]), the emit guard's question step
+//! ([`refuse_emit`]), whose refusals are the domain registry's `questions::refuse_emit` texts, the
+//! one fold of what was asked and answered ([`asked`], answering each [`Asked`] with who asked,
+//! when, on which piece, and its answers), which answer stands ([`Asked::standing`]), which
+//! questions are open ([`open`]), the one test of whether one is about a spec ([`is_about`]) and
+//! what is open about a run's ([`open_about_run`]), the one read of every question asked about a
+//! spec ([`read_about`]), the one renderer of a question with its answers ([`line`]), whose texts
+//! are the registry's `questions::line` group, with its forms for a list ([`one_line`]) and for the
+//! list of what is owed ([`owed_line`]), and what an agent started on a spec is told of the
+//! questions asked about it ([`told`]). It reads no clock, and is pure and compiles in the `core`
+//! lane but for those that read a store or a spec's path, as [`crate::review`] does.
+
+#[cfg(any(feature = "store", not(feature = "core")))]
+use std::path::Path;
+use std::time::SystemTime;
+
+use serde_json::Value;
+
+use crate::contextgraph::{superseded, TYPE_DECISION_MADE};
+use crate::eventstore::{age_at, utc, Event};
+#[cfg(any(feature = "store", not(feature = "core")))]
+use crate::eventstore::{Error as StoreError, EventStore};
+use crate::prompt_surface::{
+    debug_escaped, fill, ANSWER_LINE, ANSWER_PART_FORM, ANSWER_PART_ID, ANSWER_PART_QUESTION,
+    ANSWER_REFUSED_HELD, ANSWER_REFUSED_LACKS, ANSWER_REFUSED_NO_QUESTION, ANSWER_REFUSED_RULES,
+    ANSWER_REFUSED_SPAWN, ANSWER_REPLACED, ANSWER_UNKNOWN_LINE, QUESTIONS_ASKED,
+    QUESTIONS_ASKED_OPEN, QUESTIONS_ASKED_ROW, QUESTIONS_ASKED_STANDS, QUESTION_CHOICE,
+    QUESTION_LINE, QUESTION_NO_NAME, QUESTION_OWED_LINE, QUESTION_PIECE, QUESTION_REFUSED_ANSWERED,
+    QUESTION_REFUSED_HELD, QUESTION_REFUSED_LACKS, QUESTION_REFUSED_REPLACES,
+    QUESTION_REFUSED_RULES,
+};
+#[cfg(any(feature = "store", not(feature = "core")))]
+use crate::review::spec_name;
+use crate::run::{current_run_start, graph_node_id};
+use crate::spawn::{spawn_role, unit_of, META_SPAWN};
+
+/// What a question asks: the path of the spec it is about, the words of it the question quotes,
+/// both as given and compared with no file, the choices, and the one of them it recommends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Question {
+    pub spec: String,
+    pub quote: String,
+    pub choices: Vec<Choice>,
+    pub recommends: String,
+}
+
+/// One choice of a [`Question`] and what it leads to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Choice {
+    pub choice: String,
+    pub leads_to: String,
+}
+
+/// A question as [`asked`] folds it: its id, the summary and `question` its id was last stated with
+/// while no answer stood, how often it was `restated` until then, and who asked, on which piece and
+/// when, each read from the id's first record. A record a
+/// run's spawn stamped was asked by that spawn's role on its unit, whatever name it gives; any
+/// other was asked by the `by` it gives, or by [`QUESTION_NO_NAME`], on no piece. Its `answers` are
+/// every [`Answer`] recorded to it, in log order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asked {
+    pub id: String,
+    pub summary: String,
+    pub question: Question,
+    pub by: String,
+    pub piece: Option<String>,
+    pub at: SystemTime,
+    pub restated: u32,
+    pub answers: Vec<Answer>,
+}
+
+/// One answer to a question: its id, what it `says`, one of the question's choices or the
+/// answerer's own words as given, `None` for an "I don't know", who answered, the `by` it gives or
+/// [`QUESTION_NO_NAME`], and when.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Answer {
+    pub id: String,
+    pub says: Option<String>,
+    pub by: String,
+    pub at: SystemTime,
+}
+
+impl Asked {
+    /// THE ANSWER THAT STANDS: the latest that says something, which settles the question. An "I
+    /// don't know" settles nothing and replaces nothing, so with those alone, or none, it is
+    /// `None` and the question is open.
+    pub fn standing(&self) -> Option<&Answer> {
+        self.answers.iter().rfind(|answer| answer.says.is_some())
+    }
+}
+
+/// THE FOLD of what was asked and answered: every question `events` holds, settled ones included,
+/// once per id, in the order each id was first asked. `events` is any read holding every
+/// `DecisionMade` in log order. A question restated under its id takes the newest summary and
+/// `question` and keeps its first record's asker, piece and time, and its answers. Once an answer
+/// stands ([`Asked::standing`]) a restatement changes nothing, so the question reads with the words
+/// that answer was given to: the emit guard refuses one, and this passes over one that reached the
+/// log another way. A later record of that id without `question` drops nothing, and neither does
+/// one whose `supersedes` names it. An answer joins the question it names, when that was asked
+/// before it.
+pub fn asked(events: &[Event]) -> Vec<Asked> {
+    let mut asked: Vec<Asked> = Vec::new();
+    for (event, payload) in events.iter().filter_map(|e| Some((e, payload(e)?))) {
+        if let Some(next) = read_question(event, &payload) {
+            match asked.iter_mut().find(|first| first.id == next.id) {
+                Some(first) if first.standing().is_none() => {
+                    first.summary = next.summary;
+                    first.question = next.question;
+                    first.restated += 1;
+                }
+                Some(_) => {}
+                None => asked.push(next),
+            }
+        } else if let Some((question, answer)) = read_answer(event, &payload) {
+            if let Some(answered) = asked.iter_mut().find(|first| first.id == question) {
+                answered.answers.push(answer);
+            }
+        }
+    }
+    asked
+}
+
+/// The questions `events` leave open, as [`asked`] folds them: each with no answer that stands
+/// ([`Asked::standing`]).
+pub fn open(events: &[Event]) -> Vec<Asked> {
+    let mut open = asked(events);
+    open.retain(|asked| asked.standing().is_none());
+    open
+}
+
+/// Whether `asked` is about the spec at `spec`: both paths name one file of the project at `root`,
+/// however each is written ([`spec_name`]). A path outside `root` is compared as it was recorded.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub fn is_about(asked: &Asked, spec: &str, root: &Path) -> bool {
+    spec_name(root, &asked.question.spec) == spec_name(root, spec)
+}
+
+/// The [`open`] questions about the spec of `read`'s current run ([`is_about`]), whichever run
+/// asked them: `read` holds every run's decisions, as [`crate::run::read::read_run`]'s does.
+/// `None` for a run started with no spec, and with no run started, of which nothing is said.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub fn open_about_run(read: &[Event], root: &Path) -> Option<Vec<Asked>> {
+    let spec = crate::run::current_run_spec_path(read);
+    if spec.is_empty() {
+        return None;
+    }
+    Some(about(open(read), &spec, root))
+}
+
+/// Every question about the spec at `spec` ([`is_about`]), settled ones included, whichever run
+/// asked it, as `store`'s run stream holds them now: [`asked`] over one read of its decisions.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub fn read_about(
+    store: &dyn EventStore,
+    spec: &str,
+    root: &Path,
+) -> Result<Vec<Asked>, StoreError> {
+    let read = crate::run::read::read_decisions(store, crate::run::STREAM)?;
+    Ok(about(asked(&read), spec, root))
+}
+
+/// Those of `questions` about the spec at `spec` ([`is_about`]), in order.
+#[cfg(any(feature = "store", not(feature = "core")))]
+fn about(mut questions: Vec<Asked>, spec: &str, root: &Path) -> Vec<Asked> {
+    questions.retain(|asked| is_about(asked, spec, root));
+    questions
+}
+
+/// Whether `event` is a question: a `DecisionMade` with an id whose `question` holds every part.
+pub fn is_question(event: &Event) -> bool {
+    payload(event).is_some_and(|payload| read_question(event, &payload).is_some())
+}
+
+/// Whether `event` is a question ([`is_question`]) or an answer to one: a `DecisionMade` with an id
+/// whose `answer` is whole and which no run's spawn stamped.
+pub fn asks_or_answers(event: &Event) -> bool {
+    payload(event).is_some_and(|payload| {
+        read_question(event, &payload).is_some() || read_answer(event, &payload).is_some()
+    })
+}
+
+/// The one renderer of a question, through [`QUESTION_LINE`]: its id, who asked, [`QUESTION_PIECE`]
+/// when it was raised on a piece, when in UTC ([`utc`]), its spec, summary and quoted words, each
+/// choice as a numbered [`QUESTION_CHOICE`], the one it recommends, and each of its answers in the
+/// order recorded ([`answer_line`]). Its words and theirs print as given.
+pub fn line(asked: &Asked) -> String {
+    let piece = (asked.piece.as_deref()).map_or_else(String::new, |piece| {
+        fill(QUESTION_PIECE, &[("piece", piece)])
+    });
+    let choices = (asked.question.choices.iter().zip(1..))
+        .map(|(choice, n)| {
+            fill(
+                QUESTION_CHOICE,
+                &[
+                    ("n", &n.to_string()),
+                    ("choice", &choice.choice),
+                    ("leads_to", &choice.leads_to),
+                ],
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    let stands = asked.standing();
+    let answers: String = (asked.answers.iter())
+        .map(|answer| answer_line(answer, stands))
+        .collect();
+    fill(
+        QUESTION_LINE,
+        &[
+            ("id", &asked.id),
+            ("by", &asked.by),
+            ("piece", &piece),
+            ("at", &utc(asked.at)),
+            ("spec", &asked.question.spec),
+            ("summary", &asked.summary),
+            ("quote", &asked.question.quote),
+            ("choices", &choices),
+            ("recommends", &asked.question.recommends),
+            ("answers", &answers),
+        ],
+    )
+}
+
+/// `answer` on its question's [`line`], with who and when: an "I don't know" through
+/// [`ANSWER_UNKNOWN_LINE`], any other through [`ANSWER_LINE`], marked [`ANSWER_REPLACED`] when it is
+/// not the one that `stands`.
+fn answer_line(answer: &Answer, stands: Option<&Answer>) -> String {
+    let at = utc(answer.at);
+    let (id, by, at) = (("id", &*answer.id), ("by", &*answer.by), ("at", &*at));
+    let Some(says) = &answer.says else {
+        return fill(ANSWER_UNKNOWN_LINE, &[id, by, at]);
+    };
+    let replaced = if stands == Some(answer) {
+        ""
+    } else {
+        ANSWER_REPLACED
+    };
+    fill(
+        ANSWER_LINE,
+        &[id, by, at, ("says", says), ("replaced", replaced)],
+    )
+}
+
+/// [`line`] on one line ([`unbroken`]), for a list of questions.
+pub fn one_line(asked: &Asked) -> String {
+    unbroken(&line(asked))
+}
+
+/// `text` on one line: each control character, a line break or an escape a terminal acts on among
+/// them, and each of the two separators Unicode breaks a line at beside those, is a space.
+fn unbroken(text: &str) -> String {
+    let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    text.replace(breaks, " ")
+}
+
+/// What an agent started on a spec is told of the questions `asked` about it, through
+/// [`QUESTIONS_ASKED`]: a [`QUESTIONS_ASKED_ROW`] each, in the order they were asked, none left out
+/// for length and none joined to another. A row opens with the words of the answer that stands
+/// ([`Asked::standing`]) or with [`QUESTIONS_ASKED_OPEN`], and its [`one_line`] follows whole, so
+/// no word an asker wrote is where the block says what stands. Empty for none.
+pub fn told(asked: &[Asked]) -> String {
+    if asked.is_empty() {
+        return String::new();
+    }
+    let rows = asked.iter().map(|question| {
+        let says = question.standing().and_then(|answer| answer.says.as_ref());
+        let stands = says.map_or_else(
+            || QUESTIONS_ASKED_OPEN.to_string(),
+            |says| fill(QUESTIONS_ASKED_STANDS, &[("says", &unbroken(says))]),
+        );
+        fill(
+            QUESTIONS_ASKED_ROW,
+            &[("stands", &stands), ("question", &one_line(question))],
+        )
+    });
+    QUESTIONS_ASKED.to_string() + &rows.collect::<String>()
+}
+
+/// The line of an open question where what is owed is listed, through [`QUESTION_OWED_LINE`]: its
+/// age at `now` in whole seconds, 0 for one recorded later, then its [`one_line`].
+pub fn owed_line(asked: &Asked, now: SystemTime) -> String {
+    fill(
+        QUESTION_OWED_LINE,
+        &[
+            ("age", &age_at(asked.at, now).as_secs().to_string()),
+            ("question", &one_line(asked)),
+        ],
+    )
+}
+
+/// The emit guard's question step, which every emit surface runs through `check_emit`. It judges a
+/// `DecisionMade` carrying `question` ([`refuse_a_question`]) or `answer` ([`refuse_an_answer`]),
+/// one carrying both as a question, and passes every other record. `held` reads the decisions,
+/// lessons and findings the log holds under an id, and is called only for a record whose own shape
+/// passes. `run` is the one read of the run `check_emit` makes for a stamped emit, `None` for the
+/// operator's. `decisions` reads a log holding every `DecisionMade`, and is called only for a
+/// question the operator restates.
+pub fn refuse_emit(
+    event: &Event,
+    run: Option<&[Event]>,
+    held: impl Fn(&str) -> Result<Vec<Event>, String>,
+    decisions: impl Fn() -> Result<Vec<Event>, String>,
+) -> Result<(), String> {
+    let Some(payload) = payload(event) else {
+        return Ok(());
+    };
+    match (carried(&payload, "question"), carried(&payload, "answer")) {
+        (Some(question), _) => refuse_a_question(event, &payload, question, run, held, decisions),
+        (None, Some(answer)) => refuse_an_answer(event, &payload, answer, held),
+        (None, None) => Ok(()),
+    }
+}
+
+/// THE QUESTION RULE, for any writer: it refuses one with a blank id or lacking a part ([`parse`]),
+/// naming the first it lacks ([`QUESTION_REFUSED_LACKS`]); then one that also carries `answer`, or
+/// `governs`, `supersedes` or `owed`, through which it would read as a ruling
+/// ([`QUESTION_REFUSED_RULES`]); then one whose id a record that is no question holds, whichever run
+/// recorded it, since the two would read as one ([`QUESTION_REFUSED_HELD`]); then, given `run`, one
+/// whose id a question recorded before the run's start holds, since [`asked`] would restate that
+/// one ([`QUESTION_REFUSED_REPLACES`]), which the operator may do to any open question; then one
+/// restating a question an answer stands for, since that answer was given to the words the question
+/// has ([`QUESTION_REFUSED_ANSWERED`]).
+fn refuse_a_question(
+    event: &Event,
+    payload: &Value,
+    question: &Value,
+    run: Option<&[Event]>,
+    held: impl Fn(&str) -> Result<Vec<Event>, String>,
+    decisions: impl Fn() -> Result<Vec<Event>, String>,
+) -> Result<(), String> {
+    let shown = shown_id(event);
+    let refused =
+        |text: &str, slot: &str, value: &str| Err(fill(text, &[("id", &shown), (slot, value)]));
+    let Some(id) = said(payload, "id") else {
+        return refused(QUESTION_REFUSED_LACKS, "part", "id");
+    };
+    if let Err(part) = parse(question) {
+        return refused(QUESTION_REFUSED_LACKS, "part", &part);
+    }
+    let field = (carried(payload, "answer").map(|_| "answer")).or_else(|| ruling_key(payload));
+    if let Some(field) = field {
+        return refused(QUESTION_REFUSED_RULES, "field", field);
+    }
+    let holders = held(&id)?;
+    if let Some(holder) = holders.iter().find(|holder| !is_question(holder)) {
+        return refused(QUESTION_REFUSED_HELD, "type", &holder.type_);
+    }
+    let start = run.and_then(current_run_start);
+    if start.is_some_and(|start| holders.iter().any(|q| q.position < start.position)) {
+        return Err(fill(QUESTION_REFUSED_REPLACES, &[("id", &shown)]));
+    }
+    if holders.is_empty() {
+        return Ok(());
+    }
+    let asked = match run {
+        Some(events) => asked(events),
+        None => asked(&decisions()?),
+    };
+    if asked.iter().any(|q| q.id == id && q.standing().is_some()) {
+        return Err(fill(QUESTION_REFUSED_ANSWERED, &[("id", &shown)]));
+    }
+    Ok(())
+}
+
+/// THE ANSWER RULE: only the orchestrator or a person answers, so it refuses any answer a run's
+/// spawn stamped, whatever its shape and whatever name it gives ([`ANSWER_REFUSED_SPAWN`]); then
+/// one with a blank id or lacking a part ([`parse_answer`]), naming the first it lacks
+/// ([`ANSWER_REFUSED_LACKS`]); then one that also carries `governs`, `supersedes` or `owed`, through
+/// which it would settle more than its question ([`ANSWER_REFUSED_RULES`]); then one whose id any
+/// record holds, an earlier answer included ([`ANSWER_REFUSED_HELD`]); then one naming an id no
+/// question was raised under, a later ruling's under that id hiding none
+/// ([`ANSWER_REFUSED_NO_QUESTION`]).
+fn refuse_an_answer(
+    event: &Event,
+    payload: &Value,
+    answer: &Value,
+    held: impl Fn(&str) -> Result<Vec<Event>, String>,
+) -> Result<(), String> {
+    let shown = shown_id(event);
+    let refused =
+        |text: &str, slot: &str, value: &str| Err(fill(text, &[("id", &shown), (slot, value)]));
+    if stamp(event).is_some() {
+        return Err(fill(ANSWER_REFUSED_SPAWN, &[("id", &shown)]));
+    }
+    let Some(id) = said(payload, "id") else {
+        return refused(ANSWER_REFUSED_LACKS, "part", ANSWER_PART_ID);
+    };
+    let question = match parse_answer(answer) {
+        Ok((question, _)) => question,
+        Err(part) => return refused(ANSWER_REFUSED_LACKS, "part", part),
+    };
+    if let Some(field) = ruling_key(payload) {
+        return refused(ANSWER_REFUSED_RULES, "field", field);
+    }
+    if let Some(holder) = held(&id)?.first() {
+        return refused(ANSWER_REFUSED_HELD, "type", &holder.type_);
+    }
+    if !held(&question)?.iter().any(is_question) {
+        let question = debug_escaped(&question);
+        return refused(ANSWER_REFUSED_NO_QUESTION, "question", &question);
+    }
+    Ok(())
+}
+
+/// The first key of a ruling `payload` carries, of `governs`, `supersedes` and `owed`: one whose
+/// value is not null, an empty text, which names no decision ([`superseded`]), or an empty list.
+/// `resolves` is none of them: it closes a finding only beside a `governs` naming the spec
+/// ([`crate::review::open_findings`]), so alone it rules nothing.
+fn ruling_key(payload: &Value) -> Option<&'static str> {
+    let rules = |key: &&str| match carried(payload, key) {
+        None => false,
+        Some(Value::String(named)) => superseded(named).is_some(),
+        Some(Value::Array(named)) => !named.is_empty(),
+        Some(_) => true,
+    };
+    ["governs", "supersedes", "owed"].into_iter().find(rules)
+}
+
+/// The id `event` gives ([`graph_node_id`]) as a refusal shows it ([`debug_escaped`]), empty for one
+/// that is not text.
+fn shown_id(event: &Event) -> String {
+    debug_escaped(&graph_node_id(event).unwrap_or_default())
+}
+
+/// The one read of a `DecisionMade` of `payload` as a question: `None` for one that carries no
+/// `question`, has no id or lacks a part ([`parse`]).
+fn read_question(event: &Event, payload: &Value) -> Option<Asked> {
+    let spawn = stamp(event);
+    Some(Asked {
+        id: said(payload, "id")?,
+        summary: said(payload, "summary").unwrap_or_default(),
+        question: parse(carried(payload, "question")?).ok()?,
+        by: spawn.map_or_else(|| name(payload), |spawn| spawn_role(spawn).to_string()),
+        piece: spawn.and_then(unit_of).map(str::to_string),
+        at: event.recorded_at,
+        restated: 0,
+        answers: Vec::new(),
+    })
+}
+
+/// The one read of a `DecisionMade` of `payload` as an answer, beside the id of the question it
+/// names: `None` for one that carries no `answer`, has no id or lacks a part ([`parse_answer`]),
+/// and for one a run's spawn stamped, which the guard refuses and no reader takes should it reach
+/// the log another way.
+fn read_answer(event: &Event, payload: &Value) -> Option<(String, Answer)> {
+    if stamp(event).is_some() {
+        return None;
+    }
+    let (question, says) = parse_answer(carried(payload, "answer")?).ok()?;
+    let answer = Answer {
+        id: said(payload, "id")?,
+        says,
+        by: name(payload),
+        at: event.recorded_at,
+    };
+    Some((question, answer))
+}
+
+/// The payload of a `DecisionMade`; `None` for any other event, and one that does not decode.
+fn payload(event: &Event) -> Option<Value> {
+    (event.type_ == TYPE_DECISION_MADE)
+        .then(|| event.decode())
+        .flatten()
+}
+
+/// What `object` carries under `key`, a `null` read as an absent one.
+fn carried<'a>(object: &'a Value, key: &str) -> Option<&'a Value> {
+    object.get(key).filter(|value| !value.is_null())
+}
+
+/// The spawn stamped on `event`; `None` for an unstamped one, the terminal's.
+fn stamp(event: &Event) -> Option<&str> {
+    let spawn = event.meta.get(META_SPAWN)?;
+    (!spawn.is_empty()).then_some(spawn)
+}
+
+/// The name an unstamped record gives in its `by`, or [`QUESTION_NO_NAME`].
+fn name(payload: &Value) -> String {
+    said(payload, "by").unwrap_or_else(|| QUESTION_NO_NAME.to_string())
+}
+
+/// THE ANSWER'S SHAPE: the id of the question `answer` names, and what it says, `None` for an "I
+/// don't know"; or the first part it lacks: the question's id, then exactly one of `says`, text
+/// that is not blank, and `unknown`, which is `true`. `says` spelled as "I don't know", by its
+/// letters whatever their case, is one, since those words settle nothing.
+fn parse_answer(answer: &Value) -> Result<(String, Option<String>), &'static str> {
+    let question = said(answer, "question").ok_or(ANSWER_PART_QUESTION)?;
+    let says = match (carried(answer, "says"), carried(answer, "unknown")) {
+        (Some(_), None) => Some(said(answer, "says").ok_or(ANSWER_PART_FORM)?),
+        (None, Some(Value::Bool(true))) => None,
+        _ => return Err(ANSWER_PART_FORM),
+    };
+    let is_unknown = |says: &String| {
+        let letters = says.chars().filter(|c| c.is_alphabetic());
+        letters.flat_map(char::to_lowercase).eq("idontknow".chars())
+    };
+    Ok((question, says.filter(|says| !is_unknown(says))))
+}
+
+/// THE SHAPE: `question` as a [`Question`], or the first part it lacks, in the order spec, quote,
+/// choices, each choice's name and what it leads to, recommends. A part is lacking when it is
+/// absent, blank or not text, and `recommends` also when it is none of the choices. It reads each
+/// part by its key, so a question or a choice written as an array lacks every one.
+fn parse(question: &Value) -> Result<Question, String> {
+    let part = |key: &str| said(question, key).ok_or_else(|| key.to_string());
+    let (spec, quote) = (part("spec")?, part("quote")?);
+    let listed = question.get("choices").and_then(Value::as_array);
+    let choices = (listed.filter(|listed| !listed.is_empty()))
+        .ok_or("choices")?
+        .iter()
+        .enumerate()
+        .map(|(n, choice)| {
+            let part = |key: &str| said(choice, key).ok_or_else(|| format!("choices[{n}].{key}"));
+            Ok(Choice {
+                choice: part("choice")?,
+                leads_to: part("leads_to")?,
+            })
+        })
+        .collect::<Result<Vec<Choice>, String>>()?;
+    let recommends = part("recommends")?;
+    if !choices.iter().any(|choice| choice.choice == recommends) {
+        return Err("recommends".to_string());
+    }
+    Ok(Question {
+        spec,
+        quote,
+        choices,
+        recommends,
+    })
+}
+
+/// The text `object` holds under `key`, as given; `None` when it holds none, or only blanks.
+fn said(object: &Value, key: &str) -> Option<String> {
+    let text = object.get(key)?.as_str()?;
+    (!text.trim().is_empty()).then(|| text.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contextgraph::TYPE_LESSON_LEARNED;
+    use crate::run::TYPE_RUN_STARTED;
+    use crate::test_support::{
+        a_question, already_asked, an_owed, answer_held_id_rows, answer_rows, answering,
+        asking_about, at, broken_answer, claiming_an_answer, ev_at, ev_value, held_id_rows, named,
+        not_knowing, obligation, question_rows, raising, told_line, ANSWER_ID, AS_SPACES,
+        BREAKS_AND_CONTROLS, QUESTION_ID,
+    };
+    use serde_json::json;
+    use std::time::Duration;
+
+    /// [`a_question`] as [`asked`] reads it, about `spec`.
+    fn read_question(spec: &str) -> Question {
+        let choice = |choice: &str, leads_to: &str| Choice {
+            choice: choice.to_string(),
+            leads_to: leads_to.to_string(),
+        };
+        Question {
+            spec: spec.to_string(),
+            quote: "holds no work".to_string(),
+            choices: vec![
+                choice("wait", "the piece stops"),
+                choice("go on", "the piece lands"),
+            ],
+            recommends: "go on".to_string(),
+        }
+    }
+
+    /// A `DecisionMade` carrying `data` at log position `secs`, recorded `secs` after the epoch,
+    /// stamped by `spawn` when given.
+    fn recorded(data: Value, secs: u64, spawn: Option<&str>) -> Event {
+        let mut event = ev_at(secs, TYPE_DECISION_MADE, data);
+        event.recorded_at = at(secs);
+        match spawn {
+            Some(spawn) => event.with_meta(META_SPAWN, spawn),
+            None => event,
+        }
+    }
+
+    /// The guard's answer to `event` over the run read `run`, which holds every record of its id.
+    fn judged(event: &Event, run: Option<&[Event]>) -> Result<(), String> {
+        judged_over(event, run, run.unwrap_or_default())
+    }
+
+    /// The guard's answer to `event` over the run read `run` and a log holding `log`.
+    fn judged_over(event: &Event, run: Option<&[Event]>, log: &[Event]) -> Result<(), String> {
+        let held = |id: &str| {
+            let held = |e: &&Event| crate::run::graph_node_id(e).as_deref() == Some(id);
+            Ok(log.iter().filter(held).cloned().collect())
+        };
+        refuse_emit(event, run, held, || Ok(log.to_vec()))
+    }
+
+    /// A QUESTION TAKES THE ID OF NO OTHER RECORD: one under the id a decision, a lesson or a
+    /// finding holds is refused naming the holder's type, from the operator and from a run's spawn,
+    /// whether the holder was recorded in the run or before it, and also when a question holds that
+    /// id too.
+    #[test]
+    fn a_question_may_not_take_the_id_of_a_record_that_asks_none() {
+        let started = || ev_at(2, TYPE_RUN_STARTED, json!({"run": "r"}));
+        let owed = obligation("o-1", "rebuild");
+        let refusal = fill(
+            QUESTION_REFUSED_HELD,
+            &[("id", "o-1"), ("type", TYPE_DECISION_MADE)],
+        );
+        let an_obligation = (TYPE_DECISION_MADE, owed, Err(refusal));
+        for (type_, holder, answer) in held_id_rows().into_iter().chain([an_obligation]) {
+            let id = holder["id"].as_str().unwrap();
+            let question = |secs| recorded(raising(id, "wait?", &a_question()), secs, None);
+            let held = |secs| ev_at(secs, type_, holder.clone());
+            // (the case, the log)
+            let cases = [
+                ("before the run", vec![held(1), started()]),
+                ("in the run", vec![started(), held(3)]),
+                ("after a question", vec![started(), question(3), held(4)]),
+                ("before a question", vec![started(), held(3), question(4)]),
+            ];
+            for (case, log) in cases {
+                for run in [None, Some(&log[..])] {
+                    assert_eq!(
+                        judged_over(&question(9), run, &log),
+                        answer,
+                        "{id} {case}, by a spawn: {}",
+                        run.is_some()
+                    );
+                }
+            }
+        }
+    }
+
+    /// A question whose holders cannot be read is refused with the read's error; a decision, a
+    /// question lacking a part and one that rules read none.
+    #[test]
+    fn the_holders_are_read_for_a_whole_question_alone() {
+        let refusal =
+            |text: &str, slot: &str, value: &str| Err(fill(text, &[("id", "q-1"), (slot, value)]));
+        let rows = [
+            (
+                raising("q-1", "s", &a_question()),
+                Err("the read failed".to_string()),
+            ),
+            (json!({"id": "d-1"}), Ok(())),
+            (
+                json!({"id": "q-1", "question": {}}),
+                refusal(QUESTION_REFUSED_LACKS, "part", "spec"),
+            ),
+            (
+                json!({"id": "q-1", "question": a_question(), "governs": ["a.rs"]}),
+                refusal(QUESTION_REFUSED_RULES, "field", "governs"),
+            ),
+        ];
+        for (payload, answer) in rows {
+            let event = recorded(payload.clone(), 1, None);
+            let failed = || Err("the read failed".to_string());
+            assert_eq!(
+                refuse_emit(&event, None, |_| failed(), failed),
+                answer,
+                "{payload}"
+            );
+        }
+    }
+
+    /// THE EMIT GUARD answers each question row as the table says, stamped or not, and every row
+    /// it passes reads as a question, so none lands that a reader takes for a decision.
+    #[test]
+    fn the_guard_refuses_a_question_lacking_a_part_and_every_one_it_passes_is_a_question() {
+        for (case, payload, answer) in question_rows() {
+            for spawn in [None, Some("u1/implementer#0")] {
+                let event = recorded(payload.clone(), 1, spawn);
+                assert_eq!(judged(&event, None), answer, "{case}, by {spawn:?}");
+                if answer.is_ok() {
+                    assert!(is_question(&event), "{case}, by {spawn:?}");
+                }
+            }
+        }
+    }
+
+    /// The refusal's own words, for a question lacking a part, one that rules, one under another
+    /// record's id and one that would replace an earlier run's: the text an agent or a person
+    /// reads, whole.
+    #[test]
+    fn each_refusal_says_what_is_wrong_and_what_to_do() {
+        let run = [
+            recorded(raising("q-1", "s", &a_question()), 1, None),
+            recorded(json!({"id": "d-1", "summary": "s"}), 1, None),
+            ev_at(2, TYPE_RUN_STARTED, json!({"run": "r2"})),
+        ];
+        let lacking = json!({"id": "q\"1", "question": {"spec": "s.md"}});
+        let ruling = json!({"id": "q-1", "question": a_question(), "owed": an_owed()});
+        let taking = raising("d-1", "s", &a_question());
+        let replacing = raising("q-1", "s", &a_question());
+        // (the payload, the run read, the refusal)
+        let cases = [
+            (
+                lacking,
+                None,
+                "refusing to emit DecisionMade \"q\\\"1\": its question lacks `quote`. A question \
+                 has an `id` of its own and a `question` object of `spec`, the path of the spec \
+                 it is about; `quote`, the words it is about; `choices`, a list of at least one \
+                 object of `choice` and `leads_to`, what that choice leads to; and `recommends`, \
+                 the one of those choices it recommends, spelled as its `choice` is. Each is text \
+                 that is not blank.",
+            ),
+            (
+                ruling,
+                None,
+                "refusing to emit DecisionMade \"q-1\": it carries both `question` and `owed`, and \
+                 a question decides nothing. Raise the question without `owed`, and record a \
+                 decision under an id of its own.",
+            ),
+            (
+                taking,
+                Some(&run[..]),
+                "refusing to emit DecisionMade \"d-1\": a DecisionMade that asks no question holds \
+                 that id, and this question would read as that record. Pick a new id.",
+            ),
+            (
+                replacing,
+                Some(&run[..]),
+                "refusing to emit DecisionMade \"q-1\": a question raised before this run holds \
+                 that id, and this one would replace it. Pick a new id.",
+            ),
+        ];
+        for (payload, run, refusal) in cases {
+            assert_eq!(
+                judged(&recorded(payload, 9, None), run),
+                Err(refusal.to_string())
+            );
+        }
+    }
+
+    /// AN EARLIER RUN'S QUESTION IS NEVER REPLACED by a run's spawn: over the run read its emit is
+    /// judged by, an id a question recorded before the latest `RunStarted` holds is refused, and
+    /// an id held by this run's question or by none, or any question's id when no run has started,
+    /// passes. One answered since is refused as an earlier run's still.
+    #[test]
+    fn a_spawn_may_not_reuse_the_id_of_a_question_raised_before_its_run() {
+        let question = |secs| recorded(raising("q-1", "s", &a_question()), secs, None);
+        let started = |secs| ev_at(secs, TYPE_RUN_STARTED, json!({"run": format!("r{secs}")}));
+        let answered = recorded(answering("a-1", "q-1", "wait"), 3, None);
+        // (the case, the run read, whether the emit is refused)
+        let cases = [
+            ("no record", vec![], false),
+            ("no run started", vec![question(1)], false),
+            ("asked before the run", vec![question(1), started(2)], true),
+            ("asked in the run", vec![started(1), question(2)], false),
+            (
+                "asked between two runs' starts",
+                vec![started(1), question(2), started(3)],
+                true,
+            ),
+            (
+                "asked before the run and answered in it",
+                vec![question(1), started(2), answered],
+                true,
+            ),
+        ];
+        for (case, run, refused) in cases {
+            let emit = recorded(
+                raising("q-1", "again", &a_question()),
+                9,
+                Some("p/implementer#0"),
+            );
+            let answer = if refused {
+                Err(fill(QUESTION_REFUSED_REPLACES, &[("id", "q-1")]))
+            } else {
+                Ok(())
+            };
+            assert_eq!(judged(&emit, Some(&run)), answer, "{case}");
+        }
+        let other = recorded(raising("q-2", "s", &a_question()), 9, None);
+        assert_eq!(judged(&other, Some(&[question(1), started(2)])), Ok(()));
+    }
+
+    /// Only a `DecisionMade` whose `question` is whole is a question, and the guard's question step
+    /// judges nothing else.
+    #[test]
+    fn only_a_decision_carrying_a_whole_question_is_a_question() {
+        let whole = || raising("q-1", "s", &a_question());
+        // (the case, the event, whether it is a question)
+        let cases = [
+            ("a question", ev_value(TYPE_DECISION_MADE, whole()), true),
+            (
+                "a decision with no question",
+                ev_value(TYPE_DECISION_MADE, json!({"id": "d"})),
+                false,
+            ),
+            (
+                "a question of null",
+                ev_value(TYPE_DECISION_MADE, json!({"id": "d", "question": null})),
+                false,
+            ),
+            (
+                "a payload that is an array",
+                ev_value(TYPE_DECISION_MADE, json!(["d", "s"])),
+                false,
+            ),
+            (
+                "a lesson carrying a question",
+                ev_value(TYPE_LESSON_LEARNED, whole()),
+                false,
+            ),
+        ];
+        for (case, event, is) in cases {
+            assert_eq!(is_question(&event), is, "{case}");
+            assert_eq!(judged(&event, None), Ok(()), "{case}");
+        }
+        let partial = json!({"id": "q", "question": {"spec": "s.md"}});
+        assert!(!is_question(&ev_value(TYPE_DECISION_MADE, partial)));
+        let unnamed = json!({"question": a_question()});
+        assert!(!is_question(&ev_value(TYPE_DECISION_MADE, unnamed)));
+    }
+
+    /// WHO ASKED, AND ON WHICH PIECE: the stamp's role and unit, whatever `by` the record gives;
+    /// with no stamp, or an empty one, the `by` it gives, and `no name given` for one that gives
+    /// none, a blank one or one that is not text.
+    #[test]
+    fn a_question_reads_who_asked_it_and_on_which_piece() {
+        // (the stamp, the `by`, who asked, the piece)
+        let cases = [
+            (
+                Some("u1/implementer#2"),
+                json!("byran"),
+                "implementer",
+                Some("u1"),
+            ),
+            (
+                Some("u1/lens:sdet#0~retry1"),
+                Value::Null,
+                "lens:sdet",
+                Some("u1"),
+            ),
+            (Some("plan/replan#1"), Value::Null, "replan", Some("plan")),
+            (Some("s-1"), Value::Null, "s-1", None),
+            (Some(""), json!("byran"), "byran", None),
+            (None, json!("byran"), "byran", None),
+            (None, json!("  "), "no name given", None),
+            (None, json!(7), "no name given", None),
+            (None, Value::Null, "no name given", None),
+        ];
+        for (stamp, by, who, piece) in cases {
+            let mut data = raising("q-1", "s", &a_question());
+            data["by"] = by.clone();
+            assert_eq!(
+                asked(&[recorded(data, 7, stamp)]),
+                [Asked {
+                    id: "q-1".to_string(),
+                    summary: "s".to_string(),
+                    question: read_question("specs/x.md"),
+                    by: who.to_string(),
+                    piece: piece.map(str::to_string),
+                    at: at(7),
+                    restated: 0,
+                    answers: vec![],
+                }],
+                "stamped {stamp:?}, by {by}"
+            );
+        }
+    }
+
+    /// THE FOLD over a log: each id once, in the order it was first asked, a restated one with its
+    /// newest words and its first asker and time, and one a later record restates without
+    /// `question`, or names in `supersedes`, still asked.
+    #[test]
+    fn the_fold_keeps_every_question_and_restates_one_in_place() {
+        let about = |spec: &str| {
+            let mut question = a_question();
+            question["spec"] = json!(spec);
+            question
+        };
+        let events = [
+            recorded(
+                raising("q-1", "first", &about("a.md")),
+                1,
+                Some("u1/implementer#0"),
+            ),
+            recorded(raising("q-2", "other", &about("b.md")), 2, None),
+            ev_at(3, TYPE_RUN_STARTED, json!({"run": "r2"})),
+            recorded(raising("q-1", "newer", &about("c.md")), 4, None),
+            recorded(json!({"id": "q-2", "summary": "a decision"}), 5, None),
+            recorded(json!({"id": "d-1", "supersedes": "q-1"}), 6, None),
+            recorded(json!({"id": "q-3", "question": {"spec": "d.md"}}), 7, None),
+        ];
+        let read =
+            |id: &str, summary: &str, spec: &str, by: &str, piece: Option<&str>, secs, restated| {
+                Asked {
+                    id: id.to_string(),
+                    summary: summary.to_string(),
+                    question: read_question(spec),
+                    by: by.to_string(),
+                    piece: piece.map(str::to_string),
+                    at: at(secs),
+                    restated,
+                    answers: vec![],
+                }
+            };
+        assert_eq!(
+            asked(&events),
+            [
+                read("q-1", "newer", "c.md", "implementer", Some("u1"), 1, 1),
+                read("q-2", "other", "b.md", "no name given", None, 2, 0),
+            ]
+        );
+    }
+
+    /// A log whose question [`QUESTION_ID`] was asked at second 1, then `answers`, each `(its
+    /// payload, the spawn stamped on it)`, a second apart from second 2.
+    fn answered_log(answers: &[(Value, Option<&str>)]) -> Vec<Event> {
+        let asked = recorded(raising(QUESTION_ID, "wait?", &a_question()), 1, None);
+        let later = (answers.iter().zip(2..))
+            .map(|((answer, spawn), secs)| recorded(answer.clone(), secs, *spawn));
+        std::iter::once(asked).chain(later).collect()
+    }
+
+    /// WHICH ANSWER STANDS: the latest that says something settles its question, whether its words
+    /// are a choice or the answerer's own, and settles no other; an "I don't know" is kept with
+    /// who said it and when, settles nothing and replaces nothing; and a record that reached the
+    /// log stamped by a run's spawn, that is no whole answer, or that answers before its question
+    /// was asked, is no answer. A question restated once answered, past the guard, stays settled
+    /// and keeps the words its answer was given to.
+    #[test]
+    fn the_latest_answer_that_says_something_stands_and_an_unknown_settles_nothing() {
+        let says = |id: &str, words: &str| (answering(id, QUESTION_ID, words), None);
+        let unknown = |id: &str| (not_knowing(id, QUESTION_ID), None);
+        let by = |(payload, spawn): (Value, Option<&'static str>), name: &str| {
+            (named(payload, name), spawn)
+        };
+        let answer = |id: &str, says: Option<&str>, by: &str, secs| Answer {
+            id: id.to_string(),
+            says: says.map(str::to_string),
+            by: by.to_string(),
+            at: at(secs),
+        };
+        let nameless = "no name given";
+        let restated = (raising(QUESTION_ID, "wait longer?", &a_question()), None);
+        // (the case, the records after the question, its answers, the id of the one that stands)
+        type Row<'a> = (
+            &'a str,
+            Vec<(Value, Option<&'a str>)>,
+            Vec<Answer>,
+            Option<&'a str>,
+        );
+        let rows: Vec<Row> = vec![
+            ("no answer", vec![], vec![], None),
+            (
+                "a choice, by a name",
+                vec![by(says("a-1", "go on"), "byran")],
+                vec![answer("a-1", Some("go on"), "byran", 2)],
+                Some("a-1"),
+            ),
+            (
+                "the answerer's own words, by a blank name",
+                vec![by(says("a-1", "neither"), " ")],
+                vec![answer("a-1", Some("neither"), nameless, 2)],
+                Some("a-1"),
+            ),
+            (
+                "a later answer",
+                vec![says("a-1", "wait"), by(says("a-2", "go on"), "byran")],
+                vec![
+                    answer("a-1", Some("wait"), nameless, 2),
+                    answer("a-2", Some("go on"), "byran", 3),
+                ],
+                Some("a-2"),
+            ),
+            (
+                "an I don't know",
+                vec![by(unknown("a-1"), "byran")],
+                vec![answer("a-1", None, "byran", 2)],
+                None,
+            ),
+            (
+                "those words said",
+                vec![
+                    says("a-1", "I don't know"),
+                    says("a-2", " i don\u{2019}t KNOW. "),
+                ],
+                vec![
+                    answer("a-1", None, nameless, 2),
+                    answer("a-2", None, nameless, 3),
+                ],
+                None,
+            ),
+            (
+                "words that only hold those",
+                vec![says("a-1", "I don't know, so wait")],
+                vec![answer("a-1", Some("I don't know, so wait"), nameless, 2)],
+                Some("a-1"),
+            ),
+            (
+                "an I don't know after an answer",
+                vec![says("a-1", "wait"), unknown("a-2")],
+                vec![
+                    answer("a-1", Some("wait"), nameless, 2),
+                    answer("a-2", None, nameless, 3),
+                ],
+                Some("a-1"),
+            ),
+            (
+                "an answer after an I don't know",
+                vec![unknown("a-1"), says("a-2", "wait")],
+                vec![
+                    answer("a-1", None, nameless, 2),
+                    answer("a-2", Some("wait"), nameless, 3),
+                ],
+                Some("a-2"),
+            ),
+            (
+                "an answer to another question",
+                vec![
+                    (raising("q-2", "s", &a_question()), None),
+                    (answering("a-1", "q-2", "wait"), None),
+                ],
+                vec![],
+                None,
+            ),
+            (
+                "a question restated once answered, past the guard",
+                vec![says("a-1", "wait"), restated],
+                vec![answer("a-1", Some("wait"), nameless, 2)],
+                Some("a-1"),
+            ),
+            (
+                "a stamped answer, one of no form, and a decision that supersedes the question",
+                vec![
+                    (
+                        answering("a-1", QUESTION_ID, "wait"),
+                        Some("u1/implementer#0"),
+                    ),
+                    (
+                        json!({"id": "a-2", "answer": {"question": QUESTION_ID}}),
+                        None,
+                    ),
+                    (json!({"id": "d-1", "supersedes": QUESTION_ID}), None),
+                ],
+                vec![],
+                None,
+            ),
+        ];
+        for (case, later, answers, stands) in rows {
+            let log = answered_log(&later);
+            let read = asked(&log);
+            let question = read.iter().find(|q| q.id == QUESTION_ID).expect("asked");
+            assert_eq!(question.answers, answers, "{case}");
+            assert_eq!(question.summary, "wait?", "{case}");
+            assert_eq!(question.standing().map(|a| a.id.as_str()), stands, "{case}");
+            let is_open = open(&log).iter().any(|q| q.id == QUESTION_ID);
+            assert_eq!(is_open, stands.is_none(), "{case}: whether it is open");
+        }
+        let printed = ANSWER_UNKNOWN_LINE
+            .split('"')
+            .nth(1)
+            .expect("the words said");
+        let said = answered_log(&[says("a-1", printed)]);
+        assert_eq!(asked(&said)[0].standing(), None, "the words a line prints");
+        let mut early = answered_log(&[says("a-1", "wait")]);
+        early.reverse();
+        assert_eq!(asked(&early)[0].answers, [], "answered before it was asked");
+    }
+
+    /// SETTLED ALONE: an answer to one question leaves every other open, in the order they were
+    /// asked.
+    #[test]
+    fn an_answer_settles_the_question_it_names_and_no_other() {
+        let ask = |id: &str, secs| recorded(raising(id, "s", &a_question()), secs, None);
+        let mut log = vec![ask("q-1", 1), ask("q-2", 2), ask("q-3", 3)];
+        log.push(recorded(answering("a-1", "q-2", "wait"), 4, None));
+        let ids = |questions: Vec<Asked>| questions.into_iter().map(|q| q.id).collect::<Vec<_>>();
+        assert_eq!(ids(open(&log)), ["q-1", "q-3"]);
+        assert_eq!(ids(asked(&log)), ["q-1", "q-2", "q-3"]);
+    }
+
+    /// THE EMIT GUARD answers the operator each answer row as the table says, over a log holding
+    /// the question it names, a row refusable two ways with the first of them, and every row it
+    /// passes reads as an answer, so none lands that a reader takes for a decision. A run's spawn's row is refused whatever it holds and whatever
+    /// name it gives, and a row that reached the log so stamped reads as no answer.
+    #[test]
+    fn the_guard_takes_a_whole_answer_from_the_operator_alone() {
+        let log = answered_log(&[]);
+        for (case, payload, answer) in answer_rows() {
+            let id = debug_escaped(payload["id"].as_str().unwrap());
+            let event = recorded(payload.clone(), 9, None);
+            assert_eq!(judged_over(&event, None, &log), answer, "{case}");
+            assert!(answer.is_err() || asks_or_answers(&event), "{case}");
+            let stamped = recorded(named(payload, "byran"), 9, Some("u1/implementer#0"));
+            assert_eq!(
+                judged_over(&stamped, Some(&log), &log),
+                Err(fill(ANSWER_REFUSED_SPAWN, &[("id", &id)])),
+                "{case}, by a spawn"
+            );
+            assert!(!asks_or_answers(&stamped), "{case}, by a spawn");
+        }
+    }
+
+    /// AN ANSWER HAS AN ID OF ITS OWN: one under the id a decision, a lesson, a finding, its own
+    /// question or an earlier answer holds is refused naming the holder's type. It answers a
+    /// question whose id a later ruling holds too, and no record that asks none.
+    #[test]
+    fn an_answer_takes_no_held_id_and_names_a_record_that_asks() {
+        let mut log = answered_log(&[(answering("a-1", QUESTION_ID, "wait"), None)]);
+        log.push(recorded(
+            json!({"id": QUESTION_ID, "summary": "ruled"}),
+            5,
+            None,
+        ));
+        let answer_to = |id: &str, question: &str| {
+            judged_over(
+                &recorded(answering(id, question, "go on"), 9, None),
+                None,
+                &log,
+            )
+        };
+        let held = |id: &str| {
+            Err(fill(
+                ANSWER_REFUSED_HELD,
+                &[("id", id), ("type", TYPE_DECISION_MADE)],
+            ))
+        };
+        assert_eq!(answer_to("a-1", QUESTION_ID), held("a-1"));
+        assert_eq!(answer_to(QUESTION_ID, QUESTION_ID), held(QUESTION_ID));
+        assert_eq!(answer_to(ANSWER_ID, QUESTION_ID), Ok(()));
+        assert_eq!(
+            answer_to(ANSWER_ID, "a-1"),
+            Err(fill(
+                ANSWER_REFUSED_NO_QUESTION,
+                &[("id", ANSWER_ID), ("question", "a-1")]
+            )),
+            "an answer asks nothing"
+        );
+        for (type_, holder, refusal) in answer_held_id_rows() {
+            let id = holder["id"].as_str().unwrap();
+            let log = [&log[..], &[ev_at(6, type_, holder.clone())]].concat();
+            let answer = recorded(answering(id, QUESTION_ID, "go on"), 9, None);
+            assert_eq!(judged_over(&answer, None, &log), refusal, "{id}");
+        }
+    }
+
+    /// THE WORDS AN ANSWER WAS GIVEN TO ARE FIXED: a question restated under its id is refused, from
+    /// the operator and from a spawn of the run that asked it, once an answer that says something
+    /// stands for it, an "I don't know" said since included, and one that reached the log another
+    /// way changes no word of it. One with no answer, only an "I don't know", or an answer to
+    /// another question alone is restated.
+    #[test]
+    fn a_question_is_restated_until_an_answer_stands_and_never_after() {
+        let refusal = "refusing to emit DecisionMade \"q-x\": the question that holds that id is \
+                       answered, and its answer was given to the words it has. Raise this question \
+                       under a new id.";
+        let says = || (answering("a-1", QUESTION_ID, "wait"), None);
+        let unknown = |id: &str| (not_knowing(id, QUESTION_ID), None);
+        // (the case, the records after the question, whether an answer stands)
+        let rows = [
+            ("no answer", vec![], false),
+            ("an I don't know", vec![unknown("a-1")], false),
+            (
+                "an answer to another question",
+                vec![
+                    (raising("q-2", "s", &a_question()), None),
+                    (answering("a-1", "q-2", "wait"), None),
+                ],
+                false,
+            ),
+            ("an answer", vec![says()], true),
+            (
+                "an answer, then an I don't know",
+                vec![says(), unknown("a-2")],
+                true,
+            ),
+        ];
+        let mut reworded = a_question();
+        reworded["quote"] = json!("other words");
+        let restated = |spawn| recorded(raising(QUESTION_ID, "stop?", &reworded), 9, spawn);
+        for (case, later, settled) in rows {
+            let started = ev_at(0, TYPE_RUN_STARTED, json!({"run": "r"}));
+            let mut log = vec![started];
+            log.extend(answered_log(&later));
+            let expected = if settled {
+                Err(refusal.to_string())
+            } else {
+                Ok(())
+            };
+            let by_spawn = restated(Some("u1/implementer#0"));
+            assert_eq!(judged_over(&restated(None), None, &log), expected, "{case}");
+            assert_eq!(
+                judged_over(&by_spawn, Some(&log), &log),
+                expected,
+                "{case}, by a spawn"
+            );
+            log.push(by_spawn);
+            let read = &asked(&log)[0];
+            let words = (read.summary.as_str(), read.question.quote.as_str());
+            let expected = if settled {
+                ("wait?", "holds no work")
+            } else {
+                ("stop?", "other words")
+            };
+            assert_eq!(words, expected, "{case}, once on the log");
+        }
+    }
+
+    /// The log's decisions are read for a question the operator restates alone: none for one under
+    /// an id of its own, and a spawn's restatement is judged over the read of the run it came with.
+    #[test]
+    fn the_decisions_are_read_only_for_the_operators_restatement() {
+        let log = answered_log(&[]);
+        let judged = |id: &str, run: Option<&[Event]>| {
+            let held = |id: &str| Ok(log.iter().filter(|_| id == QUESTION_ID).cloned().collect());
+            let event = recorded(raising(id, "s", &a_question()), 9, None);
+            refuse_emit(&event, run, held, || Err("read the decisions".to_string()))
+        };
+        assert_eq!(judged("q-new", None), Ok(()));
+        assert_eq!(judged(QUESTION_ID, Some(&log)), Ok(()));
+        assert_eq!(
+            judged(QUESTION_ID, None),
+            Err("read the decisions".to_string())
+        );
+    }
+
+    /// The refusal's own words for each answer the guard refuses: the text a person or an agent
+    /// reads, whole.
+    #[test]
+    fn each_refused_answer_says_what_is_wrong_and_what_to_do() {
+        let log = answered_log(&[(json!({"id": "d-1", "summary": "s"}), None)]);
+        // (the payload, the spawn stamped on it, the refusal)
+        let cases = [
+            (
+                answering("a\"1", QUESTION_ID, "go on"),
+                Some("u1/implementer#0"),
+                "refusing to emit DecisionMade \"a\\\"1\": a run's spawn wrote it, and only the \
+                 orchestrator or a person answers a question about a spec, at the terminal, \
+                 whatever name the record gives. Record what you decided without `answer`.",
+            ),
+            (
+                json!({"id": "a-1", "answer": {"question": QUESTION_ID}}),
+                None,
+                "refusing to emit DecisionMade \"a-1\": its answer lacks exactly one of `says` and \
+                 `unknown`. An answer has an `id` of its own and an `answer` object of `question`, \
+                 the id of the question it answers, and exactly one of `says`, one of that \
+                 question's choices or words of your own, and `unknown`: true, an \"I don't know\" \
+                 that settles nothing.",
+            ),
+            (
+                json!({"id": "a-1", "owed": an_owed(),
+                       "answer": {"question": QUESTION_ID, "says": "go on"}}),
+                None,
+                "refusing to emit DecisionMade \"a-1\": it carries both `answer` and `owed`, and an \
+                 answer settles the question it names and nothing else. Answer without `owed`, and \
+                 record a decision under an id of its own.",
+            ),
+            (
+                answering("d-1", QUESTION_ID, "go on"),
+                None,
+                "refusing to emit DecisionMade \"d-1\": a DecisionMade holds that id, and an answer \
+                 has an id of its own. Pick a new id; a later answer to a question replaces an \
+                 earlier one whatever their ids.",
+            ),
+            (
+                answering("a-1", "q\"2", "go on"),
+                None,
+                "refusing to emit DecisionMade \"a-1\": it answers \"q\\\"2\", and no question on \
+                 the log has that id. `rigger owed` lists each open question with its id.",
+            ),
+        ];
+        for (payload, spawn, refusal) in cases {
+            assert_eq!(
+                judged_over(&recorded(payload, 9, spawn), None, &log),
+                Err(refusal.to_string())
+            );
+        }
+    }
+
+    /// A QUESTION READS WITH ITS ANSWERS, after its own words and in the order they were
+    /// recorded, each with its id, who and when: the one that stands, each earlier one marked
+    /// replaced, and each "I don't know" as said and settling nothing, all on one line in a list.
+    #[test]
+    fn a_question_renders_each_answer_with_who_when_and_whether_it_was_replaced() {
+        let says = |id: &str, words: &str| (answering(id, QUESTION_ID, words), None);
+        let sam = |id: &str| (named(not_knowing(id, QUESTION_ID), "sam"), None);
+        let unknown = |id: &str, secs: u32| {
+            format!(
+                "; {id} \"I don't know\" said by sam at 1970-01-01T00:00:0{secs}Z, which settles \
+                 nothing"
+            )
+        };
+        let answer = |id: &str, secs: u32, end: &str| {
+            format!("; {id} answered by no name given at 1970-01-01T00:00:0{secs}Z: {end}")
+        };
+        // (the case, the answers, what the line ends with after the question)
+        let rows = [
+            ("no answer", vec![], String::new()),
+            ("an I don't know", vec![sam("a-1")], unknown("a-1", 2)),
+            (
+                "one answer",
+                vec![says("a-1", "go on")],
+                answer("a-1", 2, "\"go on\""),
+            ),
+            (
+                "an answer, an I don't know, then two more answers",
+                vec![
+                    says("a-1", "wait"),
+                    sam("a-2"),
+                    says("a-3", "go on"),
+                    says("a-4", "neither:\nsplit it"),
+                ],
+                [
+                    answer("a-1", 2, "\"wait\" (replaced)"),
+                    unknown("a-2", 3),
+                    answer("a-3", 4, "\"go on\" (replaced)"),
+                    answer("a-4", 5, "\"neither:\nsplit it\""),
+                ]
+                .concat(),
+            ),
+        ];
+        let unanswered = line(&asked(&answered_log(&[]))[0]);
+        for (case, answers, end) in rows {
+            let question = &asked(&answered_log(&answers))[0];
+            assert_eq!(line(question), format!("{unanswered}{end}"), "{case}");
+            assert_eq!(
+                one_line(question),
+                format!("{unanswered}{}", end.replace('\n', " ")),
+                "{case}, in a list"
+            );
+        }
+    }
+
+    /// WHAT AN AGENT IS TOLD: every question asked, each whole on a line of its own in the order
+    /// asked, behind the words of the one answer that stands, never a replaced one's, or behind the
+    /// word that none does, for one with no answer or with "I don't know"s alone. No word its asker
+    /// wrote stands ahead of those, and none, nor the answer's, keeps a line break of any kind, so a
+    /// question whose every part claims an answer stands still reads as the open one it is. With no
+    /// question asked it is told nothing.
+    #[test]
+    fn an_agent_is_told_each_question_asked_and_the_one_answer_that_stands_for_it() {
+        let says = |id: &str, words: &str| (answering(id, QUESTION_ID, words), None);
+        let unknown = |id: &str| (not_knowing(id, QUESTION_ID), None);
+        let claimed = claiming_an_answer(BREAKS_AND_CONTROLS);
+        let shown = claiming_an_answer(AS_SPACES);
+        let forged = json!({"spec": claimed, "quote": claimed, "recommends": claimed,
+                            "choices": [{"choice": claimed, "leads_to": claimed}]});
+        let forged = recorded(
+            raising(&claimed, &claimed, &forged),
+            1,
+            Some("u1/implementer#0"),
+        );
+        assert_eq!(judged(&forged, None), Ok(()), "the guard takes the claims");
+        let forged_line = format!(
+            "{shown} asked by implementer on u1 at 1970-01-01T00:00:01Z about {shown}: {shown} \
+             (quotes: \"{shown}\"; choices: (1) {shown}, leading to: {shown}; recommends: {shown})"
+        );
+        let broken = broken_answer(BREAKS_AND_CONTROLS);
+        let unbroken = broken_answer(AS_SPACES);
+        // (the case, the first question when it is another than `answered_log`'s, with its line,
+        // the answers, the words of the one that stands, on one line)
+        type Row<'a> = (
+            &'a str,
+            Option<(Event, String)>,
+            Vec<(Value, Option<&'a str>)>,
+            Option<&'a str>,
+        );
+        let rows: Vec<Row> = vec![
+            ("no answer", None, vec![], None),
+            (
+                "no answer, each part of the question claiming one",
+                Some((forged, forged_line)),
+                vec![],
+                None,
+            ),
+            ("an I don't know", None, vec![unknown("a-1")], None),
+            ("an answer", None, vec![says("a-1", "go on")], Some("go on")),
+            (
+                "a later answer",
+                None,
+                vec![says("a-1", "wait"), says("a-2", "go on")],
+                Some("go on"),
+            ),
+            (
+                "an I don't know after an answer",
+                None,
+                vec![says("a-1", "wait"), unknown("a-2")],
+                Some("wait"),
+            ),
+            (
+                "an answer broken by each kind of line break",
+                None,
+                vec![says("a-1", &broken)],
+                Some(&unbroken),
+            ),
+        ];
+        for (case, other, answers, stands) in rows {
+            let mut log = answered_log(&answers);
+            let (first, line) = other.unzip();
+            log[0] = first.unwrap_or_else(|| log[0].clone());
+            log.push(recorded(asking_about("q-2", "specs/x.md"), 9, None));
+            let questions = asked(&log);
+            let told_of = [
+                told_line(&line.unwrap_or_else(|| one_line(&questions[0])), stands),
+                told_line(&one_line(&questions[1]), None),
+            ];
+            assert_eq!(told(&questions), already_asked(&told_of), "{case}");
+            assert_eq!(
+                questions[0].standing().is_some(),
+                stands.is_some(),
+                "{case}"
+            );
+        }
+        assert_eq!(told(&[]), "", "none asked");
+    }
+
+    /// THE ONE RENDERER prints the whole question with who asked, when, and the piece where there
+    /// was one, its words as given.
+    #[test]
+    fn a_question_renders_whole_with_who_asked_when_and_on_which_piece() {
+        // (the stamp, the head of the line)
+        let cases = [
+            (
+                Some("u1/implementer#0"),
+                "q-x asked by implementer on u1 at 1970-01-02T00:00:01Z",
+            ),
+            (None, "q-x asked by no name given at 1970-01-02T00:00:01Z"),
+        ];
+        for (stamp, head) in cases {
+            let event = recorded(raising(QUESTION_ID, "wait?", &a_question()), 86_401, stamp);
+            assert_eq!(
+                asked(&[event]).iter().map(line).collect::<Vec<_>>(),
+                [format!(
+                    "{head} about specs/x.md: wait? (quotes: \"holds no work\"; choices: (1) wait, \
+                     leading to: the piece stops; (2) go on, leading to: the piece lands; \
+                     recommends: go on)"
+                )]
+            );
+        }
+    }
+
+    /// ONE TEST OF WHAT A QUESTION IS ABOUT: a question is about a spec when both paths name one
+    /// file of the project, however each is written; two paths outside the project are one
+    /// spec only when they read the same.
+    #[cfg(any(feature = "store", not(feature = "core")))]
+    #[test]
+    fn a_question_is_about_the_spec_its_path_names_however_either_is_written() {
+        // (the path the question gives, the spec, whether it is about it)
+        let rows = [
+            ("specs/x.md", "specs/x.md", true),
+            ("./specs/x.md", "specs/x.md", true),
+            ("specs/x.md", "./specs/../specs/x.md", true),
+            ("/repo/specs/x.md", "specs/x.md", true),
+            ("specs/x.md", "/repo/specs/x.md", true),
+            ("specs/x.md", "specs/y.md", false),
+            ("x.md", "specs/x.md", false),
+            ("/other/specs/x.md", "specs/x.md", false),
+            ("/other/x.md", "/other/x.md", true),
+            ("/other/x.md", "/other/y.md", false),
+            ("../x.md", "../x.md", true),
+        ];
+        for (path, spec, about) in rows {
+            let [question] = &asked(&[recorded(asking_about("q-1", path), 1, None)])[..] else {
+                panic!("one question");
+            };
+            assert_eq!(
+                is_about(question, spec, Path::new("/repo")),
+                about,
+                "{path} about {spec}"
+            );
+        }
+    }
+
+    /// THE OPEN QUESTIONS ABOUT A RUN'S SPEC are those of every run, in the order they were asked,
+    /// two on the same words apart: none for a run whose spec no question is about, and no answer
+    /// at all for a run started with no spec or with no run started.
+    #[cfg(any(feature = "store", not(feature = "core")))]
+    #[test]
+    fn the_open_questions_about_a_run_are_those_about_its_spec_from_any_run() {
+        let ask = |id: &str, spec: &str, secs| recorded(asking_about(id, spec), secs, None);
+        let start = |spec: &str, secs| {
+            ev_at(
+                secs,
+                TYPE_RUN_STARTED,
+                json!({"run": format!("r{secs}"), "spec": spec}),
+            )
+        };
+        let log = |spec: &str| {
+            vec![
+                ask("q-before", "specs/x.md", 1),
+                start("specs/z.md", 2),
+                ask("q-earlier", "/repo/specs/x.md", 3),
+                ask("q-other", "specs/y.md", 4),
+                start(spec, 5),
+                ask("q-now", "./specs/x.md", 6),
+                ask("q-again", "./specs/x.md", 7),
+            ]
+        };
+        let no_run = vec![ask("q-before", "specs/x.md", 1)];
+        // (the case, the log, the ids open about its run)
+        type Row<'a> = (&'a str, Vec<Event>, Option<&'a [&'a str]>);
+        let rows: [Row; 5] = [
+            (
+                "a run several ask about",
+                log("specs/x.md"),
+                Some(&["q-before", "q-earlier", "q-now", "q-again"]),
+            ),
+            (
+                "a run one asks about",
+                log("specs/y.md"),
+                Some(&["q-other"]),
+            ),
+            ("a run none asks about", log("specs/w.md"), Some(&[])),
+            ("a run with no spec", log(""), None),
+            ("no run", no_run, None),
+        ];
+        for (case, log, ids) in rows {
+            let found = open_about_run(&log, Path::new("/repo"));
+            let found: Option<Vec<&str>> =
+                (found.as_ref()).map(|open| open.iter().map(|q| q.id.as_str()).collect());
+            assert_eq!(found.as_deref(), ids, "{case}");
+        }
+    }
+
+    /// A QUESTION LISTED AS OWED opens with its age in whole seconds, none for one recorded later
+    /// than now, and prints on one line whatever line breaks its words hold.
+    #[test]
+    fn an_owed_question_prints_on_one_line_after_its_age_in_whole_seconds() {
+        let [question] = &asked(&[recorded(asking_about("q-1", "s.md"), 100, None)])[..] else {
+            panic!("one question");
+        };
+        assert!(
+            line(question).contains("holds\nno work"),
+            "its words are as given"
+        );
+        let ms = Duration::from_millis;
+        for (now, age) in [
+            (at(99), "0s"),
+            (at(100), "0s"),
+            (at(100) + ms(999), "0s"),
+            (at(101), "1s"),
+            (at(7300), "7200s"),
+        ] {
+            assert_eq!(
+                owed_line(question, now),
+                format!(
+                    "{age} q-1 asked by no name given at 1970-01-01T00:01:40Z about s.md: wait? \
+                     (quotes: \"holds no work\"; choices: (1) wait, leading to: the piece stops; \
+                     (2) go on, leading to: the piece lands; recommends: go on)"
+                )
+            );
+        }
+    }
+}

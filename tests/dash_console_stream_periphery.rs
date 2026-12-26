@@ -155,6 +155,7 @@ fn serve_test_dash(store: FakeStore) -> std::net::SocketAddr {
                 store.events.lock().unwrap().clone(),
                 store.progress.lock().unwrap().clone(),
                 store.liveness.lock().unwrap().clone(),
+                Box::new(|| None),
             ))
         },
     )
@@ -186,6 +187,7 @@ fn serve_multi_instance_dash(
                 store.events.lock().unwrap().clone(),
                 store.progress.lock().unwrap().clone(),
                 store.liveness.lock().unwrap().clone(),
+                Box::new(|| None),
             ))
         },
     )
@@ -1044,7 +1046,12 @@ fn with_no_activity_the_stream_emits_only_prompt_heartbeats_never_a_liveness_fra
 fn serve_test_dash_over_fixed_events(events: Vec<Event>) -> std::net::SocketAddr {
     serve_dash_with_provider(
         move |_instance: Option<&str>| -> Result<DashInputs, String> {
-            Ok((events.clone(), Vec::new(), HashMap::new()))
+            Ok((
+                events.clone(),
+                Vec::new(),
+                HashMap::new(),
+                Box::new(|| None),
+            ))
         },
     )
 }

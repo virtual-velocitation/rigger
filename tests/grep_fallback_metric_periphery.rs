@@ -42,7 +42,7 @@ use std::collections::HashMap;
 use common::fixtures::ev;
 use common::fixtures::positioned;
 use rigger::contextgraph::Graph;
-use rigger::dash::{build_state, state_json, LabelledGraph};
+use rigger::dash::{build_state, state_json, LabelledGraph, Release};
 use rigger::eventstore::sqlite::Store;
 use rigger::eventstore::Event;
 use rigger::metrics::grep_fallbacks;
@@ -217,8 +217,7 @@ fn build_state_counts_fallbacks_off_the_progress_slice_only_run_metrics_unchange
         &progress_events,
         &liveness,
         3,
-        "rigger-run",
-        "origin/main",
+        Release::unasked("rigger-run", "origin/main"),
     )
     .unwrap();
     let without = build_state(
@@ -229,8 +228,7 @@ fn build_state_counts_fallbacks_off_the_progress_slice_only_run_metrics_unchange
         &empty,
         &liveness,
         3,
-        "rigger-run",
-        "origin/main",
+        Release::unasked("rigger-run", "origin/main"),
     )
     .unwrap();
 
@@ -279,8 +277,7 @@ fn the_state_json_body_always_carries_the_grep_fallbacks_key_even_at_zero() {
         &empty,
         &liveness,
         3,
-        "rigger-run",
-        "origin/main",
+        Release::unasked("rigger-run", "origin/main"),
     )
     .unwrap();
 

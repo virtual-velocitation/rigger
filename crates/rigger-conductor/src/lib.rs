@@ -5,6 +5,8 @@
 //! edge recorded in tests/boundary_audit.rs EDGE_ALLOWLIST); the root `rigger` crate re-exports
 //! it under its historical `rigger::conductor` path.
 
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub mod asked;
 /// Spec 16 unit 2 - the partitioning + routing SAFETY EVAL (architecture 5.5.8). A GATE, not a
 /// runtime surface: it is compiled ONLY under `cfg(test)`, adds no API and no event, and its
 /// quantified arms are feature-gated behind `symbols` internally. It authorizes unit 3 wiring
@@ -156,6 +158,10 @@ mod plan_critique_fixtures;
 #[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/prompt_surface.rs"]
 mod prompt_surface_fixtures;
+#[cfg(test)]
+#[allow(dead_code, unused_imports)]
+#[path = "../../../tests/common/fixtures/questions.rs"]
+mod questions_fixtures;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 #[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/spawn.rs"]
@@ -183,5 +189,6 @@ mod test_support {
     pub use crate::instructions_fixtures::*;
     pub use crate::ledger_fixtures::*;
     pub use crate::plan_critique_fixtures::*;
+    pub use crate::questions_fixtures::*;
     pub use crate::spawn_fixtures::*;
 }

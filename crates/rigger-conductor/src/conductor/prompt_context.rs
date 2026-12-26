@@ -287,6 +287,18 @@ impl RunCtx<'_> {
         fill(SPEC_LINE, &[("path", &spec_path(spec, tree))])
     }
 
+    /// The [`QUESTION_ASK`] of this run's spawns (spec 201): how to raise a question about the
+    /// spec the run was started from, by its name ([`rigger_domain::review::spec_name`]). It names the spec and
+    /// opens no file, so unlike [`Self::spec_line`] it reads the same in every tree. Empty in a
+    /// run started with no spec.
+    pub(super) fn question_ask(&self) -> String {
+        let Some(spec) = &self.deps.spawn_host.spec else {
+            return String::new();
+        };
+        let name = rigger_domain::review::spec_name(&spec.root, &spec.recorded);
+        fill(QUESTION_ASK, &[("spec", &Value::from(name).to_string())])
+    }
+
     /// Build a REVIEW agent's prompt: the grounded base prompt (which already
     /// surfaces, via `graph_context`, the decisions, lessons, AND findings other
     /// reviewers raised about the unit's files) with the gate evidence of the tree in `dir`
@@ -307,9 +319,11 @@ impl RunCtx<'_> {
         round: Option<&ReviewRound>,
         packet: &str,
     ) -> Result<String, Error> {
+        // The gate evidence and the packet each end their last line; the base with neither does not.
+        let base = self.review_base_prompt(st, dir, packet)?;
+        let apart = if base.ends_with('\n') { "" } else { "\n\n" };
         Ok(format!(
-            "{}{}{}",
-            self.review_base_prompt(st, dir, packet)?,
+            "{base}{apart}{}{}",
             review_protocol(actor, self.reviewer_has_build_cache(dir)?),
             round.map(ReviewRound::block).unwrap_or_default()
         ))
@@ -369,7 +383,8 @@ impl RunCtx<'_> {
     /// Assemble the prompt of a stage's spawn working in `dir`. Sections, in order: `lead`; the
     /// [`Self::spec_line`], naming the spec the run was started from; the unit's [`task_block`]
     /// (its name and verbatim acceptance criterion, for every non-producer stage that owns one -
-    /// implementers and the review tiers alike); the grounding context; the emit protocol; and,
+    /// implementers and the review tiers alike); the grounding context; the emit protocol; the
+    /// [`Self::question_ask`], how to raise a question about that spec; and,
     /// for the producer/planner only, the refine protocol carrying every criterion. A stage with
     /// no task block reads the spec line first, ahead of `lead`.
     fn assemble_prompt(
@@ -398,6 +413,7 @@ impl RunCtx<'_> {
         let seed = self.grounded_seed(st);
         b.push_str(&self.graph_context(&seed, slice));
         b.push_str(&emit_protocol());
+        b.push_str(&self.question_ask());
         // A planner stage carries the refine protocol + the spec's acceptance criteria,
         // so it knows the baseline already exists and refines it, never re-decomposing.
         b.push_str(&self.plan_protocol(st));

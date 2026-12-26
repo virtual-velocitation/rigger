@@ -1,5 +1,6 @@
 //! `rigger prime`, what the SessionStart hook runs: outside a run, first the count of the
-//! obligations open on the project's log, [`PRIME_OBLIGATIONS`] or [`NOTHING_OWED`] (spec 138);
+//! obligations (spec 138) and of the questions about a spec (spec 201) open on the project's log,
+//! [`PRIME_OBLIGATIONS`] or [`NOTHING_OWED`];
 //! then, after the domain's `INSTRUCTIONS_HEADING`, the instruction layers in force; outside a run
 //! next the seat, the operator session's own layer `.rigger/seat/` resolves over the built-in
 //! seat (spec 144), as its in-force line and sections; then the project's recent decisions,
@@ -10,25 +11,35 @@ use super::*;
 use rigger::config::SEAT_DIR;
 use rigger::prompt_surface::{
     NOTHING_OWED, PRIME_DECISIONS_HEADER, PRIME_IN_FORCE, PRIME_NONE_YET, PRIME_NO_STORE,
-    PRIME_OBLIGATIONS, PRIME_OBLIGATIONS_OVERDUE, PRIME_OPERATOR_FILES, PRIME_SEAT_IN_FORCE,
-    PRIME_SEAT_UNREADABLE,
+    PRIME_OBLIGATIONS, PRIME_OBLIGATIONS_OVERDUE, PRIME_OPERATOR_FILES, PRIME_QUESTIONS,
+    PRIME_SEAT_IN_FORCE, PRIME_SEAT_UNREADABLE,
 };
 use rigger_domain::obligations;
 use rigger_domain::prompt_surface::{fill, INSTRUCTIONS_HEADING};
 
-/// The count line `rigger prime` prints first outside a run: [`NOTHING_OWED`] when `open` is 0,
-/// else [`PRIME_OBLIGATIONS`] over `open`, whose `{overdue}` is [`PRIME_OBLIGATIONS_OVERDUE`] over
-/// `overdue` when an age bound is declared (`Some`), and nothing when none is (`None`).
-fn owed_line(open: usize, overdue: Option<usize>) -> String {
-    if open == 0 {
+/// The count line `rigger prime` prints first outside a run: [`NOTHING_OWED`] when `open` and
+/// `questions` are 0, else [`PRIME_OBLIGATIONS`] over `open`, whose `{overdue}` is
+/// [`PRIME_OBLIGATIONS_OVERDUE`] over `overdue` when an age bound is declared (`Some`), and nothing
+/// when none is (`None`), and whose `{questions}` is [`PRIME_QUESTIONS`] over `questions` when one
+/// is open.
+fn owed_line(open: usize, overdue: Option<usize>, questions: usize) -> String {
+    if open == 0 && questions == 0 {
         return NOTHING_OWED.to_string();
     }
     let overdue = overdue.map_or_else(String::new, |k| {
         fill(PRIME_OBLIGATIONS_OVERDUE, &[("k", &k.to_string())])
     });
+    let questions = match questions {
+        0 => String::new(),
+        q => fill(PRIME_QUESTIONS, &[("q", &q.to_string())]),
+    };
     fill(
         PRIME_OBLIGATIONS,
-        &[("n", &open.to_string()), ("overdue", &overdue)],
+        &[
+            ("n", &open.to_string()),
+            ("overdue", &overdue),
+            ("questions", &questions),
+        ],
     )
 }
 
@@ -134,8 +145,8 @@ fn decisions_block(shown: Option<&[PeerDecision]>) -> String {
 /// criterion 5) so an operator or agent about to drive `rigger run <spec>` finds `rigger
 /// validate <spec>` instead of stumbling onto it by accident. `args.first()` is the spec
 /// path; the bare `rigger prime` the installed hook actually runs carries none, and stays
-/// exactly as it was - no lint mention. The decisions shown are the ten newest that are not
-/// obligations (spec 138), newest first.
+/// exactly as it was - no lint mention. The decisions shown are the ten newest that are no
+/// obligation, no question and no answer to one ([`rigger::sidecar::is_listed`]), newest first.
 ///
 /// It reads the store before it prints (spec 138). Over a store it cannot resolve, open or read,
 /// it prints the in-force line alone and returns the error. Outside a run
@@ -144,7 +155,8 @@ fn decisions_block(shown: Option<&[PeerDecision]>) -> String {
 /// a seat directory or a seat file it cannot read prints its error line and prime goes on. Its
 /// first line there is [`owed_line`]: the obligations [`obligations::open`] folds over the same
 /// typed read of every decision, each judged overdue by [`obligations::overdue`] against the
-/// bound [`super::workflow_defaults`] reads, a workflow it cannot read counting as no bound; with
+/// bound [`super::workflow_defaults`] reads, a workflow it cannot read counting as no bound, and
+/// the questions [`rigger_domain::questions::open`] folds over that read, none judged overdue; with
 /// no store it is [`owed_line`] over none open, [`NOTHING_OWED`]. The seat block follows the
 /// in-force line.
 pub(crate) fn cmd_prime(args: &[String]) -> Res {
@@ -164,11 +176,7 @@ pub(crate) fn cmd_prime(args: &[String]) -> Res {
         // start reads the decisions it prints and nothing else - no derived event, no other
         // project's.
         let decisions = over_the_run_store_at(&loc, &selection, |store| {
-            Ok(store.read_stream_typed(
-                conductor::STREAM,
-                0,
-                rigger::eventstore::TypeSelection::Only(&[contextgraph::TYPE_DECISION_MADE]),
-            )?)
+            Ok(rigger::run::read::read_decisions(store, conductor::STREAM)?)
         })?;
         Ok(Some((loc, decisions)))
     });
@@ -186,7 +194,7 @@ pub(crate) fn cmd_prime(args: &[String]) -> Res {
         ))
     });
     if outside_a_run {
-        let (open, overdue) = read.as_ref().map_or((0, None), |(loc, decisions)| {
+        let (open, overdue, questions) = read.as_ref().map_or((0, None, 0), |(loc, decisions)| {
             let bound = obligations::bound(&super::workflow_defaults(loc).0);
             let open = obligations::open(decisions, std::time::SystemTime::now());
             let overdue = bound.map(|_| {
@@ -194,9 +202,10 @@ pub(crate) fn cmd_prime(args: &[String]) -> Res {
                     .filter(|o| obligations::overdue(o.age, bound))
                     .count()
             });
-            (open.len(), overdue)
+            let questions = rigger_domain::questions::open(decisions).len();
+            (open.len(), overdue, questions)
         });
-        println!("{}", owed_line(open, overdue));
+        println!("{}", owed_line(open, overdue, questions));
     }
     println!("{in_force}");
     if let Some(seat) = &seat {
@@ -206,7 +215,7 @@ pub(crate) fn cmd_prime(args: &[String]) -> Res {
         decisions
             .iter()
             .rev()
-            .filter(|e| !obligations::is_obligation(e))
+            .filter(|e| rigger::sidecar::is_listed(e))
             .filter_map(|e| serde_json::from_slice::<PeerDecision>(&e.data).ok())
             .take(10)
             .collect::<Vec<_>>()
@@ -228,8 +237,9 @@ mod tests {
     /// on each branch: inside a run, no count line and no seat block over no store, a store with
     /// no decision, and a store with two, each beside an operator file count of none or some;
     /// outside one, the count line first over nothing open, two open with no age bound declared,
-    /// one open within a declared bound, and three open with one past it, each with the built-in
-    /// seat block after the in-force line, then a seat replaced beside one more seat file, and a
+    /// one open within a declared bound, three open with one past it, two questions open and no
+    /// obligation, and one of each with the obligation past the bound, each with the built-in seat
+    /// block after the in-force line, then a seat replaced beside one more seat file, and a
     /// seat that cannot be read. The render composes the seams `cmd_prime` prints, `owed_line`
     /// when outside a run, then `in_force_line`, then `seat_block` when outside a run, then
     /// `decisions_block`, with no store or seat read; the binary's whole stdout is pinned through
@@ -262,20 +272,22 @@ mod tests {
         type Seat<'a> = Option<Result<Vec<instructions::Instruction>, &'a str>>;
         type Row<'a> = (
             &'a str,
-            Option<(usize, Option<usize>)>,
+            Option<(usize, Option<usize>, usize)>,
             Seat<'a>,
             usize,
             Option<&'a [PeerDecision]>,
             String,
         );
-        let obligations = |n: &str, overdue: &str| {
+        let owed = |n: &str, overdue: &str, questions: &str| {
             fill(
                 &pick(&["PRIME_OBLIGATIONS"]),
-                &[("n", n), ("overdue", overdue)],
+                &[("n", n), ("overdue", overdue), ("questions", questions)],
             )
         };
+        let obligations = |n: &str, overdue: &str| owed(n, overdue, "");
+        let questions = |q: &str| fill(&pick(&["PRIME_QUESTIONS"]), &[("q", q)]);
         let built_in_seat = || Some(Ok(Vec::new()));
-        let rows: [Row; 9] = [
+        let rows: [Row; 11] = [
             (
                 "inside a run, no store, no operator file",
                 None,
@@ -311,7 +323,7 @@ mod tests {
             ),
             (
                 "outside a run, nothing open under a declared bound",
-                Some((0, Some(0))),
+                Some((0, Some(0), 0)),
                 built_in_seat(),
                 0,
                 Some(&[]),
@@ -325,7 +337,7 @@ mod tests {
             ),
             (
                 "outside a run, two open and no bound declared",
-                Some((2, None)),
+                Some((2, None, 0)),
                 built_in_seat(),
                 0,
                 Some(&[]),
@@ -339,7 +351,7 @@ mod tests {
             ),
             (
                 "outside a run, one open, none past the declared bound",
-                Some((1, Some(0))),
+                Some((1, Some(0), 0)),
                 built_in_seat(),
                 0,
                 Some(&[]),
@@ -356,7 +368,7 @@ mod tests {
             ),
             (
                 "outside a run, three open, one past the declared bound",
-                Some((3, Some(1))),
+                Some((3, Some(1), 0)),
                 built_in_seat(),
                 0,
                 Some(&[]),
@@ -372,8 +384,40 @@ mod tests {
                 ),
             ),
             (
+                "outside a run, no obligation and two questions open, no bound declared",
+                Some((0, None, 2)),
+                built_in_seat(),
+                0,
+                Some(&[]),
+                format!(
+                    "{}\n{}\n{BUILT_IN_SEAT_BLOCK}{}\n{}\n",
+                    owed("0", "", &questions("2")),
+                    in_force(""),
+                    pick(&["PRIME_DECISIONS_HEADER"]),
+                    pick(&["PRIME_NONE_YET"]),
+                ),
+            ),
+            (
+                "outside a run, one obligation past the declared bound beside one question",
+                Some((1, Some(1), 1)),
+                built_in_seat(),
+                0,
+                Some(&[]),
+                format!(
+                    "{}\n{}\n{BUILT_IN_SEAT_BLOCK}{}\n{}\n",
+                    owed(
+                        "1",
+                        &fill(&pick(&["PRIME_OBLIGATIONS_OVERDUE"]), &[("k", "1")]),
+                        &questions("1")
+                    ),
+                    in_force(""),
+                    pick(&["PRIME_DECISIONS_HEADER"]),
+                    pick(&["PRIME_NONE_YET"]),
+                ),
+            ),
+            (
                 "outside a run, the seat replaced beside one more seat file",
-                Some((0, None)),
+                Some((0, None, 0)),
                 Some(Ok(vec![op("seat", "{seat}"), op("{name}", "{body}")])),
                 0,
                 Some(&[]),
@@ -394,7 +438,7 @@ mod tests {
             ),
             (
                 "outside a run, a seat that cannot be read",
-                Some((0, None)),
+                Some((0, None, 0)),
                 Some(Err("{error}")),
                 0,
                 Some(&[]),
@@ -409,8 +453,8 @@ mod tests {
             ),
         ];
         for (case, owed, seat, operator, shown, expected) in rows {
-            let count = owed.map_or_else(String::new, |(open, overdue)| {
-                format!("{}\n", owed_line(open, overdue))
+            let count = owed.map_or_else(String::new, |(open, overdue, questions)| {
+                format!("{}\n", owed_line(open, overdue, questions))
             });
             let render = format!(
                 "{count}{}\n{}{}",

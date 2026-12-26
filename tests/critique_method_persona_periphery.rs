@@ -8,8 +8,10 @@
 //! the scaffold templates as text. What they cannot see is what this file pins: that `rigger init`
 //! writes each critiquing persona its method under its critique section, that a run serves each
 //! spawn of the gate, byte for byte, that persona composed with the instruction layers as its
-//! system prompt and then only the task framing and the output contract as its task - the
-//! prompt's "rules in your persona" naming a persona the spawn really carries - and that a
+//! system prompt and then only the task framing, the output contract and the way to raise a
+//! question about the run's spec (spec 201) as its task, closed by any question already asked
+//! about that spec and the answer that stands for it, which the planner and its re-plan are shown
+//! too - the prompt's "rules in your persona" naming a persona the spawn really carries - and that a
 //! consumer's persona with no such section is kept across a re-run of the scaffolding verbs and
 //! still critiques over the same task. `rigger critique`'s task is held by
 //! `tests/spec_critique_periphery.rs`, which compares it to `spec_critique_prompt`, and that
@@ -44,16 +46,18 @@
 use crate::common;
 
 use common::cli::{
-    emit_unit_proposed, loaded_config, read_run_events, rigger_file, run_on_arms_beside,
-    run_rigger_envs_ok, run_rigger_ok, temp_repoless_project, widget_unit, with_run_store,
+    emit_decision, emit_unit_proposed, init_event_log, loaded_config, read_run_events, rigger_file,
+    run_on_arms_beside, run_rigger_envs_ok, run_rigger_ok, temp_repoless_project, told_lines,
+    widget_unit, with_run_store,
 };
 use common::fixtures::{
-    assert_holds_its_critique_method, critique_method_by_persona, critique_reject,
-    dag_critique_prompt_stating, markdown_section, payloads_of_type, persona, physical,
-    plan_protocol_text, policy_counts, read_text, scaffolded_operator_layer, served_task,
-    stand_in_launches, DAG_DISJOINT_OVERLAP, DAG_PRIOR_REJECT_HEADER, NO_CHOICE_STATED,
-    RECORD_EACH_LAUNCH, REPLAN_CHOICE_RULES, WHEN_YOU_CRITIQUE_HEADING, WIDGET_CRITERION,
-    WIDGET_UNIT,
+    already_asked, answering, asking_about, assert_holds_its_critique_method, broken_answer,
+    critique_method_by_persona, critique_reject, dag_critique_prompt_stating, markdown_section,
+    not_knowing, payloads_of_type, persona, physical, plan_protocol_text, policy_counts,
+    question_ask_about, read_text, scaffolded_operator_layer, served_task, shown_as_asked,
+    stand_in_launches, AS_SPACES, BREAKS_AND_CONTROLS, DAG_DISJOINT_OVERLAP,
+    DAG_PRIOR_REJECT_HEADER, NO_CHOICE_STATED, RECORD_EACH_LAUNCH, REPLAN_CHOICE_RULES,
+    WHEN_YOU_CRITIQUE_HEADING, WIDGET_CRITERION, WIDGET_UNIT,
 };
 use common::repo::repo_text;
 use rigger::conductor::TYPE_UNIT_PROPOSED;
@@ -253,12 +257,14 @@ fn spec_line(root: &Path) -> String {
 
 /// The task each round's adversary and adjudicator must be served over `root`'s scaffolded
 /// workflow after the reject line `reject`, each with the agent file its persona comes from: the
-/// [`spec_line`], the framing, the unit list, its widget line stating its round's `choices`, and
-/// the verdict paragraph, the re-plan round led by the reject and the adversary's closed by its
-/// findings protocol, and nothing else.
+/// [`spec_line`], the framing, the unit list, its widget line stating its round's `choices`, the
+/// verdict paragraph, the re-plan round led by the reject and the adversary's closed by its
+/// findings protocol, each then closed by the way to raise a question about [`SPEC`], and nothing
+/// else.
 fn expected_tasks(root: &Path, reject: &str, choices: [&str; 2]) -> [(&'static str, String); 4] {
     let [first_round, second_round] = choices.map(|choices| critique_prompt_stating(root, choices));
     let spec = spec_line(root);
+    let ask = question_ask_about(SPEC);
     let first_round = format!("{spec}{first_round}");
     let second_round = format!(
         "{spec}{DAG_PRIOR_REJECT_HEADER}{reject}\n\nThe planner has since revised the DAG; re-review it \
@@ -267,14 +273,14 @@ fn expected_tasks(root: &Path, reject: &str, choices: [&str; 2]) -> [(&'static s
     [
         (
             "adversary.md",
-            format!("{first_round}{ADVERSARY_FINDINGS_PROTOCOL}"),
+            format!("{first_round}{ADVERSARY_FINDINGS_PROTOCOL}{ask}"),
         ),
-        ("adjudicator.md", first_round),
+        ("adjudicator.md", format!("{first_round}{ask}")),
         (
             "adversary.md",
-            format!("{second_round}{ADVERSARY_FINDINGS_PROTOCOL}"),
+            format!("{second_round}{ADVERSARY_FINDINGS_PROTOCOL}{ask}"),
         ),
-        ("adjudicator.md", second_round),
+        ("adjudicator.md", format!("{second_round}{ask}")),
     ]
 }
 
@@ -414,18 +420,35 @@ fn rigger_init_writes_each_critiquing_persona_its_method_under_the_critique_sect
 
 /// Given a project with the personas `rigger init` wrote, or a consumer's with no critique
 /// section, when the scaffolding verbs re-run, the personas stay, and when the gate rejects and
-/// re-plans, `rigger run` serves each spawn that persona composed with the layers and then the
-/// same task: the framing and the output contract, byte for byte.
+/// re-plans, `rigger run` serves each gate spawn that persona composed with the layers and then
+/// the same task: the framing, the output contract and the way to raise a question, byte for
+/// byte. Given a question already asked about the spec before the run, each gate spawn's task then
+/// closes with it (spec 201), and the planner and its re-plan are shown it too; given one answered
+/// before the run, each of them is given with it the answer that stands, the later one, on one line
+/// though its words hold each kind of line break, and an "I don't know" said after it displaces
+/// nothing.
 #[test]
-fn each_gate_spawn_is_served_its_own_persona_then_only_the_framing_and_the_output_contract() {
-    let givens: [(&str, Arrange); 2] = [
-        ("the personas rigger init wrote", |_| {}),
+fn each_gate_spawn_is_served_its_own_persona_then_only_the_framing_and_its_contracts() {
+    // (given, what it does to the project, the questions asked about the spec before the run,
+    // the words of the answer then standing for them, as they were written)
+    let broken = broken_answer(BREAKS_AND_CONTROLS);
+    let givens: [(&str, Arrange, &[&str], Option<&str>); 4] = [
+        ("the personas rigger init wrote", |_| {}, &[], None),
         (
             "a consumer's personas with no critique section",
             strike_the_critique_sections,
+            &[],
+            None,
+        ),
+        ("a question already asked", |_| {}, &["q-before"], None),
+        (
+            "a question already answered",
+            |_| {},
+            &["q-before"],
+            Some(&broken),
         ),
     ];
-    for (given, arrange) in givens {
+    for (given, arrange, asked, answered) in givens {
         let dir = scaffolded_project();
         let root = dir.path();
         arrange(root);
@@ -439,14 +462,38 @@ fn each_gate_spawn_is_served_its_own_persona_then_only_the_framing_and_the_outpu
                 "{given}: rigger {verb} never rewrites a persona"
             );
         }
+        init_event_log(root);
+        let record = |payload: Value| emit_decision(root, &payload);
+        for id in asked {
+            record(asking_about(id, SPEC));
+            if let Some(says) = answered {
+                record(answering("a-first", id, "wait"));
+                record(answering("a-later", id, says));
+                record(not_knowing("a-unsure", id));
+            }
+        }
+        let unbroken = broken_answer(AS_SPACES);
+        let stands = answered.map(|_| &*unbroken);
+        let told_of: Vec<_> = asked.iter().map(|id| (*id, stands)).collect();
+        let lines = told_lines(root, &told_of);
+        let (told, shown) = if lines.is_empty() {
+            (String::new(), vec![])
+        } else {
+            (format!("\n\n{}", already_asked(&lines)), vec![lines])
+        };
         let reject = critique_reject("decomposition-conflict", &["adv-1"]);
-        let (_, served) = served_over_a_reject_and_its_re_plan(root, &reject);
+        let (planners, served) = served_over_a_reject_and_its_re_plan(root, &reject);
+        assert_eq!(
+            planners.map(|(_, task)| shown_as_asked(&task)),
+            [shown.clone(), shown],
+            "{given}: each list of questions the planner, then its re-plan, is shown"
+        );
         let tasks = expected_tasks(root, &reject, [NO_CHOICE_STATED; 2]);
         for (((file, task), served), spawn) in tasks.into_iter().zip(served).zip(GATE_SPAWNS) {
             let system = scaffolded_system_prompt(&agent_text(root, file));
             assert_eq!(
                 (served.0.trim_end(), served.1),
-                (system.trim_end(), framed(&task)),
+                (system.trim_end(), framed(&format!("{task}{told}"))),
                 "{given}: plan-critique/{spawn} is served {file} composed, then only its task"
             );
         }
@@ -539,7 +586,8 @@ fn each_round_is_served_the_choices_the_planner_stated_and_a_later_run_refolds_t
             ["plan-critique/adjudicator#2", "plan-critique/adversary#2"],
             "{given}: a later run enters the third round and no planner re-plans it"
         );
-        let resumed = framed(&critique_prompt_stating(root, choices[1]));
+        let critique = critique_prompt_stating(root, choices[1]);
+        let resumed = framed(&format!("{critique}{}", question_ask_about(SPEC)));
         let (_, task) = served("plan-critique/adjudicator#2");
         assert_eq!(
             task.get(task.len().saturating_sub(resumed.len())..),

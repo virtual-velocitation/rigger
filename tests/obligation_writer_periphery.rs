@@ -40,10 +40,7 @@ type Answer = (
 /// run or in the current one, when a run's spawn runs `rigger emit` with each writer row, then a
 /// row writing the ledger fails with the writer rule's refusal on stderr, not the id step's, and
 /// leaves the log as it was. Every other row prints its emitted line and appends exactly its
-/// payload stamped by the spawn. When the operator emits the same row unstamped, it lands. The
-/// array-payload row never reaches the emit core here: `rigger emit` refuses a payload that is
-/// not a JSON object, for either writer, so that row reaches the writer rule only through
-/// `rigger_emit`.
+/// payload stamped by the spawn. When the operator emits the same row unstamped, it lands.
 #[test]
 fn rigger_emit_refuses_a_spawn_writing_the_ledger_and_lands_the_operators() {
     let run_started = || ("RunStarted", r#"{"run":"r1","spec":"s.md"}"#);
@@ -72,14 +69,6 @@ fn rigger_emit_refuses_a_spawn_writing_the_ledger_and_lands_the_operators() {
             let stamped = emit_once(root, &argv, &[("RIGGER_SPAWN", SPAWN)]);
             let unstamped = emit_once(root, &argv, &[]);
 
-            // `rigger emit` takes a JSON object only, so a payload that is not one is refused by
-            // the CLI's own argument check, for either writer, before the emit core judges it.
-            let not_an_object: Answer = (
-                String::new(),
-                "rigger: emit: <json-object> must be a JSON object, got an array\n".to_string(),
-                false,
-                Vec::new(),
-            );
             let landed = |answer: &Answer, stamp: Option<&str>| -> Answer {
                 let position = answer.3.first().map_or(0, |(position, ..)| *position);
                 (
@@ -94,20 +83,16 @@ fn rigger_emit_refuses_a_spawn_writing_the_ledger_and_lands_the_operators() {
                     )],
                 )
             };
-            let expected = if !data.is_object() {
-                (not_an_object.clone(), not_an_object)
-            } else {
-                let expected_stamped = match answer {
-                    Ok(()) => landed(&stamped, Some(SPAWN)),
-                    Err(text) => (
-                        String::new(),
-                        format!("rigger: rigger_emit: {text}\n"),
-                        false,
-                        Vec::new(),
-                    ),
-                };
-                (expected_stamped, landed(&unstamped, None))
+            let expected_stamped = match answer {
+                Ok(()) => landed(&stamped, Some(SPAWN)),
+                Err(text) => (
+                    String::new(),
+                    format!("rigger: rigger_emit: {text}\n"),
+                    false,
+                    Vec::new(),
+                ),
             };
+            let expected = (expected_stamped, landed(&unstamped, None));
             (
                 (layout, case, stamped, unstamped),
                 (layout, case, expected.0, expected.1),
@@ -117,9 +102,8 @@ fn rigger_emit_refuses_a_spawn_writing_the_ledger_and_lands_the_operators() {
     assert_eq!(
         observed, expected,
         "in either layout, a stamped row writing the ledger is refused with the writer rule's \
-         text and appends nothing; a stamped row that passes and every unstamped object row \
-         print the emitted line and append exactly their payload, stamped by the spawn or by no \
-         one; the array row is refused by the CLI for either writer"
+         text and appends nothing; a stamped row that passes and every unstamped row print \
+         the emitted line and append exactly their payload, stamped by the spawn or by no one"
     );
 }
 

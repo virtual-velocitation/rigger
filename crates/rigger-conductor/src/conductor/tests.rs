@@ -7187,6 +7187,11 @@ fn every_unit_prompt_leads_with_its_name_and_verbatim_criterion() {
         review.starts_with(header) && review.contains(verbatim),
         "a review prompt must carry the unit's task block; prompt was:\n{review}"
     );
+    // With no gate evidence and no packet between them, a blank line parts the findings protocol
+    // from the text before it.
+    let base = ctx.review_base_prompt(&unit, "", "").unwrap();
+    let protocol = review_protocol("lens", false);
+    assert_eq!(review, format!("{base}\n\n{protocol}"));
 
     // (d) The producer/planner gets no task block.
     let plan = ctx.build_prompt(&planner, "", "").unwrap();
@@ -20253,6 +20258,11 @@ struct SpecNamed {
     /// The path on the line the task's `SPEC: ` belongs on: the one right before `UNIT: ` where
     /// the task has one, else its first.
     in_place: Option<String>,
+    /// How often the task holds the whole way to ask about `specs/run.md`, and how often it shows the data
+    /// of a question.
+    asks: (usize, usize),
+    /// Each list of questions already asked the task tells of.
+    asked: Vec<Vec<String>>,
 }
 
 impl SpecOpener {
@@ -20286,6 +20296,8 @@ impl AgentDriver for SpecOpener {
         let named = SpecNamed {
             lines: opened.collect(),
             in_place: place.and_then(|at| prompt.lines().nth(at).and_then(path_of)),
+            asks: crate::test_support::ask_counts(prompt, "specs/run.md"),
+            asked: crate::test_support::shown_as_asked(prompt),
         };
         self.named.lock().unwrap().insert(opts.id.clone(), named);
         self.stub.spawn(a, prompt, opts, emit)
@@ -20298,18 +20310,27 @@ impl AgentDriver for SpecOpener {
 /// tree holds a file there, whatever its text, else the absolute path of the file the run was last
 /// started from. A run started with no spec prints no such line.
 ///
+/// THE ONE WAY TO ASK (spec 201): the same task also shows, once, how to raise a question about
+/// that spec, its path in it as the run recorded it wherever the file is, and a task of a run
+/// started with no spec shows none.
+///
+/// THE QUESTIONS ALREADY ASKED (spec 201): the same task also tells, once, of the question asked
+/// about that spec before the run and gives the answer that stands for it, recorded before the run
+/// too, and a task of a run started with no spec tells of none. The run's driver is behind [`AskedDriver`](crate::asked::AskedDriver), as `rigger run` drives it.
+///
 /// Each row drives one run whose agents are all of them: the planner and, after the critique's
 /// first reject, the re-planner; the critique's adversary and adjudicator; of a unit with a
 /// criterion (`u`) and a stage with none (`bare`), the implementer, the test author, the lens, the
 /// adversary and the adjudicator, on a first attempt and on the one after its reject; the resolver
-/// of `u`'s merge conflict; a standalone review stage's reviewers; and a speculation group's lanes.
+/// of `u`'s merge conflict; a standalone review stage's reviewers; a speculation group's lanes;
+/// and the check-in's agents.
 #[test]
-fn each_agents_first_task_names_the_runs_spec_by_a_path_that_opens_where_it_works() {
+fn each_agents_first_task_names_the_runs_spec_and_how_to_question_it() {
     const SPEC: &str = "specs/run.md";
     const IN_THE_TREE: &str = "# The spec as its run now has it\n";
     const AS_LAUNCHED: &str = "# The spec as the run was started from it\n";
     const PLANNERS: [&str; 2] = ["plan/implementer#0", "plan/replan#1"];
-    const THE_REST: [&str; 34] = [
+    const THE_REST: [&str; 39] = [
         "plan-critique/adversary#0",
         "plan-critique/adjudicator#0",
         "plan-critique/adversary#1",
@@ -20344,6 +20365,11 @@ fn each_agents_first_task_names_the_runs_spec_by_a_path_that_opens_where_it_work
         "lanes/lens:lens#0",
         "lanes/adversary#0",
         "lanes/adjudicator#0",
+        "checkin/implementer#0",
+        "checkin/sdet-author#0",
+        "checkin/lens:lens#0",
+        "checkin/adversary#0",
+        "checkin/adjudicator#0",
     ];
     /// Which file a task names.
     #[derive(Clone, Copy)]
@@ -20400,7 +20426,11 @@ fn each_agents_first_task_names_the_runs_spec_by_a_path_that_opens_where_it_work
             .workflow
             .defaults
             .workdir;
-        for (name, needs, speculation_width) in [("bare", "review", 0), ("lanes", "bare", 2)] {
+        for (name, needs, speculation_width) in [
+            ("bare", "review", 0),
+            ("lanes", "bare", 2),
+            ("checkin", "implement", 0),
+        ] {
             let stage = Stage {
                 name: name.into(),
                 agent: "worker".into(),
@@ -20419,8 +20449,21 @@ fn each_agents_first_task_names_the_runs_spec_by_a_path_that_opens_where_it_work
             ),
             ("bare/adjudicator#0".into(), REJECT_FEATURE.into()),
         ]);
-        let driver = SpecOpener::over(stub);
+        let opener = SpecOpener::over(stub);
         let store = Store::open(":memory:").unwrap();
+        let earlier = [
+            crate::test_support::asking_about("q-earlier", SPEC),
+            crate::test_support::answering("a-earlier", "q-earlier", "wait"),
+        ];
+        crate::test_support::append_decisions(&store, STREAM, earlier);
+        let driver = crate::asked::AskedDriver::new(&opener, &store);
+        let asked = rigger_domain::questions::asked(
+            &store.read_stream(STREAM, 0, Direction::Forward).unwrap(),
+        );
+        let asked: Vec<String> = (asked.iter())
+            .map(rigger_domain::questions::one_line)
+            .map(|line| crate::test_support::told_line(&line, Some("wait")))
+            .collect();
         let deps = Deps {
             run_branch: branch_of(&repo_path),
             repo: repo_path.clone(),
@@ -20444,12 +20487,16 @@ fn each_agents_first_task_names_the_runs_spec_by_a_path_that_opens_where_it_work
                     return SpecNamed {
                         lines: Vec::new(),
                         in_place: None,
+                        asks: (0, 0),
+                        asked: Vec::new(),
                     }
                 }
             };
             SpecNamed {
                 lines: vec![(path.clone(), text.to_string())],
                 in_place: Some(path),
+                asks: (1, 1),
+                asked: vec![asked.clone()],
             }
         };
         let expected: BTreeMap<String, SpecNamed> = PLANNERS
@@ -20457,7 +20504,7 @@ fn each_agents_first_task_names_the_runs_spec_by_a_path_that_opens_where_it_work
             .map(|id| (id.to_string(), named(planners)))
             .chain(THE_REST.iter().map(|id| (id.to_string(), named(rest))))
             .collect();
-        assert_eq!(snapshot(&driver.named), expected, "{case}");
+        assert_eq!(snapshot(&opener.named), expected, "{case}");
     }
 }
 
@@ -20466,6 +20513,12 @@ fn each_agents_first_task_names_the_runs_spec_by_a_path_that_opens_where_it_work
 /// in it. A path outside the project, whether typed absolute or climbing out of it, and one the tree
 /// holds no file at, are named by the absolute path of the file the run was last started from. A run
 /// over no repository has its agents work at the project's root, which is then the tree read.
+///
+/// The question the same task shows how to raise (spec 201) is about the path the run recorded,
+/// by its place in the project where it is in it and as recorded where it is not, whatever the
+/// tree holds; and the emit guard takes it as shown, from a run's spawn, as a question, and refuses
+/// it, whoever raises it, with any one of the rules the words after it state broken: judged here as
+/// the operator's, since a spawn's `owed` is refused a step earlier, as the ledger's.
 #[test]
 fn the_spec_line_names_the_recorded_path_only_where_the_agents_tree_holds_a_file_there() {
     const FILE: &str = "/launched/from/here.md";
@@ -20484,12 +20537,15 @@ fn the_spec_line_names_the_recorded_path_only_where_the_agents_tree_holds_a_file
         std::fs::write(file, "# S\n").unwrap();
     }
     let at = |dir: &Path, file: &str| dir.join(file).to_str().unwrap().to_string();
-    // (case, whether the run has a repository, the recorded path, the path the line names)
+    let outside = at(around.path(), "beside.md");
+    // (case, whether the run has a repository, the recorded path, the path the line names, the
+    // spec the shown question is about)
     let rows = [
         (
             "a file of the tree",
             true,
             "specs/tree.md".to_string(),
+            "specs/tree.md",
             "specs/tree.md",
         ),
         (
@@ -20497,11 +20553,13 @@ fn the_spec_line_names_the_recorded_path_only_where_the_agents_tree_holds_a_file
             true,
             "./specs/tree.md".to_string(),
             "./specs/tree.md",
+            "specs/tree.md",
         ),
         (
             "a file of the tree, typed absolute into the project",
             true,
             at(&desk, "specs/tree.md"),
+            "specs/tree.md",
             "specs/tree.md",
         ),
         (
@@ -20509,30 +20567,48 @@ fn the_spec_line_names_the_recorded_path_only_where_the_agents_tree_holds_a_file
             true,
             "specs/desk.md".to_string(),
             FILE,
+            "specs/desk.md",
         ),
         (
             "a file the tree does not hold, typed absolute into the project",
             true,
             at(&desk, "specs/desk.md"),
             FILE,
+            "specs/desk.md",
         ),
         (
             "a file outside the project",
             true,
             at(around.path(), "beside.md"),
             FILE,
+            &outside,
         ),
         (
             "a path climbing out of the project",
             true,
             "../beside.md".to_string(),
             FILE,
+            "../beside.md",
         ),
-        ("a directory of the tree", true, "specs".to_string(), FILE),
+        (
+            "a directory of the tree",
+            true,
+            "specs".to_string(),
+            FILE,
+            "specs",
+        ),
+        (
+            "a path holding a quote",
+            true,
+            "specs/a\"b.md".to_string(),
+            FILE,
+            "specs/a\"b.md",
+        ),
         (
             "no repository, a file of the project",
             false,
             "specs/desk.md".to_string(),
+            "specs/desk.md",
             "specs/desk.md",
         ),
         (
@@ -20540,11 +20616,12 @@ fn the_spec_line_names_the_recorded_path_only_where_the_agents_tree_holds_a_file
             false,
             "specs/tree.md".to_string(),
             FILE,
+            "specs/tree.md",
         ),
     ];
     let mut cfg = one_gated_stage_cfg("s");
     cfg.agents.get_mut("a").unwrap().isolation = "none".into();
-    for (case, with_repo, recorded, names) in rows {
+    for (case, with_repo, recorded, names, asked) in rows {
         let repo = with_repo.then(|| tree.to_str().unwrap().to_string());
         let repo = repo.unwrap_or_default();
         let (store, driver) = (Store::open(":memory:").unwrap(), Stub::new());
@@ -20565,6 +20642,81 @@ fn the_spec_line_names_the_recorded_path_only_where_the_agents_tree_holds_a_file
         let prompts = driver.prompts_for("a");
         let first_lines: Vec<_> = prompts.iter().map(|p| p.lines().next().unwrap()).collect();
         assert_eq!(first_lines, [format!("SPEC: {names}")], "{case}");
+        let shown = crate::test_support::shown_question(&prompts[0]);
+        assert_eq!(shown["question"]["spec"], json!(asked), "{case}");
+        let guard = Store::open(":memory:").unwrap();
+        let judged = |data: Value, spawn: &str| {
+            let raised = crate::test_support::ev_value(contextgraph::TYPE_DECISION_MADE, data)
+                .with_meta(META_SPAWN, spawn);
+            let asks = rigger_domain::questions::is_question(&raised);
+            crate::contextgraph::check_emit(&guard, STREAM, &raised).map(|()| asks)
+        };
+        let by_spawn = judged(shown.clone(), "s/implementer#0");
+        assert_eq!(by_spawn, Ok(true), "{case}");
+
+        use rigger_domain::prompt_surface::{QUESTION_REFUSED_LACKS, QUESTION_REFUSED_RULES};
+        // (where the shown question is changed, to what, the refusal, what it names)
+        let broken = [
+            (
+                "/question/spec",
+                json!(" "),
+                QUESTION_REFUSED_LACKS,
+                "part",
+                "spec",
+            ),
+            (
+                "/question/quote",
+                json!(" "),
+                QUESTION_REFUSED_LACKS,
+                "part",
+                "quote",
+            ),
+            (
+                "/question/choices",
+                json!([]),
+                QUESTION_REFUSED_LACKS,
+                "part",
+                "choices",
+            ),
+            (
+                "/question/recommends",
+                json!("<One choice>"),
+                QUESTION_REFUSED_LACKS,
+                "part",
+                "recommends",
+            ),
+            (
+                "/governs",
+                json!(["a.rs"]),
+                QUESTION_REFUSED_RULES,
+                "field",
+                "governs",
+            ),
+            (
+                "/supersedes",
+                json!("d-1"),
+                QUESTION_REFUSED_RULES,
+                "field",
+                "supersedes",
+            ),
+            (
+                "/owed",
+                json!({"owner": "byran", "reason": "r", "closes": "c"}),
+                QUESTION_REFUSED_RULES,
+                "field",
+                "owed",
+            ),
+        ];
+        for (at, value, refusal, slot, named) in broken {
+            let mut data = shown.clone();
+            match at.strip_prefix("/question/") {
+                Some(part) => data["question"][part] = value,
+                None => data[&at[1..]] = value,
+            }
+            let id = data["id"].as_str().unwrap().to_string();
+            let refused = fill(refusal, &[("id", &id), (slot, named)]);
+            assert_eq!(judged(data, ""), Err(refused), "{case}: {at}");
+        }
     }
 }
 
@@ -22059,8 +22211,9 @@ fn review_identity(review: crate::config::ReviewPanel) -> (Vec<String>, String) 
 /// spawns and the verdict [`review_identity`] reads equal `golden`, captured on the tree
 /// before the review panel ran as a sequence of steps, its prompt hashes re-taken over the
 /// protocols spec 121 cut, the adjudicator's rows for its silent members, the next
-/// attempt's protocol, choice and models block spec 136 tells the adjudicator and the task
-/// block's words spec 200 changed.
+/// attempt's protocol, choice and models block spec 136 tells the adjudicator, the task
+/// block's words spec 200 changed and the blank line spec 201 put ahead of the findings protocol
+/// where no evidence and no packet stand between it and the text before.
 fn assert_review_identity(review: crate::config::ReviewPanel, golden: &[&str]) {
     let (lines, prompts) = review_identity(review);
     assert_eq!(lines, golden, "the review task prompts:\n{prompts}");
@@ -22087,10 +22240,10 @@ fn tiered_review_panel(high_risk_paths: &[&str]) -> crate::config::ReviewPanel {
 // and again once it was told the next attempt's protocol, its own attempt's choice and the
 // host's models (spec 136), and every review prompt's once the task block called the criterion
 // what the unit must deliver (spec 200): each review spawn, then each status stamp.
-const ARCHITECTURE_LENS_SPAWN: &str = r#"s/lens:architecture-reviewer#0 [] ece5ac91a7de0cde"#;
-const SDET_LENS_SPAWN: &str = r#"s/lens:sdet#0 [] 3eae181f1f847bea"#;
+const ARCHITECTURE_LENS_SPAWN: &str = r#"s/lens:architecture-reviewer#0 [] d7ea9ebabb649b9e"#;
+const SDET_LENS_SPAWN: &str = r#"s/lens:sdet#0 [] 756f9d2c4ba034aa"#;
 const ADVERSARY_SPAWN: &str =
-    r#"s/adversary#0 ["lens:architecture-reviewer", "lens:sdet"] 44a859da1d2c663c"#;
+    r#"s/adversary#0 ["lens:architecture-reviewer", "lens:sdet"] a384be681315edfc"#;
 const ADJUDICATOR_AFTER_LENSES_AND_ADVERSARY_SPAWN: &str =
     r#"s/adjudicator#0 ["lens:architecture-reviewer", "lens:sdet", "adversary"] 9b486d1ffeff7746"#;
 const ADJUDICATOR_AFTER_LENSES_SPAWN: &str =
@@ -42248,6 +42401,52 @@ fn a_test_authors_records_carry_the_sdet_author_token_as_their_actor() {
     }
 }
 
+/// The records a test author and each speculation lane's implementer emit through the in-process
+/// callback carry their spawn's id, so a question one raises reads as asked by it on its unit
+/// (spec 201) and not as the terminal's.
+#[test]
+fn a_test_authors_and_a_speculation_lanes_records_carry_their_spawn() {
+    let lanes = [0, 1].map(|lane| spawn_id("s", ROLE_IMPLEMENTER, lane));
+    let author = [spawn_id("s", ROLE_SDET_AUTHOR, 0)];
+    // (the case, the run, its driver, the spawns that each emit one record)
+    let cases: [(&str, Config, Stub, &[String]); 2] = [
+        (
+            "a test author",
+            sdet_lane_cfg(true),
+            sdet_lane_driver(),
+            &author,
+        ),
+        (
+            "speculation lanes",
+            spec_cfg(2),
+            Stub {
+                write_file: Some("feature.rs".into()),
+                ..Stub::answering(r#"{"verdict":"approve"}"#)
+            },
+            &lanes,
+        ),
+    ];
+    for (case, cfg, mut driver, spawns) in cases {
+        for (n, id) in spawns.iter().enumerate() {
+            let record = json!({"id": format!("d-{n}"), "summary": "s"});
+            let emits = vec![(contextgraph::TYPE_DECISION_MADE.to_string(), record)];
+            driver.emits_by_spawn_id.insert(id.clone(), emits);
+        }
+        let (run, events) = run_in_repo(&cfg, &driver);
+        run.expect("the unit integrates");
+        let stamps: Vec<Option<&String>> = events
+            .iter()
+            .filter(|e| e.type_ == contextgraph::TYPE_DECISION_MADE)
+            .map(|e| e.meta.get(META_SPAWN))
+            .collect();
+        assert_eq!(
+            stamps,
+            spawns.iter().map(Some).collect::<Vec<_>>(),
+            "{case}"
+        );
+    }
+}
+
 #[test]
 fn an_escalated_unit_does_not_integrate_its_code() {
     // The SAFETY invariant: a unit whose three-tier review REJECTED it (here the
@@ -45609,7 +45808,9 @@ fn a_plan_critique_spawn_the_api_refuses_holds_the_run_for_the_orchestrator() {
     assert!(
         fault.starts_with("the API refused spawn plan-critique/")
             && fault.contains(" of unit plan-critique\na prompt of ")
-            && fault.ends_with(&format!(" characters: {REFUSED_PROMPT}")),
+            && fault.ends_with(&format!(
+                " characters, less the questions its launch was told: {REFUSED_PROMPT}"
+            )),
         "the fault names the spawn, its unit and its prompt's size: {fault}"
     );
     assert_eq!(

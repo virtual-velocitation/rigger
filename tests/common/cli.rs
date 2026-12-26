@@ -966,6 +966,11 @@ pub fn emit(root: &Path, typ: &str, json: &str) {
     assert!(ok, "emit {typ} must succeed; stderr: {err}");
 }
 
+/// [`emit`] of the `DecisionMade` `payload`.
+pub fn emit_decision(root: &Path, payload: &serde_json::Value) {
+    emit(root, "DecisionMade", &payload.to_string());
+}
+
 /// What the emit surface answers the type `typ`, which no agent may emit: the sentence of its
 /// refusal that names the type and the types an agent may emit.
 pub fn emit_refused(typ: &str) -> String {
@@ -1258,6 +1263,12 @@ pub fn seed_run_events(root: &Path, events: &[(&str, &str)]) {
     with_run_store(root, |store| append_run_events(store, events));
 }
 
+/// Start run `run` on `root`'s log from the spec at `spec`, from none for an empty one.
+pub fn start_run(root: &Path, run: &str, spec: &str) {
+    let started = serde_json::json!({"run": run, "spec": spec}).to_string();
+    seed_run_events(root, &[(rigger::run::TYPE_RUN_STARTED, &started)]);
+}
+
 /// Append `(type, json body)` run events to `store`'s run stream, in order, one append each.
 pub fn append_run_events<B: AsRef<str>>(store: &dyn EventStore, events: &[(&str, B)]) {
     for (ty, body) in events {
@@ -1548,11 +1559,11 @@ pub fn scoped_run_stream(root: &Path) -> String {
     Namespaced::scoped_name(&run_stream_identity(root), rigger::conductor::STREAM)
 }
 
-/// Date the well-shaped obligation [`obligation`](super::fixtures::obligation) `id` of `summary`
-/// `age` before now on `root`'s run stream, at the revision after its newest (revision 1 on an
-/// empty stream), through [`insert_aged_rows`](super::fixtures::insert_aged_rows): the one way a
-/// test ages an obligation that a built binary, reading the real clock, folds.
-pub fn seed_aged_obligation(root: &Path, id: &str, summary: &str, age: Duration) {
+/// Date the `DecisionMade` `payload` `age` before now on `root`'s run stream, at the revision after
+/// its newest (revision 1 on an empty stream), through
+/// [`insert_aged_rows`](super::fixtures::insert_aged_rows): the one way a test ages a record that a
+/// built binary, reading the real clock, folds.
+pub fn seed_aged_decision(root: &Path, payload: &serde_json::Value, age: Duration) {
     let revision = read_run_events(root).last().map_or(1, |e| e.revision + 1);
     super::fixtures::insert_aged_rows(
         &rigger_file(root, "events.db"),
@@ -1560,10 +1571,139 @@ pub fn seed_aged_obligation(root: &Path, id: &str, summary: &str, age: Duration)
         &[(
             revision,
             rigger::contextgraph::TYPE_DECISION_MADE,
-            super::fixtures::obligation(id, summary).to_string(),
+            payload.to_string(),
             now_nanos() - age.as_nanos() as i64,
         )],
     );
+}
+
+/// [`seed_aged_decision`] of the well-shaped obligation
+/// [`obligation`](super::fixtures::obligation) `id` of `summary`.
+pub fn seed_aged_obligation(root: &Path, id: &str, summary: &str, age: Duration) {
+    seed_aged_decision(root, &super::fixtures::obligation(id, summary), age);
+}
+
+/// The line the question `id` on `root`'s log reads as, asked by `who`:
+/// [`a_question`](super::fixtures::a_question) about the spec its record names, summarized `wait?`
+/// and quoting `quote`, at the time that record was written.
+pub fn question_line(root: &Path, id: &str, who: &str, quote: &str) -> String {
+    let event = read_run_events(root)
+        .into_iter()
+        .find(|e| rigger::run::graph_node_id(e).as_deref() == Some(id))
+        .expect("the question is on the log");
+    let spec = event.decode::<serde_json::Value>().unwrap()["question"]["spec"].take();
+    format!(
+        "{id} asked by {who} at {} about {}: wait? (quotes: \"{quote}\"; choices: (1) wait, \
+         leading to: the piece stops; (2) go on, leading to: the piece lands; recommends: go on)",
+        rigger::eventstore::utc(event.recorded_at),
+        spec.as_str().unwrap(),
+    )
+}
+
+/// How a list of questions names each of `ids`, raised at the terminal under no name by
+/// [`asking_about`](super::fixtures::asking_about): its [`question_line`] and what was said to it
+/// ([`answers_said`]), on one line.
+pub fn question_lines(root: &Path, ids: &[&str]) -> Vec<String> {
+    let line = |id: &&str| {
+        question_line(root, id, "no name given", "holds no work") + &answers_said(root, id)
+    };
+    ids.iter().map(line).collect()
+}
+
+/// What the line of the question `question` says of each answer `root`'s log holds to it, each
+/// given at the terminal under no name: the last that says something as given, on one line, any
+/// before it as replaced, and each "I don't know" as settling nothing. Spelled whole, as
+/// [`question_line`] is.
+fn answers_said(root: &Path, question: &str) -> String {
+    let answers: Vec<serde_json::Value> = (read_run_events(root).iter())
+        .filter_map(|e| e.decode::<serde_json::Value>())
+        .filter(|payload| payload["answer"]["question"] == question)
+        .collect();
+    let stands = (answers.iter()).rposition(|payload| payload["answer"]["says"].is_string());
+    let said = answers.iter().enumerate().map(|(n, payload)| {
+        let id = payload["id"].as_str().unwrap();
+        let Some(says) = payload["answer"]["says"].as_str() else {
+            return unsure_text(root, id, "no name given");
+        };
+        let says = says.replace(|c| super::fixtures::BREAKS_AND_CONTROLS.contains(c), " ");
+        let replaced = if stands == Some(n) { "" } else { " (replaced)" };
+        answered_text(root, id, "no name given", &says) + replaced
+    });
+    said.collect()
+}
+
+/// What a question's line says of the answer `id` on `root`'s log, given by `who` in the words
+/// `says`.
+pub fn answered_text(root: &Path, id: &str, who: &str, says: &str) -> String {
+    let at = recorded_at(root, id);
+    format!("; {id} answered by {who} at {at}: \"{says}\"")
+}
+
+/// What a question's line says of the "I don't know" `id` on `root`'s log, said by `who`.
+pub fn unsure_text(root: &Path, id: &str, who: &str) -> String {
+    let at = recorded_at(root, id);
+    format!("; {id} \"I don't know\" said by {who} at {at}, which settles nothing")
+}
+
+/// When the first record of the id `id` on `root`'s log was written, in UTC.
+fn recorded_at(root: &Path, id: &str) -> String {
+    let event = (read_run_events(root).into_iter())
+        .find(|e| rigger::run::graph_node_id(e).as_deref() == Some(id))
+        .expect("the record is on the log");
+    rigger::eventstore::utc(event.recorded_at)
+}
+
+/// What an agent is told of `questions`, each an id with the words of the answer that stands for
+/// it, on one line, as `root`'s log holds them now: each of [`question_lines`] through
+/// [`told_line`](super::fixtures::told_line).
+pub fn told_lines(root: &Path, questions: &[(&str, Option<&str>)]) -> Vec<String> {
+    let line = |(id, stands): &(&str, Option<&str>)| {
+        super::fixtures::told_line(&question_lines(root, &[id])[0], *stands)
+    };
+    questions.iter().map(line).collect()
+}
+
+/// What a place that says a run's work is ready to merge says of questions: `None` when it does not
+/// say ready, `Some(None)` when it says ready and nothing of questions, else the questions it
+/// names, none of them for the `none` it prints.
+pub type SaidOfQuestions = Option<Option<Vec<String>>>;
+
+/// What `printed`, the stdout of a command that hands a ready run over, says of questions: what
+/// follows the PR commands, the hand-over's last lines.
+pub fn printed_of_questions(printed: &str) -> SaidOfQuestions {
+    let (_, after) = printed.split_once("  gh pr create ")?;
+    let (_, said) = after.split_once('\n').expect("the command ends its line");
+    let mut lines = said.lines();
+    Some(match lines.next() {
+        None => None,
+        Some("  open questions about its spec: none") => {
+            assert_eq!(lines.next(), None, "nothing follows none: {printed}");
+            Some(Vec::new())
+        }
+        Some(header) => {
+            assert_eq!(header, "  open questions about its spec:", "{printed}");
+            let named = lines.map(|line| line.strip_prefix("    ").expect("an indented question"));
+            Some(named.map(str::to_string).collect())
+        }
+    })
+}
+
+/// What the run snapshot `state` says of questions.
+pub fn state_of_questions(state: &serde_json::Value) -> SaidOfQuestions {
+    let ready = state.get("release_ready")?;
+    let named = ready.get("open_questions");
+    Some(named.map(|named| serde_json::from_value(named.clone()).expect("a list of lines")))
+}
+
+/// The run snapshot `rigger dash --export`, run in `dir`, embeds in the page it writes there.
+pub fn exported_state(dir: &Path) -> serde_json::Value {
+    run_rigger_ok(dir, &DASH_SNAPSHOT_ARGS);
+    let page = std::fs::read_to_string(dir.join("snapshot.html")).unwrap();
+    let state = (page.lines())
+        .find_map(|line| line.strip_prefix("const EMBEDDED_STATE = "))
+        .and_then(|state| state.strip_suffix(';'))
+        .expect("the page embeds its state");
+    serde_json::from_str(state).unwrap()
 }
 
 /// The position of the newest event in `root`'s namespaced run stream ([`read_run_events`]).

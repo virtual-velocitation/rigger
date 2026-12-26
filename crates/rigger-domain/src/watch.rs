@@ -8,7 +8,8 @@
 //! declared age bound (spec 138).
 //! "Covers every signal the watch skill names" (spec 69, Done-when) is a superset
 //! relation, not equality - each is the automation's own addition, not a look-signal a
-//! human is asked to check by hand.
+//! human is asked to check by hand. Beside them it raises each question open about the run's
+//! spec (spec 201), which is no fault of the run.
 //!
 //! Everything here is PURE over already-gathered inputs ([`detect`] takes a
 //! [`WatchInputs`] built from data the caller already read) so it is unit-testable
@@ -16,8 +17,8 @@
 //! driver - exactly the process that may be dead (spec 69: "it must work with the
 //! driver dead"). The composition root (`src/cli/observe.rs::cmd_watch`, through
 //! `watch_poll`) does the I/O: one read of the run stream, whose current run's slice feeds
-//! every store input but the open obligations (store integrity included) and whose whole read
-//! the open obligations fold over, the age bound the workflow's `defaults:` declares, the step
+//! every store input but the open obligations and questions (store integrity included) and whose
+//! whole read those two fold over, the age bound the workflow's `defaults:` declares, the step
 //! lock and, inside its one take, the driver's record left in it and the size of the relaunched
 //! driver's output file, liveness-marker ages, the dash probe and the run tip's CI - then hands the
 //! resolved facts in here.
@@ -36,7 +37,7 @@ use serde::Deserialize;
 
 use crate::eventstore::{Event, Position, Revision, NO_STREAM};
 use crate::spawn::SpawnEvent;
-use crate::{blocker, hold_probe, ledger, obligations, prompt_surface, spawn};
+use crate::{blocker, hold_probe, ledger, obligations, prompt_surface, questions, spawn};
 
 /// The doc location a STORE INTEGRITY anomaly names for the documented repair
 /// procedure (spec 71: "repair stays a documented operator procedure, not a
@@ -161,7 +162,7 @@ pub const DEFAULT_INTERVAL_SECS: u64 = 180;
 /// signals are named BY THE SAME STRING `rigger-watch-a-run` uses (see [`Signal::name`]);
 /// [`Signal::SpecDefect`], the two holds, [`Signal::StoreIntegrity`], [`Signal::CiRed`] and
 /// [`Signal::ObligationOverdue`] are the automation's own additions beyond the skill's
-/// five-signal human skim (module doc).
+/// five-signal human skim (module doc), and [`Signal::QuestionOpen`] is no fault at all.
 /// Declared in the spec's own listed order, a stopped gate directly after the escalated
 /// blockers as the attention wire ranks it, so a derived [`Ord`] sorts anomalies in that order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -187,6 +188,8 @@ pub enum Signal {
     /// An open obligation older than the age bound `defaults.obligation_age_bound` declares
     /// (spec 138, [`obligations::overdue`]), one anomaly per obligation.
     ObligationOverdue,
+    /// A question open about the run's spec (spec 201), one anomaly per question, however old.
+    QuestionOpen,
 }
 
 /// The five signal names, in Design order, verbatim against `rigger-watch-a-run`'s
@@ -217,6 +220,7 @@ impl Signal {
             Signal::StoreIntegrity => "store integrity",
             Signal::CiRed => "ci checks",
             Signal::ObligationOverdue => prompt_surface::OBLIGATION_OVERDUE_SIGNAL,
+            Signal::QuestionOpen => prompt_surface::QUESTION_OPEN_SIGNAL,
         }
     }
 
@@ -229,7 +233,7 @@ impl Signal {
     /// escalation skill; store integrity names the documented repair reference (spec 71),
     /// since it has no skill of its own; a red CI check names its directive, read the
     /// failed logs and fix at root; an overdue obligation names its directive, do what it
-    /// owes and supersede it (spec 138).
+    /// owes and supersede it (spec 138); an open question names its own, answer it (spec 201).
     pub fn response(&self) -> &'static str {
         match self {
             Signal::Escalated => "rigger-handle-an-escalation",
@@ -249,13 +253,14 @@ impl Signal {
                  next landing"
             }
             Signal::ObligationOverdue => prompt_surface::OBLIGATION_OVERDUE_RESPONSE,
+            Signal::QuestionOpen => prompt_surface::QUESTION_OPEN_RESPONSE,
         }
     }
 }
 
 /// One printed anomaly line's content: the [`Signal`], the SUBJECT it is about (a
-/// unit id, a spawn id, a stream name, an obligation id, or a fixed label for a run-level
-/// condition),
+/// unit id, a spawn id, a stream name, an obligation id, a question id, or a fixed label for a
+/// run-level condition),
 /// a numeric MAGNITUDE driving dedup, where a changed magnitude prints again (a streak or result
 /// count; `0` for a signal with no natural magnitude, and one signal's lines may carry different
 /// magnitudes, as the dead driver's do, so a switch between two lines of different magnitudes
@@ -357,18 +362,19 @@ pub enum CiProbe {
 }
 
 /// Everything [`detect`] needs, already gathered by the caller (store, process
-/// table, and status - never the driver). Every signal but [`Signal::ObligationOverdue`]
-/// reads ONE event slice: this project's CURRENT RUN (mirroring `rigger status`'s own scope),
-/// so a poll costs the run's own events and never the project's history (spec 101); that one
-/// reads the open obligations the caller folded over the same read of the run stream (spec
-/// 138), since an obligation outlives the run that opened it. Store integrity is
+/// table, and status - never the driver). Every signal but [`Signal::ObligationOverdue`] and
+/// [`Signal::QuestionOpen`] reads ONE event slice: this project's CURRENT RUN (mirroring `rigger
+/// status`'s own scope), so a poll costs the run's own events and never the project's history
+/// (spec 101); those two read what the caller folded over the same read of the run stream, the
+/// open obligations (spec 138) and the open questions about the run's spec (spec 201), since each
+/// outlives the run that recorded it. Store integrity is
 /// therefore judged over the run too: a row a stale writer reissued INTO the run is
 /// reported, while a disorder anywhere else in the log is `rigger validate`'s
 /// whole-store order-signature detector's to report (spec 71), not a poll's.
 pub struct WatchInputs<'a> {
     /// This project's current run's event slice (`conductor::STREAM`, run-scoped), in
-    /// position order - the input of every signal but [`Signal::ObligationOverdue`], store
-    /// integrity included.
+    /// position order - the input of every signal but [`Signal::ObligationOverdue`] and
+    /// [`Signal::QuestionOpen`], store integrity included.
     pub run_events: &'a [Event],
     /// The moment the caller gathered these inputs.
     pub now: SystemTime,
@@ -448,6 +454,9 @@ pub struct WatchInputs<'a> {
     /// The age bound `defaults.obligation_age_bound` declares ([`obligations::bound`]), or
     /// `None` when none is declared or the workflow is unreadable: no obligation is overdue.
     pub obligation_age_bound: Option<Duration>,
+    /// The open questions about the run's spec ([`questions::open_about_run`]), none for a run
+    /// with no spec.
+    pub questions: &'a [questions::Asked],
 }
 
 #[derive(Deserialize)]
@@ -738,6 +747,16 @@ pub fn detect(inputs: &WatchInputs) -> Vec<Anomaly> {
         }
     }
 
+    // Signal 9 (beyond the skill's five): each open question about the run's spec, raised whether
+    // or not a run is live and never as overdue (spec 201). An open question's answers are the "I
+    // don't know"s said to it, so each new one prints it again, and so does each restatement.
+    out.extend(inputs.questions.iter().map(|q| Anomaly {
+        signal: Signal::QuestionOpen,
+        subject: q.id.clone(),
+        magnitude: q.restated + q.answers.len() as u32,
+        detail: questions::one_line(q),
+    }));
+
     out.sort_by_key(|a| (a.signal, a.subject.clone()));
     out
 }
@@ -845,6 +864,7 @@ mod tests {
             ci: CiProbe::NoRunTip,
             obligations: &[],
             obligation_age_bound: None,
+            questions: &[],
         }
     }
 
@@ -1226,6 +1246,7 @@ mod tests {
             ci: CiProbe::NoRunTip,
             obligations: &[],
             obligation_age_bound: None,
+            questions: &[],
         };
         let anomalies = detect(&inputs);
         assert_eq!(anomalies.len(), 1);
@@ -1416,6 +1437,7 @@ mod tests {
             ci: CiProbe::NoRunTip,
             obligations: &[],
             obligation_age_bound: None,
+            questions: &[],
         };
         assert!(detect(&inputs).is_empty());
     }
@@ -1489,6 +1511,7 @@ mod tests {
             ci: CiProbe::NoRunTip,
             obligations: &[],
             obligation_age_bound: None,
+            questions: &[],
         };
         assert!(detect(&inputs).is_empty());
     }
@@ -1595,6 +1618,7 @@ mod tests {
             ci: CiProbe::NoRunTip,
             obligations: &[],
             obligation_age_bound: None,
+            questions: &[],
         };
         assert!(detect(&inputs).is_empty());
     }
@@ -1784,6 +1808,7 @@ mod tests {
             ci: CiProbe::NoRunTip,
             obligations: &[],
             obligation_age_bound: None,
+            questions: &[],
         };
         assert!(detect(&inputs).is_empty());
     }
@@ -1823,6 +1848,7 @@ mod tests {
             ci: CiProbe::NoRunTip,
             obligations: &[],
             obligation_age_bound: None,
+            questions: &[],
         };
         assert!(
             detect(&inputs).is_empty(),
@@ -1874,6 +1900,7 @@ mod tests {
                 ci: CiProbe::NoRunTip,
                 obligations: &[],
                 obligation_age_bound: None,
+                questions: &[],
             };
             assert_eq!(detect(&inputs).len(), 1, "{case}");
         }
@@ -1973,6 +2000,7 @@ mod tests {
             ci: CiProbe::NoRunTip,
             obligations: &[],
             obligation_age_bound: None,
+            questions: &[],
         };
         let anomalies = detect(&inputs);
         assert_eq!(anomalies.len(), 1);
@@ -2009,6 +2037,7 @@ mod tests {
             ci: CiProbe::NoRunTip,
             obligations: &[],
             obligation_age_bound: None,
+            questions: &[],
         };
         assert!(detect(&inputs).is_empty());
     }
@@ -2171,6 +2200,107 @@ mod tests {
         );
     }
 
+    // --- Signal 9 (beyond the skill's five): an open question about the run's spec ---
+
+    /// WHAT CHANGES ON A QUESTION IS NEWS (spec 201): a streaming watch prints an open question
+    /// once, again for each "I don't know" said to it, that line naming who said it, and again when
+    /// it is restated, with its new words.
+    #[test]
+    fn a_streaming_watch_prints_an_open_question_again_for_each_i_dont_know_and_restatement() {
+        use crate::contextgraph::TYPE_DECISION_MADE;
+        use crate::questions::{one_line, open};
+        use crate::test_support::{asking_about, ev_value, not_knowing};
+        let mut log = vec![ev_value(
+            TYPE_DECISION_MADE,
+            asking_about("q-1", "specs/x.md"),
+        )];
+        let mut dedup = Dedup::new();
+        let no_heartbeats = BTreeMap::new();
+        let unsure = |id: &str| Some(not_knowing(id, "q-1"));
+        let mut restated = asking_about("q-1", "specs/x.md");
+        restated["summary"] = serde_json::json!("wait longer?");
+        // (the record made before the poll, whether the poll prints the question)
+        let polls = [
+            (None, true),
+            (None, false),
+            (unsure("a-1"), true),
+            (None, false),
+            (Some(restated), true),
+            (None, false),
+            (unsure("a-2"), true),
+        ];
+        for (n, (recorded, prints)) in polls.into_iter().enumerate() {
+            log.extend(recorded.map(|payload| ev_value(TYPE_DECISION_MADE, payload)));
+            let questions = open(&log);
+            let printed = dedup.step(detect(&WatchInputs {
+                questions: &questions,
+                ..empty_inputs(&[], &no_heartbeats)
+            }));
+            let details: Vec<String> = printed.into_iter().map(|raised| raised.detail).collect();
+            let expected: Vec<String> = questions.iter().filter(|_| prints).map(one_line).collect();
+            assert_eq!(details, expected, "poll {n}");
+        }
+    }
+
+    /// WATCH RAISES EVERY OPEN QUESTION (spec 201): each question given raises one `QuestionOpen`,
+    /// its id the subject, its magnitude how often it was restated or answered "I don't know", 0
+    /// here, and the question on one line the detail, whatever its age, the age bound declared or not and the run finished or not, after every other signal and by
+    /// id.
+    #[test]
+    fn each_open_question_raises_one_line_after_every_overdue_obligation_and_never_overdue() {
+        use crate::contextgraph::TYPE_DECISION_MADE;
+        use crate::questions::{asked, one_line};
+        use crate::test_support::{asking_about, ev_value, open_obligation};
+        let ask = |id: &str| ev_value(TYPE_DECISION_MADE, asking_about(id, "specs/x.md"));
+        let questions = asked(&[ask("q-2"), ask("q-1")]);
+        let raised_for = |q: &crate::questions::Asked| Anomaly {
+            signal: Signal::QuestionOpen,
+            subject: q.id.clone(),
+            magnitude: 0,
+            detail: one_line(q),
+        };
+        let expected = [raised_for(&questions[1]), raised_for(&questions[0])];
+        let done = positioned(vec![
+            ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"u1"}"#),
+            ev(
+                ledger::TYPE_UNIT_INTEGRATED,
+                r#"{"id":"u1","commit":"abc"}"#,
+            ),
+        ]);
+        let no_heartbeats = BTreeMap::new();
+        for run in [&[][..], &done[..]] {
+            for bound in [None, Some(Duration::from_secs(1))] {
+                let raised = detect(&WatchInputs {
+                    questions: &questions,
+                    obligation_age_bound: bound,
+                    ..empty_inputs(run, &no_heartbeats)
+                });
+                assert_eq!(raised, expected, "under {bound:?}");
+            }
+        }
+
+        let owed = open_obligation("z", "s", "operator", 3601);
+        let signals: Vec<Signal> = detect(&WatchInputs {
+            questions: &questions[..1],
+            obligations: &[owed],
+            obligation_age_bound: Some(Duration::from_secs(3600)),
+            ..empty_inputs(&[], &no_heartbeats)
+        })
+        .into_iter()
+        .map(|raised| raised.signal)
+        .collect();
+        assert_eq!(signals, [Signal::ObligationOverdue, Signal::QuestionOpen]);
+        assert_eq!(
+            raised_for(&questions[1]).line(),
+            format!(
+                "open question: q-1 - {} (respond: read what each choice leads to, then emit a \
+                 `DecisionMade` whose `answer` gives its id as `question` and a choice or your own \
+                 words as `says`; it holds no work back)",
+                one_line(&questions[1])
+            )
+        );
+    }
+
     // --- The seeded multi-anomaly scenario (spec 69 Done-when's own combination) ---
 
     #[test]
@@ -2234,6 +2364,7 @@ mod tests {
             ci: CiProbe::NoRunTip,
             obligations: &[],
             obligation_age_bound: None,
+            questions: &[],
         };
         let anomalies = detect(&inputs);
         let signals: Vec<Signal> = anomalies.iter().map(|a| a.signal).collect();

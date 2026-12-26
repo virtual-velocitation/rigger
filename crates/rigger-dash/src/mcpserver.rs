@@ -491,9 +491,9 @@ impl<'a> Server<'a> {
     /// List peers' decisions, lessons, AND review findings, optionally scoped to a
     /// blast-radius (§5.3). When the caller passes a `files` array (the agent's
     /// blast-radius), only decisions whose `governs`, lessons whose `about`, and findings
-    /// whose `about` intersect it come back; absent or empty, every one does, an obligation never
-    /// (the side-car's read leaves it out) - ranked for the spawn this server is bound to (none on
-    /// the other surfaces) and kept under one budget (see [`peers_json`]). The findings are how
+    /// whose `about` intersect it come back; absent or empty, every one does, an obligation or a
+    /// question never (the side-car's read leaves it out) - ranked for the spawn this server is
+    /// bound to (none on the other surfaces) and kept under one budget (see [`peers_json`]). The findings are how
     /// concurrent review lenses see each other's findings LIVE, before any of them grounds again - the same
     /// side-car channel that surfaces peer decisions and lessons.
     fn tool_peers(&self, args: &Value) -> Result<Value, ToolError> {
@@ -640,7 +640,8 @@ impl<'a> Server<'a> {
             return Ok(match located {
                 // A record the graph no longer holds (pruned by `rigger reset --runs`, whose log
                 // keeps every decision, lesson and finding) is read from the run store's log by its
-                // id alone, an obligation included, which `rigger peers` leaves out.
+                // id, an obligation, a question or an answer included, which `rigger peers` leaves
+                // out.
                 Located::None => match Sidecar::logged_site(self.store, &self.stream, show)
                     .map_err(|e| e.to_string())?
                 {
@@ -654,12 +655,20 @@ impl<'a> Server<'a> {
                     None => none_answer(graph, show, label, tests_hidden)?,
                 },
                 Located::Many(cands) => many_answer(label, &cands, tests_hidden),
-                Located::One(site) => json!({
-                    "label": label,
-                    "status": "one",
-                    "site": site_object(&site, &[]),
-                    "tests_hidden": tests_hidden,
-                }),
+                Located::One(site) => {
+                    // A question about a spec, with its answers, is read from the log too: the
+                    // graph keeps neither who asked or answered nor when.
+                    let site = Sidecar::stated_question(site, |id| {
+                        Sidecar::records_stating(self.store, &self.stream, id)
+                    })
+                    .map_err(|e| e.to_string())?;
+                    json!({
+                        "label": label,
+                        "status": "one",
+                        "site": site_object(&site, &[]),
+                        "tests_hidden": tests_hidden,
+                    })
+                }
             });
         }
         let answer =
@@ -2063,6 +2072,19 @@ mod tests {
         let z = parse_valid_from(&json!("2021-01-01T00:00:00Z")).unwrap();
         let off = parse_valid_from(&json!("2021-01-01T01:00:00+01:00")).unwrap();
         assert_eq!(z, off, "the offset is applied back to UTC");
+    }
+
+    /// The calendar the reader of a time parses with is the one the domain writes one with: each
+    /// first of a month from 1970 to 2101 reads back as the time it was written from.
+    #[test]
+    fn a_time_the_domain_writes_parses_back_to_itself() {
+        use crate::eventstore::utc;
+        for year in 1970..=2101 {
+            for month in 1..=12 {
+                let text = format!("{year}-{month:02}-01T07:08:09Z");
+                assert_eq!(utc(parse_valid_from(&json!(text)).unwrap()), text);
+            }
+        }
     }
 
     /// Seed the two `type_` events `seeded` (one about a.rs, one about b.rs) on the run

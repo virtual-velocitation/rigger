@@ -145,6 +145,7 @@ pub struct HelperCopy {
 }
 
 /// Per-spawn options, built through [`SpawnOpts::new`] from a resolved [`SpawnHost`].
+#[derive(Clone)]
 pub struct SpawnOpts {
     /// The spawn's DETERMINISTIC id (`{unit}/{role}#{attempt}`, see
     /// [`spawn_id`](crate::spawn::spawn_id)). The replay driver and the headless host key on it
@@ -243,11 +244,12 @@ pub struct SpawnOpts {
     /// re-reading the criterion, the grounding slice and the diff from nothing. The session
     /// hosts honour it; the workflow and replay drivers ignore it.
     pub resumed_from: String,
-    /// The task a RESUMED launch sends in place of the full `prompt`: what changed since the
-    /// session's last turn (the prior-failure block, or the review round's delta and REQUIRED
-    /// list), since the session already holds the criterion and the slice. Meaningful only
-    /// with [`resumed_from`](Self::resumed_from); a host whose resume finds no such session
-    /// falls back to a fresh launch with the full `prompt`.
+    /// The task a RESUMED launch sends in place of the full `prompt`, ahead of any
+    /// [`questions`](Self::questions): what changed since the session's last turn (the
+    /// prior-failure block, or the review round's delta and REQUIRED list), since the session
+    /// already holds the criterion and the slice. Meaningful only with
+    /// [`resumed_from`](Self::resumed_from); a host whose resume finds no such session falls back
+    /// to a fresh launch with the full `prompt`.
     pub resume_task: String,
     /// What a session host's relaunch of this spawn's interrupted launch sends after its
     /// interruption note and ahead of any [`resume_task`](Self::resume_task) it carries: what
@@ -255,6 +257,11 @@ pub struct SpawnOpts {
     /// once: a relaunch whose carried task already holds it sends only that task. A launch that
     /// is no relaunch ignores it; empty sends nothing.
     pub relaunch_task: String,
+    /// The questions already asked about the run's spec and the answers that stand (spec 201), as
+    /// the agent is told of them. A host tells a session it continues of them once, after whatever
+    /// else it sends it, whether it resumes or relaunches the session; the full `prompt` ends with
+    /// them already, so a fresh launch ignores this. Empty tells nothing.
+    pub questions: String,
     /// What the conductor takes from this spawn's worktree ([`dir`](Self::dir)) once its session
     /// ends. Set at the conductor's writing spawn sites alone; [`TreeDuty::None`] everywhere
     /// else. A session host that installs per-spawn hooks gives a spawn with a duty a `Stop` hook
@@ -320,6 +327,7 @@ impl SpawnOpts {
             resumed_from: String::new(),
             resume_task: String::new(),
             relaunch_task: String::new(),
+            questions: String::new(),
             tree_duty: TreeDuty::None,
         }
     }
@@ -374,6 +382,13 @@ pub fn spawn_request(agent: &AgentDef, prompt: &str, opts: &SpawnOpts) -> SpawnR
         // spawn names the same directory.
         cargo_target_dir: opts.build_cache.clone(),
     }
+}
+
+/// A task of `parts`, those that are not empty, in order with a blank line between them: how every
+/// text that holds more than one thing to tell a session is put together.
+pub fn task_of<const N: usize>(parts: [&str; N]) -> String {
+    let told: Vec<&str> = parts.into_iter().filter(|part| !part.is_empty()).collect();
+    told.join("\n\n")
 }
 
 /// AgentDriver spawns an agent to completion. The agent records events it emits
@@ -441,10 +456,10 @@ pub const INTERRUPTED_MARKER: &str = "\u{1}rigger:launch-interrupted\u{1}";
 
 /// Sentinel heading the [`Error`] of a store read that failed before a spawn launched
 /// ([`store_fault`]): an infra fault, never the outcome of a launched spawn. The host marks it
-/// once at its spawn boundary and the held-run decorator marks its own hold read, so the
-/// decorator records no result for it (a restart relaunches the spawn) and the conflict resolver
-/// retries it as an infra crash instead of spending a round. It crosses the `AgentDriver` interface
-/// inside the spawn's error, in the [`PARKED_MARKER`] control-character idiom;
+/// once at its spawn boundary and each decorator over it marks its own read, so the
+/// held-run decorator records no result for it (a restart relaunches the spawn) and the conflict
+/// resolver retries it as an infra crash instead of spending a round. It crosses the `AgentDriver`
+/// interface inside the spawn's error, in the [`PARKED_MARKER`] control-character idiom;
 /// [`strip_failure_marker`] drops it before the text reaches an agent's prompt or the operator.
 pub const STORE_FAULT_MARKER: &str = "\u{1}rigger:store-fault\u{1}";
 

@@ -61,6 +61,7 @@ pub mod progress;
 /// The prompt-surface registry (spec 121): the `Group` type, `fill`, and the domain's own prompt
 /// texts, each one const whose doc comment opens with its class.
 pub mod prompt_surface;
+pub mod questions;
 pub mod quoting;
 pub mod reply;
 pub mod resolve;
@@ -141,6 +142,10 @@ mod panic_message_fixtures;
 mod prompt_surface_fixtures;
 #[cfg(test)]
 #[allow(dead_code, unused_imports)]
+#[path = "../../../tests/common/fixtures/questions.rs"]
+mod questions_fixtures;
+#[cfg(test)]
+#[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/spawn.rs"]
 mod spawn_fixtures;
 #[cfg(test)]
@@ -153,5 +158,6 @@ mod test_support {
     pub use crate::instructions_fixtures::*;
     pub use crate::obligations_fixtures::*;
     pub use crate::panic_message_fixtures::*;
+    pub use crate::questions_fixtures::*;
     pub use crate::spawn_fixtures::*;
 }

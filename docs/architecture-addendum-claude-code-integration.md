@@ -273,7 +273,8 @@ Probe ladder, under the run's own credential and settings: `claude auth status -
 (`loggedIn`), then a one-turn headless canary on the cheapest configured model. Backoff
 starts at 60 s and doubles to 15 min. On release every `interrupted` launch continues its
 own session - `claude -p --resume <session-id>` in the same cwd, with one user message
-stating the cause and duration of the hold - so the agent keeps its context. A session
+stating the cause and duration of the hold, then the questions already asked about the run's
+spec and the answers that stand - so the agent keeps its context. A session
 that cannot resume gets a fresh launch of the same spawn. Neither charges an attempt.
 
 ### 5.5 What a person sees

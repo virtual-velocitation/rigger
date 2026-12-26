@@ -106,8 +106,7 @@ fn state_json(events: &[Event], progress: &[Event], liveness: &HashMap<String, u
         progress,
         liveness,
         3,
-        "rigger-run",
-        "origin/main",
+        dash::Release::unasked("rigger-run", "origin/main"),
     )
     .expect("build_state projects the seeded run");
     serde_json::to_value(&state).expect("the state view serializes")
@@ -177,7 +176,12 @@ fn run_tree_spine_crosses_the_http_state_boundary() {
     // The provider `serve` re-reads per request. `Fn`, `Send`, `'static`: it owns and clones the
     // seeded inputs, exactly the shape `cmd_dash`'s store-reading provider yields.
     let provider = move |_instance: Option<&str>| -> Result<DashInputs, String> {
-        Ok((events.clone(), progress.clone(), liveness.clone()))
+        Ok((
+            events.clone(),
+            progress.clone(),
+            liveness.clone(),
+            Box::new(|| None),
+        ))
     };
 
     // A free loopback port this harness OWNS from `bind` through `serve_on`: the listener is handed

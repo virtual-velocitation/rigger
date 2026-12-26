@@ -369,9 +369,9 @@ spawn's Claude Code session id is recorded in the run log on a `spawn-session` m
 next attempt's implementer and sdet-author, and after a review round sent the unit back its
 lenses, adversary and adjudicator, resume the session their role last ran as on the unit in
 the same worktree (`claude -p --resume`),
-sent only what changed - the prior-failure block, or the round's delta and REQUIRED list. A
-role with no recorded session, or whose session transcript is gone, starts fresh on the full
-prompt.
+sent only what changed - the prior-failure block, or the round's delta and REQUIRED list - and
+the questions already asked about the run's spec, with the answers that stand. A role with no recorded session, or whose
+session transcript is gone, starts fresh on the full prompt.
 
 ```mermaid
 flowchart LR
@@ -870,9 +870,14 @@ flowchart LR
 is one read of the run's peer records (`sidecar::Sidecar::read`): the current run's events
 from its boundary and every run's carried-over decisions, lessons and findings. The read leaves
 out every obligation, a decision carrying `owed`: what is owed is the operator's ledger, never
-a peer's decision. A by-id show of an obligation still resolves it (`Sidecar::logged_site`). A
-call that
-names files is scoped to the records whose files (a decision's `governs`, a finding's or
+a peer's decision. It leaves out every question about a spec too, a decision carrying `question`,
+whose recommendation is no ruling, and every answer to one, a decision carrying `answer`, which
+reads with its question. A by-id show of each still resolves it, from the graph while the graph
+holds it (`Sidecar::stated_question` adds the question's words to its node) and from the log after
+(`Sidecar::logged_site`), a question or an answer as the question whole: who asked, when and on
+which piece, and each answer to it with who gave it, when, and whether a later one replaced it. A
+call that names
+files is scoped to the records whose files (a decision's `governs`, a finding's or
 lesson's `about`) intersect them; a call that names no files is scoped to every record. The
 reply keeps the best-ranked of those records under one size budget (`mcpserver::peers_json`)
 and counts the ones it leaves out. A concurrent agent's decision about
@@ -951,6 +956,15 @@ carries it onto the parked spawn request (`SpawnRequest.blast_radius`).
   `emit`: it records through its spawn-bound `rigger mcp --spawn <id>` server, whose tools each
   launch pre-approves, so this driver leaves `emit` unused. `driver::cli::Driver`, the blocking
   subprocess host, stays as the host `rigger canary` probes with.
+- **Two decorators stand between the conductor and that host.** `HeldDriver`
+  (`crates/rigger-conductor/src/held.rs`) launches nothing while the run is held and relaunches a
+  session a hold ended. Inside it `AskedDriver` (`crates/rigger-conductor/src/asked.rs`) reads the
+  questions already asked about the run's spec at each launch it lets through and tells the agent
+  of them, with the answer that stands for each to work and judge by, so what an agent is told is
+  as old as its launch and never as old as its prompt. `rigger critique` tells the critic before a
+  run the same way, at each pass, from the one text both share (`questions::told`,
+  `crates/rigger-domain/src/questions.rs`).
+
 **Runaway-proof by construction:** the implementer agent def declares `recurse: false` (no
 Agent/spawn capability), and a unit runs only while its blast radius is disjoint from every unit in flight, so parallel
 worktrees cannot conflict and an agent cannot fan out.

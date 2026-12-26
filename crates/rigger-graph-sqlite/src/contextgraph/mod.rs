@@ -170,26 +170,46 @@ pub fn check_fold_payload(type_: &str, data: &[u8]) -> Result<(), String> {
 /// THE EMIT GUARD: what every emit surface runs on an event, built with its stamps, before
 /// appending it to `stream` - `rigger emit` and the `rigger_emit` tool, the conductor's
 /// in-process emit callback, and the findings
-/// `rigger critique` copies - so no surface lands what another refuses. It refuses a payload the
-/// fold cannot apply ([`check_fold_payload`]), which would sit in the log passed over by every
+/// `rigger critique` copies - so no surface lands what another refuses. It refuses a payload that is
+/// no JSON object, whose id no by-id read would find though the fold reads an array by position,
+/// then one the fold cannot apply ([`check_fold_payload`]), which would sit in the log passed over by every
 /// fold, then a lesson or finding naming no location ([`refuse_a_record_naming_no_location`]),
 /// then a decision whose `owed` is malformed or leaves a field empty, and a record a run's spawn
 /// wrote that writes the ledger of what is owed ([`rigger_domain::obligations::refuse_emit`]),
+/// then a question about a spec that lacks a part, rules something, takes the id of a decision,
+/// lesson or finding that is no question, restates a question an answer stands for, or, from a
+/// run's spawn, takes an earlier run's question's id, and an answer to one that a run's spawn
+/// wrote, that lacks a part, rules something, takes the id of any record or names no question
+/// ([`rigger_domain::questions::refuse_emit`]),
 /// then a record whose id another author's kept record holds ([`refuse_another_authors_id`]). A
 /// stamped emit of one of the three record types reads the run once ([`run::read::read_run`]),
-/// and the obligation step and the id step both judge over that read; any other emit reads
-/// nothing. The error reads "refusing to emit ..."; each surface prefixes its own name.
+/// and the obligation, question and id steps all judge over that read. A question that is whole
+/// and rules nothing, stamped or not, also reads the records its id holds, and an unstamped one
+/// whose id a question holds then reads the run as well; an unstamped answer that is whole and
+/// rules nothing reads those of its own id and of the question's it names
+/// ([`run::read::read_records`]). Any other emit reads nothing. The error reads "refusing to
+/// emit ..."; each surface prefixes its own name.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub fn check_emit(store: &dyn EventStore, stream: &str, event: &Event) -> Result<(), String> {
+    if !serde_json::from_slice::<serde_json::Value>(&event.data).is_ok_and(|data| data.is_object())
+    {
+        return Err(format!(
+            "refusing to emit: {} payload: not a JSON object",
+            event.type_
+        ));
+    }
     check_fold_payload(&event.type_, &event.data).map_err(|e| format!("refusing to emit: {e}"))?;
     refuse_a_record_naming_no_location(event)?;
     let stamped =
         seat(event).filter(|_| run::read::CARRY_OVER_TYPES.contains(&event.type_.as_str()));
+    let read_run = || run::read::read_run(store, stream).map_err(|e| e.to_string());
     let read = stamped
-        .map(|emitter| run::read::read_run(store, stream).map(|events| (emitter, events)))
-        .transpose()
-        .map_err(|e| e.to_string())?;
-    rigger_domain::obligations::refuse_emit(event, read.as_ref().map(|(_, events)| &events[..]))?;
+        .map(|emitter| read_run().map(|events| (emitter, events)))
+        .transpose()?;
+    let run = read.as_ref().map(|(_, events)| &events[..]);
+    rigger_domain::obligations::refuse_emit(event, run)?;
+    let held = |id: &str| run::read::read_records(store, stream, id).map_err(|e| e.to_string());
+    rigger_domain::questions::refuse_emit(event, run, held, read_run)?;
     match read {
         Some((emitter, events)) => refuse_another_authors_id(&emitter, event, &events),
         None => Ok(()),
@@ -330,6 +350,24 @@ mod tests {
             [Ok(()), Ok(()), Ok(())],
             "a type whose payload the fold does not read passes unchecked"
         );
+    }
+
+    /// A RECORD IS A JSON OBJECT: the emit guard refuses a payload that is any other value, an
+    /// array the fold would read by position included, since no by-id read finds the id in one. So
+    /// it refuses it for a type the fold never reads, and lands an object as before.
+    #[test]
+    fn an_emit_whose_payload_is_no_json_object_is_refused() {
+        let log = crate::test_support::HandBuiltLog::new("run", vec![]);
+        for type_ in [TYPE_DECISION_MADE, "UnitProposed"] {
+            let judged = |payload: &str| {
+                check_emit(&log, "run", &Event::new(type_, payload.as_bytes().to_vec()))
+            };
+            for payload in crate::test_support::NOT_OBJECTS {
+                let refusal = crate::test_support::not_an_object(type_);
+                assert_eq!(judged(payload), Err(refusal), "{type_} of {payload}");
+            }
+            assert_eq!(judged(r#"{"id":"d-1","summary":"s"}"#), Ok(()), "{type_}");
+        }
     }
 
     /// The emit guard refuses a lesson or finding naming no location - an empty `about` and no

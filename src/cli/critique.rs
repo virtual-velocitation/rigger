@@ -5,7 +5,8 @@
 //! again, the recorded findings in its prompt, until a pass carries no finding or the critic's
 //! ceiling is reached; so unchanged text whose critique is exhausted, or at its ceiling with a pass
 //! recorded, is answered from the store with no spawn, by the union of its passes and the verdict
-//! that union derives, and any edit is critiqued afresh.
+//! that union derives, and any edit is critiqued afresh. Each pass is told the questions already
+//! asked about the spec and the answers that stand (spec 201).
 
 use super::*;
 
@@ -16,6 +17,7 @@ use rigger::conductor::{AgentDriver, SpawnHost, SpawnOpts};
 use rigger::driver::{claude_code, replay};
 use rigger::eventstore::TypeSelection;
 use rigger::liveness;
+use rigger::questions;
 use rigger::review::{self, Critique};
 use rigger::wave::Critic;
 
@@ -158,9 +160,10 @@ fn parse_critique_args(args: &[String]) -> Result<CritiqueArgs, Box<dyn std::err
 ///   then prints the CEILING NOTICE ([`Ceiling::notice`]);
 /// - at the ceiling with no pass recorded, it is not answered: the notice is its error;
 /// - otherwise it copies the recorded union's findings, then spawns the critic pass after pass,
-///   the union's findings in each prompt, each spawn judged (one that records no pass fails the
-///   call) and the union's findings copied at once, until the re-read union is exhausted or the
-///   re-read attempt count is at the ceiling, when it prints the notice.
+///   the union's findings and the questions asked about the spec in each prompt, each spawn
+///   judged (one that records no pass fails the call) and the union's findings copied at once,
+///   until the re-read union is exhausted or the re-read attempt count is at the ceiling, when it
+///   prints the notice.
 ///
 /// An answered call appends any missing `ReviewFinding` copy of the union's findings, prints the
 /// union and the verdict it derives ([`answer`]), and exits 0 whatever the findings say.
@@ -224,6 +227,7 @@ pub(crate) fn cmd_critique(args: &[String]) -> Res {
             cfg: &cfg,
             critic: &critic,
             critiques: &critiques,
+            project: &store,
             store: &loc,
             store_env: selection.handed_env(),
             identity: &identity,
@@ -357,11 +361,7 @@ pub(crate) fn open_blocking_ids(
     spec: &str,
     root: &Path,
 ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-    let decisions = project.read_stream_typed(
-        conductor::STREAM,
-        0,
-        TypeSelection::Only(&[contextgraph::TYPE_DECISION_MADE]),
-    )?;
+    let decisions = rigger::run::read::read_decisions(project, conductor::STREAM)?;
     Ok(review::open_findings(critique, &decisions, spec, root))
 }
 
@@ -381,6 +381,8 @@ struct CriticHost<'a> {
     critic: &'a Critic,
     /// The critique's own store ([`critique_store`]).
     critiques: &'a dyn EventStore,
+    /// The project store, whose run stream holds the questions asked about the spec.
+    project: &'a dyn EventStore,
     /// The store the critique is recorded in, whose progress store the critic's host records its
     /// launch to ([`open_progress_backend`]).
     store: &'a StoreLocation,
@@ -401,11 +403,12 @@ struct CriticHost<'a> {
 impl CriticHost<'_> {
     /// Park and spawn the critic at the hash's next attempt through the headless host, on the
     /// spec text with `union`'s findings recorded in the prompt
-    /// ([`rigger_domain::prompt_surface::CRITIQUE_RECORDED_FINDINGS`]), then judge that spawn by
-    /// its own result the store holds for the hash ([`review::read_spawned_critique`]) - never the
-    /// session's own output nor another attempt's - and reap what the spawn left under the scratch
-    /// root ([`reap_spawn`]), pass or not. A recorded result that is not a pass is an error saying
-    /// why.
+    /// ([`rigger_domain::prompt_surface::CRITIQUE_RECORDED_FINDINGS`]) and the questions asked about
+    /// the spec with the answers that stand, as the project store holds them now
+    /// ([`questions::read_about`]), then judge that spawn by its own result the store holds for the
+    /// hash ([`review::read_spawned_critique`]) - never the session's own output nor another
+    /// attempt's - and reap what the spawn left under the scratch root ([`reap_spawn`]), pass or
+    /// not. A recorded result that is not a pass is an error saying why.
     fn critique(&self, spec: &str, text: &str, hash: &str, union: &Critique) -> Res {
         let persona = self.cfg.agents.get(&self.critic.persona).ok_or_else(|| {
             format!(
@@ -421,9 +424,10 @@ impl CriticHost<'_> {
             tools: review::CRITIC_TOOLS.map(String::from).to_vec(),
             ..persona.clone()
         };
+        let asked = questions::read_about(self.project, spec, self.root)?;
         let attempt = review::next_critique_attempt(self.critiques, hash)?;
         let unit = review::critique_unit(hash);
-        let prompt = review::spec_critique_prompt(spec, text, union.findings());
+        let prompt = review::spec_critique_prompt(spec, text, union.findings(), &asked);
         let opts = SpawnOpts {
             id: review::critique_spawn_id(hash, attempt),
             unit: unit.clone(),

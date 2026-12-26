@@ -20,7 +20,8 @@
 //! the compiled `rigger watch` binary, driven for real, over real time, against a real store.
 //! Spec 138's overdue-obligation signal is driven through the same binary: its line printed past a
 //! declared age bound, over an obligation older than the current run, and its absence with no
-//! bound.
+//! bound. So is spec 201's: every open question about the run's spec, from any run, never overdue,
+//! printed again by a streaming watch once it is restated or an "I don't know" is said to it.
 //!
 //! NOT OWNED here: `watch::detect`/`Signal`/`Anomaly`/`WatchInputs`/`Dedup`/the threshold
 //! constants (`src/watch.rs`) - the pure domain core, exhaustively covered by the implementer's
@@ -736,5 +737,144 @@ fn watch_once_prints_each_overdue_obligation_line_whole_across_a_later_run_and_n
             })
             .collect();
         assert_eq!(printed, expected, "{case}");
+    }
+}
+
+/// The line `rigger watch` prints of the open question `id`, which reads as `line`.
+fn question_signal(id: &str, line: &str) -> String {
+    format!(
+        "open question: {id} - {line} (respond: read what each choice leads to, then emit a \
+         `DecisionMade` whose `answer` gives its id as `question` and a choice or your own words \
+         as `says`; it holds no work back)"
+    )
+}
+
+/// WHAT CHANGES ON A QUESTION IS PRINTED AGAIN (spec 201), through a real streaming process: given
+/// an open question about the run's spec, a watch left running prints its line once and nothing more
+/// of it while nothing changes; once it is restated the watch prints it with its new words, and once
+/// an "I don't know" is said to it, with that.
+#[test]
+fn watch_streaming_prints_an_open_question_again_once_restated_and_once_unsure() {
+    let proj = temp_store_project();
+    let root = proj.path();
+    common::cli::start_run(root, "r1", "specs/x.md");
+    let quoting = |quote: &str| {
+        let mut question = common::fixtures::asking_about("q-1", "specs/x.md");
+        question["question"]["quote"] = serde_json::json!(quote);
+        question
+    };
+    // The first record lands before the watch starts, each later one while it runs.
+    common::cli::emit_decision(root, &quoting("first words"));
+    let mut child = spawn_streaming_watch(root);
+    let (rx, _reader) = line_channel(child.stdout.take().expect("watch stdout is piped"));
+    // The next line of a question within `wait`, past any other signal's.
+    let next_question = |wait: Duration| {
+        let until = std::time::Instant::now() + wait;
+        loop {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            let line = rx.recv_timeout(left).ok()?.ok()?;
+            if line.starts_with("open question: ") {
+                return Some(line);
+            }
+        }
+    };
+    // (the record made while the watch runs, the words the question then quotes, the "I don't
+    // know" said to it)
+    let steps = [
+        (None, "first words", None),
+        (Some(quoting("second words")), "second words", None),
+        (
+            Some(common::fixtures::not_knowing("a-1", "q-1")),
+            "second words",
+            Some("a-1"),
+        ),
+    ];
+    let mut observed = Vec::new();
+    let mut expected = Vec::new();
+    for (record, quote, unsure) in steps {
+        if let Some(record) = record {
+            common::cli::emit_decision(root, &record);
+        }
+        let printed = next_question(Duration::from_secs(8));
+        observed.push((printed, next_question(Duration::from_millis(1500))));
+        let said = unsure.map_or(String::new(), |id| {
+            common::cli::unsure_text(root, id, "no name given")
+        });
+        let line = common::cli::question_line(root, "q-1", "no name given", quote) + &said;
+        expected.push((Some(question_signal("q-1", &line)), None));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(observed, expected);
+}
+
+/// WATCH SHOWS EVERY OPEN QUESTION ABOUT ITS RUN'S SPEC (spec 201), each line whole, through the
+/// real binary. Given questions raised at the terminal before any run, in an earlier run on another
+/// spec and in the current run, two of them on the same words, two hours old where the workflow
+/// declares an age bound of an hour, `rigger watch --once` prints one `open question` line for each
+/// about the current run's spec, ordered by id, however either path of it is written and from a
+/// directory below the project root as from the root, and none about another spec; it raises none as overdue. It prints none for a run started with no spec, and
+/// none where no run has started.
+#[test]
+fn watch_once_prints_each_open_question_about_the_runs_spec_from_any_run_and_none_overdue() {
+    let two_hours = Duration::from_secs(7200);
+    // (the case, the spec the current run started with, `None` with no run at all, the ids printed)
+    let cases: [(&str, Option<&str>, &[&str]); 4] = [
+        (
+            "a run about the spec three ask about",
+            Some("./specs/x.md"),
+            &["q-1", "q-2", "q-3"],
+        ),
+        (
+            "a run about the spec one asks about",
+            Some("specs/y.md"),
+            &["q-0"],
+        ),
+        ("a run with no spec", Some(""), &[]),
+        ("no run", None, &[]),
+    ];
+    for (case, spec, raised) in cases {
+        let dir = temp_project();
+        let root = dir.path();
+        common::cli::init_event_log(root);
+        common::workflow_probe::write_workflow(
+            &root.join(rigger::config::RIGGER_DIR),
+            "defaults:\n  obligation_age_bound: 3600\n",
+        );
+        let ask = |id: &str, about: &str| {
+            let question = common::fixtures::asking_about(id, about);
+            common::cli::seed_aged_decision(root, &question, two_hours);
+        };
+        let start = |run: &str, spec: &str| common::cli::start_run(root, run, spec);
+        ask("q-3", "specs/x.md");
+        ask("q-0", "specs/y.md");
+        if let Some(spec) = spec {
+            start("r1", "specs/z.md");
+            ask("q-1", root.join("specs/x.md").to_str().unwrap());
+            start("r2", spec);
+        }
+        ask("q-2", "specs/x.md");
+        let below = root.join("below");
+        std::fs::create_dir(&below).unwrap();
+
+        let is_question = |line: &String| line.starts_with("open question: ");
+        let (questions, others): (Vec<String>, Vec<String>) =
+            watch_once(root, case).into_iter().partition(is_question);
+        let mut from_below = watch_once(&below, case);
+        from_below.retain(is_question);
+        let expected: Vec<String> = (raised.iter())
+            .zip(common::cli::question_lines(root, raised))
+            .map(|(id, line)| question_signal(id, &line))
+            .collect();
+        assert_eq!(questions, expected, "{case}");
+        assert_eq!(from_below, expected, "{case}: from below the root");
+        assert_eq!(
+            others
+                .iter()
+                .filter(|line| line.contains("overdue"))
+                .count(),
+            0,
+            "{case}: no question is overdue: {others:?}"
+        );
     }
 }

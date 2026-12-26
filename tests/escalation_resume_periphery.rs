@@ -196,8 +196,7 @@ fn status_and_the_dashboards_build_state_render_the_same_resumed_line_through_a_
         &[],
         &HashMap::new(),
         3,
-        "rigger-run",
-        "main",
+        rigger::dash::Release::unasked("rigger-run", "main"),
     )
     .expect("build_state must succeed over a resumed unit");
     let dash_lines: Vec<String> = state.blockers.iter().map(|b| b.line.clone()).collect();

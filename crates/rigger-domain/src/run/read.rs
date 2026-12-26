@@ -78,6 +78,18 @@ pub fn read_run(store: &dyn EventStore, stream: &str) -> Result<Vec<Event>, Erro
     Ok(merged_by_position(carried, slice))
 }
 
+/// EVERY DECISION OF THE LOG: each `DecisionMade` on `stream`, whichever run recorded it, in log
+/// order, and nothing else - the read of a fold over decisions alone.
+pub fn read_decisions(store: &dyn EventStore, stream: &str) -> Result<Vec<Event>, Error> {
+    store.read_stream_typed(stream, 0, TypeSelection::Only(&[TYPE_DECISION_MADE]))
+}
+
+/// THE RECORDS OF ONE ID: each decision, lesson and finding ([`CARRY_OVER_TYPES`]) on `stream`
+/// whose id is `id`, in log order ([`EventStore::read_by_record_id`]).
+pub fn read_records(store: &dyn EventStore, stream: &str, id: &str) -> Result<Vec<Event>, Error> {
+    store.read_by_record_id(stream, &CARRY_OVER_TYPES, id)
+}
+
 /// Two reads of one stream merged into one, in position order with one event per position:
 /// where both hold a position, `preferred`'s copy is kept. [`read_run`] merges its carried-over
 /// knowledge with its run slice through it, and `rigger replay` and `rigger stats --all` the log's

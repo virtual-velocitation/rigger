@@ -19,6 +19,7 @@ use crate::prompt_surface::{
     fill, CRITIQUE_FRAMING, CRITIQUE_OUTPUT_CONTRACT, CRITIQUE_RECORDED_FINDINGS,
     CRITIQUE_SPEC_TAIL,
 };
+use crate::questions::{self, Asked};
 use crate::spawn::{
     attempt_of, latest_results_lenient, requests, result_of, review_step_role, spawn_id,
     Adjudication, ReviewKind, SpawnEvent, SpawnResult, ROLE_ADVERSARY, TYPE_SPAWN_REQUESTED,
@@ -328,13 +329,17 @@ pub fn adjudicator_roster(lenses: &[String], adversary_id: &str) -> Vec<String> 
 /// and its text verbatim as the tail ([`CRITIQUE_SPEC_TAIL`]) - in that order. With `recorded`
 /// findings (spec 123), the [`CRITIQUE_RECORDED_FINDINGS`] clause and one line per finding, its
 /// [`summary`](CritiqueFinding::summary), in the order given, then a blank line, stand between
-/// the output contract and the tail; with none, the output contract runs straight into the tail.
-/// The method stands in the critic's persona; a persona without it still critiques under the
-/// output contract.
+/// the output contract and the tail. With questions already `asked` about the spec (spec 201), what
+/// every agent started on it is told of them, the answer that stands for each included
+/// ([`questions::told`]), then a blank line, stand right before the tail. With neither, the output
+/// contract runs straight into the tail. The critic is shown no way to raise a question: its own
+/// stay in its critique. The method stands in the critic's persona; a persona without it still
+/// critiques under the output contract.
 pub fn spec_critique_prompt<'a>(
     spec_path: &str,
     spec_text: &str,
     recorded: impl IntoIterator<Item = &'a CritiqueFinding>,
+    asked: &[Asked],
 ) -> String {
     let lines: String = recorded
         .into_iter()
@@ -345,11 +350,15 @@ pub fn spec_critique_prompt<'a>(
     } else {
         format!("{CRITIQUE_RECORDED_FINDINGS}\n{lines}\n")
     };
+    let mut told = questions::told(asked);
+    if !told.is_empty() {
+        told.push_str("\n\n");
+    }
     let tail = fill(
         CRITIQUE_SPEC_TAIL,
         &[("spec_path", spec_path), ("spec_text", spec_text)],
     );
-    format!("{CRITIQUE_FRAMING}{CRITIQUE_OUTPUT_CONTRACT}{recorded}{tail}")
+    format!("{CRITIQUE_FRAMING}{CRITIQUE_OUTPUT_CONTRACT}{recorded}{told}{tail}")
 }
 
 /// The tools the critic runs with, in place of its persona's own: it reads and looks things up
@@ -725,6 +734,13 @@ pub fn normalize_spec_path(root: &Path, path: &str) -> Option<String> {
     Some(relative.join("/"))
 }
 
+/// The name of the spec at `path`: its place in the project at `root` ([`normalize_spec_path`]),
+/// or, for one outside the project, `path` as it was given. A question names its spec by it, and
+/// two paths name one spec when their names are equal.
+pub fn spec_name(root: &Path, path: &str) -> String {
+    normalize_spec_path(root, path).unwrap_or_else(|| path.to_string())
+}
+
 /// The string entries of a JSON array, none when `value` is no array.
 fn string_entries(value: &Value) -> impl Iterator<Item = &str> {
     value
@@ -840,8 +856,9 @@ pub fn run_notes(events: &[Event]) -> Result<Vec<RunNote>, serde_json::Error> {
 mod tests {
     use super::*;
     use crate::critique_fixtures::{finding, pass_at, CLEAN_CRITIQUE, NO_VERDICT};
-    use crate::event_fixtures::{ev_at, HandBuiltLog};
+    use crate::event_fixtures::{ev_at, ev_value, HandBuiltLog};
     use crate::spawn::TYPE_SPAWN_RESULT;
+    use crate::test_support::{already_asked, answering, asking_about, told_line};
     use serde_json::json;
     use std::path::{Path, PathBuf};
 
@@ -1380,7 +1397,7 @@ mod tests {
     fn the_spec_critique_prompt_is_only_its_framing_voided_duties_and_output_contract() {
         let text = "# 9 - A spec\n\n## Done when\n\n- [ ] a test proves X\n";
         assert_eq!(
-            spec_critique_prompt("specs/9-a.md", text, []),
+            spec_critique_prompt("specs/9-a.md", text, [], &[]),
             format!(
                 "This is a critique of a SPEC, not code: the text below is a design and its \
                  Done-when criteria, written before any run builds them. In your persona's \
@@ -1424,7 +1441,7 @@ mod tests {
             ),
         ];
         assert_eq!(
-            spec_critique_prompt("specs/9-a.md", text, &recorded),
+            spec_critique_prompt("specs/9-a.md", text, &recorded, &[]),
             format!(
                 "{CRITIQUE_FRAMING}{CRITIQUE_OUTPUT_CONTRACT}The findings already recorded for \
                  this text follow, one per line as <severity> | <location> | <reading> | <fix>. A \
@@ -1437,6 +1454,47 @@ mod tests {
                  The spec under critique, `specs/9-a.md`, verbatim:\n\n{text}"
             )
         );
+    }
+
+    /// Spec 201, THE CRITIC BEFORE A RUN is told of the questions already asked about the spec and
+    /// the answer that stands for each, as every agent of a run is, then a blank line, after the
+    /// output contract and any recorded findings and before the spec text, which stays the verbatim
+    /// tail. It is shown no way to raise one.
+    #[test]
+    fn the_spec_critique_prompt_tells_of_the_questions_asked_before_the_spec_text() {
+        let decided = |data| ev_value(TYPE_DECISION_MADE, data);
+        let asked = questions::asked(&[
+            decided(asking_about("q-1", "specs/9-a.md")),
+            decided(asking_about("q-2", "specs/9-a.md")),
+            decided(answering("a-1", "q-1", "go on")),
+        ]);
+        let told = already_asked(&[
+            told_line(&questions::one_line(&asked[0]), Some("go on")),
+            told_line(&questions::one_line(&asked[1]), None),
+        ]);
+        let fields = ["C1", "criterion 1", "reads two ways", "say which"];
+        // (the findings recorded, what the prompt holds of them)
+        let rows = [
+            (vec![], String::new()),
+            (
+                vec![finding("sc-0123456789abcdef-0-1", true, fields)],
+                format!(
+                    "{CRITIQUE_RECORDED_FINDINGS}\nBLOCKING | criterion 1 | reads two ways | say \
+                     which\n\n"
+                ),
+            ),
+        ];
+        for (findings, recorded) in rows {
+            assert_eq!(
+                spec_critique_prompt("specs/9-a.md", "# 9\n", &findings, &asked),
+                format!(
+                    "{CRITIQUE_FRAMING}{CRITIQUE_OUTPUT_CONTRACT}{recorded}{told}\n\nThe spec \
+                     under critique, `specs/9-a.md`, verbatim:\n\n# 9\n"
+                ),
+                "with {} recorded",
+                findings.len()
+            );
+        }
     }
 
     /// Spec 121, criterion 16: over the placeholder fixture the critique prompt is its registry
@@ -1480,7 +1538,7 @@ mod tests {
             ),
         ];
         for (case, findings, expected) in cases {
-            let render = spec_critique_prompt("{spec_path}", "{spec_text}", &findings);
+            let render = spec_critique_prompt("{spec_path}", "{spec_text}", &findings, &[]);
             assert_renders(case, &render, &expected);
         }
     }
@@ -1615,10 +1673,12 @@ mod tests {
                     crate::contextgraph::TYPE_DECISION_MADE,
                     json!({"id": "s", "governs": spec, "resolves": ["b5"]})
                 ),
+                resolution(17, &[], &["b5"]),
             ]),
             ["b1", "b3", "b4", "b5"],
             "a resolution at or before the critique's result, one governing another spec or a \
-             path outside the root, another event type and a governs that is no list close nothing"
+             path outside the root, another event type, a governs that is no list and one that names \
+             nothing, as a question's must, close nothing"
         );
         assert_eq!(
             open_findings(&critique_at_ten(&[("n1", false)]), &[], spec, root),

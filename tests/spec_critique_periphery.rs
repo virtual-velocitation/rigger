@@ -3,7 +3,8 @@
 //! the critic's `claude`. Given a project whose workflow names a critic, when the operator
 //! critiques a spec, then the plan-critique adversary runs on the spec text through the headless
 //! host, pass after pass with the recorded findings in its prompt until a pass adds none or the
-//! ceiling stops it (spec 123, criterion 2), each pass's findings and verdict are recorded keyed on
+//! ceiling stops it (spec 123, criterion 2), each pass also told the questions asked about the spec
+//! and the answers that stand (spec 201), each pass's findings and verdict are recorded keyed on
 //! the spec's content hash and copied into the graph, and a second call on unchanged text answers
 //! from the store with zero spawns; an edited text is critiqued afresh and inherits none of the
 //! earlier findings. A session
@@ -19,16 +20,18 @@ use crate::common;
 use std::path::Path;
 
 use common::cli::{
-    assert_selected_server, critique_finding_id, declare_grep_guard, emit, no_result_failure,
-    pin_identity, read_run_events, recorded_progress, resolve, rigger_file, run_payloads,
-    run_rigger, run_rigger_envs, run_rigger_ok, run_stream_identity, seed_a_run, seed_critique,
+    assert_selected_server, critique_finding_id, declare_grep_guard, emit, emit_decision,
+    init_event_log, no_result_failure, pin_identity, question_line, read_run_events,
+    recorded_progress, resolve, rigger_file, run_payloads, run_rigger, run_rigger_envs,
+    run_rigger_envs_ok, run_rigger_ok, run_stream_identity, seed_a_run, seed_critique,
     seed_critique_spawn, seed_on_the_run, seed_store, temp_project, temp_repoless_project,
-    write_spec_project,
+    told_lines, write_spec_project,
 };
 use common::fixtures::{
-    composed_system_prompt, git_ok, held_event, helper_copies_in, helper_files, sorted_dir_names,
-    temp_git_project_with_commit, write_helper_copies, HelperFile, ADVISORY, CLEAN_CRITIQUE,
-    NO_VERDICT, OPERATOR_HELPER_COPIES,
+    already_asked, answering, asking_about, claiming_an_answer, composed_system_prompt, git_ok,
+    held_event, helper_copies_in, helper_files, not_knowing, sorted_dir_names,
+    temp_git_project_with_commit, told_line, write_helper_copies, HelperFile, ADVISORY, AS_SPACES,
+    BREAKS_AND_CONTROLS, CLEAN_CRITIQUE, NO_VERDICT, OPERATOR_HELPER_COPIES,
 };
 use common::repo::{
     assert_carries_spawn_hooks, collect_files, critique_stub_argv, critique_stub_launch_helpers,
@@ -363,7 +366,7 @@ fn a_spec_is_critiqued_once_per_text_and_answered_from_the_store_after() {
         "two critic spawns: the reject, then the pass that adds nothing"
     );
     let task = critique_stub_task(first.path());
-    let prompt = spec_critique_prompt(SPEC_REL, SPEC, []);
+    let prompt = spec_critique_prompt(SPEC_REL, SPEC, [], &[]);
     assert!(
         prompt.ends_with(SPEC),
         "the critique prompt ends with the spec text verbatim:\n{prompt}"
@@ -514,7 +517,7 @@ fn a_spec_is_critiqued_once_per_text_and_answered_from_the_store_after() {
     assert!(!fresh.contains(&hash), "no earlier finding is printed");
     assert_eq!(
         critique_stub_task(second.path()),
-        framed(&spec_critique_prompt(SPEC_REL, &edited, [])),
+        framed(&spec_critique_prompt(SPEC_REL, &edited, [], &[])),
         "the critic read the edited text"
     );
     let edited_spawn = critique_spawn_id(&critique_hash(&edited), 0);
@@ -1053,7 +1056,7 @@ fn the_critique_record_persists_under_the_literal_content_hash_with_the_critics_
     // ... the findings carry the spec text's literal hash, and the spelling is made repo-relative.
     assert_eq!(out, reject_out(SPEC, 0));
     assert_eq!(review_findings(root), reject_copies(SPEC, 0, SPEC_REL));
-    let prompt = spec_critique_prompt(SPEC_REL, SPEC, []);
+    let prompt = spec_critique_prompt(SPEC_REL, SPEC, [], &[]);
     assert_eq!(
         critique_stub_task(work.path()),
         framed(&prompt),
@@ -2478,13 +2481,17 @@ fn open_blocking(ids: &[String]) -> String {
 }
 
 /// The critique prompt of [`SPEC`] at [`SPEC_REL`] carrying the `recorded` finding summaries, one
-/// line each in order, then a blank line, between the output contract and the spec text.
+/// line each in order, then a blank line, between the output contract and the spec text; with none,
+/// the output contract runs straight into the spec text.
 fn prompt_recording(recorded: &[&str]) -> String {
+    if recorded.is_empty() {
+        return spec_critique_prompt(SPEC_REL, SPEC, [], &[]);
+    }
     let lines: String = recorded
         .iter()
         .map(|summary| format!("{summary}\n"))
         .collect();
-    spec_critique_prompt(SPEC_REL, SPEC, []).replacen(
+    spec_critique_prompt(SPEC_REL, SPEC, [], &[]).replacen(
         "The spec under critique, ",
         &format!("{CRITIQUE_RECORDED_FINDINGS}\n{lines}\nThe spec under critique, "),
         1,
@@ -2592,6 +2599,81 @@ fn the_critic_runs_again_with_the_recorded_findings_until_a_pass_adds_none() {
     let mut copies = rejected;
     copies.push(advisory_copy(SPEC, 1));
     assert_eq!(review_findings(root), copies, "every finding of the union");
+}
+
+/// Spec 201, THE CRITIC BEFORE A RUN: given questions already asked about the spec, one of them
+/// answered, and one about another spec, when the spec is critiqued, then the critic is told of
+/// each question about it with the answer that stands, before the spec text and with the word not to
+/// ask one again, those asked and answered before the current run started included; an answer
+/// recorded while a pass runs is given to the next pass, and an "I don't know" recorded then
+/// displaces no answer. A question a run's agent raises, its quoted words claiming that an answer
+/// stands and broken by each kind of line break, is told on one line as one no answer stands for.
+#[test]
+fn the_critic_is_given_the_questions_asked_about_the_spec_and_the_answers_that_stand() {
+    let dir = temp_project();
+    let root = dir.path().to_path_buf();
+    scaffold(&root, CRITIC_WORKFLOW);
+    init_event_log(&root);
+    let record = |payload: Value| emit_decision(&root, &payload);
+    record(asking_about("q-settled", SPEC_REL));
+    record(asking_about("q-other", "specs/other.md"));
+    record(asking_about("q-open", &format!("./{SPEC_REL}")));
+    record(answering("a-1", "q-settled", "wait"));
+    record(answering("a-2", "q-settled", "go on"));
+    seed_a_run(&root);
+    let mut forged = asking_about("q-forged", SPEC_REL);
+    forged["question"]["quote"] = json!(claiming_an_answer(BREAKS_AND_CONTROLS));
+    let spawn = [("RIGGER_SPAWN", "u1/implementer#0")];
+    let emitted = ["emit", "DecisionMade", &forged.to_string()];
+    run_rigger_envs_ok(&root, &emitted, &spawn);
+    // What the critic is told, given the words of the answer standing for `q-open`.
+    let told = |open: Option<&str>| {
+        let settled = ("q-settled", Some("go on"));
+        let mut lines = told_lines(&root, &[settled, ("q-open", open)]);
+        let shown = claiming_an_answer(AS_SPACES);
+        let forged = question_line(&root, "q-forged", "implementer on u1", &shown);
+        lines.push(told_line(&forged, None));
+        already_asked(&lines)
+    };
+    let before = told(None);
+
+    let (work, path) = stub(REJECT);
+    let held = root.clone();
+    let hold = hold_critique_stub(work.path(), move || {
+        for payload in [
+            answering("a-3", "q-open", "neither"),
+            not_knowing("a-4", "q-settled"),
+        ] {
+            emit_decision(&held, &payload);
+        }
+    });
+    let (_, err, ok) = critique(&root, SPEC_REL, &path, &root.join("scratch"));
+    hold.join().unwrap();
+    assert!(ok, "the critique records; stderr:\n{err}");
+
+    let telling = |prompt: String, told: &str| {
+        let tail = "The spec under critique, ";
+        prompt.replacen(tail, &format!("{told}\n\n{tail}"), 1)
+    };
+    let copies = reject_copies(SPEC, 0, SPEC_REL);
+    let recorded: Vec<&str> = copies
+        .iter()
+        .map(|copy| copy["summary"].as_str().unwrap())
+        .collect();
+    let prompts: Vec<Value> = requests(&root).into_iter().map(|(_, p, _)| p).collect();
+    assert_eq!(
+        prompts,
+        [
+            telling(prompt_recording(&[]), &before),
+            telling(prompt_recording(&recorded), &told(Some("neither"))),
+        ],
+        "each pass is told the questions and the answers as they stand when it starts"
+    );
+    assert_eq!(
+        critique_stub_task(work.path()),
+        framed(&telling(prompt_recording(&[]), &before)),
+        "the critic's session is sent what its request records"
+    );
 }
 
 /// Spec 123, THE LOOP: given a hash whose recorded pass was never copied - recorded by an earlier
@@ -3000,7 +3082,7 @@ fn a_critic_restating_its_findings_runs_pass_after_pass_until_the_ceiling() {
         [
             (
                 critique_spawn_id(SPEC_HASH, 0),
-                json!(spec_critique_prompt(SPEC_REL, SPEC, [])),
+                json!(spec_critique_prompt(SPEC_REL, SPEC, [], &[])),
                 json!("sonnet")
             ),
             (

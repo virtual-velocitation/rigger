@@ -217,6 +217,7 @@ mod published_content_key_split_periphery;
 mod python_definitions_are_nodes_periphery;
 #[cfg(feature = "symbols")]
 mod python_staged_mentions_land_periphery;
+mod question_record_periphery;
 mod rationale_overlay_data;
 mod rationale_overlay_seam;
 mod readable_graph_adaptive_labels;

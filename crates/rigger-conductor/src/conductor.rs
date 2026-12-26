@@ -4998,9 +4998,6 @@ impl RunCtx<'_> {
             resume_task.push_str(&handover);
         }
         let resume_task = Some(resume_task);
-        let sdet_emit = |t: &str, v: Value| {
-            self.emit_agent(t, v, &[(contextgraph::META_ACTOR, ROLE_SDET_AUTHOR)])
-        };
         let window = review_retry_window(ordinal);
         let first_retry = *window.start();
         // A crash names the stage and the seam, its failure class stripped, as a review tier's
@@ -5008,6 +5005,7 @@ impl RunCtx<'_> {
         let crashed = |e: &Error| spawn_crash_of(&st.name, "sdet author", e);
         rerun_once_on_refusal(window, |retry, refused| {
             let sdet_id = spawn_retry_id(&st.name, ROLE_SDET_AUTHOR, attempt, retry);
+            let sdet_emit = |t: &str, v: Value| self.emit_agent(t, v, ROLE_SDET_AUTHOR, &sdet_id);
             let opts = match self.reviewer_spawn_opts(
                 &sdet_id,
                 ROLE_SDET_AUTHOR,
@@ -5510,16 +5508,7 @@ impl RunCtx<'_> {
                 // UnitProposed's attribution, so it must stamp it itself here. Harmless (and
                 // consistent with `run_reviewer`'s identical pattern) for a plain implementer's own
                 // DecisionMade emits, which carry no episode significance.
-                let emit = |t: &str, v: Value| {
-                    self.emit_agent(
-                        t,
-                        v,
-                        &[
-                            (contextgraph::META_ACTOR, st.agent.as_str()),
-                            (META_SPAWN, implementer_id.as_str()),
-                        ],
-                    )
-                };
+                let emit = |t: &str, v: Value| self.emit_agent(t, v, &st.agent, &implementer_id);
                 let build_env = self.build_env()?;
                 // cwd-isolation invariant (the worktree-isolation fix): an implementer
                 // that is SUPPOSED to be isolated must never run in the live main
@@ -5538,7 +5527,7 @@ impl RunCtx<'_> {
                     Ok(())
                 };
                 // A RE-ATTEMPT CONTINUES THE IMPLEMENTER'S SESSION: a later attempt resumes the
-                // session its earlier attempt ran as, sent the prior-failure block alone - the
+                // session its earlier attempt ran as, its resume task the prior-failure block - the
                 // session already holds the criterion and the slice. A rerun after a missed
                 // handover resumes the session that missed instead.
                 // The ONE build-environment authority resolved at this spawn's own per-unit
@@ -6233,9 +6222,7 @@ impl RunCtx<'_> {
             // A lane's implementer is an author: its prompt ends with the handover contract,
             // and a session that ended without the line loses the lane as a crash does.
             prompt.push_str(&author_handover());
-            let emit = |t: &str, v: Value| {
-                self.emit_agent(t, v, &[(contextgraph::META_ACTOR, st.agent.as_str())])
-            };
+            let emit = |t: &str, v: Value| self.emit_agent(t, v, &st.agent, &impl_id);
             let isolation_check = self.assert_isolated_cwd("implementer", &st.agent, &dir);
             // The ONE build-environment authority resolved at this lane's own per-unit cache:
             // every speculation candidate's own `cargo` invocations land in its own lane's
@@ -8335,18 +8322,13 @@ impl RunCtx<'_> {
             crate::worktree::UNIT_CACHE_PREFIX,
         );
         let spec = self.spec_line(&wt.dir);
-        let prompt = format!("{spec}{}", conflict_resolution_prompt(&st.name, source));
+        let prompt = format!(
+            "{spec}{}{}",
+            conflict_resolution_prompt(&st.name, source),
+            self.question_ask()
+        );
         let prompt = refused.task(&prompt);
-        let emit = |t: &str, v: Value| {
-            self.emit_agent(
-                t,
-                v,
-                &[
-                    (contextgraph::META_ACTOR, st.agent.as_str()),
-                    (META_SPAWN, id.as_str()),
-                ],
-            )
-        };
+        let emit = |t: &str, v: Value| self.emit_agent(t, v, &st.agent, &id);
         let spawned = self.deps.driver.spawn(
             &agent_def,
             &prompt,
@@ -10957,8 +10939,10 @@ fn later_attempt_block(
     fill(LATER_ATTEMPT, &[("causes", &causes.join("; and "))])
 }
 
-/// The handover contract every author spawn's prompt and resumed task end with: the single-lane
-/// implementer that is not a producer, each speculation lane's implementer and the test author.
+/// The handover contract that closes the prompt and the resumed task the conductor writes every
+/// author spawn: the single-lane implementer that is not a producer, each speculation lane's
+/// implementer and the test author. At the launch the questions already asked about the run's spec
+/// follow it ([`AskedDriver`](crate::asked::AskedDriver)).
 /// [`author_handed_over`] reads the line it names off the session's result.
 fn author_handover() -> String {
     fill(AUTHOR_HANDOVER, &[("line", AUTHOR_HANDOVER_LINE)])
