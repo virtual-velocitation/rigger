@@ -71,8 +71,10 @@ is held by hand, and this is how.
 Each piece lands on the ones before it. The lines under a piece are what a tester checks.
 
 - [ ] Every agent is told to drop a pedantic point.
-  - The working discipline every agent is given reads as S9's new text, in every project.
-  - This project's questioner reads as S10's new text.
+  - The working discipline every agent is given
+    (`crates/rigger-domain/src/instructions/working-discipline.md`) reads as S9's new text, in
+    every project.
+  - This project's questioner (`.rigger/agents/questioner.md`) reads as S10's new text.
 - [ ] rigger ships the `spec-meeting` skill.
   - `rigger setup` writes it into a project beside the other skills, and the committed
     `skills/spec-meeting/SKILL.md` is what the binary renders.
