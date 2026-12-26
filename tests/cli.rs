@@ -26885,33 +26885,28 @@ rigger::test_cases! {
     setup_installs_every_watching_discipline_skill_into_the_consumer_project: assert_setup_installs_each_skill(&WATCHING_DISCIPLINE_SKILL_NAMES);
 }
 
-/// The bytes spec 112 ships as the `spec-preflight` skill body, found literally: the text after
-/// the opening fence line that follows its Notes sentence naming the shipped body, up to the next
-/// line that is exactly three backticks - the body holds no such line.
-fn spec_112_preflight_body() -> String {
-    let spec = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("specs/112-the-spec-is-critiqued-before-the-run.md"),
-    )
-    .expect("spec 112 is committed");
-    let (_, fenced) = spec
-        .split_once(
-            "The shipped `spec-preflight` body, byte for byte between the fence lines:\n\n```\n",
-        )
-        .expect("spec 112's Notes name the shipped body and open its fence on the next line");
+/// A skill as `rigger setup` installs it and `rigger docs` renders it, its body read literally
+/// from the spec that last set it: the text after `open` - the words that lead to the opening
+/// fence line, and that line - up to the next line that is exactly `fence`, plus the
+/// operator-binary section every registry skill carries.
+fn skill_as_shipped_by_spec(spec: &str, open: &str, fence: &str) -> String {
+    let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(spec))
+        .expect("the spec is committed");
+    let (_, fenced) = text
+        .split_once(open)
+        .expect("the spec opens the skill body's fence");
     let (body, _) = fenced
-        .split_once("\n```\n")
-        .expect("a line of exactly three backticks closes the shipped body");
-    format!("{body}\n")
+        .split_once(&format!("\n{fence}\n"))
+        .expect("a line that is exactly the fence closes the shipped body");
+    format!("{body}\n{}", rigger::docs::OPERATOR_BINARY_PROHIBITION)
 }
 
-/// The `spec-preflight` skill as `rigger setup` installs it and `rigger docs` renders it: spec
-/// 112's shipped body plus the operator-binary section every registry skill carries.
+/// The shipped `spec-preflight` skill: spec 112's Notes hold its body.
 fn shipped_spec_preflight_skill() -> String {
-    format!(
-        "{}{}",
-        spec_112_preflight_body(),
-        rigger::docs::OPERATOR_BINARY_PROHIBITION
+    skill_as_shipped_by_spec(
+        "specs/112-the-spec-is-critiqued-before-the-run.md",
+        "The shipped `spec-preflight` body, byte for byte between the fence lines:\n\n```\n",
+        "```",
     )
 }
 
@@ -27143,6 +27138,31 @@ fn setup_ships_the_spec_preflight_skill_and_refreshes_it_on_drift() {
              got:\n{planning}"
         );
     }
+}
+
+/// Spec 205 (RIGGER SHIPS THE `spec-meeting` SKILL): given a project with no skills, when the
+/// operator runs `rigger setup` and `rigger docs`, then the installed and the rendered
+/// `spec-meeting` skill are each spec 205's "The skill's text" word for word plus the
+/// operator-binary section, naming no absolute or home path.
+#[test]
+fn setup_and_docs_ship_the_spec_meeting_skill_as_spec_205_gives_it() {
+    let proj = assert_setup_installs_each_skill(&["spec-meeting"]);
+    let root = proj.path();
+    let shipped = skill_as_shipped_by_spec(
+        "specs/205-a-spec-is-settled-in-one-meeting.md",
+        "## The skill's text\n\n````markdown\n",
+        "````",
+    );
+    let installed = common::fixtures::read_text(&root.join(".claude/skills/spec-meeting/SKILL.md"));
+    assert_eq!(installed, shipped, "the installed spec-meeting skill");
+    assert_no_absolute_or_home_path(&installed, root);
+
+    run_rigger_ok(root, &["docs"]);
+    assert_eq!(
+        common::fixtures::read_text(&root.join("skills/spec-meeting/SKILL.md")),
+        shipped,
+        "the rendered spec-meeting skill"
+    );
 }
 
 /// Spec 112, criterion 4 (the RENDER seam reaches the preflight skill, through the compiled

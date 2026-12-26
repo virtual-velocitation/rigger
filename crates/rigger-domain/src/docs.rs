@@ -2188,10 +2188,10 @@ mod tests {
     }
 
     /// Spec 68, criterion 2 (extended by spec 69, criterion 1 with the three watch-discipline
-    /// skills, and by spec 112, criterion 4 with `spec-preflight`): the four-member
-    /// per-operation family, the three watch skills AND the preflight skill are IN the
-    /// registry, each name present exactly once, alongside (not instead of) `using-rigger`
-    /// and `planning-a-spec`.
+    /// skills, by spec 112, criterion 4 with `spec-preflight` and by spec 205 with
+    /// `spec-meeting`): the four-member per-operation family, the three watch skills, the
+    /// preflight skill AND the meeting skill are IN the registry, each name present exactly
+    /// once, alongside (not instead of) `using-rigger` and `planning-a-spec`.
     #[test]
     fn registry_names_all_four_per_operation_skills_exactly_once_each() {
         let names: Vec<&str> = skill_registry().iter().map(|e| e.name).collect();
@@ -2206,6 +2206,7 @@ mod tests {
             "rigger-restore-the-dash",
             "rigger-diagnose-churn",
             "spec-preflight",
+            "spec-meeting",
         ] {
             assert_eq!(
                 names.iter().filter(|n| **n == expected).count(),
@@ -2215,8 +2216,8 @@ mod tests {
         }
         assert_eq!(
             names.len(),
-            10,
-            "the registry must have exactly 10 entries; got {names:?}"
+            11,
+            "the registry must have exactly 11 entries; got {names:?}"
         );
     }
 
