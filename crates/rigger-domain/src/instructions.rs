@@ -41,7 +41,8 @@ pub struct Instruction {
 /// job waited on inside the turn), the hand-over an author's tree meets before it reports (each
 /// outcome with the check that proves it), the review method with the rule that only wrong code,
 /// an unmet Done-when criterion or a missing test for a behaviour one names blocks, every other
-/// finding a note, and fanning mechanical work out to the `lookup` and `verify` helpers.
+/// finding a note, dropping a pedantic point before raising it, and fanning mechanical work out to
+/// the `lookup` and `verify` helpers.
 /// The third is the communication discipline: each decision and finding recorded the moment it
 /// is made, peers checked between actions, a peer's decision superseded explicitly.
 /// A harness-wide rule lives here once,

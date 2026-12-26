@@ -28258,7 +28258,7 @@ fn every_task_prompt_text_keeps_its_shape_and_leaves_its_cadence_and_method_to_a
              - n-one (core.rs:3): name the bound\n\
              Fix every note that is still true; leave a note that is false or already fixed.\n"
                 .to_string(),
-            WHEN_YOU_REVIEW[6..9]
+            WHEN_YOU_REVIEW[7..10]
                 .iter()
                 .map(|sentence| (discipline, *sentence))
                 .collect(),
