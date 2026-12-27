@@ -616,6 +616,11 @@ mod tests {
                 .lines(),
             vec![format!("u: {}", crate::test_support::waiting_on("q-1"))]
         );
+        /// So is one resumed by hand before the claim, whose status is then no escalation.
+        dock_lists_a_piece_resumed_and_then_claimed_with_the_questions_left: assert_eq!(
+            docked_one(&resumed_then_claimed(), ledger::ATTENTION_ESCALATED, "u").lines(),
+            vec![format!("u: {}", crate::test_support::waiting_on("q-1"))]
+        );
     }
 
     /// A run whose unit `u` is handed back while its builder's claim on the question `q-1`
@@ -633,6 +638,17 @@ mod tests {
             decided(claiming("c-1", "q-1", a_harm()))
                 .with_meta(spawn::META_SPAWN, "u/implementer#0"),
             ev(ledger::TYPE_UNIT_ESCALATED, r#"{"id":"u"}"#),
+        ]);
+        crate::test_support::positioned(events)
+    }
+
+    /// [`handed_back_on_a_claim`]'s unit `u`, handed back first, resumed by hand and claimed since.
+    fn resumed_then_claimed() -> Vec<Event> {
+        let mut events = handed_back_on_a_claim(&[]);
+        let claim = events.remove(3);
+        events.extend([
+            ev(ledger::TYPE_UNIT_RESUMED, r#"{"unit":"u","by":"operator"}"#),
+            claim,
         ]);
         crate::test_support::positioned(events)
     }

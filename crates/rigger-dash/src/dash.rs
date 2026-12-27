@@ -10527,8 +10527,8 @@ mod tests {
     /// Spec 202: a piece handed back for a question reads as waiting on it wherever the dash shows
     /// it, the questions it waits on and those left beside it: its unit view, its blocker line, its
     /// run-tree node and its spec's root, and the page's inbox prints that line in place of the
-    /// escalation; a piece handed back with no question holding it reads as escalated, and one that
-    /// went on with the answer as answered and by whom.
+    /// escalation, whatever status it was left in; a piece handed back with no question holding it
+    /// reads as escalated, and one that went on with the answer as answered and by whom.
     #[test]
     fn a_piece_handed_back_for_a_question_reads_as_waiting_on_it_with_the_questions_left() {
         let handed_back = || ev("UnitEscalated", r#"{"id":"u9-a"}"#);
@@ -10557,7 +10557,15 @@ mod tests {
             (&'static str, Option<String>),
             &'static str,
         );
-        let rows: [Row; 3] = [
+        let rows: [Row; 4] = [
+            (
+                ev("UnitStatus", r#"{"id":"u9-a","status":"reviewed"}"#),
+                BTreeMap::from([("u9-a".to_string(), waits.clone())]),
+                line,
+                ("waiting", format!("u9-a: {line}")),
+                ("waiting", Some(line.to_string())),
+                "waiting",
+            ),
             (
                 handed_back(),
                 BTreeMap::new(),
@@ -10621,11 +10629,16 @@ mod tests {
             );
             assert_eq!(spec.status, root, "{unit}");
         }
-        let inbox = "u.waiting ? u.id + \": \" + u.waiting\n      : \"ESCALATED: \"";
-        assert!(
-            live_page().contains(inbox),
-            "the inbox prints a waiting piece's line in place of its escalation"
-        );
+        for inbox in [
+            "u.waiting ? u.id + \": \" + u.waiting\n      : \"ESCALATED: \"",
+            "units.filter(u => u.status === \"escalated\" || waits.has(u.id))",
+            "units.filter(u => u.status === \"failed\" && !waits.has(u.id))",
+        ] {
+            assert!(
+                live_page().contains(inbox),
+                "the inbox prints a waiting piece's line in place of its escalation: {inbox}"
+            );
+        }
     }
 
     #[test]

@@ -2923,6 +2923,14 @@ mod tests {
                 going: false,
             }
         };
+        let resumed = || {
+            let grant = json!({"unit": "u1", "attempts_granted": 1, "by": "operator"});
+            ev_value(TYPE_UNIT_RESUMED, grant)
+        };
+        let unmerged = || {
+            let mark = json!({"id": "u1", "status": "ended-unmerged"});
+            ev_value(TYPE_UNIT_STATUS, mark)
+        };
         let gone_on = |questions: &[&str]| Waiting {
             going: true,
             ..waits(questions, &[])
@@ -2972,6 +2980,65 @@ mod tests {
             (
                 "a claim holds it but it is not handed back",
                 vec![claim()],
+                vec![],
+                vec![],
+            ),
+            (
+                "it was resumed by hand, and nothing has started on it since",
+                vec![handed_back("u1"), resumed(), claim()],
+                vec![("u1", waits(&["q-x"], &["q-x"]))],
+                vec![&*left_one],
+            ),
+            (
+                "it was resumed by hand, and an agent has started on it since",
+                vec![
+                    handed_back("u1"),
+                    resumed(),
+                    reviewing("u1/implementer#1", false),
+                    claim(),
+                ],
+                vec![],
+                vec![],
+            ),
+            (
+                "it was resumed by hand, and went on with the answer",
+                vec![
+                    handed_back("u1"),
+                    resumed(),
+                    claim(),
+                    says("q-x"),
+                    went_on("u1"),
+                ],
+                vec![("u1", gone_on(&["q-x"]))],
+                vec!["answered by no name given (q-x)"],
+            ),
+            (
+                "its attempt ended with its work kept unmerged",
+                vec![unmerged(), claim()],
+                vec![("u1", waits(&["q-x"], &["q-x"]))],
+                vec![&*left_one],
+            ),
+            (
+                "its attempt ended unmerged, and it went on with the answer",
+                vec![unmerged(), claim(), says("q-x"), went_on("u1")],
+                vec![("u1", gone_on(&["q-x"]))],
+                vec!["answered by no name given (q-x)"],
+            ),
+            (
+                "it went on with the answer, and that attempt ended unmerged",
+                vec![
+                    claim(),
+                    says("q-x"),
+                    handed_back("u1"),
+                    went_on("u1"),
+                    unmerged(),
+                ],
+                vec![("u1", gone_on(&["q-x"]))],
+                vec!["answered by no name given (q-x)"],
+            ),
+            (
+                "its attempt ended unmerged, and no claim holds it",
+                vec![unmerged()],
                 vec![],
                 vec![],
             ),
@@ -4549,8 +4616,9 @@ mod tests {
     /// going, or each thing it still waits for: a question left, the agents at work on it or the step
     /// it is at, or, for one that has not started, the pieces it needs. Of a claim not yet decided it
     /// is told the words the question shows for it. A question that holds nothing says nothing, a
-    /// piece that went on before the log was read back is going all the same, and one resumed by hand
-    /// that no agent has started on since goes on once the run does.
+    /// piece that went on before the log was read back is going all the same, and nothing is under way
+    /// on one that is over, though not handed back: resumed by hand with no agent started on it since,
+    /// or ended with its work kept unmerged.
     #[test]
     fn whoever_answers_is_told_that_the_piece_is_going_or_what_it_still_waits_for() {
         let builder = "u1/implementer#0";
@@ -4679,7 +4747,29 @@ mod tests {
                 "it was resumed by hand, and no agent has started on it since",
                 [had_failed(), vec![resumed("u1"), claims("u1")]].concat(),
                 vec![],
-                Some("u1 goes on once the run does"),
+                Some("u1 is going"),
+            ),
+            (
+                "it was resumed by hand, and another question holds it",
+                [
+                    had_failed(),
+                    vec![resumed("u1"), claims("u1")],
+                    second("u1").to_vec(),
+                ]
+                .concat(),
+                vec![],
+                Some("u1 still waits for an answer to q-2"),
+            ),
+            (
+                "it was approved on a stage that does not merge",
+                vec![
+                    started("u1"),
+                    marked("u1", "reviewed"),
+                    marked("u1", "ended-unmerged"),
+                    claims("u1"),
+                ],
+                vec![],
+                Some("u1 is going"),
             ),
             (
                 "it was resumed by hand, and is between two agents",

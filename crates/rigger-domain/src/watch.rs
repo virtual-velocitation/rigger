@@ -1199,15 +1199,17 @@ mod tests {
         assert!(line.contains("rigger-handle-an-escalation"));
     }
 
-    /// Spec 202: an escalated piece handed back for a question is reported under the escalated
-    /// blockers with the questions it waits on, and those left, as its detail; one no question
-    /// holds, as awaiting a human.
+    /// Spec 202: a piece handed back for a question is reported under the escalated blockers with the
+    /// questions it waits on, and those left, as its detail, one that ended with its work kept
+    /// unmerged included; an escalated one no question holds, as awaiting a human; and one that went
+    /// on with its answers, not at all.
     #[test]
     fn an_escalated_piece_handed_back_for_a_question_names_the_questions_it_waits_on() {
-        let events = positioned(vec![
-            ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"u-esc"}"#),
-            ev(ledger::TYPE_UNIT_ESCALATED, r#"{"id":"u-esc"}"#),
-        ]);
+        let escalated = ev(ledger::TYPE_UNIT_ESCALATED, r#"{"id":"u-esc"}"#);
+        let reviewed = ev(
+            ledger::TYPE_UNIT_STATUS,
+            r#"{"id":"u-esc","status":"reviewed"}"#,
+        );
         let waits = questions::Waiting {
             questions: vec!["q-1".to_string(), "q-2".to_string()],
             left: vec!["q-2".to_string()],
@@ -1218,25 +1220,33 @@ mod tests {
             "handed back for questions q-1, q-2 (left: q-2), answered by sam (q-1){}",
             crate::test_support::what_an_answer_does("it")
         );
+        let went_on = questions::Waiting {
+            going: true,
+            ..waits.clone()
+        };
+        let waiting = |waits| BTreeMap::from([("u-esc".to_string(), waits)]);
+        let human = "escalated - awaiting a human";
+        // (the unit's latest record, what waits, the detail it is reported with, if it is)
         let rows = [
-            (BTreeMap::new(), "escalated - awaiting a human"),
-            (BTreeMap::from([("u-esc".to_string(), waits)]), &*line),
+            (&escalated, BTreeMap::new(), Some(human)),
+            (&escalated, waiting(waits.clone()), Some(&*line)),
+            (&reviewed, waiting(waits), Some(&*line)),
+            (&reviewed, waiting(went_on), None),
         ];
-        for (waiting, detail) in rows {
+        for (latest, waiting, detail) in rows {
+            let started = ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"u-esc"}"#);
+            let events = positioned(vec![started, latest.clone()]);
             let anomalies = detect(&WatchInputs {
                 waiting: &waiting,
                 ..empty_inputs(&events, &BTreeMap::new())
             });
-            assert_eq!(
-                anomalies,
-                [Anomaly {
-                    signal: Signal::Escalated,
-                    subject: "u-esc".to_string(),
-                    magnitude: 0,
-                    detail: detail.to_string(),
-                }],
-                "{detail}"
-            );
+            let reported = detail.map(|detail| Anomaly {
+                signal: Signal::Escalated,
+                subject: "u-esc".to_string(),
+                magnitude: 0,
+                detail: detail.to_string(),
+            });
+            assert_eq!(anomalies, Vec::from_iter(reported), "{detail:?}");
         }
     }
 

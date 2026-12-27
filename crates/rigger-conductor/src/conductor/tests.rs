@@ -21907,13 +21907,15 @@ fn review_after_an_outage(attempt: u32) -> Vec<String> {
         .to_vec()
 }
 
-/// A driver over `inner` under whose spawn `busy` a person answers `QUESTION_ID` on `store`, once
-/// the piece `implement` was handed back for it and its stage is over, and which ends only once
-/// the spawn `awaited` starts, or never does ([`Self::started`]).
+/// A driver over `inner` under whose spawn `busy` a person records `says` on `store` and then answers
+/// `QUESTION_ID`, once the stage of the piece `implement` is over, whose last record `over` picks, and
+/// which ends only once the spawn `awaited` starts, or never does ([`Self::started`]).
 struct BusyUntil<'a> {
     inner: &'a Stub,
     store: &'a dyn EventStore,
     busy: String,
+    over: Behind,
+    says: Vec<Event>,
     awaited: String,
     started: Mutex<Option<bool>>,
 }
@@ -21927,10 +21929,12 @@ impl AgentDriver for BusyUntil<'_> {
     ) -> Result<AgentResult, Error> {
         use crate::test_support::{answering, append_decisions, wait_until_for, QUESTION_ID};
         if opts.id == self.busy {
-            let handed_back = |event: &Event| Behind::HandedBack("implement").picks(event);
-            wait_until_for(1200, || run_log(self.store).iter().any(handed_back));
-            // Past the end of the handed-back stage, so nothing but the answer wakes the run.
+            let over = |event: &Event| self.over.picks(event);
+            wait_until_for(1200, || run_log(self.store).iter().any(over));
+            // Past the end of that stage, so nothing but what is recorded wakes the run.
             std::thread::sleep(std::time::Duration::from_millis(500));
+            let any = ExpectedRevision::Any;
+            self.store.append(STREAM, any, &self.says).unwrap();
             append_decisions(self.store, STREAM, [answering("a-1", QUESTION_ID, "wait")]);
             let started = wait_until_for(400, || self.inner.spawn_ids().contains(&self.awaited));
             *self.started.lock().unwrap() = Some(started);
@@ -21940,58 +21944,204 @@ impl AgentDriver for BusyUntil<'_> {
 }
 
 /// A RUN BUSY WITH ANOTHER PIECE STARTS AN ANSWERED ONE AT ONCE (spec 202): `implement` waits for
-/// its question while the builder of `o` works. The answer sets `implement` going while `o`'s
-/// builder is still at work, with no second act, and both land.
+/// its question while the builder of `o` works, however it was over: handed back for its builder's
+/// claim, out of attempts and resumed by hand before the claim, or approved on a stage that does not
+/// merge and then claimed. The answer sets `implement` going while `o`'s builder is still at work, with
+/// no second act, its one new attempt runs through its final verdict, and both land, save the piece
+/// whose stage does not merge.
 #[test]
 fn an_answer_sets_a_piece_going_while_another_piece_is_under_way() {
-    let mut cfg = per_unit_panel_cfg(None);
-    cfg.workflow.defaults.max_parallel_units = 2;
-    let other = Stage {
-        name: "o".into(),
-        ..cfg.workflow.stages["implement"].clone()
-    };
-    cfg.workflow.stages.insert("o".into(), other);
+    use ledger::Status::{Integrated, Reviewed};
     let builder = |unit: &str, attempt: u32| spawn_id(unit, ROLE_IMPLEMENTER, attempt);
-    let stub = Stub {
-        output: "reviewed the diff".into(),
-        emits_by_spawn_id: HashMap::from([claims_its_piece(&builder("implement", 0), false)]),
-        output_by_agent: HashMap::from([("adj".into(), r#"{"verdict":"approve"}"#.into())]),
-        write_files_by_spawn_id: (["implement", "o"].into_iter())
-            .map(|unit| (builder(unit, 0), vec![format!("{unit}.rs")]))
-            .collect(),
-        ..Stub::new()
-    };
-    let store = Store::open(":memory:").unwrap();
-    let driver = BusyUntil {
-        inner: &stub,
-        store: &store,
-        busy: builder("o", 0),
-        awaited: builder("implement", 1),
-        started: Mutex::new(None),
-    };
-    let repo = temp_git_project_with_commit();
-    let repo_path = repo.path().to_str().unwrap().to_string();
-    let deps = Deps {
-        run_branch: branch_of(&repo_path),
-        repo: repo_path,
-        ..stub_deps(&store, &driver, Vec::new())
-    };
-    let rs = run_isolated(&cfg, &deps).unwrap();
-    assert_eq!(
-        *driver.started.lock().unwrap(),
-        Some(true),
-        "the answered piece starts while the other's builder is at work"
+    let resumed = Event::new(
+        ledger::TYPE_UNIT_RESUMED,
+        br#"{"unit":"implement","attempts_granted":1,"by":"operator"}"#.to_vec(),
     );
-    let left: Vec<(&str, ledger::Status, u32)> = (rs.units.values())
-        .map(|unit| (unit.id.as_str(), unit.status, unit.attempts))
-        .collect();
-    assert_eq!(
-        left,
-        [
-            ("implement", ledger::Status::Integrated, 0),
-            ("o", ledger::Status::Integrated, 0),
-        ]
-    );
+    let claims = || orchestrators_claim_on("implement");
+    // (the case, whether its builder claims it, whether its first review rejects it on its last
+    // attempt, its stage's on_pass, its last record as it is over, what a person records then and
+    // before the answer, its spawns before the answer, the attempt the answer gives it, how it is
+    // left and the attempts it is charged)
+    let rows = [
+        (
+            "handed back for its question",
+            true,
+            false,
+            "merge",
+            Behind::HandedBack("implement"),
+            vec![],
+            vec![builder("implement", 0)],
+            1,
+            (Integrated, 0),
+        ),
+        (
+            "out of attempts, resumed by hand and then claimed",
+            false,
+            true,
+            "merge",
+            Behind::HandedBack("implement"),
+            [vec![resumed], claims()].concat(),
+            whole_attempt(0),
+            2,
+            (Integrated, 1),
+        ),
+        (
+            "approved on a stage that does not merge, and then claimed",
+            false,
+            false,
+            "none",
+            Behind::Key("implement/reviewed#0"),
+            claims(),
+            whole_attempt(0),
+            1,
+            (Reviewed, 0),
+        ),
+    ];
+    for (case, claimed, rejected, on_pass, over, says, before, given, left) in rows {
+        let mut cfg = per_unit_panel_cfg(Some(1));
+        cfg.workflow.defaults.max_parallel_units = 2;
+        let other = Stage {
+            name: "o".into(),
+            ..cfg.workflow.stages["implement"].clone()
+        };
+        cfg.workflow.stages.insert("o".into(), other);
+        cfg.workflow.stages.get_mut("implement").unwrap().on_pass = on_pass.into();
+        let claim = claims_its_piece(&builder("implement", 0), false);
+        let rejects = (adjudicator_at(0, 0), REJECT_FEATURE.to_string());
+        let stub = Stub {
+            output: "reviewed the diff".into(),
+            emits_by_spawn_id: claimed.then_some(claim).into_iter().collect(),
+            output_by_agent: HashMap::from([("adj".into(), r#"{"verdict":"approve"}"#.into())]),
+            output_by_spawn_id: rejected.then_some(rejects).into_iter().collect(),
+            write_files_by_spawn_id: (["implement", "o"].into_iter())
+                .map(|unit| (builder(unit, 0), vec![format!("{unit}.rs")]))
+                .collect(),
+            ..Stub::new()
+        };
+        let store = Store::open(":memory:").unwrap();
+        let driver = BusyUntil {
+            inner: &stub,
+            store: &store,
+            busy: builder("o", 0),
+            over,
+            says,
+            awaited: builder("implement", given),
+            started: Mutex::new(None),
+        };
+        let repo = temp_git_project_with_commit();
+        let repo_path = repo.path().to_str().unwrap().to_string();
+        let deps = Deps {
+            run_branch: branch_of(&repo_path),
+            repo: repo_path,
+            ..stub_deps(&store, &driver, Vec::new())
+        };
+        let rs = run_isolated(&cfg, &deps).unwrap();
+        assert_eq!(
+            *driver.started.lock().unwrap(),
+            Some(true),
+            "{case}: the answered piece starts while the other's builder is at work"
+        );
+        let mut of_the_piece = stub.spawn_ids();
+        of_the_piece.retain(|id| spawn::unit_of(id) == Some("implement"));
+        assert_eq!(
+            of_the_piece,
+            [before, whole_attempt(given)].concat(),
+            "{case}"
+        );
+        let ended: Vec<(&str, ledger::Status, u32)> = (rs.units.values())
+            .map(|unit| (unit.id.as_str(), unit.status, unit.attempts))
+            .collect();
+        assert_eq!(
+            ended,
+            [("implement", left.0, left.1), ("o", Integrated, 0)],
+            "{case}"
+        );
+    }
+}
+
+/// A PIECE WHOSE STAGE DOES NOT MERGE IS OVER ONCE ITS ATTEMPT IS (spec 202), whatever the last status
+/// it recorded: claimed by the orchestrator and answered as that attempt ends, it is given one more in
+/// the same drive, whether a review with a verdict approved it, one without, a group built it or it
+/// is a review itself. A stage its workflow pauses before any work stays paused.
+#[test]
+fn a_piece_that_ended_unmerged_goes_on_with_an_answer_and_a_paused_one_stays_paused() {
+    use crate::test_support::{
+        a_harm, a_question, answering, claiming, on_piece, raising, CLAIM_ID, QUESTION_ID,
+    };
+    let of = |change: fn(&mut Config)| {
+        let mut cfg = per_unit_panel_cfg(None);
+        change(&mut cfg);
+        cfg
+    };
+    // (the case, the workflow, the record it ends by, the attempts an answer gave it, every attempt
+    // an agent of it started at)
+    let rows = [
+        (
+            "its review approved it",
+            of(|_| {}),
+            "implement/ended-unmerged#0",
+            vec![1],
+            vec![0, 1],
+        ),
+        (
+            "its review renders no verdict",
+            of(|cfg| cfg.workflow.defaults.review = Default::default()),
+            "implement/ended-unmerged#0",
+            vec![1],
+            vec![0, 1],
+        ),
+        (
+            "a group built it, whose first lane won",
+            of(|cfg| cfg.workflow.defaults.speculation_width = 2),
+            "implement/ended-unmerged#0",
+            vec![2],
+            vec![0, 1, 2, 3],
+        ),
+        (
+            "it is a review stage",
+            of(|cfg| {
+                let stage = cfg.workflow.stages.get_mut("implement").unwrap();
+                stage.agent = String::new();
+                stage.agents = vec!["lens".into()];
+                stage.adjudicator = "adj".into();
+            }),
+            "implement/ended-unmerged#0",
+            vec![1],
+            vec![0, 1],
+        ),
+        (
+            "its workflow pauses it",
+            of(|cfg| cfg.workflow.defaults.autonomy = "manual".into()),
+            "implement/manual-review",
+            vec![],
+            vec![],
+        ),
+    ];
+    for (case, mut cfg, over, given, started) in rows {
+        cfg.workflow.stages.get_mut("implement").unwrap().on_pass = "none".into();
+        let says = vec![
+            raising(QUESTION_ID, "wait?", &a_question()),
+            claiming(CLAIM_ID, QUESTION_ID, on_piece(a_harm(), "implement")),
+            answering("a-1", QUESTION_ID, "wait"),
+        ];
+        let driver = Stub {
+            output: "reviewed the diff".into(),
+            output_by_agent: HashMap::from([("adj".into(), r#"{"verdict":"approve"}"#.into())]),
+            ..Stub::new()
+        };
+        let store = Store::open(":memory:").unwrap();
+        acting(&store, &[(Behind::Key(over), says)], &mut |store| {
+            run_isolated(&cfg, &stub_deps(store, &driver, Vec::new())).unwrap();
+        });
+        assert_eq!(
+            attempts_answered(&run_log(&store), "implement"),
+            given,
+            "{case}"
+        );
+        let spawned = driver.spawn_ids();
+        let attempts: BTreeSet<u32> = spawned.iter().map(|id| spawn::attempt_of(id)).collect();
+        assert_eq!(Vec::from_iter(attempts), started, "{case}");
+    }
 }
 
 /// AN ANSWER THAT COMES WHILE THE RUN MAKES ITS LAST CHECKS SETS ITS PIECE GOING (spec 202): with

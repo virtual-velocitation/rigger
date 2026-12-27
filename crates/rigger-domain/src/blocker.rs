@@ -607,13 +607,15 @@ mod tests {
     }
 
     /// Spec 202: a unit handed back while a claim holds it reads as handed back for its questions,
-    /// with those left, never as escalated or out of attempts; one handed back with no claim
-    /// reads as escalated.
+    /// with those left, never as escalated or out of attempts, one resumed by hand before the claim
+    /// included, never as resumed; one handed back with no claim reads as escalated.
     #[test]
     fn a_unit_handed_back_while_a_claim_holds_it_reads_as_waiting_on_its_questions() {
         use crate::contextgraph::TYPE_DECISION_MADE;
         use crate::spawn::META_SPAWN;
-        use crate::test_support::{a_harm, a_question, claiming, ev_value, raising, waiting_on};
+        use crate::test_support::{
+            a_harm, a_question, claiming, ev_value, on_piece, raising, waiting_on,
+        };
         let decided = |data| ev_value(TYPE_DECISION_MADE, data);
         let events = positioned(vec![
             decided(raising("q-1", "wait?", &a_question())),
@@ -622,17 +624,21 @@ mod tests {
             ev(ledger::TYPE_UNIT_ESCALATED, r#"{"id":"u"}"#),
             ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"v"}"#),
             ev(ledger::TYPE_UNIT_ESCALATED, r#"{"id":"v"}"#),
+            ev(ledger::TYPE_UNIT_ESCALATED, r#"{"id":"w"}"#),
+            ev(ledger::TYPE_UNIT_RESUMED, r#"{"unit":"w","by":"operator"}"#),
+            decided(claiming("c-2", "q-1", on_piece(a_harm(), "w"))),
         ]);
         let blockers = from_events(&events, 3).unwrap();
         assert_eq!(
             lines(&blockers),
             [
                 &*format!("u: {}", waiting_on("q-1")),
-                "v: escalated (awaiting a human)"
+                "v: escalated (awaiting a human)",
+                &*format!("w: {}", waiting_on("q-1")),
             ]
         );
         let tags: Vec<&str> = blockers.iter().map(Blocker::kind_tag).collect();
-        assert_eq!(tags, ["waiting", "escalated"]);
+        assert_eq!(tags, ["waiting", "escalated", "waiting"]);
     }
 
     /// Spec 202: a unit at the attempt an answer gave it reads as answered and by whom, through
