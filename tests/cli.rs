@@ -8547,6 +8547,86 @@ fn a_piece_a_question_holds_is_handed_back_for_it_and_waits_with_its_work_kept()
     }
 }
 
+/// WHAT IS UNDER WAY ON A HELD PIECE IS NEVER DROPPED (spec 202): given a unit held by a claim made
+/// while its builder or its review is at work, when an outage then stops that work, then
+/// the builder's turn is run again to its end, or the review through to its final verdict, an
+/// approve; nothing more is started, nothing lands and nothing is charged, and the run ends showing the piece handed back for its question, its work kept on its branch.
+#[cfg(unix)]
+#[test]
+fn what_an_outage_cut_off_on_a_held_piece_finishes_before_the_piece_waits() {
+    use common::cli::run_payloads;
+    use common::fixtures::{a_harm, claiming, on_piece, QUESTION_ID};
+    use rigger::ledger::{TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
+    let claim = |piece| claiming("c-up", QUESTION_ID, piece);
+    // The operator claims while the lens reviews, since a lens's own claim waits for the verdict.
+    let operator_claims = format!(
+        "    solo/lens:lens#0) env -u RIGGER_SPAWN '{bin}' emit DecisionMade '{claim}' > \"$here/told\" 2>&1; \
+         echo reviewed ;;\n    solo/lens:lens#0~retry3) echo reviewed ;;\n",
+        bin = common::rigger_bin().display(),
+        claim = claim(on_piece(a_harm(), "solo")),
+    );
+    // (case, the arms, every spawn of the run in order)
+    let cases = [
+        (
+            "its builder's turn",
+            [
+                claiming_arm("solo/implementer#0", &[claim(a_harm())], "exit 1"),
+                format!("    solo/implementer#0~retry4) {} ;;\n", writes_work()),
+            ],
+            vec!["solo/implementer#0", "solo/implementer#0~retry4"],
+        ),
+        (
+            "its review",
+            [
+                operator_claims,
+                shown_arm("solo/adjudicator#0~retry3", r#"{"verdict":"approve"}"#),
+            ],
+            vec![
+                "solo/implementer#0",
+                "solo/lens:lens#0",
+                "solo/adjudicator#0",
+                "solo/adjudicator#0~retry1",
+                "solo/adjudicator#0~retry2",
+                "solo/lens:lens#0~retry3",
+                "solo/adjudicator#0~retry3",
+            ],
+        ),
+    ];
+    for (case, arms, spawns) in cases {
+        let run = drive_a_reviewed_solo_unit(2, &arms.concat());
+        let root = run.project.path();
+        let output = format!("{case}: {}", run.output);
+        assert_eq!(
+            run.left("told")
+                .lines()
+                .find(|told| told.starts_with("the claim ")),
+            Some("the claim on q-x: it holds solo"),
+            "{output}"
+        );
+        assert_eq!(run.spawns(), spawns, "{output}");
+        assert_eq!(
+            run.out.lines().skip(1).take(2).collect::<Vec<_>>(),
+            [
+                format!("  {:<20} handed back for question q-x (left: q-x)", "solo").as_str(),
+                "incomplete: not every unit integrated",
+            ],
+            "{output}"
+        );
+        let counts = [TYPE_UNIT_ESCALATED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_FAILED]
+            .map(|type_| run_payloads(root, type_).len());
+        assert_eq!(
+            counts,
+            [1, 0, 0],
+            "handed back once, not landed, not charged; {output}"
+        );
+        assert_eq!(
+            git_answer(root, &["show", "refs/heads/rigger/u/solo:work.rs"]).as_deref(),
+            Some(WORK),
+            "the work is kept on its branch; {output}"
+        );
+    }
+}
+
 /// Spec 105: given a run that halted past the relaunch bound and left its hold standing, when `rigger
 /// run` starts again, then it launches nothing until the hold it finds is released, and the
 /// conductor's rerun of the spawn relaunches up to the bound on an id of its own.
@@ -30353,30 +30433,8 @@ fn every_ready_to_merge_place_names_the_open_questions_about_the_runs_spec_or_no
         let from_below = printed_of_questions(&run_rigger_ok(&below, &["status"]));
         let exported = state_of_questions(&common::cli::exported_state(&below));
 
-        let state = tempfile::tempdir().unwrap();
-        let regdir = rigger::registry::instances_dir(state.path());
-        let project = run_stream_identity(root);
-        write_live_instance(&regdir, &project, root.to_str().unwrap());
-        let (_, instance) = common::fixtures::registry_entries(state.path()).remove(0);
-        let port = free_loopback_port();
-        let dash = rigger::dash::ReapedChild::new(
-            common::rigger_courier()
-                .args(["dash", "--port", &port.to_string()])
-                .current_dir(root)
-                .env("XDG_STATE_HOME", state.path())
-                .env_remove("RIGGER_NO_DASH")
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .expect("failed to spawn `rigger dash`"),
-        );
-        let served = |view: String| {
-            let response = http_get_path(port, &view);
-            state_of_questions(&served_ok_json(&view, response))
-        };
-        let own = served("/api/state".to_string());
-        let attached = served(format!("/api/state?instance={}", instance.id()));
-        drop(dash);
+        let [[own, attached]] = served_own_and_attached(root, ["/api/state"]);
+        let [own, attached] = [own, attached].map(|state| state_of_questions(&state));
 
         let expected = named.map(|named| named.map(|ids| common::cli::question_lines(root, ids)));
         assert_eq!(
@@ -30397,6 +30455,178 @@ fn every_ready_to_merge_place_names_the_open_questions_about_the_runs_spec_or_no
             .map(|place| (place, expected.clone())),
             "{case}"
         );
+    }
+}
+
+/// The JSON a `rigger dash` started in `root` serves at each of `views`: of its own project, then of
+/// that project attached as an instance of the registry.
+fn served_own_and_attached<const N: usize>(
+    root: &Path,
+    views: [&str; N],
+) -> [[serde_json::Value; 2]; N] {
+    let state = tempfile::tempdir().unwrap();
+    let regdir = rigger::registry::instances_dir(state.path());
+    write_live_instance(&regdir, &run_stream_identity(root), root.to_str().unwrap());
+    let (_, instance) = common::fixtures::registry_entries(state.path()).remove(0);
+    let port = free_loopback_port();
+    let _dash = rigger::dash::ReapedChild::new(
+        common::rigger_courier()
+            .args(["dash", "--port", &port.to_string()])
+            .current_dir(root)
+            .env("XDG_STATE_HOME", state.path())
+            .env_remove("RIGGER_NO_DASH")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("failed to spawn `rigger dash`"),
+    );
+    views.map(|view| {
+        let attached = format!("{view}?instance={}", instance.id());
+        [view.to_string(), attached].map(|view| served_ok_json(&view, http_get_path(port, &view)))
+    })
+}
+
+/// A WAITING PIECE SHOWS ITS QUESTIONS WHEREVER IT IS SHOWN (spec 202): given a piece handed back
+/// while its builder's claim holds it for a question asked before the run and the operator's for one
+/// asked in it, beside a piece handed back that no question holds, when each question is answered in
+/// turn, then `rigger status`, `rigger watch --once`, the page `rigger dash --export` writes, and the
+/// state a `rigger dash` serves of its own project and of an attached one each name both questions
+/// and those left, and read the other piece as escalated; the refusal of a resume by hand names the
+/// same and grants nothing; and the console's snapshot, own and attached, carries the question asked
+/// before the run, and no plain decision, beside a feed whose claim names its spawn.
+#[test]
+fn every_place_a_waiting_piece_is_shown_names_its_questions_and_those_left() {
+    use common::cli::{emit_decision, exported_state, run_payloads, start_run};
+    use common::fixtures::{a_harm, a_question, answering, claiming, on_piece, raising};
+    use serde_json::{json, Value};
+    let dir = temp_store_project();
+    let root = dir.path();
+    let ask = |id: &str| emit_decision(root, &raising(id, "wait?", &a_question()));
+    ask("q-1");
+    emit_decision(root, &json!({"id": "d-1", "summary": "go on"}));
+    start_run(root, "r1", "specs/x.md");
+    seed_run_events(
+        root,
+        &[
+            ("DagRecorded", r#"{"units":["u1","u2"]}"#),
+            ("UnitStarted", r#"{"id":"u1","agent":"worker"}"#),
+            ("UnitStarted", r#"{"id":"u2","agent":"worker"}"#),
+        ],
+    );
+    ask("q-2");
+    let builders = claiming("c-1", "q-1", a_harm()).to_string();
+    let spawn = "u1/implementer#0";
+    run_rigger_ok(root, &["emit", "--spawn", spawn, "DecisionMade", &builders]);
+    emit_decision(root, &claiming("c-2", "q-2", on_piece(a_harm(), "u1")));
+    seed_run_events(
+        root,
+        &[
+            ("UnitEscalated", r#"{"id":"u1"}"#),
+            ("UnitEscalated", r#"{"id":"u2"}"#),
+        ],
+    );
+
+    // What a run snapshot says of its pieces: each one's waiting line, the blocker lines, and each
+    // one's status and line in the run tree.
+    let said = |state: &Value| -> [Value; 3] {
+        let each = |list: &Value, read: &dyn Fn(&Value) -> Value| -> Value {
+            list.as_array().unwrap().iter().map(read).collect()
+        };
+        [
+            each(&state["run"]["units"], &|unit| {
+                json!([unit["id"], unit["waiting"]])
+            }),
+            each(&state["blockers"], &|blocker| {
+                json!([blocker["kind"], blocker["line"]])
+            }),
+            (state["tree"].as_array().unwrap().iter())
+                .flat_map(|spec| spec["children"].as_array().unwrap())
+                .map(|unit| json!([unit["label"], unit["status"], unit["doing"]]))
+                .collect(),
+        ]
+    };
+    // (the question answered first, the questions then left)
+    for (answered, left) in [
+        (None, "q-1, q-2"),
+        (Some("q-1"), "q-2"),
+        (Some("q-2"), "none"),
+    ] {
+        if let Some(id) = answered {
+            emit_decision(root, &answering(&format!("a-{id}"), id, "go on"));
+        }
+        let line = format!("handed back for questions q-1, q-2 (left: {left})");
+        let of_u1 = format!("u1: {line}");
+        let status = run_rigger_ok(root, &["status"]);
+        let shown: Vec<&str> = (status.lines())
+            .filter_map(|line| line.strip_prefix("  "))
+            .filter(|line| line.starts_with("u1: ") || line.starts_with("u2: "))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                of_u1.as_str(),
+                "u2: escalated after exhausting remediation",
+                of_u1.as_str(),
+                "u2: escalated (awaiting a human)",
+            ],
+            "{status}"
+        );
+        let watched = run_rigger_ok(root, &["watch", "--once"]);
+        let shown: Vec<&str> = (watched.lines())
+            .filter(|line| line.starts_with("escalated blockers: "))
+            .collect();
+        let respond = "(respond: rigger-handle-an-escalation)";
+        assert_eq!(
+            shown,
+            [
+                format!("escalated blockers: u1 - {line} {respond}"),
+                format!("escalated blockers: u2 - escalated - awaiting a human {respond}"),
+            ],
+            "{watched}"
+        );
+
+        let [[own, attached], snapshots] =
+            served_own_and_attached(root, ["/api/state", "/api/console/snapshot"]);
+        for (place, state) in [
+            ("the exported page", exported_state(root)),
+            ("the served state", own),
+            ("the attached instance's state", attached),
+        ] {
+            assert_eq!(
+                said(&state),
+                [
+                    json!([["u1", line], ["u2", ""]]),
+                    json!([
+                        ["waiting", of_u1],
+                        ["escalated", "u2: escalated (awaiting a human)"]
+                    ]),
+                    json!([["u1", "waiting", line], ["u2", "escalated", null]]),
+                ],
+                "{place}, left: {left}"
+            );
+        }
+        for (place, snapshot) in ["own", "attached"].into_iter().zip(snapshots) {
+            let ids = |feed: &Value| -> Value {
+                let feed = feed.as_array().unwrap().iter();
+                feed.map(|event| event["data"]["id"].clone()).collect()
+            };
+            assert_eq!(ids(&snapshot["asked_before"]), json!(["q-1"]), "{place}");
+            let feed = snapshot["events"].as_array().unwrap().iter();
+            let stamps: Vec<[&Value; 2]> = feed
+                .filter(|event| event.get("spawn").is_some())
+                .map(|event| [&event["data"]["id"], &event["spawn"]])
+                .collect();
+            assert_eq!(stamps, [[&json!("c-1"), &json!(spawn)]], "{place}");
+        }
+
+        let (_, err, ok) = run_rigger(root, &["resume-unit", "u1"]);
+        let refusal = format!(
+            "rigger: resume-unit: unit \"u1\" is {line} - a piece handed back for a question is \
+             not resumed by hand, so nothing was granted"
+        );
+        assert_eq!((ok, err.lines().last()), (false, Some(&refusal[..])));
+        let resumed = run_payloads(root, rigger::ledger::TYPE_UNIT_RESUMED);
+        assert_eq!(resumed, [json!(null); 0], "left: {left}");
     }
 }
 
