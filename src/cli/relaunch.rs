@@ -868,6 +868,31 @@ fn standing_executable() -> PathBuf {
 mod tests {
     use super::*;
 
+    /// A driver is at work only while the step lock holds a record and is held: a lock another
+    /// probe holds with no record, a dead driver's record in a free lock and a missing lock are of
+    /// none, and asking makes no lock file.
+    #[test]
+    fn a_driver_is_at_work_only_while_the_lock_that_holds_its_record_is_held() {
+        // (what the lock file holds, `None` for no file, whether it is held, the answer)
+        let rows = [
+            (None, false, false),
+            (Some(""), true, false),
+            (Some("{}"), false, false),
+            (Some("{}"), true, true),
+        ];
+        for (record, held, at_work) in rows {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("step.lock");
+            if let Some(record) = record {
+                std::fs::write(&path, record).unwrap();
+            }
+            let lock = held.then(|| HeldLock::try_take(&path).unwrap().unwrap());
+            assert_eq!(driver_at_work(dir.path()), at_work, "{record:?}, {held}");
+            assert_eq!(path.exists(), record.is_some(), "{record:?}, {held}");
+            drop(lock);
+        }
+    }
+
     /// A launcher that keeps the environment each launch is handed and starts nothing.
     #[derive(Default)]
     struct EnvKeeper(std::cell::RefCell<Vec<BTreeMap<String, Option<OsString>>>>);
