@@ -1146,7 +1146,7 @@ stages:
 /// then each is told that it holds none, being at work on no piece, and the question shows so, and
 /// every piece starts all the same; when a lens and an adversary of a piece's review claim, each is
 /// told that the final verdict decides it; and when the check-in's own agent claims, that it holds
-/// the check-in.
+/// the check-in. The operator naming the plan or its critique is told that it names no piece.
 #[cfg(unix)]
 #[test]
 fn each_agent_of_a_driven_run_is_told_what_its_claim_holds_by_the_work_it_does() {
@@ -1244,6 +1244,23 @@ fn each_agent_of_a_driven_run_is_told_what_its_claim_holds_by_the_work_it_does()
             on_none.count(),
             "{case}: the question shows each claim that has no piece:\n{show}"
         );
+        for stage in ["plan", "plan-critique"] {
+            let claim = claiming(
+                &format!("c {stage}"),
+                QUESTION_ID,
+                on_piece(a_harm(), stage),
+            );
+            let printed = run_rigger_ok(root, &["emit", "DecisionMade", &claim.to_string()]);
+            let told = format!(
+                "the claim on {QUESTION_ID}: it holds no piece, since it names no piece of this \
+                 run in `piece`"
+            );
+            assert_eq!(
+                printed.lines().nth(1),
+                Some(&told[..]),
+                "{case}: the operator names {stage}"
+            );
+        }
     }
 }
 
