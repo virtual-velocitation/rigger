@@ -20072,6 +20072,790 @@ fn a_claim_recorded_while_a_pieces_last_checks_run_stops_its_landing() {
     }
 }
 
+/// Hand `run` the run's store over `store`, on which each of `acts` records its decisions once,
+/// right behind the event it picks, as a person at the terminal does while the run goes.
+fn acting(
+    store: &dyn EventStore,
+    acts: &[(Behind, Vec<Value>)],
+    run: &mut dyn FnMut(&dyn EventStore),
+) {
+    let [(behind, says), rest @ ..] = acts else {
+        return run(store);
+    };
+    let record = |store: &dyn EventStore| {
+        for payload in says {
+            crate::test_support::append_decisions(store, STREAM, [payload.clone()]);
+        }
+    };
+    let store = LandsBehind::behind(store, |event| behind.picks(event), record);
+    acting(&store, rest, run);
+}
+
+/// The attempts of `piece` that followed an answer, in order, as `events` record each.
+fn attempts_answered(events: &[Event], piece: &str) -> Vec<u64> {
+    (payloads_of_type(events, ledger::TYPE_UNIT_STATUS).iter())
+        .filter(|mark| mark["status"] == "answered" && mark["id"] == piece)
+        .map(|mark| mark["attempt"].as_u64().expect("it numbers its attempt"))
+        .collect()
+}
+
+/// The lessons `events` hold, each its words.
+fn lessons_of(events: &[Event]) -> Vec<String> {
+    (payloads_of_type(events, contextgraph::TYPE_LESSON_LEARNED).iter())
+        .map(|lesson| lesson["summary"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// The spawns of a whole attempt `attempt` of the [`per_unit_panel_cfg`] piece, in order: its
+/// builder and its review.
+fn whole_attempt(attempt: u32) -> Vec<String> {
+    [
+        ROLE_IMPLEMENTER,
+        &lens_role("lens"),
+        ROLE_ADVERSARY,
+        ROLE_ADJUDICATOR,
+    ]
+    .map(|role| spawn_id("implement", role, attempt))
+    .to_vec()
+}
+
+/// AN ANSWER SETS A WAITING PIECE GOING, AT NO COST TO IT (spec 202): once every question that
+/// holds a piece has an answer that stands and what was under way has finished, the run that is
+/// going gives the piece one new attempt, whichever came first, whatever the answer says, whether or
+/// not its work had been approved, and it never lands without one. An attempt that changes nothing
+/// goes to its checks and its review, and lands. An "I don't know" settles nothing, a question
+/// still open holds the piece, and a later answer never holds it again. That attempt adds nothing
+/// to the attempts counted, whatever happens in it, and neither does the one a new claim in it
+/// leads to; it is given to a piece with no attempt left too, which reads as out of attempts when
+/// it fails. Every other attempt counts as it did.
+#[test]
+fn an_answer_gives_a_waiting_piece_one_more_attempt_that_costs_it_nothing() {
+    use crate::test_support::{
+        a_harm, a_question, answering, claiming, not_knowing, on_piece, raising, QUESTION_ID,
+    };
+    use rigger_domain::questions;
+    use Behind::{HandedBack, Key};
+    let unit = "implement";
+    let id = |role: &str, attempt: u32| spawn_id(unit, role, attempt);
+    let builder = |attempt: u32| id(ROLE_IMPLEMENTER, attempt);
+    let lens = id(&lens_role("lens"), 0);
+    let whole = |attempts: std::ops::RangeInclusive<u32>| -> Vec<String> {
+        attempts.flat_map(whole_attempt).collect()
+    };
+    let approve = r#"{"verdict":"approve"}"#;
+    let upholds = r#"{"verdict":"approve","claims_upheld":["c-x"]}"#;
+    let says = |question: &str| answering(&format!("a-{question}"), question, "wait");
+    // The builder of `attempt` asks `q-2` and claims that it holds the piece.
+    let claims_again = |attempt: u32| {
+        let asked = [
+            raising("q-2", "and?", &a_question()),
+            claiming("c-2", "q-2", a_harm()),
+        ];
+        let emits = asked.map(|asked| (contextgraph::TYPE_DECISION_MADE.to_string(), asked));
+        (builder(attempt), emits.to_vec())
+    };
+    let orchestrator_claims = || {
+        vec![
+            raising(QUESTION_ID, "wait?", &a_question()),
+            claiming("c-x", QUESTION_ID, on_piece(a_harm(), unit)),
+        ]
+    };
+    let out_of_attempts = |attempts: u32| {
+        format!(
+            "unit \"implement\" escalated after {attempts} attempts; review rejected: \
+             {REJECT_FEATURE}"
+        )
+    };
+    struct Row<'a> {
+        name: &'a str,
+        /// The bound on the piece's attempts.
+        bound: u32,
+        /// What each spawn records, what a person records as the run goes, and each review's
+        /// verdict by its attempt.
+        emits: Vec<(String, Vec<(String, Value)>)>,
+        acts: Vec<(Behind, Vec<Value>)>,
+        verdicts: Vec<(u32, &'a str)>,
+        /// The spawns that crash.
+        crashes: Vec<String>,
+        /// What it comes to: the spawns made in order, the attempts that followed an answer, the
+        /// piece's status and the attempts counted, and the questions it still waits on.
+        spawns: Vec<String>,
+        answered: Vec<u64>,
+        status: (ledger::Status, u32),
+        waits: Vec<&'a str>,
+        /// How often it reads as out of attempts, by the count it says.
+        spent: Vec<u32>,
+    }
+    let builder_claims = || vec![claims_its_piece(&builder(0), false)];
+    let lens_claims = || vec![claims_its_piece(&lens, true)];
+    let answered_after = || vec![(HandedBack("implement"), vec![says(QUESTION_ID)])];
+    let landed = |name, emits, acts, verdicts, spawns| Row {
+        name,
+        bound: 3,
+        emits,
+        acts,
+        verdicts,
+        crashes: vec![],
+        spawns,
+        answered: vec![1],
+        status: (ledger::Status::Integrated, 0),
+        waits: vec![],
+        spent: vec![],
+    };
+    let once_more = [vec![builder(0)], whole(1..=1)].concat();
+    // An attempt that failed leaves the piece at the next number, so its answer's is the one past
+    // that.
+    let past_a_failed_one = || [whole(0..=0), whole(2..=2)].concat();
+    let rows = vec![
+        landed(
+            "answered once it was handed back",
+            builder_claims(),
+            answered_after(),
+            vec![(1, approve)],
+            once_more.clone(),
+        ),
+        landed(
+            "answered before it was handed back",
+            builder_claims(),
+            vec![(Key("implement/green#0"), vec![says(QUESTION_ID)])],
+            vec![(1, approve)],
+            once_more.clone(),
+        ),
+        landed(
+            "its work was approved, and the attempt changes nothing",
+            lens_claims(),
+            answered_after(),
+            vec![(0, upholds), (1, approve)],
+            whole(0..=1),
+        ),
+        landed(
+            "its work was approved with the answer already in",
+            lens_claims(),
+            vec![(Key("implement/reviewed#0"), vec![says(QUESTION_ID)])],
+            vec![(0, upholds), (1, approve)],
+            whole(0..=1),
+        ),
+        landed(
+            "answered with an I don't know first",
+            builder_claims(),
+            vec![
+                (
+                    Key("implement/green#0"),
+                    vec![not_knowing("a-unknown", QUESTION_ID)],
+                ),
+                (HandedBack("implement"), vec![says(QUESTION_ID)]),
+            ],
+            vec![(1, approve)],
+            once_more.clone(),
+        ),
+        landed(
+            "answered again once it went on",
+            builder_claims(),
+            vec![
+                (HandedBack("implement"), vec![says(QUESTION_ID)]),
+                (
+                    Key("implement/green#1"),
+                    vec![answering("a-later", QUESTION_ID, "go on")],
+                ),
+            ],
+            vec![(1, approve)],
+            once_more.clone(),
+        ),
+        landed(
+            "two questions held it and the last is answered",
+            [builder_claims(), vec![]].concat(),
+            vec![
+                (
+                    Key("implement/green#0"),
+                    vec![
+                        raising("q-2", "and?", &a_question()),
+                        claiming("c-2", "q-2", on_piece(a_harm(), unit)),
+                        says(QUESTION_ID),
+                    ],
+                ),
+                (HandedBack("implement"), vec![says("q-2")]),
+            ],
+            vec![(1, approve)],
+            once_more.clone(),
+        ),
+        Row {
+            crashes: vec![builder(1)],
+            spawns: [
+                vec![
+                    builder(0),
+                    builder(1),
+                    spawn_retry_id(unit, ROLE_IMPLEMENTER, 1, implementer_retry(1)),
+                ],
+                review_after_an_outage(1),
+            ]
+            .concat(),
+            ..landed(
+                "its attempt crashes and runs again",
+                builder_claims(),
+                answered_after(),
+                vec![(1, approve)],
+                vec![],
+            )
+        },
+        Row {
+            spawns: vec![builder(0)],
+            answered: vec![],
+            status: (ledger::Status::Escalated, 0),
+            waits: vec![QUESTION_ID],
+            ..landed(
+                "answered with an I don't know alone",
+                builder_claims(),
+                vec![(
+                    HandedBack("implement"),
+                    vec![not_knowing("a-unknown", QUESTION_ID)],
+                )],
+                vec![],
+                vec![],
+            )
+        },
+        Row {
+            spawns: vec![builder(0)],
+            answered: vec![],
+            status: (ledger::Status::Escalated, 0),
+            waits: vec!["q-2"],
+            ..landed(
+                "one of the two questions that hold it is still open",
+                builder_claims(),
+                vec![(
+                    Key("implement/green#0"),
+                    vec![
+                        raising("q-2", "and?", &a_question()),
+                        claiming("c-2", "q-2", on_piece(a_harm(), unit)),
+                        says(QUESTION_ID),
+                    ],
+                )],
+                vec![],
+                vec![],
+            )
+        },
+        Row {
+            answered: vec![1, 2],
+            spawns: [vec![builder(0), builder(1)], whole(2..=2)].concat(),
+            ..landed(
+                "a new claim in that attempt gives it another that costs nothing",
+                [builder_claims(), vec![claims_again(1)]].concat(),
+                vec![
+                    (Key("implement/green#0"), vec![says(QUESTION_ID)]),
+                    (Key("implement/green#1"), vec![says("q-2")]),
+                ],
+                vec![(2, approve)],
+                vec![],
+            )
+        },
+        Row {
+            bound: 2,
+            status: (ledger::Status::Escalated, 2),
+            spent: vec![2],
+            ..landed(
+                "its attempt is rejected, and it still has the two it had",
+                builder_claims(),
+                answered_after(),
+                vec![
+                    (1, REJECT_FEATURE),
+                    (2, REJECT_FEATURE),
+                    (3, REJECT_FEATURE),
+                ],
+                [vec![builder(0)], whole(1..=3)].concat(),
+            )
+        },
+        Row {
+            bound: 1,
+            answered: vec![2],
+            status: (ledger::Status::Integrated, 1),
+            ..landed(
+                "it had no attempt left as it was handed back, and lands",
+                lens_claims(),
+                answered_after(),
+                vec![(0, REJECT_FEATURE), (2, approve)],
+                past_a_failed_one(),
+            )
+        },
+        Row {
+            bound: 1,
+            answered: vec![2],
+            status: (ledger::Status::Escalated, 1),
+            spent: vec![1],
+            ..landed(
+                "it had no attempt left as it was handed back, and fails",
+                lens_claims(),
+                answered_after(),
+                vec![(0, REJECT_FEATURE), (2, REJECT_FEATURE)],
+                past_a_failed_one(),
+            )
+        },
+        Row {
+            bound: 1,
+            answered: vec![2],
+            status: (ledger::Status::Escalated, 1),
+            spent: vec![1, 1],
+            ..landed(
+                "it was out of attempts before the claim, and fails",
+                vec![],
+                vec![(
+                    HandedBack("implement"),
+                    [orchestrator_claims(), vec![says(QUESTION_ID)]].concat(),
+                )],
+                vec![(0, REJECT_FEATURE), (2, REJECT_FEATURE)],
+                past_a_failed_one(),
+            )
+        },
+        Row {
+            answered: vec![],
+            spawns: whole(0..=0),
+            ..landed(
+                "a claim that holds nothing keeps nothing waiting",
+                lens_claims(),
+                vec![],
+                vec![(0, r#"{"verdict":"approve","claims_turned_down":["c-x"]}"#)],
+                vec![],
+            )
+        },
+    ];
+    for row in rows {
+        let name = row.name;
+        let repo = temp_git_project_with_commit();
+        let repo_path = repo.path().to_str().unwrap().to_string();
+        let driver = Stub {
+            output: "reviewed the diff".into(),
+            emits_by_spawn_id: (row.emits.into_iter())
+                .chain(row.verdicts.iter().flat_map(|(attempt, verdict)| {
+                    verdicts_recorded(&[(adjudicator_at(*attempt, 0), verdict)])
+                }))
+                .collect(),
+            output_by_spawn_id: (row.verdicts.iter())
+                .flat_map(|(attempt, verdict)| {
+                    review_retry_window(1)
+                        .chain([0])
+                        .map(|retry| (adjudicator_at(*attempt, retry), verdict.to_string()))
+                })
+                .collect(),
+            // The attempts after the first change nothing.
+            write_files_by_spawn_id: HashMap::from([(builder(0), vec!["feature.rs".into()])]),
+            fail_spawn_ids: row.crashes.into_iter().collect(),
+            ..Stub::new()
+        };
+        let store = Store::open(":memory:").unwrap();
+        let mut ran = None;
+        acting(&store, &row.acts, &mut |store| {
+            let deps = Deps {
+                run_branch: branch_of(&repo_path),
+                repo: repo_path.clone(),
+                ..stub_deps(store, &driver, Vec::new())
+            };
+            ran = Some(run_isolated(&per_unit_panel_cfg(Some(row.bound)), &deps).unwrap());
+        });
+        let rs = ran.expect("it ran");
+        let events = run_log(&store);
+        assert_eq!(driver.spawn_ids(), row.spawns, "{name}: the spawns made");
+        let piece = &rs.units[unit];
+        assert_eq!((piece.status, piece.attempts), row.status, "{name}");
+        assert_eq!(
+            attempts_answered(&events, unit),
+            row.answered,
+            "{name}: the attempts that followed an answer"
+        );
+        let waits: Vec<String> = (questions::waiting(&events).into_values())
+            .flat_map(|waits| waits.left)
+            .collect();
+        assert_eq!(waits, row.waits, "{name}: what it still waits on");
+        let spent: Vec<String> = row.spent.into_iter().map(out_of_attempts).collect();
+        assert_eq!(
+            lessons_of(&events),
+            spent,
+            "{name}: how it reads as out of attempts"
+        );
+        if row.status.0 == ledger::Status::Integrated {
+            let run_branch = branch_of(&repo_path).unwrap();
+            assert_eq!(
+                file_at(&repo_path, &run_branch, "feature.rs").as_deref(),
+                Some("work\n"),
+                "{name}: the work it had as it began to wait lands"
+            );
+        }
+    }
+}
+
+/// The spawns of a review of the [`per_unit_panel_cfg`] piece at `attempt`, in order, that an
+/// outage's rerun of the attempt makes.
+fn review_after_an_outage(attempt: u32) -> Vec<String> {
+    let retry = *review_retry_window(1).start();
+    [&lens_role("lens"), ROLE_ADVERSARY, ROLE_ADJUDICATOR]
+        .map(|role| spawn_retry_id("implement", role, attempt, retry))
+        .to_vec()
+}
+
+/// A driver over `inner` under whose spawn `busy` a person answers `QUESTION_ID` on `store`, once
+/// the piece `implement` was handed back for it and its stage is over, and which ends only once
+/// the spawn `awaited` starts, or never does ([`Self::started`]).
+struct BusyUntil<'a> {
+    inner: &'a Stub,
+    store: &'a dyn EventStore,
+    busy: String,
+    awaited: String,
+    started: Mutex<Option<bool>>,
+}
+impl AgentDriver for BusyUntil<'_> {
+    fn spawn(
+        &self,
+        a: &AgentDef,
+        prompt: &str,
+        opts: &SpawnOpts,
+        emit: &dyn Fn(&str, Value) -> Result<(), Error>,
+    ) -> Result<AgentResult, Error> {
+        use crate::test_support::{answering, append_decisions, wait_until_for, QUESTION_ID};
+        if opts.id == self.busy {
+            let handed_back = |event: &Event| Behind::HandedBack("implement").picks(event);
+            wait_until_for(1200, || run_log(self.store).iter().any(handed_back));
+            // Past the end of the handed-back stage, so nothing but the answer wakes the run.
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            append_decisions(self.store, STREAM, [answering("a-1", QUESTION_ID, "wait")]);
+            let started = wait_until_for(400, || self.inner.spawn_ids().contains(&self.awaited));
+            *self.started.lock().unwrap() = Some(started);
+        }
+        self.inner.spawn(a, prompt, opts, emit)
+    }
+}
+
+/// A RUN BUSY WITH ANOTHER PIECE STARTS AN ANSWERED ONE AT ONCE (spec 202): `implement` waits for
+/// its question while the builder of `o` works. The answer sets `implement` going while `o`'s
+/// builder is still at work, with no second act, and both land.
+#[test]
+fn an_answer_sets_a_piece_going_while_another_piece_is_under_way() {
+    let mut cfg = per_unit_panel_cfg(None);
+    cfg.workflow.defaults.max_parallel_units = 2;
+    let other = Stage {
+        name: "o".into(),
+        ..cfg.workflow.stages["implement"].clone()
+    };
+    cfg.workflow.stages.insert("o".into(), other);
+    let builder = |unit: &str, attempt: u32| spawn_id(unit, ROLE_IMPLEMENTER, attempt);
+    let stub = Stub {
+        output: "reviewed the diff".into(),
+        emits_by_spawn_id: HashMap::from([claims_its_piece(&builder("implement", 0), false)]),
+        output_by_agent: HashMap::from([("adj".into(), r#"{"verdict":"approve"}"#.into())]),
+        write_files_by_spawn_id: (["implement", "o"].into_iter())
+            .map(|unit| (builder(unit, 0), vec![format!("{unit}.rs")]))
+            .collect(),
+        ..Stub::new()
+    };
+    let store = Store::open(":memory:").unwrap();
+    let driver = BusyUntil {
+        inner: &stub,
+        store: &store,
+        busy: builder("o", 0),
+        awaited: builder("implement", 1),
+        started: Mutex::new(None),
+    };
+    let repo = temp_git_project_with_commit();
+    let repo_path = repo.path().to_str().unwrap().to_string();
+    let deps = Deps {
+        run_branch: branch_of(&repo_path),
+        repo: repo_path,
+        ..stub_deps(&store, &driver, Vec::new())
+    };
+    let rs = run_isolated(&cfg, &deps).unwrap();
+    assert_eq!(
+        *driver.started.lock().unwrap(),
+        Some(true),
+        "the answered piece starts while the other's builder is at work"
+    );
+    let left: Vec<(&str, ledger::Status, u32)> = (rs.units.values())
+        .map(|unit| (unit.id.as_str(), unit.status, unit.attempts))
+        .collect();
+    assert_eq!(
+        left,
+        [
+            ("implement", ledger::Status::Integrated, 0),
+            ("o", ledger::Status::Integrated, 0),
+        ]
+    );
+}
+
+/// THE CHECKS AT A RUN'S END WAIT FOR EVERY WAITING PIECE (spec 202): they read the whole tree
+/// once, so while a piece waits for its answer they are not run, and once it lands they are.
+#[test]
+fn the_checks_at_a_runs_end_run_once_no_piece_waits() {
+    use crate::test_support::{answering, QUESTION_ID};
+    let answer = || vec![answering("a-1", QUESTION_ID, "wait")];
+    // (the case, what a person records, the piece's status, the end-of-run checks run)
+    let rows = [
+        (
+            "it still waits",
+            vec![],
+            ledger::Status::Escalated,
+            Vec::<&str>::new(),
+        ),
+        (
+            "it went on and landed",
+            vec![(Behind::HandedBack("implement"), answer())],
+            ledger::Status::Integrated,
+            vec!["whole"],
+        ),
+    ];
+    for (name, acts, status, checks) in rows {
+        let mut cfg = per_unit_panel_cfg(None);
+        let whole = config::Gate {
+            kind: "deferred".into(),
+            ..gate_def("true")
+        };
+        cfg.workflow.gates.insert("whole".into(), whole);
+        let stage = cfg.workflow.stages.get_mut("implement").unwrap();
+        stage.gates.push("whole".into());
+        let builder = spawn_id("implement", ROLE_IMPLEMENTER, 0);
+        let driver = Stub {
+            output: "reviewed the diff".into(),
+            emits_by_spawn_id: HashMap::from([claims_its_piece(&builder, false)]),
+            output_by_agent: HashMap::from([("adj".into(), r#"{"verdict":"approve"}"#.into())]),
+            ..Stub::new()
+        };
+        let runner = RecordingRunner::new(&[]);
+        let store = Store::open(":memory:").unwrap();
+        let mut ran = None;
+        acting(&store, &acts, &mut |store| {
+            let deps = Deps {
+                gates: &runner,
+                ..stub_deps(store, &driver, Vec::new())
+            };
+            ran = Some(run_isolated(&cfg, &deps).unwrap());
+        });
+        assert_eq!(ran.unwrap().units["implement"].status, status, "{name}");
+        let mut ends = runner.calls();
+        ends.retain(|gate| gate == "whole");
+        assert_eq!(ends, checks, "{name}: the checks run at the run's end");
+    }
+}
+
+/// THE ATTEMPT AN ANSWER GAVE COSTS NOTHING ACROSS A STOPPED RUN, AND EXTRA ATTEMPTS GIVEN EARLIER
+/// STAY (spec 202): a run stopped with that attempt under way goes on with it, and its reject counts
+/// for nothing; a piece an operator gave two more attempts has both after it.
+#[test]
+fn an_answered_attempt_keeps_its_cost_across_a_stop_and_extra_attempts_given() {
+    use crate::test_support::{answering, QUESTION_ID};
+    let unit = "implement";
+    let builder = |attempt: u32| spawn_id(unit, ROLE_IMPLEMENTER, attempt);
+    let lens = |attempt: u32| spawn_id(unit, &lens_role("lens"), attempt);
+    let approve = r#"{"verdict":"approve"}"#;
+    // Run a window of the run on `store` under the bound `bound`, `claimant` claiming, `answered`
+    // telling whether a person answers once the piece is handed back, `parked` still at work as
+    // it stops, and each verdict by its attempt. Returns the spawns made.
+    type Verdicts<'a> = &'a [(u32, &'a str)];
+    let repo = temp_git_project_with_commit();
+    let repo_path = repo.path().to_str().unwrap().to_string();
+    let window = |store: &Store,
+                  bound: u32,
+                  claimant: Option<(String, bool)>,
+                  parked: Option<String>,
+                  verdicts: Verdicts| {
+        let recorded = verdicts
+            .iter()
+            .flat_map(|(at, says)| verdicts_recorded(&[(adjudicator_at(*at, 0), says)]));
+        let claims = (claimant.iter()).map(|(spawn, reviews)| claims_its_piece(spawn, *reviews));
+        let driver = Stub {
+            output: "reviewed the diff".into(),
+            emits_by_spawn_id: claims.chain(recorded).collect(),
+            output_by_spawn_id: (verdicts.iter())
+                .map(|(at, says)| (adjudicator_at(*at, 0), says.to_string()))
+                .collect(),
+            write_files_by_spawn_id: HashMap::from([(builder(0), vec!["feature.rs".into()])]),
+            park_spawn_ids: parked.into_iter().collect(),
+            ..Stub::new()
+        };
+        let answer = vec![answering("a-1", QUESTION_ID, "wait")];
+        let mut ran = None;
+        acting(store, &[(Behind::HandedBack(unit), answer)], &mut |store| {
+            let deps = Deps {
+                run_branch: branch_of(&repo_path),
+                repo: repo_path.clone(),
+                ..stub_deps(store, &driver, Vec::new())
+            };
+            ran = Some(run_isolated(&per_unit_panel_cfg(Some(bound)), &deps).unwrap());
+        });
+        let piece = &ran.unwrap().units[unit];
+        (driver.spawn_ids(), (piece.status, piece.attempts))
+    };
+    let whole = |attempts: std::ops::RangeInclusive<u32>| -> Vec<String> {
+        attempts.flat_map(whole_attempt).collect()
+    };
+
+    let stopped = Store::open(":memory:").unwrap();
+    let (spawns, _) = window(
+        &stopped,
+        2,
+        Some((builder(0), false)),
+        Some(builder(1)),
+        &[],
+    );
+    assert_eq!(spawns, [builder(0), builder(1)], "it stops in the attempt");
+    let verdicts = [(1, REJECT_FEATURE), (2, REJECT_FEATURE), (3, approve)];
+    let (spawns, left) = window(&stopped, 2, None, None, &verdicts);
+    assert_eq!(spawns, whole(1..=3), "it goes on with that attempt");
+    assert_eq!(left, (ledger::Status::Integrated, 1));
+    assert_eq!(attempts_answered(&run_log(&stopped), unit), [1]);
+
+    let given = Store::open(":memory:").unwrap();
+    run_git(&repo_path, &["reset", "-q", "--hard", "HEAD"]);
+    let (_, left) = window(&given, 1, None, None, &[(0, REJECT_FEATURE)]);
+    assert_eq!(
+        left,
+        (ledger::Status::Escalated, 1),
+        "it is out of attempts"
+    );
+    grant_resume(&given, unit, 2);
+    let verdicts = [
+        (1, REJECT_FEATURE),
+        (3, REJECT_FEATURE),
+        (4, REJECT_FEATURE),
+    ];
+    let (spawns, left) = window(&given, 1, Some((lens(1), true)), None, &verdicts);
+    assert_eq!(
+        spawns,
+        [whole(1..=1), whole(3..=4)].concat(),
+        "one of its two, the answer's, the other"
+    );
+    assert_eq!(left, (ledger::Status::Escalated, 3));
+    assert_eq!(attempts_answered(&run_log(&given), unit), [3]);
+}
+
+/// THE CHECK-IN AND A REVIEW STAGE GO ON WITH AN ANSWER AS ANY PIECE DOES (spec 202): each makes
+/// its own attempt, at no cost. The check-in, which had failed nothing, still sweeps the run's
+/// notes; the review stage reviews again.
+#[test]
+fn the_check_in_and_a_review_stage_go_on_with_an_answer() {
+    use crate::test_support::{answering, QUESTION_ID};
+    let answered = |piece: &'static str| {
+        let answer = vec![answering("a-1", QUESTION_ID, "wait")];
+        [(Behind::HandedBack(piece), answer)]
+    };
+    let approve = r#"{"verdict":"approve"}"#;
+    let run = |cfg: &Config, criteria: &[&str], piece: &'static str, driver: &Stub| {
+        let repo = temp_git_project_with_commit();
+        let repo_path = repo.path().to_str().unwrap().to_string();
+        let store = Store::open(":memory:").unwrap();
+        let mut ran = None;
+        acting(&store, &answered(piece), &mut |store| {
+            let deps = Deps {
+                run_branch: branch_of(&repo_path),
+                repo: repo_path.clone(),
+                ..stub_deps(
+                    store,
+                    driver,
+                    criteria.iter().map(|c| c.to_string()).collect(),
+                )
+            };
+            ran = Some(run_isolated(cfg, &deps).unwrap());
+        });
+        let piece = ran.unwrap().units[piece].clone();
+        (piece.status, piece.attempts)
+    };
+
+    let mut cfg = fan_out_checkin_cfg("ok", "ok");
+    for id in ["lens", "adj"] {
+        cfg.agents.insert(id.into(), agent(id));
+    }
+    cfg.workflow.defaults.review = config::ReviewPanel {
+        lenses: vec!["lens".into()],
+        adjudicator: "adj".into(),
+        ..Default::default()
+    };
+    let unit = sweep_unit(1);
+    let at_checkin = |role: &str, attempt: u32| spawn_id("checkin", role, attempt);
+    let finding = lens_finding("n-one", &["src/a.rs:3"], "name the bound");
+    let driver = Stub {
+        emits_by_spawn_id: HashMap::from([
+            (spawn_id(&unit, &lens_role("lens"), 0), vec![finding]),
+            claims_its_piece(&at_checkin(ROLE_IMPLEMENTER, 0), false),
+        ]),
+        output_by_agent: HashMap::from([("adj".into(), approve.into())]),
+        output_by_spawn_id: HashMap::from([(
+            spawn_id(&unit, ROLE_ADJUDICATOR, 0),
+            r#"{"verdict":"approve","upheld":["n-one"]}"#.to_string(),
+        )]),
+        ..Stub::new()
+    };
+    let left = run(&cfg, &SWEEP_CRITERIA[..1], "checkin", &driver);
+    assert_eq!(left, (ledger::Status::Integrated, 0), "the check-in lands");
+    let mut spawned = driver.spawn_ids();
+    spawned.retain(|id| spawn::unit_of(id) == Some("checkin"));
+    let builder = |attempt| at_checkin(ROLE_IMPLEMENTER, attempt);
+    assert_eq!(
+        spawned,
+        [
+            builder(0),
+            builder(1),
+            at_checkin(&lens_role("lens"), 1),
+            at_checkin(ROLE_ADJUDICATOR, 1),
+        ],
+        "the check-in makes the attempt itself"
+    );
+    let note = RunNote {
+        id: "n-one".into(),
+        about: vec!["src/a.rs:3".into()],
+        summary: "name the bound".into(),
+    };
+    let swept: Vec<bool> = (driver.prompts_for("worker").iter())
+        .map(|prompt| prompt.contains(&notes_block(std::slice::from_ref(&note))))
+        .collect();
+    assert_eq!(swept, [false, true, true], "whose prompts carry the notes");
+
+    let (lens, judge) = (
+        |attempt| spawn_id("s", &lens_role("lens"), attempt),
+        |attempt| spawn_id("s", ROLE_ADJUDICATOR, attempt),
+    );
+    // (the case, each review's verdict, the attempt its answer gives it, what it comes to)
+    let rows = [
+        (
+            "its review had approved",
+            [approve, approve],
+            1,
+            (ledger::Status::Integrated, 0),
+        ),
+        (
+            "its last attempt was rejected, and it is approved",
+            [REJECT_FEATURE, approve],
+            2,
+            (ledger::Status::Integrated, 1),
+        ),
+        (
+            "its last attempt was rejected, and it is rejected",
+            [REJECT_FEATURE, REJECT_FEATURE],
+            2,
+            (ledger::Status::Escalated, 1),
+        ),
+    ];
+    for (name, verdicts, again, left) in rows {
+        let mut cfg = landing_cfg();
+        let stage = cfg.workflow.stages.get_mut("s").unwrap();
+        *stage = Stage {
+            name: "s".into(),
+            agents: vec!["lens".into()],
+            adjudicator: "judge".into(),
+            max_retries: 1,
+            gates: stage.gates.clone(),
+            on_pass: "merge".into(),
+            ..Default::default()
+        };
+        let verdicts: Vec<(String, &str)> =
+            [0, again].map(judge).into_iter().zip(verdicts).collect();
+        let mut driver = approving_panel_stub(&["lens"]);
+        driver.emits_by_spawn_id = verdicts_recorded(&verdicts);
+        (driver.emits_by_spawn_id).extend([claims_its_piece(&lens(0), true)]);
+        for (id, verdict) in verdicts {
+            driver.output_by_spawn_id.insert(id, verdict.to_string());
+        }
+        assert_eq!(run(&cfg, &[], "s", &driver), left, "{name}");
+        assert_eq!(
+            driver.spawn_ids(),
+            [lens(0), judge(0), lens(again), judge(again)],
+            "{name}: it reviews again"
+        );
+    }
+}
+
 /// The request a host records before it launches the spawn `id`, which the stub driver does not;
 /// `verdict_follows` as its request says.
 fn spawn_requested(id: &str, verdict_follows: bool) -> (String, Value) {
@@ -20086,12 +20870,14 @@ fn spawn_requested(id: &str, verdict_follows: bool) -> (String, Value) {
     )
 }
 
-/// What a test acts behind: the event the run records under one replay key, or the request of one
-/// spawn.
+/// What a test acts behind: the event the run records under one replay key, the request of one
+/// spawn, or the hand-back of one piece.
 #[derive(Clone, Copy, Debug)]
 enum Behind {
     Key(&'static str),
     Requested(&'static str),
+    /// The record that hands the piece it names back, or escalates it.
+    HandedBack(&'static str),
 }
 impl Behind {
     fn picks(self, event: &Event) -> bool {
@@ -20100,6 +20886,10 @@ impl Behind {
             Behind::Requested(id) => {
                 event.type_ == spawn::TYPE_SPAWN_REQUESTED
                     && serde_json::from_slice::<Value>(&event.data).unwrap()["id"] == id
+            }
+            Behind::HandedBack(piece) => {
+                event.type_ == ledger::TYPE_UNIT_ESCALATED
+                    && serde_json::from_slice::<Value>(&event.data).unwrap()["id"] == piece
             }
         }
     }
