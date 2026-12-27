@@ -1430,7 +1430,7 @@ fn render_handle_an_escalation_skill(ctx: &DocsContext) -> String {
              durable branch, and the claim charged it no attempt. It waits on those questions, \
              the `left` list naming each with no answer yet (`rigger owed` shows them), and what \
              needs it waits with it while every other unit goes on. `rigger resume-unit` refuses \
-             it while a question is left, naming those questions, and grants nothing. What \
+             it, naming the questions left, and grants nothing. What \
              follows is for a unit that gave up at its bound.\n",
             &format!(
                 "An escalated unit gave up at its remediation bound - its stage's or fan-out \

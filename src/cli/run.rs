@@ -420,9 +420,9 @@ pub(crate) fn cmd_run(args: &[String]) -> Res {
 /// Refuses loudly, appending nothing, when: the unit is unknown to the current run; its
 /// status is not `Escalated` (only a unit that genuinely gave up may be resumed - a
 /// mid-remediation or already-landed unit has nothing to resume FROM); it was handed back for
-/// a question that holds it and one of its questions has no answer yet
-/// ([`rigger::questions::waiting`], spec 202), the refusal reading the piece as every surface
-/// does, the questions left named; or its
+/// a question that holds it, its questions answered or not ([`rigger::questions::waiting`],
+/// spec 202), the refusal reading the piece as every surface does, the questions left named;
+/// or its
 /// recorded durable branch no longer exists in the repo (deleted or reclaimed out of band) -
 /// named alongside a `git reflog` hint, per the spec's own constraints walk, since a
 /// resume with no branch to re-park the implementer on would strand the implementer on
@@ -479,10 +479,10 @@ pub(crate) fn cmd_resume_unit(args: &[String]) -> Res {
             .into());
         }
         let waiting = rigger::questions::waiting(&read);
-        if let Some(waits) = waiting.get(unit_id).filter(|waits| !waits.left.is_empty()) {
+        if let Some(waits) = waiting.get(unit_id) {
             return Err(format!(
-                "resume-unit: unit {unit_id:?} is {} - a piece is not resumed by hand while a \
-                 question it waits on is left, so nothing was granted",
+                "resume-unit: unit {unit_id:?} is {} - a piece handed back for a question is not \
+                 resumed by hand, so nothing was granted",
                 waits.line()
             )
             .into());
