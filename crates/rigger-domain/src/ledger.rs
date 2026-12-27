@@ -76,8 +76,16 @@ pub struct Unit {
     pub branch: String,
     /// red / green / verify / review summaries.
     pub evidence: BTreeMap<String, String>,
+    /// How many attempts are counted against this unit, as its most recent `UnitFailed` recorded
+    /// it: what every surface shows and every bound is held to. Not which attempt it is at
+    /// ([`Self::at_attempt`]).
     pub attempts: u32,
+    /// The number of the attempt this unit is at, which every record of that attempt is keyed by:
+    /// one past the attempt its most recent `UnitFailed` ended, or the one its most recent answer
+    /// gave it ([`STATUS_ANSWERED`]). Ahead of [`Self::attempts`] once an attempt was not counted.
     pub at_attempt: u32,
+    /// The number of the attempt this unit's most recent answer gave it ([`STATUS_ANSWERED`]),
+    /// which is never counted against it. `None` for a unit no answer set going.
     pub free_attempt: Option<u32>,
     pub commit: String,
     /// The most recent `UnitFailed`'s `cause` (spec 69, criterion 3: the cause wire) -
@@ -165,8 +173,13 @@ impl Unit {
         }
     }
 
-    pub fn counted_before(&self, _number: u32) -> u32 {
-        self.attempts
+    /// How many attempts are counted against this unit before the attempt numbered `number`, one it
+    /// is at or comes to: those counted so far, and each from [`Self::at_attempt`] on but the one
+    /// its answer gave it ([`Self::free_attempt`]).
+    pub fn counted_before(&self, number: u32) -> u32 {
+        let since = self.at_attempt..number;
+        let free = self.free_attempt.is_some_and(|free| since.contains(&free));
+        self.attempts + since.len() as u32 - u32::from(free)
     }
 
     /// The spec-defect stop this unit carries (spec 112, criterion 5): its escalation's reason
@@ -688,6 +701,10 @@ pub const TYPE_UNIT_STARTED: &str = "UnitStarted";
 pub const TYPE_UNIT_STATUS: &str = "UnitStatus";
 pub const TYPE_UNIT_FAILED: &str = "UnitFailed";
 pub const TYPE_UNIT_ESCALATED: &str = "UnitEscalated";
+/// The `UnitStatus.status` token of the mark a piece handed back for its questions goes on by once
+/// each has an answer (spec 202), `attempt` the number of the attempt it is given for it. Not a
+/// [`Status`]: it leaves the unit under way again at that attempt, whatever it had reached.
+pub const STATUS_ANSWERED: &str = "answered";
 /// Spec 88, criterion 3 (ESCALATION RESUMES): `rigger resume-unit <unit> [--attempts
 /// N]` (default 1) appends this - the one new event type the criterion introduces -
 /// so an operator can grant an escalated unit more remediation depth without
@@ -769,12 +786,19 @@ struct UnitStatus {
     status: String,
     #[serde(default)]
     evidence: BTreeMap<String, String>,
+    /// The number of the attempt a [`STATUS_ANSWERED`] mark gives.
+    #[serde(default)]
+    attempt: u32,
 }
 #[derive(Deserialize)]
-struct UnitFailed {
-    id: String,
+pub(crate) struct UnitFailed {
+    pub(crate) id: String,
     #[serde(default)]
     attempts: u32,
+    /// The number of the attempt that failed, absent on a record that predates it, whose count was
+    /// its number too.
+    #[serde(default)]
+    attempt: Option<u32>,
     /// spec 69, criterion 3 (the cause wire): additive and serde-defaulted, so a prior
     /// event that predates this criterion decodes with an empty cause rather than
     /// erroring.
@@ -803,6 +827,14 @@ struct UnitFailed {
     #[serde(default)]
     run_at: RunAtMap,
 }
+
+impl UnitFailed {
+    /// The number of the attempt the unit comes to once this one failed.
+    pub(crate) fn next_attempt(&self) -> u32 {
+        self.attempt.map_or(self.attempts, |ended| ended + 1)
+    }
+}
+
 #[derive(Deserialize)]
 struct UnitEscalated {
     id: String,
@@ -935,6 +967,10 @@ impl RunState {
                 let u = self.unit(&p.id);
                 if let Some(s) = Status::parse(&p.status) {
                     u.status = s;
+                } else if p.status == STATUS_ANSWERED {
+                    u.status = Status::Grounding;
+                    u.at_attempt = p.attempt;
+                    u.free_attempt = Some(p.attempt);
                 }
                 u.evidence.extend(p.evidence);
             }
@@ -943,6 +979,7 @@ impl RunState {
                 let u = self.unit(&p.id);
                 u.status = Status::Failed;
                 u.attempts = p.attempts;
+                u.at_attempt = p.next_attempt();
                 u.cause = p.cause;
                 u.max_retries = p.max_retries;
                 u.gate_evidence = p.gate_evidence;

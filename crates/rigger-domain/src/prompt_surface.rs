@@ -350,6 +350,10 @@ pub const CLAIM_NONE_LANDED: &str = "{piece} has landed";
 /// FRAMING: why a claim the final verdict of its review turned down holds none (spec 202).
 pub const CLAIM_NONE_TURNED_DOWN: &str = "the final verdict of the review turned the claim down";
 
+/// FRAMING: why a claim holds none once its piece, in `{piece}`, went on with the answer to its
+/// question (spec 202).
+pub const CLAIM_NONE_WENT_ON: &str = "{piece} went on with the answer";
+
 /// FRAMING: what follows what a claim holds once the final verdict of its review upheld it (spec
 /// 202).
 pub const CLAIM_UPHELD: &str = ", and the final verdict of the review upheld the claim";
@@ -535,6 +539,7 @@ pub fn prompt_groups() -> &'static [Group] {
             CLAIM_NONE_ON_NO_PIECE,
             CLAIM_NONE_LANDED,
             CLAIM_NONE_TURNED_DOWN,
+            CLAIM_NONE_WENT_ON,
             CLAIM_UPHELD,
             CLAIM_NOT_MENTIONED,
             CLAIM_LACKS_GROUND,
@@ -603,6 +608,7 @@ mod tests {
         ("CLAIM_NONE_NO_PIECE", "FRAMING"),
         ("CLAIM_NONE_ON_NO_PIECE", "FRAMING"),
         ("CLAIM_NONE_TURNED_DOWN", "FRAMING"),
+        ("CLAIM_NONE_WENT_ON", "FRAMING"),
         ("CLAIM_NOT_MENTIONED", "FRAMING"),
         ("CLAIM_PIECE", "FRAMING"),
         ("CLAIM_READING", "FRAMING"),

@@ -35,8 +35,8 @@ use crate::eventstore::{age_at, utc, Event};
 #[cfg(any(feature = "store", not(feature = "core")))]
 use crate::eventstore::{Error as StoreError, EventStore};
 use crate::ledger::{
-    RunState, Status, Unit, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
-    TYPE_UNIT_STATUS,
+    RunState, Status, Unit, UnitFailed, STATUS_ANSWERED, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED,
+    TYPE_UNIT_INTEGRATED, TYPE_UNIT_STATUS,
 };
 use crate::metrics::STATUS_SPECULATION_REJECTED;
 use crate::prompt_surface::{
@@ -47,12 +47,12 @@ use crate::prompt_surface::{
     CLAIM_FORCES, CLAIM_HARM, CLAIM_HOLDS, CLAIM_HOLDS_NONE, CLAIM_LACKS_CONTRADICTION,
     CLAIM_LACKS_GROUND, CLAIM_LACKS_HARM, CLAIM_LACKS_UNCLEAR, CLAIM_LINE, CLAIM_NONE_ANSWERED,
     CLAIM_NONE_EARLIER_RUN, CLAIM_NONE_LANDED, CLAIM_NONE_NOT_BUILDER, CLAIM_NONE_NO_GROUND,
-    CLAIM_NONE_NO_PIECE, CLAIM_NONE_ON_NO_PIECE, CLAIM_NONE_TURNED_DOWN, CLAIM_NOT_MENTIONED,
-    CLAIM_PIECE, CLAIM_READING, CLAIM_REFUSED_HELD, CLAIM_REFUSED_LACKS, CLAIM_REFUSED_NO_QUESTION,
-    CLAIM_REFUSED_RULES, CLAIM_TEXT, CLAIM_TOLD, CLAIM_UNCLEAR, CLAIM_UNREAD, CLAIM_UPHELD,
-    QUESTIONS_ASKED, QUESTIONS_ASKED_OPEN, QUESTIONS_ASKED_ROW, QUESTIONS_ASKED_STANDS,
-    QUESTION_CHOICE, QUESTION_LINE, QUESTION_NO_NAME, QUESTION_OWED_LINE, QUESTION_PIECE,
-    QUESTION_REFUSED_ANSWERED, QUESTION_REFUSED_HELD, QUESTION_REFUSED_LACKS,
+    CLAIM_NONE_NO_PIECE, CLAIM_NONE_ON_NO_PIECE, CLAIM_NONE_TURNED_DOWN, CLAIM_NONE_WENT_ON,
+    CLAIM_NOT_MENTIONED, CLAIM_PIECE, CLAIM_READING, CLAIM_REFUSED_HELD, CLAIM_REFUSED_LACKS,
+    CLAIM_REFUSED_NO_QUESTION, CLAIM_REFUSED_RULES, CLAIM_TEXT, CLAIM_TOLD, CLAIM_UNCLEAR,
+    CLAIM_UNREAD, CLAIM_UPHELD, QUESTIONS_ASKED, QUESTIONS_ASKED_OPEN, QUESTIONS_ASKED_ROW,
+    QUESTIONS_ASKED_STANDS, QUESTION_CHOICE, QUESTION_LINE, QUESTION_NO_NAME, QUESTION_OWED_LINE,
+    QUESTION_PIECE, QUESTION_REFUSED_ANSWERED, QUESTION_REFUSED_HELD, QUESTION_REFUSED_LACKS,
     QUESTION_REFUSED_REPLACES, QUESTION_REFUSED_RULES,
 };
 #[cfg(any(feature = "store", not(feature = "core")))]
@@ -203,6 +203,16 @@ pub enum Unheld {
     Landed,
     /// The final verdict of the review it was made in turned it down ([`Judged::TurnedDown`]).
     TurnedDown,
+    /// It held its piece until its question had an answer, and the piece went on with that answer
+    /// ([`STATUS_ANSWERED`]).
+    WentOn,
+}
+
+impl Claim {
+    /// Whether this claim holds the piece `piece` now.
+    fn holds(&self, piece: &str) -> bool {
+        self.state == ClaimState::Holds && self.piece.as_deref() == Some(piece)
+    }
 }
 
 impl Asked {
@@ -224,7 +234,9 @@ impl Asked {
 /// one whose `supersedes` names it. An answer joins the question it names, when that was asked
 /// before it, and so does a claim, with what it holds now ([`ClaimState`]), which the current run's
 /// own events tell: `events` that hold a claim hold those too, as [`read_log`]'s and
-/// [`crate::run::read::read_run`]'s do.
+/// [`crate::run::read::read_run`]'s do. A claim that held its piece until its question had an answer
+/// holds it no longer once the piece went on with it ([`Unheld::WentOn`]), whatever is answered
+/// later.
 pub fn asked(events: &[Event]) -> Vec<Asked> {
     fold(events, None)
 }
@@ -242,6 +254,9 @@ fn fold(events: &[Event], next: Option<&str>) -> Vec<Asked> {
     let mut asked: Vec<Asked> = Vec::new();
     let run = CurrentRun::of(events, next);
     for (index, event) in events.iter().enumerate() {
+        if let Some(piece) = run.went_on(event, index) {
+            spend_the_answered(&mut asked, &piece);
+        }
         let Some(payload) = payload(event) else {
             continue;
         };
@@ -269,6 +284,17 @@ fn fold(events: &[Event], next: Option<&str>) -> Vec<Asked> {
         }
     }
     asked
+}
+
+/// Each claim of `asked` that holds the piece `piece` for a question an answer stands for holds it no
+/// longer: the piece went on with that answer.
+fn spend_the_answered(asked: &mut [Asked], piece: &str) {
+    let answered = asked.iter_mut().filter(|q| q.standing().is_some());
+    for claim in answered.flat_map(|question| &mut question.claims) {
+        if claim.holds(piece) {
+            claim.state = ClaimState::HoldsNone(Unheld::WentOn);
+        }
+    }
 }
 
 /// The current run of a read of the log ([`current_run`]), which says what a claim holds now: its
@@ -379,6 +405,16 @@ impl<'a> CurrentRun<'a> {
             Review::Awaited => None,
         };
         (state, judged)
+    }
+
+    /// The piece `event`, at `index` of the read, says went on with the answers it waited for in
+    /// this run ([`STATUS_ANSWERED`]), `None` for any other event.
+    fn went_on(&self, event: &Event, index: usize) -> Option<String> {
+        if index < self.from || event.type_ != TYPE_UNIT_STATUS {
+            return None;
+        }
+        let mark = event.decode::<Value>()?;
+        (mark["status"] == STATUS_ANSWERED).then(|| said(&mark, "id"))?
     }
 
     /// Whether the run plans in the unit `unit`, which is then no piece.
@@ -506,13 +542,12 @@ enum Review {
 }
 
 /// Whether `event` ends the review of the piece `piece` at its attempt `attempt`: it records the
-/// piece as failed past that attempt, or that attempt as a lane its group counts lost
-/// ([`STATUS_SPECULATION_REJECTED`]), whose review is never run again.
+/// piece as failed and at a later one ([`UnitFailed::next_attempt`]), or that attempt as a lane its
+/// group counts lost ([`STATUS_SPECULATION_REJECTED`]), whose review is never run again.
 fn ends_review(event: &Event, piece: &str, attempt: u32) -> bool {
     match event.type_.as_str() {
-        TYPE_UNIT_FAILED => said_of(event, piece).is_some_and(|failed| {
-            failed["attempts"].as_u64().unwrap_or_default() > u64::from(attempt)
-        }),
+        TYPE_UNIT_FAILED => (event.decode::<UnitFailed>())
+            .is_some_and(|failed| failed.id == piece && failed.next_attempt() > attempt),
         TYPE_UNIT_STATUS => said_of(event, piece).is_some_and(|mark| {
             mark["status"] == STATUS_SPECULATION_REJECTED && mark["attempt"] == attempt
         }),
@@ -559,10 +594,8 @@ impl Waiting {
 /// The ids of the questions of `asked` that a claim holds the piece `piece` for: each with a claim
 /// on `piece` that holds ([`ClaimState::Holds`]), in order.
 pub fn holding(asked: &[Asked], piece: &str) -> Vec<String> {
-    let holds =
-        |claim: &Claim| claim.state == ClaimState::Holds && claim.piece.as_deref() == Some(piece);
     (asked.iter())
-        .filter(|question| question.claims.iter().any(holds))
+        .filter(|question| question.claims.iter().any(|claim| claim.holds(piece)))
         .map(|question| question.id.clone())
         .collect()
 }
@@ -808,6 +841,7 @@ fn claim_holds(claim: &Claim) -> String {
         Unheld::OnNoPiece => CLAIM_NONE_ON_NO_PIECE.to_string(),
         Unheld::Landed => fill(CLAIM_NONE_LANDED, &piece),
         Unheld::TurnedDown => CLAIM_NONE_TURNED_DOWN.to_string(),
+        Unheld::WentOn => fill(CLAIM_NONE_WENT_ON, &piece),
     };
     fill(CLAIM_HOLDS_NONE, &[("why", &why)])
 }

@@ -108,8 +108,8 @@ use crate::contextgraph::query::referenced_id;
 use crate::contextgraph::{META_ACTOR, TYPE_GATE_VERDICT, TYPE_REVIEW_FINDING};
 use crate::eventstore::Event;
 use crate::ledger::{
-    TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_STARTED,
-    TYPE_UNIT_STATUS,
+    STATUS_ANSWERED, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
+    TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
 };
 use crate::run::META_RUN_ID;
 use crate::spawn::{
@@ -756,6 +756,9 @@ pub fn project(events: &[Event]) -> Metrics {
                     // following UnitFailed is read as a review reject (a gate
                     // failure never reaches `verified`).
                     "verified" => u.armed = true,
+                    // The attempt an answer gives a piece starts over from its builder, so what
+                    // fails before its own `verified` is no review's reject.
+                    STATUS_ANSWERED => u.armed = false,
                     // A `reviewed` status is the standalone/fan-out approve signal,
                     // exact. Gate the increment on a started unit so the count stays
                     // a subset of units_started.
