@@ -41184,6 +41184,73 @@ fn a_reaped_quarantine_leaves_nothing_to_adopt() {
     );
 }
 
+/// A LANE STARTS ON NO OTHER UNIT'S LANE: a group a question held keeps its lanes' branches, and a
+/// later run can reach one with a unit of the same name. A lane whose branch an earlier unit of
+/// another criterion left starts off HEAD, that branch set aside under the quarantine namespace,
+/// whether or not the earlier unit's own branch is still there. One this criterion's earlier unit
+/// left goes on from it, as the unit's own branch does.
+#[test]
+fn a_groups_lane_starts_on_no_other_units_lane() {
+    let lane = worktree::lane_name(&unit_branch("s"), 1);
+    // (the case, the criterion the earlier unit served, whether its own branch is still there,
+    // whether lane 1 starts on what that unit's lane 1 left)
+    let rows = [
+        ("another criterion's", "c1", true, false),
+        (
+            "another criterion's, its own branch gone",
+            "c1",
+            false,
+            false,
+        ),
+        ("this criterion's", "c2", true, true),
+    ];
+    for (name, criterion, own, continues) in rows {
+        let repo = temp_git_project_with_commit();
+        let repo_path = repo.path().to_str().unwrap().to_string();
+        commit_on_unit_branch(&repo_path, "s-spec1", "earlier.rs", "earlier\n");
+        let left = worktree::branch_tip(&repo_path, &lane).unwrap();
+        if own {
+            run_git(&repo_path, &["branch", &unit_branch("s")]);
+        }
+        let store = Store::open(":memory:").unwrap();
+        seed_events_in_run(
+            &store,
+            &["prior"],
+            &[started_with_criterion("s", criterion)],
+        );
+        let mut cfg = spec_cfg(2);
+        cfg.workflow.stages.get_mut("s").unwrap().criterion_id = "c2".into();
+        // Lane 1's builder claims, so the group waits and lane 1's branch shows what it built on.
+        let claims = claims_its_piece(&spawn_id("s", ROLE_IMPLEMENTER, 1), false);
+        let driver = Stub {
+            emits_by_spawn_id: HashMap::from([claims]),
+            ..approving_speculation_stub()
+        };
+        let deps = Deps {
+            run_branch: branch_of(&repo_path),
+            repo: repo_path.clone(),
+            ..stub_deps(&store, &driver, Vec::new())
+        };
+        let rs = run_isolated(&cfg, &deps).unwrap();
+        assert_eq!(rs.units["s"].status, ledger::Status::Escalated, "{name}");
+        let files = ["feature.rs", "earlier.rs"].map(|path| file_at(&repo_path, &lane, path));
+        assert_eq!(
+            files.each_ref().map(Option::as_deref),
+            [Some("work\n"), continues.then_some("earlier\n")],
+            "{name}: what lane 1 built, and what it built on"
+        );
+        let aside = match continues {
+            true => Vec::new(),
+            false => vec![(worktree::orphaned_ref("s-spec1", &left), left)],
+        };
+        assert_eq!(
+            worktree::held_refs(&repo_path).unwrap(),
+            aside,
+            "{name}: what stands aside"
+        );
+    }
+}
+
 #[test]
 fn conflict_regenerate_pending_from_log_re_derives_the_union_keyed_by_unit_and_attempt() {
     // spec 88, criterion 1, round 2 (crash-resume recovery for adv-u88c1r1-crash-resume-
