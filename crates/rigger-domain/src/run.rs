@@ -57,8 +57,9 @@ pub const HOLD_BY_PROBE: &str = "probe";
 
 /// The [`RunHeld::by`] of the conductor, on a fault of its own that ended the run's drive or once
 /// nothing is left of the run but waiting: like an operator hold, only `rigger release` ends it,
-/// save that a run that is going releases what it held for its questions, by this too, once a piece
-/// goes on with its answer or none of them is left to answer.
+/// save that what it held for its questions is released by an answer that leaves a piece no open
+/// question, as the operator's, and by a run that is going, by this too, once a piece goes on with
+/// its answer or none of them is left to answer.
 pub const HOLD_BY_CONDUCTOR: &str = "conductor";
 
 /// The metadata key that stamps every conductor-emitted event with the id of the run it

@@ -299,8 +299,9 @@ pub struct Hold {
     pub since: SystemTime,
     /// Whether only `rigger release` ends this hold: any of its `RunHeld` events is by the
     /// operator, or by the conductor, on a fault of its own that ended the run's drive or once
-    /// nothing was left of the run but waiting, a hold the run ends itself too once it is going and
-    /// goes on with an answer or has none left to wait for. No probe releases it, no sighting moves
+    /// nothing was left of the run but waiting, a hold an answer that leaves a piece no open question
+    /// ends too, and the run itself once it is going and goes on with an answer or has none left to
+    /// wait for. No probe releases it, no sighting moves
     /// it and no checking verb relaunches its run.
     pub manual: bool,
     /// Its latest `RunHeld`, whose cause is the hold's cause.

@@ -377,7 +377,8 @@ impl RunCtx<'_> {
     /// ([`crate::run_store::release_answers_hold`]).
     fn end_answers_hold(&self) -> Result<(), Error> {
         let now = std::time::SystemTime::now();
-        crate::run_store::release_answers_hold(&self.deps.folding(), now).map_err(infra_fault)
+        let by = crate::run::HOLD_BY_CONDUCTOR;
+        crate::run_store::release_answers_hold(&self.deps.folding(), by, now).map_err(infra_fault)
     }
 
     /// SET THE ANSWERED PIECES GOING (spec 202): each stage of `stages` handed back for its

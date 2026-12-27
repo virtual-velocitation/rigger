@@ -422,8 +422,10 @@ pub const CLAIM_UNREAD: &str =
     "the claim on {question} is recorded, and what it holds could not be read: {why}";
 
 /// FRAMING: what whoever answers is told at once (spec 202): the question's id in `{question}`, and
-/// in `{told}` an [`ANSWER_PIECE_GOING`], [`ANSWER_PIECE_GOES_ON`], [`ANSWER_PIECE_WAITS`] or
-/// [`ANSWER_CLAIM`] for each piece its claims are for.
+/// in `{told}` an [`ANSWER_PIECE_GOING`], [`ANSWER_PIECE_GOES_ON`], [`ANSWER_PIECE_WAITS`],
+/// [`ANSWER_CLAIM`] or [`ANSWER_OTHER_RUN`] for each piece its claims are for, then, for a run that is
+/// not going and a piece left with no open question, [`ANSWER_BRINGS_BACK`] or
+/// [`ANSWER_STARTS_NOTHING`].
 pub const ANSWER_TOLD: &str = "the answer to {question} is taken: {told}";
 
 /// FRAMING: what whoever says "I don't know" is told, its slots as [`ANSWER_TOLD`]'s (spec 202).
@@ -442,12 +444,29 @@ pub const ANSWER_PIECE_GOING: &str = "{piece} is going";
 /// at work on it, or it is held (spec 202).
 pub const ANSWER_PIECE_GOES_ON: &str = "{piece} goes on once the run does";
 
+/// FRAMING: the answer brought back a run that was not going (spec 202).
+pub const ANSWER_BRINGS_BACK: &str = "the answer brings the run back";
+
+/// FRAMING: the answer left a run that is not going as it was, why and what sets the piece going in
+/// `{why}` (spec 202).
+pub const ANSWER_STARTS_NOTHING: &str = "the answer starts nothing: {why}";
+
+/// FRAMING: the claim in `{claim}` held the piece in `{piece}` in a run another has taken the place of
+/// (spec 202).
+pub const ANSWER_OTHER_RUN: &str = "another run has started since claim {claim} was made, so \
+     nothing sets that run's {piece} going";
+
 /// FRAMING: what the piece in `{piece}` still waits for in `{what}`, each an
-/// [`ANSWER_WAITS_QUESTION`], an [`ANSWER_WAITS_FINISH`] or an [`ANSWER_WAITS_LAND`] (spec 202).
+/// [`ANSWER_WAITS_QUESTION`], an [`ANSWER_WAITS_CLAIM`], an [`ANSWER_WAITS_FINISH`] or an
+/// [`ANSWER_WAITS_LAND`] (spec 202).
 pub const ANSWER_PIECE_WAITS: &str = "{piece} still waits for {what}";
 
 /// FRAMING: a question a piece still waits for, its id in `{question}` (spec 202).
 pub const ANSWER_WAITS_QUESTION: &str = "an answer to {question}";
+
+/// FRAMING: a question a piece may come to wait for, its id in `{question}`: its claim on the piece is
+/// not yet decided (spec 202).
+pub const ANSWER_WAITS_CLAIM: &str = "an answer to {question} if its claim comes to hold";
 
 /// FRAMING: what is under way on a piece in `{what}`: the id of an agent at work on it, or
 /// [`UNDER_WAY_CHECKS`], [`UNDER_WAY_REVIEW`], [`UNDER_WAY_LAST_CHECKS`] or [`UNDER_WAY_STEP`]
@@ -477,8 +496,8 @@ pub const ANSWER_CLAIM: &str = "claim {claim}: {state}";
 /// [`WAITING_QUESTION`] for each question it takes the hold for in `{questions}`, and
 /// [`WAITING_OTHERS`] or nothing in `{others}`. It reads true once some of them are answered, since
 /// the hold stands as it was written.
-pub const WAITING_HOLD: &str =
-    "answer each question still open of {questions}, then run rigger release{others}";
+pub const WAITING_HOLD: &str = "answer each question still open of {questions}: an answer that \
+     leaves a piece with none open brings the run back{others}";
 
 /// FRAMING: one question of a [`WAITING_HOLD`]: its id in `{question}` and the pieces it holds in
 /// `{pieces}`.
@@ -639,6 +658,7 @@ pub fn prompt_groups() -> &'static [Group] {
             ANSWER_PIECE_GOES_ON,
             ANSWER_PIECE_WAITS,
             ANSWER_WAITS_QUESTION,
+            ANSWER_WAITS_CLAIM,
             ANSWER_WAITS_FINISH,
             UNDER_WAY_CHECKS,
             UNDER_WAY_REVIEW,
@@ -646,6 +666,9 @@ pub fn prompt_groups() -> &'static [Group] {
             UNDER_WAY_STEP,
             ANSWER_WAITS_LAND,
             ANSWER_CLAIM,
+            ANSWER_OTHER_RUN,
+            ANSWER_BRINGS_BACK,
+            ANSWER_STARTS_NOTHING,
         ],
         "questions::left_to_answer" => [WAITING_HOLD, WAITING_QUESTION, WAITING_OTHERS],
         "questions::owed_line" => [QUESTION_OWED_LINE],
@@ -669,8 +692,10 @@ mod tests {
 
     /// THE CLASS TABLE's domain rows: each const and the class its doc comment opens with.
     const CLASS_TABLE: &[(&str, &str)] = &[
+        ("ANSWER_BRINGS_BACK", "FRAMING"),
         ("ANSWER_CLAIM", "FRAMING"),
         ("ANSWER_LINE", "FRAMING"),
+        ("ANSWER_OTHER_RUN", "FRAMING"),
         ("ANSWER_PART_FORM", "FRAMING"),
         ("ANSWER_PART_ID", "FRAMING"),
         ("ANSWER_PART_QUESTION", "FRAMING"),
@@ -683,10 +708,12 @@ mod tests {
         ("ANSWER_REFUSED_RULES", "FRAMING"),
         ("ANSWER_REFUSED_SPAWN", "FRAMING"),
         ("ANSWER_REPLACED", "FRAMING"),
+        ("ANSWER_STARTS_NOTHING", "FRAMING"),
         ("ANSWER_TOLD", "FRAMING"),
         ("ANSWER_UNKNOWN_LINE", "FRAMING"),
         ("ANSWER_UNKNOWN_TOLD", "FRAMING"),
         ("ANSWER_UNREAD", "FRAMING"),
+        ("ANSWER_WAITS_CLAIM", "FRAMING"),
         ("ANSWER_WAITS_FINISH", "FRAMING"),
         ("ANSWER_WAITS_LAND", "FRAMING"),
         ("ANSWER_WAITS_QUESTION", "FRAMING"),

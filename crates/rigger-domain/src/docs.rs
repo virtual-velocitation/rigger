@@ -360,7 +360,8 @@ fn discipline_body(ctx: &DocsContext) -> String {
          what needs you. A run with nothing left but units that wait for an answer holds itself \
          for the orchestrator as well, its cause `waiting-for-answers`: the hold names each open \
          question with the units it holds and each unit handed back for another reason, its \
-         driver ends with nothing failed, and `rigger release` sets the run going. Held again \
+         driver ends with nothing failed, and an answer that leaves a unit no open question \
+         brings the run back, as `rigger release` does. Held again \
          after a release, it is the orchestrator's still. {stop}\n",
         stop = DRIVER_STOP_RULE
     );
@@ -1108,11 +1109,13 @@ fn render_operation_skill(
 /// document that tells an operator to stop a driver carries, the hand-written handbook included.
 pub const DRIVER_STOP_RULE: &str = "A hold (`rigger hold --reason <text>`) stops a run and Ctrl-C \
      stops its driver: a held run launches nothing, a driver that ends while the hold stands is \
-     relaunched by `rigger release` alone, and an interrupted driver is never relaunched. Ending a \
-     driver's process any other way is a death, and the next `rigger status` (not `--line` or \
-     `--json`) or session start (`rigger prime`) brings it back by adoption, as `rigger release` \
-     and `rigger resume-unit` do, each invoked from the main checkout, and as the next login does \
-     for a run started with `--relaunch-at-login`; no other command relaunches it.";
+     relaunched by `rigger release` alone, or, where the run holds itself for its questions, by an \
+     answer that leaves a unit no open question too, and an interrupted driver is never \
+     relaunched. Ending a driver's process any other way is a death, and the next `rigger status` \
+     (not `--line` or `--json`) or session start (`rigger prime`) brings it back by adoption, as \
+     `rigger release`, `rigger resume-unit` and such an answer do, each invoked from the main \
+     checkout, and as the next login does for a run started with `--relaunch-at-login`; no other \
+     command relaunches it.";
 
 /// What `rigger reset --runs` does with earlier runs' episodes (spec 143), the clause the
 /// reset-store skill and the using-rigger skill each say the move in before going on in its own
@@ -1409,8 +1412,9 @@ fn render_resume_a_run_skill(_ctx: &DocsContext) -> String {
             "A hold whose cause is `waiting-for-answers` is no fault: nothing is left of the run \
              but units that wait for an answer. It names each open question with the units it \
              holds, then the units handed back for another reason. Get those questions answered \
-             (`rigger owed` shows each whole), then run `rigger release`, and the run gives each \
-             answered unit one more attempt. To send back a unit handed back for another reason, \
+             (`rigger owed` shows each whole): an answer that leaves a unit no open question \
+             releases that hold and relaunches the run, which gives the unit one more attempt, and \
+             `rigger emit` says so, or why it started nothing and what will. To send back a unit handed back for another reason, \
              give it attempts with `rigger resume-unit <unit>`, then run `rigger release`: it is \
              built, and the run holds itself again for the questions still open. That is not a fix that \
              did not hold, however often it happens, so the hold stays yours and never becomes a \
@@ -1453,10 +1457,11 @@ fn render_handle_an_escalation_skill(ctx: &DocsContext) -> String {
              question and its answer. A unit built in one lane goes on from the work kept, and \
              that attempt counts as none of its attempts: until it ends the unit reads \
              `answered by <who> (<id>)`. Whoever answers is told by `rigger emit` that the unit is \
-             going, what it still waits for, or, when the run is not going, that it goes on once \
-             the run does. No answer drops a unit: dropping it means changing \
+             going or what it still waits for, and when the run is not going, whether the answer \
+             brings it back or why it starts nothing and what will. No answer drops a unit: dropping it means changing \
              the spec and starting a new run. `rigger resume-unit` refuses a unit \
-             that waits, naming the questions left, and grants nothing. A run with nothing left but \
+             that waits, naming the questions left, or what sets it going once none is, and grants \
+             nothing. A run with nothing left but \
              such units holds itself, which rigger-resume-a-run says how to end. What follows is for a \
              unit that gave up at its bound.\n",
             &format!(

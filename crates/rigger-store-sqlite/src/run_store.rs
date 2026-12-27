@@ -17,6 +17,7 @@ use rigger_domain::agent::{
     cause_row, DispositionRow, CONDUCTOR_FAULT, FAULT_ON_A_PERSONS_HOLD, FAULT_RECURRED, OPERATOR,
     UNIT_WORK_REFUSED, WAITING_FOR_ANSWERS,
 };
+use rigger_domain::hold_probe::is_for_answers;
 use rigger_domain::ledger::{holds, item_branch, project, spec_stem, Hold, RunState};
 
 use crate::contextgraph::TYPE_DECISION_MADE;
@@ -406,7 +407,7 @@ fn hold_on_a_fault_of(
 pub fn hold_for_answers(store: &dyn EventStore, left: &str) -> Result<(), Error> {
     append_on_hold(store, TYPE_RUN_HELD, |read| {
         let open = read.open.as_ref();
-        if open.is_some_and(|hold| hold.manual && hold.latest.cause != WAITING_FOR_ANSWERS) {
+        if open.is_some_and(|hold| hold.manual && !is_for_answers(hold)) {
             return Ok(None);
         }
         let model = open.map_or("", |hold| hold.latest.model.as_str());
@@ -550,13 +551,16 @@ pub fn release_probed_hold(
     release_if(store, HOLD_BY_PROBE, now, |hold| hold.revision == probed).map(drop)
 }
 
-/// Release the hold the current run took for its questions ([`hold_for_answers`]) as `RunReleased
-/// {by: conductor}`, carrying how long it stood at `now`, since the run goes on or has nothing left
-/// to have answered (spec 202): an unheld run and a hold whose latest `RunHeld` is of another cause
-/// take nothing.
-pub fn release_answers_hold(store: &dyn EventStore, now: SystemTime) -> Result<(), Error> {
-    let ours = |hold: &Hold| hold.latest.cause == WAITING_FOR_ANSWERS;
-    release_if(store, HOLD_BY_CONDUCTOR, now, ours).map(drop)
+/// Release the hold the current run took for its questions ([`hold_for_answers`]) as `RunReleased` by
+/// `by`, carrying how long it stood at `now` (spec 202): the conductor's, since the run goes on or has
+/// nothing left to have answered, and the operator's, whose answer brings the run back. An unheld run
+/// and a hold whose latest `RunHeld` is of another cause take nothing.
+pub fn release_answers_hold(
+    store: &dyn EventStore,
+    by: &str,
+    now: SystemTime,
+) -> Result<(), Error> {
+    release_if(store, by, now, is_for_answers).map(drop)
 }
 
 /// Release the current run's open hold where it is one `ends` says to end: one `RunReleased` by

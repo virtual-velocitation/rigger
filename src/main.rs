@@ -135,8 +135,9 @@ fn main() {
     }
     // A RUN SURVIVES ITS DRIVER: the few checking verbs relaunch the project's run whose driver
     // died, before the verb, since a verb may end the process itself, or after the verbs whose
-    // effect the relaunch must see; every other verb checks nothing, and a verb asked for its
-    // help (answered above) runs no verb, so it checks nothing either.
+    // effect the relaunch must see; every other verb checks nothing here, an answer `emit` records
+    // bringing its run back itself, and a verb asked for its help (answered above) runs no verb, so
+    // it checks nothing either.
     let verb = args[1].as_str();
     let check = check_point(&args[1..]);
     if check == CheckPoint::Before {

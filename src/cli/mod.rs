@@ -70,7 +70,7 @@ pub(crate) use hygiene::*;
 pub(crate) use observe::*;
 pub(crate) use prime::*;
 pub(crate) use relaunch::{check_point, relaunch_a_dead_driver, CheckPoint};
-use relaunch::{relaunch_at_login, KeptRecord};
+use relaunch::{relaunch_at_login, relaunch_if_released, what_sets_going, KeptRecord};
 pub(crate) use run::*;
 pub(crate) use setup::*;
 pub(crate) use validate::*;

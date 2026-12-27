@@ -404,7 +404,14 @@ pub(crate) fn cmd_run(args: &[String]) -> Res {
     if let Some(root) = &parsed.at_login {
         return relaunch_at_login(root, &*login_start());
     }
-    run_cli(&parsed, &*sleep_hold())
+    let left = std::cell::Cell::new(false);
+    let ran = run_cli(&parsed, &*sleep_hold(), &left);
+    // A release or an answer that landed once the driver had read its hold found the step lock held,
+    // so it started nothing; the lock is free now, and one of the two sees both.
+    if left.get() {
+        relaunch_if_released(&Site::here());
+    }
+    ran
 }
 
 /// `rigger resume-unit <unit> [--attempts N]` (default `N`: 1) - spec 88, criterion 3
@@ -421,8 +428,9 @@ pub(crate) fn cmd_run(args: &[String]) -> Res {
 /// status is not `Escalated` (only a unit that genuinely gave up may be resumed - a
 /// mid-remediation or already-landed unit has nothing to resume FROM); it was handed back for
 /// a question that holds it, its questions answered or not ([`rigger::questions::waiting`],
-/// spec 202), the refusal reading the piece as every surface does, the questions left named;
-/// or its
+/// spec 202), the refusal reading the piece as every surface does, the questions left named. Each of
+/// these refusals of a piece whose answers have come ([`rigger::questions::answered`]) names what
+/// sets it going ([`what_sets_going`]). It refuses too when its
 /// recorded durable branch no longer exists in the repo (deleted or reclaimed out of band) -
 /// named alongside a `git reflog` hint, per the spec's own constraints walk, since a
 /// resume with no branch to re-park the implementer on would strand the implementer on
@@ -465,15 +473,20 @@ pub(crate) fn cmd_resume_unit(args: &[String]) -> Res {
         let read = runscope::read::read_run(store, conductor::STREAM)?;
         let (run_events, run_id) = runscope::read::current_of(&read);
         let rs = ledger::project(&run_events)?;
+        let sets_going =
+            match rigger::questions::answered(&rigger::questions::asked(&read), unit_id) {
+                true => format!("; {}", what_sets_going(&loc.dir, &rs)),
+                false => String::new(),
+            };
 
-        let unit = rs
-            .units
-            .get(unit_id)
-            .ok_or_else(|| format!("resume-unit: no unit {unit_id:?} in the current run"))?;
+        let unit = rs.units.get(unit_id).ok_or_else(|| {
+            format!("resume-unit: no unit {unit_id:?} in the current run{sets_going}")
+        })?;
         if unit.status != ledger::Status::Escalated {
             return Err(format!(
                 "resume-unit: unit {unit_id:?} is not escalated (status: {:?}) - only a unit \
-                 that has genuinely given up (\"escalated (awaiting a human)\") can be resumed",
+                 that has genuinely given up (\"escalated (awaiting a human)\") can be \
+                 resumed{sets_going}",
                 unit.status.as_str()
             )
             .into());
@@ -482,7 +495,7 @@ pub(crate) fn cmd_resume_unit(args: &[String]) -> Res {
         if let Some(waits) = waiting.get(unit_id) {
             return Err(format!(
                 "resume-unit: unit {unit_id:?} is {} - a piece handed back for a question is not \
-                 resumed by hand, so nothing was granted",
+                 resumed by hand, so nothing was granted{sets_going}",
                 waits.line()
             )
             .into());
@@ -1132,8 +1145,9 @@ fn reconcile_open_launches(
 /// checkout's; before that anchor it refuses, making no item, while the main checkout holds an
 /// uncommitted definition edit the commit its item starts from lacks
 /// ([`refuse_an_uncommitted_definition`]). The machine stays awake through `sleep` from the
-/// moment the loop starts driving until this returns ([`keep_awake`]).
-fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
+/// moment the loop starts driving until this returns ([`keep_awake`]). `left` is set when it ends
+/// under a manual hold with its record left in the step lock for whoever releases the run.
+fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold, left: &std::cell::Cell<bool>) -> Res {
     let command = "rigger run";
     // DISCOVERABILITY (spec 66, criterion 5): `rigger run <spec>` is a REAL pre-launch
     // surface that genuinely holds the spec path in production (unlike the SessionStart-only
@@ -1538,6 +1552,7 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
                     runscope::read::read_manual_hold(&folding, conductor::STREAM)
                 {
                     step_record.leave_for_release();
+                    left.set(true);
                     stderr_line(&ended_held(command, &run, Some(&hold), "ended"));
                 }
                 return Err(e.into());
@@ -1546,6 +1561,8 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
         let refused = held.take_rejected_spawn();
         let parked = held.take_parked();
         if !(parked || rs.left_waiting) {
+            // Whoever answers from here on is not told that the run is going.
+            step_record.run_over();
             break rs;
         }
         // A hold read that fails is read as standing: a run not proved free of one launches
@@ -1555,6 +1572,7 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
             read => read.ok().flatten(),
         };
         step_record.leave_for_release();
+        left.set(true);
         if let Some(fault) = refused {
             stderr_line(&ended_held(command, &run, hold.as_ref(), "ended"));
             return Err(fault.into());

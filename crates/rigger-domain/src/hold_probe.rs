@@ -16,7 +16,7 @@
 
 use std::time::{Duration, SystemTime};
 
-use crate::agent::cause_row;
+use crate::agent::{cause_row, WAITING_FOR_ANSWERS};
 use crate::eventstore::{Event, Revision};
 use crate::ledger::{holds, Hold, HoldSpan};
 use crate::progress::{decoded_progress, AgentProgress};
@@ -77,6 +77,12 @@ impl OwedProbe {
 /// resumes by itself.
 pub fn is_probed(hold: &Hold) -> bool {
     !hold.manual && !cause_row(&hold.latest.cause).for_orchestrator()
+}
+
+/// Whether `hold` is the one a run left with nothing but waiting took for its questions (spec 202), no
+/// hold of another cause declared over it since: an answer that lets a piece go on releases it.
+pub fn is_for_answers(hold: &Hold) -> bool {
+    hold.latest.cause == WAITING_FOR_ANSWERS
 }
 
 /// The probe the run's open hold is owed at `now`, read from the current run's events
