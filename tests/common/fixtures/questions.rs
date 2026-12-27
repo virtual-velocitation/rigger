@@ -53,7 +53,8 @@ pub fn waiting_hold(questions: &str, others: &str) -> rigger_domain::run::RunHel
     rigger_domain::run::RunHeld {
         cause: "waiting-for-answers".to_string(),
         action: format!(
-            "answer each question still open of {questions}, then run rigger release{others}"
+            "answer each question still open of {questions}: an answer that leaves a piece with \
+             none open brings the run back{others}"
         ),
         by: "conductor".to_string(),
         ..Default::default()

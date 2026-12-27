@@ -872,17 +872,25 @@ fn standing_executable() -> PathBuf {
 mod tests {
     use super::*;
 
-    /// A driver is at work only while the step lock holds a record and is held: a lock another
-    /// probe holds with no record, a dead driver's record in a free lock and a missing lock are of
-    /// none, and asking makes no lock file.
+    /// A driver is at work only while the step lock holds a record and is held, or while the relaunch
+    /// its record says was made is inside the grace it is given to take the lock: a lock another probe
+    /// holds with no record, a dead driver's record in a free lock, a relaunch past that grace and a
+    /// missing lock are of none, and asking makes no lock file.
     #[test]
     fn a_driver_is_at_work_only_while_the_lock_that_holds_its_record_is_held() {
+        let relaunched = |ago: Duration| {
+            let at = now_secs() - ago.as_secs();
+            format!(r#"{{"dir":"/","cwd":"/","args":[],"run":"a-run","relaunched_at":{at}}}"#)
+        };
+        let (starting, never_started) = (relaunched(Duration::ZERO), relaunched(GRACE));
         // (what the lock file holds, `None` for no file, whether it is held, the answer)
         let rows = [
             (None, false, false),
             (Some(""), true, false),
             (Some("{}"), false, false),
             (Some("{}"), true, true),
+            (Some(&*starting), false, true),
+            (Some(&*never_started), false, false),
         ];
         for (record, held, at_work) in rows {
             let dir = tempfile::tempdir().unwrap();
@@ -1122,7 +1130,8 @@ mod tests {
                 manually_held: &|_| false,
                 credentials: BTreeSet::new(),
             };
-            let said = revive(dir.path(), &check, &EnvKeeper::default()).unwrap_or_default();
+            let checked = revive(dir.path(), &check, &EnvKeeper::default());
+            let said = checked.line().unwrap_or_default();
             assert_eq!(
                 (
                     record.credentials,
@@ -1163,6 +1172,34 @@ mod tests {
         );
     }
 
+    /// A driver whose run is over is at work on it no longer, though it holds the step lock until it
+    /// has ended, and its end leaves the emptied lock as the run's end wrote it: the time it was
+    /// emptied at is when the run ended.
+    #[test]
+    fn a_driver_whose_run_is_over_is_at_work_no_longer_and_its_end_writes_nothing_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("step.lock");
+        let kept = KeptRecord::hold(acquire_step_lock(dir.path()).unwrap());
+        kept.keep(&RunArgs::default(), dir.path(), dir.path(), "a-run");
+        assert!(driver_at_work(dir.path()), "premise: it drives its run");
+        kept.run_over();
+        assert!(!driver_at_work(dir.path()));
+        assert!(
+            HeldLock::try_take(&path).unwrap().is_none(),
+            "the lock is held until the driver has ended"
+        );
+        let emptied_at = UNIX_EPOCH + Duration::from_secs(1_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(emptied_at)
+            .unwrap();
+        drop(kept);
+        let lock = std::fs::metadata(&path).unwrap();
+        assert_eq!((lock.len(), lock.modified().unwrap()), (0, emptied_at));
+    }
+
     /// What a login-start facility was asked, in order, kept in memory; given a reason, it refuses
     /// every registration with it, recording nothing for it.
     #[derive(Clone, Default)]
@@ -1199,6 +1236,7 @@ mod tests {
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Ends {
         Returns,
+        ReturnsPastItsRun,
         Panics,
         ParksForRelease,
     }
@@ -1213,6 +1251,12 @@ mod tests {
     fn a_driver_removes_its_login_entry_as_its_record_is_emptied() {
         let rows = [
             ("a driver that returns", None, Ends::Returns, true),
+            (
+                "a driver that returns once its run was over",
+                None,
+                Ends::ReturnsPastItsRun,
+                true,
+            ),
             ("a driver a panic unwinds", None, Ends::Panics, true),
             (
                 "a driver parked for release",
@@ -1253,6 +1297,7 @@ mod tests {
                 kept.keep(&parsed, &dir, &dir, "a-run");
                 match ends {
                     Ends::Returns => {}
+                    Ends::ReturnsPastItsRun => kept.run_over(),
                     Ends::Panics => panic!("the driver panicked mid-run"),
                     Ends::ParksForRelease => kept.leave_for_release(),
                 }

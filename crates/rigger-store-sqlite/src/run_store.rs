@@ -1196,9 +1196,9 @@ mod tests {
         }
     }
 
-    /// A RUN THAT GOES ON ENDS ITS OWN HOLD (spec 202): the hold it took for its questions is
-    /// released by the conductor with how long it stood; an unheld run, and a hold whose latest
-    /// reason is another, take nothing.
+    /// THE HOLD A RUN TOOK FOR ITS QUESTIONS ENDS WHERE THE RUN GOES ON (spec 202): it is released, by
+    /// the conductor or whoever answers, with how long it stood; an unheld run, and a hold whose
+    /// latest reason is another, take nothing.
     #[test]
     fn a_run_that_goes_on_releases_the_questions_hold_alone() {
         let now = UNIX_EPOCH + Duration::from_secs(1_000_000);
@@ -1227,18 +1227,20 @@ mod tests {
             ),
         ];
         for (name, log, expected) in rows {
-            let store = run_holding(log);
-            let before = stream(&store).len();
-            release_answers_hold(&store, now).unwrap();
-            let landed = stream(&store).split_off(before);
-            let landed: Vec<RunReleased> = (landed.iter())
-                .map(|event| event.decode().expect("a release"))
-                .collect();
-            let expected = expected.map(|held_for_s| RunReleased {
-                by: HOLD_BY_CONDUCTOR.to_string(),
-                held_for_s,
-            });
-            assert_eq!(landed, Vec::from_iter(expected), "{name}");
+            for by in [HOLD_BY_CONDUCTOR, HOLD_BY_OPERATOR] {
+                let store = run_holding(log.clone());
+                let before = stream(&store).len();
+                release_answers_hold(&store, by, now).unwrap();
+                let landed = stream(&store).split_off(before);
+                let landed: Vec<RunReleased> = (landed.iter())
+                    .map(|event| event.decode().expect("a release"))
+                    .collect();
+                let expected = expected.map(|held_for_s| RunReleased {
+                    by: by.to_string(),
+                    held_for_s,
+                });
+                assert_eq!(landed, Vec::from_iter(expected), "{name}, by {by}");
+            }
         }
     }
 

@@ -1054,8 +1054,10 @@ fn every_place_a_question_shows_says_what_a_claim_on_it_holds_in_that_run() {
 /// WHOEVER ANSWERS IS TOLD AT ONCE (spec 202): given a run no driver is at work on and an open
 /// question, when `sam` answers it through `rigger emit`, then the reply names each piece the
 /// question holds and all it still waits for, a question left, an agent at work, the step it is
-/// at or a piece to land, or that it goes on once the run does; of a claim not yet decided it gives the very words the
-/// question then shows for that claim; and it names no piece when the question holds none.
+/// at or a piece to land, or that it goes on once the run does; of a claim not yet decided it gives the
+/// very words the question then shows for that claim; where the answer leaves a piece no open question,
+/// it says why nothing is started, no driver having worked on the run since the claim, and what sets
+/// the piece going; and it names no piece when the question holds none.
 #[test]
 fn whoever_answers_is_told_at_once_what_each_piece_still_waits_for() {
     let lens = "u1/lens:sdet#0";
@@ -1223,7 +1225,15 @@ fn whoever_answers_is_told_at_once_what_each_piece_still_waits_for() {
         let observed = run_rigger_envs(root, &argv, &[]);
         let landed = logged_decisions(root).pop().expect("the answer landed");
         assert_eq!(landed.1, answer, "{case}");
-        let told = told.map(|told| format!("the answer to {QUESTION_ID} is taken: {told}\n"));
+        let stays = match second {
+            true => String::new(),
+            false => format!(
+                "; the answer starts nothing: the run had ended, or was stopped, before the claim \
+                 was made; `rigger run {SPEC}` sets it going"
+            ),
+        };
+        let told =
+            told.map(|told| format!("the answer to {QUESTION_ID} is taken: {told}{stays}\n"));
         let printed = emit_folded_line("DecisionMade", landed.0) + &told.unwrap_or_default();
         assert_eq!(observed, (printed, String::new(), true), "{case}");
 
