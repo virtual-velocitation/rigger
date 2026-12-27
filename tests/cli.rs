@@ -8910,9 +8910,29 @@ fn a_run_with_nothing_left_but_waiting_ends_held_for_the_orchestrator_until_its_
         driver_record(root)
     };
 
+    // How the two places a person looks show the run while `hold` stands on it.
+    let reads_held = |hold: &rigger::run::RunHeld| {
+        let shown = format!("waiting-for-answers - {}", hold.action);
+        let status = run_rigger_ok(root, &["status"]);
+        let held: Vec<&str> = status.lines().filter(|l| l.contains(&shown)).collect();
+        assert_eq!(held.len(), 1, "{status}");
+        assert!(
+            held[0].contains("HELD ")
+                && held[0].ends_with(&format!(" - {shown}; rigger release ends it")),
+            "{status}"
+        );
+        assert_eq!(status.matches(STOPPED_RELAUNCH).count(), 0, "{status}");
+        let watched = run_rigger_ok(root, &["watch", "--once"]);
+        let of_the_run: Vec<&str> = (watched.lines())
+            .filter(|line| line.starts_with("hold for ") || line.starts_with("heartbeat staleness"))
+            .collect();
+        let line =
+            format!("hold for the orchestrator: run - {shown} (respond: rigger-resume-a-run)");
+        assert_eq!(of_the_run, [line], "{watched}");
+    };
+
     let record = ends_held(runs(&["run"]), &holds[..1]);
-    let action = &holds[0].action;
-    let shown = format!("waiting-for-answers - {action}");
+    reads_held(&holds[0]);
     for args in [&["status"][..], &["prime"], &["resume-unit", "other"]] {
         let after = invoke_over_record(root, &record, args, &[]);
         assert_eq!(
@@ -8921,23 +8941,7 @@ fn a_run_with_nothing_left_but_waiting_ends_held_for_the_orchestrator_until_its_
             "rigger {args:?} starts nothing and leaves the record; {}",
             after.err
         );
-        if args == ["status"] {
-            let held: Vec<&str> = after.out.lines().filter(|l| l.contains(&shown)).collect();
-            assert_eq!(held.len(), 1, "{}", after.out);
-            assert!(
-                held[0].contains("HELD ")
-                    && held[0].ends_with(&format!(" - {shown}; rigger release ends it")),
-                "{}",
-                after.out
-            );
-        }
     }
-    let watched = run_rigger_ok(root, &["watch", "--once"]);
-    let held: Vec<&str> = (watched.lines())
-        .filter(|line| line.starts_with("hold for "))
-        .collect();
-    let line = format!("hold for the orchestrator: run - {shown} (respond: rigger-resume-a-run)");
-    assert_eq!(held, [line], "{watched}");
 
     let released = invoke_over_record(root, &record, &["release"], &[]);
     assert_eq!(
@@ -8949,6 +8953,9 @@ fn a_run_with_nothing_left_but_waiting_ends_held_for_the_orchestrator_until_its_
     let run = current_run_id_of(root).unwrap();
     let record = ends_held(runs(&["run", "--adopt", &run]), &holds);
     assert_ne!(record, "", "the second hold waits for its release too");
+    // What the driver a release relaunches says goes to this file, which it leaves as it ends.
+    std::fs::write(common::cli::rigger_file(root, "driver.out"), "it ended\n").unwrap();
+    reads_held(&holds[1]);
     let landed = run_payloads(root, TYPE_UNIT_INTEGRATED);
     let landed: Vec<&serde_json::Value> = landed.iter().map(|body| &body["id"]).collect();
     assert_eq!(landed, ["other"], "the resumed piece goes on first");

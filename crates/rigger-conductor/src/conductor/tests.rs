@@ -22194,11 +22194,10 @@ fn a_run_with_a_piece_still_to_go_on_takes_no_hold_for_its_questions() {
         let store = Store::open(":memory:").unwrap();
         let rs = run_isolated(&cfg, &stub_deps(&store, &driver, Vec::new())).unwrap();
         assert_eq!(
-            rs.units["implement"].status,
-            ledger::Status::Escalated,
-            "{name}: premise: its piece is handed back for the question"
+            ["implement", "o"].map(|unit| rs.units[unit].status),
+            [ledger::Status::Escalated, ledger::Status::Grounding],
+            "{name}: one piece is handed back for the question, and the other goes on yet"
         );
-        assert_ne!(rs.units["o"].status, ledger::Status::Integrated, "{name}");
         assert_eq!(holds_in(&run_log(&store)), [], "{name}");
     }
 }

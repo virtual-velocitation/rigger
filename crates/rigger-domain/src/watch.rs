@@ -1587,7 +1587,7 @@ mod tests {
     /// A quiet run between one unit's landing and the next unit's start is
     /// not done while its recorded DAG owes a unit not yet started, so the dead-driver signal
     /// still fires there; once every owed unit has landed the run is done and it stays quiet.
-    /// An operator hold on such a run reads held, not dead, whether the driver is found dead by
+    /// An operator hold on such a run, or the one it took for its questions, reads held, not dead, whether the driver is found dead by
     /// the quiet store or by the record it left.
     #[test]
     fn a_dead_driver_is_reported_while_the_recorded_dag_owes_an_unstarted_unit() {
@@ -1602,6 +1602,8 @@ mod tests {
         ];
         let landed_all = [&landed_a[..], &landed_b[..]].concat();
         let held = |events: &[Event]| [events, &[operator_hold("moving quota")]].concat();
+        let waiting = crate::test_support::waiting_hold("q-x (holds b)", "");
+        let waiting = waiting.to_event().unwrap();
         // (case, the events, whether a driver record is left, the signals detected)
         let rows = [
             (
@@ -1627,6 +1629,12 @@ mod tests {
                 held(&landed_a),
                 true,
                 vec![Signal::PersonHold],
+            ),
+            (
+                "an owed unit not yet started, its driver record left, the run left waiting",
+                [&landed_a[..], &[waiting]].concat(),
+                true,
+                vec![Signal::OrchestratorHold],
             ),
             ("every owed unit landed", landed_all.clone(), false, vec![]),
             (
