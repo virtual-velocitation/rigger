@@ -1308,7 +1308,7 @@ impl RunCtx<'_> {
         // step's token so an out-of-process emit (`rigger emit`, the spawn-bound MCP server)
         // carries attribution too.
         let role = review_step_role(kind, agent_id, k);
-        let prompt = self.build_review_prompt(st, dir, &role, round, packet)?;
+        let prompt = self.build_review_prompt(st, dir, attempt, &role, round, packet)?;
         let resume = round
             .map(|r| self.review_resume_task(st, dir, r, packet))
             .transpose()?;
@@ -1826,7 +1826,7 @@ impl RunCtx<'_> {
         // sentence included exactly when its spawn at `dir` carries the unit's review cache.
         let prompt = format!(
             "{}{}{}",
-            self.review_base_prompt(st, dir, packet)?,
+            self.review_base_prompt(st, dir, attempt, packet)?,
             adjudicator_contract(self.reviewer_has_build_cache(dir)?, told),
             round.map(ReviewRound::block).unwrap_or_default()
         );

@@ -26,7 +26,7 @@ impl RunCtx<'_> {
             "wip({}): tree of speculation lane {lane}, which git refused",
             st.name
         ))) {
-            Ok(kept) => lost.refused(e, kept.into_iter().collect()),
+            Ok(kept) => lost.refused(&w.branch, e, kept.into_iter().collect()),
             Err(fault) => {
                 (self.deps.log)(&format!(
                     "rigger: left speculation lane {lane} of {} in its worktree at {} (branch {}): \
@@ -36,7 +36,7 @@ impl RunCtx<'_> {
                     w.branch,
                     without_halt_markers(Error(fault.0.clone())).0
                 ));
-                lost.refused(e, Vec::new());
+                lost.refused(&w.branch, e, Vec::new());
                 lost.keep_fault.get_or_insert(fault);
             }
         }
@@ -44,21 +44,25 @@ impl RunCtx<'_> {
 
     /// HAND A HELD GROUP BACK (spec 202): stage `st`'s unit, which `group` builds, stops for the
     /// questions that hold it with a lane still in the running, as [`Self::hand_back`] stops a
-    /// single lane. Each lane's work is kept first ([`Self::keep_lanes`]), and the trees go once
-    /// the hand-back is recorded, so a run cut off before it meets each lane as it stood. What
-    /// each lane did is read from the log; no attempt is charged, a group being charged only when
-    /// no lane is left. Returns `false`: nothing landed.
+    /// single lane: those that built nothing to judge ([`LostLanes::unjudged`]) and `candidates` from
+    /// the one at `judged` on, which it stops at. Each lane's work is kept first
+    /// ([`Self::keep_lanes`]), and the trees go once the hand-back is recorded, so a run cut off
+    /// before it meets each lane as it stood. No attempt is charged, a group being charged only when
+    /// no lane wins. Returns `false`: nothing landed.
     pub(super) fn hand_back_group(
         &self,
         st: &Stage,
         group: &str,
         candidates: &[SpecCandidate],
+        judged: usize,
         mut lost: LostLanes,
     ) -> Result<bool, Error> {
         self.keep_lanes(st, candidates, &mut lost)?;
+        lost.unjudged
+            .extend(candidates[judged..].iter().map(|c| c.lane));
         self.emit_meta(
             ledger::TYPE_UNIT_ESCALATED,
-            handed_back(&st.name, lost.kept()),
+            lost.handed_back(&st.name, lost.kept()),
             &[(META_SPEC_GROUP, group)],
         )?;
         for wt in candidates.iter().map(|c| &c.wt).chain(&lost.left) {
@@ -109,6 +113,28 @@ impl RunCtx<'_> {
     pub(super) fn remove_lane(&self, w: &Worktree) {
         self.remove_or_say(w);
         let _ = Worktree::delete_branch(&self.deps.repo, &w.branch);
+    }
+
+    /// Delete the branch of each lane of stage `st`'s unit that did not come back with its group,
+    /// which drove `lanes` (spec 202), once the group is over and no wait can bring that lane back.
+    /// Its tree went as the unit was handed back.
+    pub(super) fn drop_lanes_left_out(&self, st: &Stage, lanes: &[u32]) {
+        for lane in 0..self.effective_speculation_width(st) {
+            if !lanes.contains(&lane) {
+                let branch = worktree::lane_name(&unit_branch(&st.name), lane);
+                let _ = Worktree::delete_branch(&self.deps.repo, &branch);
+            }
+        }
+    }
+
+    /// How many attempts are counted against `unit`, which a group builds, once its lanes up to the
+    /// one at `attempt` are over: those the log counts, and each lane since but those an answer set
+    /// going ([`free_lanes`]).
+    pub(super) fn count_lanes(&self, unit: &str, attempt: u32) -> Result<u32, Error> {
+        let free = free_lanes(&self.read_current_run()?, unit);
+        let logged = self.logged_unit(unit);
+        let lanes = (logged.at_attempt..=attempt).filter(|lane| !free.contains(lane));
+        Ok(logged.attempts + lanes.count() as u32)
     }
 
     /// The effective first-green-wins speculation width for a unit class (spec 13, unit 3):
@@ -198,7 +224,7 @@ impl RunCtx<'_> {
                 failure.failed_body(
                     &st.name,
                     lane.attempt,
-                    self.remediation(st, lane.attempt).attempts,
+                    self.count_lanes(&st.name, lane.attempt)?,
                     self.max_retries_for(&st.name, st),
                     CAUSE_INTEGRATE_CONFLICT,
                 ),

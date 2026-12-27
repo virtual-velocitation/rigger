@@ -7203,7 +7203,7 @@ fn every_unit_prompt_leads_with_its_name_and_verbatim_criterion() {
 
     // Review tiers judge against the same criterion text.
     let review = ctx
-        .build_review_prompt(&unit, "", "lens", None, "")
+        .build_review_prompt(&unit, "", 0, "lens", None, "")
         .unwrap();
     assert!(
         review.starts_with(header) && review.contains(verbatim),
@@ -7211,7 +7211,7 @@ fn every_unit_prompt_leads_with_its_name_and_verbatim_criterion() {
     );
     // With no gate evidence and no packet between them, a blank line parts the findings protocol
     // from the text before it.
-    let base = ctx.review_base_prompt(&unit, "", "").unwrap();
+    let base = ctx.review_base_prompt(&unit, "", 0, "").unwrap();
     let protocol = review_protocol("lens", false);
     assert_eq!(review, format!("{base}\n\n{protocol}"));
 
@@ -20772,7 +20772,7 @@ fn how_a_piece_stood_as_it_began_to_wait_is_what_nothing_since_has_passed() {
     for (name, log, approved, left, required) in rows {
         let since = [answered("u"), status("green"), answered("v")];
         let run: Vec<Event> = log.into_iter().chain(since).collect();
-        let stood = wait::stood(&run, "u").unwrap().expect(name);
+        let stood = wait::stood(&run, "u", 1).unwrap().expect(name);
         assert_eq!(
             (stood.approved, &*stood.left.summary(), stood.left.required),
             (approved, left, required),
@@ -20787,7 +20787,284 @@ fn how_a_piece_stood_as_it_began_to_wait_is_what_nothing_since_has_passed() {
         ),
     ];
     for (name, run) in no_answer {
-        assert!(wait::stood(&run, "u").unwrap().is_none(), "{name}");
+        assert!(wait::stood(&run, "u", 1).unwrap().is_none(), "{name}");
+    }
+}
+
+/// HOW A LANE STOOD IS WHAT ITS OWN RECORDS SAY, IN EVERY GROUP IT RAN IN (spec 202): what lane 1 of
+/// a group found and passed before the piece last began to wait, whichever of its groups that was
+/// in, and nothing lane 0 did. The group's one failure gathers what every lane lost on, so it says
+/// nothing of a lane but the tree kept of it.
+#[test]
+fn how_a_lane_stood_is_what_its_own_records_say_in_every_group_it_ran_in() {
+    let event = |of: &str, body: Value| Event::new(of, body.to_string().into_bytes());
+    let checked = |at: u32, pass: bool| {
+        let body = json!({"gate": "ok", "pass": pass, "evidence": "red"});
+        event(contextgraph::TYPE_GATE_VERDICT, body)
+            .with_meta(META_GATE_UNIT, "u")
+            .with_meta(
+                META_REPLAY_KEY,
+                gate_key(GateKey::Verdict, "u", at, 0, "ok"),
+            )
+    };
+    let ended = |role: &str, at: u32, says: &str| {
+        let result = spawn::SpawnResult::ok(spawn_id("u", role, at), says);
+        event(
+            spawn::TYPE_SPAWN_RESULT,
+            serde_json::to_value(result).unwrap(),
+        )
+    };
+    let built = |at: u32| ended(ROLE_IMPLEMENTER, at, "built");
+    let judged = |at: u32, verdict: &str| ended(ROLE_ADJUDICATOR, at, verdict);
+    let approved = |at: u32| judged(at, r#"{"verdict":"approve"}"#);
+    let red_as_merged = |at: u32| {
+        let body = json!({"id": "u", "status": "landing-over", "blocked": ["ok: red"]});
+        event(ledger::TYPE_UNIT_STATUS, body)
+            .with_meta(META_REPLAY_KEY, format!("u/landing-over#{at}"))
+    };
+    let requested = |at: u32| {
+        let (of, request) = spawn_requested(&spawn_id("u", ROLE_IMPLEMENTER, at), false);
+        event(&of, request)
+    };
+    // The keep and the branch of lane `lane`.
+    let lane = |lane: u32| worktree::lane_name(&unit_branch("u"), lane);
+    let keep = |of: u32| ledger::Kept {
+        reference: worktree::kept_ref(&lane(of)),
+        commit: format!("c{of}"),
+    };
+    let of_group = |event: Event| event.with_meta(META_SPEC_GROUP, speculation_group_id("u"));
+    let handed_back = |refused: &[u32]| {
+        let kept: Vec<ledger::Kept> = refused.iter().map(|of| keep(*of)).collect();
+        let said = refused.iter().map(|of| (lane(*of), format!("no {of}")));
+        let mut body = wait::handed_back("u", &kept);
+        body["refused"] = json!(said.collect::<BTreeMap<_, _>>());
+        of_group(event(ledger::TYPE_UNIT_ESCALATED, body))
+    };
+    let lost = |kept: &[u32]| {
+        let every_lanes = PriorFailure {
+            gate_evidence: vec!["ok: red".into()],
+            review_reason: "no".into(),
+            kept: kept.iter().map(|of| keep(*of)).collect(),
+            ..Default::default()
+        };
+        let body = every_lanes.failed_body("u", 1, 2, 3, "gate:ok");
+        of_group(event(ledger::TYPE_UNIT_FAILED, body))
+    };
+    let given = || {
+        event(
+            ledger::TYPE_UNIT_RESUMED,
+            json!({"unit": "u", "attempts_granted": 1}),
+        )
+    };
+    let waits_again = || vec![handed_back(&[]), went_on_at("u", 2)];
+    let red = "gates failed: ok: red";
+    let sent_back = format!("review rejected: {REJECT_FEATURE}");
+    let blames_the_host = r#"{"verdict":"reject","cause":"infra-fault"}"#;
+    // Each row: what the log held before the last hand-back, the lanes git refused then, whether
+    // lane 1's work was approved, what it had left to repair, and the tree kept of it. Lane 1 ran at
+    // attempt 1, and at 3 in a group an answer set going from attempt 2.
+    type Row<'a> = (&'a str, Vec<Event>, &'a [u32], bool, &'a str, bool);
+    let rows: Vec<Row> = vec![
+        ("nothing judged it", vec![built(1)], &[], false, "", false),
+        (
+            "its check failed",
+            vec![built(1), checked(1, false)],
+            &[],
+            false,
+            red,
+            false,
+        ),
+        (
+            "lane 0's check failed, and its review approved",
+            vec![checked(0, false), approved(0)],
+            &[],
+            false,
+            "",
+            false,
+        ),
+        (
+            "its check failed, and passed in its next group",
+            [
+                vec![checked(1, false)],
+                waits_again(),
+                vec![checked(3, true)],
+            ]
+            .concat(),
+            &[],
+            false,
+            "",
+            false,
+        ),
+        (
+            "its check failed, and lane 0's passed in the next group",
+            [
+                vec![checked(1, false)],
+                waits_again(),
+                vec![checked(2, true)],
+            ]
+            .concat(),
+            &[],
+            false,
+            red,
+            false,
+        ),
+        (
+            "its check passed, and failed in the group an operator's grant started",
+            vec![
+                requested(0),
+                requested(1),
+                checked(1, true),
+                lost(&[]),
+                handed_back(&[]),
+                given(),
+                checked(3, false),
+            ],
+            &[],
+            false,
+            red,
+            false,
+        ),
+        (
+            "review sent it back",
+            vec![built(1), judged(1, REJECT_FEATURE)],
+            &[],
+            false,
+            &sent_back,
+            false,
+        ),
+        (
+            "review sent it back, and approved lane 0 in the next group",
+            [
+                vec![judged(1, REJECT_FEATURE)],
+                waits_again(),
+                vec![approved(2)],
+            ]
+            .concat(),
+            &[],
+            false,
+            &sent_back,
+            false,
+        ),
+        (
+            "review sent it back, and approved it in its next group",
+            [
+                vec![judged(1, REJECT_FEATURE)],
+                waits_again(),
+                vec![approved(3)],
+            ]
+            .concat(),
+            &[],
+            true,
+            "",
+            false,
+        ),
+        (
+            "its review blamed the host",
+            vec![judged(1, blames_the_host)],
+            &[],
+            false,
+            "",
+            false,
+        ),
+        (
+            "it was approved, and lane 0 was built again",
+            [vec![approved(1)], waits_again(), vec![built(2)]].concat(),
+            &[],
+            true,
+            "",
+            false,
+        ),
+        (
+            "it was approved, and built again",
+            [vec![approved(1)], waits_again(), vec![built(3)]].concat(),
+            &[],
+            false,
+            "",
+            false,
+        ),
+        (
+            "its merged tree failed a check its own tree passes",
+            [
+                vec![approved(1), red_as_merged(1)],
+                waits_again(),
+                vec![checked(3, true)],
+            ]
+            .concat(),
+            &[],
+            true,
+            red,
+            false,
+        ),
+        (
+            "lane 0's merged tree failed",
+            vec![approved(0), red_as_merged(0), built(1)],
+            &[],
+            false,
+            "",
+            false,
+        ),
+        (
+            "git refused both lanes' work",
+            vec![built(0), built(1)],
+            &[0, 1],
+            false,
+            "git refused: no 1",
+            true,
+        ),
+        (
+            "git refused lane 0's work",
+            vec![built(0), built(1)],
+            &[0],
+            false,
+            "",
+            false,
+        ),
+        (
+            "git refused its work, and lane 0 was built again",
+            vec![handed_back(&[1]), went_on_at("u", 2), built(2)],
+            &[],
+            false,
+            "git refused: no 1",
+            true,
+        ),
+        (
+            "git refused its work, and it was built again",
+            vec![handed_back(&[1]), went_on_at("u", 2), built(3)],
+            &[],
+            false,
+            "",
+            false,
+        ),
+        (
+            "every lane was lost, and git had refused its work",
+            vec![lost(&[1, 0])],
+            &[],
+            false,
+            "",
+            true,
+        ),
+        (
+            "every lane was lost, and git had refused lane 0's work",
+            vec![lost(&[0])],
+            &[],
+            false,
+            "",
+            false,
+        ),
+    ];
+    for (name, log, refused, approved, left, kept) in rows {
+        let run = [log, vec![handed_back(refused), went_on_at("u", 6)]].concat();
+        let stood = wait::stood(&run, "u", 7).unwrap().expect(name);
+        assert_eq!(
+            (stood.approved, &*stood.left.summary(), stood.kept),
+            (approved, left, kept.then(|| keep(1))),
+            "{name}"
+        );
+        let over = [run, vec![given()]].concat();
+        assert!(
+            wait::stood(&over, "u", 9).unwrap().is_none(),
+            "{name}: the group a grant started since"
+        );
     }
 }
 
@@ -21252,7 +21529,7 @@ fn a_piece_reads_as_approved_by_its_latest_verdict_until_its_work_is_proved_wron
     for (name, mut run, approved) in rows {
         let mark = json!({"id": "u", "status": ledger::STATUS_ANSWERED, "attempt": 1});
         run.push(recorded(ledger::TYPE_UNIT_STATUS, mark));
-        let stood = wait::stood(&run, "u").unwrap().expect(name);
+        let stood = wait::stood(&run, "u", 1).unwrap().expect(name);
         assert_eq!(stood.approved, approved, "{name}");
     }
 }
@@ -21350,7 +21627,7 @@ fn the_tree_a_piece_waited_with_is_the_last_kept_since_its_builder_handed_over()
     for (name, mut run, kept, left) in rows {
         let mark = json!({"id": "u", "status": ledger::STATUS_ANSWERED, "attempt": 1});
         run.push(recorded(ledger::TYPE_UNIT_STATUS, mark));
-        let stood = wait::stood(&run, "u").unwrap().expect(name);
+        let stood = wait::stood(&run, "u", 1).unwrap().expect(name);
         assert_eq!(
             (stood.kept, &*stood.left.summary()),
             (kept.map(keep), left),

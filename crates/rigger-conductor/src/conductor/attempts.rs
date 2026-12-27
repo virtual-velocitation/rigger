@@ -66,7 +66,8 @@ impl RunCtx<'_> {
 
     /// What `unit` is told on entering its lifecycle at its attempt numbered `attempt`, the one reader the
     /// single-lane path and every speculation lane share. At the attempt an answer gave it, that is
-    /// what it had still to repair as it began to wait ([`stood`](wait::stood)), but for git's
+    /// what it, or the lane of a group that attempt is, had still to repair as it began to wait
+    /// ([`RunCtx::stood`]), but for git's
     /// refusal of its work, which that work says as it comes back
     /// ([`bring_back_kept`](RunCtx::bring_back_kept)). At any other it is the
     /// [`logged_prior_failure`](RunCtx::logged_prior_failure), then, on a compensation re-entry
@@ -75,13 +76,11 @@ impl RunCtx<'_> {
     /// restarting. The contradiction is read once at the unit's entry; a later re-review reject
     /// carries its own reason instead.
     pub(super) fn re_entry_failure(&self, unit: &str, attempt: u32) -> Result<PriorFailure, Error> {
-        if self.logged_unit(unit).free_attempt == Some(attempt) {
-            if let Some(stood) = wait::stood(&self.read_current_run()?, unit)? {
-                return Ok(PriorFailure {
-                    refusal: String::new(),
-                    ..stood.left
-                });
-            }
+        if let Some(stood) = self.stood(unit, attempt)? {
+            return Ok(PriorFailure {
+                refusal: String::new(),
+                ..stood.left
+            });
         }
         let mut prior = self.logged_prior_failure(unit, attempt);
         if let Some(reason) = self

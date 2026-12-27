@@ -1902,6 +1902,14 @@ pub fn kept_ref(branch: &str) -> String {
     format!("{KEPT_REFS}{unit}")
 }
 
+/// Whether `kept` holds the tree of the branch `branch` ([`Worktree::keep_tree_aside`]): it was
+/// kept under the branch's own kept ref ([`kept_ref`]), or stood aside from there.
+pub fn is_keep_of(kept: &Kept, branch: &str) -> bool {
+    let reference = kept_ref(branch);
+    kept.reference == reference
+        || kept.reference == orphaned_ref(held_unit(&reference), &kept.commit)
+}
+
 /// The name a ref of `unit`'s (its sanitized id) whose tip is `tip` stands under once rigger moves
 /// it out of the way: `rigger/orphaned/<unit>-<12-char tip>`. Keyed on the tip, so a ref moved at
 /// one tip never collides with one moved at another.
@@ -12333,6 +12341,33 @@ mod tests {
             "the failed keep names its step the same way each time: {failures:?}"
         );
         wt.remove().unwrap();
+    }
+
+    /// A keep is of the branch it was kept for, on that branch's own kept ref and set aside from it
+    /// alike, and of no other lane of the unit's.
+    #[test]
+    fn a_keep_is_of_the_one_branch_it_was_kept_for() {
+        let (tip, other) = ("a".repeat(40), "b".repeat(40));
+        let branch = "rigger/u/u1";
+        let lane = lane_name(branch, 1);
+        let rows = [
+            (kept_ref(branch), true, false),
+            (kept_ref(&lane), false, true),
+            (orphaned_ref("u1", &tip), true, false),
+            (orphaned_ref("u1-spec1", &tip), false, true),
+            (orphaned_ref("u1-spec1", &other), false, false),
+        ];
+        for (reference, of_branch, of_lane) in rows {
+            let kept = Kept {
+                reference: reference.clone(),
+                commit: tip.clone(),
+            };
+            assert_eq!(
+                (is_keep_of(&kept, branch), is_keep_of(&kept, &lane)),
+                (of_branch, of_lane),
+                "{reference}"
+            );
+        }
     }
 
     /// A REPEATED KEEP OF THE SAME TREE KEEPS THE SAME COMMIT: a keep made again over the tree an

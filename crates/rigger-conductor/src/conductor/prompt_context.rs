@@ -315,12 +315,13 @@ impl RunCtx<'_> {
         &self,
         st: &Stage,
         dir: &str,
+        attempt: u32,
         actor: &str,
         round: Option<&ReviewRound>,
         packet: &str,
     ) -> Result<String, Error> {
         // The gate evidence and the packet each end their last line; the base with neither does not.
-        let base = self.review_base_prompt(st, dir, packet)?;
+        let base = self.review_base_prompt(st, dir, attempt, packet)?;
         let apart = if base.ends_with('\n') { "" } else { "\n\n" };
         Ok(format!(
             "{base}{apart}{}{}",
@@ -331,7 +332,8 @@ impl RunCtx<'_> {
 
     /// The base every review tier's prompt opens with - the lenses and the adversary through
     /// [`Self::build_review_prompt`], the adjudicator in [`Self::run_adjudicator`]: the grounded
-    /// [`Self::build_prompt`] followed by the [`gate_evidence_block`] of the commit the reviewer
+    /// [`Self::build_prompt`], led by what the unit waited for in the `attempt` that follows an answer
+    /// ([`Self::waited`]), followed by the [`gate_evidence_block`] of the commit the reviewer
     /// judges - the HEAD of `dir`, addressed by the same [`worktree::head_sha_of`] the gates'
     /// digests are ([`Self::run_gates_at`]) - read from this run's log, and the round's review
     /// `packet` ([`Self::review_packet`]): the change that commit makes.
@@ -339,11 +341,12 @@ impl RunCtx<'_> {
         &self,
         st: &Stage,
         dir: &str,
+        attempt: u32,
         packet: &str,
     ) -> Result<String, Error> {
         Ok(format!(
             "{}{}{packet}",
-            self.build_prompt(st, dir, &self.waited(&st.name, false)?)?,
+            self.build_prompt(st, dir, &self.waited(&st.name, attempt, false)?)?,
             self.review_gate_evidence(st, dir)?
         ))
     }
@@ -378,7 +381,7 @@ impl RunCtx<'_> {
         slice: GroundingSlice,
         dir: &str,
     ) -> Result<String, Error> {
-        let waited = self.waited(&st.name, !prior.is_empty())?;
+        let waited = self.waited(&st.name, attempt, !prior.is_empty())?;
         let lead = waited + &prior.block(&st.name, attempt);
         self.assemble_prompt(st, dir, &lead, slice)
     }

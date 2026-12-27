@@ -99,7 +99,7 @@ pub(super) fn handed_back(unit: &str, kept: &[ledger::Kept]) -> Value {
     }
 }
 
-/// How a piece stood as it began to wait (spec 202).
+/// How a piece, or one lane of the group that builds it, stood as it began to wait (spec 202).
 #[derive(Default)]
 pub(super) struct Stood {
     /// Whether review had approved its work, as its latest verdict says, and nothing proved it
@@ -113,7 +113,10 @@ pub(super) struct Stood {
 }
 
 /// How the piece `unit` stood as it began to wait for the answer its attempt under way in `run`
-/// followed; `None` for a piece whose attempt followed none.
+/// followed; `None` for a piece whose attempt followed none. Of a piece handed back as a group, it
+/// is how the lane now at `attempt` stood, by its own records alone: those of each attempt it ran
+/// at, whichever group of the piece that was in, and never the group's one failure, which gathers
+/// every lane's.
 ///
 /// What was left to repair is what its last failure recorded, less what a later step of it passed:
 /// a check, by a later run of that check on its own tree, whose last result stands, so a check that
@@ -121,30 +124,51 @@ pub(super) struct Stood {
 /// contradiction, by a later approve; git's refusal, by a turn of its builder that git took. What
 /// its merged tree failed, no check of its own tree passes. A merge conflict its landing stopped at
 /// is left until an agent worked on it, and past that where the tree was kept aside with what that
-/// agent left.
-pub(super) fn stood(run: &[Event], unit: &str) -> Result<Option<Stood>, Error> {
+/// agent left. No failure is recorded for one lane, so what a review, a landing or git found in it is
+/// read where each says so.
+pub(super) fn stood(run: &[Event], unit: &str, attempt: u32) -> Result<Option<Stood>, Error> {
     let said = |event: &Event| -> Option<Value> {
         let said: Value = event.decode()?;
         (said["id"] == unit).then_some(said)
     };
-    let answered = |event: &Event| {
-        event.type_ == ledger::TYPE_UNIT_STATUS
-            && said(event).is_some_and(|mark| mark["status"] == ledger::STATUS_ANSWERED)
-    };
     let failed = |event: &Event| event.type_ == ledger::TYPE_UNIT_FAILED && said(event).is_some();
-    let Some(mark) = run.iter().rposition(answered) else {
+    let Some((mark, given)) = last_answered(run, unit) else {
         return Ok(None);
     };
-    if run[mark..].iter().any(failed) {
+    // A grant after its lanes all crashed starts another group, each lane on a fresh tree.
+    let group = escalated_as_speculation_group(&run[..mark], unit);
+    let another = group && re_entry_boundary(run, unit) != Some(mark);
+    if another || run[mark..].iter().any(failed) {
         return Ok(None);
     }
+    let lane = group.then(|| attempt.saturating_sub(given));
+    let branch = lane.map(|lane| worktree::lane_name(&unit_branch(unit), lane));
+    let own_keep = |kept: &&ledger::Kept| {
+        (branch.as_ref()).is_none_or(|branch| worktree::is_keep_of(kept, branch))
+    };
+    // The attempt the lane ran at in the group being read.
+    let mut ran_at = lane;
+    let own = |ran_at: Option<u32>, number: Option<u32>| ran_at.is_none() || ran_at == number;
+    let keyed = |event: &Event| {
+        let key = event.meta.get(META_REPLAY_KEY)?;
+        Some(spawn::attempt_of(key))
+    };
     let mut stood = Stood::default();
     let (mut on_merged, mut conflict, mut worked_on) = (false, String::new(), false);
     let mut checked: BTreeMap<String, (bool, String)> = BTreeMap::new();
-    for event in &run[..mark] {
+    for (at, event) in run[..mark].iter().enumerate() {
+        if lane.is_some() && re_enters(event, unit) {
+            let base = speculation_lane_base(&run[..=at], unit);
+            ran_at = lane.map(|lane| base + lane);
+        }
         match event.type_.as_str() {
             ledger::TYPE_UNIT_FAILED if failed(event) => {
                 let state = ledger::project(std::slice::from_ref(event)).map_err(infra_fault)?;
+                if lane.is_some() && event.meta.contains_key(META_SPEC_GROUP) {
+                    let kept = state.units[unit].keeps.iter().rfind(own_keep);
+                    stood.kept = kept.cloned().or(stood.kept.take());
+                    continue;
+                }
                 stood.left = PriorFailure::logged(&state.units[unit]);
                 stood.left.contradiction =
                     (event.meta.get(META_CONTRADICTION).cloned()).unwrap_or_default();
@@ -155,23 +179,24 @@ pub(super) fn stood(run: &[Event], unit: &str) -> Result<Option<Stood>, Error> {
                 checked.clear();
             }
             ledger::TYPE_UNIT_ESCALATED => {
-                let kept = said(event)
-                    .map(|said| said["kept"].clone())
-                    .unwrap_or_default();
-                let kept: Vec<ledger::Kept> = serde_json::from_value(kept).unwrap_or_default();
-                if let Some(kept) = kept.into_iter().next_back() {
-                    stood.kept = Some(kept);
+                let said = said(event).unwrap_or_default();
+                let kept: Vec<ledger::Kept> =
+                    serde_json::from_value(said["kept"].clone()).unwrap_or_default();
+                if let Some(kept) = kept.iter().rfind(own_keep) {
+                    stood.kept = Some(kept.clone());
                     worked_on = false;
                 }
+                let refused = branch
+                    .as_ref()
+                    .and_then(|lane| said["refused"][lane].as_str());
+                if let Some(refused) = refused {
+                    stood.left.refusal = refused.to_string();
+                }
             }
-            ledger::TYPE_UNIT_STATUS => {
+            ledger::TYPE_UNIT_STATUS if own(ran_at, keyed(event)) => {
                 let Some(mark) = said(event) else { continue };
                 match mark["status"].as_str().unwrap_or_default() {
-                    "green" => {
-                        stood.approved = false;
-                        stood.kept = None;
-                        stood.left.refusal.clear();
-                    }
+                    "green" => stood.built(),
                     // The checks an approve leads to start on one alone, and a review that renders
                     // no verdict records no other sign of it.
                     "reviewed" | STATUS_DOOR_CHECKS_START => stood.judge(true),
@@ -180,23 +205,48 @@ pub(super) fn stood(run: &[Event], unit: &str) -> Result<Option<Stood>, Error> {
                         conflict = paths.unwrap_or_default().to_string();
                         worked_on = false;
                     }
+                    STATUS_LANDING_OVER => {
+                        let blocked = mark[LANDING_BLOCKED].clone();
+                        if let Ok(blocked) = serde_json::from_value(blocked) {
+                            stood.left.gate_evidence = blocked;
+                            on_merged = true;
+                            conflict.clear();
+                            checked.clear();
+                        }
+                    }
                     _ => {}
                 }
             }
             contextgraph::TYPE_GATE_VERDICT => {
                 let of_unit = event.meta.get(META_GATE_UNIT).is_some_and(|of| of == unit);
-                if let Some(ran) = event.decode::<GateVerdictData>().filter(|_| of_unit) {
+                let number =
+                    (event.meta.get(META_REPLAY_KEY)).and_then(|key| gate_key_attempt(key));
+                let of_lane = of_unit && own(ran_at, number);
+                if let Some(ran) = event.decode::<GateVerdictData>().filter(|_| of_lane) {
                     checked.insert(ran.gate, (ran.pass, ran.evidence));
                 }
             }
             spawn::TYPE_SPAWN_RESULT => {
                 let result = event.decode::<spawn::SpawnResult>();
-                let Some(result) = result.filter(|of| spawn::unit_of(&of.id) == Some(unit)) else {
+                let Some(result) = result.filter(|of| {
+                    spawn::unit_of(&of.id) == Some(unit)
+                        && own(ran_at, Some(spawn::attempt_of(&of.id)))
+                }) else {
                     continue;
                 };
                 worked_on |= spawn::resolves_conflict(&result.id);
+                // A group records no `green` for a lane until it wins.
+                let builder = ran_at.map(|at| spawn_id(unit, ROLE_IMPLEMENTER, at));
+                if builder.as_ref() == Some(&result.id) {
+                    stood.built();
+                }
                 if result.is_adjudicator() {
                     stood.judge(verdict_approves(&result.output));
+                    let verdict = spawn::Adjudication::parse(&result.output).unwrap_or_default();
+                    if lane.is_some() && !stood.approved && !verdict.is_infra_fault() {
+                        stood.left.review_reason = result.output;
+                        stood.left.required = verdict.required;
+                    }
                 }
             }
             _ => {}
@@ -241,6 +291,14 @@ fn waited_block(questions: &str, stood: &Stood, says_left: bool) -> String {
 }
 
 impl Stood {
+    /// Take in the end of its builder's turn, whose work is what stands since: judged by no review,
+    /// and what git refused of the work before it over.
+    fn built(&mut self) {
+        self.approved = false;
+        self.kept = None;
+        self.left.refusal.clear();
+    }
+
     /// Take in a review's verdict on the work: an approve leaves nothing a review found to repair.
     fn judge(&mut self, approves: bool) {
         self.approved = approves;
@@ -253,18 +311,30 @@ impl Stood {
 }
 
 impl RunCtx<'_> {
-    /// The [`waited_block`] of an agent of `unit`, whose prompt says what was left to repair itself
-    /// when `says_left`; empty unless the attempt under way is the one an answer gave the piece.
-    pub(super) fn waited(&self, unit: &str, says_left: bool) -> Result<String, Error> {
-        if self.logged_unit(unit).free_attempt.is_none() {
-            return Ok(String::new());
+    /// How `unit`, or the lane of its group that `attempt` is, stood as it began to wait
+    /// ([`stood`]); `None` unless `attempt` is part of the one an answer gave the piece.
+    pub(super) fn stood(&self, unit: &str, attempt: u32) -> Result<Option<Stood>, Error> {
+        match self.logged_unit(unit).free_attempt {
+            Some(_) => stood(&self.read_current_run()?, unit, attempt),
+            None => Ok(None),
         }
+    }
+
+    /// The [`waited_block`] of an agent of `unit` at `attempt`, whose prompt says what was left to
+    /// repair itself when `says_left`; empty unless that attempt is part of the one an answer gave
+    /// the piece. An agent of a group's lane is told how its own lane stood ([`Self::stood`]).
+    pub(super) fn waited(
+        &self,
+        unit: &str,
+        attempt: u32,
+        says_left: bool,
+    ) -> Result<String, Error> {
+        let Some(stood) = self.stood(unit, attempt)? else {
+            return Ok(String::new());
+        };
         let log = crate::run::read::read_run(self.deps.store, STREAM).map_err(infra_fault)?;
-        let stood = stood(crate::run::current_run(&log), unit)?;
-        let questions = || questions::went_on_with(&questions::asked(&log), unit);
-        Ok(stood.map_or_else(String::new, |stood| {
-            waited_block(&questions(), &stood, says_left)
-        }))
+        let questions = questions::went_on_with(&questions::asked(&log), unit);
+        Ok(waited_block(&questions, &stood, says_left))
     }
 
     /// Whether a question holds the piece `unit` now: a claim on it that holds
@@ -282,7 +352,8 @@ impl RunCtx<'_> {
     /// it is given, which costs it nothing. Returns the stages set going.
     ///
     /// That attempt is numbered past every one the piece is at or used, a group's lanes included,
-    /// so nothing recorded of an earlier attempt answers for it.
+    /// so nothing recorded of an earlier attempt answers for it. A group's lanes are numbered from it
+    /// ([`speculation_lane_base`]), and all of them together are that one attempt.
     pub(super) fn set_going(
         &self,
         stages: &BTreeMap<String, Stage>,
@@ -303,13 +374,9 @@ impl RunCtx<'_> {
             return Ok(going);
         }
         self.refold(&going)?;
-        let requested = spawn::recorded_lenient(&log);
         for piece in &going {
-            let last = (requested.keys())
-                .filter(|id| spawn::unit_of(id) == Some(piece))
-                .map(|id| spawn::attempt_of(id))
-                .fold(self.effective_attempts(piece), u32::max);
-            self.mark(piece, ledger::STATUS_ANSWERED, last + 1, json!({}))?;
+            let past = past_requested(&log, piece).max(self.effective_attempts(piece) + 1);
+            self.mark(piece, ledger::STATUS_ANSWERED, past, json!({}))?;
             terminal.remove(piece);
         }
         self.refold(&going)?;
@@ -317,9 +384,9 @@ impl RunCtx<'_> {
     }
 
     /// GO ON FROM THE WORK THE PIECE STILL HAD (spec 202): before the first turn of the builder of
-    /// the attempt numbered `attempt`, which an answer gave stage `st`'s unit, the tree git refused
-    /// to commit as the unit began to wait ([`Stood::kept`]) comes back into its tree `wt`
-    /// ([`Worktree::bring_back`]) and is committed onto its branch. Returns git's refusal where git
+    /// the attempt numbered `attempt`, which an answer gave stage `st`'s unit or a lane of its group,
+    /// the tree git refused to commit as it began to wait ([`Stood::kept`]) comes back into its tree
+    /// `wt` ([`Worktree::bring_back`]) and is committed onto its branch. Returns git's refusal where git
     /// refuses it still, the work left in the tree for that builder; empty when git took it, or
     /// nothing was kept.
     pub(super) fn bring_back_kept(
@@ -328,17 +395,13 @@ impl RunCtx<'_> {
         wt: Option<&Worktree>,
         attempt: u32,
     ) -> Result<String, Error> {
-        let given = self.logged_unit(&st.name).free_attempt == Some(attempt);
-        let Some(wt) = wt.filter(|_| given) else {
+        let stood = self.stood(&st.name, attempt)?;
+        let (Some(wt), Some(kept)) = (wt, stood.and_then(|stood| stood.kept)) else {
             return Ok(String::new());
         };
         if self.turn_requested(&st.name, ROLE_IMPLEMENTER, attempt)? {
             return Ok(String::new());
         }
-        let stood = stood(&self.read_current_run()?, &st.name)?;
-        let Some(kept) = stood.and_then(|stood| stood.kept) else {
-            return Ok(String::new());
-        };
         if !git_step(wt.bring_back(&kept))? {
             return Ok(String::new());
         }

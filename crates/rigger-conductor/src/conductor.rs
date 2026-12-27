@@ -1713,13 +1713,14 @@ struct Compensation {
 }
 
 /// One parked-and-recorded first-green-wins speculation candidate (spec 13, unit 3) awaiting
-/// evaluation: its `attempt` (the group's [`speculation_lane_base`] plus its lane, which its
-/// spawns, gates, statuses and review key under, while its worktree and branch stay keyed by
-/// the lane), the isolated `wt` it committed into, that worktree's `dir`, and the
+/// evaluation: its `lane`, which its worktree and branch are keyed by, its `attempt` (the group's
+/// [`speculation_lane_base`] plus its lane, which its spawns, gates, statuses and review key
+/// under), the isolated `wt` it committed into, that worktree's `dir`, and the
 /// `resolved_model` the worker reported (empty on a live driver that does not learn it). Held
 /// only inside [`RunCtx::run_speculation`] between the parallel-spawn phase and the
 /// winner-selection phase.
 struct SpecCandidate {
+    lane: u32,
     attempt: u32,
     wt: Worktree,
     dir: String,
@@ -1742,6 +1743,11 @@ struct SpecCandidate {
 /// removes the trees and keeps the branches. `keep_fault` is
 /// the first keep of a refused lane git could not make ([`RunCtx::lane_refused`]): the group
 /// races on, and holds the run on it only when no lane wins.
+///
+/// What the group's hand-back says of its lanes that the log does not is gathered here too
+/// ([`LostLanes::handed_back`]): `unjudged`, the lanes still in the running that built nothing
+/// to judge, not started or their work refused by git, and `refusals`, git's words for each lane
+/// lost on such a refusal, by the lane's branch.
 #[derive(Default)]
 struct LostLanes {
     cause: Option<String>,
@@ -1749,6 +1755,8 @@ struct LostLanes {
     breaks: Vec<LaneBreak>,
     left: Vec<Worktree>,
     keep_fault: Option<Error>,
+    unjudged: Vec<u32>,
+    refusals: BTreeMap<String, String>,
 }
 
 /// A speculation lane whose merge broke post-merge: its attempt, the re-gate's evidence and the
@@ -1793,14 +1801,15 @@ impl LostLanes {
         push_paragraph(&mut self.failure.review_reason, reason);
     }
 
-    /// A lane lost on git refusing a content step on its own work (`e`, a [`refused_unit_work`]
-    /// error), cause [`CAUSE_GIT_REFUSED`], its tree kept as `kept`: git's refusal joins the
-    /// failure's refusal, so a re-entered lane's prompt carries it on its own line, and the keep
-    /// joins the failure's keeps.
-    fn refused(&mut self, e: &Error, kept: Vec<ledger::Kept>) {
+    /// The lane on `branch` lost on git refusing a content step on its own work (`e`, a
+    /// [`refused_unit_work`] error), cause [`CAUSE_GIT_REFUSED`], its tree kept as `kept`: git's
+    /// refusal joins the failure's refusal, so a re-entered lane's prompt carries it on its own
+    /// line, and is held as the lane's own, and the keep joins the failure's keeps.
+    fn refused(&mut self, branch: &str, e: &Error, kept: Vec<ledger::Kept>) {
         self.cause
             .get_or_insert_with(|| CAUSE_GIT_REFUSED.to_string());
         push_paragraph(&mut self.failure.refusal, &refusal_text(e));
+        self.refusals.insert(branch.to_string(), refusal_text(e));
         self.failure.kept.extend(kept);
     }
 
@@ -1809,10 +1818,24 @@ impl LostLanes {
         &self.failure.kept
     }
 
+    /// The record that hands `unit` back, its lanes lost or stopped for a question, naming where the
+    /// work git refused is `kept` ([`handed_back`](wait::handed_back)) and what the log does not say
+    /// of its lanes: which are still in the running (`running`), and what git said to each one lost on
+    /// its refusal (`refused`, by the lane's branch). An answer brings the unit back by them (spec
+    /// 202), one to a question asked only once the unit was handed back included.
+    fn handed_back(&self, unit: &str, kept: &[ledger::Kept]) -> Value {
+        let mut body = wait::handed_back(unit, kept);
+        let mut running = self.unjudged.clone();
+        running.sort_unstable();
+        body["running"] = json!(running);
+        body["refused"] = json!(self.refusals);
+        body
+    }
+
     /// Why a group of `width` lanes with no winner escalated, one line: the gathered failure's
     /// [`PriorFailure::escalation_reason`] when a lane lost on its work, else that every lane
     /// crashed or lost to infrastructure, which judged no lane's work.
-    fn escalation_reason(&self, width: u32) -> String {
+    fn escalation_reason(&self, width: usize) -> String {
         if self.cause.is_some() {
             self.failure.escalation_reason()
         } else {
@@ -1880,27 +1903,54 @@ impl LaneError {
     }
 }
 
-/// The index in the run slice `events` of `unit`'s RE-ENTRY BOUNDARY, the latest in log order of
-/// its `UnitResumed` (an operator's grant after its escalation), its compensating `UnitFailed`
-/// ([`META_COMPENSATED`]) and the mark it goes on by once the questions that held it are answered
-/// ([`ledger::STATUS_ANSWERED`]), or `None` when the slice holds none of them.
+/// The index in the run slice `events` of `unit`'s RE-ENTRY BOUNDARY, the latest event in log
+/// order it re-enters its lifecycle by ([`re_enters`]), or `None` when the slice holds none.
 /// These are the only re-entries of a speculation group, and each adds one,
 /// so the boundary tells one group of the unit from the next: [`speculation_lane_base`] numbers
 /// a re-entered group's lanes past it, and [`speculation_key`] keys the group's records by it.
 fn re_entry_boundary(events: &[Event], unit: &str) -> Option<usize> {
-    let names = |e: &Event, field: &str| {
+    events.iter().rposition(|e| re_enters(e, unit))
+}
+
+/// Whether `unit` re-enters its lifecycle by the event `e`: its `UnitResumed` (an operator's grant
+/// after its escalation), its compensating `UnitFailed` ([`META_COMPENSATED`]) or the mark it goes
+/// on by once the questions that held it are answered ([`answer_gave`]).
+fn re_enters(e: &Event, unit: &str) -> bool {
+    let names = |field: &str| {
         serde_json::from_slice::<Value>(&e.data)
             .is_ok_and(|v| v.get(field).and_then(Value::as_str) == Some(unit))
     };
-    events.iter().rposition(|e| {
-        (e.type_ == ledger::TYPE_UNIT_RESUMED && names(e, "unit"))
-            || (e.type_ == ledger::TYPE_UNIT_FAILED
-                && e.meta.contains_key(META_COMPENSATED)
-                && names(e, "id"))
-            || (unit_status_marks(std::slice::from_ref(e), unit, &[ledger::STATUS_ANSWERED]))
-                .next()
-                .is_some()
-    })
+    (e.type_ == ledger::TYPE_UNIT_RESUMED && names("unit"))
+        || (e.type_ == ledger::TYPE_UNIT_FAILED
+            && e.meta.contains_key(META_COMPENSATED)
+            && names("id"))
+        || answer_gave(e, unit).is_some()
+}
+
+/// The attempt an answer gave `unit`, when `e` is the mark it goes on by at it
+/// ([`ledger::STATUS_ANSWERED`]).
+fn answer_gave(e: &Event, unit: &str) -> Option<u32> {
+    let (_, attempt, _) =
+        unit_status_marks(std::slice::from_ref(e), unit, &[ledger::STATUS_ANSWERED]).next()?;
+    u32::try_from(attempt).ok()
+}
+
+/// The index in the run slice `events` of the mark `unit` last went on by with an answer, and the
+/// attempt that gave it ([`answer_gave`]).
+fn last_answered(events: &[Event], unit: &str) -> Option<(usize, u32)> {
+    let gave = |(at, e): (usize, &Event)| Some((at, answer_gave(e, unit)?));
+    events.iter().enumerate().rev().find_map(gave)
+}
+
+/// One past the highest attempt over the spawn ids of `unit` that `events` requested; 0 when they
+/// requested none.
+fn past_requested(events: &[Event], unit: &str) -> u32 {
+    spawn::recorded_lenient(events)
+        .keys()
+        .filter(|id| spawn::unit_of(id) == Some(unit))
+        .map(|id| spawn::attempt_of(id) + 1)
+        .max()
+        .unwrap_or(0)
 }
 
 /// The record a speculation group writes when none of its lanes wins, keyed at its lane base.
@@ -1921,37 +1971,63 @@ fn speculation_key(unit: &str, record: &str, entry: Option<Position>, n: u32) ->
 }
 
 /// The attempt a speculation group of `unit` numbers its lane 0 at, read from the run slice
-/// `events` at the group's start. With no [`re_entry_boundary`] the base is 0; past one it is
-/// one past the highest attempt over the spawn ids of the unit the run requested before it, so
-/// a re-entered lane never asks for an id a host would answer from the log, and a crash-resume
-/// of a parked group, which adds no boundary, keeps its ids. A crashed lane's request counts.
+/// `events` at the group's start. With no [`re_entry_boundary`] the base is 0; past an answer it is
+/// the attempt the answer gave ([`answer_gave`]), which is past every one the unit used; past
+/// another it is one past the highest the run requested before it ([`past_requested`]). So a
+/// re-entered lane never asks for an id a host would answer from the log, and a crash-resume of a
+/// parked group, which adds no boundary, keeps its ids. A crashed lane's request counts.
 fn speculation_lane_base(events: &[Event], unit: &str) -> u32 {
     let Some(boundary) = re_entry_boundary(events, unit) else {
         return 0;
     };
-    spawn::recorded_lenient(&events[..boundary])
-        .keys()
-        .filter(|id| spawn::unit_of(id) == Some(unit))
-        .map(|id| spawn::attempt_of(id) + 1)
-        .max()
-        .unwrap_or(0)
+    answer_gave(&events[boundary], unit)
+        .unwrap_or_else(|| past_requested(&events[..boundary], unit))
+}
+
+/// The attempts of `unit` in the run slice `events` that are lanes its latest answer set going,
+/// together the one attempt that answer gave, which costs nothing (spec 202): each from the number
+/// the answer gave on, up to where the group that anything else set going next starts.
+fn free_lanes(events: &[Event], unit: &str) -> std::ops::Range<u32> {
+    let Some((mark, given)) = last_answered(events, unit) else {
+        return 0..0;
+    };
+    let next = (mark + 1..events.len()).find(|at| re_enters(&events[*at], unit));
+    given..next.map_or(u32::MAX, |next| past_requested(&events[..next], unit))
+}
+
+/// The lanes a speculation group of `unit`, `width` wide, drives, in order, read from the run slice
+/// `events` at the group's start. One an answer set going drives those its hand-back says were
+/// still in the running (`running`, [`LostLanes::handed_back`]), the whole group when none was
+/// (spec 202); every other drives them all.
+fn speculation_lanes(events: &[Event], unit: &str, width: u32) -> Vec<u32> {
+    let answered = re_entry_boundary(events, unit)
+        .filter(|boundary| answer_gave(&events[*boundary], unit).is_some());
+    let running: Vec<u32> = answered
+        .and_then(|boundary| latest_escalation(&events[..boundary], unit)?.decode::<Value>())
+        .and_then(|body| serde_json::from_value(body["running"].clone()).ok())
+        .unwrap_or_default();
+    match running.is_empty() {
+        true => (0..width).collect(),
+        false => running,
+    }
+}
+
+/// `unit`'s latest `UnitEscalated` in the run slice `events`.
+fn latest_escalation<'a>(events: &'a [Event], unit: &str) -> Option<&'a Event> {
+    events.iter().rev().find(|e| {
+        e.type_ == ledger::TYPE_UNIT_ESCALATED
+            && serde_json::from_slice::<Value>(&e.data)
+                .is_ok_and(|v| v.get("id").and_then(Value::as_str) == Some(unit))
+    })
 }
 
 /// Whether `unit`'s latest `UnitEscalated` in the run slice `events` escalated a speculation
 /// group ([`META_SPEC_GROUP`]): a group with no winner deletes every lane branch, the canonical
 /// unit branch among them, and re-enters on fresh lane worktrees, so a resume of it needs no
 /// branch to re-park on. A group handed back for a question that holds its unit keeps its lanes'
-/// branches (spec 202), and no operator's grant resumes it.
+/// branches (spec 202): its answers set it going from them, and no operator's grant resumes it.
 pub fn escalated_as_speculation_group(events: &[Event], unit: &str) -> bool {
-    events
-        .iter()
-        .rev()
-        .find(|e| {
-            e.type_ == ledger::TYPE_UNIT_ESCALATED
-                && serde_json::from_slice::<Value>(&e.data)
-                    .is_ok_and(|v| v.get("id").and_then(Value::as_str) == Some(unit))
-        })
-        .is_some_and(|e| e.meta.contains_key(META_SPEC_GROUP))
+    latest_escalation(events, unit).is_some_and(|e| e.meta.contains_key(META_SPEC_GROUP))
 }
 
 /// The compensations STILL PENDING at run start (spec 12, unit 4): a durable
@@ -4018,7 +4094,11 @@ impl RunCtx<'_> {
             // rather than replaying the CONDEMNED pass's verdict, and repeated compensation
             // accumulates toward escalation.
             let attempt = self.effective_attempts(&comp.target);
-            let attempts = self.logged_unit(&comp.target).counted_before(attempt + 1);
+            let group = escalated_as_speculation_group(&self.read_current_run()?, &comp.target);
+            let attempts = match group {
+                true => self.count_lanes(&comp.target, attempt)?,
+                false => self.logged_unit(&comp.target).counted_before(attempt + 1),
+            };
             // The bound the re-entered unit escalates at: its own stage's, as its next attempt
             // reads it (an integrated unit is in the DAG; the run's defaults otherwise).
             let max_retries = self.max_retries_for(
@@ -4951,7 +5031,7 @@ impl RunCtx<'_> {
         // follows an answer starts it fresh, on the prompt that opens with what its unit waited
         // for ([`Self::waited`]).
         let mut resume_task = String::new();
-        if self.waited(&st.name, false)?.is_empty() {
+        if self.waited(&st.name, attempt, false)?.is_empty() {
             resume_task = later_attempt_block(delta.as_ref(), &prior.gate_evidence, &prior.refusal);
             resume_task.push_str(doc_only);
         }
@@ -5543,7 +5623,7 @@ impl RunCtx<'_> {
                         fresh,
                         ROLE_IMPLEMENTER,
                         Some(
-                            self.waited(&st.name, !prior.is_empty())?
+                            self.waited(&st.name, attempts, !prior.is_empty())?
                                 + &prior.block(&st.name, attempts),
                         )
                         .filter(|block| !block.trim().is_empty())
@@ -6151,7 +6231,11 @@ impl RunCtx<'_> {
     /// lane asking [`Self::go`] at its own attempt before each step: every step under way
     /// finishes, and the first that would start hands the whole group back
     /// ([`Self::hand_back_group`]), or, when no lane is left in the running, the loss is recorded
-    /// and the group waits with every lane's work.
+    /// and the group waits with every lane's work. The answer brings it back as it stood: the lanes
+    /// still in the running ([`speculation_lanes`]), each from its own work and told how that work
+    /// stood ([`Self::stood`]), all of them together the one attempt the answer gave, which costs
+    /// nothing ([`Self::count_lanes`]). When each of those loses, the unit is handed back as any
+    /// group that lost is.
     fn run_speculation(&self, st: &Stage) -> Result<bool, Error> {
         let width = self.effective_speculation_width(st);
         let group = speculation_group_id(&st.name);
@@ -6180,8 +6264,9 @@ impl RunCtx<'_> {
         // contradiction. All K lanes are spawned before any is judged, so a group has no
         // in-process retry to thread a failure into; the log is its only source. Read at the
         // attempt the log leaves the group at, never at a gate's: each lane keys its gates by its
-        // own attempt, so those tell sibling candidates apart and count no remediation.
-        let logged = self.re_entry_failure(&st.name, self.logged_unit(&st.name).at_attempt)?;
+        // own attempt, so those tell sibling candidates apart and count no remediation. A group an
+        // answer set going reads it lane by lane instead, each lane told its own (spec 202).
+        let logged = self.logged_unit(&st.name);
         // A re-entered group numbers its lanes past every attempt its
         // run recorded before the re-entry, so a grant or a compensation re-drives the lanes
         // instead of answering the first entry's ids from the log. Lane `n` runs at attempt
@@ -6190,13 +6275,14 @@ impl RunCtx<'_> {
         let run = self.read_current_run()?;
         let base = speculation_lane_base(&run, &st.name);
         let entry = re_entry_boundary(&run, &st.name).map(|at| run[at].position);
+        let lanes = speculation_lanes(&run, &st.name, width);
 
         // PHASE A: park/spawn every candidate. Lane worktree dirs are kept ALIVE across a
         // park (removed only at a terminal outcome below), so the out-of-process worker
         // always finds the pre-created candidate worktree the conductor owns - a lane's
         // branch is not re-derivable from its SpawnRequest, so the conductor never lets the
         // dir be reclaimed mid-flight.
-        let mut candidates: Vec<SpecCandidate> = Vec::with_capacity(width as usize);
+        let mut candidates: Vec<SpecCandidate> = Vec::with_capacity(lanes.len());
         let mut any_parked = false;
         // Every lane's loss is gathered here, from Phase A's refusals on, so a group with no
         // winner records why it lost for its re-entry.
@@ -6204,10 +6290,11 @@ impl RunCtx<'_> {
         // Whether a lane was not started, since a question held the unit before its turn: it is
         // still in the running (spec 202).
         let mut unstarted = false;
-        for lane in 0..width {
+        for &lane in &lanes {
             let attempt = base + lane;
             if self.go(&st.name, attempt, Step::Builder)? == Go::Back {
                 unstarted = true;
+                lost.unjudged.push(lane);
                 continue;
             }
             let agent_def = self.stage_agent(st, "agent", &st.agent, attempt)?;
@@ -6217,12 +6304,21 @@ impl RunCtx<'_> {
             // While the candidate drives its lane's worktree, a `rigger gate <id>` request from
             // it may be answered (signed verdicts).
             let _live = self.live_unit(&dir, &st.name);
+            let refused_still = self.bring_back_kept(st, Some(&wt), attempt)?;
+            let entered = match logged.free_attempt == Some(base) {
+                true => attempt,
+                false => logged.at_attempt,
+            };
+            let mut prior = self.re_entry_failure(&st.name, entered)?;
+            if !refused_still.is_empty() {
+                prior.refusal = refused_still;
+            }
             // Speculation lanes are implementer candidates by construction (`speculates` excludes
             // producers), so each candidate gets the trimmed implement slice - byte-identical to the
             // single-lane implementer's, since the lanes differ only in SCHEDULING, not assembly.
             let mut prompt = self.build_prompt_with_failure(
                 st,
-                &logged,
+                &prior,
                 attempt,
                 GroundingSlice::Implement,
                 &dir,
@@ -6345,6 +6441,7 @@ impl RunCtx<'_> {
                     // unit `Fresh` across phase B makes a resume re-enter `run_speculation`
                     // deterministically (replaying the recorded candidates + gates + review).
                     candidates.push(SpecCandidate {
+                        lane,
                         attempt,
                         wt,
                         dir,
@@ -6393,10 +6490,12 @@ impl RunCtx<'_> {
                 // stay with the group's losses ([`LostLanes::left`]) until the group's outcome
                 // removes them: a re-entry before it (another lane's park, a hold's release)
                 // answers this lane's implementer from the log, so only the same tree meets the
-                // same refusal again; a fresh one would commit nothing and race empty.
+                // same refusal again; a fresh one would commit nothing and race empty. Unlike a
+                // crash, a refusal does not put its lane out of the running (spec 202).
                 Err((class, e)) => {
                     if class == LaneError::Refused {
                         self.lane_refused(st, lane, &wt, &e, &mut lost);
+                        lost.unjudged.push(lane);
                         lost.left.push(wt);
                     } else if self.held(&st.name)? {
                         lost.left.push(wt);
@@ -6426,7 +6525,7 @@ impl RunCtx<'_> {
             let attempt = candidates[i].attempt;
             let dir = candidates[i].dir.clone();
             if self.go(&st.name, attempt, Step::Checks)? == Go::Back {
-                return self.hand_back_group(st, &group, &candidates, lost);
+                return self.hand_back_group(st, &group, &candidates, i, lost);
             }
             self.mark_checks_started(&st.name, STATUS_CHECKS_START, attempt)?;
             let gate_outcome =
@@ -6436,7 +6535,7 @@ impl RunCtx<'_> {
                 continue; // gate-red candidate loses; a later candidate may still win.
             }
             if self.go(&st.name, attempt, Step::Review)? == Go::Back {
-                return self.hand_back_group(st, &group, &candidates, lost);
+                return self.hand_back_group(st, &group, &candidates, i, lost);
             }
             // This candidate's gates are green: review it. Its `green`/`verified`/`reviewed`
             // statuses are ALL DEFERRED to the winner path below (`defer_reviewed: true`) so a
@@ -6506,7 +6605,7 @@ impl RunCtx<'_> {
             // A candidate that passed its narrowed gates AND the adjudicator. Assert the
             // exhaustive suite (the integrate door, spec 12 unit 3) before merging.
             if self.go(&st.name, attempt, Step::Door)? == Go::Back {
-                return self.hand_back_group(st, &group, &candidates, lost);
+                return self.hand_back_group(st, &group, &candidates, i, lost);
             }
             self.mark_checks_started(&st.name, STATUS_DOOR_CHECKS_START, attempt)?;
             let full = self.run_gates(st, &dir, attempt, GateSelection::Exhaustive)?;
@@ -6521,7 +6620,7 @@ impl RunCtx<'_> {
                 .collect();
             if !integrates(st) {
                 if self.held(&st.name)? {
-                    return self.hand_back_group(st, &group, &candidates, lost);
+                    return self.hand_back_group(st, &group, &candidates, i, lost);
                 }
                 // Verified + approved but never merges (`on_pass: none`): the group settled on a
                 // winner, but no code lands. Record the winner's deferred green/verified/reviewed
@@ -6537,6 +6636,7 @@ impl RunCtx<'_> {
                     &review,
                 )?;
                 self.cancel_speculation_candidates(st, &group, attempt, &candidates, &lost)?;
+                self.drop_lanes_left_out(st, &lanes);
                 // The refused lanes' keeps go with the group; the unit's own recorded keeps wait
                 // for its landing.
                 let _ = worktree::drop_keeps(&self.deps.repo, lost.kept());
@@ -6554,13 +6654,13 @@ impl RunCtx<'_> {
                 // next is tried.
                 Err(e) if self.lane_error(&st.name, attempt, &e) == LaneError::Refused => {
                     let wt = &candidates[i].wt;
-                    self.lane_refused(st, attempt - base, wt, &e, &mut lost);
+                    self.lane_refused(st, candidates[i].lane, wt, &e, &mut lost);
                     continue;
                 }
                 Err(e) => return Err(e),
             };
             if integration.stopped {
-                return self.hand_back_group(st, &group, &candidates, lost);
+                return self.hand_back_group(st, &group, &candidates, i, lost);
             }
             if let Some(evidence) = integration.blocked {
                 // The post-merge re-gate went RED (spec 12, unit 5): the merge was rolled back,
@@ -6613,6 +6713,7 @@ impl RunCtx<'_> {
                 ],
             )?;
             self.cancel_speculation_candidates(st, &group, attempt, &candidates, &lost)?;
+            self.drop_lanes_left_out(st, &lanes);
             // The winner's work merged into the base: tear down its worktree and branch too,
             // exactly as the single-lane path deletes an integrated unit's branch, and the
             // unit's recorded keeps with them, the keeps of this group's refused lanes included.
@@ -6629,7 +6730,7 @@ impl RunCtx<'_> {
 
         // A lane a question kept from starting is still in the running (spec 202).
         if unstarted {
-            return self.hand_back_group(st, &group, &candidates, lost);
+            return self.hand_back_group(st, &group, &candidates, candidates.len(), lost);
         }
         // NO candidate won: every candidate was gate-red, review-rejected, crashed, refused by
         // git, or its winning merge broke post-merge (its evidence held in `lost` above). The K candidates
@@ -6650,9 +6751,10 @@ impl RunCtx<'_> {
         // Clean up the losing lanes' worktrees, the candidates' and those Phase A lost: each lane
         // git refused was kept when it was refused, and its record below names where.
         let left = std::mem::take(&mut lost.left);
-        let lanes = || candidates.iter().map(|c| &c.wt).chain(&left);
+        let trees = || candidates.iter().map(|c| &c.wt).chain(&left);
         if !held {
-            lanes().for_each(|wt| self.remove_lane(wt));
+            trees().for_each(|wt| self.remove_lane(wt));
+            self.drop_lanes_left_out(st, &lanes);
         }
         // Record why the group lost as the unit's failure, one past its
         // last lane, so an operator's grant re-drives every lane told it, as a single lane
@@ -6666,13 +6768,16 @@ impl RunCtx<'_> {
         let break_sha = lost.break_sha();
         let reason = match held {
             true => String::new(),
-            false => lost.escalation_reason(width),
+            false => lost.escalation_reason(lanes.len()),
         };
         // The failure names what is kept when one is recorded, else the escalation does.
-        let mut escalated = handed_back(&st.name, lost.kept());
+        let kept = match &lost.cause {
+            Some(_) => &[],
+            None => lost.kept(),
+        };
+        let escalated = lost.handed_back(&st.name, kept);
         if let Some((cause, failure)) = lost.failure() {
-            let last = base + width - 1;
-            escalated = json!({"id": st.name});
+            let last = lanes.last().map_or(base, |lane| base + lane);
             let mut meta = vec![(META_SPEC_GROUP, group.as_str())];
             if let Some(sha) = &break_sha {
                 meta.push((META_WORKTREE_SHA, sha));
@@ -6691,7 +6796,7 @@ impl RunCtx<'_> {
                 failure.failed_body(
                     &st.name,
                     last,
-                    self.remediation(st, last).attempts,
+                    self.count_lanes(&st.name, last)?,
                     self.max_retries_for(&st.name, st),
                     &cause,
                 ),
@@ -6702,8 +6807,9 @@ impl RunCtx<'_> {
                     None,
                     &st.name,
                     &format!(
-                        "unit {:?} escalated: all {width} speculation candidates failed their gates, review, or post-merge integration, or git refused their work; {reason}",
+                        "unit {:?} escalated: all {} speculation candidates failed their gates, review, or post-merge integration, or git refused their work; {reason}",
                         st.name,
+                        lanes.len(),
                     ),
                     None,
                     None,
@@ -6716,7 +6822,7 @@ impl RunCtx<'_> {
             &[(META_SPEC_GROUP, &group), (META_ESCALATION_REASON, &reason)],
         )?;
         if held {
-            lanes().for_each(|wt| self.remove_or_say(wt));
+            trees().for_each(|wt| self.remove_or_say(wt));
         }
         Ok(false)
     }
@@ -8425,7 +8531,7 @@ impl RunCtx<'_> {
             &wt.dir,
             crate::worktree::UNIT_CACHE_PREFIX,
         );
-        let waited = self.waited(&st.name, false)?;
+        let waited = self.waited(&st.name, attempt, false)?;
         let spec = self.spec_line(&wt.dir);
         let prompt = format!(
             "{waited}{spec}{}{}",
@@ -11609,7 +11715,7 @@ mod prompt_context;
 mod review;
 mod speculation;
 mod wait;
-use wait::{handed_back, stopped_short, turn_over, AnswerWatch, Go, Step, ANSWER_LOOK};
+use wait::{stopped_short, turn_over, AnswerWatch, Go, Step, ANSWER_LOOK};
 
 #[cfg(test)]
 mod tests;
