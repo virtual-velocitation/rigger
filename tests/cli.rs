@@ -8653,11 +8653,14 @@ fn what_an_outage_cut_off_on_a_held_piece_finishes_before_the_piece_waits() {
 /// starts it again, then the same run goes on: the builder's turn finishes and nothing more is
 /// started, the checks run to their end and no review is started, or the review finishes through to
 /// its final verdict, an approve that lands nothing, or the agent resolving a conflict finishes and
-/// nothing lands, and the piece is handed back for its question.
+/// nothing lands, and the piece is handed back for its question. An agent its host recorded as silent
+/// as the run stopped is still at work: a claim made then holds the piece at once.
 #[cfg(unix)]
 #[test]
 fn what_an_interrupted_run_had_under_way_on_a_held_piece_finishes_when_it_goes_on() {
-    use common::cli::{run_payloads, FIRST_LAUNCH_WAITS_FOR_ITS_INTERRUPT};
+    use common::cli::{
+        liveness_fault_body, run_payloads, seed_run_events, FIRST_LAUNCH_WAITS_FOR_ITS_INTERRUPT,
+    };
     use common::fixtures::{a_harm, claiming, on_piece, QUESTION_ID};
     let claim = claiming("c-up", QUESTION_ID, a_harm());
     let waits = FIRST_LAUNCH_WAITS_FOR_ITS_INTERRUPT;
@@ -8668,12 +8671,31 @@ fn what_an_interrupted_run_had_under_way_on_a_held_piece_finishes_when_it_goes_o
     // Beside the fake host each run finds, the check marks that it ran and, where the builder left
     // `cut-off`, waits for the run's interrupt.
     let check = r#"here=$(dirname "$(command -v claude)"); echo ran >> "$here/checks"; if [ -e "$here/cut-off" ]; then : > "$here/started"; while [ ! -e "$here/release" ]; do sleep 0.05; done; exit 1; fi"#;
-    // (case, the interrupted run's arms, the arms it goes on with, the spawns of each, the runs of
-    // the check in each)
+    let resolving = |then: String| {
+        [
+            theirs_lands_arm("solo/lens:lens#0", "work.rs"),
+            shown_arm("solo/adjudicator#0", r#"{"verdict":"approve"}"#),
+            then,
+        ]
+        .concat()
+    };
+    let resolves = format!("    {RESOLVER}) {} ;;\n", keeps_ours());
+    let to_the_resolver = [
+        vec![
+            "solo/implementer#0",
+            "solo/lens:lens#0",
+            "solo/adjudicator#0",
+            RESOLVER,
+        ],
+        vec![RESOLVER],
+    ];
+    // (case, the interrupted run's arms, the spawn its host records as silent as it stops, the arms
+    // it goes on with, the spawns of each, the runs of the check in each)
     let cases = [
         (
             "its builder's turn",
             claiming_arm("solo/implementer#0", &[claim], waits),
+            None,
             String::new(),
             [vec!["solo/implementer#0"], vec!["solo/implementer#0"]],
             [0, 0],
@@ -8684,6 +8706,7 @@ fn what_an_interrupted_run_had_under_way_on_a_held_piece_finishes_when_it_goes_o
                 "    solo/implementer#0) : > \"$here/cut-off\"; {} ;;\n",
                 writes_work()
             ),
+            None,
             String::new(),
             [vec!["solo/implementer#0"], vec![]],
             [1, 1],
@@ -8691,6 +8714,7 @@ fn what_an_interrupted_run_had_under_way_on_a_held_piece_finishes_when_it_goes_o
         (
             "its review",
             operator_claims_arm("solo/lens:lens#0", waits),
+            None,
             review.concat(),
             [
                 vec!["solo/implementer#0", "solo/lens:lens#0"],
@@ -8700,26 +8724,22 @@ fn what_an_interrupted_run_had_under_way_on_a_held_piece_finishes_when_it_goes_o
         ),
         (
             "an agent resolving a conflict in its landing",
-            [
-                theirs_lands_arm("solo/lens:lens#0", "work.rs"),
-                shown_arm("solo/adjudicator#0", r#"{"verdict":"approve"}"#),
-                operator_claims_arm(RESOLVER, waits),
-            ]
-            .concat(),
-            format!("    {RESOLVER}) {} ;;\n", keeps_ours()),
-            [
-                vec![
-                    "solo/implementer#0",
-                    "solo/lens:lens#0",
-                    "solo/adjudicator#0",
-                    RESOLVER,
-                ],
-                vec![RESOLVER],
-            ],
+            resolving(operator_claims_arm(RESOLVER, waits)),
+            None,
+            resolves.clone(),
+            to_the_resolver.clone(),
+            [1, 0],
+        ),
+        (
+            "that agent, found silent, before it is claimed",
+            resolving(format!("    {RESOLVER}) {waits} ;;\n")),
+            Some(RESOLVER),
+            resolves,
+            to_the_resolver,
             [1, 0],
         ),
     ];
-    for (case, stopped, goes_on, spawns, checks) in cases {
+    for (case, stopped, silent, goes_on, spawns, checks) in cases {
         let project = reviewed_solo_project(2, check);
         let root = project.path();
         let scratch = tempfile::tempdir().unwrap();
@@ -8731,7 +8751,11 @@ fn what_an_interrupted_run_had_under_way_on_a_held_piece_finishes_when_it_goes_o
         let left = |fake: &tempfile::TempDir, name: &str| {
             std::fs::read_to_string(fake.path().join("bin").join(name)).unwrap_or_default()
         };
-        // No agent is at work in the checks to claim, so the operator does.
+        if let Some(silent) = silent {
+            let fault = liveness_fault_body(silent);
+            seed_run_events(root, &[(rigger::spawn::TYPE_SPAWN_RESULT, &fault)]);
+        }
+        // Where no agent claimed before the run stopped, the operator does.
         let mut told = left(&ended.fake, "told");
         if told.is_empty() {
             let claim = claiming("c-up", QUESTION_ID, on_piece(a_harm(), "solo")).to_string();
@@ -8878,10 +8902,11 @@ fn whoever_claims_a_landing_piece_is_told_that_the_claim_holds_it_only_if_it_doe
 }
 
 /// A PIECE A GROUP BUILDS IN PARALLEL WAITS WITH EVERY LANE'S WORK (spec 202): given a unit two lanes
-/// build, when it is claimed as an agent is at work on a lane, then that turn finishes, after a stopped run
-/// too, a review through to its final verdict; no lane goes on to its checks once its builder
-/// ends, and nothing lands, even once approved or its conflict resolved; and the piece is handed
-/// back once for its question, uncharged, each lane's work kept on that lane's branch.
+/// build, when it is claimed as an agent is at work on a lane, then that turn finishes, after a
+/// stopped run too, a review through to its final verdict; no lane goes on to its checks once its
+/// builder ends, or once another lane is lost to a verdict that blames infrastructure, and nothing
+/// lands, even once approved or its conflict resolved; and the piece is handed back once for its
+/// question, uncharged, each lane's work kept on that lane's branch.
 #[cfg(unix)]
 #[test]
 fn a_claimed_piece_a_group_builds_waits_with_each_lanes_work_kept() {
@@ -8897,13 +8922,15 @@ fn a_claimed_piece_a_group_builds_waits_with_each_lanes_work_kept() {
     let approves = shown_arm("solo/adjudicator#0", r#"{"verdict":"approve"}"#);
     let built = ["solo/implementer#0", "solo/implementer#1"];
     let reviewed = [&built[..], &["solo/lens:lens#0", "solo/adjudicator#0"]].concat();
-    // (case, the arms, the arms it goes on with where the run is interrupted, every spawn in order,
-    // the runs of the check)
+    let holds = "the claim on q-x: it holds solo";
+    // (case, the arms, the arms it goes on with where the run is interrupted, what the claimant is
+    // told, every spawn in order, the runs of the check)
     let cases = [
         (
             "the last lane's builder claims",
             claiming_arm("solo/implementer#1", &claim, &builds),
             None,
+            holds,
             built.to_vec(),
             0,
         ),
@@ -8915,6 +8942,7 @@ fn a_claimed_piece_a_group_builds_waits_with_each_lanes_work_kept() {
                 FIRST_LAUNCH_WAITS_FOR_ITS_INTERRUPT,
             ),
             Some(second.clone()),
+            holds,
             [&built[..], &built[1..]].concat(),
             0,
         ),
@@ -8927,25 +8955,44 @@ fn a_claimed_piece_a_group_builds_waits_with_each_lanes_work_kept() {
             ]
             .concat(),
             None,
+            holds,
             reviewed.clone(),
             1,
         ),
         (
             "the agent resolving a conflict in the first lane's landing claims",
             [
-                second,
+                second.clone(),
                 theirs_lands_arm("solo/lens:lens#0", "work.rs"),
                 approves,
                 claiming_arm(RESOLVER, &claim, &keeps_ours()),
             ]
             .concat(),
             None,
+            holds,
             [&reviewed[..], &[RESOLVER]].concat(),
+            1,
+        ),
+        (
+            "the first lane's reviewer claims and its reject blames infrastructure",
+            [
+                second,
+                claiming_arm("solo/lens:lens#0", &claim, "echo reviewed"),
+                shown_arm(
+                    "solo/adjudicator#0",
+                    r#"{"verdict":"reject","cause":"infra-fault","claims_upheld":["c-up"]}"#,
+                ),
+            ]
+            .concat(),
+            None,
+            "the claim on q-x: whether it holds solo is not yet decided; the final verdict of the \
+             review decides it",
+            reviewed.clone(),
             1,
         ),
     ];
     let check = r#"echo ran >> "$(dirname "$(command -v claude)")/checks""#;
-    for (case, mut arms, goes_on, spawns, checks) in cases {
+    for (case, mut arms, goes_on, told, spawns, checks) in cases {
         let project = reviewed_solo_project_under("speculation_width: 2", check);
         let root = project.path();
         let scratch = tempfile::tempdir().unwrap();
@@ -8959,7 +9006,11 @@ fn a_claimed_piece_a_group_builds_waits_with_each_lanes_work_kept() {
             fakes.push(ended.fake);
             arms = goes_on;
         }
-        let (out, err, _, fake) = run_on_arms(root, &["run"], scratch.path(), &solo_arms(&arms));
+        // An agent no arm answers holds the run: released once, so that it ends and says which.
+        let release = releasing_holds(root, 1, |_| true);
+        let arms = solo_arms(&arms);
+        let (out, err, _, fake) =
+            run_on_arms_beside(root, &["run"], scratch.path(), &arms, release);
         fakes.push(fake);
         let output = format!("{case}: stderr:\n{err}\nstdout:\n{out}");
         let left = |name: &str| -> String {
@@ -8975,7 +9026,8 @@ fn a_claimed_piece_a_group_builds_waits_with_each_lanes_work_kept() {
             checks,
             "the runs of the check; {output}"
         );
-        assert_waits_with_its_work_kept(root, &out, &left("told"), &output);
+        assert_eq!(left("told").lines().next(), Some(told), "{output}");
+        assert_handed_back_with_its_work_kept(root, &out, &output);
         assert_eq!(
             git_answer(root, &["show", "refs/heads/rigger/u/solo-spec1:work.rs"]).as_deref(),
             Some(LANE_1),
@@ -9093,12 +9145,19 @@ fn operator_claims_arm(spawn: &str, then: &str) -> String {
 /// charged, its work kept on its branch.
 #[cfg(unix)]
 fn assert_waits_with_its_work_kept(root: &Path, out: &str, told: &str, output: &str) {
-    use rigger::ledger::{TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
     assert_eq!(
         told.lines().next(),
         Some("the claim on q-x: it holds solo"),
         "{output}"
     );
+    assert_handed_back_with_its_work_kept(root, out, output);
+}
+
+/// Assert that the run that printed `out` ended showing `solo` handed back once for the question q-x,
+/// not landed and not charged, its [`WORK`] kept on its branch.
+#[cfg(unix)]
+fn assert_handed_back_with_its_work_kept(root: &Path, out: &str, output: &str) {
+    use rigger::ledger::{TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
     let waits = common::cli::run_state_line("solo", "handed back for question q-x (left: q-x)");
     assert_eq!(
         out.lines().skip(1).take(2).collect::<Vec<_>>(),
