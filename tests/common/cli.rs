@@ -1670,6 +1670,11 @@ pub fn told_lines(root: &Path, questions: &[(&str, Option<&str>)]) -> Vec<String
     questions.iter().map(line).collect()
 }
 
+/// The line the end of `rigger run` prints for the piece `unit`, which reads as `reads`.
+pub fn run_state_line(unit: &str, reads: &str) -> String {
+    format!("  {unit:<20} {reads}")
+}
+
 /// What a place that says a run's work is ready to merge says of questions: `None` when it does not
 /// say ready, `Some(None)` when it says ready and nothing of questions, else the questions it
 /// names, none of them for the `none` it prints.

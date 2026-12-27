@@ -8123,6 +8123,24 @@ impl DrivenSolo {
 /// fake's directory.
 #[cfg(unix)]
 fn drive_a_reviewed_solo_unit(max_retries: u32, arms: &str) -> DrivenSolo {
+    let project = reviewed_solo_project(max_retries);
+    let root = project.path();
+    let arms = solo_arms(arms);
+    let scratch = tempfile::tempdir().unwrap();
+    let release = releasing_holds(root, 1, |_| true);
+    let (out, err, _, fake) = run_on_arms_beside(root, &["run"], scratch.path(), &arms, release);
+    let output = format!("stderr:\n{err}\nstdout:\n{out}");
+    DrivenSolo {
+        project,
+        output,
+        out,
+        fake,
+    }
+}
+
+/// The project [`drive_a_reviewed_solo_unit`] runs in, before its run.
+#[cfg(unix)]
+fn reviewed_solo_project(max_retries: u32) -> tempfile::TempDir {
     use common::cli::{emit_decision, write_scaffold};
     use common::fixtures::{a_question, raising, QUESTION_ID};
     let workflow = format!(
@@ -8141,17 +8159,6 @@ stages:
       adjudicator: judge
 "#
     );
-    let arms = format!(
-        r#"  *)
-    printf '%s\n' "$RIGGER_SPAWN" >> "$here/spawns"
-    case "$RIGGER_SPAWN" in
-{arms}    solo/implementer#0) {WRITES_WORK} ;;
-    *) exit 1 ;;
-    esac
-    ;;
-"#,
-        WRITES_WORK = writes_work(),
-    );
     let project = temp_git_project_with_commit();
     let root = project.path();
     let [lens, judge] = ["lens", "judge"].map(|id| persona_stating(id, "model: sonnet\n"));
@@ -8164,16 +8171,23 @@ stages:
     commit_definitions(root);
     common::cli::init_event_log(root);
     emit_decision(root, &raising(QUESTION_ID, "wait?", &a_question()));
-    let scratch = tempfile::tempdir().unwrap();
-    let release = releasing_holds(root, 1, |_| true);
-    let (out, err, _, fake) = run_on_arms_beside(root, &["run"], scratch.path(), &arms, release);
-    let output = format!("stderr:\n{err}\nstdout:\n{out}");
-    DrivenSolo {
-        project,
-        output,
-        out,
-        fake,
-    }
+    project
+}
+
+/// The fake host's arms of [`drive_a_reviewed_solo_unit`], `arms` before those it answers itself.
+#[cfg(unix)]
+fn solo_arms(arms: &str) -> String {
+    format!(
+        r#"  *)
+    printf '%s\n' "$RIGGER_SPAWN" >> "$here/spawns"
+    case "$RIGGER_SPAWN" in
+{arms}    solo/implementer#0) {WRITES_WORK} ;;
+    *) exit 1 ;;
+    esac
+    ;;
+"#,
+        WRITES_WORK = writes_work(),
+    )
 }
 
 /// What the first implementer of [`drive_a_reviewed_solo_unit`] writes to `work.rs`.
@@ -8371,6 +8385,15 @@ fn a_claim_the_final_verdict_turns_down_holds_nothing_and_its_piece_lands() {
     }
 }
 
+/// What `rigger resume-unit` fails with for the unit `unit`, handed back for its questions and
+/// reading as `line`.
+fn waiting_resume_refusal(unit: &str, line: &str) -> String {
+    format!(
+        "rigger: resume-unit: unit \"{unit}\" is {line} - a piece handed back for a question is \
+         not resumed by hand, so nothing was granted"
+    )
+}
+
 /// A PIECE A QUESTION HOLDS WAITS FOR IT (spec 202): given a unit claimed for the question q-x,
 /// whether its builder claims while it builds or its lens claims and the final verdict approves
 /// upholding the claim, approves saying nothing of it, or rejects the work with an attempt left or
@@ -8456,7 +8479,7 @@ fn a_piece_a_question_holds_is_handed_back_for_it_and_waits_with_its_work_kept()
     };
     let ended_waiting = || {
         (
-            vec![format!("  {:<20} {line}", "solo")],
+            vec![common::cli::run_state_line("solo", line)],
             vec!["incomplete: not every unit integrated".to_string()],
         )
     };
@@ -8496,11 +8519,8 @@ fn a_piece_a_question_holds_is_handed_back_for_it_and_waits_with_its_work_kept()
         // Resuming it by hand `when` is refused, naming the questions `left`, and grants nothing.
         let refused = |left: &str, when: &str| {
             let (out, err, ok) = run_rigger(root, &["resume-unit", "solo"]);
-            let refusal = format!(
-                "rigger: resume-unit: unit \"solo\" is handed back for question q-x (left: \
-                 {left}) - a piece handed back for a question is not resumed by hand, so nothing \
-                 was granted"
-            );
+            let line = format!("handed back for question q-x (left: {left})");
+            let refusal = waiting_resume_refusal("solo", &line);
             assert_eq!(
                 (ok, err.lines().last()),
                 (false, Some(refusal.as_str())),
@@ -8554,23 +8574,15 @@ fn a_piece_a_question_holds_is_handed_back_for_it_and_waits_with_its_work_kept()
 #[cfg(unix)]
 #[test]
 fn what_an_outage_cut_off_on_a_held_piece_finishes_before_the_piece_waits() {
-    use common::cli::run_payloads;
-    use common::fixtures::{a_harm, claiming, on_piece, QUESTION_ID};
-    use rigger::ledger::{TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
-    let claim = |piece| claiming("c-up", QUESTION_ID, piece);
-    // The operator claims while the lens reviews, since a lens's own claim waits for the verdict.
-    let operator_claims = format!(
-        "    solo/lens:lens#0) env -u RIGGER_SPAWN '{bin}' emit DecisionMade '{claim}' > \"$here/told\" 2>&1; \
-         echo reviewed ;;\n    solo/lens:lens#0~retry3) echo reviewed ;;\n",
-        bin = common::rigger_bin().display(),
-        claim = claim(on_piece(a_harm(), "solo")),
-    );
+    use common::fixtures::{a_harm, claiming, QUESTION_ID};
+    let claim = claiming("c-up", QUESTION_ID, a_harm());
+    let lens_rerun = "    solo/lens:lens#0~retry3) echo reviewed ;;\n";
     // (case, the arms, every spawn of the run in order)
     let cases = [
         (
             "its builder's turn",
             [
-                claiming_arm("solo/implementer#0", &[claim(a_harm())], "exit 1"),
+                claiming_arm("solo/implementer#0", &[claim], "exit 1"),
                 format!("    solo/implementer#0~retry4) {} ;;\n", writes_work()),
             ],
             vec!["solo/implementer#0", "solo/implementer#0~retry4"],
@@ -8578,7 +8590,7 @@ fn what_an_outage_cut_off_on_a_held_piece_finishes_before_the_piece_waits() {
         (
             "its review",
             [
-                operator_claims,
+                operator_claims_arm("solo/lens:lens#0", "echo reviewed") + lens_rerun,
                 shown_arm("solo/adjudicator#0~retry3", r#"{"verdict":"approve"}"#),
             ],
             vec![
@@ -8596,35 +8608,116 @@ fn what_an_outage_cut_off_on_a_held_piece_finishes_before_the_piece_waits() {
         let run = drive_a_reviewed_solo_unit(2, &arms.concat());
         let root = run.project.path();
         let output = format!("{case}: {}", run.output);
-        assert_eq!(
-            run.left("told")
-                .lines()
-                .find(|told| told.starts_with("the claim ")),
-            Some("the claim on q-x: it holds solo"),
-            "{output}"
-        );
         assert_eq!(run.spawns(), spawns, "{output}");
-        assert_eq!(
-            run.out.lines().skip(1).take(2).collect::<Vec<_>>(),
-            [
-                format!("  {:<20} handed back for question q-x (left: q-x)", "solo").as_str(),
-                "incomplete: not every unit integrated",
-            ],
-            "{output}"
-        );
-        let counts = [TYPE_UNIT_ESCALATED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_FAILED]
-            .map(|type_| run_payloads(root, type_).len());
-        assert_eq!(
-            counts,
-            [1, 0, 0],
-            "handed back once, not landed, not charged; {output}"
-        );
-        assert_eq!(
-            git_answer(root, &["show", "refs/heads/rigger/u/solo:work.rs"]).as_deref(),
-            Some(WORK),
-            "the work is kept on its branch; {output}"
-        );
+        assert_waits_with_its_work_kept(root, &run.out, &run.left("told"), &output);
     }
+}
+
+/// WHAT A STOPPED RUN HAD UNDER WAY ON A HELD PIECE FINISHES WHEN IT GOES ON (spec 202), across two
+/// `rigger run`s: given a unit held by a claim made while its builder or its lens is at work, when
+/// the operator interrupts the run there and starts it again, then the same run goes on: the
+/// builder's turn finishes and nothing more is started, or the review finishes through to its final
+/// verdict, an approve that lands nothing, and the piece is handed back for its question.
+#[cfg(unix)]
+#[test]
+fn what_an_interrupted_run_had_under_way_on_a_held_piece_finishes_when_it_goes_on() {
+    use common::cli::{run_payloads, FIRST_LAUNCH_WAITS_FOR_ITS_INTERRUPT};
+    use common::fixtures::{a_harm, claiming, QUESTION_ID};
+    let claim = claiming("c-up", QUESTION_ID, a_harm());
+    let waits = FIRST_LAUNCH_WAITS_FOR_ITS_INTERRUPT;
+    let review = [
+        "    solo/lens:lens#0) echo reviewed ;;\n",
+        &shown_arm("solo/adjudicator#0", r#"{"verdict":"approve"}"#),
+    ];
+    // (case, the interrupted run's arms, the arms it goes on with, the spawns of each)
+    let cases = [
+        (
+            "its builder's turn",
+            claiming_arm("solo/implementer#0", &[claim], waits),
+            String::new(),
+            [vec!["solo/implementer#0"], vec!["solo/implementer#0"]],
+        ),
+        (
+            "its review",
+            operator_claims_arm("solo/lens:lens#0", waits),
+            review.concat(),
+            [
+                vec!["solo/implementer#0", "solo/lens:lens#0"],
+                vec!["solo/lens:lens#0", "solo/adjudicator#0"],
+            ],
+        ),
+    ];
+    for (case, stopped, goes_on, spawns) in cases {
+        let project = reviewed_solo_project(2);
+        let root = project.path();
+        let scratch = tempfile::tempdir().unwrap();
+        let ended = common::cli::a_run_interrupted_at_its_waiting_launch(
+            root,
+            scratch.path(),
+            &solo_arms(&stopped),
+        );
+        let (out, err, _, fake) = run_on_arms(root, &["run"], scratch.path(), &solo_arms(&goes_on));
+        let output = format!("{case}: stderr:\n{err}\nstdout:\n{out}");
+        let left = |fake: &tempfile::TempDir, name: &str| {
+            std::fs::read_to_string(fake.path().join("bin").join(name)).unwrap_or_default()
+        };
+        let made = [&ended.fake, &fake].map(|fake| left(fake, "spawns"));
+        let made = made.each_ref().map(|made| made.lines().collect::<Vec<_>>());
+        assert_eq!(made, spawns, "{output}");
+        assert_eq!(
+            run_payloads(root, rigger::run::TYPE_RUN_STARTED).len(),
+            1,
+            "the same run goes on; {output}"
+        );
+        assert_waits_with_its_work_kept(root, &out, &left(&ended.fake, "told"), &output);
+    }
+}
+
+/// The arm of [`drive_a_reviewed_solo_unit`] for the spawn `spawn` in which the operator claims that
+/// the question holds `solo`, what `rigger emit` answers kept as `told`, then runs `then`: a
+/// reviewer's own claim waits for the verdict, and the operator's holds the piece at once.
+#[cfg(unix)]
+fn operator_claims_arm(spawn: &str, then: &str) -> String {
+    use common::fixtures::{a_harm, claiming, on_piece, QUESTION_ID};
+    format!(
+        r#"    {spawn})
+        env -u RIGGER_SPAWN '{bin}' emit DecisionMade '{claim}' 2>&1 | tail -n 1 >> "$here/told"
+        {then} ;;
+"#,
+        bin = common::rigger_bin().display(),
+        claim = claiming("c-up", QUESTION_ID, on_piece(a_harm(), "solo")),
+    )
+}
+
+/// Assert that the run of `solo` in `root` that printed `out`, whose claimant was told `told`, held
+/// the piece at once and ended with it handed back once for its question, not landed and not
+/// charged, its work kept on its branch.
+#[cfg(unix)]
+fn assert_waits_with_its_work_kept(root: &Path, out: &str, told: &str, output: &str) {
+    use rigger::ledger::{TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
+    assert_eq!(
+        told.lines().next(),
+        Some("the claim on q-x: it holds solo"),
+        "{output}"
+    );
+    let waits = common::cli::run_state_line("solo", "handed back for question q-x (left: q-x)");
+    assert_eq!(
+        out.lines().skip(1).take(2).collect::<Vec<_>>(),
+        [waits.as_str(), "incomplete: not every unit integrated"],
+        "{output}"
+    );
+    let counts = [TYPE_UNIT_ESCALATED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_FAILED]
+        .map(|type_| common::cli::run_payloads(root, type_).len());
+    assert_eq!(
+        counts,
+        [1, 0, 0],
+        "handed back once, not landed, not charged; {output}"
+    );
+    assert_eq!(
+        git_answer(root, &["show", "refs/heads/rigger/u/solo:work.rs"]).as_deref(),
+        Some(WORK),
+        "the work is kept on its branch; {output}"
+    );
 }
 
 /// Spec 105: given a run that halted past the relaunch bound and left its hold standing, when `rigger
@@ -30620,10 +30713,7 @@ fn every_place_a_waiting_piece_is_shown_names_its_questions_and_those_left() {
         }
 
         let (_, err, ok) = run_rigger(root, &["resume-unit", "u1"]);
-        let refusal = format!(
-            "rigger: resume-unit: unit \"u1\" is {line} - a piece handed back for a question is \
-             not resumed by hand, so nothing was granted"
-        );
+        let refusal = waiting_resume_refusal("u1", &line);
         assert_eq!((ok, err.lines().last()), (false, Some(&refusal[..])));
         let resumed = run_payloads(root, rigger::ledger::TYPE_UNIT_RESUMED);
         assert_eq!(resumed, [json!(null); 0], "left: {left}");
