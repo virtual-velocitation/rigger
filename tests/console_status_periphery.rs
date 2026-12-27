@@ -279,7 +279,7 @@ fn console_dock_and_statusline_are_reachable_directly_over_a_real_store_round_tr
         rigger::blocker::from_events(&events, 3).expect("classify blockers over the real stream");
 
     // dock(): called directly, bypassing fold entirely.
-    let dock = rigger::console::dock(&run, &events);
+    let dock = rigger::console::dock(&run, &events, &rigger::questions::waiting(&events));
     assert_eq!(dock.needs_you.len(), 1, "{:?}", dock.needs_you);
     assert_eq!(dock.needs_you[0].unit, "u-esc");
     assert_eq!(

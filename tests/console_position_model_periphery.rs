@@ -63,6 +63,23 @@ rigger::test_cases! {
         assert_served_console_page_carries(&["location.hash", "history.replaceState", "?at="]);
 }
 
+/// The page hands `fold_reset` the snapshot's records of questions from before the run beside its
+/// feed (spec 202), at both of its folds of a snapshot, the boot and the re-fetch, so a piece a
+/// claim holds for a question asked before the run reads as waiting on the page.
+#[test]
+fn the_served_console_page_folds_each_snapshot_after_its_records_of_questions_from_before_the_run()
+{
+    let body = served_console_body();
+    let folds = |call: &str| body.matches(call).count();
+    let carried =
+        r#"callOp("fold_reset", { events: events, asked_before: snapshot.asked_before || [] });"#;
+    assert_eq!(
+        (folds(r#"callOp("fold_reset""#), folds(carried)),
+        (2, 2),
+        "{body}"
+    );
+}
+
 /// THE POSITION MODEL's retained-window recovery (CONSTRAINTS WALK, "Stream drop": "a gap
 /// beyond the server's retained window triggers a snapshot re-fetch";
 /// `adj-u94c3-r2-verdict-reject-retained-window-gap-refetch`). A real `EventSource` sets

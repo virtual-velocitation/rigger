@@ -10,7 +10,8 @@
 //! type, no control flow.
 //!
 //! The kinds are a fixed, closed set (spec 19a): `building`, `reviewing`,
-//! `reject-recurrence`, `approved-not-integrated`, `escalated` and `resumed`. Determinism is
+//! `reject-recurrence`, `approved-not-integrated`, `escalated`, `waiting` (a unit handed back
+//! for the questions a claim holds it for, spec 202) and `resumed`. Determinism is
 //! by construction: units are folded from a [`BTreeMap`](std::collections::BTreeMap)
 //! (lexical).
 //!
@@ -25,9 +26,12 @@
 //! therefore means the approve WAS on the channel and integration has not completed -
 //! the opposite of a channel stall - so the line names that state truthfully.
 
+use std::collections::BTreeMap;
+
 use crate::config::{Defaults, Stage};
 use crate::eventstore::Event;
 use crate::ledger::{self, RunState, Status};
+use crate::questions::{self, Waiting};
 use crate::safety;
 
 /// The reject-recurrence diagnose threshold (spec 69 Design: "reject-recurrence at the diagnose
@@ -189,11 +193,17 @@ pub fn stage_max_retries(stage: Option<&Stage>, defaults: &Defaults) -> (u32, Re
 /// - `Reviewed` -> [`Kind::ApprovedNotIntegrated`];
 /// - `Failed` -> [`Kind::RejectRecurrence`] `#attempts/max` (mid-remediation), `max` the
 ///   unit's stamped bound;
-/// - `Escalated` -> [`Kind::Escalated`].
+/// - `Escalated` -> [`Kind::Waiting`] for a unit `waiting` names ([`questions::waiting`]), else
+///   [`Kind::Escalated`].
 ///
 /// The blockers follow the [`RunState::units`] `BTreeMap`'s lexical order, so the whole list
 /// is deterministic.
-pub fn classify(run: &RunState, max_retries: u32) -> Vec<Blocker> {
+pub fn classify(
+    run: &RunState,
+    max_retries: u32,
+    waiting: &BTreeMap<String, Waiting>,
+) -> Vec<Blocker> {
+    let _ = waiting;
     let mut out = Vec::new();
     for (id, u) in &run.units {
         if u.status == Status::Integrated {
@@ -241,25 +251,33 @@ pub fn classify(run: &RunState, max_retries: u32) -> Vec<Blocker> {
     out
 }
 
-/// The convenience entry both operator surfaces call: project the run and [`classify`] - so `rigger status` and the dashboard render the SAME lines
-/// from ONE call. `configured_max_retries` is `defaults.max_retries` (unresolved);
-/// [`effective_max_retries`] applies the `0 -> MAX_RETRIES` fallback, and a failed unit's
-/// stamped bound takes precedence over it ([`classify`]).
+/// Project the current run of the run-stream read `events` ([`crate::run::current_run`]) and
+/// [`classify`] it, with the units the whole read says wait on questions
+/// ([`questions::waiting`]), a question asked before the run started included; the console's
+/// fold is its one production caller. `configured_max_retries` is `defaults.max_retries`
+/// (unresolved); [`effective_max_retries`] applies the `0 -> MAX_RETRIES` fallback, and a failed
+/// unit's stamped bound takes precedence over it ([`classify`]).
 pub fn from_events(
     events: &[Event],
     configured_max_retries: u32,
 ) -> Result<Vec<Blocker>, serde_json::Error> {
-    let run = ledger::project(events)?;
-    Ok(classify(
+    let run = ledger::project(crate::run::current_run(events))?;
+    Ok(from_state(
         &run,
-        effective_max_retries(configured_max_retries),
+        configured_max_retries,
+        &questions::waiting(events),
     ))
 }
 
-/// A helper for callers that already hold a projected [`RunState`] (the dashboard folds
-/// one for its unit view): classify from that state without re-projecting.
-pub fn from_state(run: &RunState, configured_max_retries: u32) -> Vec<Blocker> {
-    classify(run, effective_max_retries(configured_max_retries))
+/// The entry for callers that already hold a projected [`RunState`] and the units waiting on
+/// questions (the dashboard, which reads them from the whole log): classify from that state
+/// without re-projecting.
+pub fn from_state(
+    run: &RunState,
+    configured_max_retries: u32,
+    waiting: &BTreeMap<String, Waiting>,
+) -> Vec<Blocker> {
+    classify(run, effective_max_retries(configured_max_retries), waiting)
 }
 
 /// Render a classified list to its shared one-line strings (what each surface prints).
@@ -577,6 +595,39 @@ mod tests {
             ev(ledger::TYPE_UNIT_FAILED, r#"{"id":"u","attempts":1}"#),
         ]);
         let run = ledger::project(&events).unwrap();
-        assert_eq!(from_state(&run, 3), from_events(&events, 3).unwrap());
+        let waiting = questions::waiting(&events);
+        assert_eq!(
+            from_state(&run, 3, &waiting),
+            from_events(&events, 3).unwrap()
+        );
+    }
+
+    /// Spec 202: a unit handed back while a claim holds it reads as handed back for its questions,
+    /// with those left, never as escalated or out of attempts; one handed back with no claim
+    /// reads as escalated.
+    #[test]
+    fn a_unit_handed_back_while_a_claim_holds_it_reads_as_waiting_on_its_questions() {
+        use crate::contextgraph::TYPE_DECISION_MADE;
+        use crate::spawn::META_SPAWN;
+        use crate::test_support::{a_harm, a_question, claiming, ev_value, raising};
+        let decided = |data| ev_value(TYPE_DECISION_MADE, data);
+        let events = positioned(vec![
+            decided(raising("q-1", "wait?", &a_question())),
+            ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"u"}"#),
+            decided(claiming("c-1", "q-1", a_harm())).with_meta(META_SPAWN, "u/implementer#0"),
+            ev(ledger::TYPE_UNIT_ESCALATED, r#"{"id":"u"}"#),
+            ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"v"}"#),
+            ev(ledger::TYPE_UNIT_ESCALATED, r#"{"id":"v"}"#),
+        ]);
+        let blockers = from_events(&events, 3).unwrap();
+        assert_eq!(
+            lines(&blockers),
+            [
+                "u: handed back for question q-1 (left: q-1)",
+                "v: escalated (awaiting a human)"
+            ]
+        );
+        let tags: Vec<&str> = blockers.iter().map(Blocker::kind_tag).collect();
+        assert_eq!(tags, ["waiting", "escalated"]);
     }
 }

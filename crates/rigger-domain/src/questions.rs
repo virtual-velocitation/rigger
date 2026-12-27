@@ -23,6 +23,7 @@
 //! lane but for those that read a store or a spec's path, as [`crate::review`] does.
 
 use std::cell::OnceCell;
+use std::collections::BTreeMap;
 #[cfg(any(feature = "store", not(feature = "core")))]
 use std::path::Path;
 use std::time::SystemTime;
@@ -449,6 +450,47 @@ pub fn open(events: &[Event]) -> Vec<Asked> {
     let mut open = asked(events);
     open.retain(|asked| asked.standing().is_none());
     open
+}
+
+/// What a piece handed back for its questions waits on (spec 202): every question a claim holds it
+/// for ([`holding`]), and those of them no answer stands for ([`Asked::standing`]), each in the
+/// order its question was first asked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Waiting {
+    pub questions: Vec<String>,
+    pub left: Vec<String>,
+}
+
+impl Waiting {
+    /// How the piece reads wherever it is shown: handed back for its questions, and which of them
+    /// are left, `none` once each has an answer.
+    pub fn line(&self) -> String {
+        String::new()
+    }
+}
+
+/// The ids of the questions of `asked` that a claim holds the piece `piece` for: each with a claim
+/// on `piece` that holds ([`ClaimState::Holds`]), in order.
+pub fn holding(asked: &[Asked], piece: &str) -> Vec<String> {
+    let _ = (asked, piece);
+    Vec::new()
+}
+
+/// Each piece of `read`'s current run that is handed back ([`Status::Escalated`]) while a claim
+/// holds it ([`holding`]), with what it waits on. `read` is any read holding every `DecisionMade`
+/// and the current run's events, as [`read_log`]'s and [`crate::run::read::read_run`]'s do; the
+/// questions are folded only when the run has a piece handed back.
+pub fn waiting(read: &[Event]) -> BTreeMap<String, Waiting> {
+    let _ = read;
+    BTreeMap::new()
+}
+
+/// The records of `read` from before its current run ([`crate::run::current_run`]) that concern a
+/// question ([`concerns_a_question`]): what a fold of the current run's events alone reads before
+/// them to tell what [`waiting`] tells of `read`. None when no run has started.
+pub fn before_the_run(read: &[Event]) -> Vec<Event> {
+    let _ = read;
+    Vec::new()
 }
 
 /// Whether `asked` is about the spec at `spec`: both paths name one file of the project at `root`,
@@ -1129,7 +1171,8 @@ mod tests {
     use super::*;
     use crate::contextgraph::TYPE_LESSON_LEARNED;
     use crate::ledger::{
-        TYPE_DAG_RECORDED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_STARTED,
+        TYPE_DAG_RECORDED, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
+        TYPE_UNIT_STARTED,
     };
     use crate::prompt_surface::{CLAIM_LACKS_GROUND, CLAIM_LACKS_HARM};
     use crate::run::TYPE_RUN_STARTED;
@@ -2193,6 +2236,149 @@ mod tests {
         (question.claims.iter())
             .map(|claim| (claim.piece.clone(), claim.state))
             .collect()
+    }
+
+    /// WHAT A PIECE HANDED BACK WAITS ON (spec 202): each question a claim holds it for, in the
+    /// order they were asked, and those of them no answer stands for, and it reads so; a piece
+    /// that is not handed back, or that no claim holds, waits on none.
+    #[test]
+    fn a_piece_handed_back_while_a_claim_holds_it_waits_on_its_questions_and_shows_those_left() {
+        let builder = Some("u1/implementer#0");
+        let handed_back = |piece: &str| ev_value(TYPE_UNIT_ESCALATED, json!({"id": piece}));
+        let claim = || claimed(a_harm(), builder);
+        let ask_second = || decided(raising("q-2", "and?", &a_question()), None);
+        let claim_second = || decided(claiming("c-2", "q-2", a_harm()), builder);
+        let says =
+            |question: &str| decided(answering(&format!("a-{question}"), question, "wait"), None);
+        let waits = |questions: &[&str], left: &[&str]| Waiting {
+            questions: questions.iter().map(|id| id.to_string()).collect(),
+            left: left.iter().map(|id| id.to_string()).collect(),
+        };
+        // (the case, the records after the run's start, each piece waiting and what it waits
+        // on, and how each reads)
+        type Row<'a> = (&'a str, Vec<Event>, Vec<(&'a str, Waiting)>, Vec<&'a str>);
+        let rows: Vec<Row> = vec![
+            (
+                "a claim holds it and no answer stands",
+                vec![claim(), handed_back("u1")],
+                vec![("u1", waits(&["q-x"], &["q-x"]))],
+                vec!["handed back for question q-x (left: q-x)"],
+            ),
+            (
+                "its one question has an answer",
+                vec![claim(), says("q-x"), handed_back("u1")],
+                vec![("u1", waits(&["q-x"], &[]))],
+                vec!["handed back for question q-x (left: none)"],
+            ),
+            (
+                "two questions hold it and one has an answer",
+                vec![
+                    ask_second(),
+                    claim_second(),
+                    claim(),
+                    says("q-x"),
+                    handed_back("u1"),
+                ],
+                vec![("u1", waits(&["q-x", "q-2"], &["q-2"]))],
+                vec!["handed back for questions q-x, q-2 (left: q-2)"],
+            ),
+            (
+                "the orchestrator's claim names it",
+                vec![claimed(on_piece(a_harm(), "u2"), None), handed_back("u2")],
+                vec![("u2", waits(&["q-x"], &["q-x"]))],
+                vec!["handed back for question q-x (left: q-x)"],
+            ),
+            (
+                "a claim holds it but it is not handed back",
+                vec![claim()],
+                vec![],
+                vec![],
+            ),
+            (
+                "it is handed back with no claim",
+                vec![handed_back("u1")],
+                vec![],
+                vec![],
+            ),
+            (
+                "the claim holds another piece",
+                vec![claimed(on_piece(a_harm(), "u2"), None), handed_back("u1")],
+                vec![],
+                vec![],
+            ),
+            (
+                "the claim came after the answer and holds none",
+                vec![says("q-x"), claim(), handed_back("u1")],
+                vec![],
+                vec![],
+            ),
+        ];
+        for (case, later, want, lines) in rows {
+            let log = run_of(later);
+            let got = waiting(&log);
+            let want: BTreeMap<String, Waiting> = (want.into_iter())
+                .map(|(piece, waits)| (piece.to_string(), waits))
+                .collect();
+            assert_eq!(got, want, "{case}");
+            let read: Vec<String> = got.values().map(Waiting::line).collect();
+            assert_eq!(read, lines, "{case}");
+            for (piece, waits) in &got {
+                assert_eq!(holding(&asked(&log), piece), waits.questions, "{case}");
+            }
+            let run = crate::run::current_run(&log).to_vec();
+            let after = [before_the_run(&log), run].concat();
+            assert_eq!(
+                waiting(&after),
+                got,
+                "{case}, its run read after what came before it"
+            );
+        }
+    }
+
+    /// WHAT A READER OF THE RUN ALONE READS BEFORE IT (spec 202): the records of a question, an
+    /// answer or a claim from before the current run, in order, and no other record, nor any of the
+    /// run's own, nor any at all when no run has started.
+    #[test]
+    fn the_records_of_questions_before_the_run_are_those_its_events_are_read_after() {
+        let question = || decided(raising(QUESTION_ID, "wait?", &a_question()), None);
+        let answer = || decided(answering("a-1", QUESTION_ID, "wait"), None);
+        let claim = || claimed(a_harm(), Some("u1/implementer#0"));
+        let plain = || decided(json!({"id": "d-1", "summary": "go on"}), None);
+        let started = |run: &str| ev_value(TYPE_RUN_STARTED, json!({"run": run}));
+        // (the case, the read, the positions of the records read before its run)
+        let rows: Vec<(&str, Vec<Event>, Vec<u64>)> = vec![
+            (
+                "a question, a claim and an answer before the run, beside a plain decision",
+                vec![
+                    question(),
+                    plain(),
+                    started("r0"),
+                    claim(),
+                    answer(),
+                    started("r1"),
+                    plain(),
+                ],
+                vec![1, 4, 5],
+            ),
+            ("no run has started", vec![question(), claim()], vec![]),
+            (
+                "the run asks its own question",
+                vec![plain(), started("r1"), question(), claim()],
+                vec![],
+            ),
+        ];
+        for (case, read, want) in rows {
+            let read: Vec<Event> = (read.into_iter().zip(1..))
+                .map(|(mut event, position)| {
+                    event.position = position;
+                    event
+                })
+                .collect();
+            let got: Vec<u64> = (before_the_run(&read).iter())
+                .map(|event| event.position)
+                .collect();
+            assert_eq!(got, want, "{case}");
+        }
     }
 
     /// WHAT A CLAIM HOLDS, at the moment it is made and after: it holds its piece, an agent's the

@@ -155,7 +155,7 @@ fn serve_test_dash(store: FakeStore) -> std::net::SocketAddr {
                 store.events.lock().unwrap().clone(),
                 store.progress.lock().unwrap().clone(),
                 store.liveness.lock().unwrap().clone(),
-                Box::new(|| None),
+                dash::Questions::none(),
             ))
         },
     )
@@ -187,7 +187,7 @@ fn serve_multi_instance_dash(
                 store.events.lock().unwrap().clone(),
                 store.progress.lock().unwrap().clone(),
                 store.liveness.lock().unwrap().clone(),
-                Box::new(|| None),
+                dash::Questions::none(),
             ))
         },
     )
@@ -947,6 +947,45 @@ fn console_snapshot_base_prefers_the_runs_persisted_base_over_the_served_default
     );
 }
 
+/// THE SNAPSHOT's `asked_before` (spec 202): the records of questions from before the run the
+/// provider's [`dash::Questions`] holds reach a console tab over the real socket in the feed's own
+/// wire shape, a claim's spawn stamp included, so the page's fold reads them before the run's; a
+/// run with none serves an empty list.
+#[test]
+#[serial(dash_console_stream_periphery)]
+fn the_snapshot_carries_the_records_of_questions_from_before_the_run_in_the_feeds_wire_shape() {
+    let at = |mut event: Event, position: u64| {
+        event.position = position;
+        event.recorded_at = SystemTime::UNIX_EPOCH + Duration::from_secs(position * 100);
+        event
+    };
+    let question = at(ev("DecisionMade", r#"{"id":"q-1"}"#), 1);
+    let claim = at(ev("DecisionMade", r#"{"id":"c-1"}"#), 3)
+        .with_meta(rigger::spawn::META_SPAWN, "u/implementer#0");
+    for (case, asked_before, want) in [
+        ("none", vec![], serde_json::json!([])),
+        (
+            "a question and a builder's claim on it",
+            vec![question, claim],
+            serde_json::json!([
+                {"type": "DecisionMade", "data": {"id": "q-1"}, "position": 1, "recorded_at": 100},
+                {"type": "DecisionMade", "data": {"id": "c-1"}, "position": 3, "recorded_at": 300,
+                 "spawn": "u/implementer#0"},
+            ]),
+        ),
+    ] {
+        let addr = serve_dash_with_provider(move |_: Option<&str>| {
+            let questions = dash::Questions {
+                asked_before: asked_before.clone(),
+                ..dash::Questions::none()
+            };
+            Ok((Vec::new(), Vec::new(), HashMap::new(), questions))
+        });
+        let (status, _, v) = get_json(addr, "/api/console/snapshot");
+        assert_eq!((status, &v["asked_before"]), (200, &want), "{case}: {v}");
+    }
+}
+
 /// A live spawn's liveness map arrives PROMPTLY as its own `liveness` frame naming its ages -
 /// on the very first poll after connect (the stream backdates its own cadence clock so a
 /// live agent's staleness is never held back behind a full interval), never folded into an
@@ -1050,7 +1089,7 @@ fn serve_test_dash_over_fixed_events(events: Vec<Event>) -> std::net::SocketAddr
                 events.clone(),
                 Vec::new(),
                 HashMap::new(),
-                Box::new(|| None),
+                dash::Questions::none(),
             ))
         },
     )

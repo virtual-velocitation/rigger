@@ -1895,6 +1895,69 @@ mod dispatch_tests {
         assert_eq!(ticks[0]["position"], 2, "{v:?}");
     }
 
+    /// `fold_reset`'s wire events carry an OPTIONAL `spawn`, the record's spawn stamp, and its
+    /// input an OPTIONAL `asked_before`, the records of questions from before the run (spec 202):
+    /// a builder's claim stamped by its spawn holds that spawn's piece, so a piece handed back
+    /// while the claim holds it reads on the page as handed back for its question, asked in the
+    /// feed or before the run, through every later push and scrub; the same claim unstamped holds
+    /// no piece, nor does one on a question the page is given nowhere, and the piece reads as
+    /// escalated.
+    #[test]
+    fn the_page_reads_a_piece_a_stamped_claim_holds_as_handed_back_for_its_question() {
+        let question = r#"{"type":"DecisionMade","position":1,"data":{"id":"q-1","summary":"wait?",
+            "question":{"spec":"specs/x.md","quote":"holds no work","recommends":"go on",
+            "choices":[{"choice":"wait","leads_to":"the piece stops"},
+                       {"choice":"go on","leads_to":"the piece lands"}]}}}"#;
+        let run = r#"{"type":"RunStarted","data":{"run":"r1"},"position":2},
+            {"type":"UnitStarted","data":{"id":"u"},"position":3}"#;
+        let escalated = r#"{"type":"UnitEscalated","data":{"id":"u"},"position":5}"#;
+        let later = r#"{"type":"DecisionMade","data":{"id":"d-1","summary":"go on"},"position":6}"#;
+        let stamped = r#","spawn":"u/implementer#0""#;
+        let waits = "handed back for question q-1 (left: q-1)";
+        let (waiting, escalated_plainly) = (
+            (format!("u: {waits}"), waits),
+            (
+                "u: escalated (awaiting a human)".to_string(),
+                "escalated after exhausting remediation",
+            ),
+        );
+        // (the case, the feed's head, what is asked before the run, the claim's stamp, how the
+        // piece reads: its blocker line and its dock detail)
+        for (case, head, before, stamp, (blocker, detail)) in [
+            ("asked in the feed", question, "", stamped, waiting.clone()),
+            (
+                "the claim unstamped",
+                question,
+                "",
+                "",
+                escalated_plainly.clone(),
+            ),
+            ("asked before the run", "", question, stamped, waiting),
+            ("given nowhere", "", "", stamped, escalated_plainly),
+        ] {
+            let claim = format!(
+                r#"{{"type":"DecisionMade","position":4{stamp},"data":{{"id":"c-1","claim":
+                {{"question":"q-1","ground":"harm","harm":"every stored row is dropped"}}}}}}"#
+            );
+            let feed = [head, run, claim.as_str(), escalated].join(",");
+            let feed = feed.trim_start_matches(',');
+            let input = format!(r#"{{"events":[{feed}],"asked_before":[{before}]}}"#);
+            let mut s = ConsoleSession::new();
+            let want = (
+                serde_json::json!([blocker]),
+                serde_json::json!([{"kind": "escalated", "unit": "u", "detail": detail}]),
+            );
+            for (op, v) in [
+                ("fold_reset", call(&mut s, "fold_reset", &input)),
+                ("fold_push", call(&mut s, "fold_push", later)),
+                ("fold_at", call(&mut s, "fold_at", r#"{"position":5}"#)),
+            ] {
+                let got = (v["blockers"].clone(), v["dock"].clone());
+                assert_eq!(got, want, "{case}, {op}: {v}");
+            }
+        }
+    }
+
     /// `scrub_track` on a completely fresh session (no `fold_reset` yet) answers an empty
     /// track, never an error - mirroring `map_legend`'s "needs nothing loaded" shape rather
     /// than the map ops' "call the loader first" error contract, since an empty event log

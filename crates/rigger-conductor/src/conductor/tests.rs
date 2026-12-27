@@ -17082,6 +17082,18 @@ fn run_review_rounds_emitting(
     verdicts: &[(String, &str)],
     emits: HashMap<String, Vec<(String, Value)>>,
 ) -> (RunState, Vec<Event>, Stub) {
+    let (_repo, rs, events, driver) =
+        run_review_rounds_under(&per_unit_panel_cfg(None), verdicts, emits);
+    (rs, events, driver)
+}
+
+/// [`run_review_rounds_emitting`] under `cfg`, a [`per_unit_panel_cfg`]: the repository it ran in
+/// with the rest.
+fn run_review_rounds_under(
+    cfg: &Config,
+    verdicts: &[(String, &str)],
+    emits: HashMap<String, Vec<(String, Value)>>,
+) -> (tempfile::TempDir, RunState, Vec<Event>, Stub) {
     let repo = temp_git_project_with_commit();
     let driver = Stub {
         output: "reviewed the diff".into(),
@@ -17107,11 +17119,11 @@ fn run_review_rounds_emitting(
         repo: repo.path().to_str().unwrap().to_string(),
         ..stub_deps(&st, &driver, Vec::new())
     };
-    let rs = run_isolated(&per_unit_panel_cfg(None), &deps).unwrap();
+    let rs = run_isolated(cfg, &deps).unwrap();
     let events = st
         .read_all(0, Direction::Forward, &Filter::default())
         .unwrap();
-    (rs, events, driver)
+    (repo, rs, events, driver)
 }
 
 /// A later review round reviews what changed since the round that sent the unit back,
@@ -18992,9 +19004,9 @@ fn a_later_round_reject_naming_no_required_item_respawns_the_adjudicator() {
 
 /// THE CLAIMS A VERDICT DECIDES ARE SHOWN TO THE ADJUDICATOR THAT GIVES IT (spec 202): given a lens
 /// that claims in each of two rounds, the first round's review run again after a reject that blames
-/// infrastructure, each adjudicator's task ends with the claims that wait for its verdict: the
-/// rerun's with the one the first left undecided, the second round's with that round's alone. No
-/// other reviewer's task names one.
+/// infrastructure and its rerun turning the claim down, each adjudicator's task ends with the
+/// claims that wait for its verdict: the rerun's with the one the first left undecided, the second
+/// round's with that round's alone. No other reviewer's task names one.
 #[test]
 fn each_adjudicator_is_shown_the_claims_that_wait_for_its_verdict() {
     use rigger_domain::questions;
@@ -19021,17 +19033,21 @@ fn each_adjudicator_is_shown_the_claims_that_wait_for_its_verdict() {
         (lens, emits)
     };
     let rerun = *review_retry_window(1).start();
-    let (_, events, driver) = run_review_rounds_emitting(
-        &[
-            (
-                adjudicator_at(0, 0),
-                r#"{"verdict":"reject","cause":"infra-fault","claims_turned_down":["q-1"]}"#,
-            ),
-            (adjudicator_at(0, rerun), REJECT_FEATURE),
-            (adjudicator_at(1, 0), r#"{"verdict":"approve"}"#),
-        ],
-        HashMap::from([claims(0, "q-1"), claims(1, "q-2")]),
-    );
+    // The rerun turns q-1 down, so no claim holds the piece and its next round starts.
+    let mut rerun_rejects = serde_json::from_str::<Value>(REJECT_FEATURE).unwrap();
+    rerun_rejects["claims_turned_down"] = json!(["q-1"]);
+    let rerun_rejects = rerun_rejects.to_string();
+    let verdicts = [
+        (
+            adjudicator_at(0, 0),
+            r#"{"verdict":"reject","cause":"infra-fault","claims_turned_down":["q-1"]}"#,
+        ),
+        (adjudicator_at(0, rerun), &rerun_rejects),
+        (adjudicator_at(1, 0), r#"{"verdict":"approve"}"#),
+    ];
+    let mut emits = verdicts_recorded(&verdicts);
+    emits.extend([claims(0, "q-1"), claims(1, "q-2")]);
+    let (_, events, driver) = run_review_rounds_emitting(&verdicts, emits);
     // What an adjudicator is told once the claim beside the question `id` is recorded.
     let shown = |id: &str| {
         let made = events
@@ -19059,6 +19075,600 @@ fn each_adjudicator_is_shown_the_claims_that_wait_for_its_verdict() {
     );
     assert_eq!(tails("lens"), [None, None, None]);
     assert_eq!(tails("adversary"), [None, None, None]);
+}
+
+/// What the spawn `id` records to ask the question `QUESTION_ID` and claim, under `CLAIM_ID`,
+/// that it holds the spawn's piece by a harm that cannot be undone: first, for a reviewer
+/// (`reviews`), the request whose review's final verdict decides the claim.
+fn claims_its_piece(id: &str, reviews: bool) -> (String, Vec<(String, Value)>) {
+    use crate::test_support::{a_harm, a_question, claiming, raising, CLAIM_ID, QUESTION_ID};
+    let request = spawn::SpawnRequest {
+        id: id.to_string(),
+        verdict_follows: true,
+        ..Default::default()
+    };
+    let request = (spawn::TYPE_SPAWN_REQUESTED, serde_json::to_value(request));
+    let asks = [
+        raising(QUESTION_ID, "wait?", &a_question()),
+        claiming(CLAIM_ID, QUESTION_ID, a_harm()),
+    ];
+    let emits = (reviews.then_some(request).into_iter())
+        .map(|(type_, value)| (type_.to_string(), value.unwrap()))
+        .chain(asks.map(|asked| (contextgraph::TYPE_DECISION_MADE.to_string(), asked)))
+        .collect();
+    (id.to_string(), emits)
+}
+
+/// Each adjudicator of `verdicts` recording its result as the driver does, which the stub does
+/// not, so the claims its review decides read its verdict.
+fn verdicts_recorded(verdicts: &[(String, &str)]) -> HashMap<String, Vec<(String, Value)>> {
+    let recorded = |(id, verdict): &(String, &str)| {
+        let result = serde_json::to_value(spawn::SpawnResult::ok(id, *verdict)).unwrap();
+        (
+            id.clone(),
+            vec![(spawn::TYPE_SPAWN_RESULT.to_string(), result)],
+        )
+    };
+    verdicts.iter().map(recorded).collect()
+}
+
+/// The piece `piece` waiting on `QUESTION_ID`, which is left, when `waits`; nothing waiting
+/// when not.
+fn waiting_on_the_question(
+    piece: &str,
+    waits: bool,
+) -> std::collections::BTreeMap<String, rigger_domain::questions::Waiting> {
+    use crate::test_support::QUESTION_ID;
+    let left = || vec![QUESTION_ID.to_string()];
+    let waiting = rigger_domain::questions::Waiting {
+        questions: left(),
+        left: left(),
+    };
+    (waits.then(|| (piece.to_string(), waiting)).into_iter()).collect()
+}
+
+/// A PIECE A QUESTION HOLDS FINISHES WHAT IS UNDER WAY AND STARTS NOTHING MORE (spec 202): once a
+/// claim holds the piece, the turn or the review under way finishes and nothing more is started on
+/// it - not its test author, its checks, its review, its next attempt's builder nor its landing, an
+/// approve that upholds the claim or says nothing of it included. The piece is handed back charged
+/// nothing for the claim, its work kept on its branch, and reads as waiting for the question. A
+/// reject that finishes counts as it does today, and one on the last attempt hands the piece back
+/// once. An approve that turns the claim down lands the piece.
+#[test]
+fn a_piece_a_question_holds_finishes_what_is_under_way_and_starts_nothing_more() {
+    use crate::test_support::CLAIM_ID;
+    use rigger_domain::questions;
+    let unit = "implement";
+    let id = |role: &str| spawn_id(unit, role, 0);
+    let (builder, author) = (id(ROLE_IMPLEMENTER), id(ROLE_SDET_AUTHOR));
+    let lens = id(&lens_role("lens"));
+    let panel = || {
+        let reviewers = [lens.clone(), id(ROLE_ADVERSARY), adjudicator_at(0, 0)];
+        let mut spawns = [vec![builder.clone()], reviewers.to_vec()].concat();
+        spawns.sort();
+        spawns
+    };
+    let approving = |claims: &str| json!({"verdict": "approve", claims: [CLAIM_ID]}).to_string();
+    // (the case, the bound on its attempts, whether a test author is declared, the spawn that
+    // claims and whether it reviews, the first round's verdict, the spawns made, sorted, the
+    // gate the first attempt's checks ran, the piece's status and attempts, how many times it is
+    // handed back, and whether it waits on the question)
+    type Row<'a> = (
+        &'a str,
+        Option<u32>,
+        bool,
+        (&'a str, bool),
+        Option<String>,
+        Vec<String>,
+        Option<&'a str>,
+        (ledger::Status, u32),
+        usize,
+        bool,
+    );
+    let escalated = (ledger::Status::Escalated, 0);
+    let checked = Some("implement/gate:ok#0");
+    let rows: Vec<Row> = vec![
+        (
+            "the builder claims: no checks start",
+            None,
+            false,
+            (&builder, false),
+            None,
+            vec![builder.clone()],
+            None,
+            escalated,
+            1,
+            true,
+        ),
+        (
+            "the builder claims: its test author is not started",
+            None,
+            true,
+            (&builder, false),
+            None,
+            vec![builder.clone()],
+            None,
+            escalated,
+            1,
+            true,
+        ),
+        (
+            "the test author claims: its checks are not started",
+            None,
+            true,
+            (&author, false),
+            None,
+            {
+                let mut spawns = vec![builder.clone(), author.clone()];
+                spawns.sort();
+                spawns
+            },
+            None,
+            escalated,
+            1,
+            true,
+        ),
+        (
+            "a reviewer claims and the approve upholds it: it does not land",
+            None,
+            false,
+            (&lens, true),
+            Some(approving("claims_upheld")),
+            panel(),
+            checked,
+            escalated,
+            1,
+            true,
+        ),
+        (
+            "a reviewer claims and the approve says nothing of it: it does not land",
+            None,
+            false,
+            (&lens, true),
+            Some(r#"{"verdict":"approve"}"#.to_string()),
+            panel(),
+            checked,
+            escalated,
+            1,
+            true,
+        ),
+        (
+            "a reviewer claims and the reject counts: no next attempt starts",
+            None,
+            false,
+            (&lens, true),
+            Some(REJECT_FEATURE.to_string()),
+            panel(),
+            checked,
+            (ledger::Status::Escalated, 1),
+            1,
+            true,
+        ),
+        (
+            "a reviewer claims and the last attempt's reject counts: handed back once",
+            Some(1),
+            false,
+            (&lens, true),
+            Some(REJECT_FEATURE.to_string()),
+            panel(),
+            checked,
+            (ledger::Status::Escalated, 1),
+            1,
+            true,
+        ),
+        (
+            "a reviewer claims and the approve turns it down: it lands",
+            None,
+            false,
+            (&lens, true),
+            Some(approving("claims_turned_down")),
+            panel(),
+            checked,
+            (ledger::Status::Integrated, 0),
+            0,
+            false,
+        ),
+    ];
+    for (name, bound, tests, claimant, verdict, spawns, gate, status, handed, waits) in rows {
+        let mut cfg = per_unit_panel_cfg(bound);
+        if tests {
+            declare_test_author(&mut cfg, ROLE_SDET_AUTHOR);
+        }
+        let verdicts: Vec<(String, &str)> = (verdict.iter())
+            .map(|verdict| (adjudicator_at(0, 0), verdict.as_str()))
+            .collect();
+        let mut emits = verdicts_recorded(&verdicts);
+        emits.extend([claims_its_piece(claimant.0, claimant.1)]);
+        let (repo, rs, events, driver) = run_review_rounds_under(&cfg, &verdicts, emits);
+        let mut spawned = driver.spawn_ids();
+        spawned.sort();
+        assert_eq!(spawned, spawns, "{name}: the spawns made");
+        assert_eq!(
+            unit_gate_verdict_keys(&events, unit)
+                .first()
+                .map(String::as_str),
+            gate,
+            "{name}: the first gate the checks ran"
+        );
+        let piece = &rs.units[unit];
+        assert_eq!((piece.status, piece.attempts), status, "{name}");
+        assert_eq!(
+            count_of_type(&events, ledger::TYPE_UNIT_ESCALATED),
+            handed,
+            "{name}: times handed back"
+        );
+        assert_eq!(
+            questions::waiting(&events),
+            waiting_on_the_question(unit, waits),
+            "{name}: what waits"
+        );
+        assert_eq!(
+            payloads_of_type(&events, contextgraph::TYPE_LESSON_LEARNED),
+            Vec::<Value>::new(),
+            "{name}: no lesson reads the piece as out of attempts"
+        );
+        let repo = repo.path().to_str().unwrap();
+        let kept = match waits {
+            true => unit_branch(unit),
+            false => branch_of(repo).expect("the run lands on a branch"),
+        };
+        assert_eq!(
+            git_out(repo, &["ls-tree", "--name-only", &kept, "feature.rs"]),
+            "feature.rs",
+            "{name}: the builder's work is on {kept}"
+        );
+    }
+}
+
+/// WHAT NEEDS A WAITING PIECE WAITS WITH IT, AND EVERY OTHER PIECE GOES ON (spec 202): the builder
+/// of `implement` claims that a question holds it, so it is handed back waiting; `d`, which needs
+/// it, is never started, and `o`, which does not, is built, reviewed and lands.
+#[test]
+fn what_needs_a_waiting_piece_waits_with_it_and_every_other_piece_goes_on() {
+    use rigger_domain::questions;
+    let mut cfg = per_unit_panel_cfg(None);
+    for (name, needs) in [("d", vec!["implement".to_string()]), ("o", Vec::new())] {
+        let stage = Stage {
+            name: name.into(),
+            agent: "worker".into(),
+            needs,
+            gates: vec!["ok".into()],
+            on_pass: "merge".into(),
+            ..Default::default()
+        };
+        cfg.workflow.stages.insert(name.into(), stage);
+    }
+    let builder = spawn_id("implement", ROLE_IMPLEMENTER, 0);
+    let approve = (
+        spawn_id("o", ROLE_ADJUDICATOR, 0),
+        r#"{"verdict":"approve"}"#,
+    );
+    let repo = temp_git_project_with_commit();
+    let driver = Stub {
+        output: "reviewed the diff".into(),
+        emits_by_spawn_id: HashMap::from([claims_its_piece(&builder, false)]),
+        output_by_spawn_id: HashMap::from([(approve.0, approve.1.to_string())]),
+        write_files_by_spawn_id: (["implement", "o", "d"].into_iter())
+            .map(|unit| {
+                (
+                    spawn_id(unit, ROLE_IMPLEMENTER, 0),
+                    vec![format!("{unit}.rs")],
+                )
+            })
+            .collect(),
+        ..Stub::new()
+    };
+    let st = Store::open(":memory:").unwrap();
+    let deps = Deps {
+        run_branch: branch_of(repo.path().to_str().unwrap()),
+        repo: repo.path().to_str().unwrap().to_string(),
+        ..stub_deps(&st, &driver, Vec::new())
+    };
+    let rs = run_isolated(&cfg, &deps).unwrap();
+    let events = st
+        .read_all(0, Direction::Forward, &Filter::default())
+        .unwrap();
+    let statuses: Vec<(&str, ledger::Status)> = (rs.units.values())
+        .map(|unit| (unit.id.as_str(), unit.status))
+        .collect();
+    assert_eq!(
+        statuses,
+        [
+            ("implement", ledger::Status::Escalated),
+            ("o", ledger::Status::Integrated),
+        ],
+        "d, which needs the waiting piece, is never started"
+    );
+    let mut spawned = driver.spawn_ids();
+    spawned.sort();
+    let o = |role: &str| spawn_id("o", role, 0);
+    let mut expected = vec![
+        builder,
+        o(ROLE_IMPLEMENTER),
+        o(&lens_role("lens")),
+        o(ROLE_ADVERSARY),
+        o(ROLE_ADJUDICATOR),
+    ];
+    expected.sort();
+    assert_eq!(spawned, expected);
+    assert_eq!(
+        questions::waiting(&events),
+        waiting_on_the_question("implement", true)
+    );
+}
+
+/// WHAT IS UNDER WAY ACROSS A STOPPED RUN FINISHES WHEN IT GOES ON (spec 202): a prior window of
+/// the run left unit `s` claimed for a question. Going on, the run finishes the builder's turn or
+/// the review the log records as started, the review through to its final verdict, and starts
+/// neither when the log does not; either way the piece is then handed back, its approve landing
+/// nothing, an approve the prior window recorded included.
+#[test]
+fn what_a_stopped_run_had_under_way_on_a_claimed_piece_finishes_when_it_goes_on() {
+    use crate::test_support::{a_harm, a_question, claiming, on_piece, raising};
+    use crate::test_support::{CLAIM_ID, QUESTION_ID};
+    use rigger_domain::questions;
+    let builder = spawn_id("s", ROLE_IMPLEMENTER, 0);
+    let decided = |payload: Value| {
+        Event::new(
+            contextgraph::TYPE_DECISION_MADE,
+            serde_json::to_vec(&payload).unwrap(),
+        )
+    };
+    let asked = || decided(raising(QUESTION_ID, "wait?", &a_question()));
+    let builders_claim =
+        || decided(claiming(CLAIM_ID, QUESTION_ID, a_harm())).with_meta(META_SPAWN, &builder);
+    let orchestrators_claim = || decided(claiming(CLAIM_ID, QUESTION_ID, on_piece(a_harm(), "s")));
+    let requested = || {
+        let request = spawn::SpawnRequest {
+            id: builder.clone(),
+            ..Default::default()
+        };
+        Event::new(
+            spawn::TYPE_SPAWN_REQUESTED,
+            serde_json::to_vec(&request).unwrap(),
+        )
+    };
+    let keyed = |key: String, payload: Value, sha: Option<&str>| {
+        let mut e = Event::new(
+            ledger::TYPE_UNIT_STATUS,
+            serde_json::to_vec(&payload).unwrap(),
+        );
+        e.meta.insert(META_REPLAY_KEY.into(), key);
+        e.meta
+            .extend(sha.map(|sha| (META_WORKTREE_SHA.into(), sha.into())));
+        e
+    };
+    let verified = || {
+        keyed(
+            verified_key("s", 0),
+            json!({"id": "s", "status": "verified"}),
+            None,
+        )
+    };
+    let round_started = |tip: &str| {
+        keyed(
+            review_round_start_key("s", 0),
+            json!({"id": "s", "status": STATUS_REVIEW_ROUND_START, "attempt": 0}),
+            Some(tip),
+        )
+    };
+    let reviewers = {
+        let mut ids = vec![
+            spawn_id("s", &lens_role("lens"), 0),
+            spawn_id("s", ROLE_ADJUDICATOR, 0),
+        ];
+        ids.sort();
+        ids
+    };
+    // (the case, the log the prior window left once `s` started, given its branch's tip, and the
+    // spawns the run makes going on, sorted)
+    type Row<'a> = (&'a str, Box<dyn Fn(&str) -> Vec<Event> + 'a>, Vec<String>);
+    let rows: Vec<Row> = vec![
+        (
+            "a review the log records as started finishes to its final verdict",
+            Box::new(|tip| vec![verified(), round_started(tip), asked(), builders_claim()]),
+            reviewers,
+        ),
+        (
+            "a review the log does not record is not started",
+            Box::new(|_| vec![verified(), asked(), builders_claim()]),
+            Vec::new(),
+        ),
+        (
+            "a builder's turn the log records finishes",
+            Box::new(|_| vec![requested(), asked(), builders_claim()]),
+            vec![builder.clone()],
+        ),
+        (
+            "a builder's turn the log does not record is not started",
+            Box::new(|_| vec![asked(), orchestrators_claim()]),
+            Vec::new(),
+        ),
+        (
+            "an approve the log records lands nothing",
+            Box::new(|_| {
+                [
+                    approved_but_unmerged_s(),
+                    vec![asked(), orchestrators_claim()],
+                ]
+                .concat()
+            }),
+            Vec::new(),
+        ),
+    ];
+    for (name, after, spawns) in rows {
+        let repo = temp_git_project_with_commit();
+        let repo_path = repo.path().to_str().unwrap().to_string();
+        commit_on_unit_branch(&repo_path, "s", "feature.rs", "fn feature() {}\n");
+        let tip = trimmed_stdout(&run_git(&repo_path, &["rev-parse", &unit_branch("s")]));
+        let st = Store::open(":memory:").unwrap();
+        let log = [vec![started_on_branch("s")], after(&tip)].concat();
+        seed_events_in_run(&st, &[], &log);
+        let driver = approving_panel_stub(&["lens"]);
+        let deps = Deps {
+            run_branch: branch_of(&repo_path),
+            repo: repo_path.clone(),
+            ..stub_deps(&st, &driver, Vec::new())
+        };
+        let rs = run_isolated(&reviewed_merge_cfg(false), &deps).unwrap();
+        let mut spawned = driver.spawn_ids();
+        spawned.sort();
+        assert_eq!(spawned, spawns, "{name}: the spawns made going on");
+        let piece = &rs.units["s"];
+        assert_eq!(
+            (piece.status, piece.attempts),
+            (ledger::Status::Escalated, 0),
+            "{name}"
+        );
+        let events = st.read_stream(STREAM, 0, Direction::Forward).unwrap();
+        assert_eq!(
+            questions::waiting(&events),
+            waiting_on_the_question("s", true),
+            "{name}: what waits"
+        );
+        assert!(
+            branch_present(&repo_path, &unit_branch("s")),
+            "{name}: its branch is kept"
+        );
+    }
+}
+
+/// A gate runner that, while the gate `at` runs, records `then` on `store`'s run stream, as an
+/// operator acting while the checks run; `at` passes when `passes` and every other gate passes.
+struct RecordsWhileRunning<'a> {
+    store: &'a dyn EventStore,
+    at: &'static str,
+    then: Vec<Event>,
+    passes: bool,
+}
+impl gate::Runner for RecordsWhileRunning<'_> {
+    fn run(
+        &self,
+        g: &Gate,
+        _dir: &str,
+        _target: &str,
+        _gate_scratch: &str,
+        _build_cache_dir: &str,
+        _build_cache_guard: &str,
+        _store_fence: &str,
+        _build_env: &gate::BuildEnv,
+        _budget: &BuildBudget,
+    ) -> Result<gate::GateResult, gate::ProbeFault> {
+        let pass = g.id != self.at || self.passes;
+        if g.id == self.at {
+            (self.store.append(STREAM, ExpectedRevision::Any, &self.then)).unwrap();
+        }
+        Ok(gate::GateResult {
+            pass,
+            evidence: if pass { "PASS" } else { "FAIL" }.into(),
+            ..Default::default()
+        })
+    }
+}
+
+/// A CLAIM RECORDED WHILE A PIECE'S LAST CHECKS RUN STOPS ITS LANDING (spec 202): unit `s` is
+/// approved, and the check its inner loop skipped runs before its landing. A claim on `s`
+/// recorded while that check runs lets the check finish and hands `s` back unlanded, charged
+/// nothing for the claim, its work kept on its branch and waiting for the question; with none,
+/// `s` lands. A check that fails counts as it does today, and when it spends the last attempt
+/// the piece still waits for its question, no lesson reading it as out of attempts.
+#[test]
+fn a_claim_recorded_while_a_pieces_last_checks_run_stops_its_landing() {
+    use crate::test_support::{a_harm, a_question, claiming, on_piece, raising};
+    use crate::test_support::{CLAIM_ID, QUESTION_ID};
+    use rigger_domain::questions;
+    let decided = |payload: Value| {
+        Event::new(
+            contextgraph::TYPE_DECISION_MADE,
+            serde_json::to_vec(&payload).unwrap(),
+        )
+    };
+    let claimed = || {
+        vec![
+            decided(raising(QUESTION_ID, "wait?", &a_question())),
+            decided(claiming(CLAIM_ID, QUESTION_ID, on_piece(a_harm(), "s"))),
+        ]
+    };
+    // (the case, what is recorded while the skipped check runs, whether it passes, the bound on
+    // the piece's attempts, its status and attempts, and whether it waits on the question)
+    let rows = [
+        (
+            "a claim recorded while it runs: handed back",
+            claimed(),
+            true,
+            0,
+            (ledger::Status::Escalated, 0),
+            true,
+        ),
+        (
+            "nothing recorded while it runs: it lands",
+            Vec::new(),
+            true,
+            0,
+            (ledger::Status::Integrated, 0),
+            false,
+        ),
+        (
+            "a claim recorded while it runs and it fails on the last attempt: handed back",
+            claimed(),
+            false,
+            1,
+            (ledger::Status::Escalated, 1),
+            true,
+        ),
+    ];
+    for (name, then, passes, bound, status, waits) in rows {
+        let repo = temp_git_project_with_commit();
+        let repo_path = repo.path().to_str().unwrap().to_string();
+        let (mut cfg, grounder) = near_and_far_gates();
+        cfg.workflow.stages.get_mut("s").unwrap().max_retries = bound;
+        let store = Store::open(":memory:").unwrap();
+        let driver = CacheDriver {
+            contents: vec!["work\n".into()],
+            approve_at: 0,
+        };
+        let runner = RecordsWhileRunning {
+            store: &store,
+            at: "far",
+            then,
+            passes,
+        };
+        let deps = Deps {
+            gates: &runner,
+            run_branch: branch_of(&repo_path),
+            repo: repo_path.clone(),
+            grounder: Some(&grounder),
+            ..stub_deps(&store, &driver, Vec::new())
+        };
+        let rs = run_isolated(&cfg, &deps).unwrap();
+        let piece = &rs.units["s"];
+        assert_eq!((piece.status, piece.attempts), status, "{name}");
+        let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
+        assert_eq!(
+            unit_gate_verdict_keys(&events, "s"),
+            ["s/gate:near#0", "s/gate:far#0"],
+            "{name}: the checks that ran, each to its verdict"
+        );
+        assert_eq!(
+            questions::waiting(&events),
+            waiting_on_the_question("s", waits),
+            "{name}: what waits"
+        );
+        assert_eq!(
+            payloads_of_type(&events, contextgraph::TYPE_LESSON_LEARNED),
+            Vec::<Value>::new(),
+            "{name}: no lesson reads the piece as out of attempts"
+        );
+        let kept = match waits {
+            true => unit_branch("s"),
+            false => branch_of(&repo_path).expect("the run lands on a branch"),
+        };
+        assert_eq!(
+            git_out(&repo_path, &["ls-tree", "--name-only", &kept, "work.rs"]),
+            "work.rs",
+            "{name}: the work is on {kept}"
+        );
+    }
 }
 
 /// The bodies of the lessons recorded about exactly `path`.
@@ -33780,31 +34390,20 @@ fn gate_intersects_radius_runs_unscoped_and_intersecting_gates_only() {
     );
 }
 
-#[test]
-fn blast_radius_narrows_the_inner_loop_and_the_integrate_step_runs_the_full_library() {
-    // spec 12, unit 3 (end-to-end): during the implement/remediate INNER LOOP only the gates
-    // whose `inputs:` intersect the unit's grounded blast radius run; the rest are SKIPPED and
-    // LOGGED (never silent). The INTEGRATE step then runs the EXHAUSTIVE library, so "done" is
-    // asserted against the full suite. Unit `s` grounds onto `src/near.rs`; gate `near`
-    // (`inputs: [src/near.rs]`) intersects and runs inline, while gate `far`
-    // (`inputs: [docs/far.md]`) does NOT - it is skipped inline and run only at integrate.
-    let repo = temp_git_project_with_commit();
-    let repo_path = repo.path().to_str().unwrap().to_string();
-
-    // A canned blast radius for unit `s`, so the intersection is deterministic regardless of
-    // what the implementer's stub actually writes.
+/// Unit `s` (worker, reviewed by `lens` and `judge`, merge on pass), grounded onto `src/near.rs`
+/// by the grounder returned with it, a canned blast radius whatever its implementer writes: its
+/// gate `near` (`inputs: [src/near.rs]`) runs in the inner loop, and `far`
+/// (`inputs: [docs/far.md]`) is skipped there and runs only at the integrate door. The gates'
+/// distinct commands give them distinct content addresses (spec 12, unit 1), so `far` never
+/// content-cache-hits `near`'s green over the identical tree and never runs.
+fn near_and_far_gates() -> (Config, StubGrounder) {
     let grounder = StubGrounder {
         by_query: HashMap::from([("s".to_string(), vec!["src/near.rs".to_string()])]),
     };
-
     let mut cfg = Config::default();
-    cfg.agents.insert("worker".into(), agent("worker"));
-    cfg.agents.insert("lens".into(), agent("lens"));
-    cfg.agents.insert("judge".into(), agent("judge"));
-    // Distinct commands so the two gates have DISTINCT content addresses (spec 12, unit 1):
-    // otherwise `far` would content-cache-hit `near`'s green over the identical tree and
-    // never actually run - the test would not prove the integrate step EXECUTES the gate the
-    // inner loop skipped.
+    for id in ["worker", "lens", "judge"] {
+        cfg.agents.insert(id.into(), agent(id));
+    }
     cfg.workflow.gates.insert(
         "near".into(),
         gate_def_inputs("near-check", &["src/near.rs"]),
@@ -33828,6 +34427,20 @@ fn blast_radius_narrows_the_inner_loop_and_the_integrate_step_runs_the_full_libr
             ..Default::default()
         },
     );
+    (cfg, grounder)
+}
+
+#[test]
+fn blast_radius_narrows_the_inner_loop_and_the_integrate_step_runs_the_full_library() {
+    // spec 12, unit 3 (end-to-end): during the implement/remediate INNER LOOP only the gates
+    // whose `inputs:` intersect the unit's grounded blast radius run; the rest are SKIPPED and
+    // LOGGED (never silent). The INTEGRATE step then runs the EXHAUSTIVE library, so "done" is
+    // asserted against the full suite. Unit `s` grounds onto `src/near.rs`; gate `near`
+    // (`inputs: [src/near.rs]`) intersects and runs inline, while gate `far`
+    // (`inputs: [docs/far.md]`) does NOT - it is skipped inline and run only at integrate.
+    let repo = temp_git_project_with_commit();
+    let repo_path = repo.path().to_str().unwrap().to_string();
+    let (cfg, grounder) = near_and_far_gates();
 
     let store = Store::open(":memory:").unwrap();
     let driver = CacheDriver {
@@ -33950,43 +34563,12 @@ fn a_gate_skipped_inline_but_red_at_the_exhaustive_integrate_door_blocks_the_mer
     // exhaustive integrate door, which is exactly where R6 must catch it.
     let repo = temp_git_project_with_commit();
     let repo_path = repo.path().to_str().unwrap().to_string();
-
-    let grounder = StubGrounder {
-        by_query: HashMap::from([("s".to_string(), vec!["src/near.rs".to_string()])]),
-    };
-
-    let mut cfg = Config::default();
-    cfg.agents.insert("worker".into(), agent("worker"));
-    cfg.agents.insert("lens".into(), agent("lens"));
-    cfg.agents.insert("judge".into(), agent("judge"));
+    let (mut cfg, grounder) = near_and_far_gates();
     // Bound the remediation loop: attempt 0 fails the integrate door and RETRIES, attempt 1
     // fails it again and escalates (`remediate` escalates when attempts >= max), so the unit
     // terminates deterministically without integrating and the integrate door is exercised
     // on a genuine retry.
     cfg.workflow.defaults.max_retries = 2;
-    cfg.workflow.gates.insert(
-        "near".into(),
-        gate_def_inputs("near-check", &["src/near.rs"]),
-    );
-    cfg.workflow
-        .gates
-        .insert("far".into(), gate_def_inputs("far-check", &["docs/far.md"]));
-    cfg.workflow.stages.insert(
-        "s".into(),
-        Stage {
-            name: "s".into(),
-            agent: "worker".into(),
-            coverage: "s".into(),
-            gates: vec!["near".into(), "far".into()],
-            on_pass: "merge".into(),
-            review: crate::config::ReviewPanel {
-                lenses: vec!["lens".into()],
-                adjudicator: "judge".into(),
-                ..Default::default()
-            },
-            ..Default::default()
-        },
-    );
 
     let store = Store::open(":memory:").unwrap();
     let driver = CacheDriver {

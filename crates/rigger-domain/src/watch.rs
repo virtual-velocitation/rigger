@@ -367,7 +367,8 @@ pub enum CiProbe {
 /// status`'s own scope), so a poll costs the run's own events and never the project's history
 /// (spec 101); those two read what the caller folded over the same read of the run stream, the
 /// open obligations (spec 138) and the open questions about the run's spec (spec 201), since each
-/// outlives the run that recorded it. Store integrity is
+/// outlives the run that recorded it, and so does [`Signal::Escalated`] for the pieces handed back
+/// for a question (spec 202), a question asked before the run started included. Store integrity is
 /// therefore judged over the run too: a row a stale writer reissued INTO the run is
 /// reported, while a disorder anywhere else in the log is `rigger validate`'s
 /// whole-store order-signature detector's to report (spec 71), not a poll's.
@@ -457,6 +458,10 @@ pub struct WatchInputs<'a> {
     /// The open questions about the run's spec ([`questions::open_about_run`]), none for a run
     /// with no spec.
     pub questions: &'a [questions::Asked],
+    /// The pieces handed back for a question that holds them ([`questions::waiting`], spec 202),
+    /// folded over the same read of the run stream: [`Signal::Escalated`] names what each waits
+    /// on instead of a human.
+    pub waiting: &'a BTreeMap<String, questions::Waiting>,
 }
 
 #[derive(Deserialize)]
@@ -566,7 +571,8 @@ pub fn detect(inputs: &WatchInputs) -> Vec<Anomaly> {
     let mut out = Vec::new();
 
     // Signal 1: escalated blockers - a gate stopped on a spec defect under its own signal,
-    // its escalation's reason the detail (spec 112, criterion 5).
+    // its escalation's reason the detail (spec 112, criterion 5); a piece handed back for a
+    // question names the questions it waits on (spec 202).
     for (id, u) in &run.units {
         if u.status == ledger::Status::Escalated {
             let (signal, detail) = match u.spec_defect_reason() {
@@ -866,6 +872,7 @@ mod tests {
             obligations: &[],
             obligation_age_bound: None,
             questions: &[],
+            waiting: const { &BTreeMap::new() },
         }
     }
 
@@ -1176,6 +1183,44 @@ mod tests {
         assert!(line.contains("rigger-handle-an-escalation"));
     }
 
+    /// Spec 202: an escalated piece handed back for a question is reported under the escalated
+    /// blockers with the questions it waits on, and those left, as its detail; one no question
+    /// holds, as awaiting a human.
+    #[test]
+    fn an_escalated_piece_handed_back_for_a_question_names_the_questions_it_waits_on() {
+        let events = positioned(vec![
+            ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"u-esc"}"#),
+            ev(ledger::TYPE_UNIT_ESCALATED, r#"{"id":"u-esc"}"#),
+        ]);
+        let waits = questions::Waiting {
+            questions: vec!["q-1".to_string(), "q-2".to_string()],
+            left: vec!["q-2".to_string()],
+        };
+        let rows = [
+            (BTreeMap::new(), "escalated - awaiting a human"),
+            (
+                BTreeMap::from([("u-esc".to_string(), waits)]),
+                "handed back for questions q-1, q-2 (left: q-2)",
+            ),
+        ];
+        for (waiting, detail) in rows {
+            let anomalies = detect(&WatchInputs {
+                waiting: &waiting,
+                ..empty_inputs(&events, &BTreeMap::new())
+            });
+            assert_eq!(
+                anomalies,
+                [Anomaly {
+                    signal: Signal::Escalated,
+                    subject: "u-esc".to_string(),
+                    magnitude: 0,
+                    detail: detail.to_string(),
+                }],
+                "{detail}"
+            );
+        }
+    }
+
     /// Spec 112, criterion 5: a gate stopped on a spec defect is reported under its own signal,
     /// its escalation's reason the detail and the Design's directive the response - never as an
     /// escalated blocker routed to the escalation skill.
@@ -1248,6 +1293,7 @@ mod tests {
             obligations: &[],
             obligation_age_bound: None,
             questions: &[],
+            waiting: &BTreeMap::new(),
         };
         let anomalies = detect(&inputs);
         assert_eq!(anomalies.len(), 1);
@@ -1439,6 +1485,7 @@ mod tests {
             obligations: &[],
             obligation_age_bound: None,
             questions: &[],
+            waiting: &BTreeMap::new(),
         };
         assert!(detect(&inputs).is_empty());
     }
@@ -1513,6 +1560,7 @@ mod tests {
             obligations: &[],
             obligation_age_bound: None,
             questions: &[],
+            waiting: &BTreeMap::new(),
         };
         assert!(detect(&inputs).is_empty());
     }
@@ -1620,6 +1668,7 @@ mod tests {
             obligations: &[],
             obligation_age_bound: None,
             questions: &[],
+            waiting: &BTreeMap::new(),
         };
         assert!(detect(&inputs).is_empty());
     }
@@ -1810,6 +1859,7 @@ mod tests {
             obligations: &[],
             obligation_age_bound: None,
             questions: &[],
+            waiting: &BTreeMap::new(),
         };
         assert!(detect(&inputs).is_empty());
     }
@@ -1850,6 +1900,7 @@ mod tests {
             obligations: &[],
             obligation_age_bound: None,
             questions: &[],
+            waiting: &BTreeMap::new(),
         };
         assert!(
             detect(&inputs).is_empty(),
@@ -1902,6 +1953,7 @@ mod tests {
                 obligations: &[],
                 obligation_age_bound: None,
                 questions: &[],
+                waiting: &BTreeMap::new(),
             };
             assert_eq!(detect(&inputs).len(), 1, "{case}");
         }
@@ -2002,6 +2054,7 @@ mod tests {
             obligations: &[],
             obligation_age_bound: None,
             questions: &[],
+            waiting: &BTreeMap::new(),
         };
         let anomalies = detect(&inputs);
         assert_eq!(anomalies.len(), 1);
@@ -2039,6 +2092,7 @@ mod tests {
             obligations: &[],
             obligation_age_bound: None,
             questions: &[],
+            waiting: &BTreeMap::new(),
         };
         assert!(detect(&inputs).is_empty());
     }
@@ -2368,6 +2422,7 @@ mod tests {
             obligations: &[],
             obligation_age_bound: None,
             questions: &[],
+            waiting: &BTreeMap::new(),
         };
         let anomalies = detect(&inputs);
         let signals: Vec<Signal> = anomalies.iter().map(|a| a.signal).collect();

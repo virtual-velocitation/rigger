@@ -180,7 +180,7 @@ fn run_tree_spine_crosses_the_http_state_boundary() {
             events.clone(),
             progress.clone(),
             liveness.clone(),
-            Box::new(|| None),
+            dash::Questions::none(),
         ))
     };
 

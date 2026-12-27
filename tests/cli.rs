@@ -8117,9 +8117,10 @@ impl DrivenSolo {
 }
 
 /// Drive [`DrivenSolo`] under `max_retries`, with the question
-/// [`QUESTION_ID`](common::fixtures::QUESTION_ID) asked before it starts: its first implementer
-/// writes `work.rs`, each spawn `arms` names (each `    <spawn>) ... ;;`) answers as it says, and
-/// any other spawn fails. Every spawn appends its id to `spawns` in the fake's directory.
+/// [`QUESTION_ID`](common::fixtures::QUESTION_ID) asked before it starts: each spawn `arms` names
+/// (each `    <spawn>) ... ;;`) answers as it says, its first implementer otherwise writes
+/// [`WORK`] to `work.rs`, and any other spawn fails. Every spawn appends its id to `spawns` in the
+/// fake's directory.
 #[cfg(unix)]
 fn drive_a_reviewed_solo_unit(max_retries: u32, arms: &str) -> DrivenSolo {
     use common::cli::{emit_decision, write_scaffold};
@@ -8144,12 +8145,12 @@ stages:
         r#"  *)
     printf '%s\n' "$RIGGER_SPAWN" >> "$here/spawns"
     case "$RIGGER_SPAWN" in
-    solo/implementer#0) echo "pub fn work() {{}}" > work.rs; echo '{done}' ;;
-{arms}    *) exit 1 ;;
+{arms}    solo/implementer#0) {WRITES_WORK} ;;
+    *) exit 1 ;;
     esac
     ;;
 "#,
-        done = common::cli::handed_over("done"),
+        WRITES_WORK = writes_work(),
     );
     let project = temp_git_project_with_commit();
     let root = project.path();
@@ -8175,17 +8176,30 @@ stages:
     }
 }
 
-/// The arm of [`drive_a_reviewed_solo_unit`] for the reviewer spawn `spawn` that records each of
-/// `claims` through `rigger emit`, appending the last line it is told of each to `told`.
+/// What the first implementer of [`drive_a_reviewed_solo_unit`] writes to `work.rs`.
 #[cfg(unix)]
-fn claiming_arm(spawn: &str, claims: &[serde_json::Value]) -> String {
+const WORK: &str = "pub fn work() {}";
+
+/// The shell that writes [`WORK`] to `work.rs` and hands the turn over.
+#[cfg(unix)]
+fn writes_work() -> String {
+    format!(
+        "echo \"{WORK}\" > work.rs; echo '{}'",
+        common::cli::handed_over("done")
+    )
+}
+
+/// The arm of [`drive_a_reviewed_solo_unit`] for the spawn `spawn` that records each of `claims`
+/// through `rigger emit`, appending the last line it is told of each to `told`, then runs `then`.
+#[cfg(unix)]
+fn claiming_arm(spawn: &str, claims: &[serde_json::Value], then: &str) -> String {
     let claims: Vec<String> = claims.iter().map(|claim| format!("'{claim}'")).collect();
     format!(
         r#"    {spawn})
         for claim in {claims}; do
             '{bin}' emit --spawn "$RIGGER_SPAWN" DecisionMade "$claim" 2>&1 | tail -n 1 >> "$here/told"
         done
-        echo reviewed ;;
+        {then} ;;
 "#,
         claims = claims.join(" "),
         bin = common::rigger_bin().display(),
@@ -8235,7 +8249,7 @@ fn a_reviewers_claims_are_decided_by_the_verdict_the_rerun_of_its_review_after_a
     verdict["claims_upheld"] = serde_json::json!(["c-up"]);
     verdict["claims_turned_down"] = serde_json::json!(["c-down"]);
     let arms = [
-        claiming_arm("solo/lens:lens#0", &claims),
+        claiming_arm("solo/lens:lens#0", &claims, "echo reviewed"),
         "    solo/lens:lens#0~retry3) echo reviewed ;;\n".to_string(),
         shown_arm("solo/adjudicator#0~retry3", &verdict.to_string()),
     ];
@@ -8326,7 +8340,7 @@ fn a_claim_the_final_verdict_turns_down_holds_nothing_and_its_piece_lands() {
     ];
     for (case, lens, judge, others, expected) in cases {
         let arms = [
-            claiming_arm(lens, &claim),
+            claiming_arm(lens, &claim, "echo reviewed"),
             shown_arm(judge, approve),
             others,
         ];
@@ -8354,6 +8368,176 @@ fn a_claim_the_final_verdict_turns_down_holds_nothing_and_its_piece_lands() {
             "for solo by lens:lens",
             says,
         ));
+    }
+}
+
+/// A PIECE A QUESTION HOLDS WAITS FOR IT (spec 202): given a unit claimed for the question q-x,
+/// whether its builder claims while it builds or its lens claims and the final verdict approves
+/// upholding the claim, approves saying nothing of it, or rejects the work with an attempt left or
+/// on its last, then once what is under way finishes nothing more is started on it and nothing
+/// lands, its work stays on its branch, the run's end and `rigger status` read it as handed back for
+/// its question with the questions left and never as out of attempts, the claim charges no
+/// attempt, resuming it by hand is refused naming the questions left and grants nothing, and a
+/// second start takes up the same run, starts nothing and leaves it waiting.
+#[cfg(unix)]
+#[test]
+fn a_piece_a_question_holds_is_handed_back_for_it_and_waits_with_its_work_kept() {
+    use common::cli::{run_payloads, run_rigger};
+    use common::fixtures::{a_harm, claiming, QUESTION_ID};
+    use rigger::contextgraph::TYPE_LESSON_LEARNED;
+    use rigger::ledger::{TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
+    let claim = [claiming("c-up", QUESTION_ID, a_harm())];
+    let lens_claims = claiming_arm("solo/lens:lens#0", &claim, "echo reviewed");
+    let judged = |verdict: &str| {
+        [
+            lens_claims.as_str(),
+            &shown_arm("solo/adjudicator#0", verdict),
+        ]
+        .concat()
+    };
+    let mut reject: serde_json::Value = serde_json::from_str(REQUIRED_REJECT).unwrap();
+    reject["claims_upheld"] = serde_json::json!(["c-up"]);
+    let reject = reject.to_string();
+    let reviewed = [
+        "solo/implementer#0",
+        "solo/lens:lens#0",
+        "solo/adjudicator#0",
+    ];
+    // (case, max_retries, the arms, every spawn of the run in order, the attempts charged)
+    let cases = [
+        (
+            "its builder claims while it builds",
+            2,
+            claiming_arm("solo/implementer#0", &claim, &writes_work()),
+            &reviewed[..1],
+            0,
+        ),
+        (
+            "the final verdict approves and upholds the claim",
+            2,
+            judged(r#"{"verdict":"approve","claims_upheld":["c-up"]}"#),
+            &reviewed[..],
+            0,
+        ),
+        (
+            "the final verdict approves and says nothing of the claim",
+            2,
+            judged(r#"{"verdict":"approve"}"#),
+            &reviewed[..],
+            0,
+        ),
+        (
+            "the final verdict rejects the work with an attempt left",
+            2,
+            judged(&reject),
+            &reviewed[..],
+            1,
+        ),
+        (
+            "the final verdict rejects the work on its last attempt",
+            1,
+            judged(&reject),
+            &reviewed[..],
+            1,
+        ),
+    ];
+    let line = "handed back for question q-x (left: q-x)";
+    let waits = format!("  solo: {line}");
+    // The lines of `text` that start with `prefix`.
+    let shown = |text: &str, prefix: &str| -> Vec<String> {
+        let lines = text.lines().filter(|shown| shown.starts_with(prefix));
+        lines.map(str::to_string).collect()
+    };
+    // How the run that printed `out` shows the piece as it ends, and how it ended.
+    let ended = |out: &str| -> (Vec<String>, Vec<String>) {
+        let how = how_the_run_ended(out).into_iter().map(str::to_string);
+        (shown(out, "  solo "), how.collect())
+    };
+    let ended_waiting = || {
+        (
+            vec![format!("  {:<20} {line}", "solo")],
+            vec!["incomplete: not every unit integrated".to_string()],
+        )
+    };
+    for (case, max_retries, arms, spawns, charged) in cases {
+        let run = drive_a_reviewed_solo_unit(max_retries, &arms);
+        let root = run.project.path();
+        let output = format!("{case}: {}", run.output);
+        assert_eq!(run.spawns(), spawns, "{output}");
+        assert_eq!(
+            ended(&run.out),
+            ended_waiting(),
+            "the run ends showing the piece handed back for its question; {output}"
+        );
+        assert_eq!(
+            (
+                run_payloads(root, TYPE_UNIT_ESCALATED),
+                run_payloads(root, TYPE_UNIT_INTEGRATED).len(),
+                run_payloads(root, TYPE_UNIT_FAILED).len(),
+                run_payloads(root, TYPE_LESSON_LEARNED),
+            ),
+            (vec![serde_json::json!({"id": "solo"})], 0, charged, vec![]),
+            "handed back, nothing landed, the claim charged nothing and no lesson reads it as out \
+             of attempts; {output}"
+        );
+        assert_eq!(
+            git_answer(root, &["show", "refs/heads/rigger/u/solo:work.rs"]).as_deref(),
+            Some(WORK),
+            "the work is kept on its branch; {output}"
+        );
+        let status = run_rigger_ok(root, &["status"]);
+        assert_eq!(
+            shown(&status, "  solo: "),
+            [waits.as_str(); 2],
+            "{case}: {status}"
+        );
+
+        let (out, err, ok) = run_rigger(root, &["resume-unit", "solo"]);
+        assert_eq!(
+            (ok, err.lines().last()),
+            (
+                false,
+                Some(
+                    "rigger: resume-unit: unit \"solo\" is handed back for question q-x (left: \
+                     q-x) - a piece is not resumed by hand while a question it waits on is left, \
+                     so nothing was granted"
+                )
+            ),
+            "{case}: {out}"
+        );
+        assert_eq!(
+            run_payloads(root, rigger::ledger::TYPE_UNIT_RESUMED),
+            Vec::<serde_json::Value>::new(),
+            "{case}: the refusal grants nothing"
+        );
+
+        let run_ids = || -> Vec<serde_json::Value> {
+            let started = run_payloads(root, rigger::run::TYPE_RUN_STARTED);
+            started.into_iter().map(|run| run["run"].clone()).collect()
+        };
+        let before = run_ids();
+        let scratch = tempfile::tempdir().unwrap();
+        let arm =
+            "  *)\n    printf '%s\\n' \"$RIGGER_SPAWN\" >> \"$here/spawns\"\n    exit 1\n    ;;\n";
+        let release = releasing_holds(root, 1, |_| true);
+        let (out, err, _, fake) = run_on_arms_beside(root, &["run"], scratch.path(), arm, release);
+        let again = format!("{case}: stderr:\n{err}\nstdout:\n{out}");
+        assert_eq!(
+            (
+                run_ids(),
+                fake.path().join("bin/spawns").exists(),
+                ended(&out),
+            ),
+            (before, false, ended_waiting()),
+            "the second start takes up the same run, starts nothing and ends showing the piece \
+             still waiting; {again}"
+        );
+        let status = run_rigger_ok(root, &["status"]);
+        assert_eq!(
+            shown(&status, "  solo: "),
+            [waits.as_str(); 2],
+            "{again}\n{status}"
+        );
     }
 }
 

@@ -3835,7 +3835,8 @@ fn ci_probe_from_check_runs(sha: &str, body: &str) -> watch::CiProbe {
 /// the open question. The open obligations ([`rigger::obligations::open`]) fold over the whole read
 /// at the poll's `now`, against the age bound [`workflow_defaults`] reads (none over an unreadable
 /// workflow), and so do the open questions about the run's spec
-/// ([`rigger::questions::open_about_run`]), against no bound.
+/// ([`rigger::questions::open_about_run`]), against no bound, and the pieces handed back for a
+/// question ([`rigger::questions::waiting`]).
 /// Its one take of the step lock reads the driver's record left in the lock and stats the
 /// relaunched driver's output file ([`relaunch::relaunched_driver_output`]) before it drops.
 fn watch_poll_over(
@@ -4056,6 +4057,7 @@ fn watch_poll_over(
         obligations: &obligations,
         obligation_age_bound,
         questions: &questions,
+        waiting: &rigger::questions::waiting(&read),
     };
     Ok(watch::detect(&inputs))
 }

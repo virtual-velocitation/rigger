@@ -2422,7 +2422,10 @@ mod tests {
             ),
             (
                 "rigger-handle-an-escalation",
-                &["escalated (awaiting a human)"],
+                &[
+                    "escalated (awaiting a human)",
+                    "handed back for question <ids> (left: <ids>)",
+                ],
             ),
         ];
         let registry = skill_registry();
