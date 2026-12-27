@@ -8081,6 +8081,8 @@ struct DrivenSolo {
     project: tempfile::TempDir,
     /// What the run printed, for an assertion to show.
     output: String,
+    /// Its stdout.
+    out: String,
     /// The fake host's directory, holding what its arms left.
     fake: tempfile::TempDir,
 }
@@ -8168,6 +8170,7 @@ stages:
     DrivenSolo {
         project,
         output,
+        out,
         fake,
     }
 }
@@ -8266,6 +8269,92 @@ fn a_reviewers_claims_are_decided_by_the_verdict_the_rerun_of_its_review_after_a
         claimed_text(run.project.path(), id, "for solo by lens:lens", &says)
     });
     run.owes_the_question_saying(&said.concat());
+}
+
+/// A CLAIM THE FINAL VERDICT TURNS DOWN HOLDS NOTHING (spec 202): given a unit whose lens claims that
+/// a question holds it, when the adjudicator whose verdict is final approves the work and turns the
+/// claim down, whether it is the first of its review or the one asked again after a later round's
+/// reject named no REQUIRED item, then that adjudicator was shown the claim, the unit lands as if
+/// nobody had claimed, and the question says the verdict turned the claim down, not that the piece
+/// landed.
+#[cfg(unix)]
+#[test]
+fn a_claim_the_final_verdict_turns_down_holds_nothing_and_its_piece_lands() {
+    use common::cli::{claimed_text, handed_over};
+    use common::fixtures::{a_harm, claiming, QUESTION_ID};
+    let claim = [claiming("c-down", QUESTION_ID, a_harm())];
+    let approve = r#"{"verdict":"approve","claims_turned_down":["c-down"]}"#;
+    // A later round: the first attempt is rejected, and the second's first verdict names no
+    // REQUIRED item, so its adjudicator is asked again.
+    let later_round = format!(
+        r#"    solo/lens:lens#0) echo reviewed ;;
+    solo/adjudicator#0) echo '{REQUIRED_REJECT}' ;;
+    solo/implementer#1) echo "pub fn fix() {{}}" > fix.rs; echo '{done}' ;;
+    solo/adjudicator#1) echo '{{"verdict":"reject"}}' ;;
+"#,
+        done = handed_over("done"),
+    );
+    // (case, the lens that claims, the adjudicator whose verdict is final, the other arms, every
+    // spawn of the run in order)
+    let cases = [
+        (
+            "the first verdict of its review",
+            "solo/lens:lens#0",
+            "solo/adjudicator#0",
+            String::new(),
+            vec![
+                "solo/implementer#0",
+                "solo/lens:lens#0",
+                "solo/adjudicator#0",
+            ],
+        ),
+        (
+            "the verdict its review asks for again",
+            "solo/lens:lens#1",
+            "solo/adjudicator#1~retry1",
+            later_round,
+            vec![
+                "solo/implementer#0",
+                "solo/lens:lens#0",
+                "solo/adjudicator#0",
+                "solo/implementer#1",
+                "solo/lens:lens#1",
+                "solo/adjudicator#1",
+                "solo/adjudicator#1~retry1",
+            ],
+        ),
+    ];
+    for (case, lens, judge, others, expected) in cases {
+        let arms = [
+            claiming_arm(lens, &claim),
+            shown_arm(judge, approve),
+            others,
+        ];
+        let run = drive_a_reviewed_solo_unit(2, &arms.concat());
+        let output = format!("{case}: {}", run.output);
+        assert_eq!(run.spawns(), expected, "{output}");
+        assert_eq!(
+            run.left("told"),
+            "the claim on q-x: whether it holds solo is not yet decided; the final verdict of \
+             the review decides it\n",
+            "{output}"
+        );
+        let shown = r"\n- c-down: q-x asked by no name given at ";
+        assert_eq!(run.left("shown").matches(shown).count(), 1, "{output}");
+        assert_eq!(
+            run.out.lines().nth(2),
+            Some("done: every unit integrated"),
+            "the unit lands as if nobody had claimed; {output}"
+        );
+        let says = "it holds no piece, since the final verdict of the review turned the claim \
+                    down (harm that cannot be undone: every stored row is dropped)";
+        run.owes_the_question_saying(&claimed_text(
+            run.project.path(),
+            "c-down",
+            "for solo by lens:lens",
+            says,
+        ));
+    }
 }
 
 /// Spec 105: given a run that halted past the relaunch bound and left its hold standing, when `rigger
