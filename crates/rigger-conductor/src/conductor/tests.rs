@@ -358,37 +358,37 @@ fn unit_worktree_dir_derives_deterministically_from_scratch_root_and_unit_id() {
     );
 }
 
+/// A `GateVerdict` keyed to a unit's gate RUN - the exact shape `emit_gate_verdict` records
+/// (`{unit}/gate:{gate}#{attempt}` via `gate_key`).
+fn gate_run_verdict(unit: &str, gate: &str, attempt: u32, pass: bool) -> Event {
+    Event::new(
+        contextgraph::TYPE_GATE_VERDICT,
+        serde_json::to_vec(&json!({
+            "gate": gate, "pass": pass, "flaky": false, "evidence": ""
+        }))
+        .unwrap(),
+    )
+    .with_meta(
+        META_REPLAY_KEY,
+        gate_key(GateKey::Verdict, unit, attempt, 0, gate),
+    )
+}
+
 #[test]
 fn recorded_gate_outcome_reads_the_latest_gate_run_verdict_per_unit() {
-    // A `GateVerdict` keyed to a unit's gate RUN - the exact shape `emit_gate_verdict`
-    // records (`{unit}/gate:{gate}#{attempt}` via `gate_key`).
-    fn verdict(unit: &str, gate: &str, attempt: u32, pass: bool) -> Event {
-        Event::new(
-            contextgraph::TYPE_GATE_VERDICT,
-            serde_json::to_vec(&json!({
-                "gate": gate, "pass": pass, "flaky": false, "evidence": ""
-            }))
-            .unwrap(),
-        )
-        .with_meta(
-            META_REPLAY_KEY,
-            gate_key(GateKey::Verdict, unit, attempt, 0, gate),
-        )
-    }
-
     // No recorded gate run yet -> None (the unit's gates have not run).
     assert_eq!(recorded_gate_outcome(&[], "u1"), None);
 
     // A single passing run -> Some(true).
-    let pass = vec![verdict("u1", "test", 0, true)];
+    let pass = vec![gate_run_verdict("u1", "test", 0, true)];
     assert_eq!(recorded_gate_outcome(&pass, "u1"), Some(true));
 
     // The LATEST verdict by log position wins: a red at attempt 0 then a green re-gate at
     // attempt 1 reads `passed`; and the per-unit filter keeps u2's red out of u1's outcome.
     let mixed = vec![
-        verdict("u1", "test", 0, false),
-        verdict("u2", "test", 0, false),
-        verdict("u1", "test", 1, true),
+        gate_run_verdict("u1", "test", 0, false),
+        gate_run_verdict("u2", "test", 0, false),
+        gate_run_verdict("u1", "test", 1, true),
     ];
     assert_eq!(recorded_gate_outcome(&mixed, "u1"), Some(true));
     assert_eq!(recorded_gate_outcome(&mixed, "u2"), Some(false));
@@ -400,11 +400,11 @@ fn recorded_gate_outcome_reads_the_latest_gate_run_verdict_per_unit() {
     // unit's gates FAILED), never the last verdict by log position - which would return the
     // trailing style=true and MASK the test failure.
     let battery = vec![
-        verdict("u1", "fmt", 2, true),
-        verdict("u1", "clippy", 2, true),
-        verdict("u1", "build", 2, true),
-        verdict("u1", "test", 2, false),
-        verdict("u1", "style", 2, true),
+        gate_run_verdict("u1", "fmt", 2, true),
+        gate_run_verdict("u1", "clippy", 2, true),
+        gate_run_verdict("u1", "build", 2, true),
+        gate_run_verdict("u1", "test", 2, false),
+        gate_run_verdict("u1", "style", 2, true),
     ];
     assert_eq!(
         recorded_gate_outcome(&battery, "u1"),
@@ -417,11 +417,11 @@ fn recorded_gate_outcome_reads_the_latest_gate_run_verdict_per_unit() {
     // the recovered unit reads Some(true) - the earlier attempt's red does not carry over.
     let mut recovered = battery.clone();
     recovered.extend([
-        verdict("u1", "fmt", 3, true),
-        verdict("u1", "clippy", 3, true),
-        verdict("u1", "build", 3, true),
-        verdict("u1", "test", 3, true),
-        verdict("u1", "style", 3, true),
+        gate_run_verdict("u1", "fmt", 3, true),
+        gate_run_verdict("u1", "clippy", 3, true),
+        gate_run_verdict("u1", "build", 3, true),
+        gate_run_verdict("u1", "test", 3, true),
+        gate_run_verdict("u1", "style", 3, true),
     ]);
     assert_eq!(
         recorded_gate_outcome(&recovered, "u1"),
@@ -19398,16 +19398,18 @@ fn what_needs_a_waiting_piece_waits_with_it_and_every_other_piece_goes_on() {
 }
 
 /// WHAT IS UNDER WAY ACROSS A STOPPED RUN FINISHES WHEN IT GOES ON (spec 202): a prior window of
-/// the run left unit `s` claimed for a question. Going on, the run finishes the builder's turn or
-/// the review the log records as started, the review through to its final verdict, and starts
-/// neither when the log does not; either way the piece is then handed back, its approve landing
-/// nothing, an approve the prior window recorded included.
+/// the run left unit `s` claimed for a question. Going on, the run finishes the builder's or the
+/// test author's turn, the run of checks or the review the log records as started, the review
+/// through to its final verdict, and starts none of them when the log does not; either way the
+/// piece is then handed back, its approve landing nothing, an approve the prior window recorded
+/// included.
 #[test]
 fn what_a_stopped_run_had_under_way_on_a_claimed_piece_finishes_when_it_goes_on() {
     use crate::test_support::{a_harm, a_question, claiming, on_piece, raising};
     use crate::test_support::{CLAIM_ID, QUESTION_ID};
     use rigger_domain::questions;
     let builder = spawn_id("s", ROLE_IMPLEMENTER, 0);
+    let author = spawn_id("s", ROLE_SDET_AUTHOR, 0);
     let decided = |payload: Value| {
         Event::new(
             contextgraph::TYPE_DECISION_MADE,
@@ -19415,12 +19417,14 @@ fn what_a_stopped_run_had_under_way_on_a_claimed_piece_finishes_when_it_goes_on(
         )
     };
     let asked = || decided(raising(QUESTION_ID, "wait?", &a_question()));
-    let builders_claim =
-        || decided(claiming(CLAIM_ID, QUESTION_ID, a_harm())).with_meta(META_SPAWN, &builder);
+    let claim_by = |spawn: &str| {
+        decided(claiming(CLAIM_ID, QUESTION_ID, a_harm())).with_meta(META_SPAWN, spawn)
+    };
     let orchestrators_claim = || decided(claiming(CLAIM_ID, QUESTION_ID, on_piece(a_harm(), "s")));
-    let requested = || {
+    let green = || unit_event(ledger::TYPE_UNIT_STATUS, "s", ("status", "green"));
+    let requested = |id: &str| {
         let request = spawn::SpawnRequest {
-            id: builder.clone(),
+            id: id.to_string(),
             ..Default::default()
         };
         Event::new(
@@ -19460,29 +19464,59 @@ fn what_a_stopped_run_had_under_way_on_a_claimed_piece_finishes_when_it_goes_on(
         ids.sort();
         ids
     };
-    // (the case, the log the prior window left once `s` started, given its branch's tip, and the
-    // spawns the run makes going on, sorted)
-    type Row<'a> = (&'a str, Box<dyn Fn(&str) -> Vec<Event> + 'a>, Vec<String>);
+    // (the case, the log the prior window left once `s` started, given its branch's tip, the
+    // spawns the run makes going on, sorted, and whether its checks finish going on)
+    type Row<'a> = (
+        &'a str,
+        Box<dyn Fn(&str) -> Vec<Event> + 'a>,
+        Vec<String>,
+        bool,
+    );
     let rows: Vec<Row> = vec![
         (
             "a review the log records as started finishes to its final verdict",
-            Box::new(|tip| vec![verified(), round_started(tip), asked(), builders_claim()]),
+            Box::new(|tip| vec![verified(), round_started(tip), asked(), claim_by(&builder)]),
             reviewers,
+            false,
         ),
         (
             "a review the log does not record is not started",
-            Box::new(|_| vec![verified(), asked(), builders_claim()]),
+            Box::new(|_| vec![verified(), asked(), claim_by(&builder)]),
             Vec::new(),
+            false,
+        ),
+        (
+            "a run of checks the log records as started finishes",
+            Box::new(|_| {
+                let checked = gate_run_verdict("s", "ok", 0, true);
+                vec![green(), checked, asked(), orchestrators_claim()]
+            }),
+            Vec::new(),
+            true,
+        ),
+        (
+            "a test author's turn the log does not record is not started",
+            Box::new(|_| vec![green(), asked(), orchestrators_claim()]),
+            Vec::new(),
+            false,
+        ),
+        (
+            "a test author's turn the log records finishes",
+            Box::new(|_| vec![green(), requested(&author), asked(), claim_by(&author)]),
+            vec![author.clone()],
+            false,
         ),
         (
             "a builder's turn the log records finishes",
-            Box::new(|_| vec![requested(), asked(), builders_claim()]),
+            Box::new(|_| vec![requested(&builder), asked(), claim_by(&builder)]),
             vec![builder.clone()],
+            false,
         ),
         (
             "a builder's turn the log does not record is not started",
             Box::new(|_| vec![asked(), orchestrators_claim()]),
             Vec::new(),
+            false,
         ),
         (
             "an approve the log records lands nothing",
@@ -19494,9 +19528,12 @@ fn what_a_stopped_run_had_under_way_on_a_claimed_piece_finishes_when_it_goes_on(
                 .concat()
             }),
             Vec::new(),
+            false,
         ),
     ];
-    for (name, after, spawns) in rows {
+    let mut cfg = reviewed_merge_cfg(false);
+    declare_test_author(&mut cfg, ROLE_SDET_AUTHOR);
+    for (name, after, spawns, checks) in rows {
         let repo = temp_git_project_with_commit();
         let repo_path = repo.path().to_str().unwrap().to_string();
         commit_on_unit_branch(&repo_path, "s", "feature.rs", "fn feature() {}\n");
@@ -19504,13 +19541,14 @@ fn what_a_stopped_run_had_under_way_on_a_claimed_piece_finishes_when_it_goes_on(
         let st = Store::open(":memory:").unwrap();
         let log = [vec![started_on_branch("s")], after(&tip)].concat();
         seed_events_in_run(&st, &[], &log);
+        let seeded = st.read_stream(STREAM, 0, Direction::Forward).unwrap().len();
         let driver = approving_panel_stub(&["lens"]);
         let deps = Deps {
             run_branch: branch_of(&repo_path),
             repo: repo_path.clone(),
             ..stub_deps(&st, &driver, Vec::new())
         };
-        let rs = run_isolated(&reviewed_merge_cfg(false), &deps).unwrap();
+        let rs = run_isolated(&cfg, &deps).unwrap();
         let mut spawned = driver.spawn_ids();
         spawned.sort();
         assert_eq!(spawned, spawns, "{name}: the spawns made going on");
@@ -19521,6 +19559,12 @@ fn what_a_stopped_run_had_under_way_on_a_claimed_piece_finishes_when_it_goes_on(
             "{name}"
         );
         let events = st.read_stream(STREAM, 0, Direction::Forward).unwrap();
+        let verified_key = verified_key("s", 0);
+        assert_eq!(
+            (events[seeded..].iter()).any(|e| e.meta.get(META_REPLAY_KEY) == Some(&verified_key)),
+            checks,
+            "{name}: whether its checks finish going on"
+        );
         assert_eq!(
             questions::waiting(&events),
             waiting_on_the_question("s", true),
