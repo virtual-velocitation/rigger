@@ -1750,8 +1750,8 @@ struct SpecCandidate {
 /// the first keep of a refused lane git could not make ([`RunCtx::lane_refused`]): the group
 /// races on, and holds the run on it only when no lane wins.
 ///
-/// What the group's hand-back says of its lanes that the log does not is gathered here too
-/// ([`LostLanes::handed_back`]): `unjudged`, the lanes still in the running that built nothing
+/// What the record a group ends by says of its lanes that the log does not is gathered here too
+/// ([`LostLanes::still_running`], [`LostLanes::handed_back`]): `unjudged`, the lanes still in the running that built nothing
 /// to judge, not started or their work refused by git, and `refusals`, git's words for each lane
 /// lost on such a refusal, by the lane's branch.
 #[derive(Default)]
@@ -1765,8 +1765,8 @@ struct LostLanes {
     refusals: BTreeMap<String, String>,
 }
 
-/// The field of a group's hand-back naming its lanes still in the running
-/// ([`LostLanes::handed_back`]).
+/// The field naming a group's lanes still in the running ([`LostLanes::still_running`]) on the
+/// record that says how the group stood as it ended ([`last_stood`]).
 const GROUP_RUNNING: &str = "running";
 
 /// The field of a group's hand-back giving git's words for each lane lost on its refusal, by the
@@ -1843,16 +1843,24 @@ impl LostLanes {
 
     /// The record that hands `unit` back, its lanes lost or stopped for a question, naming where the
     /// work git refused is `kept` ([`handed_back`](wait::handed_back)) and what the log does not say
-    /// of its lanes: which are still in the running ([`GROUP_RUNNING`]), and what git said to each one
-    /// lost on its refusal ([`GROUP_REFUSED`], by the lane's branch). An answer brings the unit back by them (spec
-    /// 202), one to a question asked only once the unit was handed back included.
-    fn handed_back(&self, unit: &str, kept: &[ledger::Kept]) -> Value {
+    /// of its lanes: which are still in the running, `from` the one it stops at on
+    /// ([`GROUP_RUNNING`]), and what git said to each one lost on its refusal ([`GROUP_REFUSED`], by
+    /// the lane's branch). An answer brings the unit back by them (spec 202), one to a question asked
+    /// only once the unit was handed back included.
+    fn handed_back(&self, unit: &str, kept: &[ledger::Kept], from: &[SpecCandidate]) -> Value {
         let mut body = wait::handed_back(unit, kept);
-        let mut running = self.unjudged.clone();
-        running.sort_unstable();
-        body[GROUP_RUNNING] = json!(running);
+        body[GROUP_RUNNING] = json!(self.still_running(from));
         body[GROUP_REFUSED] = json!(self.refusals);
         body
+    }
+
+    /// The lanes still in the running as the group ends, in order: `from` the candidate it ends at
+    /// on, and those that built nothing to judge (`unjudged`).
+    fn still_running(&self, from: &[SpecCandidate]) -> Vec<u32> {
+        let from = from.iter().map(|candidate| candidate.lane);
+        let mut running: Vec<u32> = from.chain(self.unjudged.iter().copied()).collect();
+        running.sort_unstable();
+        running
     }
 
     /// Why a group of `width` lanes with no winner escalated, one line: the gathered failure's
@@ -2019,20 +2027,44 @@ fn free_lanes(events: &[Event], unit: &str) -> std::ops::Range<u32> {
 }
 
 /// The lanes a speculation group of `unit`, `width` wide, drives, in order, read from the run slice
-/// `events` at the group's start. One an answer set going drives those its hand-back says were
-/// still in the running ([`GROUP_RUNNING`], [`LostLanes::handed_back`]), the whole group when none was
-/// (spec 202); every other drives them all.
+/// `events` at the group's start. One an answer set going drives those still in the running as the
+/// group before it ended ([`GROUP_RUNNING`], [`last_stood`]), the lane that won and was never merged
+/// among them, the whole group when none was (spec 202); every other drives them all.
 fn speculation_lanes(events: &[Event], unit: &str, width: u32) -> Vec<u32> {
     let answered = re_entry_boundary(events, unit)
         .filter(|boundary| answer_gave(&events[*boundary], unit).is_some());
     let running: Vec<u32> = answered
-        .and_then(|boundary| latest_escalation(&events[..boundary], unit)?.decode::<Value>())
+        .and_then(|boundary| last_stood(&events[..boundary], unit)?.decode::<Value>())
         .and_then(|body| serde_json::from_value(body[GROUP_RUNNING].clone()).ok())
         .unwrap_or_default();
     match running.is_empty() {
         true => (0..width).collect(),
         false => running,
     }
+}
+
+/// The record in the run slice `events` that says how the speculation group of `unit` stood as it
+/// last ended (spec 202), its lanes still in the running named ([`GROUP_RUNNING`]): the later of the
+/// `UnitEscalated` that hands a group back or gives it up and the one by which a group settles on a
+/// winner ([`settles_group`]), which a stage that does not merge ends by. `None` when no group built
+/// it. A record of the unit's that no group wrote is no word on one: a run stopped once its group
+/// had settled goes on with the winner alone, and ends or hands back the unit as any single lane.
+fn last_stood<'a>(events: &'a [Event], unit: &str) -> Option<&'a Event> {
+    events.iter().rev().find(|e| {
+        let handed_back = e.type_ == ledger::TYPE_UNIT_ESCALATED
+            && e.meta.contains_key(META_SPEC_GROUP)
+            && e.decode::<Value>().is_some_and(|said| said["id"] == unit);
+        handed_back || settles_group(e, unit)
+    })
+}
+
+/// Whether the event `e` is the first a speculation group of `unit` records of the lane that won
+/// it: that lane's deferred `green` ([`RunCtx::emit_speculation_winner_status`]), keyed at its
+/// attempt. Every other lane's tree and branch go once it is recorded.
+fn settles_group(e: &Event, unit: &str) -> bool {
+    e.type_ == ledger::TYPE_UNIT_STATUS
+        && e.meta.contains_key(META_SPEC_GROUP)
+        && (e.decode::<Value>()).is_some_and(|said| said["id"] == unit && said["status"] == "green")
 }
 
 /// `unit`'s latest `UnitEscalated` in the run slice `events`.
@@ -2048,7 +2080,8 @@ fn latest_escalation<'a>(events: &'a [Event], unit: &str) -> Option<&'a Event> {
 /// group ([`META_SPEC_GROUP`]): a group with no winner deletes every lane branch, the canonical
 /// unit branch among them, and re-enters on fresh lane worktrees, so a resume of it needs no
 /// branch to re-park on. A group handed back for a question that holds its unit keeps its lanes'
-/// branches (spec 202): its answers set it going from them, and no operator's grant resumes it.
+/// branches (spec 202): its answers set it going from them, and no operator's grant resumes it. How
+/// a group last stood, one that ended with a winner included, is [`last_stood`]'s.
 pub fn escalated_as_speculation_group(events: &[Event], unit: &str) -> bool {
     latest_escalation(events, unit).is_some_and(|e| e.meta.contains_key(META_SPEC_GROUP))
 }
@@ -6662,14 +6695,7 @@ impl RunCtx<'_> {
                 // (the verified-but-unmerged checkpoint - the group is terminal here, so no later
                 // lane is in flight), cancel the other candidates, and stop.
                 self.record_lane_breaks(st, entry, &lost)?;
-                self.emit_speculation_winner_status(
-                    st,
-                    attempt,
-                    &group,
-                    &dir,
-                    &candidates[i],
-                    &review,
-                )?;
+                self.emit_speculation_winner_status(st, &group, &candidates[i..], &lost, &review)?;
                 self.cancel_speculation_candidates(st, &group, attempt, &candidates, &lost)?;
                 self.drop_lanes_left_out(st, &lanes);
                 // The refused lanes' keeps go with the group; the unit's own recorded keeps wait
@@ -6727,14 +6753,7 @@ impl RunCtx<'_> {
             // UnitIntegrated (no new event type), then cancel every displaced candidate. An
             // earlier lane whose merge broke post-merge records its failure first.
             self.record_lane_breaks(st, entry, &lost)?;
-            self.emit_speculation_winner_status(
-                st,
-                attempt,
-                &group,
-                &dir,
-                &candidates[i],
-                &review,
-            )?;
+            self.emit_speculation_winner_status(st, &group, &candidates[i..], &lost, &review)?;
             self.emit_meta(
                 ledger::TYPE_UNIT_INTEGRATED,
                 json!({"id": st.name, "commit": integration.commit}),
@@ -6810,7 +6829,7 @@ impl RunCtx<'_> {
             Some(_) => &[],
             None => lost.kept(),
         };
-        let escalated = lost.handed_back(&st.name, kept);
+        let escalated = lost.handed_back(&st.name, kept, &[]);
         if let Some((cause, failure)) = lost.failure() {
             let last = lanes.last().map_or(base, |lane| base + lane);
             let mut meta = vec![(META_SPEC_GROUP, group.as_str())];

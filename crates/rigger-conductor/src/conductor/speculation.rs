@@ -58,11 +58,9 @@ impl RunCtx<'_> {
         mut lost: LostLanes,
     ) -> Result<bool, Error> {
         self.keep_lanes(st, candidates, &mut lost)?;
-        lost.unjudged
-            .extend(candidates[judged..].iter().map(|c| c.lane));
         self.emit_meta(
             ledger::TYPE_UNIT_ESCALATED,
-            lost.handed_back(&st.name, lost.kept()),
+            lost.handed_back(&st.name, lost.kept(), &candidates[judged..]),
             &[(META_SPEC_GROUP, group)],
         )?;
         for wt in lane_trees(candidates, &lost.left) {
@@ -236,7 +234,10 @@ impl RunCtx<'_> {
 
     /// Record a confirmed speculation WINNER's DEFERRED lifecycle statuses (spec 13, unit 3):
     /// `green` + `verified` + (when an adjudicator actually rendered the verdict) `reviewed`,
-    /// each keyed by the winning candidate's `attempt` and tagged with the speculation `group`. These are
+    /// each keyed by the winning candidate's attempt and tagged with the speculation `group`.
+    /// `candidates` are those from the winner on. The `green`, recorded first, names the lanes still
+    /// in the running ([`GROUP_RUNNING`]), those of `candidates` and those `lost` says built nothing
+    /// to judge: an answer brings a unit whose stage never merges back by them (spec 202). These are
     /// DEFERRED from phase A/B - a candidate that never wins emits NONE of them - so a speculating
     /// unit stays folded out of `green`/`verified`/`reviewed` (`resume_phase` == `Fresh`) across
     /// every phase-B parking step until a winner is confirmed. For an integrating unit this is
@@ -248,12 +249,13 @@ impl RunCtx<'_> {
     pub(super) fn emit_speculation_winner_status(
         &self,
         st: &Stage,
-        attempt: u32,
         group: &str,
-        dir: &str,
-        candidate: &SpecCandidate,
+        candidates: &[SpecCandidate],
+        lost: &LostLanes,
         review: &ReviewOutcome,
     ) -> Result<(), Error> {
+        let candidate = &candidates[0];
+        let (attempt, dir) = (candidate.attempt, &candidate.dir);
         let winner_alias = self.agent_model(st, &st.agent, attempt);
         let winner_resolved = candidate.resolved_model.clone();
         let mut green = BTreeMap::new();
@@ -264,7 +266,12 @@ impl RunCtx<'_> {
         self.emit_keyed_meta(
             &green_key(&st.name, attempt),
             ledger::TYPE_UNIT_STATUS,
-            json!({"id": st.name, "status": "green", "evidence": green}),
+            json!({
+                "id": st.name,
+                "status": "green",
+                "evidence": green,
+                GROUP_RUNNING: lost.still_running(candidates),
+            }),
             &[
                 (META_MODEL_ALIAS, &winner_alias),
                 (META_MODEL_RESOLVED, &winner_resolved),

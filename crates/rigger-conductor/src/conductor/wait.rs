@@ -118,7 +118,9 @@ pub(super) struct Stood {
 /// followed; `None` for a piece whose attempt followed none. Of a piece handed back as a group, it
 /// is how the lane now at `attempt` stood, by its own records alone: those of each attempt it ran
 /// at, whichever group of the piece that was in, and never the group's one failure, which gathers
-/// every lane's.
+/// every lane's. Of a piece whose group settled on a winner that was never merged, the lane that won
+/// stood as its own records and any the piece made since say, a run that stopped then having gone on
+/// with that lane alone, and every other lane stood with nothing, its tree gone with the group.
 ///
 /// What was left to repair is what its last failure recorded, less what a later step of it passed:
 /// a check, by a later run of that check on its own tree, whose last result stands, so a check that
@@ -138,7 +140,7 @@ pub(super) fn stood(run: &[Event], unit: &str, attempt: u32) -> Result<Option<St
         return Ok(None);
     };
     // A grant after its lanes all crashed starts another group, each lane on a fresh tree.
-    let group = escalated_as_speculation_group(&run[..mark], unit);
+    let group = last_stood(&run[..mark], unit).is_some();
     let another = group && re_entry_boundary(run, unit) != Some(mark);
     if another || run[mark..].iter().any(failed) {
         return Ok(None);
@@ -158,10 +160,28 @@ pub(super) fn stood(run: &[Event], unit: &str, attempt: u32) -> Result<Option<St
     let mut stood = Stood::default();
     let (mut on_merged, mut conflict, mut worked_on) = (false, String::new(), false);
     let mut checked: BTreeMap<String, (bool, String)> = BTreeMap::new();
+    // Whether another lane won the group being read, which ended this one.
+    let mut gone = false;
     for (at, event) in run[..mark].iter().enumerate() {
         if lane.is_some() && re_enters(event, unit) {
             let base = speculation_lane_base(&run[..=at], unit);
             ran_at = lane.map(|lane| base + lane);
+            gone = false;
+        }
+        if gone {
+            continue;
+        }
+        if lane.is_some() && settles_group(event, unit) {
+            gone = !own(ran_at, keyed(event));
+            if gone {
+                stood = Stood::default();
+                (on_merged, worked_on) = (false, false);
+                conflict.clear();
+                checked.clear();
+            }
+            // What the piece records from here on is of the lane that won.
+            ran_at = None;
+            continue;
         }
         match event.type_.as_str() {
             ledger::TYPE_UNIT_FAILED if failed(event) => {
