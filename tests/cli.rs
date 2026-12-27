@@ -25544,7 +25544,7 @@ fn docs_renders_every_registry_skill_including_planning_a_spec() {
     );
     assert!(
         planning.contains("**1. Ground the Goal in evidence.**")
-            && planning.contains("**7. Preflight, then launch.**"),
+            && planning.contains("**7. Preflight, the meeting, then launch.**"),
         "the rendered planning-a-spec skill must carry its authoring recipe; got:\n{planning}"
     );
     // The operator-binary prohibition (spec 68, Design) is stamped on EVERY registry entry

@@ -2354,7 +2354,7 @@ mod tests {
         );
         for step in [
             "**1. Ground the Goal in evidence.**",
-            "**7. Preflight, then launch.**",
+            "**7. Preflight, the meeting, then launch.**",
         ] {
             assert!(out.contains(step), "recipe must carry {step:?}");
         }
@@ -2518,10 +2518,11 @@ mod tests {
         }
     }
 
-    /// Spec 112 (*Relaunch*): the skills route a run stopped on a spec defect through critique,
-    /// then relaunch - `rigger-resume-a-run` says such a run is never adopted by a command naming
-    /// its spec and keeps `--fresh` for a wedged run on an unchanged spec, and the preflight's
-    /// amend step names the critique before the relaunch.
+    /// Spec 112 (*Relaunch*) and spec 205: the skills route a run stopped on a spec defect through
+    /// the spec's meeting and critique, then relaunch - `rigger-resume-a-run` says such a run is
+    /// never adopted by a command naming its spec and keeps `--fresh` for a wedged run on an
+    /// unchanged spec, and the preflight's amend step takes the defect to the meeting and names the
+    /// critique before the relaunch.
     #[test]
     fn the_skills_route_a_run_stopped_on_a_spec_defect_through_critique_then_relaunch() {
         let ctx = sentinel_ctx();
@@ -2529,9 +2530,10 @@ mod tests {
             (
                 "rigger-resume-a-run",
                 "A run its plan-critique gate stopped on a spec defect (its halt opens `amend the \
-                 spec and relaunch`) is never adopted by a command naming its spec: amend the \
-                 spec, critique it with `rigger critique <spec>`, then relaunch on it, which \
-                 begins a new run with no `--fresh`.",
+                 spec and relaunch`) is never adopted by a command naming its spec: take the \
+                 defect to the spec's meeting (the `spec-meeting` skill), amend the spec to what \
+                 it settles, critique it with `rigger critique <spec>`, then relaunch on it, \
+                 which begins a new run with no `--fresh`.",
             ),
             (
                 "rigger-resume-a-run",
@@ -2540,9 +2542,10 @@ mod tests {
             ),
             (
                 "spec-preflight",
-                "1. Amend Design and Global constraints only; a criterion edit orphans the live \
-                 run, and a plan-critique stop is closed by critiquing the amended spec (`rigger \
-                 critique <spec>`), then relaunching on it, which begins a new run.",
+                "1. Take the defect to the spec's meeting (the `spec-meeting` skill) and amend \
+                 Design and Global constraints only, to what it settles; a criterion edit orphans \
+                 the live run, and a plan-critique stop is closed by critiquing the amended spec \
+                 (`rigger critique <spec>`), then relaunching on it, which begins a new run.",
             ),
         ] {
             let wanted = crate::wave::normalize_ws(wanted);
@@ -3018,7 +3021,7 @@ mod tests {
             "\n## Step 1: landing-order simulation\n",
             "\n## Step 2: per-criterion corner walk\n",
             "\n## Step 3: the adversary pass\n",
-            "\n## Step 4: resolve, record, re-run\n",
+            "\n## Step 4: table, settle, record\n",
             "\n## Mid-run amendment\n",
         ] {
             let at = body[from..]
@@ -3168,22 +3171,24 @@ mod tests {
         }
     }
 
-    /// Spec 112, criterion 4: `planning-a-spec`'s step 7 names the `spec-preflight` skill and,
-    /// under a workflow with a critic, `rigger critique <spec>` before launch.
+    /// Spec 112, criterion 4, and spec 205: `planning-a-spec`'s step 7 walks `spec-preflight`,
+    /// holds the spec's meeting with `spec-meeting`, then finishes the preflight with, under a
+    /// workflow with a critic, `rigger critique <spec>` on the settled text before launch.
     #[test]
-    fn planning_a_spec_step_7_runs_spec_preflight_and_the_critique_before_launch() {
+    fn planning_a_spec_step_7_runs_preflight_the_meeting_and_the_critique_before_launch() {
         let skill = skill_body("planning-a-spec", &sentinel_ctx());
         let step = section(
             &skill,
-            "**7. Preflight, then launch.**",
+            "**7. Preflight, the meeting, then launch.**",
             "## Amending mid-run",
         );
         assert!(
             crate::wave::normalize_ws(step).contains(
-                "Run the `spec-preflight` skill and, under a workflow with a critic, `rigger \
-                 critique <spec>` before launch."
+                "Walk `spec-preflight` Steps 1 and 2, hold the spec's meeting with the \
+                 `spec-meeting` skill, then finish `spec-preflight`: under a workflow with a \
+                 critic, `rigger critique <spec>` on the settled text before launch."
             ),
-            "step 7 must name spec-preflight and the critique before launch; got:\n{step}"
+            "step 7 must order preflight, the meeting and the critique before launch; got:\n{step}"
         );
     }
 
