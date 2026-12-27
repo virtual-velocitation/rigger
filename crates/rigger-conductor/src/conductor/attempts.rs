@@ -1,83 +1,78 @@
 use super::*;
 
 impl RunCtx<'_> {
+    /// `unit` as the run's log folds it when it enters its lifecycle in this process
+    /// ([`units`](RunCtx::units)); one the log says nothing of is a fresh unit, at attempt 0.
+    pub(super) fn logged_unit(&self, unit: &str) -> ledger::Unit {
+        let units = self.units.lock().unwrap();
+        units.get(unit).cloned().unwrap_or_default()
+    }
+
+    /// Fold each of `units` again from the run's log, for it to enter its lifecycle again in this
+    /// process as a relaunch would find it.
+    pub(super) fn refold(&self, units: &[String]) -> Result<(), Error> {
+        let mut run = ledger::project(&self.read_current_run()?)?;
+        let folded = units.iter().filter_map(|unit| run.units.remove_entry(unit));
+        self.units.lock().unwrap().extend(folded);
+        Ok(())
+    }
+
     /// The HIGH-WATER attempt `unit` RE-ENTERS its lifecycle at (spec 12, unit 4): the highest
-    /// attempt at which the unit has ANY recorded evidence, reconciled by MAX across every live
-    /// source so it equals what a resume would fold from the log even for a unit whose WHOLE
-    /// lifecycle ran in THIS process. Three sources:
+    /// attempt at which the unit has ANY recorded evidence, so it equals what a resume would fold
+    /// from the log even for a unit whose WHOLE lifecycle ran in THIS process. The later of two:
     ///
-    /// - [`prior_attempts`](RunCtx::prior_attempts): the run-start folded `UnitFailed(attempts:N)`
-    ///   count. Carries a RESUMED unit's accumulated remediation, but is an IMMUTABLE run-start
-    ///   snapshot - it is `0` for a unit that first failed/integrated IN this process.
-    /// - [`compensation_attempts`](RunCtx::compensation_attempts): the LIVE bump the drain
-    ///   recorded, so a second in-run compensation advances past the first.
+    /// - [`ledger::Unit::at_attempt`] of the [`logged_unit`](RunCtx::logged_unit): the attempt the
+    ///   log leaves the unit at as it enters. It is `0` for a unit that first failed or integrated
+    ///   IN this process.
     /// - [`gate_verdict_high_water`](RunCtx::gate_verdict_high_water): the highest attempt at
     ///   which the unit has a LIVE recorded gate verdict in [`gate_verdicts`](RunCtx::gate_verdicts)
     ///   (seeded from the log at run start AND extended as this process runs gates). THIS is the
-    ///   source `prior_attempts` misses in-run: a unit that took >=1 remediation before it
+    ///   source the entry misses in-run: a unit that took >=1 remediation before it
     ///   integrated recorded a green gate verdict at its approving attempt, and the reverse gear
-    ///   must clear THAT attempt - not the compensation count over a stale `0` snapshot.
+    ///   must clear THAT attempt.
     ///
-    /// Taking the max of all three makes an in-run reverse-gear re-entry advance the attempt
+    /// Taking the later makes an in-run reverse-gear re-entry advance the attempt
     /// EXACTLY as a resume's fold would, so [`drain_compensations`](RunCtx::drain_compensations)
-    /// stamps `high-water + 1` and the re-implemented tree gates under a FRESH
+    /// records that attempt as the one condemned and the re-implemented tree gates under a FRESH
     /// `(unit, attempt, gate)` key instead of replaying the condemned pass's verdict via the
     /// content-blind exact-key replay - and repeated compensation accumulates toward the
     /// escalation bound.
     pub(super) fn effective_attempts(&self, unit: &str) -> u32 {
         let gate_high_water = self.gate_verdict_high_water(unit).unwrap_or(0);
-        self.counted_attempts(unit).max(gate_high_water)
+        self.logged_unit(unit).at_attempt.max(gate_high_water)
     }
 
-    /// The attempt `unit`'s own counter stands at in this process: the run-start folded
-    /// [`prior_attempts`](RunCtx::prior_attempts) count, advanced by any compensation this
-    /// process drained ([`compensation_attempts`](RunCtx::compensation_attempts)) - the first
-    /// two of [`effective_attempts`](RunCtx::effective_attempts)'s sources, without its gate
-    /// high-water. A speculation group keys each lane's gates by its LANE, so for a speculating
-    /// unit that high-water counts sibling candidates, never remediation attempts: this is the
-    /// attempt a group re-enters at.
-    pub(super) fn counted_attempts(&self, unit: &str) -> u32 {
-        let prior = self.prior_attempts.get(unit).copied().unwrap_or(0);
-        let bumped = self
-            .compensation_attempts
-            .lock()
-            .unwrap()
-            .get(unit)
-            .copied()
-            .unwrap_or(0);
-        prior.max(bumped)
-    }
-
-    /// The prior failure `unit` re-enters its lifecycle at attempt `attempts` with when
+    /// The prior failure `unit` re-enters its lifecycle at its attempt numbered `attempt` with when
     /// this process never saw that failure (gap 61): the log's latest `UnitFailed`
-    /// specifics when that failure is the one this attempt retries - the attempt count it
-    /// folded is exactly `attempts` - else none. A unit re-entered PAST it (a compensation
-    /// re-entry, which starts one past its high-water attempt) is never handed an earlier
-    /// attempt's failure; its contradiction carries it instead.
-    pub(super) fn logged_prior_failure(&self, unit: &str, attempts: u32) -> PriorFailure {
-        match self.prior_failure.get(unit) {
-            Some(failure) if self.prior_attempts.get(unit) == Some(&attempts) => failure.clone(),
-            _ => PriorFailure::default(),
+    /// specifics when that failure is the one this attempt retries - it left the unit at exactly
+    /// `attempt` - else none. A unit re-entered PAST it is never handed an earlier
+    /// attempt's failure, and a compensation's failure names none: its contradiction carries it
+    /// instead.
+    pub(super) fn logged_prior_failure(&self, unit: &str, attempt: u32) -> PriorFailure {
+        let logged = self.logged_unit(unit);
+        match logged.at_attempt == attempt {
+            true => PriorFailure::logged(&logged),
+            false => PriorFailure::default(),
         }
     }
 
-    /// The trees kept for `unit` that the run's log recorded before this process
+    /// The trees kept for `unit` that the run's log recorded before it entered its lifecycle here
     /// ([`ledger::Unit::keeps`]), which its landing removes ([`worktree::reap_keeps`]). A keep
     /// at the retry bound, or of a unit a question holds, is made only where its unit escalates,
     /// so the log holds every such keep of a unit this process lands.
-    pub(super) fn recorded_keeps(&self, unit: &str) -> &[ledger::Kept] {
-        self.prior_keeps.get(unit).map_or(&[], Vec::as_slice)
+    pub(super) fn recorded_keeps(&self, unit: &str) -> Vec<ledger::Kept> {
+        self.logged_unit(unit).keeps
     }
 
-    /// What `unit` is told on entering its lifecycle at attempt `attempts`, the one reader the
+    /// What `unit` is told on entering its lifecycle at its attempt numbered `attempt`, the one reader the
     /// single-lane path and every speculation lane share: the
     /// [`logged_prior_failure`](RunCtx::logged_prior_failure), then, on a compensation re-entry
     /// (spec 12, unit 4), the recorded contradiction, so a unit a later unit's review proved
     /// wrong, reverted and re-entered fixes that specific defect rather than blindly
     /// restarting. The contradiction is read once at the unit's entry; a later re-review reject
     /// carries its own reason instead.
-    pub(super) fn re_entry_failure(&self, unit: &str, attempts: u32) -> PriorFailure {
-        let mut prior = self.logged_prior_failure(unit, attempts);
+    pub(super) fn re_entry_failure(&self, unit: &str, attempt: u32) -> PriorFailure {
+        let mut prior = self.logged_prior_failure(unit, attempt);
         if let Some(reason) = self
             .compensation_feedback
             .lock()
@@ -97,29 +92,28 @@ impl RunCtx<'_> {
     /// `defaults.max_retries`, else `safety::MAX_RETRIES` (3) - the same unset-means-inherit
     /// convention `st.speculation_width` already uses; a higher value gives a subtle unit room
     /// to converge under the full strict review, loosening the depth limit, never the review
-    /// bar), widened to a unit's [`prior_resume_bound`](RunCtx::prior_resume_bound) ceiling
+    /// bar), widened to a unit's [`ledger::Unit::resume_bound`] ceiling
     /// when an operator's `rigger resume-unit` grant raised it higher. The max of the two
     /// (never the resume ceiling alone) so a pathologically small `--attempts` grant on a unit
     /// that escalated early can never LOWER the bound every other unit already gets; a unit
-    /// absent from the map (never resumed) reads the plain (stage-or-default) bound,
+    /// never resumed reads the plain (stage-or-default) bound,
     /// byte-for-byte the historical behavior for a stage that sets no override.
     pub(super) fn max_retries_for(&self, unit: &str, st: &Stage) -> u32 {
         let (plain, _) = crate::blocker::stage_max_retries(Some(st), &self.cfg.workflow.defaults);
-        self.prior_resume_bound
-            .get(unit)
-            .copied()
-            .unwrap_or(0)
-            .max(plain)
+        self.logged_unit(unit).resume_bound.max(plain)
     }
 
-    /// The remediation unit `st` takes when, `attempts` attempts already failed, one more fails:
-    /// the next attempt, or escalation once its retry bound ([`Self::max_retries_for`]) is spent.
-    pub(super) fn remediation(&self, st: &Stage, attempts: u32) -> safety::Remediation {
+    /// The remediation unit `st` takes when its attempt numbered `attempt` fails: the next
+    /// attempt, or escalation once its retry bound ([`Self::max_retries_for`]) is spent. Its
+    /// `attempts` is the count that failure leaves against the unit
+    /// ([`ledger::Unit::counted_before`]), which the attempt an answer gave it adds nothing to.
+    pub(super) fn remediation(&self, st: &Stage, attempt: u32) -> safety::Remediation {
+        let attempts = self.logged_unit(&st.name).counted_before(attempt + 1);
         safety::remediate(attempts, self.max_retries_for(&st.name, st))
     }
 
     /// CHARGE THE FAILURE OF A RESUMED APPROVE: stage `st`'s unit, approved in a prior window at
-    /// `attempts` attempts already failed, failed past its approve on `gate_evidence` of `cause`
+    /// its attempt numbered `attempt`, failed past its approve on `gate_evidence` of `cause`
     /// (its door's checks, or the re-gate of its merge). It is the unit's failed attempt, charged
     /// through its remediation, so the unit re-enters its lifecycle next step - or escalates on the
     /// attempt that spends its bound - rather than wedging on a resumed merge it can never safely
@@ -130,7 +124,7 @@ impl RunCtx<'_> {
         &self,
         st: &Stage,
         wt: Option<&Worktree>,
-        attempts: u32,
+        attempt: u32,
         gate_evidence: Vec<String>,
         cause: &str,
     ) -> Result<bool, Error> {
@@ -139,33 +133,32 @@ impl RunCtx<'_> {
             ..Default::default()
         };
         let run_at = RunAtMap::default();
-        let rem = self.charge_failed_attempt(st, wt, attempts, &failure, cause, run_at)?;
-        if rem.decision != safety::Decision::Escalate && self.held(&st.name)? {
-            return self.hand_back(st, wt, rem.attempts);
+        let decision = self.charge_failed_attempt(st, wt, attempt, &failure, cause, run_at)?;
+        if decision != safety::Decision::Escalate && self.held(&st.name)? {
+            return self.hand_back(st, wt, attempt + 1);
         }
         Ok(false)
     }
 
-    /// THE UNIT'S REMEDIATION CHARGE: unit `st`, `attempts` attempts already failed, failed
-    /// one more on `failure` of `cause`. Records its `UnitFailed` at the next attempt count,
+    /// THE UNIT'S REMEDIATION CHARGE: unit `st`'s attempt numbered `attempt` failed on `failure` of
+    /// `cause`. Records its `UnitFailed` with the count that leaves ([`Self::remediation`]),
     /// the failure's specifics riding along (gap 61) so a later process re-entering the unit
     /// prompts it from the log, and, once the unit's retry bound is spent, its escalation
     /// lesson, none while a question holds it ([`Self::held`]), and `UnitEscalated`. Returns the
-    /// remediation decided, whose `attempts` is the
-    /// count recorded. `run_at` is the choice the failure's reject stated, empty on every other
+    /// decision taken. `run_at` is the choice the failure's reject stated, empty on every other
     /// failure: unless it is empty it rides on that `UnitFailed`, and once that is recorded it is
     /// laid over what the unit's earlier rejects chose ([`Self::choice_in_force`]).
     pub(super) fn charge_failed_attempt(
         &self,
         st: &Stage,
         wt: Option<&Worktree>,
-        attempts: u32,
+        attempt: u32,
         failure: &PriorFailure,
         cause: &str,
         run_at: RunAtMap,
-    ) -> Result<safety::Remediation, Error> {
+    ) -> Result<safety::Decision, Error> {
         let max_retries = self.max_retries_for(&st.name, st);
-        let rem = self.remediation(st, attempts);
+        let safety::Remediation { decision, attempts } = self.remediation(st, attempt);
         // Ensure-on-park, defense in depth (spec 64 criterion 3, rounds 4 and 6): whatever
         // ran last could have deleted the tree as its side effect after the last re-assert
         // and BEFORE this read - a review tier's own spawn (most reachably the adjudicator's,
@@ -182,7 +175,7 @@ impl RunCtx<'_> {
         let failed_sha = wt
             .map(|w| worktree::head_sha_of(&w.dir))
             .unwrap_or_default();
-        let mut body = failure.failed_body(&st.name, rem.attempts, max_retries, cause);
+        let mut body = failure.failed_body(&st.name, attempt, attempts, max_retries, cause);
         if !run_at.0.is_empty() {
             body["run_at"] = json!(run_at.0);
         }
@@ -197,13 +190,12 @@ impl RunCtx<'_> {
             .entry(st.name.clone())
             .or_default()
             .lay_over(run_at);
-        if rem.decision == safety::Decision::Escalate {
+        if decision == safety::Decision::Escalate {
             // The escalation lesson carries the CONCRETE final failure. A spawn crash never
             // reaches here - it is infra (F3). A piece a question holds is handed back for it and
             // never reads as out of attempts (spec 202), so it records none.
             if !self.held(&st.name)? {
                 let why = failure.escalation_reason();
-                let attempts = rem.attempts;
                 let _ = self.emit_lesson(
                     wt,
                     &st.name,
@@ -217,7 +209,7 @@ impl RunCtx<'_> {
             }
             self.emit(ledger::TYPE_UNIT_ESCALATED, json!({"id": st.name}))?;
         }
-        Ok(rem)
+        Ok(decision)
     }
 
     /// RUNG ONE AFTER THE SESSION ENDED: git refused a step on unit `st`'s own work (`e`, a
@@ -250,18 +242,18 @@ impl RunCtx<'_> {
         let failure = PriorFailure {
             refusal: refusal.clone(),
             required: open.required.clone(),
-            kept: self.kept_at_the_bound(st, wt, open.attempts, held, "which git refused")?,
+            kept: self.kept_at_the_bound(st, wt, open.attempt, held, "which git refused")?,
             ..Default::default()
         };
-        let rem = self.charge_failed_attempt(
+        let decision = self.charge_failed_attempt(
             st,
             wt,
-            open.attempts,
+            open.attempt,
             &failure,
             CAUSE_GIT_REFUSED,
             RunAtMap::default(),
         )?;
-        if rem.decision == safety::Decision::Escalate {
+        if decision == safety::Decision::Escalate {
             return Ok(false);
         }
         if held {
@@ -272,13 +264,13 @@ impl RunCtx<'_> {
             UNIT_RETRY_MARKER,
             format!(
                 "unit {:?} attempt {} was refused: {refusal}",
-                st.name, rem.attempts
+                st.name,
+                open.attempt + 1
             ),
         ))
     }
 
-    /// THE ESCALATING ATTEMPT'S TREE: unit `st`'s attempt, `attempts` attempts already failed, ends
-    /// with work its tree holds outside a commit, `what` saying whose (work git refused a step on,
+    /// THE ESCALATING ATTEMPT'S TREE: unit `st`'s attempt numbered `attempt` ends with work its tree holds outside a commit, `what` saying whose (work git refused a step on,
     /// a plan its planner left uncommitted). When that attempt spends the unit's retry bound, or a
     /// question holds the unit (`held`), no next attempt continues the tree and the escalation
     /// removes it, so its work is kept first on the unit's kept ref
@@ -292,18 +284,19 @@ impl RunCtx<'_> {
         &self,
         st: &Stage,
         wt: Option<&Worktree>,
-        attempts: u32,
+        attempt: u32,
         held: bool,
         what: &str,
     ) -> Result<Vec<ledger::Kept>, Error> {
-        let next = self.remediation(st, attempts);
-        let escalates = held || next.decision == safety::Decision::Escalate;
+        let decision = self.remediation(st, attempt).decision;
+        let escalates = held || decision == safety::Decision::Escalate;
         let (true, Some(w)) = (escalates, wt) else {
             return Ok(Vec::new());
         };
         let kept = git_step(w.keep_tree_aside(&format!(
             "wip({}): tree of attempt {}, {what}",
-            st.name, next.attempts
+            st.name,
+            attempt + 1
         )))?;
         Ok(kept.into_iter().collect())
     }

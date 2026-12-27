@@ -21,8 +21,9 @@ use crate::run_at::RunAtMap;
 /// `failed` is TRANSIENT (the unit is mid-remediation and retries / resumes); the
 /// terminal states are `integrated` (it landed) and `escalated` (it gave up at the
 /// remediation bound).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Status {
+    #[default]
     Pending,
     Grounding,
     Red,
@@ -66,7 +67,7 @@ impl Status {
 }
 
 /// Unit is one unit of work in the run.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Unit {
     pub id: String,
     pub spec_criterion: String,
@@ -171,6 +172,11 @@ impl Unit {
                 self.keeps.push(kept);
             }
         }
+    }
+
+    /// Whether an attempt of this unit has failed, one that is not counted included.
+    pub fn has_failed(&self) -> bool {
+        self.attempts > 0 || !self.cause.is_empty()
     }
 
     /// How many attempts are counted against this unit before the attempt numbered `number`, one it
@@ -910,27 +916,7 @@ impl RunState {
     fn unit(&mut self, id: &str) -> &mut Unit {
         self.units.entry(id.to_string()).or_insert_with(|| Unit {
             id: id.to_string(),
-            spec_criterion: String::new(),
-            depends_on: Vec::new(),
-            status: Status::Pending,
-            worktree: String::new(),
-            branch: String::new(),
-            evidence: BTreeMap::new(),
-            attempts: 0,
-            at_attempt: 0,
-            free_attempt: None,
-            commit: String::new(),
-            cause: String::new(),
-            max_retries: 0,
-            gate_evidence: Vec::new(),
-            refusal: String::new(),
-            review_reason: String::new(),
-            required: Vec::new(),
-            resume_bound: 0,
-            resumed: None,
-            escalation_reason: String::new(),
-            keeps: Vec::new(),
-            run_at: RunAtMap::default(),
+            ..Unit::default()
         })
     }
 

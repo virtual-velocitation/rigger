@@ -450,11 +450,8 @@ impl RunCtx<'_> {
         if self.deps.repo.is_empty() || st.agent.is_empty() || !self.agent_isolated(&st.agent) {
             return Ok(ResumePhase::Fresh);
         }
-        let prior = match self.prior_status.get(&st.name) {
-            Some(s) => *s,
-            None => return Ok(ResumePhase::Fresh),
-        };
-        let attempts = self.prior_attempts.get(&st.name).copied().unwrap_or(0);
+        let logged = self.logged_unit(&st.name);
+        let (prior, attempts) = (logged.status, logged.at_attempt);
         // Whether the log durably records an integrate attempt at THIS attempt: the merge
         // door was reached, past the unit's approve.
         let integrating = self

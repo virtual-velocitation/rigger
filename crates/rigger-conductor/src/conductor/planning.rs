@@ -195,7 +195,7 @@ impl RunCtx<'_> {
         // Seed the review worktree at the folded attempt so a resumed step recomputes the
         // same deterministic path (mirrors `run_fan_out_stage`); the loop opens at it and keys
         // each recreate on it.
-        let seeded = self.prior_attempts.get(gate_name).copied().unwrap_or(0);
+        let seeded = self.logged_unit(gate_name).at_attempt;
         let review_wt = self.review_only_worktree(&gate_st, seeded)?;
         let dir = review_wt
             .as_ref()
@@ -442,22 +442,27 @@ impl RunCtx<'_> {
 
             // Reject: charge a remediation attempt (replay-keyed on the failing attempt so a
             // replay re-reaching it appends no duplicate); the round head decides what follows.
-            let failed_attempt = attempts;
             let max_retries = self.max_retries_for(&gate_name, gate_st);
-            let rem = safety::remediate(attempts, max_retries);
-            attempts = rem.attempts;
+            let rem = self.remediation(gate_st, attempts);
             let failure = PriorFailure {
                 review_reason: reason.clone(),
                 ..Default::default()
             };
             self.emit_keyed(
-                &failed_key(&gate_name, failed_attempt),
+                &failed_key(&gate_name, attempts),
                 ledger::TYPE_UNIT_FAILED,
                 // spec 69, criterion 3: the plan-critique gate runs no gates of its
                 // own - every reject here is the adjudicator's, and its reasoning rides
                 // along (gap 61).
-                failure.failed_body(&gate_name, attempts, max_retries, CAUSE_REJECT),
+                failure.failed_body(
+                    &gate_name,
+                    attempts,
+                    rem.attempts,
+                    max_retries,
+                    CAUSE_REJECT,
+                ),
             )?;
+            attempts += 1;
             rejected = Some(rem.decision);
             prior_reason = reason;
         }

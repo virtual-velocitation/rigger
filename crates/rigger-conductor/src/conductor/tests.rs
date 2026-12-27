@@ -11442,11 +11442,7 @@ fn a_parkless_path_correlates_the_approve_by_stamp_not_a_bare_stream_position() 
         integrate_mu: Mutex::new(()),
         parked: std::sync::atomic::AtomicBool::new(false),
         manual_review: std::sync::atomic::AtomicBool::new(false),
-        prior_status: HashMap::new(),
-        prior_attempts: HashMap::new(),
-        prior_resume_bound: HashMap::new(),
-        prior_failure: HashMap::new(),
-        prior_keeps: HashMap::new(),
+        units: Mutex::new(BTreeMap::new()),
         replayed_keys: crate::replay_keys::ReplayKeys::seeded(&[]),
         gate_verdicts: Mutex::new(HashMap::new()),
         green_digests: GreenDigests::after(&[]),
@@ -11458,7 +11454,6 @@ fn a_parkless_path_correlates_the_approve_by_stamp_not_a_bare_stream_position() 
         compensations: Mutex::new(Vec::new()),
         compensation_feedback: Mutex::new(HashMap::new()),
         rechosen: Mutex::new(HashMap::new()),
-        compensation_attempts: Mutex::new(HashMap::new()),
         compensated_commits: Mutex::new(HashSet::new()),
         conflict_regenerate_pending: Mutex::new(HashMap::new()),
         integrate_attempted: HashSet::new(),
@@ -14999,7 +14994,7 @@ fn lane_0_merge_break() -> Event {
         gate_evidence: vec![LANE_0_MERGE_BREAK.into()],
         ..Default::default()
     };
-    let body = blocked.failed_body("s", 1, safety::MAX_RETRIES, CAUSE_INTEGRATE_CONFLICT);
+    let body = blocked.failed_body("s", 0, 1, safety::MAX_RETRIES, CAUSE_INTEGRATE_CONFLICT);
     Event::new(ledger::TYPE_UNIT_FAILED, serde_json::to_vec(&body).unwrap())
 }
 
@@ -15518,6 +15513,7 @@ fn an_older_lost_record() -> Event {
     };
     let body = failure.failed_body(
         "s",
+        1,
         2,
         safety::MAX_RETRIES,
         &review_failure_cause(EVERY_LANE_REJECTED),
@@ -23462,6 +23458,15 @@ fn a_resumed_unit_gets_exactly_its_granted_extra_attempts_before_re_escalating()
     );
 }
 
+/// Give `unit` of `ctx` the bound `bound`, as the grant of extra attempts its log records does.
+fn granted_up_to(ctx: &RunCtx, unit: &str, bound: u32) {
+    let granted = ledger::Unit {
+        resume_bound: bound,
+        ..Default::default()
+    };
+    ctx.units.lock().unwrap().insert(unit.into(), granted);
+}
+
 #[test]
 fn max_retries_for_widens_only_the_resumed_unit_never_a_sibling() {
     // Spec 88, criterion 3: the override is keyed by unit id - a resume grant on
@@ -23472,9 +23477,9 @@ fn max_retries_for_widens_only_the_resumed_unit_never_a_sibling() {
     let st = Store::open(":memory:").unwrap();
     let driver = Stub::new();
     let deps = stub_deps(&st, &driver, Vec::new());
-    let mut ctx = RunCtx::for_test(&cfg, &deps);
+    let ctx = RunCtx::for_test(&cfg, &deps);
     let no_override = Stage::default();
-    ctx.prior_resume_bound.insert("resumed-unit".into(), 4);
+    granted_up_to(&ctx, "resumed-unit", 4);
     assert_eq!(
         ctx.max_retries_for("resumed-unit", &no_override),
         4,
@@ -23489,7 +23494,7 @@ fn max_retries_for_widens_only_the_resumed_unit_never_a_sibling() {
     // A grant that ended up BELOW the configured bound (a pathological small
     // --attempts on a unit that escalated early) never LOWERS the bound below
     // what every other unit already gets.
-    ctx.prior_resume_bound.insert("small-grant-unit".into(), 1);
+    granted_up_to(&ctx, "small-grant-unit", 1);
     assert_eq!(
         ctx.max_retries_for("small-grant-unit", &no_override),
         2,
@@ -23531,8 +23536,7 @@ fn a_stages_own_max_retries_overrides_the_run_default_for_its_units() {
 
     // The resume-grant ceiling still wins over EITHER bound when it is higher (spec
     // 88, criterion 3), so a stage override never shrinks an operator's grant.
-    let mut ctx = ctx;
-    ctx.prior_resume_bound.insert("resumed-unit".into(), 9);
+    granted_up_to(&ctx, "resumed-unit", 9);
     assert_eq!(
         ctx.max_retries_for("resumed-unit", &overriding),
         9,
@@ -23640,7 +23644,7 @@ fn approval_on_the_final_permitted_attempt_integrates_a_per_unit_stage() {
     // attempt must INTEGRATE the unit - `max_retries` gates only STARTING another
     // attempt, it never overrides an approval that folded on the last attempt. The
     // adjudicator rejects attempts 0..CAP-1 and approves attempt CAP-1 (the final
-    // one). A reject there would trip `remediate(CAP-1, CAP)` -> Escalate, so an
+    // one). A reject there would trip `remediate(CAP, CAP)` -> Escalate, so an
     // approve that still integrates proves the verdict is folded BEFORE the attempt
     // counter - the exact regression that recorded unit-2's approved-on-attempt-6
     // review as UnitFailed/UnitEscalated (design-intent Gap 16).
@@ -26131,11 +26135,7 @@ fn stage_autonomy_override_seeds_the_gate() {
         integrate_mu: Mutex::new(()),
         parked: std::sync::atomic::AtomicBool::new(false),
         manual_review: std::sync::atomic::AtomicBool::new(false),
-        prior_status: HashMap::new(),
-        prior_attempts: HashMap::new(),
-        prior_resume_bound: HashMap::new(),
-        prior_failure: HashMap::new(),
-        prior_keeps: HashMap::new(),
+        units: Mutex::new(BTreeMap::new()),
         replayed_keys: crate::replay_keys::ReplayKeys::seeded(&[]),
         gate_verdicts: Mutex::new(HashMap::new()),
         green_digests: GreenDigests::after(&[]),
@@ -26147,7 +26147,6 @@ fn stage_autonomy_override_seeds_the_gate() {
         compensations: Mutex::new(Vec::new()),
         compensation_feedback: Mutex::new(HashMap::new()),
         rechosen: Mutex::new(HashMap::new()),
-        compensation_attempts: Mutex::new(HashMap::new()),
         compensated_commits: Mutex::new(HashSet::new()),
         conflict_regenerate_pending: Mutex::new(HashMap::new()),
         integrate_attempted: HashSet::new(),
@@ -27043,8 +27042,12 @@ fn a_resume_whose_branch_read_git_cannot_answer_halts_rather_than_running_fresh(
         repo: repo_path,
         ..stub_deps(&store, &driver, Vec::new())
     };
-    let mut ctx = RunCtx::for_test(&cfg, &deps);
-    ctx.prior_status.insert("s".into(), ledger::Status::Green);
+    let ctx = RunCtx::for_test(&cfg, &deps);
+    let green = ledger::Unit {
+        status: ledger::Status::Green,
+        ..Default::default()
+    };
+    ctx.units.lock().unwrap().insert("s".into(), green);
     let err = ctx.resume_phase(&st).unwrap_err();
     assert!(err.0.contains(GIT_STEP_MARKER), "{}", err.0);
 }
@@ -38335,8 +38338,8 @@ crate::test_cases! {
         // on attempt 1, so it integrates having ALREADY recorded a green gate verdict at
         // attempt 1. When unit-b then condemns it, the reverse gear must re-enter it ONE PAST
         // its HIGH-WATER attempt (attempt 2) - NOT at attempt 1 where its OWN prior remediation
-        // already recorded a green. Advancing only compensation-count+1 over the run-start
-        // prior_attempts snapshot (=0 in-run) lands it back on attempt 1, where the
+        // already recorded a green. Advancing only one past the attempt it
+        // entered this process at (=0 in-run) lands it back on attempt 1, where the
         // content-BLIND exact-key replay answers the re-implemented tree from the condemned
         // green and the gate COMMAND never runs (a live false green). Proven by the gate-run
         // count: unit-a's gate `ga` must run THREE times (attempt 0, the attempt-1
@@ -49090,7 +49093,7 @@ fn stopped_run_under(cfg: &Config) -> (Store, Stub, RunState) {
 }
 
 /// At `max_retries: 2` the stopping reject also exhausts the gate's remediation bound
-/// (`remediate(1, 2)` escalates). The round head decides the stop before the remediation
+/// (`remediate(2, 2)` escalates). The round head decides the stop before the remediation
 /// decision, so the stop's records stand, its escalation is the gate's only one, and no
 /// remediation-exhausted lesson is written.
 #[test]

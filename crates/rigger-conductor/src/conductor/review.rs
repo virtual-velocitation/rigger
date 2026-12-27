@@ -386,7 +386,8 @@ impl RunCtx<'_> {
     /// `flapped` (spec 03 / spec 13 unit 4) is the gate-outcome risk signal: TRUE when this
     /// unit needed remediation to reach green, forcing the FULL panel even on a small radius.
     /// The caller derives it, because it does NOT coincide with `attempt` on every path: the
-    /// single-lane path passes `attempts > 0` (a genuine remediation flap), but the speculation
+    /// single-lane path passes whether an attempt of the unit failed (a genuine remediation flap),
+    /// which one that ended for a question did not, but the speculation
     /// path passes FALSE - a candidate's `lane` index is a parallel FIRST attempt in its own
     /// worktree, not a remediation, so reusing `attempt > 0` there would force every lane>0 to
     /// the FULL panel and fold a bogus `flapped=true` into the shared unit's evidence.
@@ -915,7 +916,7 @@ impl RunCtx<'_> {
         let lenses = fan_out_lenses(st);
         let judged = !st.adjudicator.is_empty();
         // Resume/replay-continuity, mirroring the per-unit path (`run_single_stage`):
-        // seed the attempt counter from the prior log's folded `UnitFailed attempts:N`.
+        // go on at the attempt number the prior log leaves the stage at.
         // A rejected standalone-review stage is `Failed` - which is NOT terminal - so it
         // is re-seeded ready every step; without this seed each step would restart at
         // attempt 0, re-run the recorded rejecting reviews, and re-append a duplicate
@@ -923,7 +924,7 @@ impl RunCtx<'_> {
         // step instead PARK at the next unrecorded review-attempt frontier without
         // re-emitting the recorded failure, and the escalation bound ACCUMULATES across
         // steps (the unit escalates at `max_retries` TOTAL, not per-window forever).
-        let mut attempts = self.prior_attempts.get(&st.name).copied().unwrap_or(0);
+        let mut attempts = self.logged_unit(&st.name).at_attempt;
         loop {
             if self.starts_no_review(&st.name, attempts)? {
                 return self.hand_back(st, None, attempts);
@@ -1075,10 +1076,11 @@ impl RunCtx<'_> {
             // recorded rejection (before the seeded frontier parks it) appends no
             // duplicate UnitFailed - the bound accumulates from the log, it is never
             // re-counted (finding rf-fanout-replay-dup-unitfailed).
-            let failed_attempt = attempts;
             let max_retries = self.max_retries_for(&st.name, st);
-            let rem = safety::remediate(attempts, max_retries);
-            attempts = rem.attempts;
+            let safety::Remediation {
+                decision,
+                attempts: counted,
+            } = self.remediation(st, attempts);
             // spec 69, criterion 3 (the cause wire): `approved` means the gates ran and
             // failed (`gate_result` is `Some`); otherwise the adjudicator itself rejected.
             // The failure's specifics ride along (gap 61): the failing gates' evidence, or
@@ -1100,14 +1102,15 @@ impl RunCtx<'_> {
                 ),
             };
             self.emit_keyed_meta(
-                &failed_key(&st.name, failed_attempt),
+                &failed_key(&st.name, attempts),
                 ledger::TYPE_UNIT_FAILED,
-                failure.failed_body(&st.name, attempts, max_retries, &cause),
+                failure.failed_body(&st.name, attempts, counted, max_retries, &cause),
                 // The reviewed base-HEAD sha (spec 11, unit 1): a standalone-review reject
                 // pairs with a later approve on the SAME sha for the flip-flop fold.
                 &[(META_WORKTREE_SHA, &worktree::head_sha_of(dir))],
             )?;
-            if rem.decision == safety::Decision::Escalate {
+            attempts += 1;
+            if decision == safety::Decision::Escalate {
                 if self.held(&st.name)? {
                     return self.hand_back(st, None, attempts);
                 }
@@ -1122,7 +1125,7 @@ impl RunCtx<'_> {
                     None,
                     &st.name,
                     &format!(
-                        "review stage {:?} escalated after {attempts} attempts; {why}",
+                        "review stage {:?} escalated after {counted} attempts; {why}",
                         st.name
                     ),
                     None,

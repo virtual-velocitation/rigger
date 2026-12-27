@@ -3034,7 +3034,7 @@ stages:
 };
 
 /// The escalating twin of [`REVIEWLESS_GIT_UNIT_WORKFLOW`]: the same shape, but its one gate
-/// always fails and `defaults.max_retries: 1` means `safety::remediate(0, 1)` escalates on the
+/// always fails and `defaults.max_retries: 1` means `safety::remediate(1, 1)` escalates on the
 /// FIRST failed attempt (`bounded_then_escalates` in `src/safety.rs` pins that arithmetic), so a
 /// single implementer attempt whose gate goes red - never a crash, which is infrastructure and
 /// charges no attempt - is enough to drive the unit terminal without ever integrating.

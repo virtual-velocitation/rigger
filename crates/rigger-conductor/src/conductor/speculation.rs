@@ -197,7 +197,8 @@ impl RunCtx<'_> {
                 ledger::TYPE_UNIT_FAILED,
                 failure.failed_body(
                     &st.name,
-                    lane.attempt + 1,
+                    lane.attempt,
+                    self.remediation(st, lane.attempt).attempts,
                     self.max_retries_for(&st.name, st),
                     CAUSE_INTEGRATE_CONFLICT,
                 ),

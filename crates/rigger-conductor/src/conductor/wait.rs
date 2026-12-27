@@ -3,10 +3,15 @@
 //! attempt, asks [`RunCtx::go`] before each [`Step`] it takes on a piece. The log says whether that
 //! step is over, under way or not started, and the piece is handed back ([`RunCtx::hand_back`],
 //! [`RunCtx::hand_back_group`]) instead of one being started. Its landing ([`RunCtx::land`]) goes
-//! on once started, as far as it can with no agent.
+//! on once started, as far as it can with no agent. Once each question that holds it has an answer,
+//! the run that is going gives it one more attempt ([`RunCtx::set_going`]).
 //! A review stage, which builds and lands nothing, asks before its review
 //! ([`RunCtx::starts_no_review`]) and before the checks its approve leads to.
 
+use std::time::Duration;
+
+use rigger_domain::contextgraph::TYPE_DECISION_MADE;
+use rigger_domain::eventstore::Revision;
 use rigger_domain::questions::{self, STATUS_LANDING_OVER, STATUS_LANDING_START};
 
 use super::*;
@@ -18,6 +23,35 @@ const LANDING_BLOCKED: &str = "blocked";
 
 /// What a [`STATUS_LANDING_OVER`] mark says git answered when it refused the landing.
 const LANDING_REFUSED: &str = "refused";
+
+/// How long a run whose pieces are at work waits before it looks again for the answer another piece
+/// may be waiting for.
+pub(super) const ANSWER_LOOK: Duration = Duration::from_secs(1);
+
+/// What a run that looks for an answer while its pieces are at work has seen: the latest decision
+/// on the log, which a question, a claim and an answer each are, so that the log is folded again
+/// only once there is another.
+#[derive(Default)]
+pub(super) struct AnswerWatch {
+    seen: Option<Revision>,
+}
+
+impl AnswerWatch {
+    /// Whether `store` holds a decision recorded since the last look.
+    pub(super) fn moved(&mut self, store: &dyn EventStore) -> Result<bool, Error> {
+        let latest = (store.last_position(STREAM, TYPE_DECISION_MADE)).map_err(infra_fault)?;
+        Ok(std::mem::replace(&mut self.seen, latest) != latest)
+    }
+}
+
+/// Whether a stage of `stages` has stopped without landing, as one handed back for a question has.
+pub(super) fn stopped_short(
+    stages: &BTreeMap<String, Stage>,
+    integrated: &HashSet<String>,
+    terminal: &HashSet<String>,
+) -> bool {
+    (terminal.iter()).any(|unit| stages.contains_key(unit) && !integrated.contains(unit))
+}
 
 /// What a lane starts on a piece in one attempt, in order, before its landing.
 #[derive(Clone, Copy)]
@@ -71,6 +105,47 @@ impl RunCtx<'_> {
     pub(super) fn held(&self, unit: &str) -> Result<bool, Error> {
         let log = crate::run::read::read_run(self.deps.store, STREAM).map_err(infra_fault)?;
         Ok(!questions::holding(&questions::asked(&log), unit).is_empty())
+    }
+
+    /// SET THE ANSWERED PIECES GOING (spec 202): each stage of `stages` handed back for its
+    /// questions, every one of which now has an answer that stands, enters its lifecycle again for
+    /// one more attempt. It leaves `terminal`, so the frontier offers it as it offers any stage
+    /// that is ready, and the mark it goes on by ([`ledger::STATUS_ANSWERED`]) records the attempt
+    /// it is given, which costs it nothing. Returns the stages set going.
+    ///
+    /// That attempt is numbered past every one the piece is at or used, a group's lanes included,
+    /// so nothing recorded of an earlier attempt answers for it.
+    pub(super) fn set_going(
+        &self,
+        stages: &BTreeMap<String, Stage>,
+        integrated: &HashSet<String>,
+        terminal: &mut HashSet<String>,
+    ) -> Result<Vec<String>, Error> {
+        if !stopped_short(stages, integrated, terminal) {
+            return Ok(Vec::new());
+        }
+        let log = crate::run::read::read_run(self.deps.store, STREAM).map_err(infra_fault)?;
+        let going: Vec<String> = (questions::waiting(&log).into_iter())
+            .filter(|(piece, waits)| {
+                waits.left.is_empty() && stages.contains_key(piece) && terminal.contains(piece)
+            })
+            .map(|(piece, _)| piece)
+            .collect();
+        if going.is_empty() {
+            return Ok(going);
+        }
+        self.refold(&going)?;
+        let requested = spawn::recorded_lenient(&log);
+        for piece in &going {
+            let last = (requested.keys())
+                .filter(|id| spawn::unit_of(id) == Some(piece))
+                .map(|id| spawn::attempt_of(id))
+                .fold(self.effective_attempts(piece), u32::max);
+            self.mark(piece, ledger::STATUS_ANSWERED, last + 1, json!({}))?;
+            terminal.remove(piece);
+        }
+        self.refold(&going)?;
+        Ok(going)
     }
 
     /// What the lane does about `step` of the piece `unit` at `attempt`. On a piece a question
@@ -165,7 +240,7 @@ impl RunCtx<'_> {
         if let Some(over) = self.landing_over(unit, attempt)? {
             return over;
         }
-        if !(self.replayed_keys).contains(&checks_start_key(unit, STATUS_LANDING_START, attempt)) {
+        if !(self.replayed_keys).contains(&mark_key(unit, STATUS_LANDING_START, attempt)) {
             // An earlier rigger recorded no start of the landing it left under way, which may
             // have moved the run branch, so it goes on.
             if (self.integrate_attempted).contains(&conflict_regenerate_key(unit, attempt)) {
@@ -175,7 +250,7 @@ impl RunCtx<'_> {
                 return Ok(Integration::stopped());
             }
         }
-        self.mark_landing(unit, STATUS_LANDING_START, attempt, json!({}))?;
+        self.mark(unit, STATUS_LANDING_START, attempt, json!({}))?;
         // Read again behind the mark, so a claim recorded just before it stops the landing.
         let landing = match self.held(unit)? {
             true => self.end_with_the_resolver(wt, st, attempt),
@@ -192,23 +267,18 @@ impl RunCtx<'_> {
             }
             _ => return landing,
         };
-        self.mark_landing(unit, STATUS_LANDING_OVER, attempt, over)?;
+        self.mark(unit, STATUS_LANDING_OVER, attempt, over)?;
         landing
     }
 
-    /// Record the mark `status` ([`STATUS_LANDING_START`] or [`STATUS_LANDING_OVER`]) of `unit`'s
-    /// landing at `attempt`, once, with what `said` adds to it.
-    fn mark_landing(
-        &self,
-        unit: &str,
-        status: &str,
-        attempt: u32,
-        mut said: Value,
-    ) -> Result<(), Error> {
+    /// Record the mark `status` of `unit` at `attempt`, once, with what `said` adds to it: its
+    /// landing's ([`STATUS_LANDING_START`], [`STATUS_LANDING_OVER`]), or that it goes on with an
+    /// answer ([`ledger::STATUS_ANSWERED`]).
+    fn mark(&self, unit: &str, status: &str, attempt: u32, mut said: Value) -> Result<(), Error> {
         said["id"] = json!(unit);
         said["status"] = json!(status);
         said["attempt"] = json!(attempt);
-        let key = checks_start_key(unit, status, attempt);
+        let key = mark_key(unit, status, attempt);
         self.emit_keyed(&key, ledger::TYPE_UNIT_STATUS, said)
     }
 
@@ -220,7 +290,7 @@ impl RunCtx<'_> {
         unit: &str,
         attempt: u32,
     ) -> Result<Option<Result<Integration, Error>>, Error> {
-        let key = checks_start_key(unit, STATUS_LANDING_OVER, attempt);
+        let key = mark_key(unit, STATUS_LANDING_OVER, attempt);
         if !self.replayed_keys.contains(&key) {
             return Ok(None);
         }
@@ -317,13 +387,13 @@ impl RunCtx<'_> {
         attempt: u32,
     ) -> Result<(), Error> {
         self.emit_keyed(
-            &checks_start_key(unit, status, attempt),
+            &mark_key(unit, status, attempt),
             ledger::TYPE_UNIT_STATUS,
             json!({"id": unit, "status": status}),
         )
     }
 
-    /// HAND A HELD PIECE BACK: stage `st`'s unit, at `attempts` attempts already failed, stops for
+    /// HAND A HELD PIECE BACK: stage `st`'s unit, at its attempt numbered `attempt`, stops for
     /// the questions that hold it. Its tree `wt`, if any, is committed onto its branch as the
     /// attempt's checkpoint, so the work the unit's teardown removes with the tree stays on the
     /// branch, and the unit is recorded escalated, which ends it and every unit that needs it while
@@ -339,7 +409,7 @@ impl RunCtx<'_> {
         &self,
         st: &Stage,
         wt: Option<&Worktree>,
-        attempts: u32,
+        attempt: u32,
     ) -> Result<bool, Error> {
         // A spawn that ran last may have removed the tree as its side effect, as the charge of a
         // failed attempt also guards against.
@@ -347,13 +417,13 @@ impl RunCtx<'_> {
             git_step(w.ensure_present())?;
         }
         let mut kept = Vec::new();
-        if let Err(e) = checkpoint_attempt(wt, &st.name, attempts) {
-            let unjudged_work = self.replayed_keys.contains(&green_key(&st.name, attempts))
-                && !self.attempt_gates_started(&st.name, attempts);
+        if let Err(e) = checkpoint_attempt(wt, &st.name, attempt) {
+            let unjudged_work = self.replayed_keys.contains(&green_key(&st.name, attempt))
+                && !self.attempt_gates_started(&st.name, attempt);
             if unjudged_work || !refused_unit_work(&e) {
                 return Err(e);
             }
-            kept = self.kept_at_the_bound(st, wt, attempts, true, "which git refused")?;
+            kept = self.kept_at_the_bound(st, wt, attempt, true, "which git refused")?;
         }
         self.emit(ledger::TYPE_UNIT_ESCALATED, handed_back(&st.name, &kept))?;
         Ok(false)

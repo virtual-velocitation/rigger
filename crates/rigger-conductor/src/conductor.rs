@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::Mutex;
 
 use serde::Deserialize;
@@ -374,9 +375,10 @@ fn review_round_start_key(unit: &str, attempt: u32) -> String {
     format!("{unit}/review-round-start#{attempt}")
 }
 
-/// The replay key of the mark `status` ([`STATUS_CHECKS_START`] or [`STATUS_DOOR_CHECKS_START`])
-/// that `unit`'s checks started at `attempt`.
-fn checks_start_key(unit: &str, status: &str, attempt: u32) -> String {
+/// The replay key of the mark `status` that `unit` records once at `attempt`: the start of its
+/// checks ([`STATUS_CHECKS_START`], [`STATUS_DOOR_CHECKS_START`]), its landing's start and end, or
+/// that it goes on at `attempt` with an answer ([`ledger::STATUS_ANSWERED`]).
+fn mark_key(unit: &str, status: &str, attempt: u32) -> String {
     format!("{unit}/{status}#{attempt}")
 }
 
@@ -1878,10 +1880,11 @@ impl LaneError {
     }
 }
 
-/// The index in the run slice `events` of `unit`'s RE-ENTRY BOUNDARY, the later in log order of
-/// its latest `UnitResumed` (an operator's grant after its escalation) and its latest
-/// compensating `UnitFailed` ([`META_COMPENSATED`]), or `None` when the slice holds neither.
-/// These are the only two re-entries of a speculation group after its winner, and each adds one,
+/// The index in the run slice `events` of `unit`'s RE-ENTRY BOUNDARY, the latest in log order of
+/// its `UnitResumed` (an operator's grant after its escalation), its compensating `UnitFailed`
+/// ([`META_COMPENSATED`]) and the mark it goes on by once the questions that held it are answered
+/// ([`ledger::STATUS_ANSWERED`]), or `None` when the slice holds none of them.
+/// These are the only re-entries of a speculation group, and each adds one,
 /// so the boundary tells one group of the unit from the next: [`speculation_lane_base`] numbers
 /// a re-entered group's lanes past it, and [`speculation_key`] keys the group's records by it.
 fn re_entry_boundary(events: &[Event], unit: &str) -> Option<usize> {
@@ -1894,6 +1897,9 @@ fn re_entry_boundary(events: &[Event], unit: &str) -> Option<usize> {
             || (e.type_ == ledger::TYPE_UNIT_FAILED
                 && e.meta.contains_key(META_COMPENSATED)
                 && names(e, "id"))
+            || (unit_status_marks(std::slice::from_ref(e), unit, &[ledger::STATUS_ANSWERED]))
+                .next()
+                .is_some()
     })
 }
 
@@ -2320,12 +2326,12 @@ impl IntegrationApproval {
 }
 
 /// The attempt a unit's single-lane drive is on, kept current by `run_single_stage` so
-/// `run_stage` charges a content step's refusal to it ([`RunCtx::charge_refused_work`]): the
-/// attempts failed before it, and the REQUIRED list it owes, which stays open until a review
-/// round rules on it, as a red gate carries it.
+/// `run_stage` charges a content step's refusal to it ([`RunCtx::charge_refused_work`]): its
+/// number, and the REQUIRED list it owes, which stays open until a review round rules on it, as a
+/// red gate carries it.
 #[derive(Default)]
 struct OpenAttempt {
-    attempts: u32,
+    attempt: u32,
     required: Vec<RequiredItem>,
 }
 
@@ -2380,18 +2386,26 @@ impl PriorFailure {
         }
     }
 
-    /// The `UnitFailed` body recording that `unit`'s attempt failed with `cause`, leaving
-    /// `attempts` used of the `max_retries` it escalates at ([`RunCtx::max_retries_for`] on its
-    /// own stage): this failure's gate evidence, refusal and review reason ride on it, so the next
+    /// The `UnitFailed` body recording that `unit`'s attempt numbered `attempt` failed with
+    /// `cause`, leaving `attempts` counted against it of the `max_retries` it escalates at
+    /// ([`RunCtx::max_retries_for`] on its own stage): this failure's gate evidence, refusal and review reason ride on it, so the next
     /// attempt's prompt is rebuilt from the log ([`Self::logged`]) by whichever process
     /// re-enters the unit, and the bound rides on it so an operator surface holding only the
     /// log and the run's defaults shows the bound the unit escalates at, and the trees kept for
     /// it ride on it so its integration removes them ([`ledger::Unit::keeps`]). The one body
     /// every `UnitFailed` writes, whichever path failed; [`RunCtx::charge_failed_attempt`] adds
     /// the choice its reject stated.
-    fn failed_body(&self, unit: &str, attempts: u32, max_retries: u32, cause: &str) -> Value {
+    fn failed_body(
+        &self,
+        unit: &str,
+        attempt: u32,
+        attempts: u32,
+        max_retries: u32,
+        cause: &str,
+    ) -> Value {
         json!({
             "id": unit,
+            "attempt": attempt,
             "attempts": attempts,
             "max_retries": max_retries,
             "cause": cause,
@@ -2526,15 +2540,16 @@ impl PriorFailure {
     }
 }
 
-/// Commit unit `unit`'s worktree `wt` as its attempt `attempts + 1` checkpoint: the commit an
+/// Commit unit `unit`'s worktree `wt` as the checkpoint of its attempt numbered `attempt`, which
+/// the message counts from 1: the commit an
 /// attempt's edits land in whether it reached its gates (§3.2: they measure exactly the
 /// committed artifact) or the emit guard refused a record it printed, so a failed attempt's
 /// `UnitFailed` carries that sha either way and an escalation's teardown keeps the edits on the
 /// unit's branch. A no-op on the worktree-less path (`None`). Never called for a producer, whose
 /// tree lands only the commits its agent makes.
-fn checkpoint_attempt(wt: Option<&Worktree>, unit: &str, attempts: u32) -> Result<(), Error> {
+fn checkpoint_attempt(wt: Option<&Worktree>, unit: &str, attempt: u32) -> Result<(), Error> {
     if let Some(w) = wt {
-        git_step(w.commit_checkpoint(&format!("rigger: {unit} attempt {}", attempts + 1)))?;
+        git_step(w.commit_checkpoint(&format!("rigger: {unit} attempt {}", attempt + 1)))?;
     }
     Ok(())
 }
@@ -3124,49 +3139,16 @@ fn drive(
 
     // The RunCtx is created BEFORE the coverage check so a coverage gap can be
     // flagged as a spec defect through the event log (item 2 / §4.4) instead of
-    // returning a bare error with no audit trail. It carries the per-unit prior
-    // status (resume-continuity): a non-integrated unit that ran in a prior window
+    // returning a bare error with no audit trail. It carries each unit as the prior log
+    // folds it (resume-continuity): a non-integrated unit that ran in a prior window
     // CONTINUES from its recorded phase (skip re-implement when its code already
     // exists on its branch, skip re-review when already approved) rather than
     // restarting from implement.
-    let prior_status: HashMap<String, ledger::Status> = prior
-        .units
-        .values()
-        .map(|u| (u.id.clone(), u.status))
-        .collect();
-    // A unit that FAILED in a prior window (but did not escalate) carries its folded
-    // attempt count here, so a resumed run CONTINUES its bounded remediation from that
-    // count rather than restarting at 0 - attempts accumulate across windows and the
-    // unit escalates at the configured `max_retries` bound TOTAL, not per-window forever.
-    let prior_attempts: HashMap<String, u32> = prior
-        .units
-        .values()
-        .filter(|u| u.attempts > 0)
-        .map(|u| (u.id.clone(), u.attempts))
-        .collect();
-    // Spec 88, criterion 3 (ESCALATION RESUMES): seed the per-unit remediation-bound
-    // override from the prior log's folded `UnitResumed` grants, mirroring
-    // `prior_attempts`' own seeding - both are run-start snapshots of the SAME fold.
-    let prior_resume_bound: HashMap<String, u32> = prior
-        .units
-        .values()
-        .filter(|u| u.resume_bound > 0)
-        .map(|u| (u.id.clone(), u.resume_bound))
-        .collect();
-    // Gap 61: each unit's latest failure specifics from the SAME fold, so a unit this
-    // process re-enters is prompted with the failure the log recorded, not a blank.
-    let prior_failure: HashMap<String, PriorFailure> = prior
-        .units
-        .values()
-        .map(|u| (u.id.clone(), PriorFailure::logged(u)))
-        .collect();
-    // Each unit's recorded keeps from the SAME fold, so the unit's landing removes them.
-    let prior_keeps: HashMap<String, Vec<ledger::Kept>> = prior
-        .units
-        .values()
-        .filter(|u| !u.keeps.is_empty())
-        .map(|u| (u.id.clone(), u.keeps.clone()))
-        .collect();
+    // Everything a unit re-enters its lifecycle by comes from this one fold: a unit that failed in
+    // a prior window and did not escalate goes on with its bounded remediation from the count it
+    // had, so its attempts accumulate across windows and it escalates at the configured
+    // `max_retries` bound TOTAL, not per window.
+    let units = prior.units.clone();
     // What each unit's rejects chose from the SAME fold, so a unit this process re-enters runs
     // at the choice the log recorded.
     let rechosen: HashMap<String, RunAtMap> = prior
@@ -3182,11 +3164,7 @@ fn drive(
         integrate_mu: Mutex::new(()),
         parked: std::sync::atomic::AtomicBool::new(false),
         manual_review: std::sync::atomic::AtomicBool::new(false),
-        prior_status,
-        prior_attempts,
-        prior_resume_bound,
-        prior_failure,
-        prior_keeps,
+        units: Mutex::new(units),
         replayed_keys,
         gate_verdicts: Mutex::new(gate_verdicts),
         green_digests,
@@ -3198,7 +3176,6 @@ fn drive(
         compensations: Mutex::new(pending_compensations),
         compensation_feedback: Mutex::new(compensation_feedback),
         rechosen: Mutex::new(rechosen),
-        compensation_attempts: Mutex::new(HashMap::new()),
         compensated_commits: Mutex::new(compensated_commits),
         conflict_regenerate_pending: Mutex::new(conflict_regenerate_pending),
         integrate_attempted,
@@ -3426,89 +3403,105 @@ fn drive(
         }
         ctx.check_coverage_or_flag(&stages, &deps.criteria)?;
 
-        // The wave loop runs only once the plan-critique gate released the fan-out (or the
-        // workflow wires no gate, so it stayed released). A held gate leaves the frontier
-        // unscheduled; the run reports the gate's escalation/park, never a fan-out over an
-        // unapproved decomposition.
-        if fan_out_released {
-            // The critique gate belongs to the producer prelude EXCLUSIVELY: it must never
-            // enter a main wave. Without this filter, a gate left verified-but-not-integrated
-            // by an interrupted prior step satisfies ready_stages (needs plan, not terminal)
-            // and run_wave drives it through run_single_stage's standalone-review path, whose
-            // lenses have no worktree - the empty-cwd isolation refusal that killed the first
-            // adopted spec-10 run (lesson-plan-critique-996e0010).
-            let gate = critique_gate_name(&stages);
-            // Crash-resume of the reverse gear (spec 12, unit 4): drain any compensation the
-            // prior window durably QUEUED but never completed (re-derived into the queue at run
-            // start) BEFORE the first `wave_ready` - the per-wave drain below runs only AFTER a
-            // wave, but a resume whose units are all already terminal schedules no wave, so
-            // without this the seeded rollback would never re-drive. On a fresh run (or a resume
-            // with nothing pending) the queue is empty and this is a no-op.
-            ctx.drain_compensations(&stages, &mut integrated, &mut terminal)?;
-            let frontier = Frontier {
-                critique_gate: gate.as_deref(),
-                fanout_criteria: &fanout_criteria,
-                fanout_template_gates: &fanout_template_gates,
-            };
-            loop {
-                let ready = frontier.ready(&stages, &integrated, &terminal);
-                if ready.is_empty() {
-                    break;
-                }
-                frontier.check(&stages, &ready)?;
-                // A wave that admits nothing is a fixpoint for this process: every slot is held
-                // by a unit still in flight off-process, and nothing below can free one, so the
-                // step ends and a later step offers the refused stages again.
-                if !ctx.run_wave(
-                    &stages,
-                    &ready,
-                    Some(&frontier),
-                    &mut integrated,
-                    &mut terminal,
-                    &mut in_flight,
-                )? {
-                    break;
-                }
-                ctx.harvest_proposed(&mut stages, &mut proposed, &mut integrated, &mut terminal)?;
-                // Post-integration compensation (spec 12, unit 4): a review this wave may have
-                // proven a PRIOR integrated unit wrong. Drain the queued rollbacks now, between
-                // waves (single-threaded), reverting the condemned unit's integrating commit(s)
-                // on the run branch and re-entering it into remediation - so the next
-                // `wave_ready` re-schedules it. The forward door stays untouched; this is its
-                // evented reverse gear.
+        // The run goes round again when a piece was set going by an answer that came while it made
+        // the checks at its end (spec 202): it was still going then.
+        loop {
+            // The wave loop runs only once the plan-critique gate released the fan-out (or the
+            // workflow wires no gate, so it stayed released). A held gate leaves the frontier
+            // unscheduled; the run reports the gate's escalation/park, never a fan-out over an
+            // unapproved decomposition.
+            if fan_out_released {
+                // The critique gate belongs to the producer prelude EXCLUSIVELY: it must never
+                // enter a main wave. Without this filter, a gate left verified-but-not-integrated
+                // by an interrupted prior step satisfies ready_stages (needs plan, not terminal)
+                // and run_wave drives it through run_single_stage's standalone-review path, whose
+                // lenses have no worktree - the empty-cwd isolation refusal that killed the first
+                // adopted spec-10 run (lesson-plan-critique-996e0010).
+                let gate = critique_gate_name(&stages);
+                // Crash-resume of the reverse gear (spec 12, unit 4): drain any compensation the
+                // prior window durably QUEUED but never completed (re-derived into the queue at run
+                // start) BEFORE the first `wave_ready` - the per-wave drain below runs only AFTER a
+                // wave, but a resume whose units are all already terminal schedules no wave, so
+                // without this the seeded rollback would never re-drive. On a fresh run (or a resume
+                // with nothing pending) the queue is empty and this is a no-op.
                 ctx.drain_compensations(&stages, &mut integrated, &mut terminal)?;
+                let frontier = Frontier {
+                    critique_gate: gate.as_deref(),
+                    fanout_criteria: &fanout_criteria,
+                    fanout_template_gates: &fanout_template_gates,
+                };
+                loop {
+                    ctx.set_going(&stages, &integrated, &mut terminal)?;
+                    let ready = frontier.ready(&stages, &integrated, &terminal);
+                    if ready.is_empty() {
+                        break;
+                    }
+                    frontier.check(&stages, &ready)?;
+                    // A wave that admits nothing is a fixpoint for this process: every slot is held
+                    // by a unit still in flight off-process, and nothing below can free one, so the
+                    // step ends and a later step offers the refused stages again.
+                    if !ctx.run_wave(
+                        &stages,
+                        &ready,
+                        Some(&frontier),
+                        &mut integrated,
+                        &mut terminal,
+                        &mut in_flight,
+                    )? {
+                        break;
+                    }
+                    ctx.harvest_proposed(
+                        &mut stages,
+                        &mut proposed,
+                        &mut integrated,
+                        &mut terminal,
+                    )?;
+                    // Post-integration compensation (spec 12, unit 4): a review this wave may have
+                    // proven a PRIOR integrated unit wrong. Drain the queued rollbacks now, between
+                    // waves (single-threaded), reverting the condemned unit's integrating commit(s)
+                    // on the run branch and re-entering it into remediation - so the next
+                    // `wave_ready` re-schedules it. The forward door stays untouched; this is its
+                    // evented reverse gear.
+                    ctx.drain_compensations(&stages, &mut integrated, &mut terminal)?;
+                }
+            }
+
+            // Phase boundary (§4.3): the wave loop has converged - every ready unit reached a
+            // terminal state and integrated on its INLINE gates. Now run the workflow's
+            // deferred gates ONCE, here, at the run's end, rather than per unit inline. Each
+            // deferred gate runs a single time; a failing one is surfaced truthfully (a
+            // DeferredGateFailed event + the run reported not-fully-done).
+            //
+            // The tree is FINAL - a deferred verdict measures the fully-assembled tree, not a
+            // partial one - exactly when NO unit is in a TRANSIENT pending state: none PARKED
+            // (a driver's unrecorded frontier a later step drains and integrates), none
+            // MANUAL-REVIEW-PAUSED (awaiting a human who will approve+integrate it on a later
+            // step). Recording a run-scoped deferred verdict against either partial tree would
+            // lock that result in forever - every later step replays it and the assembled tree is
+            // never validated (findings adv-deferred-replay-locks-partial-tree,
+            // adv-confirm-converged-nonpark-partial-tree). When the tree is not yet final the
+            // deferred gate is DEFERRED to the step that drains the last pending unit.
+            //
+            // We do NOT additionally require every unit to be integrated/terminal. A unit that
+            // ESCALATES is terminal-forever-yet-never-integrated, and `ready_stages` gates its
+            // dependents on INTEGRATED deps, so those dependents never schedule and never enter
+            // `terminal` - `stages.keys().all(terminal.contains)` would then stay false FOREVER
+            // and permanently SUPPRESS the whole-tree deferred gate (e.g. a security scan) for
+            // any workflow that escalates one unit but still assembles+delivers the rest
+            // (finding adv-converged-escalated-dep-suppresses-deferred). Once nothing is
+            // transiently pending, every remaining unit is settled - integrated, escalated,
+            // verified-but-does-not-integrate, or blocked-forever behind such a unit - so the
+            // as-assembled tree IS final and the deferred gate runs against it, once.
+            let converged =
+                !ctx.parked.load(Ordering::SeqCst) && !ctx.manual_review.load(Ordering::SeqCst);
+            ctx.run_deferred_gates(&stages, converged)?;
+            if ctx
+                .set_going(&stages, &integrated, &mut terminal)?
+                .is_empty()
+            {
+                break;
             }
         }
-
-        // Phase boundary (§4.3): the wave loop has converged - every ready unit reached a
-        // terminal state and integrated on its INLINE gates. Now run the workflow's
-        // deferred gates ONCE, here, at the run's end, rather than per unit inline. Each
-        // deferred gate runs a single time; a failing one is surfaced truthfully (a
-        // DeferredGateFailed event + the run reported not-fully-done).
-        //
-        // The tree is FINAL - a deferred verdict measures the fully-assembled tree, not a
-        // partial one - exactly when NO unit is in a TRANSIENT pending state: none PARKED
-        // (a driver's unrecorded frontier a later step drains and integrates), none
-        // MANUAL-REVIEW-PAUSED (awaiting a human who will approve+integrate it on a later
-        // step). Recording a run-scoped deferred verdict against either partial tree would
-        // lock that result in forever - every later step replays it and the assembled tree is
-        // never validated (findings adv-deferred-replay-locks-partial-tree,
-        // adv-confirm-converged-nonpark-partial-tree). When the tree is not yet final the
-        // deferred gate is DEFERRED to the step that drains the last pending unit.
-        //
-        // We do NOT additionally require every unit to be integrated/terminal. A unit that
-        // ESCALATES is terminal-forever-yet-never-integrated, and `ready_stages` gates its
-        // dependents on INTEGRATED deps, so those dependents never schedule and never enter
-        // `terminal` - `stages.keys().all(terminal.contains)` would then stay false FOREVER
-        // and permanently SUPPRESS the whole-tree deferred gate (e.g. a security scan) for
-        // any workflow that escalates one unit but still assembles+delivers the rest
-        // (finding adv-converged-escalated-dep-suppresses-deferred). Once nothing is
-        // transiently pending, every remaining unit is settled - integrated, escalated,
-        // verified-but-does-not-integrate, or blocked-forever behind such a unit - so the
-        // as-assembled tree IS final and the deferred gate runs against it, once.
-        let converged =
-            !ctx.parked.load(Ordering::SeqCst) && !ctx.manual_review.load(Ordering::SeqCst);
-        ctx.run_deferred_gates(&stages, converged)?;
 
         settle_run_state(&ctx)
     })
@@ -3656,46 +3649,12 @@ struct RunCtx<'a> {
     /// result in forever (findings rf-converged-ignores-budget-refusal /
     /// adv-confirm-converged-nonpark-partial-tree).
     manual_review: std::sync::atomic::AtomicBool,
-    /// Each unit's LAST recorded status from the folded prior log (resume-continuity):
-    /// a non-integrated, non-terminal unit that ran in a prior window has a status
-    /// here (green/verified/reviewed/...), which `run_single_stage` uses to CONTINUE
-    /// the unit from where it stopped rather than restart from implement. A unit
-    /// absent from the map (a fresh unit this run, or one with no prior progress) runs
-    /// the full lifecycle. Integrated/terminal units are skipped before they ever
-    /// reach the lifecycle, so their presence here is harmless.
-    prior_status: HashMap<String, ledger::Status>,
-    /// Each unit's folded remediation attempt count from the prior log (resume of a
-    /// mid-remediation `Failed` unit). A unit that FAILED but did not yet ESCALATE
-    /// across one window must continue its bounded remediation from the recorded
-    /// count - NOT restart at 0 - so attempts ACCUMULATE across windows and the unit
-    /// escalates at the configured `max_retries` bound TOTAL, instead of doing a fresh
-    /// `max_retries` every window forever. `run_single_stage` seeds its `attempts` loop variable from this
-    /// map (keyed by unit id); a unit absent from it starts at 0 (a fresh unit, or one
-    /// that never failed). Integrated/escalated units are terminal and skipped before
-    /// the lifecycle, so their presence here is harmless.
-    prior_attempts: HashMap<String, u32>,
-    /// Each unit's folded remediation-bound OVERRIDE from the prior log's latest
-    /// `UnitResumed` (spec 88, criterion 3: ESCALATION RESUMES) - the attempt count
-    /// at the moment of that resume PLUS its granted attempts
-    /// ([`ledger::Unit::resume_bound`]). A unit absent from this map (never
-    /// operator-resumed) has no override and reads the plain bound
-    /// ([`stage_max_retries`](crate::blocker::stage_max_retries)).
-    /// [`max_retries_for`](RunCtx::max_retries_for)
-    /// is the sole reader; it is the per-unit bound `safety::remediate` uses in place
-    /// of the global one, so a granted unit gets EXACTLY the extra attempts an
-    /// operator's `rigger resume-unit` command gave it before it can re-escalate -
-    /// never zero (the bug a bare status revert without this override would produce,
-    /// since the global bound is already spent) and never unbounded.
-    prior_resume_bound: HashMap<String, u32>,
-    /// Each unit's latest failed attempt's specifics from the prior log (gap 61), read off
-    /// the fold by [`PriorFailure::logged`] - a run-start snapshot of the SAME fold
-    /// `prior_attempts` is. [`logged_prior_failure`](RunCtx::logged_prior_failure) is the
-    /// sole reader.
-    prior_failure: HashMap<String, PriorFailure>,
-    /// Each unit's kept trees from the prior log ([`ledger::Unit::keeps`]), a run-start snapshot
-    /// of the SAME fold `prior_failure` is. [`recorded_keeps`](RunCtx::recorded_keeps) is the
-    /// sole reader.
-    prior_keeps: HashMap<String, Vec<ledger::Kept>>,
+    /// Each unit as the run's log folds it when it enters its lifecycle here: seeded at run start,
+    /// and folded again ([`refold`](RunCtx::refold)) for a unit this process makes enter it again,
+    /// once a compensation reverted it or a question it waited for is answered.
+    /// [`logged_unit`](RunCtx::logged_unit) is its one reader. An attempt this process then runs
+    /// does not change an entry, so what a unit is told and counted from is where it entered.
+    units: Mutex<BTreeMap<String, ledger::Unit>>,
     /// The `(unit, attempt)` keys ([`conflict_regenerate_key`]'s shape) for which the prior
     /// log durably recorded at least one spec 88 criterion 1 round 4 TABLE marker (round 4's
     /// own fix, `resume_phase`'s sole reader): [`Worktree::branch_has_work`]'s `tip == base`
@@ -3716,7 +3675,8 @@ struct RunCtx<'a> {
     /// `resume_phase` for a given unit is only ever consulted BEFORE this process's own first
     /// integrate attempt for it; a unit this same process later re-parks back to `Reviewed`
     /// re-enters through a FRESH `run()` call next step, which re-seeds from the by-then-
-    /// updated log exactly like every other `prior_*` field.
+    /// updated log, or, once the question it waited for is answered, at an attempt numbered past
+    /// every one these keys name.
     integrate_attempted: HashSet<String>,
     /// The set of REPLAY KEYS a keyed lifecycle emit may be suppressed against (spec 04,
     /// criterion 4): every NON-perception key, seeded at run start from THIS run's slice of the
@@ -3778,17 +3738,6 @@ struct RunCtx<'a> {
     /// compensation, a resume grant and an approval included, so a choice stands until a later
     /// reject restates it; [`choice_in_force`](RunCtx::choice_in_force) is its one reader.
     rechosen: Mutex<HashMap<String, RunAtMap>>,
-    /// The attempt counter a compensated unit RE-ENTERS at (spec 12, unit 4): unit id -> the
-    /// attempt its LAST compensation stamped. A compensation drain writes it (the same count
-    /// its `UnitFailed` records) and `run_single_stage` reads it (via
-    /// [`effective_attempts`](RunCtx::effective_attempts)) so an IN-RUN re-entry advances the
-    /// attempt exactly as a resume's folded `UnitFailed(attempts:N)` would - without it the
-    /// re-implemented tree would gate under the CONDEMNED pass's attempt key and REPLAY its
-    /// stale verdict (a content-blind false green) instead of re-gating, and repeated in-run
-    /// compensation would never accumulate toward escalation. Empty on a run with no
-    /// compensation; `prior_attempts` (the immutable run-start snapshot) covers the resume
-    /// case, and `effective_attempts` takes the max of the two.
-    compensation_attempts: Mutex<HashMap<String, u32>>,
     /// The integrating commits already REVERTED by a compensation (spec 12, unit 4): the
     /// replay-idempotency guard. Seeded at run start from the prior log's [`META_COMPENSATED`]
     /// marks and extended as this process reverts, so a resumed run (or a re-reached
@@ -3857,11 +3806,7 @@ impl<'a> RunCtx<'a> {
             integrate_mu: Mutex::new(()),
             parked: std::sync::atomic::AtomicBool::new(false),
             manual_review: std::sync::atomic::AtomicBool::new(false),
-            prior_status: HashMap::new(),
-            prior_attempts: HashMap::new(),
-            prior_resume_bound: HashMap::new(),
-            prior_failure: HashMap::new(),
-            prior_keeps: HashMap::new(),
+            units: Mutex::new(BTreeMap::new()),
             replayed_keys: crate::replay_keys::ReplayKeys::seeded(&[]),
             gate_verdicts: Mutex::new(HashMap::new()),
             green_digests: GreenDigests::after(&[]),
@@ -3875,7 +3820,6 @@ impl<'a> RunCtx<'a> {
             compensations: Mutex::new(Vec::new()),
             compensation_feedback: Mutex::new(HashMap::new()),
             rechosen: Mutex::new(HashMap::new()),
-            compensation_attempts: Mutex::new(HashMap::new()),
             compensated_commits: Mutex::new(HashSet::new()),
             conflict_regenerate_pending: Mutex::new(HashMap::new()),
             integrate_attempted: HashSet::new(),
@@ -4067,20 +4011,14 @@ impl RunCtx<'_> {
             // drained compensation (the `compensated_commits` guard bounds re-reaches).
             let compensated = reverted.join(",");
             let contradiction = comp.reason.trim();
-            // ADVANCE the attempt counter (spec 12, unit 4): one past the unit's HIGH-WATER
-            // attempt (`effective_attempts` = the max of its resume-folded `prior_attempts`, any
-            // live earlier compensation this run, AND the highest attempt at which it recorded a
-            // live gate verdict - the attempts its OWN prior in-run remediation already consumed),
-            // so the re-entered unit re-implements and re-gates under a FRESH attempt key rather
-            // than replaying the CONDEMNED pass's verdict, and repeated compensation accumulates
-            // toward escalation. Recorded LIVE in `compensation_attempts` so the in-process
-            // re-entry (`effective_attempts`) reads it, matching the durable `UnitFailed(attempts:N)`
-            // a resume would fold from the same high-water mark.
-            let attempts = self.effective_attempts(&comp.target) + 1;
-            self.compensation_attempts
-                .lock()
-                .unwrap()
-                .insert(comp.target.clone(), attempts);
+            // The attempt condemned is the unit's HIGH-WATER one (`effective_attempts`: the attempt
+            // it entered at or, past it, the highest at which it recorded a live gate verdict -
+            // the attempts its OWN prior in-run remediation already consumed). It is recorded as
+            // failed, so the re-entered unit re-implements and re-gates under a FRESH attempt key
+            // rather than replaying the CONDEMNED pass's verdict, and repeated compensation
+            // accumulates toward escalation.
+            let attempt = self.effective_attempts(&comp.target);
+            let attempts = self.logged_unit(&comp.target).counted_before(attempt + 1);
             // The bound the re-entered unit escalates at: its own stage's, as its next attempt
             // reads it (an integrated unit is in the DAG; the run's defaults otherwise).
             let max_retries = self.max_retries_for(
@@ -4095,6 +4033,7 @@ impl RunCtx<'_> {
                 // contradiction rides as metadata, which a resume recovers it from.
                 PriorFailure::default().failed_body(
                     &comp.target,
+                    attempt,
                     attempts,
                     max_retries,
                     CAUSE_REJECT,
@@ -4104,6 +4043,7 @@ impl RunCtx<'_> {
                     (META_CONTRADICTION, contradiction),
                 ],
             )?;
+            self.refold(std::slice::from_ref(&comp.target))?;
             self.compensation_feedback
                 .lock()
                 .unwrap()
@@ -4282,8 +4222,11 @@ impl RunCtx<'_> {
     ///
     /// With a `frontier`, a landing also widens the wave: once a stage integrates, every stage
     /// the frontier now finds ready that the wave has not offered joins `waiting`
-    /// ([`Self::landing_joins`]), so a unit whose need just landed takes a free slot at once
-    /// instead of waiting for the slowest stage of the wave. The run loop passes its own
+    /// ([`Self::newly_ready`]), so a unit whose need just landed takes a free slot at once
+    /// instead of waiting for the slowest stage of the wave. So does a unit that waited for the
+    /// answer to a question once it has it (spec 202, [`Self::set_going`]), which is looked for
+    /// each time a stage resolves and, while a unit that may be waiting has stopped, as long as
+    /// the others run. The run loop passes its own
     /// frontier; the planning prelude passes `None`, because the proposed units a `plan`
     /// landing would make ready must first be harvested and pass the plan-critique gate.
     ///
@@ -4310,6 +4253,7 @@ impl RunCtx<'_> {
         let mut running: HashSet<String> = HashSet::new();
         let mut admitted_any = false;
         let mut first_err = None;
+        let mut answers = AnswerWatch::default();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         std::thread::scope(|s| loop {
             let mut i = 0;
@@ -4339,20 +4283,48 @@ impl RunCtx<'_> {
             if running.is_empty() {
                 break;
             }
-            let (name, r) = done_rx
-                .recv()
-                .expect("a running stage always reports before the wave ends");
-            running.remove(&name);
-            let r = r.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-            let landed = matches!(r, Ok(true));
-            self.settle_stage(name, r, integrated, terminal, in_flight, &mut first_err);
-            if !landed || first_err.is_some() {
-                continue;
-            }
-            let Some(frontier) = frontier else {
+            let looks = frontier.is_some()
+                && first_err.is_none()
+                && stopped_short(stages, integrated, terminal);
+            let settled = match looks {
+                true => done_rx.recv_timeout(ANSWER_LOOK),
+                false => done_rx.recv().map_err(Into::into),
+            };
+            let landed = match settled {
+                Ok((name, r)) => {
+                    running.remove(&name);
+                    let r = r.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+                    let landed = matches!(r, Ok(true));
+                    self.settle_stage(name, r, integrated, terminal, in_flight, &mut first_err);
+                    landed
+                }
+                Err(RecvTimeoutError::Timeout) => match answers.moved(self.deps.store) {
+                    Ok(true) => false,
+                    Ok(false) => continue,
+                    Err(e) => {
+                        first_err = Some(e);
+                        continue;
+                    }
+                },
+                Err(RecvTimeoutError::Disconnected) => {
+                    unreachable!("a running stage always reports before the wave ends")
+                }
+            };
+            let (Some(frontier), None) = (frontier, &first_err) else {
                 continue;
             };
-            match self.landing_joins(frontier, stages, &offered, integrated, terminal, in_flight) {
+            let going = match self.set_going(stages, integrated, terminal) {
+                Ok(going) => going,
+                Err(e) => {
+                    first_err = Some(e);
+                    continue;
+                }
+            };
+            if !landed && going.is_empty() {
+                continue;
+            }
+            offered.retain(|name| !going.contains(name));
+            match self.newly_ready(frontier, stages, &offered, integrated, terminal, in_flight) {
                 Ok(Some((joined, joined_radii))) => {
                     radii = joined_radii;
                     offered.extend(joined.iter().cloned());
@@ -4368,13 +4340,13 @@ impl RunCtx<'_> {
         }
     }
 
-    /// The stages a landing in a running wave made ready, to join that wave at once: those
-    /// `frontier` now finds ready that the wave has not `offered`, checked against the fan-out
+    /// The stages a landing in a running wave made ready, or an answer set going, to join that wave
+    /// at once: those `frontier` now finds ready that the wave has not `offered`, checked against the fan-out
     /// gate invariant, with the co-scheduling radii recomputed over every ready stage the way
     /// [`Self::wave_radii`] computes them at a wave's start. `None` when nothing joins: no new
     /// stage is ready, or a review queued a compensation (the run loop drains it once the wave ends, and
     /// a stage that needs the condemned unit must not start before that).
-    fn landing_joins(
+    fn newly_ready(
         &self,
         frontier: &Frontier<'_>,
         stages: &BTreeMap<String, Stage>,
@@ -4714,7 +4686,7 @@ impl RunCtx<'_> {
             if matches!(result, Ok(true)) {
                 let _ = Worktree::delete_branch(&self.deps.repo, &w.branch);
                 let keeps = self.recorded_keeps(&st.name);
-                let _ = worktree::reap_keeps(&self.deps.repo, &w.branch, keeps);
+                let _ = worktree::reap_keeps(&self.deps.repo, &w.branch, &keeps);
             }
         }
         result
@@ -5123,7 +5095,7 @@ impl RunCtx<'_> {
     /// [`Self::review_unit`] call below - it is `run_stage`'s out-of-band any-parked
     /// signal, read there AFTER this function returns, independently of whatever `Result`
     /// this function itself propagates (see `run_stage`'s doc comment at its call site).
-    /// `open` is kept on the attempt the unit is on - its count and the REQUIRED list it owes -
+    /// `open` is kept on the attempt the unit is on - its number and the REQUIRED list it owes -
     /// so `run_stage` charges a content step's refusal to the attempt it ended
     /// ([`Self::charge_refused_work`]).
     fn run_single_stage(
@@ -5178,9 +5150,10 @@ impl RunCtx<'_> {
         // The run's log is read ONCE here, at stage entry: the halted-spawn guard below and
         // the unit's infra reruns (F3) both fold it.
         let events = self.read_current_run()?;
-        // Resume of a mid-remediation unit: seed the attempt counter from the prior
-        // window's folded `UnitFailed attempts:N` so bounded remediation CONTINUES from
-        // where it stopped instead of restarting at 0. A unit that failed twice across a
+        // The NUMBER of the attempt under way, which every spawn id and replay key below is made
+        // from; how many attempts are counted against the unit is told apart from it, by
+        // `remediation`. Resume of a mid-remediation unit: it goes on at the number the prior
+        // window left it at instead of restarting at 0. A unit that failed twice across a
         // prior window resumes at 2, makes its 3rd (final) attempt this window (under the
         // default bound), and ESCALATES at the configured `max_retries` bound TOTAL - not
         // a fresh `max_retries` every window forever.
@@ -5188,15 +5161,18 @@ impl RunCtx<'_> {
         //
         // Compensation re-entry (spec 12, unit 4): a unit a later unit's review proved wrong
         // was reverted and re-entered here at ONE PAST its HIGH-WATER attempt (via
-        // `effective_attempts`, which reconciles the run-start `prior_attempts`, the live
-        // compensation bump the drain recorded, AND the highest attempt it already recorded a
-        // gate verdict at - so the value clears every attempt key its OWN prior in-run
-        // remediation consumed). Starting at the advanced attempt is what makes its
+        // `effective_attempts`, which reconciles the attempt the log leaves the unit at AND the
+        // highest attempt it already recorded a gate verdict at - so the value clears every
+        // attempt key its OWN prior in-run remediation consumed). Starting at the advanced
+        // attempt is what makes its
         // re-implemented tree gate under a FRESH `(unit, attempt, gate)` key instead of
         // REPLAYING the condemned pass's stale verdict - the reverse gear genuinely re-verifies
         // the fix, never a content-blind false green.
         let mut attempts = self.effective_attempts(&st.name);
-        open.attempts = attempts;
+        // Whether an attempt of the unit has failed, which its number alone does not tell: an
+        // attempt that ended for a question failed nothing.
+        let mut failed_before = self.logged_unit(&st.name).has_failed();
+        open.attempt = attempts;
         // The infra reruns this attempt already recorded (F3): the stage resumes under the
         // next retry ordinal, so an earlier process's spoiled run is never replayed.
         let mut infra = InfraRetries::recorded(&events, &st.name, attempts);
@@ -5250,8 +5226,8 @@ impl RunCtx<'_> {
         // the approval is settled, re-reviewing would re-litigate it and re-spend its spawns.
         // A `none`-on_pass unit (verified-but-never-merged by design) still does not merge.
         if phase == ResumePhase::Reviewed {
-            let attempts = self.prior_attempts.get(&st.name).copied().unwrap_or(0);
-            open.attempts = attempts;
+            let attempts = self.logged_unit(&st.name).at_attempt;
+            open.attempt = attempts;
             // An approved piece a question holds starts nothing more (spec 202), whatever its
             // `on_pass`: only the checks its approve led to finish, when the log records them as
             // started. A landing the log records as started is the landing's own to stop.
@@ -5341,8 +5317,8 @@ impl RunCtx<'_> {
         loop {
             // The implementer's requested model ALIAS for THIS attempt (spec 05 line 52),
             // stamped on every unit event this stage records for the implementer spawn.
-            // Recomputed each iteration from the live `attempts`, so it names the model the
-            // driver spawns on for `attempts`: a chosen model, or the rung a persona's
+            // Recomputed each iteration from the live number, so it names the model the
+            // driver spawns on for that attempt: a chosen model, or the rung a persona's
             // `model_ladder` (spec 10 unit 4) has escalated to. Empty for an agentless stage.
             let impl_alias = self.agent_model(st, &st.agent, attempts);
             // The PRECISE seed for THIS attempt: it seeds the implementer spawn's `blast_radius`
@@ -5443,10 +5419,10 @@ impl RunCtx<'_> {
                 // keeps the FULL context (adv-u36c1-planner-first-spawn-trimmed).
                 let mut prompt =
                     self.build_prompt_with_failure(st, &prior, attempts, implement_slice(st), dir)?;
-                // The check-in stage's first attempt is the run's note sweep: its prompt ends
-                // with the notes the run's review upheld, read from the log at stage entry. A
-                // later attempt answers its gates, as every stage's does.
-                if attempts == 0 && is_check_in(st, &self.cfg.workflow.stages) {
+                // The check-in stage's attempts are the run's note sweep until one fails: such a
+                // prompt ends with the notes the run's review upheld, read from the log at stage
+                // entry. An attempt after a failure answers its gates, as every stage's does.
+                if !failed_before && is_check_in(st, &self.cfg.workflow.stages) {
                     let notes = run_notes(&events).map_err(infra_fault)?;
                     prompt.push_str(&notes_block(&notes));
                 }
@@ -5524,7 +5500,7 @@ impl RunCtx<'_> {
                     // narrate the actual WORK, not just `{unit}:{stage}` (spec 19a, c4).
                     title: st.coverage.trim().to_string(),
                     // The cascade rung the driver resolves for this attempt (spec 10
-                    // unit 4) - the same `attempts` the alias stamp above uses.
+                    // unit 4) - the same number the alias stamp above uses.
                     attempt: attempts,
                     run_id: self.run_id.clone(),
                     env: site.vars,
@@ -5898,7 +5874,7 @@ impl RunCtx<'_> {
                                 dir,
                                 attempts,
                                 infra.ordinal,
-                                attempts > 0,
+                                failed_before,
                                 false,
                                 &radius.safe,
                                 any_parked,
@@ -6104,12 +6080,13 @@ impl RunCtx<'_> {
             // spec 69, criterion 3: `cause` was set above, at the branch that actually failed
             // this attempt (spawn crash / gate / merge-block / review reject) - never inferred
             // here from the shared evidence.
-            let rem = self.charge_failed_attempt(st, wt, attempts, &next, &cause, run_at)?;
-            if rem.decision == safety::Decision::Escalate {
+            let decision = self.charge_failed_attempt(st, wt, attempts, &next, &cause, run_at)?;
+            if decision == safety::Decision::Escalate {
                 return Ok(false);
             }
-            attempts = rem.attempts;
-            open.attempts = attempts;
+            attempts += 1;
+            failed_before = true;
+            open.attempt = attempts;
             // The new attempt's infra reruns, from the log read at entry (none, unless an
             // earlier process already ran it).
             infra = InfraRetries::recorded(&events, &st.name, attempts);
@@ -6193,9 +6170,9 @@ impl RunCtx<'_> {
         // block a single-lane retry would, and a compensation re-entry carries its
         // contradiction. All K lanes are spawned before any is judged, so a group has no
         // in-process retry to thread a failure into; the log is its only source. Read at the
-        // group's counted attempts, so a compensation re-entry, which advanced past that
-        // failure, is never handed it.
-        let logged = self.re_entry_failure(&st.name, self.counted_attempts(&st.name));
+        // attempt the log leaves the group at, never at a gate's: each lane keys its gates by its
+        // own attempt, so those tell sibling candidates apart and count no remediation.
+        let logged = self.re_entry_failure(&st.name, self.logged_unit(&st.name).at_attempt);
         // A re-entered group numbers its lanes past every attempt its
         // run recorded before the re-entry, so a grant or a compensation re-drives the lanes
         // instead of answering the first entry's ids from the log. Lane `n` runs at attempt
@@ -6685,6 +6662,7 @@ impl RunCtx<'_> {
         // The failure names what is kept when one is recorded, else the escalation does.
         let mut escalated = handed_back(&st.name, lost.kept());
         if let Some((cause, failure)) = lost.failure() {
+            let last = base + width - 1;
             escalated = json!({"id": st.name});
             let mut meta = vec![(META_SPEC_GROUP, group.as_str())];
             if let Some(sha) = &break_sha {
@@ -6703,7 +6681,8 @@ impl RunCtx<'_> {
                 ledger::TYPE_UNIT_FAILED,
                 failure.failed_body(
                     &st.name,
-                    base + width,
+                    last,
+                    self.remediation(st, last).attempts,
                     self.max_retries_for(&st.name, st),
                     &cause,
                 ),
@@ -6750,10 +6729,10 @@ impl RunCtx<'_> {
         // the unit-worktree kind, applied here to the review-worktree kind.
         //
         // The review worktree derives from the stage AND the review attempt (spec 06);
-        // seed the attempt from the prior log's folded remediation count exactly as
+        // seed the attempt from the number the prior log leaves the stage at exactly as
         // `run_fan_out_review_loop` does below, so both agree and a resumed step
         // recomputes the same deterministic worktree path.
-        let attempt = self.prior_attempts.get(&st.name).copied().unwrap_or(0);
+        let attempt = self.logged_unit(&st.name).at_attempt;
         let review_wt = self.review_only_worktree(st, attempt)?;
         let dir = review_wt
             .as_ref()
@@ -10899,14 +10878,20 @@ fn round_delta_base(events: &[Event], unit: &str, attempt: u32) -> Option<String
 }
 
 /// The latest review round that judged `unit` at an attempt before `attempt` - the round whose
-/// verdict sent the unit back to build again - as its [`review_round_starts`] entry.
+/// verdict sent the unit back to build again - as its [`review_round_starts`] entry. A round from
+/// before the unit's latest attempt that followed an answer ([`ledger::STATUS_ANSWERED`]) sent it
+/// back to none: an answer may make right work wrong, so the review after it is a first one.
 fn prior_review_round<'a>(
     events: &'a [Event],
     unit: &'a str,
     attempt: u32,
 ) -> Option<(u64, String, &'a Event)> {
+    let answered = unit_status_marks(events, unit, &[ledger::STATUS_ANSWERED])
+        .map(|(_, given, _)| given)
+        .max()
+        .unwrap_or(0);
     review_round_starts(events, unit)
-        .filter(|(stamped, _, _)| *stamped < u64::from(attempt))
+        .filter(|(stamped, _, _)| (answered..u64::from(attempt)).contains(stamped))
         .max_by_key(|(stamped, _, _)| *stamped)
 }
 
@@ -11614,7 +11599,7 @@ mod prompt_context;
 mod review;
 mod speculation;
 mod wait;
-use wait::{handed_back, turn_over, Go, Step};
+use wait::{handed_back, stopped_short, turn_over, AnswerWatch, Go, Step, ANSWER_LOOK};
 
 #[cfg(test)]
 mod tests;

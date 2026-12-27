@@ -44,7 +44,7 @@ impl RunCtx<'_> {
     /// [`gate_verdicts`](RunCtx::gate_verdicts) cache (spec 12, unit 4). The cache is keyed by
     /// [`gate_key`] (`{unit}/gate:{gate}#{attempt}`), seeded once at run start from the
     /// prior log and extended by [`emit_gate_verdict`](RunCtx::emit_gate_verdict) as this
-    /// process runs gates, so unlike the immutable `prior_attempts` snapshot it reflects an
+    /// process runs gates, so unlike the attempt the unit entered at it reflects an
     /// IN-RUN unit's true attempt reach. Recovers the `{unit}` segment via [`unit_of_gate_key`]
     /// (which matches only the `/gate:` gate-RUN infix, so a `/gate-skip:` provenance key or a
     /// `deferred/gate:` key never contributes) and the attempt via [`gate_key_attempt`] (which
@@ -69,7 +69,7 @@ impl RunCtx<'_> {
     /// (an adopting relaunch, an F3 review rerun) for which this holds never re-runs the seam over
     /// a tip its gates, `verified` and review-round start all replay from the log.
     pub(super) fn attempt_gates_started(&self, unit: &str, attempt: u32) -> bool {
-        let mark = checks_start_key(unit, STATUS_CHECKS_START, attempt);
+        let mark = mark_key(unit, STATUS_CHECKS_START, attempt);
         self.replayed_keys.contains(&mark)
             || self.gate_verdict_high_water(unit) == Some(attempt)
             || self.replayed_keys.contains(&verified_key(unit, attempt))
@@ -79,7 +79,7 @@ impl RunCtx<'_> {
     /// ([`STATUS_DOOR_CHECKS_START`]). Past that start its review is over and approved, and its tree
     /// is its landing's: a re-entry restores nothing in it and commits nothing there.
     pub(super) fn door_checks_started(&self, unit: &str, attempt: u32) -> bool {
-        let mark = checks_start_key(unit, STATUS_DOOR_CHECKS_START, attempt);
+        let mark = mark_key(unit, STATUS_DOOR_CHECKS_START, attempt);
         self.replayed_keys.contains(&mark)
     }
 
