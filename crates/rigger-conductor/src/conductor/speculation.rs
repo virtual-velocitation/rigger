@@ -42,6 +42,72 @@ impl RunCtx<'_> {
         }
     }
 
+    /// HAND A HELD GROUP BACK (spec 202): stage `st`'s unit, which `group` builds, stops for the
+    /// questions that hold it with a lane still in the running, as [`Self::hand_back`] stops a
+    /// single lane. Each lane's work is kept first ([`Self::keep_lanes`]), and the trees go once
+    /// the hand-back is recorded, so a run cut off before it meets each lane as it stood. What
+    /// each lane did is read from the log; no attempt is charged, a group being charged only when
+    /// no lane is left. Returns `false`: nothing landed.
+    pub(super) fn hand_back_group(
+        &self,
+        st: &Stage,
+        group: &str,
+        candidates: &[SpecCandidate],
+        mut lost: LostLanes,
+    ) -> Result<bool, Error> {
+        self.keep_lanes(st, candidates, &mut lost)?;
+        self.emit_meta(
+            ledger::TYPE_UNIT_ESCALATED,
+            handed_back(&st.name, lost.kept()),
+            &[(META_SPEC_GROUP, group)],
+        )?;
+        for wt in candidates.iter().map(|c| &c.wt).chain(&lost.left) {
+            self.remove_or_say(wt);
+        }
+        Ok(false)
+    }
+
+    /// Keep the work of every lane of stage `st`'s group that still has a tree, those that lost
+    /// (`lost`) included, for the group a question holds: committed on the lane's own branch, or,
+    /// where git refuses that commit, aside on the lane's kept ref, which joins the group's keeps
+    /// unless the lane was already kept there as it lost. A keep git cannot make is the error, the
+    /// trees left in place.
+    pub(super) fn keep_lanes(
+        &self,
+        st: &Stage,
+        candidates: &[SpecCandidate],
+        lost: &mut LostLanes,
+    ) -> Result<(), Error> {
+        if let Some(fault) = lost.keep_fault.take() {
+            return Err(fault);
+        }
+        let mut kept = Vec::new();
+        for wt in candidates.iter().map(|c| &c.wt).chain(&lost.left) {
+            git_step(wt.ensure_present())?;
+            let lane = &wt.branch;
+            let committed = git_step(wt.commit_checkpoint(&format!(
+                "rigger: {} speculation candidate on {lane}",
+                st.name
+            )));
+            match committed {
+                Err(e) if refused_unit_work(&e) => {}
+                committed => {
+                    committed?;
+                    continue;
+                }
+            }
+            let reference = worktree::kept_ref(lane);
+            if lost.kept().iter().all(|keep| keep.reference != reference) {
+                kept.extend(git_step(wt.keep_tree_aside(&format!(
+                    "wip({}): tree of {lane}, which git refused",
+                    st.name
+                )))?);
+            }
+        }
+        lost.failure.kept.extend(kept);
+        Ok(())
+    }
+
     /// Tear down a speculation lane's tree `w` ([`Self::remove_or_say`]) and its branch, once
     /// its group is done with the lane.
     pub(super) fn remove_lane(&self, w: &Worktree) {

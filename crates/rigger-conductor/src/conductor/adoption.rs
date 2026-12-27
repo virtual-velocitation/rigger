@@ -447,11 +447,7 @@ impl RunCtx<'_> {
         let integrating = self
             .integrate_attempted
             .contains(&conflict_regenerate_key(&st.name, attempts));
-        let at_the_door = self.replayed_keys.contains(&checks_start_key(
-            &st.name,
-            STATUS_DOOR_CHECKS_START,
-            attempts,
-        ));
+        let at_the_door = self.door_checks_started(&st.name, attempts);
         let phase = match prior {
             // Approved last window; only the merge was interrupted -> integrate.
             ledger::Status::Reviewed => ResumePhase::Reviewed,

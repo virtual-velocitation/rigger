@@ -612,8 +612,11 @@ impl RunCtx<'_> {
         // The round's last result is now recorded (the last step's own spawn): guard the tree
         // BEFORE acting on the verdict either way, so a reject sees the judged sha too
         // (`failed_sha` below reads `dir` after this returns) and an approve's own stamp (right
-        // below) never has to re-derive it.
-        self.guard_review_round_tree(wt, dir, &st.name, &round_start_sha)?;
+        // below) never has to re-derive it. A re-entry past the approve reads the verdicts back
+        // for a lane whose tree is its landing's by now, so it leaves that tree as it is.
+        if !self.door_checks_started(&st.name, attempt) {
+            self.guard_review_round_tree(wt, dir, &st.name, &round_start_sha)?;
+        }
         // A panel with no adjudicator step renders no gating verdict, so it approves.
         let Some((adjudicator, (approved, reason, adj_resolved))) = verdict else {
             return Ok(ReviewOutcome::approved(String::new()));

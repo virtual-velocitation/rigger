@@ -1,7 +1,9 @@
 //! A PIECE WAITS FOR ITS ANSWER (spec 202): once a question holds a piece, what is under way on it
-//! finishes and nothing more is started. The single lane asks [`RunCtx::go`] before each [`Step`]
-//! it takes on a piece. The log says whether that step is over, under way or not started, and the
-//! lane hands the piece back ([`RunCtx::hand_back`]) instead of starting one.
+//! finishes and nothing more is started. A lane, the single one or each of a group's at its own
+//! attempt, asks [`RunCtx::go`] before each [`Step`] it takes on a piece. The log says whether that
+//! step is over, under way or not started, and the piece is handed back ([`RunCtx::hand_back`],
+//! [`RunCtx::hand_back_group`]) instead of one being started. Its landing ([`RunCtx::land`]) goes
+//! on once started, as far as it can with no agent.
 
 use rigger_domain::questions::{self, STATUS_LANDING_OVER, STATUS_LANDING_START};
 
@@ -15,7 +17,7 @@ const LANDING_BLOCKED: &str = "blocked";
 /// What a [`STATUS_LANDING_OVER`] mark says git answered when it refused the landing.
 const LANDING_REFUSED: &str = "refused";
 
-/// What the single lane starts on a piece in one attempt, in order.
+/// What a lane starts on a piece in one attempt, in order, before its landing.
 #[derive(Clone, Copy)]
 pub(super) enum Step {
     /// The turn of the agent that writes the piece's code.
@@ -30,7 +32,7 @@ pub(super) enum Step {
     Door,
 }
 
-/// What the single lane does about a [`Step`] of a piece ([`RunCtx::go`]).
+/// What a lane does about a [`Step`] of a piece ([`RunCtx::go`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Go {
     /// Take it: no question holds the piece, or the log records the step as under way.
@@ -48,6 +50,15 @@ pub(super) fn turn_over(turn: Result<(), Error>) -> Result<Option<Error>, Error>
     match turn {
         Err(e) if carries_marker(&e, EMIT_REFUSED_MARKER) => Ok(Some(e)),
         turn => turn.map(|()| None),
+    }
+}
+
+/// The record that hands `unit` back for the questions that hold it, naming where the work git
+/// refused to commit is `kept` when there is any.
+pub(super) fn handed_back(unit: &str, kept: &[ledger::Kept]) -> Value {
+    match kept {
+        [] => json!({"id": unit}),
+        kept => json!({"id": unit, "kept": kept}),
     }
 }
 
@@ -75,7 +86,7 @@ impl RunCtx<'_> {
             return Ok(Go::On);
         }
         let logged = |key: String| self.replayed_keys.contains(&key);
-        let at_the_door = logged(checks_start_key(unit, STATUS_DOOR_CHECKS_START, attempt));
+        let at_the_door = self.door_checks_started(unit, attempt);
         let (started, over) = match step {
             Step::Builder => (
                 self.turn_requested(unit, ROLE_IMPLEMENTER, attempt)?,
@@ -321,17 +332,16 @@ impl RunCtx<'_> {
         if let Some(w) = wt {
             git_step(w.ensure_present())?;
         }
-        let mut handed_back = json!({"id": st.name});
+        let mut kept = Vec::new();
         if let Err(e) = checkpoint_attempt(wt, &st.name, attempts) {
             let unjudged_work = self.replayed_keys.contains(&green_key(&st.name, attempts))
                 && !self.attempt_gates_started(&st.name, attempts);
             if unjudged_work || !refused_unit_work(&e) {
                 return Err(e);
             }
-            handed_back["kept"] =
-                json!(self.kept_at_the_bound(st, wt, attempts, true, "which git refused")?);
+            kept = self.kept_at_the_bound(st, wt, attempts, true, "which git refused")?;
         }
-        self.emit(ledger::TYPE_UNIT_ESCALATED, handed_back)?;
+        self.emit(ledger::TYPE_UNIT_ESCALATED, handed_back(&st.name, &kept))?;
         Ok(false)
     }
 }

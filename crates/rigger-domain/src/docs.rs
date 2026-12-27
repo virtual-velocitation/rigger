@@ -1428,7 +1428,9 @@ fn render_handle_an_escalation_skill(ctx: &DocsContext) -> String {
              claim that a question holds it stands, so once what was under way on it finished \
              nothing more was started on it and nothing of it landed. Its work is kept on its \
              durable branch, a tree git refused to commit on its kept ref \
-             (`rigger/kept/<unit-id>`) instead, and the claim charged it no attempt. It waits on \
+             (`rigger/kept/<unit-id>`) instead, and the claim charged it no attempt. Each lane of a \
+             unit built in parallel keeps its work the same way, every lane after the first under \
+             `<unit-id>-spec<n>`. It waits on \
              those questions, the `left` list naming each with no answer yet (`rigger owed` shows \
              them), and what needs it waits with it while every other unit goes on. `rigger \
              resume-unit` refuses it, naming the questions left, and grants nothing. What \

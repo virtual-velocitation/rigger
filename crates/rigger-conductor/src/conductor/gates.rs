@@ -75,6 +75,14 @@ impl RunCtx<'_> {
             || self.replayed_keys.contains(&verified_key(unit, attempt))
     }
 
+    /// Whether the checks an approve leads to started on `unit` at `attempt`
+    /// ([`STATUS_DOOR_CHECKS_START`]). Past that start its review is over and approved, and its tree
+    /// is its landing's: a re-entry restores nothing in it and commits nothing there.
+    pub(super) fn door_checks_started(&self, unit: &str, attempt: u32) -> bool {
+        let mark = checks_start_key(unit, STATUS_DOOR_CHECKS_START, attempt);
+        self.replayed_keys.contains(&mark)
+    }
+
     /// THE INTEGRATE DOOR'S CHECKS (spec 12, unit 3): the FULL gate library over stage `st`'s
     /// approved tree at `dir`, their start recorded first ([`STATUS_DOOR_CHECKS_START`]). Cheap: a
     /// gate this attempt already ran replays its recorded verdict, so only the gates its inner
