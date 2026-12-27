@@ -747,8 +747,7 @@ pub fn left_to_answer(read: &[Event]) -> Option<String> {
         .filter(|question| question.standing().is_none())
         .filter_map(|question| {
             let held: BTreeSet<&str> = (question.claims.iter())
-                .filter(|claim| claim.state == ClaimState::Holds)
-                .filter_map(|claim| claim.piece.as_deref())
+                .filter_map(|claim| claim.piece.as_deref().filter(|piece| claim.holds(piece)))
                 .collect();
             let pieces = held.into_iter().collect::<Vec<_>>().join(", ");
             let shown = [("question", &*question.id), ("pieces", &pieces)];

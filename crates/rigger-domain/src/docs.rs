@@ -1306,7 +1306,7 @@ fn render_resume_a_run_skill(_ctx: &DocsContext) -> String {
                  had, and says so in one line on stderr, naming its \
                  pid and the file its output goes to (`.rigger/driver.out`, which `rigger status` \
                  and `rigger watch` name while it holds what a relaunched driver said before it \
-                 ended, and a driver started by hand removes). `rigger watch` relaunches nothing: \
+                 ended and no hold says why it did, and a driver started by hand removes). `rigger watch` relaunches nothing: \
                  for a record left in the step lock while no driver holds it, it names \
                  `rigger status` from the main checkout as what decides whether to relaunch the \
                  run, for a store quiet an hour it names the dead driver, and for a relaunched \

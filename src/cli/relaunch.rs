@@ -789,11 +789,13 @@ pub(crate) fn relaunched_driver_output(rigger_dir: &Path) -> Option<PathBuf> {
 
 /// What `rigger status` says of a relaunched driver that ended before its run did
 /// ([`watch::stopped_relaunch`], the line `rigger watch` raises too): the file its output went
-/// to, while the run is not `done`, that file holds something ([`relaunched_driver_output`]), no
-/// driver holds the step lock under `rigger_dir` and no relaunch is still starting
-/// ([`a_relaunch_is_starting`]); `None` otherwise.
-pub(crate) fn stopped_relaunch_line(rigger_dir: &Path, done: bool) -> Option<String> {
-    if done {
+/// to, while `run` is neither done nor under a hold no probe ends, whose own line says why its
+/// driver ended, that file holds something ([`relaunched_driver_output`]), no driver holds the step
+/// lock under `rigger_dir` and no relaunch is still starting ([`a_relaunch_is_starting`]); `None`
+/// otherwise.
+pub(crate) fn stopped_relaunch_line(rigger_dir: &Path, run: &ledger::RunState) -> Option<String> {
+    let held = (run.hold.as_ref()).is_some_and(|hold| !rigger::hold_probe::is_probed(hold));
+    if run.done() || held {
         return None;
     }
     let output = relaunched_driver_output(rigger_dir)?;

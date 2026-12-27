@@ -427,9 +427,7 @@ fn status_over(
     if let Some(line) = dash_status_line(&dash_status) {
         println!("{line}");
     }
-    if let Some(line) =
-        relaunch::stopped_relaunch_line(&loc.dir, ledger::project(run_events)?.done())
-    {
+    if let Some(line) = relaunch::stopped_relaunch_line(&loc.dir, &ledger::project(run_events)?) {
         println!("{line}");
     }
 
