@@ -21676,6 +21676,8 @@ fn the_attempt_after_an_answer_goes_on_from_the_tree_git_refused() {
     let off_branch = vec![["checkout", "-q", "--detach"].map(String::from).to_vec()];
     struct Row<'a> {
         name: &'a str,
+        /// How many lanes build the piece, the first the one the tree is of.
+        lanes: u32,
         /// The spawn that claims the piece and leaves the tree git refuses, and whether another
         /// piece landed on the same file as it built.
         claims: String,
@@ -21691,6 +21693,7 @@ fn the_attempt_after_an_answer_goes_on_from_the_tree_git_refused() {
     let rows = [
         Row {
             name: "its builder left the branch, and its work goes onto it",
+            lanes: 1,
             claims: builder(0),
             conflicts: false,
             gone: false,
@@ -21700,6 +21703,7 @@ fn the_attempt_after_an_answer_goes_on_from_the_tree_git_refused() {
         },
         Row {
             name: "its builder left the branch, and the keep is gone",
+            lanes: 1,
             claims: builder(0),
             conflicts: false,
             gone: true,
@@ -21709,10 +21713,21 @@ fn the_attempt_after_an_answer_goes_on_from_the_tree_git_refused() {
         },
         Row {
             name: "an agent left a merge unfinished, which git refuses still",
+            lanes: 1,
             claims: FIRST_RESOLVER.into(),
             conflicts: true,
             gone: false,
             gives: 1,
+            finds: Some("<<<<<<< HEAD\nwork\n=======\ntheirs\n>>>>>>> "),
+            told: [true, false],
+        },
+        Row {
+            name: "an agent left a lane's merge unfinished, which git refuses still",
+            lanes: 2,
+            claims: FIRST_RESOLVER.into(),
+            conflicts: true,
+            gone: false,
+            gives: 2,
             finds: Some("<<<<<<< HEAD\nwork\n=======\ntheirs\n>>>>>>> "),
             told: [true, false],
         },
@@ -21728,6 +21743,10 @@ fn the_attempt_after_an_answer_goes_on_from_the_tree_git_refused() {
         driver.git_by_spawn_id.insert(resolver.clone(), resolves);
         (driver.write_files_by_spawn_id).insert(resolver, settles);
         driver.emits_by_spawn_id = HashMap::from([claims_its_piece(&row.claims, false)]);
+        // The driver records no request, which the numbers of the lanes an answer starts go past.
+        let others = (1..row.lanes).map(|lane| spawn_id("s", ROLE_IMPLEMENTER, lane));
+        let requests = others.map(|id| (id.clone(), vec![spawn_requested(&id, false)]));
+        driver.emits_by_spawn_id.extend(requests);
         if !row.conflicts {
             driver
                 .git_by_spawn_id
@@ -21739,7 +21758,7 @@ fn the_attempt_after_an_answer_goes_on_from_the_tree_git_refused() {
         let watched = LandsBehind::behind(
             &inner,
             |event| match row.conflicts {
-                true => Behind::Key("s/green#0").picks(event),
+                true => Behind::Key("s/door-checks-start#0").picks(event),
                 false => HandedBack("s").picks(event),
             },
             |_| {
@@ -21762,6 +21781,9 @@ fn the_attempt_after_an_answer_goes_on_from_the_tree_git_refused() {
             found: Mutex::new(None),
         };
         let acts = [(HandedBack("s"), vec![answering("a-1", QUESTION_ID, "wait")])];
+        let mut cfg = landing_cfg();
+        let stage = cfg.workflow.stages.get_mut("s").unwrap();
+        stage.speculation_width = row.lanes;
         acting(&watched, &acts, &mut |store| {
             let deps = Deps {
                 driver: &looks,
@@ -21769,7 +21791,7 @@ fn the_attempt_after_an_answer_goes_on_from_the_tree_git_refused() {
                 repo: repo_path.clone(),
                 ..stub_deps(store, &driver, Vec::new())
             };
-            let rs = run_isolated(&landing_cfg(), &deps).unwrap();
+            let rs = run_isolated(&cfg, &deps).unwrap();
             let status = rs.units["s"].status;
             assert_eq!(status, ledger::Status::Integrated, "{name}");
         });
@@ -24257,6 +24279,37 @@ fn a_group_goes_on_with_the_lanes_still_in_the_running_as_one_attempt_that_costs
             "{name}: no lane's tree is left"
         );
     }
+}
+
+/// A GROUP THAT COMES BACK AND NEVER MERGES LEAVES ITS WINNER'S BRANCH ALONE (spec 202): the work of
+/// the lane that won stays verified on its branch, and no branch stays of a lane that lost or of one
+/// that was out before the piece waited.
+#[test]
+fn a_group_that_comes_back_and_never_merges_leaves_the_branch_of_the_lane_that_won() {
+    let repo = temp_git_project_with_commit();
+    let repo_path = repo.path().to_str().unwrap().to_string();
+    let store = Store::open(":memory:").unwrap();
+    let mut cfg = three_lanes_cfg(false, "lane0.rs");
+    cfg.workflow.stages.get_mut("s").unwrap().on_pass = "none".into();
+    let mut driver = three_lanes_stub();
+    breaks_the_tree(&mut driver, 0);
+    let holds = [(Behind::Key("s/checks-start#1"), held_and_answered(0))];
+    let began = Turns::default();
+    acting(&store, &holds, &mut |store| {
+        let piece = run_recording_turns(&cfg, store, &repo_path, &driver, &began);
+        assert_eq!(
+            (piece.status, piece.attempts),
+            (ledger::Status::Reviewed, 0)
+        );
+    });
+    assert_eq!(attempts_answered(&run_log(&store), "s"), [3]);
+    let branch = unit_branch("s");
+    let left: Vec<String> = (worktree::lane_branches(&repo_path, &branch)
+        .unwrap()
+        .into_iter())
+    .chain(branch_present(&repo_path, &branch).then_some(branch))
+    .collect();
+    assert_eq!(left, ["rigger/u/s-spec1"]);
 }
 
 /// EACH LANE THAT COMES BACK IS TOLD ITS OWN (spec 202): every agent of the attempt that follows an
