@@ -583,22 +583,39 @@ pub(crate) fn print_left_running(left_running: &mut Vec<String>) {
 /// is whether it follows the operator's `rigger release`. Silent unless it relaunched a driver or left
 /// a run stopped, which it says on stderr in one line.
 pub(crate) fn relaunch_a_dead_driver(site: &Site, released: bool) {
-    if let Some(line) = check_for_a_dead_driver(site, released).line() {
+    say(check_for_a_dead_driver(site, released));
+}
+
+/// Say on stderr what a check for a dead driver came to, where there is something to say.
+fn say(checked: Checked) {
+    if let Some(line) = checked.line() {
         stderr_line(&line);
     }
 }
 
 /// Relaunch the run a driver left stopped under a manual hold as it ended just now, its record in the
 /// step lock and its hold on the lock gone, where that hold has been released since that driver read
-/// it: whoever released it found the driver still there and started nothing. Silent where the hold
-/// stands, and where it cannot be read: a run not proved free of one is started by nothing.
-pub(super) fn relaunch_if_released(site: &Site) {
-    let released = over_the_run_store(|_, _, store| {
-        Ok(runscope::read::read_manual_hold(store, conductor::STREAM)?.is_none())
-    });
-    if released.unwrap_or(false) {
-        relaunch_a_dead_driver(site, true);
+/// it: whoever released it found the driver still there and started nothing. The hold is read in the
+/// store that driver drove, at `loc` under `selection`, never in one the environment or the
+/// configuration names, and the relaunch reads it there again. Silent where the hold may stand
+/// ([`a_hold_may_stand`]).
+pub(super) fn relaunch_if_released(site: &Site, loc: &StoreLocation, selection: &StoreSelection) {
+    // Read before the relaunch takes the lock: a release that landed while it held the lock would
+    // start nothing either, and nothing would bring the run back.
+    if !a_hold_may_stand(loc, selection) {
+        say(check_with(site, true, &|_| {
+            a_hold_may_stand(loc, selection)
+        }));
     }
+}
+
+/// Whether a manual hold stands on the current run in the store at `loc` under `selection`, or may: a
+/// store that cannot be read does not prove the run free of one, so nothing starts it.
+fn a_hold_may_stand(loc: &StoreLocation, selection: &StoreSelection) -> bool {
+    over_the_run_store_at(loc, selection, |store| {
+        Ok(runscope::read::read_manual_hold(store, conductor::STREAM)?.is_some())
+    })
+    .unwrap_or(true)
 }
 
 /// AN ANSWER BRINGS ITS RUN BACK (spec 202): bring back `run`, the current run of the project at
@@ -706,10 +723,15 @@ impl Checked {
     }
 }
 
-/// Check the project at `site` for a run whose driver died and relaunch it ([`revive`]), `released` as
-/// [`relaunch_a_dead_driver`] says. An invocation inside a run (a spawn, a gate) or from a linked
-/// worktree checks nothing.
+/// [`check_with`], a manual hold read in the store `site` resolves ([`manually_held`]).
 fn check_for_a_dead_driver(site: &Site, released: bool) -> Checked {
+    check_with(site, released, &|run| manually_held(site, run))
+}
+
+/// Check the project at `site` for a run whose driver died and relaunch it ([`revive`]), `released` as
+/// [`relaunch_a_dead_driver`] says and `manually_held` whether a manual hold stands on a run. An
+/// invocation inside a run (a spawn, a gate) or from a linked worktree checks nothing.
+fn check_with(site: &Site, released: bool, manually_held: &dyn Fn(&str) -> bool) -> Checked {
     if inside_a_run() {
         return Checked::Nothing;
     }
@@ -721,7 +743,7 @@ fn check_for_a_dead_driver(site: &Site, released: bool) -> Checked {
         now: now_secs(),
         released,
         in_main_checkout: &|| main_worktree_or_refuse(site, "").is_ok(),
-        manually_held: &|run| manually_held(site, run),
+        manually_held,
         credentials: credentials_had(None),
     };
     launcher().map_or_else(Checked::Left, |launcher| {

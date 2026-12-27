@@ -1601,6 +1601,7 @@ fn run_stream_of(identity: &str) -> String {
 /// `proj-<worktree>-run` while the conductor keeps reading `proj-<repo>-run` - the spawn
 /// stays parked (spec 05's charter defect). [`identity`](Self::identity) anchors identity
 /// at the resolved root instead, so the write lands in the stream the conductor reads.
+#[derive(Clone)]
 struct StoreLocation {
     /// The `.rigger` store directory (`<root>/.rigger`) as the resolver found it, or `.rigger`
     /// relative to the working directory where a writer at the project root resolved it

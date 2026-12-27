@@ -404,12 +404,12 @@ pub(crate) fn cmd_run(args: &[String]) -> Res {
     if let Some(root) = &parsed.at_login {
         return relaunch_at_login(root, &*login_start());
     }
-    let left = std::cell::Cell::new(false);
+    let left = std::cell::OnceCell::new();
     let ran = run_cli(&parsed, &*sleep_hold(), &left);
     // A release or an answer that landed once the driver had read its hold found the step lock held,
     // so it started nothing; the lock is free now, and one of the two sees both.
-    if left.get() {
-        relaunch_if_released(&Site::here());
+    if let Some((loc, selection)) = left.get() {
+        relaunch_if_released(&Site::here(), loc, selection);
     }
     ran
 }
@@ -1145,9 +1145,14 @@ fn reconcile_open_launches(
 /// checkout's; before that anchor it refuses, making no item, while the main checkout holds an
 /// uncommitted definition edit the commit its item starts from lacks
 /// ([`refuse_an_uncommitted_definition`]). The machine stays awake through `sleep` from the
-/// moment the loop starts driving until this returns ([`keep_awake`]). `left` is set when it ends
-/// under a manual hold with its record left in the step lock for whoever releases the run.
-fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold, left: &std::cell::Cell<bool>) -> Res {
+/// moment the loop starts driving until this returns ([`keep_awake`]). `left` is set to the store it
+/// drove when it ends under a manual hold with its record left in the step lock for whoever releases
+/// the run.
+fn run_cli(
+    parsed: &RunArgs,
+    sleep: &dyn SleepHold,
+    left: &std::cell::OnceCell<(StoreLocation, StoreSelection)>,
+) -> Res {
     let command = "rigger run";
     // DISCOVERABILITY (spec 66, criterion 5): `rigger run <spec>` is a REAL pre-launch
     // surface that genuinely holds the spec path in production (unlike the SessionStart-only
@@ -1523,6 +1528,10 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold, left: &std::cell::Cell<bool>
     let channel = socket
         .as_ref()
         .map(|s| s as &dyn rigger::gate_channel::GateChannel);
+    let leave_for_release = || {
+        step_record.leave_for_release();
+        let _ = left.set((loc.clone(), selection.clone()));
+    };
     // A driver that parked a launch on a manual hold, or whose drive left the run with nothing but
     // waiting for answers, drives again once the hold is gone, since a release while it still runs
     // relaunches nothing; it ends only while the hold stands. A drive that failed under such a
@@ -1551,8 +1560,7 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold, left: &std::cell::Cell<bool>
                 if let Ok(Some(hold)) =
                     runscope::read::read_manual_hold(&folding, conductor::STREAM)
                 {
-                    step_record.leave_for_release();
-                    left.set(true);
+                    leave_for_release();
                     stderr_line(&ended_held(command, &run, Some(&hold), "ended"));
                 }
                 return Err(e.into());
@@ -1571,8 +1579,7 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold, left: &std::cell::Cell<bool>
             Ok(None) => continue,
             read => read.ok().flatten(),
         };
-        step_record.leave_for_release();
-        left.set(true);
+        leave_for_release();
         if let Some(fault) = refused {
             stderr_line(&ended_held(command, &run, hold.as_ref(), "ended"));
             return Err(fault.into());
