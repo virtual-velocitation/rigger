@@ -8073,6 +8073,134 @@ fn a_session_dying_with_no_result_relaunches_only_on_a_held_run() {
     }
 }
 
+/// A run of one reviewed unit `solo`, with `lens` its one lens and `judge` its adjudicator, driven
+/// to its end by `rigger run` over a fake host ([`drive_a_reviewed_solo_unit`]).
+#[cfg(unix)]
+struct DrivenSolo {
+    /// The project it ran in.
+    project: tempfile::TempDir,
+    /// What the run printed, for an assertion to show.
+    output: String,
+    /// The fake host's directory, holding what its arms left.
+    fake: tempfile::TempDir,
+}
+
+#[cfg(unix)]
+impl DrivenSolo {
+    /// What the fake host's arms left under `name`.
+    fn left(&self, name: &str) -> String {
+        std::fs::read_to_string(self.fake.path().join("bin").join(name)).unwrap()
+    }
+
+    /// The spawns the fake host was started for, in order, each relaunch of one spawn once.
+    fn spawns(&self) -> Vec<String> {
+        let mut spawns: Vec<String> = self.left("spawns").lines().map(str::to_string).collect();
+        spawns.dedup();
+        spawns
+    }
+
+    /// Assert that `rigger owed` shows the question [`QUESTION_ID`](common::fixtures::QUESTION_ID)
+    /// once, on a line ending with what it says of its claims, `said`.
+    fn owes_the_question_saying(&self, said: &str) {
+        use common::fixtures::QUESTION_ID;
+        let root = self.project.path();
+        let line =
+            common::cli::question_line(root, QUESTION_ID, "no name given", "holds no work") + said;
+        let owed = run_rigger_ok(root, &["owed"]);
+        let shown = owed
+            .lines()
+            .filter(|owed| owed.ends_with(&format!("s {line}")));
+        assert_eq!(shown.count(), 1, "{line}\nin:\n{owed}\n{}", self.output);
+    }
+}
+
+/// Drive [`DrivenSolo`] under `max_retries`, with the question
+/// [`QUESTION_ID`](common::fixtures::QUESTION_ID) asked before it starts: its first implementer
+/// writes `work.rs`, each spawn `arms` names (each `    <spawn>) ... ;;`) answers as it says, and
+/// any other spawn fails. Every spawn appends its id to `spawns` in the fake's directory.
+#[cfg(unix)]
+fn drive_a_reviewed_solo_unit(max_retries: u32, arms: &str) -> DrivenSolo {
+    use common::cli::{emit_decision, write_scaffold};
+    use common::fixtures::{a_question, raising, QUESTION_ID};
+    let workflow = format!(
+        r#"defaults:
+  grounder: nop
+  max_retries: {max_retries}
+gates:
+  ok: {{ run: "true", kind: core }}
+stages:
+  solo:
+    agent: worker
+    gates: [ok]
+    on_pass: merge
+    review:
+      lenses: [lens]
+      adjudicator: judge
+"#
+    );
+    let arms = format!(
+        r#"  *)
+    printf '%s\n' "$RIGGER_SPAWN" >> "$here/spawns"
+    case "$RIGGER_SPAWN" in
+    solo/implementer#0) echo "pub fn work() {{}}" > work.rs; echo '{done}' ;;
+{arms}    *) exit 1 ;;
+    esac
+    ;;
+"#,
+        done = common::cli::handed_over("done"),
+    );
+    let project = temp_git_project_with_commit();
+    let root = project.path();
+    let [lens, judge] = ["lens", "judge"].map(|id| persona_stating(id, "model: sonnet\n"));
+    let agents = [
+        ("worker", ISOLATED_WORKER),
+        ("lens", &lens),
+        ("judge", &judge),
+    ];
+    write_scaffold(root, &agents, &workflow);
+    commit_definitions(root);
+    common::cli::init_event_log(root);
+    emit_decision(root, &raising(QUESTION_ID, "wait?", &a_question()));
+    let scratch = tempfile::tempdir().unwrap();
+    let release = releasing_holds(root, 1, |_| true);
+    let (out, err, _, fake) = run_on_arms_beside(root, &["run"], scratch.path(), &arms, release);
+    let output = format!("stderr:\n{err}\nstdout:\n{out}");
+    DrivenSolo {
+        project,
+        output,
+        fake,
+    }
+}
+
+/// The arm of [`drive_a_reviewed_solo_unit`] for the reviewer spawn `spawn` that records each of
+/// `claims` through `rigger emit`, appending the last line it is told of each to `told`.
+#[cfg(unix)]
+fn claiming_arm(spawn: &str, claims: &[serde_json::Value]) -> String {
+    let claims: Vec<String> = claims.iter().map(|claim| format!("'{claim}'")).collect();
+    format!(
+        r#"    {spawn})
+        for claim in {claims}; do
+            '{bin}' emit --spawn "$RIGGER_SPAWN" DecisionMade "$claim" 2>&1 | tail -n 1 >> "$here/told"
+        done
+        echo reviewed ;;
+"#,
+        claims = claims.join(" "),
+        bin = common::rigger_bin().display(),
+    )
+}
+
+/// The arm of [`drive_a_reviewed_solo_unit`] for the adjudicator spawn `spawn` that keeps the task
+/// it is handed as `shown` and gives `verdict`.
+#[cfg(unix)]
+fn shown_arm(spawn: &str, verdict: &str) -> String {
+    format!(
+        r#"    {spawn})
+        printf '%s\n' "$first" > "$here/shown"
+        echo '{verdict}' ;;
+"#
+    )
+}
+
 /// THE FINAL VERDICT DECIDES A REVIEWER'S CLAIMS, AFTER AN OUTAGE TOO (spec 202): given a unit whose
 /// lens claims three times that a question holds it, when each session of the adjudicator that would
 /// give the final verdict dies, so that the review is run again, and the rerun's rejects the work,
@@ -8082,22 +8210,8 @@ fn a_session_dying_with_no_result_relaunches_only_on_a_held_run() {
 #[cfg(unix)]
 #[test]
 fn a_reviewers_claims_are_decided_by_the_verdict_the_rerun_of_its_review_after_an_outage_gives() {
-    use common::cli::{claimed_text, emit_decision, handed_over, question_line, write_scaffold};
-    use common::fixtures::{a_harm, a_question, claiming, raising, QUESTION_ID};
-    let workflow = r#"defaults:
-  grounder: nop
-  max_retries: 1
-gates:
-  ok: { run: "true", kind: core }
-stages:
-  solo:
-    agent: worker
-    gates: [ok]
-    on_pass: merge
-    review:
-      lenses: [lens]
-      adjudicator: judge
-"#;
+    use common::cli::claimed_text;
+    use common::fixtures::{a_harm, claiming, QUESTION_ID};
     // (the claim, what the question says of it once the verdict is given)
     let decided = [
         (
@@ -8113,53 +8227,19 @@ stages:
             "it holds solo, and the final verdict of the review did not mention the claim",
         ),
     ];
-    let claims = decided.map(|(id, _)| format!("'{}'", claiming(id, QUESTION_ID, a_harm())));
+    let claims = decided.map(|(id, _)| claiming(id, QUESTION_ID, a_harm()));
     let mut verdict: serde_json::Value = serde_json::from_str(REQUIRED_REJECT).unwrap();
     verdict["claims_upheld"] = serde_json::json!(["c-up"]);
     verdict["claims_turned_down"] = serde_json::json!(["c-down"]);
-    let arms = format!(
-        r#"  *)
-    printf '%s\n' "$RIGGER_SPAWN" >> "$here/spawns"
-    case "$RIGGER_SPAWN" in
-    solo/implementer#0) echo "pub fn work() {{}}" > work.rs; echo '{done}' ;;
-    solo/lens:lens#0)
-        for claim in {claims}; do
-            '{bin}' emit --spawn "$RIGGER_SPAWN" DecisionMade "$claim" 2>&1 | tail -n 1 >> "$here/told"
-        done
-        echo reviewed ;;
-    solo/lens:lens#0~retry3) echo reviewed ;;
-    solo/adjudicator#0~retry3)
-        printf '%s\n' "$first" > "$here/shown"
-        echo '{verdict}' ;;
-    *) exit 1 ;;
-    esac
-    ;;
-"#,
-        done = handed_over("done"),
-        bin = common::rigger_bin().display(),
-        claims = claims.join(" "),
-    );
-    let dir = temp_git_project_with_commit();
-    let root = dir.path();
-    let [lens, judge] = ["lens", "judge"].map(|id| persona_stating(id, "model: sonnet\n"));
-    let agents = [
-        ("worker", ISOLATED_WORKER),
-        ("lens", &lens),
-        ("judge", &judge),
+    let arms = [
+        claiming_arm("solo/lens:lens#0", &claims),
+        "    solo/lens:lens#0~retry3) echo reviewed ;;\n".to_string(),
+        shown_arm("solo/adjudicator#0~retry3", &verdict.to_string()),
     ];
-    write_scaffold(root, &agents, workflow);
-    commit_definitions(root);
-    common::cli::init_event_log(root);
-    emit_decision(root, &raising(QUESTION_ID, "wait?", &a_question()));
-    let scratch = tempfile::tempdir().unwrap();
-    let release = releasing_holds(root, 1, |_| true);
-    let (out, err, _, fake) = run_on_arms_beside(root, &["run"], scratch.path(), &arms, release);
-    let left = |name: &str| std::fs::read_to_string(fake.path().join("bin").join(name)).unwrap();
-    let output = format!("stderr:\n{err}\nstdout:\n{out}");
-    let mut spawns: Vec<String> = left("spawns").lines().map(str::to_string).collect();
-    spawns.dedup();
+    let run = drive_a_reviewed_solo_unit(1, &arms.concat());
+    let output = &run.output;
     assert_eq!(
-        spawns,
+        run.spawns(),
         [
             "solo/implementer#0",
             "solo/lens:lens#0",
@@ -8175,22 +8255,17 @@ stages:
         "the claim on q-x: whether it holds solo is not yet decided; the final verdict \
                      of the review decides it";
     assert_eq!(
-        left("told").lines().collect::<Vec<_>>(),
+        run.left("told").lines().collect::<Vec<_>>(),
         [undecided; 3],
         "{output}"
     );
     let shown = r"\n- c-up, c-down, c-left-out: q-x asked by no name given at ";
-    assert_eq!(left("shown").matches(shown).count(), 1, "{output}");
+    assert_eq!(run.left("shown").matches(shown).count(), 1, "{output}");
     let said = decided.map(|(id, holds)| {
         let says = format!("{holds} (harm that cannot be undone: every stored row is dropped)");
-        claimed_text(root, id, "for solo by lens:lens", &says)
+        claimed_text(run.project.path(), id, "for solo by lens:lens", &says)
     });
-    let line = question_line(root, QUESTION_ID, "no name given", "holds no work") + &said.concat();
-    let owed = run_rigger_ok(root, &["owed"]);
-    let shown = owed
-        .lines()
-        .filter(|owed| owed.ends_with(&format!("s {line}")));
-    assert_eq!(shown.count(), 1, "{line}\nin:\n{owed}\n{output}");
+    run.owes_the_question_saying(&said.concat());
 }
 
 /// Spec 105: given a run that halted past the relaunch bound and left its hold standing, when `rigger
