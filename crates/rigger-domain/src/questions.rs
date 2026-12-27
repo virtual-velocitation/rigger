@@ -3082,6 +3082,12 @@ mod tests {
                 vec!["answered by no name given (q-x)"],
             ),
             (
+                "its attempt ended unmerged, and an agent has started on it since",
+                vec![unmerged(), reviewing("u1/implementer#1", false), claim()],
+                vec![],
+                vec![],
+            ),
+            (
                 "its attempt ended unmerged, and no claim holds it",
                 vec![unmerged()],
                 vec![],

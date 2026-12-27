@@ -21157,25 +21157,32 @@ fn how_a_lane_stood_is_what_its_own_records_say_in_every_group_it_ran_in() {
     }
 }
 
-/// THE ATTEMPT AFTER AN ANSWER TELLS EACH OF ITS AGENTS WHAT THE PIECE WAITED FOR (spec 202): the
-/// builder, the test author and every reviewer read first each question that held the piece, opening
-/// with its answer, whether its work had been approved, and what was still to repair as it began to
-/// wait, a failed check included, which the builder reads as its prior failure. The builder goes on
-/// in its own session, told the same. No attempt before it or after it is told so.
-#[test]
-fn the_attempt_after_an_answer_tells_each_of_its_agents_what_the_piece_waited_for() {
-    use crate::test_support::{
-        a_harm, a_question, answering, claiming, on_piece, raising, told_line, QUESTION_ID,
-    };
+/// What tells an agent that nothing was left to repair as its piece began to wait.
+const NOTHING_LEFT: &str =
+    "No check or review had left anything to repair when it began to wait.\n\n";
+
+/// What an agent of the attempt after the answer "wait" to the first question of `events` is told its
+/// piece waited for, and how review had judged its work: `approved` or not.
+fn told_it_waited(events: &[Event], approved: bool) -> String {
     use rigger_domain::questions;
-    use Behind::{HandedBack, Key};
-    let builder = |attempt: u32| spawn_id("implement", ROLE_IMPLEMENTER, attempt);
-    let lens = spawn_id("implement", &lens_role("lens"), 0);
-    let approve = r#"{"verdict":"approve"}"#;
-    let upholds = r#"{"verdict":"approve","claims_upheld":["c-x"]}"#;
-    let approved = "Review had approved its work when it began to wait.\n";
-    let not_approved = "Its work was not approved when it began to wait.\n";
-    let rejected = || PriorFailure {
+    // The question as it read while that attempt ran, before any piece landed.
+    let landed = |event: &Event| event.type_ == ledger::TYPE_UNIT_INTEGRATED;
+    let ran = events.iter().position(landed).unwrap_or(events.len());
+    let question = questions::one_line(&questions::asked(&events[..ran])[0]);
+    let judged = match approved {
+        true => "Review had approved its work when it began to wait.\n",
+        false => "Its work was not approved when it began to wait.\n",
+    };
+    format!(
+        "This piece of work waited for an answer and goes on with it. Each question that held it, \
+         opening with the answer that stands:\n- {}\n{judged}",
+        crate::test_support::told_line(&question, Some("wait")),
+    )
+}
+
+/// What [`REJECT_FEATURE`] leaves a piece to repair.
+fn rejected_feature() -> PriorFailure {
+    PriorFailure {
         review_reason: REJECT_FEATURE.into(),
         required: vec![RequiredItem {
             finding: "close the unscoped read".into(),
@@ -21184,7 +21191,26 @@ fn the_attempt_after_an_answer_tells_each_of_its_agents_what_the_piece_waited_fo
             pattern: String::new(),
         }],
         ..Default::default()
+    }
+}
+
+/// THE ATTEMPT AFTER AN ANSWER TELLS EACH OF ITS AGENTS WHAT THE PIECE WAITED FOR (spec 202): the
+/// builder, the test author and every reviewer read first each question that held the piece, opening
+/// with its answer, whether its work had been approved, and what was still to repair as it began to
+/// wait, a failed check included, which the builder reads as its prior failure. The builder goes on
+/// in its own session, told the same. No attempt before it or after it is told so.
+#[test]
+fn the_attempt_after_an_answer_tells_each_of_its_agents_what_the_piece_waited_for() {
+    use crate::test_support::{
+        a_harm, a_question, answering, claiming, on_piece, raising, QUESTION_ID,
     };
+    use Behind::{HandedBack, Key};
+    let builder = |attempt: u32| spawn_id("implement", ROLE_IMPLEMENTER, attempt);
+    let lens = spawn_id("implement", &lens_role("lens"), 0);
+    let approve = r#"{"verdict":"approve"}"#;
+    let upholds = r#"{"verdict":"approve","claims_upheld":["c-x"]}"#;
+    let (approved, not_approved) = (true, false);
+    let rejected = rejected_feature;
     let rejected_lines =
         format!("- review rejected: {REJECT_FEATURE}\n- feature.rs: close the unscoped read\n");
     struct Row<'a> {
@@ -21199,7 +21225,7 @@ fn the_attempt_after_an_answer_tells_each_of_its_agents_what_the_piece_waited_fo
         after: usize,
         /// What that attempt's agents are told: how review had judged the work, and what was left
         /// to repair, as the builder's prior failure and in the words of every other agent.
-        approved: &'a str,
+        approved: bool,
         prior: PriorFailure,
         left: &'a str,
     }
@@ -21313,19 +21339,9 @@ fn the_attempt_after_an_answer_tells_each_of_its_agents_what_the_piece_waited_fo
             [u64::from(row.gives)],
             "{name}: the attempt the answer gave"
         );
-        // The question as it read while that attempt ran, before the piece landed.
-        let landed = |event: &Event| event.type_ == ledger::TYPE_UNIT_INTEGRATED;
-        let ran = &events[..events.iter().position(landed).unwrap()];
-        let question = questions::one_line(&questions::asked(ran)[0]);
-        let waited = format!(
-            "This piece of work waited for an answer and goes on with it. Each question that held \
-             it, opening with the answer that stands:\n- {}\n{}",
-            told_line(&question, Some("wait")),
-            row.approved
-        );
-        let nothing = "No check or review had left anything to repair when it began to wait.\n\n";
+        let waited = told_it_waited(&events, row.approved);
         let left = match row.left {
-            "" => nothing.to_string(),
+            "" => NOTHING_LEFT.to_string(),
             left => format!("Still to repair when it began to wait:\n{left}\n"),
         };
         let told_all = format!("{waited}{left}");
@@ -21960,8 +21976,9 @@ fn an_answer_sets_a_piece_going_while_another_piece_is_under_way() {
     let claims = || orchestrators_claim_on("implement");
     // (the case, whether its builder claims it, whether its first review rejects it on its last
     // attempt, its stage's on_pass, its last record as it is over, what a person records then and
-    // before the answer, its spawns before the answer, the attempt the answer gives it, how it is
-    // left and the attempts it is charged)
+    // before the answer, its spawns before the answer, the attempt the answer gives it, whether
+    // review had approved its work and what was left to repair then, how it is left and the attempts
+    // it is charged)
     let rows = [
         (
             "handed back for its question",
@@ -21972,6 +21989,7 @@ fn an_answer_sets_a_piece_going_while_another_piece_is_under_way() {
             vec![],
             vec![builder("implement", 0)],
             1,
+            (false, PriorFailure::default()),
             (Integrated, 0),
         ),
         (
@@ -21983,6 +22001,7 @@ fn an_answer_sets_a_piece_going_while_another_piece_is_under_way() {
             [vec![resumed], claims()].concat(),
             whole_attempt(0),
             2,
+            (false, rejected_feature()),
             (Integrated, 1),
         ),
         (
@@ -21994,10 +22013,11 @@ fn an_answer_sets_a_piece_going_while_another_piece_is_under_way() {
             claims(),
             whole_attempt(0),
             1,
+            (true, PriorFailure::default()),
             (Reviewed, 0),
         ),
     ];
-    for (case, claimed, rejected, on_pass, over, says, before, given, left) in rows {
+    for (case, claimed, rejected, on_pass, over, says, before, given, stood, left) in rows {
         let mut cfg = per_unit_panel_cfg(Some(1));
         cfg.workflow.defaults.max_parallel_units = 2;
         let other = Stage {
@@ -22005,7 +22025,9 @@ fn an_answer_sets_a_piece_going_while_another_piece_is_under_way() {
             ..cfg.workflow.stages["implement"].clone()
         };
         cfg.workflow.stages.insert("o".into(), other);
-        cfg.workflow.stages.get_mut("implement").unwrap().on_pass = on_pass.into();
+        let stage = cfg.workflow.stages.get_mut("implement").unwrap();
+        stage.on_pass = on_pass.into();
+        stage.coverage = "the rows are kept".into();
         let claim = claims_its_piece(&builder("implement", 0), false);
         let rejects = (adjudicator_at(0, 0), REJECT_FEATURE.to_string());
         let stub = Stub {
@@ -22046,6 +22068,24 @@ fn an_answer_sets_a_piece_going_while_another_piece_is_under_way() {
         assert_eq!(
             of_the_piece,
             [before, whole_attempt(given)].concat(),
+            "{case}"
+        );
+        // What the new attempt's builder is told ahead of its task: the question with its answer, and
+        // how the piece stood.
+        let task = task_block(&cfg.workflow.stages["implement"]);
+        let told: Vec<String> = (stub.prompts_for("worker").iter())
+            .filter_map(|prompt| prompt.split_once(&task))
+            .filter(|(opens, _)| opens.contains("waited for an answer"))
+            .map(|(opens, _)| opens.to_string())
+            .collect();
+        let (approved, repairs) = stood;
+        let repairs = match repairs.is_empty() {
+            true => NOTHING_LEFT.to_string(),
+            false => format!("\n{}", repairs.block("implement", given)),
+        };
+        assert_eq!(
+            told,
+            [told_it_waited(&run_log(&store), approved) + &repairs],
             "{case}"
         );
         let ended: Vec<(&str, ledger::Status, u32)> = (rs.units.values())
@@ -22155,6 +22195,37 @@ fn a_piece_that_ended_unmerged_goes_on_with_an_answer_and_a_paused_one_stays_pau
         let attempts: BTreeSet<u32> = spawned.iter().map(|id| spawn::attempt_of(id)).collect();
         assert_eq!(Vec::from_iter(attempts), started, "{case}");
     }
+}
+
+/// A PIECE WHOSE RESUMED APPROVE FAILS WAITS LIKE ANY THAT IS OVER (spec 202): approved in a prior
+/// window with attempts left, its last checks red on the resumed tree, it is over until the run next
+/// starts, so claimed and answered then it is given its attempt in the same drive.
+#[test]
+fn a_piece_whose_resumed_approve_failed_goes_on_with_an_answer() {
+    use crate::test_support::{answering, QUESTION_ID};
+    let repo = temp_git_project_with_commit();
+    let repo_path = repo.path().to_str().unwrap().to_string();
+    let store = Store::open(":memory:").unwrap();
+    seed_prior_window_s(&repo_path, &store, approved_but_unmerged_s());
+    let mut cfg = reviewed_merge_cfg(false);
+    cfg.workflow.gates.insert("ok".into(), gate_def("exit 1"));
+    let driver = Stub::new();
+    let claims = orchestrators_claim_on("s");
+    let says = (claims.iter().map(|event| event.decode().unwrap()))
+        .chain([answering("a-1", QUESTION_ID, "wait")])
+        .collect();
+    let over = Behind::Key("s/ended-unmerged#0");
+    acting(&store, &[(over, says)], &mut |store| {
+        let deps = Deps {
+            run_branch: branch_of(&repo_path),
+            repo: repo_path.clone(),
+            ..stub_deps(store, &driver, Vec::new())
+        };
+        run_isolated(&cfg, &deps).unwrap();
+    });
+    assert_eq!(attempts_answered(&run_log(&store), "s"), [2]);
+    let first = driver.spawn_ids().into_iter().next();
+    assert_eq!(first, Some(spawn_id("s", ROLE_IMPLEMENTER, 2)));
 }
 
 /// AN ANSWER THAT COMES WHILE THE RUN MAKES ITS LAST CHECKS SETS ITS PIECE GOING (spec 202): with
