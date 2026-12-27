@@ -546,7 +546,7 @@ fn exit_once_stdin_closes() {
 }
 
 /// What the log of questions says of `read`'s current run: the pieces handed back for a question
-/// that holds them and the records of questions from before the run (spec 202), and the open
+/// that holds them or going on with its answer, and the records of questions from before the run (spec 202), and the open
 /// questions about its spec, for the dash's one place that says a run is ready to merge (spec 201).
 /// `read` is the whole one-shot read of a project's run stream, every run's decisions included, and
 /// `root` that project's root.

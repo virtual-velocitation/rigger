@@ -282,6 +282,9 @@ pub struct RunState {
     /// The units the run plans in, the `planning` of the same record: each is started and landed
     /// as any unit is, and is no piece of the work an agent can hold (spec 202).
     pub planning: BTreeSet<String>,
+    /// The units each unit needs landed before it starts, for each that needs any: the `needs` of
+    /// the same record.
+    pub needs: BTreeMap<String, Vec<String>>,
 }
 
 /// A run's open hold, folded from the `RunHeld` events since its last `RunReleased`.
@@ -743,9 +746,9 @@ pub const TYPE_BUDGET_EXHAUSTED: &str = "BudgetExhausted";
 /// `done` so the run never reports finished with a red phase-boundary gate.
 pub const TYPE_DEFERRED_GATE_FAILED: &str = "DeferredGateFailed";
 /// The conductor's DagRecorded event: the units the conductor's DAG
-/// holds, recorded before the run's first unit starts and again whenever that set changes (a plan, a
-/// re-plan, a split, a unit added mid-run). Body: [`DagRecorded`]. Folded into [`RunState::planning`]
-/// and [`RunState::owed`], so a run is done only when every unit it owes has landed, never merely every unit it started.
+/// holds, recorded before the run's first unit starts and again whenever that set, or what a unit of
+/// it needs landed first, changes (a plan, a re-plan, a split, a unit added mid-run). Body:
+/// [`DagRecorded`]. Folded into [`RunState::planning`], [`RunState::needs`] and [`RunState::owed`], so a run is done only when every unit it owes has landed, never merely every unit it started.
 pub const TYPE_DAG_RECORDED: &str = "DagRecorded";
 /// The conductor's ManualReview event (the conductor re-exports this as
 /// `conductor::TYPE_MANUAL_REVIEW`, the single source of the string): a Manual-autonomy
@@ -868,22 +871,28 @@ struct UnitIntegrated {
     commit: String,
 }
 /// The body of a [`TYPE_DAG_RECORDED`] event: every unit id the conductor's DAG holds, sorted
-/// ascending, and those of them that plan ([`crate::wave::planning_stages`]), absent when none
-/// does. The one shape the conductor writes and every fold reads.
+/// ascending, those of them that plan ([`crate::wave::planning_stages`]), absent when none
+/// does, and what each needs landed first ([`crate::wave::units_needed`]), absent when none needs
+/// any. The one shape the conductor writes and every fold reads.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DagRecorded {
     pub units: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub planning: Vec<String>,
+    /// The units each unit needs landed before it starts, for each that needs any.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub needs: BTreeMap<String, Vec<String>>,
 }
 
 impl DagRecorded {
-    /// The record naming `units`, in ascending order, `planning` those of them that plan.
+    /// The record naming `units`, in ascending order, `planning` those of them that plan, and none
+    /// that needs another.
     pub fn of<'a>(units: impl IntoIterator<Item = &'a String>, planning: Vec<String>) -> Self {
         let set: BTreeSet<&String> = units.into_iter().collect();
         DagRecorded {
             units: set.into_iter().cloned().collect(),
             planning,
+            needs: BTreeMap::new(),
         }
     }
 }
@@ -1021,6 +1030,7 @@ impl RunState {
                 let p: DagRecorded = serde_json::from_slice(&e.data)?;
                 self.owed = p.units.into_iter().collect();
                 self.planning = p.planning.into_iter().collect();
+                self.needs = p.needs;
             }
             _ => {}
         }
@@ -1219,7 +1229,7 @@ mod tests {
 
     /// The latest `DagRecorded` says which units plan, as the run's own fold and the read of the
     /// record both answer: one that names none, as an older binary's, says that none does, and a DAG
-    /// that plans nothing records only its units.
+    /// that plans nothing records only its units. It says what each unit needs landed first too.
     #[test]
     fn the_latest_dag_record_names_the_units_that_plan() {
         let record = |units: &[&str], planning: &[&str]| {
@@ -1238,6 +1248,16 @@ mod tests {
             (&[wire, bare], &[]),
             (&[bare, wire], &["plan"]),
         ];
+        let needing = r#"{"units":["u1","u2"],"needs":{"u2":["u1"]}}"#;
+        assert_eq!(
+            serde_json::to_string(&serde_json::from_str::<DagRecorded>(needing).unwrap()).unwrap(),
+            needing
+        );
+        let needs = project(&[ev(TYPE_DAG_RECORDED, needing)]).unwrap().needs;
+        assert_eq!(
+            needs,
+            BTreeMap::from([("u2".to_string(), vec!["u1".to_string()])])
+        );
         for (records, planning) in rows {
             let log: Vec<Event> = (records.iter())
                 .map(|body| ev(TYPE_DAG_RECORDED, body))

@@ -10,8 +10,9 @@
 //! emit guard's obligation refusals, of a malformed `owed` and of a run's spawn writing the
 //! ledger, an open obligation's line with its overdue mark, the watch's overdue-obligation
 //! signal name with its response, the emit guard's refusals of a question, of an answer to one and
-//! of a claim on one, a question's line with its parts, its answers and its claims, what a claimant
-//! is told of its claim, a question's line where what is owed is listed, what an agent is told of
+//! of a claim on one, a question's line with its parts, its answers and its claims and what any
+//! answer to one that holds a piece does, what a claimant is told of its claim, what whoever answers
+//! is told of the pieces the answer was waited for by, a question's line where what is owed is listed, what an agent is told of
 //! the questions already asked about its spec, and the watch's open-question signal name with its
 //! response. It is pure and compiles in the `core` lane.
 
@@ -268,9 +269,17 @@ pub const CLAIM_REFUSED_NO_QUESTION: &str = "refusing to emit DecisionMade \"{id
 /// its summary in `{summary}`, the words it quotes in `{quote}`, its choices in `{choices}`, each
 /// a [`QUESTION_CHOICE`], the one it recommends in `{recommends}`, what was answered in
 /// `{answers}`, each an [`ANSWER_LINE`] or an [`ANSWER_UNKNOWN_LINE`], and the claims that it holds a
-/// piece in `{claims}`, each a [`CLAIM_LINE`], each in the order recorded.
+/// piece in `{claims}`, each a [`CLAIM_LINE`], each in the order recorded, then an
+/// [`ANY_ANSWER_DOES`] for each piece it holds in `{does}`.
 pub const QUESTION_LINE: &str = "{id} asked by {by}{piece} at {at} about {spec}: {summary} \
-     (quotes: \"{quote}\"; choices: {choices}; recommends: {recommends}){answers}{claims}";
+     (quotes: \"{quote}\"; choices: {choices}; recommends: {recommends}){answers}{claims}{does}";
+
+/// FRAMING: what any answer to a question that holds the piece in `{piece}` does, and what dropping
+/// that piece takes (spec 202), after the claims on the question's line and after the line of a
+/// piece handed back for one.
+pub const ANY_ANSWER_DOES: &str = "; any answer sends {piece} back to be worked on once every \
+     question that holds it has one, and dropping {piece} means changing the spec and starting a \
+     new run";
 
 /// FRAMING: the piece a question was raised on, in [`QUESTION_LINE`]'s `{piece}` (spec 201).
 pub const QUESTION_PIECE: &str = " on {piece}";
@@ -412,6 +421,58 @@ pub const CLAIM_TOLD: &str = "the claim on {question}: {state}";
 pub const CLAIM_UNREAD: &str =
     "the claim on {question} is recorded, and what it holds could not be read: {why}";
 
+/// FRAMING: what whoever answers is told at once (spec 202): the question's id in `{question}`, and
+/// in `{told}` an [`ANSWER_PIECE_GOING`], [`ANSWER_PIECE_GOES_ON`], [`ANSWER_PIECE_WAITS`] or
+/// [`ANSWER_CLAIM`] for each piece its claims are for.
+pub const ANSWER_TOLD: &str = "the answer to {question} is taken: {told}";
+
+/// FRAMING: what whoever says "I don't know" is told, its slots as [`ANSWER_TOLD`]'s (spec 202).
+pub const ANSWER_UNKNOWN_TOLD: &str =
+    "the \"I don't know\" to {question} is recorded, and settles nothing: {told}";
+
+/// FRAMING: what whoever answers is told when the answer landed and the log could not be read back
+/// (spec 202): the question's id in `{question}` and the read's failure in `{why}`.
+pub const ANSWER_UNREAD: &str =
+    "the answer to {question} is recorded, and what waits for it could not be read: {why}";
+
+/// FRAMING: the piece in `{piece}` waits for nothing more, in a run that is going (spec 202).
+pub const ANSWER_PIECE_GOING: &str = "{piece} is going";
+
+/// FRAMING: the piece in `{piece}` waits for nothing more, in a run that is not going: no driver is
+/// at work on it, or it is held (spec 202).
+pub const ANSWER_PIECE_GOES_ON: &str = "{piece} goes on once the run does";
+
+/// FRAMING: what the piece in `{piece}` still waits for in `{what}`, each an
+/// [`ANSWER_WAITS_QUESTION`], an [`ANSWER_WAITS_FINISH`] or an [`ANSWER_WAITS_LAND`] (spec 202).
+pub const ANSWER_PIECE_WAITS: &str = "{piece} still waits for {what}";
+
+/// FRAMING: a question a piece still waits for, its id in `{question}` (spec 202).
+pub const ANSWER_WAITS_QUESTION: &str = "an answer to {question}";
+
+/// FRAMING: what is under way on a piece in `{what}`: the id of an agent at work on it, or
+/// [`UNDER_WAY_CHECKS`], [`UNDER_WAY_REVIEW`], [`UNDER_WAY_LAST_CHECKS`] or [`UNDER_WAY_STEP`]
+/// (spec 202).
+pub const ANSWER_WAITS_FINISH: &str = "{what} to finish";
+
+/// FRAMING: a piece one that has not started needs landed first, in `{piece}` (spec 202).
+pub const ANSWER_WAITS_LAND: &str = "{piece} to land";
+
+/// FRAMING: what is under way on a piece whose builder has handed over (spec 202).
+pub const UNDER_WAY_CHECKS: &str = "its checks";
+
+/// FRAMING: what is under way on a piece whose checks passed (spec 202).
+pub const UNDER_WAY_REVIEW: &str = "its review";
+
+/// FRAMING: what is under way on a piece its review approved (spec 202).
+pub const UNDER_WAY_LAST_CHECKS: &str = "its last checks";
+
+/// FRAMING: what is under way on a piece between two steps no record names (spec 202).
+pub const UNDER_WAY_STEP: &str = "the step it is at";
+
+/// FRAMING: a claim that held nothing as its question was answered and could have come to (spec
+/// 202): its id in `{claim}`, and what it holds, as its [`CLAIM_LINE`] says it, in `{state}`.
+pub const ANSWER_CLAIM: &str = "claim {claim}: {state}";
+
 /// FRAMING: who asked, answered or claimed, for a record made at the terminal with no name (spec
 /// 201).
 pub const QUESTION_NO_NAME: &str = "no name given";
@@ -522,6 +583,7 @@ pub fn prompt_groups() -> &'static [Group] {
             QUESTION_PIECE,
             QUESTION_CHOICE,
             QUESTION_NO_NAME,
+            ANY_ANSWER_DOES,
             ANSWER_LINE,
             ANSWER_REPLACED,
             ANSWER_UNKNOWN_LINE,
@@ -554,6 +616,22 @@ pub fn prompt_groups() -> &'static [Group] {
             CLAIM_READING,
         ],
         "questions::told_of_claim" => [CLAIM_TOLD, CLAIM_UNREAD],
+        "questions::told_of_answer" => [
+            ANSWER_TOLD,
+            ANSWER_UNKNOWN_TOLD,
+            ANSWER_UNREAD,
+            ANSWER_PIECE_GOING,
+            ANSWER_PIECE_GOES_ON,
+            ANSWER_PIECE_WAITS,
+            ANSWER_WAITS_QUESTION,
+            ANSWER_WAITS_FINISH,
+            UNDER_WAY_CHECKS,
+            UNDER_WAY_REVIEW,
+            UNDER_WAY_LAST_CHECKS,
+            UNDER_WAY_STEP,
+            ANSWER_WAITS_LAND,
+            ANSWER_CLAIM,
+        ],
         "questions::owed_line" => [QUESTION_OWED_LINE],
         "questions::told" => [
             QUESTIONS_ASKED,
@@ -575,17 +653,28 @@ mod tests {
 
     /// THE CLASS TABLE's domain rows: each const and the class its doc comment opens with.
     const CLASS_TABLE: &[(&str, &str)] = &[
+        ("ANSWER_CLAIM", "FRAMING"),
         ("ANSWER_LINE", "FRAMING"),
         ("ANSWER_PART_FORM", "FRAMING"),
         ("ANSWER_PART_ID", "FRAMING"),
         ("ANSWER_PART_QUESTION", "FRAMING"),
+        ("ANSWER_PIECE_GOES_ON", "FRAMING"),
+        ("ANSWER_PIECE_GOING", "FRAMING"),
+        ("ANSWER_PIECE_WAITS", "FRAMING"),
         ("ANSWER_REFUSED_HELD", "FRAMING"),
         ("ANSWER_REFUSED_LACKS", "FRAMING"),
         ("ANSWER_REFUSED_NO_QUESTION", "FRAMING"),
         ("ANSWER_REFUSED_RULES", "FRAMING"),
         ("ANSWER_REFUSED_SPAWN", "FRAMING"),
         ("ANSWER_REPLACED", "FRAMING"),
+        ("ANSWER_TOLD", "FRAMING"),
         ("ANSWER_UNKNOWN_LINE", "FRAMING"),
+        ("ANSWER_UNKNOWN_TOLD", "FRAMING"),
+        ("ANSWER_UNREAD", "FRAMING"),
+        ("ANSWER_WAITS_FINISH", "FRAMING"),
+        ("ANSWER_WAITS_LAND", "FRAMING"),
+        ("ANSWER_WAITS_QUESTION", "FRAMING"),
+        ("ANY_ANSWER_DOES", "FRAMING"),
         ("CLAIMS_TO_DECIDE", "CONTRACT"),
         ("CLAIMS_TO_DECIDE_ROW", "FRAMING"),
         ("CLAIM_AWAITS_LANDING", "FRAMING"),
@@ -649,6 +738,10 @@ mod tests {
         ("QUESTION_REFUSED_LACKS", "FRAMING"),
         ("QUESTION_REFUSED_REPLACES", "FRAMING"),
         ("QUESTION_REFUSED_RULES", "FRAMING"),
+        ("UNDER_WAY_CHECKS", "FRAMING"),
+        ("UNDER_WAY_LAST_CHECKS", "FRAMING"),
+        ("UNDER_WAY_REVIEW", "FRAMING"),
+        ("UNDER_WAY_STEP", "FRAMING"),
     ];
 
     registry_test!(

@@ -8197,6 +8197,29 @@ stages:
     project
 }
 
+/// [`reviewed_solo_project`] under one retry, with the second unit `unit`, whose `needs` line is
+/// `needs` ([`add_beside_solo`]).
+#[cfg(unix)]
+fn reviewed_solo_project_beside(unit: &str, needs: &str) -> tempfile::TempDir {
+    let project = reviewed_solo_project(1, "true");
+    add_beside_solo(project.path(), unit, needs);
+    project
+}
+
+/// Add to the workflow of [`reviewed_solo_project`] at `root` the unit `unit`, which one lane builds
+/// and nobody reviews, beside `solo`, its `needs` line `needs`.
+#[cfg(unix)]
+fn add_beside_solo(root: &Path, unit: &str, needs: &str) {
+    let workflow = root.join(".rigger/workflow.yml");
+    let two = std::fs::read_to_string(&workflow).unwrap()
+        + &format!(
+            "  {unit}:\n    agent: worker\n    {needs}\n    gates: [ok]\n    on_pass: merge\n    \
+             speculation_width: 1\n"
+        );
+    std::fs::write(&workflow, two).unwrap();
+    commit_definitions(root);
+}
+
 /// The fake host's arms of [`drive_a_reviewed_solo_unit`], `arms` before those it answers itself.
 #[cfg(unix)]
 fn solo_arms(arms: &str) -> String {
@@ -8248,12 +8271,12 @@ fn claiming_arm(spawn: &str, claims: &[serde_json::Value], then: &str) -> String
 }
 
 /// The shell in which the operator answers the question [`QUESTION_ID`](common::fixtures::QUESTION_ID)
-/// with `says` under the id `id`, as at the terminal.
+/// with `says` under the id `id`, as at the terminal, the last line it is told kept under `id`.
 #[cfg(unix)]
 fn operator_answers(id: &str, says: &str) -> String {
     use common::fixtures::{answering, QUESTION_ID};
     format!(
-        "env -u RIGGER_SPAWN '{bin}' emit DecisionMade '{answer}' >/dev/null 2>&1",
+        r#"env -u RIGGER_SPAWN '{bin}' emit DecisionMade '{answer}' 2>&1 | tail -n 1 > "$here/{id}""#,
         bin = common::rigger_bin().display(),
         answer = answering(id, QUESTION_ID, says),
     )
@@ -8331,7 +8354,7 @@ fn keeps_ours() -> String {
 #[test]
 fn a_reviewers_claims_are_decided_by_the_verdict_the_rerun_of_its_review_after_an_outage_gives() {
     use common::cli::claimed_text;
-    use common::fixtures::{a_harm, claiming, QUESTION_ID};
+    use common::fixtures::{a_harm, claiming, what_an_answer_does, QUESTION_ID};
     // (the claim, what the question says of it once the verdict is given)
     let decided = [
         (
@@ -8385,7 +8408,7 @@ fn a_reviewers_claims_are_decided_by_the_verdict_the_rerun_of_its_review_after_a
         let says = format!("{holds} (harm that cannot be undone: every stored row is dropped)");
         claimed_text(run.project.path(), id, "for solo by lens:lens", &says)
     });
-    run.owes_the_question_saying(&said.concat());
+    run.owes_the_question_saying(&(said.concat() + &what_an_answer_does("solo")));
 }
 
 /// A CLAIM THE FINAL VERDICT TURNS DOWN HOLDS NOTHING (spec 202): given a unit whose lens claims that
@@ -8491,12 +8514,13 @@ fn waiting_resume_refusal(unit: &str, line: &str) -> String {
 /// its question with the questions left and never as out of attempts, the claim charges no
 /// attempt, resuming it by hand is refused naming the questions left and grants nothing, a
 /// second start takes up the same run, starts nothing and leaves it waiting, and once q-x is
-/// answered resuming it by hand is still refused, naming none left, and grants nothing.
+/// answered, by whoever is then told that the piece goes on once the run does, resuming it by hand
+/// is still refused, naming none left and who answered, and grants nothing.
 #[cfg(unix)]
 #[test]
 fn a_piece_a_question_holds_is_handed_back_for_it_and_waits_with_its_work_kept() {
-    use common::cli::{emit_decision, run_payloads, run_rigger};
-    use common::fixtures::{a_harm, answering, claiming, ANSWER_ID, QUESTION_ID};
+    use common::cli::{run_payloads, run_rigger};
+    use common::fixtures::{a_harm, answering, claiming, waiting_on, ANSWER_ID, QUESTION_ID};
     use rigger::contextgraph::TYPE_LESSON_LEARNED;
     use rigger::ledger::{TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
     let claim = [claiming("c-up", QUESTION_ID, a_harm())];
@@ -8554,7 +8578,7 @@ fn a_piece_a_question_holds_is_handed_back_for_it_and_waits_with_its_work_kept()
             1,
         ),
     ];
-    let line = "handed back for question q-x (left: q-x)";
+    let line = &*waiting_on("q-x");
     let waits = format!("  solo: {line}");
     // The lines of `text` that start with `prefix`.
     let shown = |text: &str, prefix: &str| -> Vec<String> {
@@ -8605,11 +8629,10 @@ fn a_piece_a_question_holds_is_handed_back_for_it_and_waits_with_its_work_kept()
             "{case}: {status}"
         );
 
-        // Resuming it by hand `when` is refused, naming the questions `left`, and grants nothing.
-        let refused = |left: &str, when: &str| {
+        // Resuming it by hand `when` is refused, reading the piece as `line`, and grants nothing.
+        let refused = |line: &str, when: &str| {
             let (out, err, ok) = run_rigger(root, &["resume-unit", "solo"]);
-            let line = format!("handed back for question q-x (left: {left})");
-            let refusal = waiting_resume_refusal("solo", &line);
+            let refusal = waiting_resume_refusal("solo", line);
             assert_eq!(
                 (ok, err.lines().last()),
                 (false, Some(refusal.as_str())),
@@ -8621,7 +8644,7 @@ fn a_piece_a_question_holds_is_handed_back_for_it_and_waits_with_its_work_kept()
                 "{case}, {when}: the refusal grants nothing"
             );
         };
-        refused("q-x", "its question open");
+        refused(line, "its question open");
 
         let run_ids = || -> Vec<serde_json::Value> {
             let started = run_payloads(root, rigger::run::TYPE_RUN_STARTED);
@@ -8651,8 +8674,17 @@ fn a_piece_a_question_holds_is_handed_back_for_it_and_waits_with_its_work_kept()
             "{again}\n{status}"
         );
 
-        emit_decision(root, &answering(ANSWER_ID, QUESTION_ID, "go on"));
-        refused("none", "its question answered");
+        let answer = answering(ANSWER_ID, QUESTION_ID, "go on").to_string();
+        let replied = run_rigger_ok(root, &["emit", "DecisionMade", &answer]);
+        assert_eq!(
+            replied.lines().last(),
+            Some("the answer to q-x is taken: solo goes on once the run does"),
+            "{case}: {replied}"
+        );
+        refused(
+            "handed back for question q-x (left: none), answered by no name given (q-x)",
+            "its question answered",
+        );
     }
 }
 
@@ -8660,7 +8692,9 @@ fn a_piece_a_question_holds_is_handed_back_for_it_and_waits_with_its_work_kept()
 /// the question q-x with one attempt to its name, when the operator answers q-x at the terminal while
 /// its builder is at work or while the review that approves it is, then once what is under way finishes
 /// the same `rigger run`, with no second act, builds, checks and reviews it once more, its reviewer
-/// told what it waited for and the answer, and it lands, charged nothing.
+/// told what it waited for and the answer, and it lands, charged nothing. The operator is told what
+/// the piece still waits for, or, while the verdict that decides the claim is given, that the answer
+/// is taken and what the question says of the claim.
 #[cfg(unix)]
 #[test]
 fn an_answer_given_while_the_run_goes_sets_its_piece_going_with_no_second_act() {
@@ -8685,7 +8719,8 @@ fn an_answer_given_while_the_run_goes_sets_its_piece_going_with_no_second_act() 
         "solo/lens:lens#1",
         "solo/adjudicator#1",
     ];
-    // (case, the arms of the attempt that claims, its spawns, how its work stood)
+    // (case, the arms of the attempt that claims, its spawns, what the operator is told, how its
+    // work stood)
     let cases = [
         (
             "answered while its builder is at work",
@@ -8695,6 +8730,7 @@ fn an_answer_given_while_the_run_goes_sets_its_piece_going_with_no_second_act() 
                 &format!("{answers}; {}", writes_work()),
             ),
             vec!["solo/implementer#0"],
+            "solo still waits for solo/implementer#0 to finish",
             "Its work was not approved when it began to wait.",
         ),
         (
@@ -8709,10 +8745,12 @@ fn an_answer_given_while_the_run_goes_sets_its_piece_going_with_no_second_act() 
                 "solo/lens:lens#0",
                 "solo/adjudicator#0",
             ],
+            "claim c-up: whether it holds solo is not yet decided; the final verdict of the review \
+             decides it",
             "Review had approved its work when it began to wait.",
         ),
     ];
-    for (case, arms, mut spawns, stood) in cases {
+    for (case, arms, mut spawns, replied, stood) in cases {
         let run = drive_a_reviewed_solo_unit(1, &[arms, after.clone()].concat());
         let root = run.project.path();
         let output = format!("{case}: {}", run.output);
@@ -8731,6 +8769,11 @@ fn an_answer_given_while_the_run_goes_sets_its_piece_going_with_no_second_act() 
             (1, vec![]),
             "it lands once, charged nothing; {output}"
         );
+        assert_eq!(
+            run.left(ANSWER_ID),
+            format!("the answer to q-x is taken: {replied}\n"),
+            "{output}"
+        );
         // The task its adjudicator read, on the one line its host gives it.
         let told = [
             "This piece of work waited for an answer and goes on with it.",
@@ -8746,18 +8789,7 @@ fn an_answer_given_while_the_run_goes_sets_its_piece_going_with_no_second_act() 
     }
 }
 
-/// Add to the workflow of [`reviewed_solo_project`] at `root` the unit `other`, which one lane builds
-/// and nobody reviews, beside `solo`.
-#[cfg(unix)]
-fn add_other_beside_solo(root: &Path) {
-    let workflow = root.join(".rigger/workflow.yml");
-    let two = std::fs::read_to_string(&workflow).unwrap()
-        + "  other:\n    agent: worker\n    gates: [ok]\n    on_pass: merge\n    speculation_width: 1\n";
-    std::fs::write(&workflow, two).unwrap();
-    commit_definitions(root);
-}
-
-/// The arm of the builder of `other` ([`add_other_beside_solo`]), at work until
+/// The arm of the builder of `other` ([`add_beside_solo`]), at work until
 /// [`release_the_unit`](common::cli::release_the_unit), so that the run goes on.
 #[cfg(unix)]
 fn other_waits_arm() -> String {
@@ -8765,6 +8797,54 @@ fn other_waits_arm() -> String {
         "other/implementer#0",
         r#"while [ ! -e "$here/release" ]; do sleep 0.05; done; echo "pub fn other() {}" > other.rs"#,
     )
+}
+
+/// A PIECE ANSWERED WHILE NO DRIVER IS AT WORK GOES ON ONCE THE RUN DOES (spec 202): given a run that
+/// ended with `solo` waiting for the question q-x, when the operator answers it, is told that the
+/// piece goes on once the run does, and then starts the run, then that start builds the piece once
+/// more and it lands, charged nothing.
+#[cfg(unix)]
+#[test]
+fn a_piece_answered_after_its_run_ended_goes_on_once_the_run_does() {
+    use common::cli::{handed_over, run_payloads};
+    use common::fixtures::{a_harm, answering, claiming, ANSWER_ID, QUESTION_ID};
+    use rigger::ledger::{TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
+    let claim = [claiming("c-up", QUESTION_ID, a_harm())];
+    let claims = claiming_arm("solo/implementer#0", &claim, &writes_work());
+    let run = drive_a_reviewed_solo_unit(1, &claims);
+    let root = run.project.path();
+    let answer = answering(ANSWER_ID, QUESTION_ID, "keep the rows").to_string();
+    let replied = run_rigger_ok(root, &["emit", "DecisionMade", &answer]);
+    assert_eq!(
+        replied.lines().last(),
+        Some("the answer to q-x is taken: solo goes on once the run does"),
+        "{replied}"
+    );
+    let after = [
+        format!(
+            "    solo/implementer#1) echo '{}' ;;\n",
+            handed_over("nothing to change")
+        ),
+        "    solo/lens:lens#1) echo reviewed ;;\n".to_string(),
+        shown_arm("solo/adjudicator#1", r#"{"verdict":"approve"}"#),
+    ];
+    let scratch = tempfile::tempdir().unwrap();
+    let arms = solo_arms(&after.concat());
+    let (out, err, _, _fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
+    let output = format!("stderr:\n{err}\nstdout:\n{out}");
+    assert_eq!(
+        how_the_run_ended(&out),
+        ["done: every unit integrated"],
+        "{output}"
+    );
+    assert_eq!(
+        (
+            run_payloads(root, TYPE_UNIT_INTEGRATED).len(),
+            run_payloads(root, TYPE_UNIT_FAILED),
+        ),
+        (1, vec![]),
+        "{output}"
+    );
 }
 
 /// The marks `root`'s run holds of a piece that went on with its answer, oldest first.
@@ -8777,23 +8857,24 @@ fn answered_marks(root: &Path) -> Vec<serde_json::Value> {
 
 /// AN ANSWER FROM ANOTHER PROCESS SETS A HANDED-BACK PIECE GOING WHILE ANOTHER IS BUILT (spec 202):
 /// given `solo` handed back for the question q-x while the builder of `other` is at work, when the
-/// operator says "I don't know", then `solo` keeps waiting; when the operator then answers, `solo`
-/// goes on before `other`'s builder is done, with no second act; and a later answer, given while it
-/// is built again, does not make it wait again, so both land.
+/// operator says "I don't know", then `solo` keeps waiting and the operator is told for what; when
+/// the operator then answers, the operator is told that `solo` is going, and it goes on before
+/// `other`'s builder is done, with no second act, reading as answered and by whom while it is built;
+/// and a later answer, given then, does not make it wait again, so both land.
 #[cfg(unix)]
 #[test]
 fn an_answer_sets_a_handed_back_piece_going_while_another_is_built_and_an_i_dont_know_does_not() {
-    use common::cli::{emit_decision, handed_over, release_the_unit, run_payloads};
+    use common::cli::{handed_over, release_the_unit, run_payloads};
     use common::fixtures::{a_harm, answering, claiming, not_knowing, ANSWER_ID, QUESTION_ID};
     use rigger::ledger::{TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
-    let project = reviewed_solo_project(1, "true");
-    add_other_beside_solo(project.path());
+    let project = reviewed_solo_project_beside("other", "needs: []");
     let claim = [claiming("c-up", QUESTION_ID, a_harm())];
     let arms = [
         claiming_arm("solo/implementer#0", &claim, &writes_work()),
         format!(
-            "    solo/implementer#1) {}; echo '{}' ;;\n",
+            "    solo/implementer#1) {}; '{}' status > \"$here/status\" 2>&1; echo '{}' ;;\n",
             operator_answers("a-later", "drop the rows"),
+            common::rigger_bin().display(),
             handed_over("nothing to change")
         ),
         "    solo/lens:lens#1) echo reviewed ;;\n".to_string(),
@@ -8804,14 +8885,20 @@ fn an_answer_sets_a_handed_back_piece_going_while_another_is_built_and_an_i_dont
     // How long the piece is watched to keep waiting: past the second in which a going run looks.
     let keeps_waiting = Duration::from_secs(3);
     let (mut unsure_since, mut marks_when_answered) = (None::<Instant>, None);
+    // The last line the operator is told of each answer given from here.
+    let mut replied = Vec::new();
+    let mut says = |root: &Path, answer: serde_json::Value| {
+        let printed = run_rigger_ok(root, &["emit", "DecisionMade", &answer.to_string()]);
+        replied.push(printed.lines().last().unwrap().to_string());
+    };
     let run = drive_solo_in(project, &arms, |root, fake| match unsure_since {
         None if run_payloads(root, TYPE_UNIT_ESCALATED).len() == 1 => {
-            emit_decision(root, &not_knowing("a-unsure", QUESTION_ID));
+            says(root, not_knowing("a-unsure", QUESTION_ID));
             unsure_since = Some(Instant::now());
         }
         Some(since) if marks_when_answered.is_none() && since.elapsed() >= keeps_waiting => {
             marks_when_answered = Some(answered_marks(root));
-            emit_decision(root, &answering(ANSWER_ID, QUESTION_ID, "keep the rows"));
+            says(root, answering(ANSWER_ID, QUESTION_ID, "keep the rows"));
         }
         // Until then `other`'s builder is held, so a piece that waited for it never goes on.
         Some(_) => {
@@ -8827,6 +8914,29 @@ fn an_answer_sets_a_handed_back_piece_going_while_another_is_built_and_an_i_dont
         marks_when_answered,
         Some(vec![]),
         "an I don't know leaves the piece waiting; {output}"
+    );
+    assert_eq!(
+        replied,
+        [
+            "the \"I don't know\" to q-x is recorded, and settles nothing: solo still waits for an \
+             answer to q-x",
+            "the answer to q-x is taken: solo is going",
+        ],
+        "{output}"
+    );
+    let status = run.left("status");
+    let shown: Vec<&str> = (status.lines())
+        .filter(|line| line.starts_with("  solo: "))
+        .collect();
+    assert_eq!(
+        shown,
+        ["  solo: answered by no name given (q-x)"],
+        "{status}"
+    );
+    let later = run.left("a-later");
+    assert!(
+        later.starts_with("emitted DecisionMade (position "),
+        "an answer to a question that holds nothing any more says nothing of the piece: {later}"
     );
     let mut spawns = run.spawns();
     spawns.retain(|spawn| spawn.starts_with("solo/"));
@@ -8853,6 +8963,68 @@ fn an_answer_sets_a_handed_back_piece_going_while_another_is_built_and_an_i_dont
     let counts = [TYPE_UNIT_ESCALATED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_FAILED]
         .map(|type_| run_payloads(root, type_).len());
     assert_eq!(counts, [1, 2, 0], "{output}");
+}
+
+/// WHOEVER ANSWERS FOR A PIECE THAT HAS NOT STARTED IS TOLD WHICH PIECE IT NEEDS (spec 202): given a
+/// run building `solo`, which `after` needs, when the operator claims that the question q-x holds
+/// `after` and answers it, then the operator is told that `after` still waits for `solo` to land, and
+/// both land in that run with no second act.
+#[cfg(unix)]
+#[test]
+fn whoever_answers_for_a_piece_not_started_is_told_which_piece_it_still_needs() {
+    use common::cli::{handed_over, run_payloads};
+    use common::fixtures::{a_harm, answering, claiming, on_piece, ANSWER_ID, QUESTION_ID};
+    use rigger::ledger::TYPE_UNIT_FAILED;
+    let project = reviewed_solo_project_beside("after", "needs: [solo]");
+    let arms = [
+        format!(
+            r#"    solo/implementer#0)
+        : > "$here/building"
+        while [ ! -e "$here/told" ]; do sleep 0.05; done
+        {} ;;
+"#,
+            writes_work()
+        ),
+        "    solo/lens:lens#0) echo reviewed ;;\n".to_string(),
+        shown_arm("solo/adjudicator#0", r#"{"verdict":"approve"}"#),
+        format!(
+            "    after/implementer#1) echo 'pub fn after() {{}}' > after.rs; echo '{}' ;;\n",
+            handed_over("done")
+        ),
+    ];
+    let run = drive_solo_in(project, &arms.concat(), |root, fake| {
+        let [building, told] = ["bin/building", "bin/told"].map(|name| fake.join(name));
+        if building.exists() && !told.exists() {
+            let claim = claiming("c-up", QUESTION_ID, on_piece(a_harm(), "after"));
+            common::cli::emit_decision(root, &claim);
+            let answer = answering(ANSWER_ID, QUESTION_ID, "keep the rows").to_string();
+            let printed = run_rigger_ok(root, &["emit", "DecisionMade", &answer]);
+            std::fs::write(told, printed.lines().last().unwrap()).unwrap();
+        }
+    });
+    let (root, output) = (run.project.path(), &run.output);
+    assert_eq!(
+        run.left("told"),
+        "the answer to q-x is taken: after still waits for solo to land",
+        "{output}"
+    );
+    assert_eq!(
+        run.spawns(),
+        [
+            "solo/implementer#0",
+            "solo/lens:lens#0",
+            "solo/adjudicator#0",
+            "after/implementer#1",
+        ],
+        "{output}"
+    );
+    assert_eq!(
+        how_the_run_ended(&run.out),
+        ["done: every unit integrated"],
+        "{output}"
+    );
+    let failed = run_payloads(root, TYPE_UNIT_FAILED);
+    assert_eq!(failed, Vec::<serde_json::Value>::new(), "{output}");
 }
 
 /// THE ATTEMPT AFTER AN ANSWER COSTS THE PIECE NOTHING (spec 202): given a unit that waited for the
@@ -9227,9 +9399,12 @@ fn what_an_interrupted_run_had_under_way_on_a_held_piece_finishes_when_it_goes_o
 #[test]
 fn whoever_claims_a_landing_piece_is_told_that_the_claim_holds_it_only_if_it_does_not_land() {
     use common::cli::{claimed_text, run_payloads, run_state_line};
-    use common::fixtures::{a_harm, claiming, on_piece, QUESTION_ID};
+    use common::fixtures::{
+        a_harm, claiming, on_piece, waiting_on, what_an_answer_does, QUESTION_ID,
+    };
     use rigger::ledger::{TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
     let claim = claiming("c-up", QUESTION_ID, on_piece(a_harm(), "solo")).to_string();
+    let handed_back = &*waiting_on("q-x");
     // (case, what reaches the run branch as the unit is reviewed, how the check of the merged tree
     // ends, how the run shows the piece as it ends, how the run ended, the times it was handed back,
     // landed and failed, what the question says of the claim)
@@ -9247,7 +9422,7 @@ fn whoever_claims_a_landing_piece_is_told_that_the_claim_holds_it_only_if_it_doe
             "the piece does not land",
             "theirs.rs",
             "exit 1",
-            "handed back for question q-x (left: q-x)",
+            handed_back,
             "incomplete: not every unit integrated",
             [1, 0, 1],
             "it holds solo",
@@ -9256,7 +9431,7 @@ fn whoever_claims_a_landing_piece_is_told_that_the_claim_holds_it_only_if_it_doe
             "the piece meets a conflict that needs an agent",
             "work.rs",
             "true",
-            "handed back for question q-x (left: q-x)",
+            handed_back,
             "incomplete: not every unit integrated",
             [1, 0, 0],
             "it holds solo",
@@ -9330,7 +9505,10 @@ fn whoever_claims_a_landing_piece_is_told_that_the_claim_holds_it_only_if_it_doe
             (counts[1] == 0).then_some(WORK),
             "work that did not land is kept on its branch; {output}"
         );
-        let says = format!("{holds} (harm that cannot be undone: every stored row is dropped)");
+        let mut says = format!("{holds} (harm that cannot be undone: every stored row is dropped)");
+        if counts[1] == 0 {
+            says += &what_an_answer_does("solo");
+        }
         run.owes_the_question_saying(&claimed_text(
             root,
             "c-up",
@@ -9727,7 +9905,7 @@ fn a_group_an_answer_sets_going_is_judged_as_before_and_costs_nothing_whatever_i
         // Where no agent of the unit claims, the operator does once it is handed back, `other` at work.
         let after = arms.contains(&other_waits_arm());
         if after {
-            add_other_beside_solo(project.path());
+            add_beside_solo(project.path(), "other", "needs: []");
         }
         let mut claimed = false;
         let run = drive_solo_in(project, &arms, |root, fake| {
@@ -9844,7 +10022,7 @@ fn a_held_piece_whose_tree_git_refuses_is_charged_once_and_waits_with_that_tree_
             assert_eq!(spawns, "", "the released run starts nothing; {output}");
         }
         assert_eq!(run_holds(root).len(), usize::from(at_the_hold), "{output}");
-        let waits = run_state_line("solo", "handed back for question q-x (left: q-x)");
+        let waits = run_state_line("solo", &common::fixtures::waiting_on("q-x"));
         assert_eq!(
             out.lines().skip(1).take(2).collect::<Vec<_>>(),
             [waits.as_str(), "incomplete: not every unit integrated"],
@@ -9908,7 +10086,7 @@ fn assert_waits_with_its_work_kept(root: &Path, out: &str, told: &str, output: &
 #[cfg(unix)]
 fn assert_handed_back_with_its_work_kept(root: &Path, out: &str, output: &str) {
     use rigger::ledger::{TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
-    let waits = common::cli::run_state_line("solo", "handed back for question q-x (left: q-x)");
+    let waits = common::cli::run_state_line("solo", &common::fixtures::waiting_on("q-x"));
     assert_eq!(
         out.lines().skip(1).take(2).collect::<Vec<_>>(),
         [waits.as_str(), "incomplete: not every unit integrated"],
@@ -31787,6 +31965,27 @@ fn served_own_and_attached<const N: usize>(
     })
 }
 
+/// What a run snapshot says of its pieces: each one's waiting line, the blocker lines, and each one's
+/// status and line in the run tree.
+fn said_of_pieces(state: &serde_json::Value) -> [serde_json::Value; 3] {
+    use serde_json::{json, Value};
+    let each = |list: &Value, read: &dyn Fn(&Value) -> Value| -> Value {
+        list.as_array().unwrap().iter().map(read).collect()
+    };
+    [
+        each(&state["run"]["units"], &|unit| {
+            json!([unit["id"], unit["waiting"]])
+        }),
+        each(&state["blockers"], &|blocker| {
+            json!([blocker["kind"], blocker["line"]])
+        }),
+        (state["tree"].as_array().unwrap().iter())
+            .flat_map(|spec| spec["children"].as_array().unwrap())
+            .map(|unit| json!([unit["label"], unit["status"], unit["doing"]]))
+            .collect(),
+    ]
+}
+
 /// A WAITING PIECE SHOWS ITS QUESTIONS WHEREVER IT IS SHOWN (spec 202): given a piece handed back
 /// while its builder's claim holds it for a question asked before the run and the operator's for one
 /// asked in it, beside a piece handed back that no question holds, when each question is answered in
@@ -31827,35 +32026,24 @@ fn every_place_a_waiting_piece_is_shown_names_its_questions_and_those_left() {
         ],
     );
 
-    // What a run snapshot says of its pieces: each one's waiting line, the blocker lines, and each
-    // one's status and line in the run tree.
-    let said = |state: &Value| -> [Value; 3] {
-        let each = |list: &Value, read: &dyn Fn(&Value) -> Value| -> Value {
-            list.as_array().unwrap().iter().map(read).collect()
-        };
-        [
-            each(&state["run"]["units"], &|unit| {
-                json!([unit["id"], unit["waiting"]])
-            }),
-            each(&state["blockers"], &|blocker| {
-                json!([blocker["kind"], blocker["line"]])
-            }),
-            (state["tree"].as_array().unwrap().iter())
-                .flat_map(|spec| spec["children"].as_array().unwrap())
-                .map(|unit| json!([unit["label"], unit["status"], unit["doing"]]))
-                .collect(),
-        ]
-    };
-    // (the question answered first, the questions then left)
-    for (answered, left) in [
-        (None, "q-1, q-2"),
-        (Some("q-1"), "q-2"),
-        (Some("q-2"), "none"),
+    // (the question answered first, what then follows the questions the piece was handed back for)
+    let does = common::fixtures::what_an_answer_does("it");
+    let (by_none, by_one) = (
+        format!("(left: q-1, q-2){does}"),
+        format!("(left: q-2), answered by no name given (q-1){does}"),
+    );
+    for (answered, then) in [
+        (None, &*by_none),
+        (Some("q-1"), &*by_one),
+        (
+            Some("q-2"),
+            "(left: none), answered by no name given (q-1), no name given (q-2)",
+        ),
     ] {
         if let Some(id) = answered {
             emit_decision(root, &answering(&format!("a-{id}"), id, "go on"));
         }
-        let line = format!("handed back for questions q-1, q-2 (left: {left})");
+        let line = format!("handed back for questions q-1, q-2 {then}");
         let of_u1 = format!("u1: {line}");
         let status = run_rigger_ok(root, &["status"]);
         let shown: Vec<&str> = (status.lines())
@@ -31894,7 +32082,7 @@ fn every_place_a_waiting_piece_is_shown_names_its_questions_and_those_left() {
             ("the attached instance's state", attached),
         ] {
             assert_eq!(
-                said(&state),
+                said_of_pieces(&state),
                 [
                     json!([["u1", line], ["u2", ""]]),
                     json!([
@@ -31903,7 +32091,7 @@ fn every_place_a_waiting_piece_is_shown_names_its_questions_and_those_left() {
                     ]),
                     json!([["u1", "waiting", line], ["u2", "escalated", null]]),
                 ],
-                "{place}, left: {left}"
+                "{place}, {then}"
             );
         }
         for (place, snapshot) in ["own", "attached"].into_iter().zip(snapshots) {
@@ -31924,7 +32112,83 @@ fn every_place_a_waiting_piece_is_shown_names_its_questions_and_those_left() {
         let refusal = waiting_resume_refusal("u1", &line);
         assert_eq!((ok, err.lines().last()), (false, Some(&refusal[..])));
         let resumed = run_payloads(root, rigger::ledger::TYPE_UNIT_RESUMED);
-        assert_eq!(resumed, [json!(null); 0], "left: {left}");
+        assert_eq!(resumed, [json!(null); 0], "{then}");
+    }
+}
+
+/// A PIECE THAT WENT ON WITH ITS ANSWER READS AS ANSWERED AND BY WHOM WHEREVER IT IS SHOWN (spec 202):
+/// given a piece handed back for a question `sam` answered, when a run sets it going, then `rigger
+/// status`, the page `rigger dash --export` writes, and the state a `rigger dash` serves of its own
+/// project and of an attached one each name sam and the question, and none reads granted attempts;
+/// `rigger watch --once` reports no piece handed back; and once that attempt fails each reads the
+/// piece as any whose attempt failed.
+#[test]
+fn every_place_a_piece_that_went_on_is_shown_reads_as_answered_and_by_whom() {
+    use common::cli::{emit_decision, exported_state, start_run};
+    use common::fixtures::{a_harm, a_question, answering, claiming, named, on_piece, raising};
+    use serde_json::json;
+    let dir = temp_store_project();
+    let root = dir.path();
+    emit_decision(root, &raising("q-1", "wait?", &a_question()));
+    start_run(root, "r1", "specs/x.md");
+    seed_run_events(
+        root,
+        &[
+            ("DagRecorded", r#"{"units":["u1"]}"#),
+            ("UnitStarted", r#"{"id":"u1","agent":"worker"}"#),
+        ],
+    );
+    emit_decision(root, &claiming("c-1", "q-1", on_piece(a_harm(), "u1")));
+    seed_run_events(root, &[("UnitEscalated", r#"{"id":"u1"}"#)]);
+    emit_decision(root, &named(answering("a-1", "q-1", "go on"), "sam"));
+    let by_sam = "answered by sam (q-1)";
+    let rejected = "reject-recurrence #1/3 (reject)";
+    // (the record that follows, the piece's kind, its line, the line of its question)
+    let rows = [
+        (
+            "UnitStatus",
+            r#"{"id":"u1","status":"answered","attempt":1}"#,
+            "answered",
+            by_sam,
+            Some(by_sam),
+        ),
+        (
+            "UnitFailed",
+            r#"{"id":"u1","attempts":1,"attempt":1,"max_retries":3,"cause":"reject"}"#,
+            "reject-recurrence",
+            rejected,
+            None,
+        ),
+    ];
+    for (type_, body, kind, line, of_question) in rows {
+        seed_run_events(root, &[(type_, body)]);
+        let status = run_rigger_ok(root, &["status"]);
+        let shown: Vec<&str> = (status.lines())
+            .filter(|line| line.starts_with("  u1: "))
+            .collect();
+        assert_eq!(shown, [format!("  u1: {line}")], "{status}");
+        let watched = run_rigger_ok(root, &["watch", "--once"]);
+        let handed_back = watched
+            .lines()
+            .filter(|line| line.starts_with("escalated blockers: "));
+        assert_eq!(handed_back.count(), 0, "{watched}");
+
+        let [[own, attached]] = served_own_and_attached(root, ["/api/state"]);
+        for (place, state) in [
+            ("the exported page", exported_state(root)),
+            ("the served state", own),
+            ("the attached instance's state", attached),
+        ] {
+            assert_eq!(
+                said_of_pieces(&state),
+                [
+                    json!([["u1", of_question.unwrap_or_default()]]),
+                    json!([[kind, format!("u1: {line}")]]),
+                    json!([["u1", kind, of_question]]),
+                ],
+                "{place}, after {type_}"
+            );
+        }
     }
 }
 

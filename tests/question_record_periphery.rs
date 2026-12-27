@@ -37,8 +37,8 @@ use common::cli::{
 use common::fixtures::{
     a_harm, a_question, an_unclear, answer_held_id_rows, answer_rows, answering, asking_about,
     claim_rows, claiming, folds, ground_rows, held_id_rows, named, not_an_object, not_knowing,
-    on_piece, question_rows, raising, ANSWER_ID, AS_SPACES, BREAKS_AND_CONTROLS, CLAIM_ID,
-    NOT_OBJECTS, QUESTION_ID,
+    on_piece, question_rows, raising, waiting_on, what_an_answer_does, ANSWER_ID, AS_SPACES,
+    BREAKS_AND_CONTROLS, CLAIM_ID, NOT_OBJECTS, QUESTION_ID,
 };
 use common::mcp::{peer_listing, peer_surfaces, McpSession};
 use rigger_domain::prompt_surface::{fill, ANSWER_REFUSED_SPAWN, QUESTION_REFUSED_ANSWERED};
@@ -823,7 +823,8 @@ const HARM: &str = " (harm that cannot be undone: every stored row is dropped)";
 /// none and why, or what decides it: a builder's holds the piece it works on, whatever piece it
 /// names; the operator's the piece it names; one with no ground, of unclear words from none of the
 /// piece's builders, or for no piece of the run holds none; and a reviewer's whose review ends in a
-/// final verdict is not yet decided. The question then shows each claim with those words.
+/// final verdict is not yet decided. The question then shows each claim with those words, and for a
+/// piece it holds what any answer does.
 #[test]
 fn whoever_claims_is_told_at_once_what_the_claim_holds() {
     let lens = "u1/lens:sdet#0";
@@ -926,8 +927,11 @@ fn whoever_claims_is_told_at_once_what_the_claim_holds() {
         let told = format!("the claim on {QUESTION_ID}: {holds}");
         let printed = emit_folded_line("DecisionMade", landed.0) + &told + "\n";
         assert_eq!(observed, (printed, String::new(), true), "{case}");
+        let held = holds.strip_prefix("it holds ");
+        let held = held.filter(|held| !held.starts_with("no piece"));
         let line = question_line(root, QUESTION_ID, "no name given", "holds no work")
-            + &claimed_text(root, CLAIM_ID, who, &format!("{holds}{ground}"));
+            + &claimed_text(root, CLAIM_ID, who, &format!("{holds}{ground}"))
+            + &held.map_or_else(String::new, what_an_answer_does);
         let show = expected_show(QUESTION_ID, &line, None);
         assert_eq!(shown(root, QUESTION_ID), show, "{case}");
         assert_eq!(owed_questions(root), [line], "{case}");
@@ -972,7 +976,8 @@ fn a_question_raised_with_a_claim_lands_whether_or_not_the_claim_shows_its_groun
 /// A HOLD LASTS FOR THE RUN IT WAS CLAIMED IN: given a question about a run's spec and a claim that
 /// holds a piece, when the claim is read by its own id or the question by its, or in `rigger owed`,
 /// `rigger watch --once`, `rigger status` of a run ready to merge and the exported page, then each
-/// says what it holds. Once the piece lands each says so, once a new run starts each says it holds
+/// says what it holds, and that any answer sends the piece back to be worked on and what dropping it
+/// takes. Once the piece lands each says so, once a new run starts each says it holds
 /// none there, and made again in that run it holds again.
 #[test]
 fn every_place_a_question_shows_says_what_a_claim_on_it_holds_in_that_run() {
@@ -995,7 +1000,12 @@ fn every_place_a_question_shows_says_what_a_claim_on_it_holds_in_that_run() {
                 )
             })
             .collect();
-        let line = question_line(root, "q-1", "no name given", "holds no work") + &said;
+        let holds = claims.iter().any(|(_, holds)| *holds == "it holds u1");
+        let does = match holds {
+            true => what_an_answer_does("u1"),
+            false => String::new(),
+        };
+        let line = question_line(root, "q-1", "no name given", "holds no work") + &said + &does;
         for (id, summary) in [("q-1", Some("wait?")), ("c-1", None)] {
             let site = expected_site(id, summary, &line, None);
             assert_eq!(shown(root, id), site, "{case}: a show of {id}");
@@ -1039,6 +1049,196 @@ fn every_place_a_question_shows_says_what_a_claim_on_it_holds_in_that_run() {
         logged,
         "the earlier claim, from the log"
     );
+}
+
+/// WHOEVER ANSWERS IS TOLD AT ONCE (spec 202): given a run no driver is at work on and an open
+/// question, when `sam` answers it through `rigger emit`, then the reply names each piece the
+/// question holds and all it still waits for, a question left, an agent at work, the step it is
+/// at or a piece to land, or that it goes on once the run does; of a claim not yet decided it gives the very words the
+/// question then shows for that claim; and it names no piece when the question holds none.
+#[test]
+fn whoever_answers_is_told_at_once_what_each_piece_still_waits_for() {
+    let lens = "u1/lens:sdet#0";
+    let requested = |id: &str| {
+        let request = json!({"id": id, "unit": "u1", "stage": "u1", "prompt": "p",
+                             "verdict_follows": id == lens});
+        ("SpawnRequested", request.to_string())
+    };
+    let of = |type_: &'static str, id: &str| (type_, json!({"id": id}).to_string());
+    let marked = |status: &str| {
+        let mark = json!({"id": "u1", "status": status, "attempt": 0});
+        ("UnitStatus", mark.to_string())
+    };
+    let by_operator = |piece: &str| (None, on_piece(a_harm(), piece));
+    let undecided = "whether it holds u1 is not yet decided;";
+    let by_verdict = &*format!("{undecided} the final verdict of the review decides it");
+    let by_landing =
+        &*format!("{undecided} u1 is landing, and the claim holds it only if it does not land");
+    // (the case, the run's records before the claims, each claim's spawn and ground, whether another
+    // question holds `u1` too, the run's records after them, what the question shows of each claim,
+    // what the answerer is told)
+    type Records = Vec<(&'static str, String)>;
+    type Row<'a> = (
+        &'a str,
+        Records,
+        Vec<(Option<&'a str>, Value)>,
+        bool,
+        Records,
+        Vec<(&'a str, &'a str)>,
+        Option<String>,
+    );
+    let u1_held = ("for u1 by no name given", "it holds u1");
+    let mut rows: Vec<Row> = vec![
+        (
+            "nothing claims it",
+            vec![],
+            vec![],
+            true,
+            vec![],
+            vec![],
+            None,
+        ),
+        (
+            "its piece is handed back",
+            vec![],
+            vec![by_operator("u1")],
+            false,
+            vec![of("UnitEscalated", "u1")],
+            vec![u1_held],
+            Some("u1 goes on once the run does".into()),
+        ),
+        (
+            "another question holds its piece",
+            vec![],
+            vec![by_operator("u1")],
+            true,
+            vec![of("UnitEscalated", "u1")],
+            vec![u1_held],
+            Some("u1 still waits for an answer to q-2".into()),
+        ),
+        (
+            "an agent is at work on its piece, and another question holds it",
+            vec![of("UnitStarted", "u1"), requested(SPAWN)],
+            vec![(Some(SPAWN), a_harm())],
+            true,
+            vec![],
+            vec![("for u1 by implementer", "it holds u1")],
+            Some(format!(
+                "u1 still waits for an answer to q-2, for {SPAWN} to finish"
+            )),
+        ),
+        (
+            "its piece has not started and needs another",
+            vec![],
+            vec![by_operator("u2")],
+            false,
+            vec![],
+            vec![("for u2 by no name given", "it holds u2")],
+            Some("u2 still waits for u1 to land".into()),
+        ),
+        (
+            "its piece has not started, and the run's record says nothing of what any needs",
+            vec![("DagRecorded", r#"{"units":["u1","u2"]}"#.to_string())],
+            vec![by_operator("u2")],
+            false,
+            vec![],
+            vec![("for u2 by no name given", "it holds u2")],
+            Some("u2 goes on once the run does".into()),
+        ),
+        (
+            "it holds two pieces, one of them handed back",
+            vec![],
+            vec![by_operator("u1"), by_operator("u2")],
+            false,
+            vec![of("UnitEscalated", "u1")],
+            vec![u1_held, ("for u2 by no name given", "it holds u2")],
+            Some("u1 goes on once the run does; u2 still waits for u1 to land".into()),
+        ),
+        (
+            "a review's final verdict decides its claim",
+            vec![of("UnitStarted", "u1"), requested(lens)],
+            vec![(Some(lens), a_harm())],
+            false,
+            vec![],
+            vec![("for u1 by lens:sdet", by_verdict)],
+            Some(format!("claim c-0: {by_verdict}")),
+        ),
+        (
+            "its claim was made as the piece lands",
+            vec![of("UnitStarted", "u1"), marked("landing-start")],
+            vec![by_operator("u1")],
+            false,
+            vec![],
+            vec![("for u1 by no name given", by_landing)],
+            Some(format!("claim c-0: {by_landing}")),
+        ),
+    ];
+    // With no agent at work, the step the piece is at.
+    for (case, at, step) in [
+        ("it has just started", None, "the step it is at"),
+        ("its checks run", Some("green"), "its checks"),
+        ("its review is under way", Some("verified"), "its review"),
+        (
+            "its approve's checks run",
+            Some("reviewed"),
+            "its last checks",
+        ),
+    ] {
+        rows.push((
+            case,
+            vec![of("UnitStarted", "u1")],
+            vec![by_operator("u1")],
+            false,
+            at.map(marked).into_iter().collect(),
+            vec![u1_held],
+            Some(format!("u1 still waits for {step} to finish")),
+        ));
+    }
+    for (case, before, claims, second, after, shows, told) in rows {
+        let dir = temp_store_project();
+        let root = dir.path();
+        start_run(root, "r1", SPEC);
+        let seed = |records: &Records| {
+            let records = records.iter().map(|(type_, body)| (*type_, &**body));
+            seed_run_events(root, &records.collect::<Vec<_>>());
+        };
+        let dag = r#"{"units":["u1","u2"],"needs":{"u2":["u1"]}}"#;
+        seed(&vec![("DagRecorded", dag.to_string())]);
+        seed(&before);
+        emit_decision(root, &raising(QUESTION_ID, "wait?", &a_question()));
+        if second {
+            emit_decision(root, &raising("q-2", "and?", &a_question()));
+            let claim = claiming("c-second", "q-2", on_piece(a_harm(), "u1"));
+            emit_decision(root, &claim);
+        }
+        for (n, (spawn, ground)) in claims.into_iter().enumerate() {
+            let claim = claiming(&format!("c-{n}"), QUESTION_ID, ground).to_string();
+            let envs: Vec<_> = spawn.map(|id| ("RIGGER_SPAWN", id)).into_iter().collect();
+            run_rigger_envs_ok(root, &["emit", "DecisionMade", &claim], &envs);
+        }
+        seed(&after);
+
+        let answer = named(answering(ANSWER_ID, QUESTION_ID, "go on"), "sam");
+        let argv = ["emit", "DecisionMade", &answer.to_string()];
+        let observed = run_rigger_envs(root, &argv, &[]);
+        let landed = logged_decisions(root).pop().expect("the answer landed");
+        assert_eq!(landed.1, answer, "{case}");
+        let told = told.map(|told| format!("the answer to {QUESTION_ID} is taken: {told}\n"));
+        let printed = emit_folded_line("DecisionMade", landed.0) + &told.unwrap_or_default();
+        assert_eq!(observed, (printed, String::new(), true), "{case}");
+
+        let mut line = question_line(root, QUESTION_ID, "no name given", "holds no work")
+            + &answered_text(root, ANSWER_ID, "sam", "go on");
+        for (n, (who, holds)) in shows.iter().enumerate() {
+            line += &claimed_text(root, &format!("c-{n}"), who, &format!("{holds}{HARM}"));
+        }
+        let held = shows
+            .iter()
+            .filter_map(|(_, says)| says.strip_prefix("it holds "));
+        line.extend(held.map(what_an_answer_does));
+        let show = expected_show(QUESTION_ID, &line, None);
+        assert_eq!(shown(root, QUESTION_ID), show, "{case}");
+    }
 }
 
 /// Given an open question in a run that owes `u1`, when a builder of `u1` claims on it after an "I
@@ -1164,7 +1364,7 @@ fn each_agent_of_a_driven_run_is_told_what_its_claim_holds_by_the_work_it_does()
     let undecided =
         "whether it holds u-widget is not yet decided; the final verdict of the review \
                      decides it";
-    let waits = "handed back for question q-x (left: q-x)";
+    let waits = &*waiting_on("q-x");
     // (the case, each spawn that claims, in the order the run starts them, and what it is told, and
     // how the run's end shows each piece after the plan)
     type Row<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a [(&'a str, &'a str)]);
@@ -1328,10 +1528,15 @@ fn a_reviewers_claim_shows_as_holding_once_its_review_gives_a_verdict_or_its_att
         let claimed = claiming(CLAIM_ID, QUESTION_ID, a_harm()).to_string();
         let argv = ["emit", "DecisionMade", &claimed];
         run_rigger_envs_ok(root, &argv, &[("RIGGER_SPAWN", lens)]);
+        let does = |holds: &str| match holds == undecided {
+            true => String::new(),
+            false => what_an_answer_does("u1"),
+        };
         let shows = |holds: &str| {
             let said = format!("{holds}{HARM}");
             question_line(root, QUESTION_ID, "no name given", "holds no work")
                 + &claimed_text(root, CLAIM_ID, "for u1 by lens:sdet", &said)
+                + &does(holds)
         };
         assert_eq!(owed_questions(root), [shows(undecided)], "before {body}");
         seed_run_events(root, &[(type_, &body)]);

@@ -207,8 +207,8 @@ pub struct ConsoleState {
 /// and the console page render (spec 93 Design, "ONE FOLD" - "so the terminal
 /// and the page are one authority"). `read` is a run-stream read: the units, the
 /// dock's holds and the statusline fold its current run ([`run::current_run`]), and
-/// what a piece handed back for its questions waits on ([`questions::waiting`]) folds
-/// the whole of it, since a question may have been asked before the run started
+/// what a piece handed back for its questions waits on, or went on with
+/// ([`questions::waiting`]), folds the whole of it, since a question may have been asked before the run started
 /// (`rigger status` passes `read_run`'s read; the page, its run's feed read after
 /// the records of questions from before the run). Calls
 /// [`blocker::from_events`] (rather
@@ -618,7 +618,7 @@ mod tests {
         dock_lists_a_piece_handed_back_for_its_question_with_those_left: assert_eq!(
             docked_one(&handed_back_on_a_claim(&[]), ledger::ATTENTION_ESCALATED, "u")
                 .lines(),
-            vec!["u: handed back for question q-1 (left: q-1)"]
+            vec![format!("u: {}", crate::test_support::waiting_on("q-1"))]
         );
     }
 
@@ -653,13 +653,13 @@ mod tests {
             ev(ledger::TYPE_UNIT_ESCALATED, r#"{"id":"old"}"#),
         ];
         let state = fold(&handed_back_on_a_claim(&earlier), 3).unwrap();
-        let waits = "u: handed back for question q-1 (left: q-1)";
+        let waits = format!("u: {}", crate::test_support::waiting_on("q-1"));
         assert_eq!(
             state.units,
             UnitStatuses::from([("u".to_string(), "escalated")])
         );
-        assert_eq!(state.blockers, [waits]);
-        assert_eq!(state.dock.lines(), [waits]);
+        assert_eq!(state.blockers, [&*waits]);
+        assert_eq!(state.dock.lines(), [&*waits]);
     }
 
     /// A unit an operator has just resumed (`rigger resume-unit`, spec 88) is

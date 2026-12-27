@@ -1111,7 +1111,9 @@ mod tests {
     /// the decisions alone do not tell.
     #[test]
     fn a_logged_question_or_claim_is_read_with_what_the_run_says_it_holds() {
-        use crate::test_support::{a_harm, a_question, claiming, raising, run_started};
+        use crate::test_support::{
+            a_harm, a_question, claiming, raising, run_started, what_an_answer_does,
+        };
         use serde_json::json;
         let decided = |payload, meta: &[(&str, &str)]| {
             stamped(contextgraph::TYPE_DECISION_MADE, payload, meta)
@@ -1129,23 +1131,27 @@ mod tests {
             ),
         ]);
         // (what is recorded before the read, what each site's line says the claim does)
-        for (next, holds) in [
-            (None, "it holds u1"),
+        let does = what_an_answer_does("u1");
+        for (next, holds, does) in [
+            (None, "it holds u1", &*does),
             (
                 Some(stamped("UnitIntegrated", json!({"id": "u1"}), &[])),
                 "it holds no piece, since u1 has landed",
+                "",
             ),
             (
                 Some(run_started("r2", &[])),
                 "it holds no piece, since it was made in an earlier run, and a claim holds only \
                  in the run it is made in",
+                "",
             ),
         ] {
             append(&next.into_iter().collect::<Vec<_>>());
             let read = questions::asked(&run::read::read_run(&store, "run").unwrap());
             let line = questions::line(&read[0]);
-            let ending =
-                format!(": {holds} (harm that cannot be undone: every stored row is dropped)");
+            let ending = format!(
+                ": {holds} (harm that cannot be undone: every stored row is dropped){does}"
+            );
             assert!(line.ends_with(&ending), "{line}");
             for id in ["q-1", "c-1"] {
                 let site = Sidecar::logged_site(&store, "run", id).unwrap().unwrap();

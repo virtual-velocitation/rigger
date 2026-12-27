@@ -458,9 +458,9 @@ pub struct WatchInputs<'a> {
     /// The open questions about the run's spec ([`questions::open_about_run`]), none for a run
     /// with no spec.
     pub questions: &'a [questions::Asked],
-    /// The pieces handed back for a question that holds them ([`questions::waiting`], spec 202),
-    /// folded over the same read of the run stream: [`Signal::Escalated`] names what each waits
-    /// on instead of a human.
+    /// The pieces handed back for a question that holds them, or going on with its answer
+    /// ([`questions::waiting`], spec 202), folded over the same read of the run stream:
+    /// [`Signal::Escalated`] names what each handed back waits on instead of a human.
     pub waiting: &'a BTreeMap<String, questions::Waiting>,
 }
 
@@ -1199,13 +1199,16 @@ mod tests {
         let waits = questions::Waiting {
             questions: vec!["q-1".to_string(), "q-2".to_string()],
             left: vec!["q-2".to_string()],
+            answered: vec![("q-1".to_string(), "sam".to_string())],
+            going: false,
         };
+        let line = format!(
+            "handed back for questions q-1, q-2 (left: q-2), answered by sam (q-1){}",
+            crate::test_support::what_an_answer_does("it")
+        );
         let rows = [
             (BTreeMap::new(), "escalated - awaiting a human"),
-            (
-                BTreeMap::from([("u-esc".to_string(), waits)]),
-                "handed back for questions q-1, q-2 (left: q-2)",
-            ),
+            (BTreeMap::from([("u-esc".to_string(), waits)]), &*line),
         ];
         for (waiting, detail) in rows {
             let anomalies = detect(&WatchInputs {

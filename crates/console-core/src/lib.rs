@@ -1956,7 +1956,9 @@ mod dispatch_tests {
         let escalated = r#"{"type":"UnitEscalated","data":{"id":"u"},"position":5}"#;
         let later = r#"{"type":"DecisionMade","data":{"id":"d-1","summary":"go on"},"position":6}"#;
         let stamped = r#","spawn":"u/implementer#0""#;
-        let waits = "handed back for question q-1 (left: q-1)";
+        let waits = "handed back for question q-1 (left: q-1); any answer sends it back to be \
+                     worked on once every question that holds it has one, and dropping it means \
+                     changing the spec and starting a new run";
         let (waiting, escalated_plainly) = (
             (format!("u: {waits}"), waits),
             (

@@ -30,6 +30,21 @@ pub fn a_question() -> Value {
     })
 }
 
+/// What a question that holds `piece` says wherever it shows (spec 202), spelled whole, as
+/// [`question_ask_about`] is.
+pub fn what_an_answer_does(piece: &str) -> String {
+    format!(
+        "; any answer sends {piece} back to be worked on once every question that holds it has one, \
+         and dropping {piece} means changing the spec and starting a new run"
+    )
+}
+
+/// How a piece handed back for the one question `id`, which no answer stands for, reads.
+pub fn waiting_on(id: &str) -> String {
+    let does = what_an_answer_does("it");
+    format!("handed back for question {id} (left: {id}){does}")
+}
+
 /// The `DecisionMade` payload raising `question` under `id`, summarized `summary`.
 pub fn raising(id: &str, summary: &str, question: &Value) -> Value {
     json!({"id": id, "summary": summary, "question": question})

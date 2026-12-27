@@ -2534,8 +2534,8 @@ fn read_back(
     })
 }
 
-/// Print the run as it ended: each unit's status, a unit handed back for its questions reading as
-/// `waiting` says it is (spec 202), whether every unit integrated, and on a done run the
+/// Print the run as it ended: each unit's status, a unit handed back for its questions, or at the
+/// attempt their answers gave it, reading as `waiting` says it is (spec 202), whether every unit integrated, and on a done run the
 /// ready-to-release handoff.
 fn print_run_state(
     rs: &RunState,

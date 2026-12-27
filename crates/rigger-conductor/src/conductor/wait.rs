@@ -366,7 +366,10 @@ impl RunCtx<'_> {
         let log = crate::run::read::read_run(self.deps.store, STREAM).map_err(infra_fault)?;
         let going: Vec<String> = (questions::waiting(&log).into_iter())
             .filter(|(piece, waits)| {
-                waits.left.is_empty() && stages.contains_key(piece) && terminal.contains(piece)
+                !waits.going
+                    && waits.left.is_empty()
+                    && stages.contains_key(piece)
+                    && terminal.contains(piece)
             })
             .map(|(piece, _)| piece)
             .collect();

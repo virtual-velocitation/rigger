@@ -765,6 +765,15 @@ fn unrelaunched_release(path: &Path) -> Option<String> {
     ))
 }
 
+/// Whether a driver is at work on the run whose store is at `rigger_dir`: the step lock holds a
+/// record and cannot be taken. A lock with no record, or none, is of no driver at work and is not
+/// touched, so asking makes no lock file, and one that cannot be read is told as none.
+pub(crate) fn driver_at_work(rigger_dir: &Path) -> bool {
+    let path = rigger_dir.join("step.lock");
+    std::fs::metadata(&path).is_ok_and(|lock| lock.len() > 0)
+        && matches!(HeldLock::try_take(&path), Ok(None))
+}
+
 /// The file under `rigger_dir` a relaunched driver's output went to, while it holds something;
 /// `None` while it is missing, empty, or its metadata cannot be read. `rigger status`
 /// ([`stopped_relaunch_line`]) and `rigger watch` read a driver as ended from it only once their
@@ -858,6 +867,31 @@ fn standing_executable() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A driver is at work only while the step lock holds a record and is held: a lock another
+    /// probe holds with no record, a dead driver's record in a free lock and a missing lock are of
+    /// none, and asking makes no lock file.
+    #[test]
+    fn a_driver_is_at_work_only_while_the_lock_that_holds_its_record_is_held() {
+        // (what the lock file holds, `None` for no file, whether it is held, the answer)
+        let rows = [
+            (None, false, false),
+            (Some(""), true, false),
+            (Some("{}"), false, false),
+            (Some("{}"), true, true),
+        ];
+        for (record, held, at_work) in rows {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("step.lock");
+            if let Some(record) = record {
+                std::fs::write(&path, record).unwrap();
+            }
+            let lock = held.then(|| HeldLock::try_take(&path).unwrap().unwrap());
+            assert_eq!(driver_at_work(dir.path()), at_work, "{record:?}, {held}");
+            assert_eq!(path.exists(), record.is_some(), "{record:?}, {held}");
+            drop(lock);
+        }
+    }
 
     /// A launcher that keeps the environment each launch is handed and starts nothing.
     #[derive(Default)]
