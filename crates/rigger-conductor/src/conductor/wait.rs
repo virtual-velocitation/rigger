@@ -324,10 +324,10 @@ impl RunCtx<'_> {
     }
 
     /// HAND A HELD PIECE BACK: stage `st`'s unit, at `attempts` attempts already failed, stops for
-    /// the questions that hold it. Its tree `wt` is committed onto its branch as the attempt's
-    /// checkpoint, so the work the unit's teardown removes with the tree stays on the branch, and
-    /// the unit is recorded escalated, which ends it and every unit that needs it while the rest go
-    /// on. No attempt is charged and no lesson is recorded: the questions that hold it are read
+    /// the questions that hold it. Its tree `wt`, if any, is committed onto its branch as the
+    /// attempt's checkpoint, so the work the unit's teardown removes with the tree stays on the
+    /// branch, and the unit is recorded escalated, which ends it and every unit that needs it while
+    /// the rest go on. No attempt is charged and no lesson is recorded: the questions that hold it are read
     /// from the log wherever it shows ([`questions::waiting`]). Returns `false`: nothing landed.
     ///
     /// A tree git refuses to commit is kept aside, off the branch, and the piece waits all the

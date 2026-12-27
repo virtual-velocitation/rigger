@@ -70,17 +70,14 @@ impl RunCtx<'_> {
     /// Keep the work of every lane of stage `st`'s group that still has a tree, those that lost
     /// (`lost`) included, for the group a question holds: committed on the lane's own branch, or,
     /// where git refuses that commit, aside on the lane's kept ref, which joins the group's keeps
-    /// unless the lane was already kept there as it lost. A keep git cannot make is the error, the
-    /// trees left in place.
+    /// unless the lane was already kept there as it lost; a keep that failed then is tried again. A
+    /// keep git cannot make is the error, the trees left in place.
     pub(super) fn keep_lanes(
         &self,
         st: &Stage,
         candidates: &[SpecCandidate],
         lost: &mut LostLanes,
     ) -> Result<(), Error> {
-        if let Some(fault) = lost.keep_fault.take() {
-            return Err(fault);
-        }
         let mut kept = Vec::new();
         for wt in candidates.iter().map(|c| &c.wt).chain(&lost.left) {
             git_step(wt.ensure_present())?;
