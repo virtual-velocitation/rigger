@@ -4,7 +4,8 @@
 //! step is over, under way or not started, and the piece is handed back ([`RunCtx::hand_back`],
 //! [`RunCtx::hand_back_group`]) instead of one being started. Its landing ([`RunCtx::land`]) goes
 //! on once started, as far as it can with no agent. Once each question that holds it has an answer,
-//! the run that is going gives it one more attempt ([`RunCtx::set_going`]).
+//! the run that is going gives it one more attempt ([`RunCtx::set_going`]), whose agents are told
+//! what it waited for and how it stood ([`RunCtx::waited`]).
 //! A review stage, which builds and lands nothing, asks before its review
 //! ([`RunCtx::starts_no_review`]) and before the checks its approve leads to.
 
@@ -109,11 +110,132 @@ pub(super) struct Stood {
 
 /// How the piece `unit` stood as it began to wait for the answer its attempt under way in `run`
 /// followed; `None` for a piece whose attempt followed none.
-pub(super) fn stood(run: &[Event], _unit: &str) -> Result<Option<Stood>, Error> {
-    Ok((!run.is_empty()).then(Stood::default))
+///
+/// What was left to repair is what its last failure recorded, less what a later step of it passed:
+/// a check, by a later run of that check on its own tree, whose last result stands, so a check that
+/// failed since with no attempt charged is left too; a review's reason, its REQUIRED list and a
+/// contradiction, by a later approve; git's refusal, by a turn of its builder that git took. What
+/// its merged tree failed, no check of its own tree passes. A merge conflict its landing stopped at
+/// is left until an agent worked on it.
+pub(super) fn stood(run: &[Event], unit: &str) -> Result<Option<Stood>, Error> {
+    let said = |event: &Event| -> Option<Value> {
+        let said: Value = event.decode()?;
+        (said["id"] == unit).then_some(said)
+    };
+    let answered = |event: &Event| {
+        event.type_ == ledger::TYPE_UNIT_STATUS
+            && said(event).is_some_and(|mark| mark["status"] == ledger::STATUS_ANSWERED)
+    };
+    let failed = |event: &Event| event.type_ == ledger::TYPE_UNIT_FAILED && said(event).is_some();
+    let Some(mark) = run.iter().rposition(answered) else {
+        return Ok(None);
+    };
+    if run[mark..].iter().any(failed) {
+        return Ok(None);
+    }
+    let mut stood = Stood::default();
+    let (mut on_merged, mut conflict) = (false, String::new());
+    let mut checked: BTreeMap<String, (bool, String)> = BTreeMap::new();
+    for event in &run[..mark] {
+        match event.type_.as_str() {
+            ledger::TYPE_UNIT_FAILED if failed(event) => {
+                let state = ledger::project(std::slice::from_ref(event)).map_err(infra_fault)?;
+                stood.left = PriorFailure::logged(&state.units[unit]);
+                stood.left.contradiction =
+                    (event.meta.get(META_CONTRADICTION).cloned()).unwrap_or_default();
+                on_merged = state.units[unit].cause == CAUSE_INTEGRATE_CONFLICT;
+                conflict.clear();
+                checked.clear();
+            }
+            ledger::TYPE_UNIT_STATUS => {
+                let Some(mark) = said(event) else { continue };
+                match mark["status"].as_str().unwrap_or_default() {
+                    "green" => {
+                        stood.approved = false;
+                        stood.left.refusal.clear();
+                    }
+                    // The checks an approve leads to start on one alone, and a review that renders
+                    // no verdict records no other sign of it.
+                    "reviewed" | STATUS_DOOR_CHECKS_START => {
+                        stood.approved = true;
+                        stood.left.review_reason.clear();
+                        stood.left.required.clear();
+                        stood.left.contradiction.clear();
+                    }
+                    STATUS_INTEGRATE_MERGE_OUTCOME => {
+                        let paths = mark["evidence"]["paths"].as_str();
+                        conflict = paths.unwrap_or_default().to_string();
+                    }
+                    _ => {}
+                }
+            }
+            contextgraph::TYPE_GATE_VERDICT => {
+                let of_unit = event.meta.get(META_GATE_UNIT).is_some_and(|of| of == unit);
+                if let Some(ran) = event.decode::<GateVerdictData>().filter(|_| of_unit) {
+                    checked.insert(ran.gate, (ran.pass, ran.evidence));
+                }
+            }
+            spawn::TYPE_SPAWN_RESULT => {
+                let id = event.decode::<Value>().unwrap_or_default()["id"].clone();
+                let id = id.as_str().unwrap_or_default();
+                if spawn::unit_of(id) == Some(unit) && spawn::resolves_conflict(id) {
+                    conflict.clear();
+                }
+            }
+            _ => {}
+        }
+    }
+    let evidence = &mut stood.left.gate_evidence;
+    for (gate, (pass, found)) in checked {
+        let of_gate = format!("{gate}: ");
+        evidence.retain(|line| on_merged || !line.starts_with(&of_gate));
+        if !pass {
+            evidence.push(of_gate + &found);
+        }
+    }
+    if !conflict.is_empty() {
+        evidence.push(fill(WAITED_CONFLICT, &[("paths", &conflict)]));
+    }
+    Ok(Some(stood))
+}
+
+/// What opens the prompt of each agent of the attempt that follows an answer (spec 202), through
+/// [`WAITED`]: `questions`, a row for each that held the piece, then how the piece `stood` as it
+/// began to wait: whether its work was approved, and what was left to repair, which is left out
+/// when the prompt says it anyway (`says_left`).
+fn waited_block(questions: &str, stood: &Stood, says_left: bool) -> String {
+    let approved = match stood.approved {
+        true => WAITED_APPROVED,
+        false => WAITED_NOT_APPROVED,
+    };
+    let left = match (stood.left.is_empty(), says_left) {
+        (true, _) => WAITED_LEFT_NOTHING.to_string(),
+        (false, true) => String::new(),
+        (false, false) => {
+            let found = Some(stood.left.summary()).filter(|found| !found.is_empty());
+            let found = found.map_or_else(String::new, |found| format!("- {found}\n"));
+            let rows = found + &required_lines(&stood.left.required, "\n");
+            fill(WAITED_LEFT, &[("left", &rows)])
+        }
+    };
+    fill(WAITED, &[("questions", questions)]) + approved + &left + "\n"
 }
 
 impl RunCtx<'_> {
+    /// The [`waited_block`] of an agent of `unit`, whose prompt says what was left to repair itself
+    /// when `says_left`; empty unless the attempt under way is the one an answer gave the piece.
+    pub(super) fn waited(&self, unit: &str, says_left: bool) -> Result<String, Error> {
+        if self.logged_unit(unit).free_attempt.is_none() {
+            return Ok(String::new());
+        }
+        let log = crate::run::read::read_run(self.deps.store, STREAM).map_err(infra_fault)?;
+        let stood = stood(crate::run::current_run(&log), unit)?;
+        let questions = || questions::went_on_with(&questions::asked(&log), unit);
+        Ok(stood.map_or_else(String::new, |stood| {
+            waited_block(&questions(), &stood, says_left)
+        }))
+    }
+
     /// Whether a question holds the piece `unit` now: a claim on it that holds
     /// ([`questions::holding`]), read from the run as it stands. A step reads the stream only as
     /// the run and its carried-over knowledge (spec 101), which holds every question and claim.

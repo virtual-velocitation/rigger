@@ -18,8 +18,8 @@
 //! ([`read_log`]), the one read of every question asked about a spec ([`read_about`]), the one renderer of a question with its answers ([`line`]), whose texts
 //! are the registry's `questions::line` group, with its forms for a list ([`one_line`]) and for the
 //! list of what is owed ([`owed_line`]), and what an agent started on a spec is told of the
-//! questions asked about it ([`told`]), and an adjudicator of the claims its verdict decides
-//! ([`to_decide`]). It reads no clock, and is pure and compiles in the `core`
+//! questions asked about it ([`told`]), and one started on a piece that waited of those it went on
+//! with ([`went_on_with`]), and an adjudicator of the claims its verdict decides ([`to_decide`]). It reads no clock, and is pure and compiles in the `core`
 //! lane but for those that read a store or a spec's path, as [`crate::review`] does.
 
 use std::cell::OnceCell;
@@ -937,8 +937,15 @@ fn told_row(question: &Asked) -> String {
 
 /// The questions of `asked` whose answers the piece `piece` went on with ([`Unheld::WentOn`]), a
 /// [`QUESTIONS_ASKED_ROW`] each, in the order they were asked.
-pub fn went_on_with(_asked: &[Asked], _piece: &str) -> String {
-    String::new()
+pub fn went_on_with(asked: &[Asked], piece: &str) -> String {
+    let went_on = |claim: &Claim| {
+        claim.state == ClaimState::HoldsNone(Unheld::WentOn)
+            && claim.piece.as_deref() == Some(piece)
+    };
+    (asked.iter())
+        .filter(|question| question.claims.iter().any(went_on))
+        .map(told_row)
+        .collect()
 }
 
 /// What an adjudicator is told of the claims on `piece` its verdict decides, those of `asked` that

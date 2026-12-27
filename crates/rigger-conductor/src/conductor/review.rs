@@ -1125,8 +1125,9 @@ impl RunCtx<'_> {
                     None,
                     &st.name,
                     &format!(
-                        "review stage {:?} escalated after {counted} attempts; {why}",
-                        st.name
+                        "review stage {:?} escalated after {attempts} attempts; {why}",
+                        st.name,
+                        attempts = counted
                     ),
                     None,
                     None,

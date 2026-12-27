@@ -4947,10 +4947,14 @@ impl RunCtx<'_> {
         }
         // A later attempt continues the sdet-author's own session, sent what sent the unit back
         // - the review round's delta, the gates the last attempt failed, or both - to bring the
-        // periphery tests in line with (and the doc-only fact when it holds).
-        let mut resume_task =
-            later_attempt_block(delta.as_ref(), &prior.gate_evidence, &prior.refusal);
-        resume_task.push_str(doc_only);
+        // periphery tests in line with (and the doc-only fact when it holds). The attempt that
+        // follows an answer starts it fresh, on the prompt that opens with what its unit waited
+        // for ([`Self::waited`]).
+        let mut resume_task = String::new();
+        if self.waited(&st.name, false)?.is_empty() {
+            resume_task = later_attempt_block(delta.as_ref(), &prior.gate_evidence, &prior.refusal);
+            resume_task.push_str(doc_only);
+        }
         // The handover contract ends the prompt and the resumed task alike, so the session hands
         // over whichever it read. An empty resume task stays empty: there is nothing to send, so
         // the spawn starts fresh on its full prompt.
@@ -5291,7 +5295,7 @@ impl RunCtx<'_> {
         // at (gap 61: a `rigger resume-unit` grant, or a step picking up a
         // mid-remediation unit) starts from that failure, read back from the log, so
         // its prompt carries the block an in-process retry would.
-        let mut prior = self.re_entry_failure(&st.name, attempts);
+        let mut prior = self.re_entry_failure(&st.name, attempts)?;
         // What a relaunch of the halted spawn's interrupted session is told after its note: the
         // capture of the tree it left, or git's refusal to capture it, the passages of this
         // prompt that session never saw. Only this stage's first spawn can be that relaunch.
@@ -5479,8 +5483,9 @@ impl RunCtx<'_> {
                     Ok(())
                 };
                 // A RE-ATTEMPT CONTINUES THE IMPLEMENTER'S SESSION: a later attempt resumes the
-                // session its earlier attempt ran as, its resume task the prior-failure block - the
-                // session already holds the criterion and the slice. A rerun after a missed
+                // session its earlier attempt ran as, its resume task what the unit waited for,
+                // if it did, and the prior-failure block - the session already holds the criterion
+                // and the slice. A rerun after a missed
                 // handover resumes the session that missed instead.
                 // The ONE build-environment authority resolved at this spawn's own per-unit
                 // cache: the implementer's own `cargo build`/`cargo test` invocations see
@@ -5536,9 +5541,12 @@ impl RunCtx<'_> {
                     None => self.continue_prior_session(
                         fresh,
                         ROLE_IMPLEMENTER,
-                        Some(prior.block(&st.name, attempts))
-                            .filter(|block| !block.trim().is_empty())
-                            .map(|block| block + &handover),
+                        Some(
+                            self.waited(&st.name, !prior.is_empty())?
+                                + &prior.block(&st.name, attempts),
+                        )
+                        .filter(|block| !block.trim().is_empty())
+                        .map(|block| block + &handover),
                     )?,
                 };
                 let spawned = isolation_check
@@ -6172,7 +6180,7 @@ impl RunCtx<'_> {
         // in-process retry to thread a failure into; the log is its only source. Read at the
         // attempt the log leaves the group at, never at a gate's: each lane keys its gates by its
         // own attempt, so those tell sibling candidates apart and count no remediation.
-        let logged = self.re_entry_failure(&st.name, self.logged_unit(&st.name).at_attempt);
+        let logged = self.re_entry_failure(&st.name, self.logged_unit(&st.name).at_attempt)?;
         // A re-entered group numbers its lanes past every attempt its
         // run recorded before the re-entry, so a grant or a compensation re-drives the lanes
         // instead of answering the first entry's ids from the log. Lane `n` runs at attempt
@@ -8416,9 +8424,10 @@ impl RunCtx<'_> {
             &wt.dir,
             crate::worktree::UNIT_CACHE_PREFIX,
         );
+        let waited = self.waited(&st.name, false)?;
         let spec = self.spec_line(&wt.dir);
         let prompt = format!(
-            "{spec}{}{}",
+            "{waited}{spec}{}{}",
             conflict_resolution_prompt(&st.name, source),
             self.question_ask()
         );
