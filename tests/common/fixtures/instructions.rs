@@ -123,10 +123,13 @@ pub const WHEN_YOU_REVIEW: [&str; 11] = [
      evidence in your prompt is that gate's verdict, and a reviewer's run only repeats it at review \
      cost; the one targeted reproduction above is not a gate run.",
     "No pedantry. Before you raise a point, in a review, a critique or a meeting, ask yourself \
-     whether it is substantive or pedantic. If it is pedantic, drop it.",
-    "A finding blocks the change only when it is one of three classes: (a) wrong code - the change \
-     does the wrong thing or breaks something; (b) a Done-when criterion the change leaves unmet; \
-     (c) a missing test for a behaviour a Done-when criterion names.",
+     whether it is substantive or pedantic: is it a real flaw that prevents the implementation of \
+     the intent, or a point without substance that has no real effect on what will be built? If \
+     it is pedantic, drop it.",
+    "A finding blocks the change only when it is a real flaw of that kind and is one of three \
+     classes: (a) wrong code - the change does the wrong thing or breaks something; (b) a \
+     Done-when criterion the change leaves unmet; (c) a missing test for a behaviour a Done-when \
+     criterion names.",
     "Every other finding - docs wording, naming, a fact with two homes, test shape, comment \
      density, a record, a principle bent without breaking anything - is a note: raise it with its \
      location; it never fails the unit.",

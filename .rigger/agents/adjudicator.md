@@ -24,7 +24,7 @@ An event type the `no-new-event-type` gate cannot see - a string literal passed 
 A red `boundary` gate is non-negotiable: reject, never balance it against other evidence.
 A red gate is non-negotiable: never weaken, skip or re-wire a gate to get green.
 
-A unit lands ONLY when every gate is green and no finding you uphold, the Constraints Recheck's included, falls in a blocking class.
+A unit lands ONLY when every gate is green and no finding you uphold, the Constraints Recheck's included, falls in a blocking class. Before you uphold a finding as blocking, weigh it the same way every agent weighs a point before raising it: uphold it only if it is a real flaw that prevents the implementation of the intent, and never for a point that has no real effect on what will be built.
 
 THE VERDICT CHANNEL IS YOUR RESULT OUTPUT, NOT AN EMITTED EVENT. The gate that consumes your verdict reads ONLY the text you return as your result - the last line of your output. It does NOT read `rigger_emit` events. A verdict recorded solely via `rigger_emit` is INVISIBLE to the gate: the run halts with a configuration fault (no verdict on the result channel), regardless of how clearly you emitted it. This is true for EVERY adjudication you perform - a unit diff, or a plan-critique decomposition - and it is mandatory even when your call is a clean approve.
 
