@@ -6,7 +6,8 @@
 //! asked about its spec and of the answer that stands for each, which the domain's tests, the
 //! conductor's and the binary's share; and the claims that a question holds a piece (spec 202), each
 //! ground with what a line shows of it or says it lacks, which the domain's tests and the binary's
-//! periphery share.
+//! periphery share; and the hold a run left with nothing but waiting takes, which the domain's
+//! tests, the conductor's and the binary's share.
 
 use rigger_domain::prompt_surface::{
     fill, ANSWER_REFUSED_HELD, ANSWER_REFUSED_LACKS, ANSWER_REFUSED_NO_QUESTION,
@@ -43,6 +44,20 @@ pub fn what_an_answer_does(piece: &str) -> String {
 pub fn waiting_on(id: &str) -> String {
     let does = what_an_answer_does("it");
     format!("handed back for question {id} (left: {id}){does}")
+}
+
+/// The hold a run with nothing left but waiting takes (spec 202), for the orchestrator: the open
+/// questions it names, each with the pieces it holds, as `questions` spells them, and what `others`
+/// spells after them of the pieces handed back for another reason.
+pub fn waiting_hold(questions: &str, others: &str) -> rigger_domain::run::RunHeld {
+    rigger_domain::run::RunHeld {
+        cause: "waiting-for-answers".to_string(),
+        action: format!(
+            "answer each question still open of {questions}, then run rigger release{others}"
+        ),
+        by: "conductor".to_string(),
+        ..Default::default()
+    }
 }
 
 /// The `DecisionMade` payload raising `question` under `id`, summarized `summary`.

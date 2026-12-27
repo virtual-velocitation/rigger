@@ -901,14 +901,16 @@ mod tests {
 
     /// EVERY OPEN HOLD NO PROBE ENDS IS PUSHED TO THE ORCHESTRATOR (spec 105): a conductor fault's
     /// and a `model_not_found` hold are reported for the orchestrator, naming the cause, the
-    /// detail's first line and the action, the response `rigger-resume-a-run`; a recurred fault's
-    /// and an operator's hold for a person; a hold a probe ends, a released hold and an unheld run
+    /// detail's first line and the action, the response `rigger-resume-a-run`, and so is
+    /// the hold of a run left waiting for answers (spec 202); a recurred fault's and an operator's
+    /// hold for a person; a hold a probe ends, a released hold and an unheld run
     /// report none. Each hold the run takes re-alerts, a release then a different fault
     /// included, while one standing hold alerts once.
     #[test]
     fn every_open_hold_no_probe_ends_is_reported_for_whoever_resolves_it() {
         use crate::agent::{cause_row, CONDUCTOR_FAULT, FAULT_RECURRED};
         use crate::run::{RunReleased, HOLD_BY_CONDUCTOR, HOLD_BY_HOST};
+        use crate::test_support::waiting_hold;
         const DETAIL: &str = "worktree: git worktree add failed\nfatal: locked";
         let row = cause_row(CONDUCTOR_FAULT);
         let fault = |detail| {
@@ -944,7 +946,17 @@ mod tests {
         let person_line = |told: &str| {
             format!("hold for a person: run - {told} (respond: a person decides, then runs rigger release)")
         };
-        let rows: [(&str, Vec<Event>, Vec<String>); 9] = [
+        let waiting = waiting_hold("q-x (holds u1)", "");
+        let rows: [(&str, Vec<Event>, Vec<String>); 10] = [
+            (
+                "a run left waiting for answers",
+                vec![waiting.to_event().unwrap()],
+                vec![format!(
+                    "hold for the orchestrator: run - waiting-for-answers - {} (respond: \
+                     rigger-resume-a-run)",
+                    waiting.action
+                )],
+            ),
             (
                 "a conductor fault",
                 vec![fault(DETAIL)],

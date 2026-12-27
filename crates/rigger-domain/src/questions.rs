@@ -1530,7 +1530,7 @@ mod tests {
         a_harm, a_question, already_asked, an_owed, an_unclear, answer_held_id_rows, answer_rows,
         answering, asking_about, at, broken_answer, claim_rows, claiming, claiming_an_answer,
         ev_at, ev_value, ground_rows, held_id_rows, named, not_knowing, obligation, on_piece,
-        question_rows, raising, told_line, what_an_answer_does, ANSWER_ID, AS_SPACES,
+        question_rows, raising, told_line, waiting_hold, what_an_answer_does, ANSWER_ID, AS_SPACES,
         BREAKS_AND_CONTROLS, CLAIM_ID, QUESTION_ID,
     };
     use serde_json::json;
@@ -2636,6 +2636,102 @@ mod tests {
         ];
         for (piece, told) in rows {
             assert_eq!(went_on_with(&asked, piece), told, "{piece}");
+        }
+    }
+
+    /// WHAT A RUN WITH NOTHING LEFT BUT WAITING IS LEFT TO HAVE ANSWERED (spec 202): each open
+    /// question that holds a piece, in the order they were asked, with each piece it holds once, a
+    /// piece that never started included, then each piece handed back that no question holds. An
+    /// answered question, one that holds nothing, and a question whose piece went on are not among
+    /// them, and with none left the run has nothing to have answered, whatever else was handed back.
+    #[test]
+    fn a_run_is_left_to_have_answered_each_open_question_that_holds_a_piece() {
+        let handed_back = |piece: &str| ev_value(TYPE_UNIT_ESCALATED, json!({"id": piece}));
+        let ask = |id: &str| decided(raising(id, "and?", &a_question()), None);
+        let claim = |id: &str, question: &str, piece: &str| {
+            decided(claiming(id, question, on_piece(a_harm(), piece)), None)
+        };
+        let says =
+            |question: &str| decided(answering(&format!("a-{question}"), question, "wait"), None);
+        let went_on = json!({"id": "u1", "status": "answered", "attempt": 1});
+        let left = |questions: &str, others: &str| Some(waiting_hold(questions, others).action);
+        // (the case, the records after the run's start, what is left)
+        let rows = [
+            ("a question no claim names", vec![handed_back("u1")], None),
+            (
+                "two pieces, one claimed twice, and none of them started",
+                vec![
+                    claim("c-1", QUESTION_ID, "u2"),
+                    claim("c-2", QUESTION_ID, "u1"),
+                    claim("c-3", QUESTION_ID, "u2"),
+                ],
+                left("q-x (holds u1, u2)", ""),
+            ),
+            (
+                "two questions on one piece, beside a piece no question holds",
+                vec![
+                    ask("q-a"),
+                    claim("c-1", "q-a", "u1"),
+                    claim("c-2", QUESTION_ID, "u1"),
+                    handed_back("u1"),
+                    handed_back("u2"),
+                ],
+                left(
+                    "q-x (holds u1), q-a (holds u1)",
+                    "; handed back for another reason: u2",
+                ),
+            ),
+            (
+                "one of a piece's two questions answered",
+                vec![
+                    ask("q-a"),
+                    claim("c-1", "q-a", "u1"),
+                    claim("c-2", QUESTION_ID, "u1"),
+                    says(QUESTION_ID),
+                    handed_back("u1"),
+                ],
+                left("q-a (holds u1)", ""),
+            ),
+            (
+                "an answered piece that has not gone on is handed back for no other reason",
+                vec![
+                    ask("q-a"),
+                    claim("c-1", QUESTION_ID, "u1"),
+                    claim("c-2", "q-a", "u2"),
+                    says(QUESTION_ID),
+                    handed_back("u1"),
+                    handed_back("u2"),
+                ],
+                left("q-a (holds u2)", ""),
+            ),
+            (
+                "the one question answered",
+                vec![
+                    claim("c-1", QUESTION_ID, "u1"),
+                    says(QUESTION_ID),
+                    handed_back("u1"),
+                    handed_back("u2"),
+                ],
+                None,
+            ),
+            (
+                "the piece went on with its answer",
+                vec![
+                    claim("c-1", QUESTION_ID, "u1"),
+                    handed_back("u1"),
+                    says(QUESTION_ID),
+                    ev_value(TYPE_UNIT_STATUS, went_on),
+                ],
+                None,
+            ),
+            (
+                "a question whose id holds a line break",
+                vec![ask("q\nb"), claim("c-1", "q\nb", "u1"), handed_back("u1")],
+                left("q b (holds u1)", ""),
+            ),
+        ];
+        for (case, later, expected) in rows {
+            assert_eq!(left_to_answer(&run_of(later)), expected, "{case}");
         }
     }
 

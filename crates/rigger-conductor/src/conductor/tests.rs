@@ -22022,6 +22022,228 @@ fn an_answer_recorded_as_a_runs_last_checks_run_sets_its_piece_going() {
     );
 }
 
+/// Drive the pieces `implement`, `o` and `d`, which needs `o`, each with one attempt, on `store`:
+/// `emits` recorded as its spawns run and `acts` as the run goes, the review of each piece of
+/// `rejects` rejecting it and any other approving. Returns the run's state and the spawns made.
+fn drive_three_pieces(
+    store: &Store,
+    emits: Vec<(String, Vec<(String, Value)>)>,
+    acts: &[(Behind, Vec<Value>)],
+    rejects: &[&str],
+) -> (RunState, Vec<String>) {
+    let mut cfg = per_unit_panel_cfg(Some(1));
+    for (name, needs) in [("o", vec![]), ("d", vec!["o".to_string()])] {
+        let stage = Stage {
+            name: name.into(),
+            needs,
+            ..cfg.workflow.stages["implement"].clone()
+        };
+        cfg.workflow.stages.insert(name.into(), stage);
+    }
+    let driver = Stub {
+        output: "reviewed the diff".into(),
+        emits_by_spawn_id: emits.into_iter().collect(),
+        output_by_agent: HashMap::from([("adj".into(), r#"{"verdict":"approve"}"#.into())]),
+        output_by_spawn_id: (rejects.iter())
+            .map(|unit| (spawn_id(unit, ROLE_ADJUDICATOR, 0), REJECT_FEATURE.into()))
+            .collect(),
+        ..Stub::new()
+    };
+    let mut ran = None;
+    acting(store, acts, &mut |store| {
+        ran = Some(run_isolated(&cfg, &stub_deps(store, &driver, Vec::new())).unwrap());
+    });
+    (ran.unwrap(), driver.spawn_ids())
+}
+
+/// What a person records to ask the question `question` and claim that it holds each of `pieces`.
+fn asks_and_claims(question: &str, pieces: &[&str]) -> Vec<Value> {
+    use crate::test_support::{a_harm, a_question, claiming, on_piece, raising};
+    let claims = pieces.iter().map(|piece| {
+        let id = format!("c-{question}-{piece}");
+        claiming(&id, question, on_piece(a_harm(), piece))
+    });
+    [raising(question, "and?", &a_question())]
+        .into_iter()
+        .chain(claims)
+        .collect()
+}
+
+/// A RUN WITH NOTHING LEFT BUT WAITING HOLDS ITSELF (spec 202): once every piece that can go on has,
+/// a run in which an open question still holds a piece, one that cannot start because what it needs
+/// was handed back included, takes one hold for the orchestrator that reads as waiting for answers,
+/// naming each such question with its pieces and each piece handed back for another reason. Driven
+/// again under that hold it starts nothing and takes no second one; released and driven again, it
+/// takes the same hold, never as a fault that came back and never for a person. A run whose pieces
+/// all landed, or were handed back for no question, takes none.
+#[test]
+fn a_run_with_nothing_left_but_waiting_holds_itself_for_its_questions() {
+    use crate::test_support::{holds_in, waiting_hold};
+    let claims = || {
+        vec![claims_its_piece(
+            &spawn_id("implement", ROLE_IMPLEMENTER, 0),
+            false,
+        )]
+    };
+    let as_o_starts = |says: Vec<Value>| vec![(Behind::Requested("o/implementer#0"), says)];
+    let o_handed_back = "; handed back for another reason: o";
+    // (the case, what the spawns record, what the orchestrator does, the pieces rejected, the hold)
+    let rows = [
+        (
+            "one piece waits and the others land",
+            claims(),
+            vec![],
+            vec![],
+            Some(waiting_hold("q-x (holds implement)", "")),
+        ),
+        (
+            "one waits and another is out of attempts",
+            claims(),
+            vec![],
+            vec!["o"],
+            Some(waiting_hold("q-x (holds implement)", o_handed_back)),
+        ),
+        (
+            "two questions hold three pieces between them",
+            claims(),
+            as_o_starts(asks_and_claims("q-2", &["o", "implement"])),
+            vec![],
+            Some(waiting_hold(
+                "q-x (holds implement), q-2 (holds implement, o)",
+                "",
+            )),
+        ),
+        (
+            "a question holds a piece that cannot start",
+            vec![],
+            as_o_starts(asks_and_claims("q-2", &["d"])),
+            vec!["o"],
+            Some(waiting_hold("q-2 (holds d)", o_handed_back)),
+        ),
+        (
+            "a piece is out of attempts and none waits",
+            vec![],
+            vec![],
+            vec!["o"],
+            None,
+        ),
+        ("every piece lands", vec![], vec![], vec![], None),
+    ];
+    for (name, emits, acts, rejects, hold) in rows {
+        let store = Store::open(":memory:").unwrap();
+        let driven = |emits, acts: &[(Behind, Vec<Value>)]| {
+            let (rs, spawns) = drive_three_pieces(&store, emits, acts, &rejects);
+            let open = rs.hold.map(|hold| (hold.latest, hold.manual));
+            (open, holds_in(&run_log(&store)), spawns)
+        };
+        let open = || hold.clone().map(|hold| (hold, true));
+        let once = Vec::from_iter(hold.clone());
+
+        let (stands, taken, _) = driven(emits, &acts);
+        assert_eq!((stands, &taken), (open(), &once), "{name}");
+        assert_eq!(
+            driven(vec![], &[]),
+            (open(), once.clone(), vec![]),
+            "{name}, driven again under its hold"
+        );
+        let driver = Stub::new();
+        let released = release_the_hold(&stub_deps(&store, &driver, Vec::new()));
+        assert_eq!(released, hold.is_some(), "{name}");
+        assert_eq!(
+            driven(vec![], &[]),
+            (open(), [once.clone(), once].concat(), vec![]),
+            "{name}, driven again after a release"
+        );
+    }
+}
+
+/// A RUN THAT GOES ON WITH AN ANSWER ENDS THE HOLD IT TOOK FOR IT (spec 202): answered just as the
+/// run holds itself, the piece goes on in that very run; answered later, it goes on once the run is
+/// driven again. Either way the run ends its own hold, and takes another for what is still
+/// unanswered. A hold the operator put on the run beside it is not the run's to end.
+#[test]
+fn a_run_that_goes_on_with_an_answer_ends_the_hold_it_took_for_it() {
+    use crate::test_support::{answering, append_decisions, held_event, holds_in, waiting_hold};
+    let says = || vec![answering("a-1", "q-x", "wait")];
+    let one = || asks_and_claims("q-x", &["implement"]);
+    let both = || [one(), asks_and_claims("q-2", &["o"])].concat();
+    let held_for_one = waiting_hold("q-x (holds implement)", "");
+    let operator = held_event("operator", "operator");
+    let landed = ledger::Status::Integrated;
+    // (the case, what the orchestrator asks, whether it answers as the run holds itself, what else
+    // is recorded once the run ended, the holds taken, who ended one, the hold left standing, and
+    // where `implement` and `o` stand)
+    let rows = [
+        (
+            "answered as the run holds itself",
+            one(),
+            true,
+            vec![],
+            vec![held_for_one.clone()],
+            vec!["conductor"],
+            None,
+            [landed, landed],
+        ),
+        (
+            "answered once the run ended",
+            one(),
+            false,
+            vec![],
+            vec![held_for_one.clone()],
+            vec!["conductor"],
+            None,
+            [landed, landed],
+        ),
+        (
+            "answered once the run ended and its operator held it too",
+            one(),
+            false,
+            vec![operator.clone()],
+            vec![held_for_one, operator.decode().unwrap()],
+            vec![],
+            Some("operator"),
+            [landed, landed],
+        ),
+        (
+            "one of two questions answered",
+            both(),
+            false,
+            vec![],
+            vec![
+                waiting_hold("q-x (holds implement), q-2 (holds o)", ""),
+                waiting_hold("q-2 (holds o)", ""),
+            ],
+            vec!["conductor"],
+            Some("waiting-for-answers"),
+            [landed, ledger::Status::Escalated],
+        ),
+    ];
+    for (name, asks, at_once, later, holds, ended_by, stands, left) in rows {
+        let store = Store::open(":memory:").unwrap();
+        let mut acts = vec![(Behind::Requested("implement/implementer#0"), asks)];
+        if at_once {
+            acts.push((Behind::Held, says()));
+        }
+        let (mut rs, _) = drive_three_pieces(&store, vec![], &acts, &[]);
+        if !at_once {
+            append_decisions(&store, STREAM, [says().remove(0)]);
+            store.append(STREAM, ExpectedRevision::Any, &later).unwrap();
+            (rs, _) = drive_three_pieces(&store, vec![], &[], &[]);
+        }
+        let log = run_log(&store);
+        assert_eq!(holds_in(&log), holds, "{name}");
+        let released = payloads_of_type(&log, crate::run::TYPE_RUN_RELEASED);
+        let by: Vec<&str> = (released.iter())
+            .map(|released| released["by"].as_str().unwrap())
+            .collect();
+        assert_eq!(by, ended_by, "{name}: who ended a hold");
+        let open = rs.hold.as_ref().map(|hold| hold.latest.cause.as_str());
+        assert_eq!(open, stands, "{name}: the hold left standing");
+        let status = ["implement", "o"].map(|unit| rs.units[unit].status);
+        assert_eq!(status, left, "{name}");
+    }
+}
+
 /// THE ATTEMPT AN ANSWER GAVE COSTS NOTHING ACROSS A STOPPED RUN, AND EXTRA ATTEMPTS GIVEN EARLIER
 /// STAY (spec 202): a run stopped with that attempt under way goes on with it, and its reject counts
 /// for nothing; a piece an operator gave two more attempts has both after it.
@@ -22271,6 +22493,8 @@ enum Behind {
     Requested(&'static str),
     /// The record that hands the piece it names back, or escalates it.
     HandedBack(&'static str),
+    /// The record that holds the run.
+    Held,
 }
 impl Behind {
     fn picks(self, event: &Event) -> bool {
@@ -22284,6 +22508,7 @@ impl Behind {
                 event.type_ == ledger::TYPE_UNIT_ESCALATED
                     && serde_json::from_slice::<Value>(&event.data).unwrap()["id"] == piece
             }
+            Behind::Held => event.type_ == crate::run::TYPE_RUN_HELD,
         }
     }
 }

@@ -1070,6 +1070,144 @@ mod tests {
         }
     }
 
+    /// THE RUN'S OWN HOLD FOR ITS QUESTIONS (spec 202): with nothing left but waiting, a run holds
+    /// itself for the orchestrator, naming what is left to answer: an unheld run, one a probe would
+    /// have released, whose model it carries, and one held for what was left before. The same hold
+    /// open already takes nothing, and neither does a hold only a release by hand ends, the
+    /// operator's or a fault's, which keeps its reason; a questions' hold such a one moved is that
+    /// one now. After a release it is the orchestrator's again, for the same questions too, and a
+    /// fault's recurrence is told as if the questions' hold were not there.
+    #[test]
+    fn a_run_left_waiting_holds_for_the_orchestrator_beside_no_hold_of_another_reason() {
+        const LEFT: &str = "answer q-x";
+        let waiting = |left: &str, model: &str| RunHeld {
+            cause: "waiting-for-answers".to_string(),
+            action: left.to_string(),
+            by: HOLD_BY_CONDUCTOR.to_string(),
+            model: model.to_string(),
+            ..RunHeld::default()
+        };
+        let waits = |left: &str| waiting(left, "").to_event().unwrap();
+        let fault = || {
+            let body = fault_hold(cause_row(CONDUCTOR_FAULT), DETAIL, "");
+            body.to_event().unwrap()
+        };
+        let operator = || held(OPERATOR, HOLD_BY_OPERATOR, "");
+        let ours = |model| Some(waiting(LEFT, model));
+        // (the case, the hold events before it, the hold it takes)
+        let rows = [
+            ("an unheld run", vec![], ours("")),
+            ("the same hold open", vec![waits(LEFT)], None),
+            (
+                "a hold for what was left before",
+                vec![waits("answer q-0")],
+                ours(""),
+            ),
+            (
+                "an outage's hold",
+                vec![held("rate_limit", HOLD_BY_HOST, "opus")],
+                ours("opus"),
+            ),
+            (
+                "a hold for a person that a probe ends",
+                vec![held_for_a_person("authentication_failed")],
+                ours(""),
+            ),
+            ("the operator's hold", vec![operator()], None),
+            ("a conductor fault's hold", vec![fault()], None),
+            (
+                "a questions' hold the operator held over",
+                vec![waits(LEFT), operator()],
+                None,
+            ),
+            (
+                "the same hold released",
+                vec![waits(LEFT), released()],
+                ours(""),
+            ),
+            (
+                "the same hold released twice",
+                vec![waits(LEFT), released(), waits(LEFT), released()],
+                ours(""),
+            ),
+        ];
+        for (name, log, expected) in rows {
+            let store = run_holding(log);
+            let before = holds(&store);
+            hold_for_answers(&store, LEFT).unwrap();
+            let mut after = holds(&store);
+            let appended = after.split_off(before.len());
+            assert_eq!(after, before, "{name}: the holds already on the stream");
+            assert_eq!(appended, Vec::from_iter(expected), "{name}");
+        }
+
+        // A fault that comes back past a questions' hold still goes to a person, and one that is
+        // new after it is the orchestrator's.
+        for (name, log, row) in [
+            (
+                "a fault come back",
+                vec![fault(), released(), waits(LEFT), released()],
+                FAULT_RECURRED,
+            ),
+            (
+                "a new fault",
+                vec![waits(LEFT), released()],
+                cause_row(CONDUCTOR_FAULT),
+            ),
+        ] {
+            let store = run_holding(log);
+            hold_on_a_fault(&store, FAULT).unwrap();
+            let landed = holds(&store).pop();
+            assert_eq!(landed, Some(fault_hold(row, DETAIL, "")), "{name}");
+        }
+    }
+
+    /// A RUN THAT GOES ON ENDS ITS OWN HOLD (spec 202): the hold it took for its questions is
+    /// released by the conductor with how long it stood; an unheld run, and a hold whose latest
+    /// reason is another, take nothing.
+    #[test]
+    fn a_run_that_goes_on_releases_the_questions_hold_alone() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let held_at = |cause: &str, by: &str, ago: u64| {
+            held(cause, by, "").with_valid_from(now - Duration::from_secs(ago))
+        };
+        let waits = |ago| held_at("waiting-for-answers", HOLD_BY_CONDUCTOR, ago);
+        let rows = [
+            ("no hold", vec![], None),
+            ("its own hold", vec![waits(900)], Some(900)),
+            ("its own hold released", vec![waits(900), released()], None),
+            (
+                "the operator's hold over its own",
+                vec![waits(900), held_at(OPERATOR, HOLD_BY_OPERATOR, 500)],
+                None,
+            ),
+            (
+                "an outage's hold",
+                vec![held_at("rate_limit", HOLD_BY_HOST, 900)],
+                None,
+            ),
+            (
+                "its own hold over an outage's, timed from the earliest",
+                vec![held_at("rate_limit", HOLD_BY_HOST, 900), waits(100)],
+                Some(900),
+            ),
+        ];
+        for (name, log, expected) in rows {
+            let store = run_holding(log);
+            let before = stream(&store).len();
+            release_answers_hold(&store, now).unwrap();
+            let landed = stream(&store).split_off(before);
+            let landed: Vec<RunReleased> = (landed.iter())
+                .map(|event| event.decode().expect("a release"))
+                .collect();
+            let expected = expected.map(|held_for_s| RunReleased {
+                by: HOLD_BY_CONDUCTOR.to_string(),
+                held_for_s,
+            });
+            assert_eq!(landed, Vec::from_iter(expected), "{name}");
+        }
+    }
+
     /// A hold left open by the run before the boundary is not this run's: the sighting holds it.
     #[test]
     fn a_hold_ahead_of_the_runs_boundary_is_no_hold_of_this_run() {

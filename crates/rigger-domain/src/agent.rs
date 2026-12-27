@@ -1025,11 +1025,12 @@ mod tests {
         }
     }
 
-    /// A hold's `cause` reads its row from the one table, the three causes no category names
+    /// A hold's `cause` reads its row from the one table, the four causes no category names
     /// included: `api-unstable` needs no person and the run retries by itself; `operator` needs a
     /// person, names no action, `rigger hold`'s reason standing in for it, and no probe ends it;
     /// `conductor-fault` is held for the orchestrator, its action what the orchestrator does, and
-    /// its two rows for a person name why a person decides.
+    /// its two rows for a person name why a person decides; `waiting-for-answers` is held for the
+    /// orchestrator too and names no action, each hold naming its own questions.
     #[test]
     fn a_holds_cause_reads_the_table_api_unstable_and_operator_included() {
         let rows = [
@@ -1059,6 +1060,16 @@ mod tests {
                     disposition: Disposition::Hold,
                     action: "read the fault rigger status prints under this hold, fix its cause \
                              at the root, then run rigger release",
+                    needs_person: false,
+                    credential: false,
+                    probed: false,
+                },
+            ),
+            (
+                "waiting-for-answers",
+                DispositionRow {
+                    disposition: Disposition::Hold,
+                    action: "",
                     needs_person: false,
                     credential: false,
                     probed: false,
@@ -1110,13 +1121,14 @@ mod tests {
     }
 
     /// WHO A HOLD ASKS (spec 105): a cause is for the orchestrator first when it holds, needs no
-    /// person and no probe ends it, `conductor-fault` and `model_not_found`; it asks someone to act
-    /// when it needs a person or is for the orchestrator; an outage, `api-unstable` and a category
-    /// that never holds ask no one.
+    /// person and no probe ends it, `conductor-fault`, `waiting-for-answers` and `model_not_found`;
+    /// it asks someone to act when it needs a person or is for the orchestrator; an outage,
+    /// `api-unstable` and a category that never holds ask no one.
     #[test]
     fn a_hold_is_for_the_orchestrator_when_it_needs_no_person_and_no_probe_ends_it() {
-        let rows: [(&str, bool, bool); 9] = [
+        let rows: [(&str, bool, bool); 10] = [
             ("conductor-fault", true, true),
+            ("waiting-for-answers", true, true),
             ("model_not_found", true, true),
             ("operator", false, true),
             ("authentication_failed", false, true),
