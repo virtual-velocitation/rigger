@@ -2864,6 +2864,40 @@ mod tests {
         assert_eq!(to_decide(&decided, "u1"), "");
     }
 
+    /// An adjudicator about to be asked again within its review is told the claims the verdict it
+    /// replaces would otherwise have decided: the log reads as it will once its request lands
+    /// ([`asked_once_requested`]). A spawn that respawns no verdict of the log reads it as it is.
+    #[test]
+    fn an_adjudicator_asked_again_is_told_the_claims_the_verdict_it_replaces_left_waiting() {
+        let lens = "u1/lens:sdet#0";
+        let made = run_of(vec![
+            reviewing(lens, true),
+            decided(claiming("c-1", QUESTION_ID, a_harm()), Some(lens)),
+        ]);
+        let waiting = to_decide(&asked(&made), "u1");
+        assert_ne!(waiting, "", "the claim waits before any verdict");
+        let reject = resulted("u1/adjudicator#0", "{\"verdict\":\"reject\"}");
+        let rejected = [made, vec![reject]].concat();
+        assert_eq!(
+            to_decide(&asked(&rejected), "u1"),
+            "",
+            "the reject reads final"
+        );
+        // (the spawn about to be requested, what it is told)
+        let rows = [
+            ("u1/adjudicator#0~retry1", waiting.as_str()),
+            ("u1/adjudicator#0~retry2", &waiting),
+            ("u1/adjudicator#0", ""),
+            ("u1/adjudicator#0~retry3", ""),
+            ("u1/adjudicator#1", ""),
+            ("u2/adjudicator#0~retry1", ""),
+        ];
+        for (spawn, told) in rows {
+            let read = asked_once_requested(&rejected, spawn);
+            assert_eq!(to_decide(&read, "u1"), told, "{spawn}");
+        }
+    }
+
     /// THE THREE GROUNDS: each claim that shows its ground holds, and prints with it; each that
     /// does not lands, holds none, and says what it lacks. A claim made beside its question is
     /// read with that question's id, asker and time.
