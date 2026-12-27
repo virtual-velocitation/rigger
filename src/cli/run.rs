@@ -419,8 +419,11 @@ pub(crate) fn cmd_run(args: &[String]) -> Res {
 ///
 /// Refuses loudly, appending nothing, when: the unit is unknown to the current run; its
 /// status is not `Escalated` (only a unit that genuinely gave up may be resumed - a
-/// mid-remediation or already-landed unit has nothing to resume FROM); or its recorded
-/// durable branch no longer exists in the repo (deleted or reclaimed out of band) -
+/// mid-remediation or already-landed unit has nothing to resume FROM); it was handed back for
+/// a question that holds it and one of its questions has no answer yet
+/// ([`rigger::questions::waiting`], spec 202), the refusal reading the piece as every surface
+/// does, the questions left named; or its
+/// recorded durable branch no longer exists in the repo (deleted or reclaimed out of band) -
 /// named alongside a `git reflog` hint, per the spec's own constraints walk, since a
 /// resume with no branch to re-park the implementer on would strand the implementer on
 /// a fresh, empty checkout instead of the unit's actual prior work. A unit that escalated
@@ -458,7 +461,9 @@ pub(crate) fn cmd_resume_unit(args: &[String]) -> Res {
         .ok_or("resume-unit: expected a unit id: rigger resume-unit <unit> [--attempts N]")?;
 
     on_the_run(|loc, store| {
-        let (run_events, run_id) = runscope::read::read_current_run(store, conductor::STREAM)?;
+        // The run with every decision carried over, so a question asked before it started holds.
+        let read = runscope::read::read_run(store, conductor::STREAM)?;
+        let (run_events, run_id) = runscope::read::current_of(&read);
         let rs = ledger::project(&run_events)?;
 
         let unit = rs
@@ -470,6 +475,15 @@ pub(crate) fn cmd_resume_unit(args: &[String]) -> Res {
                 "resume-unit: unit {unit_id:?} is not escalated (status: {:?}) - only a unit \
                  that has genuinely given up (\"escalated (awaiting a human)\") can be resumed",
                 unit.status.as_str()
+            )
+            .into());
+        }
+        let waiting = rigger::questions::waiting(&read);
+        if let Some(waits) = waiting.get(unit_id).filter(|waits| !waits.left.is_empty()) {
+            return Err(format!(
+                "resume-unit: unit {unit_id:?} is {} - a piece is not resumed by hand while a \
+                 question it waits on is left, so nothing was granted",
+                waits.line()
             )
             .into());
         }
@@ -1561,16 +1575,22 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
     // and `rigger dash` all name the ONE base the run anchored on. A run started before base
     // persistence existed (or without a repo) carries none, so fall back to the base this
     // start resolved. The same read answers the open questions about the run's spec, from any run
-    // (spec 201); one that fails says so, since the handoff below then names none.
+    // (spec 201), and what each unit handed back for its questions waits on (spec 202); one that
+    // fails says so, since the handoff below then names none.
     let read = read_back(
         runscope::read::read_run(&store, conductor::STREAM),
         &mut stderr_line,
     );
     let release_base = runscope::current_run_base(&read).unwrap_or(base);
     let project = loc.repo_root();
-    print_run_state(&rs, deps.run_branch.as_deref(), &release_base, || {
-        rigger::questions::open_about_run(&read, Path::new(&project))
-    });
+    let waiting = rigger::questions::waiting(&read);
+    print_run_state(
+        &rs,
+        &waiting,
+        deps.run_branch.as_deref(),
+        &release_base,
+        || rigger::questions::open_about_run(&read, Path::new(&project)),
+    );
     if let Some(line) = halted_line(&rs) {
         println!("{line}");
     }
@@ -2514,15 +2534,24 @@ fn read_back(
     })
 }
 
+/// Print the run as it ended: each unit's status, a unit handed back for its questions reading as
+/// `waiting` says it is (spec 202), whether every unit integrated, and on a done run the
+/// ready-to-release handoff.
 fn print_run_state(
     rs: &RunState,
+    waiting: &std::collections::BTreeMap<String, rigger::questions::Waiting>,
     run_branch: Option<&str>,
     base: &str,
     questions: impl FnOnce() -> Option<Vec<rigger::questions::Asked>>,
 ) {
     println!("run state:");
     for (name, u) in &rs.units {
-        println!("  {:<20} {}", name, u.status.as_str());
+        let status = waiting.get(name).map(rigger::questions::Waiting::line);
+        println!(
+            "  {:<20} {}",
+            name,
+            status.as_deref().unwrap_or(u.status.as_str())
+        );
     }
     if rs.done() {
         println!("done: every unit integrated");

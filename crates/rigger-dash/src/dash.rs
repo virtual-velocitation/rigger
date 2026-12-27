@@ -1421,7 +1421,10 @@ pub fn build_state(
             branch: u.branch.clone(),
             evidence: u.evidence.clone(),
             spec_defect_reason: u.spec_defect_reason().unwrap_or_default().to_string(),
-            waiting: String::new(),
+            waiting: waiting
+                .get(&u.id)
+                .map(questions::Waiting::line)
+                .unwrap_or_default(),
         })
         .collect();
 
@@ -2264,12 +2267,10 @@ pub fn build_run_tree(
     }
 
     // A unit's live status: reuse the shared blocker classification for in-flight units
-    // (building / reviewing / reject-recurrence / ...); terminal units read their ledger
-    // status. Classified once by the caller and passed in.
-    let blocker_kind: HashMap<&str, &str> = blockers
-        .iter()
-        .map(|b| (b.subject(), b.kind_tag()))
-        .collect();
+    // (building / reviewing / reject-recurrence / ...) and for one waiting on a question;
+    // terminal units read their ledger status. Classified once by the caller and passed in.
+    let blocker_of: HashMap<&str, &blocker::Blocker> =
+        blockers.iter().map(|b| (b.subject(), b)).collect();
 
     // This unit's spawns, found in one pass.
     let mut spawns_by_unit: BTreeMap<&str, Vec<&spawn::SpawnRequest>> = BTreeMap::new();
@@ -2303,7 +2304,7 @@ pub fn build_run_tree(
                 &unit_spawns,
                 &answered,
                 &errored,
-                &blocker_kind,
+                blocker_of.get(u.id.as_str()).copied(),
                 &doing_by_id,
                 gate_outcome,
             ));
@@ -2312,9 +2313,12 @@ pub fn build_run_tree(
         // A terminal FAILURE must surface at the spec root, never be masked as "building" or
         // hidden behind a running sibling: a dead unit (escalated, or a lingering failed) rolls
         // its status up here so the operator sees the failure at the spec level instead of a
-        // spec that renders "building" forever.
+        // spec that renders "building" forever. A piece handed back for a question rolls up
+        // the same way, as waiting.
         let status = if unit_nodes.iter().any(|n| n.status == "escalated") {
             "escalated"
+        } else if unit_nodes.iter().any(|n| n.status == "waiting") {
+            "waiting"
         } else if unit_nodes.iter().any(|n| n.status == "failed") {
             "failed"
         } else if auto_expand {
@@ -2339,13 +2343,14 @@ pub fn build_run_tree(
 
 /// Build one unit node: its present lifecycle stages, in the order a unit walks them.
 /// `Implement`/`Review` carry worker roles + agents; `Gates`/`Integrate` collapse to a driver
-/// line. A unit's own node carries its live status (the shared blocker classification).
+/// line. A unit's own node carries its live status (the shared blocker classification), and a
+/// unit waiting on questions their [`questions::Waiting::line`] beside it.
 fn unit_node(
     u: &ledger::Unit,
     spawns: &[&spawn::SpawnRequest],
     answered: &std::collections::BTreeSet<String>,
     errored: &std::collections::BTreeSet<String>,
-    blocker_kind: &HashMap<&str, &str>,
+    blocker: Option<&blocker::Blocker>,
     doing_by_id: &HashMap<&str, &str>,
     gate_outcome: Option<bool>,
 ) -> TreeNode {
@@ -2412,13 +2417,18 @@ fn unit_node(
     }
 
     let auto_expand = stages.iter().any(|s| s.auto_expand);
+    // A unit handed back for a question shows the questions it waits on beside its status.
+    let waiting = blocker.and_then(|b| match &b.kind {
+        blocker::Kind::Waiting(waits) => Some(waits.line()),
+        _ => None,
+    });
     TreeNode {
         label: u.id.clone(),
         kind: "unit".into(),
-        status: unit_live_status(u, blocker_kind),
+        status: unit_live_status(u, blocker),
         auto_collapse: stages.len() == 1,
         auto_expand,
-        doing: None,
+        doing: waiting,
         children: stages,
     }
 }
@@ -2620,17 +2630,19 @@ fn advanced_past_gates(s: ledger::Status) -> bool {
     matches!(s, Green | Verified | Reviewed | Integrated)
 }
 
-/// The live status a unit node carries: terminal units read their ledger status; in-flight
-/// units read the SHARED blocker classification (`building` / `reviewing` /
-/// `reject-recurrence` / ...) so the tree and `rigger status` cannot drift.
-fn unit_live_status(u: &ledger::Unit, blocker_kind: &HashMap<&str, &str>) -> String {
+/// The live status a unit node carries: terminal units read their ledger status, save a unit
+/// handed back for a question that holds it, which reads `waiting` (spec 202); in-flight units
+/// read the SHARED blocker classification (`building` / `reviewing` / `reject-recurrence` / ...)
+/// so the tree and `rigger status` cannot drift.
+fn unit_live_status(u: &ledger::Unit, blocker: Option<&blocker::Blocker>) -> String {
+    let waits = blocker.is_some_and(|b| matches!(b.kind, blocker::Kind::Waiting(_)));
     match u.status {
         ledger::Status::Integrated => "integrated".to_string(),
-        ledger::Status::Escalated => "escalated".to_string(),
-        _ => blocker_kind
-            .get(u.id.as_str())
-            .map(|k| k.to_string())
-            .unwrap_or_else(|| u.status.as_str().to_string()),
+        ledger::Status::Escalated if !waits => "escalated".to_string(),
+        _ => blocker.map_or_else(
+            || u.status.as_str().to_string(),
+            |b| b.kind_tag().to_string(),
+        ),
     }
 }
 
@@ -2838,12 +2850,16 @@ fn is_console_event(e: &Event) -> bool {
 fn console_event_wire(e: &Event) -> serde_json::Value {
     let data: serde_json::Value =
         serde_json::from_slice(&e.data).unwrap_or(serde_json::Value::Null);
-    serde_json::json!({
+    let mut wire = serde_json::json!({
         "type": e.type_,
         "data": data,
         "position": e.position,
         "recorded_at": unix_seconds(e.recorded_at),
-    })
+    });
+    if let Some(spawn) = e.meta.get(spawn::META_SPAWN) {
+        wire["spawn"] = serde_json::json!(spawn);
+    }
+    wire
 }
 
 /// One progress line, an event [`progress::agent_progress_events`] yields, as the stream's
@@ -2959,7 +2975,6 @@ pub fn console_snapshot_json(
     liveness_ages: &HashMap<String, u64>,
     base: &str,
 ) -> Result<String, serde_json::Error> {
-    let _ = asked_before;
     let run_id = run::current_run_id(events).unwrap_or_default();
     let spec = run::current_run_spec_path(events);
     let effective_base = run::current_run_base(events).unwrap_or_else(|| base.to_string());
@@ -3002,7 +3017,7 @@ pub fn console_snapshot_json(
         spec,
         base: effective_base,
         events: events_wire,
-        asked_before: Vec::new(),
+        asked_before: asked_before.iter().map(console_event_wire).collect(),
         progress,
         liveness: liveness_ages.clone(),
         definition: ConsoleDefinitionView {

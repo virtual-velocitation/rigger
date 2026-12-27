@@ -605,7 +605,7 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
         })
         .then(function (snapshot) {
           var events = snapshot.events || [];
-          callOp("fold_reset", { events: events });
+          callOp("fold_reset", { events: events, asked_before: snapshot.asked_before || [] });
           STATE.head = snapshot.head || 0;
           STATE.positions = events
             .map(function (e) {
@@ -827,7 +827,7 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
       })
       .then(function (snapshot) {
         var events = snapshot.events || [];
-        callOp("fold_reset", { events: events });
+        callOp("fold_reset", { events: events, asked_before: snapshot.asked_before || [] });
         STATE.head = snapshot.head || 0;
         STATE.positions = events
           .map(function (e) {

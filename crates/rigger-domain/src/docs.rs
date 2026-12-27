@@ -1419,10 +1419,19 @@ fn render_handle_an_escalation_skill(ctx: &DocsContext) -> String {
         "rigger-handle-an-escalation",
         "Act on a unit the loop handed back - `rigger status` (or the \
          dashboard) names it `escalated (awaiting a human)` after it exhausted its \
-         remediation attempts. Read this before touching the unit's branch or relaunching \
+         remediation attempts, or `handed back for question <ids> (left: <ids>)` while a \
+         question holds it. Read this before touching the unit's branch or relaunching \
          the run.",
         &[],
         &[
+            "A unit that reads `handed back for question <ids> (left: <ids>)` did not give up: a \
+             claim that a question holds it stands, so once what was under way on it finished \
+             nothing more was started on it and nothing of it landed. Its work is kept on its \
+             durable branch, and the claim charged it no attempt. It waits on those questions, \
+             the `left` list naming each with no answer yet (`rigger owed` shows them), and what \
+             needs it waits with it while every other unit goes on. `rigger resume-unit` refuses \
+             it while a question is left, naming those questions, and grants nothing. What \
+             follows is for a unit that gave up at its bound.\n",
             &format!(
                 "An escalated unit gave up at its remediation bound - its stage's or fan-out \
                  template's own `max_retries`, else `defaults.max_retries` ({max} when neither \
@@ -1508,7 +1517,7 @@ fn render_watch_a_run_skill(ctx: &DocsContext) -> String {
              that case):\n",
             &format!(
                 "1. **{}** - a unit `rigger status` (or the dashboard) marks `escalated (awaiting a \
-                 human)`. Respond with `{}`.",
+                 human)`, or `handed back for question <ids> (left: <ids>)`. Respond with `{}`.",
                 escalated.name, escalated.response
             ),
             &format!(

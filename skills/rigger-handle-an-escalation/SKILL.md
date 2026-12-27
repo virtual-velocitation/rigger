@@ -1,11 +1,13 @@
 ---
 name: rigger-handle-an-escalation
-description: Act on a unit the loop handed back - `rigger status` (or the dashboard) names it `escalated (awaiting a human)` after it exhausted its remediation attempts. Read this before touching the unit's branch or relaunching the run.
+description: Act on a unit the loop handed back - `rigger status` (or the dashboard) names it `escalated (awaiting a human)` after it exhausted its remediation attempts, or `handed back for question <ids> (left: <ids>)` while a question holds it. Read this before touching the unit's branch or relaunching the run.
 ---
 
 # rigger-handle-an-escalation
 
 ## Procedure
+
+A unit that reads `handed back for question <ids> (left: <ids>)` did not give up: a claim that a question holds it stands, so once what was under way on it finished nothing more was started on it and nothing of it landed. Its work is kept on its durable branch, and the claim charged it no attempt. It waits on those questions, the `left` list naming each with no answer yet (`rigger owed` shows them), and what needs it waits with it while every other unit goes on. `rigger resume-unit` refuses it while a question is left, naming those questions, and grants nothing. What follows is for a unit that gave up at its bound.
 
 An escalated unit gave up at its remediation bound - its stage's or fan-out template's own `max_retries`, else `defaults.max_retries` (3 when neither is set), the bound its `reject-recurrence #n/max` blocker line showed. The loop will not retry it on its own; it is waiting on a human decision. Read the recorded lesson for the CONCRETE final failure - via `rigger peers` scoped to the unit's files, or the dashboard - rather than guessing: the escalation lesson carries the actual failing gate or review reason, not a placeholder, and that reason is the bounded remedy you are about to apply.
 

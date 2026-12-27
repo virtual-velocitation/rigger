@@ -104,7 +104,6 @@ impl Dock {
 /// unit within a kind (both `run.units` and the resulting `Vec` walk are
 /// `BTreeMap`-ordered), so two folds of the same log agree byte-for-byte.
 pub fn dock(run: &RunState, events: &[Event], waiting: &BTreeMap<String, Waiting>) -> Dock {
-    let _ = waiting;
     let mut needs_you = Vec::new();
 
     // The open hold is the walk's last hold while unreleased, and its entry the attention fold's
@@ -120,7 +119,12 @@ pub fn dock(run: &RunState, events: &[Event], waiting: &BTreeMap<String, Waiting
 
     for u in run.units.values() {
         if u.status == Status::Escalated {
-            needs_you.push(AttentionEntry::escalation(u));
+            needs_you.push(match waiting.get(&u.id) {
+                Some(waits) => {
+                    AttentionEntry::unit_scoped(ledger::ATTENTION_ESCALATED, &u.id, waits.line())
+                }
+                None => AttentionEntry::escalation(u),
+            });
         }
     }
 

@@ -465,15 +465,30 @@ impl Waiting {
     /// How the piece reads wherever it is shown: handed back for its questions, and which of them
     /// are left, `none` once each has an answer.
     pub fn line(&self) -> String {
-        String::new()
+        let noun = match self.questions.len() {
+            1 => "question",
+            _ => "questions",
+        };
+        let left = match self.left.is_empty() {
+            true => "none".to_string(),
+            false => self.left.join(", "),
+        };
+        format!(
+            "handed back for {noun} {} (left: {left})",
+            self.questions.join(", ")
+        )
     }
 }
 
 /// The ids of the questions of `asked` that a claim holds the piece `piece` for: each with a claim
 /// on `piece` that holds ([`ClaimState::Holds`]), in order.
 pub fn holding(asked: &[Asked], piece: &str) -> Vec<String> {
-    let _ = (asked, piece);
-    Vec::new()
+    let holds =
+        |claim: &Claim| claim.state == ClaimState::Holds && claim.piece.as_deref() == Some(piece);
+    (asked.iter())
+        .filter(|question| question.claims.iter().any(holds))
+        .map(|question| question.id.clone())
+        .collect()
 }
 
 /// Each piece of `read`'s current run that is handed back ([`Status::Escalated`]) while a claim
@@ -481,16 +496,35 @@ pub fn holding(asked: &[Asked], piece: &str) -> Vec<String> {
 /// and the current run's events, as [`read_log`]'s and [`crate::run::read::read_run`]'s do; the
 /// questions are folded only when the run has a piece handed back.
 pub fn waiting(read: &[Event]) -> BTreeMap<String, Waiting> {
-    let _ = read;
-    BTreeMap::new()
+    let run = CurrentRun::of(read, None);
+    let handed_back: Vec<&str> = (run.state().units.values())
+        .filter(|unit| unit.status == Status::Escalated)
+        .map(|unit| unit.id.as_str())
+        .collect();
+    if handed_back.is_empty() {
+        return BTreeMap::new();
+    }
+    let asked = asked(read);
+    let open = |id: &String| {
+        (asked.iter()).any(|question| &question.id == id && question.standing().is_none())
+    };
+    let waits = |piece: &str| {
+        let questions = holding(&asked, piece);
+        let left = questions.iter().filter(|id| open(id)).cloned().collect();
+        (!questions.is_empty()).then(|| (piece.to_string(), Waiting { questions, left }))
+    };
+    handed_back.into_iter().filter_map(waits).collect()
 }
 
 /// The records of `read` from before its current run ([`crate::run::current_run`]) that concern a
 /// question ([`concerns_a_question`]): what a fold of the current run's events alone reads before
 /// them to tell what [`waiting`] tells of `read`. None when no run has started.
 pub fn before_the_run(read: &[Event]) -> Vec<Event> {
-    let _ = read;
-    Vec::new()
+    let before = read.len() - crate::run::current_run(read).len();
+    (read[..before].iter())
+        .filter(|event| concerns_a_question(event))
+        .cloned()
+        .collect()
 }
 
 /// Whether `asked` is about the spec at `spec`: both paths name one file of the project at `root`,

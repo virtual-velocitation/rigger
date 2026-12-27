@@ -257,6 +257,11 @@ const ALLOW_LIST: &[Allowed] = &[
         &["warning: built-in instruction {} is {by}"],
     ),
     (
+        "crates/rigger-domain/src/questions.rs",
+        OperatorMessage,
+        &["handed back for {noun} {} (left: {left})"],
+    ),
+    (
         "crates/rigger-domain/src/review.rs",
         OperatorMessage,
         &[

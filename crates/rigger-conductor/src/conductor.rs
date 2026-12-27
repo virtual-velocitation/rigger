@@ -5259,6 +5259,14 @@ impl RunCtx<'_> {
                 )?;
                 return Ok(false);
             }
+            // A question that came to hold the piece once its approve was read waits here, its
+            // checks above finished: the landing is not started (spec 202). One the log records
+            // as started is the landing's own to stop.
+            let landing =
+                (self.integrate_attempted).contains(&conflict_regenerate_key(&st.name, attempts));
+            if !landing && self.held(&st.name)? {
+                return self.hand_back(st, wt, attempts);
+            }
             // The prior window approved the unit: a `reviewed` is emitted ONLY on an explicit
             // adjudicator approve (`review_unit` / the fan-out review stage), and a stage
             // carrying no review records an integrate attempt only past its passed gates and
@@ -5412,6 +5420,13 @@ impl RunCtx<'_> {
                 // Subsequent iterations (after a review reject) re-implement normally.
                 skip_implement = false;
             } else if !st.agent.is_empty() {
+                // A held piece's next builder is not started (spec 202). One whose attempt's
+                // first spawn the log records is under way, its infra reruns included.
+                let first =
+                    spawn_retry_id(&st.name, ROLE_IMPLEMENTER, attempts, implementer_retry(0));
+                if self.held(&st.name)? && !self.requested(&first)? {
+                    return self.hand_back(st, wt, attempts);
+                }
                 let agent_def = self.stage_agent(st, "agent", &st.agent, attempts)?;
                 // An infra rerun (F3) spawns under its retry ordinal's id, so a crashed or
                 // halted run's recorded result is never replayed as this run's.
@@ -5659,6 +5674,13 @@ impl RunCtx<'_> {
                 && !is_producer(st)
                 && !self.attempt_gates_started(&st.name, attempts)
             {
+                // Nor the agent that would next write a held piece's tests, unless the log
+                // records its attempt's first spawn (spec 202).
+                let first = *review_retry_window(0).start();
+                let first = spawn_retry_id(&st.name, ROLE_SDET_AUTHOR, attempts, first);
+                if self.held(&st.name)? && !self.requested(&first)? {
+                    return self.hand_back(st, wt, attempts);
+                }
                 let seam = self.spawn_sdet_author(st, wt, dir, attempts, infra.ordinal, &prior);
                 match infra_crash(seam)? {
                     Err(crash) => {
@@ -5790,6 +5812,12 @@ impl RunCtx<'_> {
                     // Committing here collapses gate-green to committed-green. The
                     // worktree-less path (no `wt`, e.g. an `isolation: none` agent or a
                     // repo-less run) has no commit step and is unchanged.
+                    //
+                    // A held piece's checks are not started (spec 202); a run of them the log
+                    // records as started finishes whole.
+                    if self.held(&st.name)? && !self.attempt_gates_started(&st.name, attempts) {
+                        return self.hand_back(st, wt, attempts);
+                    }
                     checkpoint_attempt(wt, &st.name, attempts)?;
                     // Blast-radius gate selection (spec 12, unit 3): the implement/remediate
                     // INNER LOOP runs only the gates whose `inputs:` intersect the unit's grounded
@@ -5853,6 +5881,13 @@ impl RunCtx<'_> {
                         // structural width forces the full panel for a beyond-cap high-risk file, and a
                         // wide structural change earns the full panel by size. On the non-symbols
                         // default `radius.safe == radius.precise`, so routing is byte-for-byte unchanged.
+                        //
+                        // Nor its review (spec 202), unless the log records the round started:
+                        // that one finishes to its final verdict, infra reruns included.
+                        let round = review_round_start_key(&st.name, attempts);
+                        if self.held(&st.name)? && !self.replayed_keys.contains(&round) {
+                            return self.hand_back(st, wt, attempts);
+                        }
                         let review = self.review_unit(
                             st,
                             dir,
@@ -5924,6 +5959,11 @@ impl RunCtx<'_> {
                                     }
                                 }
                                 if review.approved {
+                                    // An approve of a held piece, one upholding its claim
+                                    // included, starts nothing more and counts nothing (spec 202).
+                                    if self.held(&st.name)? {
+                                        return self.hand_back(st, wt, attempts);
+                                    }
                                     // on_pass governs integration (§3.2): empty or `merge` lands
                                     // the work; any other value (e.g. `none`) runs the gates but
                                     // never integrates - the verified, reviewed work stays
@@ -5964,6 +6004,12 @@ impl RunCtx<'_> {
                                         // before attempt-counter) is load-bearing; reversing it
                                         // re-opens the bug where unit-2's approved-on-attempt-6
                                         // review was recorded as UnitFailed/UnitEscalated.
+                                        //
+                                        // A question that came to hold the piece while its
+                                        // checks ran stops it before the landing (spec 202).
+                                        if self.held(&st.name)? {
+                                            return self.hand_back(st, wt, attempts);
+                                        }
                                         let integration = self.integrate_under_infra_retry(
                                             wt,
                                             st,
@@ -11458,6 +11504,7 @@ mod planning;
 mod prompt_context;
 mod review;
 mod speculation;
+mod wait;
 
 #[cfg(test)]
 mod tests;

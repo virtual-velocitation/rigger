@@ -122,7 +122,8 @@ impl RunCtx<'_> {
     /// one more on `failure` of `cause`. Records its `UnitFailed` at the next attempt count,
     /// the failure's specifics riding along (gap 61) so a later process re-entering the unit
     /// prompts it from the log, and, once the unit's retry bound is spent, its escalation
-    /// lesson and `UnitEscalated`. Returns the remediation decided, whose `attempts` is the
+    /// lesson, none while a question holds it ([`Self::held`]), and `UnitEscalated`. Returns the
+    /// remediation decided, whose `attempts` is the
     /// count recorded. `run_at` is the choice the failure's reject stated, empty on every other
     /// failure: unless it is empty it rides on that `UnitFailed`, and once that is recorded it is
     /// laid over what the unit's earlier rejects chose ([`Self::choice_in_force`]).
@@ -170,19 +171,22 @@ impl RunCtx<'_> {
             .lay_over(run_at);
         if rem.decision == safety::Decision::Escalate {
             // The escalation lesson carries the CONCRETE final failure. A spawn crash never
-            // reaches here - it is infra (F3).
-            let why = failure.escalation_reason();
-            let attempts = rem.attempts;
-            let _ = self.emit_lesson(
-                wt,
-                &st.name,
-                &format!(
-                    "unit {:?} escalated after {attempts} attempts; {why}",
-                    st.name
-                ),
-                None,
-                None,
-            );
+            // reaches here - it is infra (F3). A piece a question holds is handed back for it and
+            // never reads as out of attempts (spec 202), so it records none.
+            if !self.held(&st.name)? {
+                let why = failure.escalation_reason();
+                let attempts = rem.attempts;
+                let _ = self.emit_lesson(
+                    wt,
+                    &st.name,
+                    &format!(
+                        "unit {:?} escalated after {attempts} attempts; {why}",
+                        st.name
+                    ),
+                    None,
+                    None,
+                );
+            }
             self.emit(ledger::TYPE_UNIT_ESCALATED, json!({"id": st.name}))?;
         }
         Ok(rem)
@@ -199,7 +203,8 @@ impl RunCtx<'_> {
     /// next attempt, in the tree the caller keeps for it with the work it held at the refusal.
     /// The attempt that spends the bound has no next attempt to continue that tree: its work
     /// is kept first on the unit's kept ref, off its branch ([`Self::kept_at_the_bound`]), where
-    /// the escalation hands the unit to a person, its lesson naming the commit, and the unit
+    /// the escalation hands the unit to a person, its lesson naming the commit (a unit a question
+    /// holds records no lesson, its attempt's record naming the commit alone), and the unit
     /// escalates (`Ok(false)`, no hold), the caller removing the tree as it removes any
     /// escalated unit's.
     pub(super) fn charge_refused_work(

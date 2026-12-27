@@ -9,7 +9,7 @@ description: Monitor a run you just launched, or one that has driven unattended 
 
 On EVERY look, check all FIVE signals below, not just the one you already suspect - a run can read healthy on any single signal while another one is quietly failing, which is why liveness reads healthy in a stalled run (signal 5 exists for exactly that case):
 
-1. **escalated blockers** - a unit `rigger status` (or the dashboard) marks `escalated (awaiting a human)`. Respond with `rigger-handle-an-escalation`.
+1. **escalated blockers** - a unit `rigger status` (or the dashboard) marks `escalated (awaiting a human)`, or `handed back for question <ids> (left: <ids>)`. Respond with `rigger-handle-an-escalation`.
 2. **heartbeat staleness** VS LIVE AGENT PROCESSES - an in-flight agent's last heartbeat is stale but its worker process is actually gone, not merely slow (the driver quit, crashed, or the machine slept). Respond with `rigger-resume-a-run`.
 3. **dash liveness** - the dashboard URL does not answer, `rigger watch` reports it not serving, or a browser just spins. Respond with `rigger-restore-the-dash`.
 4. **reject-recurrence trend** - a unit keeps failing the SAME finding rather than converging (reject-recurrence at or past the diagnose threshold). Respond with `rigger-diagnose-churn`.

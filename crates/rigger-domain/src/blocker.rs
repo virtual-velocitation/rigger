@@ -74,6 +74,9 @@ pub enum Kind {
     ApprovedNotIntegrated,
     /// The unit gave up at the remediation bound and is awaiting a human.
     Escalated,
+    /// Spec 202: the unit was handed back while a claim holds it, and waits on the questions
+    /// the claims name, some of them perhaps answered ([`questions::waiting`]).
+    Waiting(Waiting),
     /// Spec 88, criterion 3 (ESCALATION RESUMES): an operator ran `rigger resume-unit`
     /// on this unit and its grant is still in effect (no fresh escalation has retired
     /// it yet) - [`ledger::Unit::resumed`] is `Some`. Overrides whatever building/
@@ -110,6 +113,7 @@ impl Blocker {
                 "approved, not yet integrated (review passed; integration pending)".to_string()
             }
             Kind::Escalated => "escalated (awaiting a human)".to_string(),
+            Kind::Waiting(waiting) => waiting.line(),
             Kind::Resumed {
                 by,
                 attempts_granted,
@@ -131,6 +135,7 @@ impl Blocker {
             Kind::RejectRecurrence { .. } => "reject-recurrence",
             Kind::ApprovedNotIntegrated => "approved-not-integrated",
             Kind::Escalated => "escalated",
+            Kind::Waiting(_) => "waiting",
             Kind::Resumed { .. } => "resumed",
         }
     }
@@ -203,7 +208,6 @@ pub fn classify(
     max_retries: u32,
     waiting: &BTreeMap<String, Waiting>,
 ) -> Vec<Blocker> {
-    let _ = waiting;
     let mut out = Vec::new();
     for (id, u) in &run.units {
         if u.status == Status::Integrated {
@@ -227,7 +231,10 @@ pub fn classify(
         }
         let kind = match u.status {
             Status::Integrated => continue,
-            Status::Escalated => Kind::Escalated,
+            Status::Escalated => match waiting.get(id) {
+                Some(waits) => Kind::Waiting(waits.clone()),
+                None => Kind::Escalated,
+            },
             Status::Failed => Kind::RejectRecurrence {
                 n: u.attempts,
                 max: set_key(u.max_retries).unwrap_or(max_retries),

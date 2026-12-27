@@ -575,15 +575,19 @@ pub fn detect(inputs: &WatchInputs) -> Vec<Anomaly> {
     // question names the questions it waits on (spec 202).
     for (id, u) in &run.units {
         if u.status == ledger::Status::Escalated {
-            let (signal, detail) = match u.spec_defect_reason() {
-                Some(reason) => (Signal::SpecDefect, reason),
-                None => (Signal::Escalated, "escalated - awaiting a human"),
+            let (signal, detail) = match (u.spec_defect_reason(), inputs.waiting.get(id)) {
+                (Some(reason), _) => (Signal::SpecDefect, reason.to_string()),
+                (None, Some(waits)) => (Signal::Escalated, waits.line()),
+                (None, None) => (
+                    Signal::Escalated,
+                    "escalated - awaiting a human".to_string(),
+                ),
             };
             out.push(Anomaly {
                 signal,
                 subject: id.clone(),
                 magnitude: 0,
-                detail: detail.to_string(),
+                detail,
             });
         }
     }
