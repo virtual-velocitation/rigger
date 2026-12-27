@@ -194,6 +194,7 @@ const ALLOW_LIST: &[Allowed] = &[
         OperatorMessage,
         &[
             "wip({}): tree of speculation lane {lane}, which git refused",
+            "wip({}): tree of {lane}, which git refused",
             "rigger: left speculation lane {lane} of {} in its worktree a",
             "speculation winner {attempt} implemented by {}",
             "candidate {attempt} rejected by the adjudicator",

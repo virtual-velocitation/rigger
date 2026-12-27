@@ -82,10 +82,9 @@ impl RunCtx<'_> {
         for wt in candidates.iter().map(|c| &c.wt).chain(&lost.left) {
             git_step(wt.ensure_present())?;
             let lane = &wt.branch;
-            let committed = git_step(wt.commit_checkpoint(&format!(
-                "rigger: {} speculation candidate on {lane}",
-                st.name
-            )));
+            let committed = git_step(
+                wt.commit_checkpoint(&format!("rigger: {} speculation candidate", st.name)),
+            );
             match committed {
                 Err(e) if refused_unit_work(&e) => {}
                 committed => {
