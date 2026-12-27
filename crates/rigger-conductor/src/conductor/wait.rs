@@ -106,6 +106,8 @@ pub(super) struct Stood {
     pub(super) approved: bool,
     /// What it had still to repair.
     pub(super) left: PriorFailure,
+    /// The tree it had, where git refused to commit it.
+    pub(super) kept: Option<ledger::Kept>,
 }
 
 /// How the piece `unit` stood as it began to wait for the answer its attempt under way in `run`

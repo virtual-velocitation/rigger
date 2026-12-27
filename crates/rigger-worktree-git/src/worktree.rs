@@ -942,6 +942,16 @@ impl Worktree {
         kept(reference.to_string())
     }
 
+    /// Bring the work `kept` holds ([`Self::keep_tree_aside`]) back into the tree, over what the
+    /// unit's branch holds, for an attempt that goes on from it: everything the keep changed, the
+    /// commits its HEAD had off the branch included, uncommitted, and the branch left where it
+    /// stands. Where the branch changed the same lines since, the conflict stays in the tree, for
+    /// the next commit to refuse ([`commit_refusal`]). A tree with uncommitted work of its own is
+    /// left as it is. Returns whether the work came back, `false` when git no longer holds the keep.
+    pub fn bring_back(&self, _kept: &Kept) -> Result<bool, Error> {
+        Ok(false)
+    }
+
     /// The staged paths whose index content carries conflict-marker text the in-progress merge
     /// introduced, sorted (op-105-merge-finalize-refuses-markers), by [`markers_introduced`]'s
     /// rule with either parent - `HEAD`, the unit's own side, or `MERGE_HEAD`, the run branch's
@@ -12741,6 +12751,161 @@ mod tests {
                 run_git(&repo_path, &["rev-parse", "--verify", "-q", twin]).is_ok(),
                 "{row}: the other ref stays"
             );
+        }
+    }
+
+    /// WORK KEPT ASIDE COMES BACK (spec 202): what a unit's kept tree holds comes back into the tree
+    /// recreated from the unit's branch, uncommitted and over what the branch holds since, the
+    /// commits its HEAD had off the branch included, and the branch never moves. The checkpoint then
+    /// commits it, or refuses what conflicts, whether the keep held the conflict or the branch
+    /// changed the same lines since. A tree with work of its own is left as it is, and a keep
+    /// that is gone brings nothing back.
+    #[test]
+    fn work_kept_aside_comes_back_into_the_tree_made_again_from_its_branch() {
+        const BRANCH: &str = "rigger/u/unit-back";
+        fn write(dir: &str, file: &str, text: &str) {
+            std::fs::write(std::path::Path::new(dir).join(file), text).unwrap();
+        }
+        fn commit(dir: &str, file: &str, text: &str) {
+            write(dir, file, text);
+            run_git(dir, &["add", file]).unwrap();
+            run_git(dir, &["commit", "-qm", file]).unwrap();
+        }
+        /// What the checkpoint makes of the tree that came back.
+        #[derive(Debug, PartialEq)]
+        enum Taken {
+            Committed,
+            Refused,
+            NothingToCommit,
+        }
+        struct Row {
+            name: &'static str,
+            /// How the tree was left, given it and the repo, before its work was kept, and what
+            /// the tree made again from the branch holds before that work comes back.
+            left: fn(&str, &str),
+            since: fn(&str),
+            /// Whether the keep is there to come back.
+            gone: bool,
+            /// What `a.txt`, which the branch holds as `committed`, and `b.txt` then hold.
+            holds: [Option<&'static str>; 2],
+            taken: Taken,
+        }
+        let merged = "<<<<<<< HEAD\ncommitted\n=======\nrun\n>>>>>>> ";
+        let rows = [
+            Row {
+                name: "an edit and a new file",
+                left: |dir, _| {
+                    write(dir, "a.txt", "edited\n");
+                    write(dir, "b.txt", "new\n");
+                },
+                since: |_| {},
+                gone: false,
+                holds: [Some("edited\n"), Some("new\n")],
+                taken: Taken::Committed,
+            },
+            Row {
+                name: "a commit made off the branch and an edit past it",
+                left: |dir, _| {
+                    run_git(dir, &["checkout", "-q", "--detach"]).unwrap();
+                    commit(dir, "b.txt", "off\n");
+                    write(dir, "a.txt", "edited\n");
+                },
+                since: |_| {},
+                gone: false,
+                holds: [Some("edited\n"), Some("off\n")],
+                taken: Taken::Committed,
+            },
+            Row {
+                name: "a new file in a tree that switched to the run branch",
+                left: |dir, _| {
+                    run_git(dir, &["checkout", "-q", "--detach", "rigger-run"]).unwrap();
+                    write(dir, "b.txt", "new\n");
+                },
+                since: |_| {},
+                gone: false,
+                holds: [Some("committed\n"), Some("new\n")],
+                taken: Taken::Committed,
+            },
+            Row {
+                name: "a merge left with its conflict",
+                left: |dir, repo| {
+                    commit(repo, "a.txt", "run\n");
+                    run_git_with_status(dir, &["merge", "-q", "rigger-run"]).unwrap_err();
+                },
+                since: |_| {},
+                gone: false,
+                holds: [Some(merged), None],
+                taken: Taken::Refused,
+            },
+            Row {
+                name: "an edit whose branch went on with another file",
+                left: |dir, _| write(dir, "a.txt", "edited\n"),
+                since: |dir| commit(dir, "b.txt", "since\n"),
+                gone: false,
+                holds: [Some("edited\n"), Some("since\n")],
+                taken: Taken::Committed,
+            },
+            Row {
+                name: "an edit of a line the branch changed since",
+                left: |dir, _| write(dir, "a.txt", "edited\n"),
+                since: |dir| commit(dir, "a.txt", "since\n"),
+                gone: false,
+                holds: [Some("<<<<<<< HEAD\nsince\n=======\nedited\n>>>>>>> "), None],
+                taken: Taken::Refused,
+            },
+            Row {
+                name: "a tree with work of its own",
+                left: |dir, _| write(dir, "a.txt", "edited\n"),
+                since: |dir| write(dir, "b.txt", "own\n"),
+                gone: false,
+                holds: [Some("committed\n"), Some("own\n")],
+                taken: Taken::Committed,
+            },
+            Row {
+                name: "a keep that is gone",
+                left: |dir, _| write(dir, "a.txt", "edited\n"),
+                since: |_| {},
+                gone: true,
+                holds: [Some("committed\n"), None],
+                taken: Taken::NothingToCommit,
+            },
+        ];
+        for row in rows {
+            let name = row.name;
+            let (_repo, repo_path, root) = scratch_repo(true);
+            let (dir, wt) = unit_wt(&repo_path, &root, "unit-back");
+            commit(&dir, "a.txt", "committed\n");
+            (row.left)(&dir, &repo_path);
+            let (reference, held) = keep_aside(&wt).expect(name);
+            wt.remove().unwrap();
+            let (dir, wt) = unit_wt(&repo_path, &root, "unit-back");
+            (row.since)(&dir);
+            let tip = run_git(&repo_path, &["rev-parse", BRANCH]).unwrap();
+            let commit = match row.gone {
+                true => "0123456789012345678901234567890123456789".to_string(),
+                false => held,
+            };
+            let back = wt.bring_back(&Kept { reference, commit }).unwrap();
+            assert_eq!(back, !row.gone, "{name}: whether the tree holds it");
+            let now = run_git(&repo_path, &["rev-parse", BRANCH]).unwrap();
+            assert_eq!(now, tip, "{name}: the branch does not move");
+            for (file, holds) in ["a.txt", "b.txt"].into_iter().zip(row.holds) {
+                let text = std::fs::read_to_string(std::path::Path::new(&dir).join(file)).ok();
+                // A conflict's last line names the side it came from, by a commit no row knows.
+                let text = text.map(|text| match text.split_once(">>>>>>> ") {
+                    Some((conflict, _)) => format!("{conflict}>>>>>>> "),
+                    None => text,
+                });
+                assert_eq!(text.as_deref(), holds, "{name}: {file}");
+            }
+            let taken = match wt.commit_checkpoint("checkpoint") {
+                Ok(commit) if commit.is_empty() => Taken::NothingToCommit,
+                Ok(_) => Taken::Committed,
+                Err(StepError::Refused(_)) => Taken::Refused,
+                Err(e) => panic!("{name}: {e:?}"),
+            };
+            assert_eq!(taken, row.taken, "{name}: what the checkpoint makes of it");
+            wt.remove().unwrap();
         }
     }
 

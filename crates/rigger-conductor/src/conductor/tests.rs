@@ -21066,6 +21066,276 @@ fn a_conflict_a_landing_stopped_at_is_left_to_the_attempt_after_the_answer() {
     }
 }
 
+/// THE TREE A PIECE BEGAN TO WAIT WITH (spec 202) is the last one kept aside since its builder last
+/// handed over: with the failure of the attempt that ended, or with the hand-back alone. A merge an
+/// agent left unfinished in it is still to repair.
+#[test]
+fn the_tree_a_piece_waited_with_is_the_last_kept_since_its_builder_handed_over() {
+    let recorded = |of: &str, body: Value| Event::new(of, body.to_string().into_bytes());
+    let status = |status: &str, evidence: Value| {
+        let body = json!({"id": "u", "status": status, "evidence": evidence});
+        recorded(ledger::TYPE_UNIT_STATUS, body)
+    };
+    let green = || status("green", json!({}));
+    let keep = |commit: &str| ledger::Kept {
+        reference: "rigger/kept/u".into(),
+        commit: commit.into(),
+    };
+    let failed = |commits: &[&str]| {
+        let failure = PriorFailure {
+            kept: commits.iter().map(|commit| keep(commit)).collect(),
+            ..Default::default()
+        };
+        let body = failure.failed_body("u", 0, 1, 3, CAUSE_GIT_REFUSED);
+        recorded(ledger::TYPE_UNIT_FAILED, body)
+    };
+    let handed_back = |unit: &str, commits: &[&str]| {
+        let kept: Vec<ledger::Kept> = commits.iter().map(|commit| keep(commit)).collect();
+        recorded(ledger::TYPE_UNIT_ESCALATED, wait::handed_back(unit, &kept))
+    };
+    let conflict = || {
+        let evidence = json!({"outcome": "conflict", "paths": "a.rs"});
+        status(STATUS_INTEGRATE_MERGE_OUTCOME, evidence)
+    };
+    let resolver = || {
+        let id = spawn_retry_id("u", ROLE_IMPLEMENTER, 0, 1);
+        let result = serde_json::to_value(spawn::SpawnResult::ok(&id, "left it")).unwrap();
+        recorded(spawn::TYPE_SPAWN_RESULT, result)
+    };
+    let unmerged = "gates failed: integrate conflict unresolved; still unmerged: a.rs";
+    // Each row: what the log holds before the answer, the commit that comes back, and what was
+    // left to repair.
+    type Row<'a> = (&'a str, Vec<Event>, Option<&'a str>, &'a str);
+    let rows: Vec<Row> = vec![
+        (
+            "nothing was kept",
+            vec![failed(&[]), handed_back("u", &[])],
+            None,
+            "",
+        ),
+        (
+            "kept with the attempt's failure",
+            vec![failed(&["c1"]), handed_back("u", &[])],
+            Some("c1"),
+            "",
+        ),
+        (
+            "kept with the hand-back alone",
+            vec![green(), handed_back("u", &["c1"])],
+            Some("c1"),
+            "",
+        ),
+        (
+            "kept twice since",
+            vec![failed(&["c1"]), handed_back("u", &["c2"])],
+            Some("c2"),
+            "",
+        ),
+        (
+            "kept before its builder handed over again",
+            vec![failed(&["c1"]), green(), handed_back("u", &[])],
+            None,
+            "",
+        ),
+        (
+            "kept with an earlier failure than its last",
+            vec![failed(&["c1"]), failed(&[]), handed_back("u", &[])],
+            None,
+            "",
+        ),
+        (
+            "another piece's was kept",
+            vec![green(), handed_back("v", &["c1"])],
+            None,
+            "",
+        ),
+        (
+            "a merge its agent left unfinished",
+            vec![conflict(), resolver(), handed_back("u", &["c1"])],
+            Some("c1"),
+            unmerged,
+        ),
+    ];
+    for (name, mut run, kept, left) in rows {
+        let mark = json!({"id": "u", "status": ledger::STATUS_ANSWERED, "attempt": 1});
+        run.push(recorded(ledger::TYPE_UNIT_STATUS, mark));
+        let stood = wait::stood(&run, "u").unwrap().expect(name);
+        assert_eq!(
+            (stood.kept, &*stood.left.summary()),
+            (kept.map(keep), left),
+            "{name}"
+        );
+    }
+}
+
+/// A driver over `inner` that keeps, as the spawn `at` starts, what `feature.rs` of its tree holds,
+/// a conflict's last line cut before the commit it names, and the prompt it is given.
+struct LooksFirst<'a> {
+    inner: &'a Stub,
+    at: String,
+    found: Mutex<Option<(Option<String>, String)>>,
+}
+impl AgentDriver for LooksFirst<'_> {
+    fn spawn(
+        &self,
+        a: &AgentDef,
+        prompt: &str,
+        opts: &SpawnOpts,
+        emit: &dyn Fn(&str, Value) -> Result<(), Error>,
+    ) -> Result<AgentResult, Error> {
+        if opts.id == self.at {
+            let text = std::fs::read_to_string(Path::new(&opts.dir).join("feature.rs")).ok();
+            let text = text.map(|text| match text.split_once(">>>>>>> ") {
+                Some((conflict, _)) => format!("{conflict}>>>>>>> "),
+                None => text,
+            });
+            *self.found.lock().unwrap() = Some((text, prompt.to_string()));
+        }
+        self.inner.spawn(a, prompt, opts, emit)
+    }
+}
+
+/// WAITING LOSES NOTHING, WORK GIT REFUSED TO COMMIT INCLUDED (spec 202): the tree the piece still
+/// had as it began to wait, kept aside off its branch, comes back before the builder of the attempt
+/// after the answer starts. Git takes it onto the piece's branch, and nothing of the refusal is
+/// told, or refuses it still, and that builder works on in that tree, told why. A keep that is gone
+/// by then leaves the piece a fresh tree.
+#[test]
+fn the_attempt_after_an_answer_goes_on_from_the_tree_git_refused() {
+    use crate::test_support::{answering, QUESTION_ID};
+    use Behind::HandedBack;
+    let builder = |attempt: u32| spawn_id("s", ROLE_IMPLEMENTER, attempt);
+    let off_branch = vec![["checkout", "-q", "--detach"].map(String::from).to_vec()];
+    struct Row<'a> {
+        name: &'a str,
+        /// The spawn that claims the piece and leaves the tree git refuses, and whether another
+        /// piece landed on the same file as it built.
+        claims: String,
+        conflicts: bool,
+        /// Whether the keep is gone before the answer.
+        gone: bool,
+        gives: u32,
+        /// What of `feature.rs` its builder finds in the tree, and whether it is told that git
+        /// refuses the work in it, and that git refused the work as the piece began to wait.
+        finds: Option<&'a str>,
+        told: [bool; 2],
+    }
+    let rows = [
+        Row {
+            name: "its builder left the branch, and its work goes onto it",
+            claims: builder(0),
+            conflicts: false,
+            gone: false,
+            gives: 2,
+            finds: Some("work\n"),
+            told: [false, true],
+        },
+        Row {
+            name: "its builder left the branch, and the keep is gone",
+            claims: builder(0),
+            conflicts: false,
+            gone: true,
+            gives: 2,
+            finds: None,
+            told: [false, true],
+        },
+        Row {
+            name: "an agent left a merge unfinished, which git refuses still",
+            claims: FIRST_RESOLVER.into(),
+            conflicts: true,
+            gone: false,
+            gives: 1,
+            finds: Some("<<<<<<< HEAD\nwork\n=======\ntheirs\n>>>>>>> "),
+            told: [true, false],
+        },
+    ];
+    for row in rows {
+        let name = row.name;
+        let repo = temp_git_project_with_commit();
+        let repo_path = repo.path().to_str().unwrap().to_string();
+        let mut driver = landing_driver();
+        let resolves = driver.git_by_spawn_id.remove(FIRST_RESOLVER).unwrap();
+        let settles = (driver.write_files_by_spawn_id.remove(FIRST_RESOLVER)).unwrap();
+        let resolver = spawn_retry_id("s", ROLE_IMPLEMENTER, row.gives, 1);
+        driver.git_by_spawn_id.insert(resolver.clone(), resolves);
+        (driver.write_files_by_spawn_id).insert(resolver, settles);
+        driver.emits_by_spawn_id = HashMap::from([claims_its_piece(&row.claims, false)]);
+        if !row.conflicts {
+            driver
+                .git_by_spawn_id
+                .insert(builder(0), off_branch.clone());
+        }
+        let next = vec!["feature.rs".to_string(), "next.rs".into()];
+        (driver.write_files_by_spawn_id).insert(builder(row.gives), next);
+        let inner = Store::open(":memory:").unwrap();
+        let watched = LandsBehind::behind(
+            &inner,
+            |event| match row.conflicts {
+                true => Behind::Key("s/green#0").picks(event),
+                false => HandedBack("s").picks(event),
+            },
+            |_| {
+                if row.conflicts {
+                    commit_on_the_run_branch(&repo_path, &[("feature.rs", "theirs\n")]);
+                }
+                if row.gone {
+                    run_git(
+                        &repo_path,
+                        &["update-ref", "-d", "refs/heads/rigger/kept/s"],
+                    );
+                    run_git(&repo_path, &["reflog", "expire", "--expire=now", "--all"]);
+                    run_git(&repo_path, &["gc", "-q", "--prune=now"]);
+                }
+            },
+        );
+        let looks = LooksFirst {
+            inner: &driver,
+            at: builder(row.gives),
+            found: Mutex::new(None),
+        };
+        let acts = [(HandedBack("s"), vec![answering("a-1", QUESTION_ID, "wait")])];
+        acting(&watched, &acts, &mut |store| {
+            let deps = Deps {
+                driver: &looks,
+                run_branch: branch_of(&repo_path),
+                repo: repo_path.clone(),
+                ..stub_deps(store, &driver, Vec::new())
+            };
+            let rs = run_isolated(&landing_cfg(), &deps).unwrap();
+            let status = rs.units["s"].status;
+            assert_eq!(status, ledger::Status::Integrated, "{name}");
+        });
+        let events = run_log(&inner);
+        assert_eq!(
+            attempts_answered(&events, "s"),
+            [u64::from(row.gives)],
+            "{name}"
+        );
+        let (text, prompt) = looks.found.into_inner().unwrap().expect(name);
+        assert_eq!(text.as_deref(), row.finds, "{name}: the tree it finds");
+        let told = [
+            "Git refused a step on the work in your tree: ",
+            "\n- git refused: ",
+        ];
+        assert_eq!(
+            told.map(|says| prompt.contains(says)),
+            row.told,
+            "{name}: what it is told of git's refusal"
+        );
+        let run_branch = branch_of(&repo_path).unwrap();
+        assert_eq!(
+            ["feature.rs", "next.rs"].map(|path| file_at(&repo_path, &run_branch, path)),
+            [Some("work\n".to_string()), Some("work\n".to_string())],
+            "{name}: what lands"
+        );
+        assert_eq!(
+            kept_refs(&repo_path),
+            Vec::<String>::new(),
+            "{name}: nothing stays kept"
+        );
+    }
+}
+
 /// The spawns of a review of the [`per_unit_panel_cfg`] piece at `attempt`, in order, that an
 /// outage's rerun of the attempt makes.
 fn review_after_an_outage(attempt: u32) -> Vec<String> {
