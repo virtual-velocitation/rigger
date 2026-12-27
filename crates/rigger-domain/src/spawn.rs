@@ -1213,9 +1213,24 @@ pub fn latest_results_lenient(events: &[Event]) -> BTreeMap<String, &Event> {
 /// ([`SpawnResult::is_liveness_fault`]). The fault is the host's diagnosis of a silent worker,
 /// never its end: the replay driver re-parks such a spawn and a real result recorded later
 /// supersedes the fault. THE one spelling of "a spawn has ended" - the replay driver's answer, the
-/// liveness rule and the dash's answered set all read it.
+/// liveness rule and the dash's answered set all read it, and [`has_ended_lenient`] is its
+/// degrade-tolerant sibling.
 pub fn ended_by(events: &[Event], id: &str) -> Result<Option<SpawnResult>, serde_json::Error> {
-    Ok(result_of(events, id)?.filter(|res| !res.is_liveness_fault()))
+    Ok(result_of(events, id)?.filter(is_an_end))
+}
+
+/// Whether spawn `id` has ended, by [`ended_by`]'s rule over [`latest_results_lenient`]: a result
+/// body that cannot be read is SKIPPED rather than failing the read, for a fold one corrupt result
+/// must never keep from answering (what a claim holds, [`crate::questions::asked`]).
+pub fn has_ended_lenient(events: &[Event], id: &str) -> bool {
+    (latest_results_lenient(events).get(id))
+        .and_then(|event| SpawnResult::from_event(event).ok())
+        .is_some_and(|result| is_an_end(&result))
+}
+
+/// Whether `result`, the latest of its spawn, ended it ([`ended_by`]).
+fn is_an_end(result: &SpawnResult) -> bool {
+    !result.is_liveness_fault()
 }
 
 /// The run's pending frontier folded from its spawn stream: every parked spawn still awaiting a
@@ -2046,7 +2061,8 @@ mod tests {
 
     /// THE spawn-has-ended rule: a spawn has ended once its latest result is a real one - a
     /// worker's output or a recorded error - and never on the step's liveness fault, which a
-    /// real result recorded later supersedes.
+    /// real result recorded later supersedes. [`has_ended_lenient`] answers by the same rule, and
+    /// past a result body that fails [`ended_by`]'s read.
     #[test]
     fn a_spawn_ends_on_its_latest_real_result_never_on_a_liveness_fault() {
         let id = "u/implementer#0";
@@ -2057,7 +2073,11 @@ mod tests {
                 .to_event()
                 .unwrap()
         };
-        let ended = |events: &[Event]| ended_by(events, id).unwrap().map(|res| res.error);
+        let ended = |events: &[Event]| {
+            let ended = ended_by(events, id).unwrap().map(|res| res.error);
+            assert_eq!(has_ended_lenient(events, id), ended.is_some(), "one rule");
+            ended
+        };
         assert_eq!(ended(&[]), None, "no result: still in flight");
         assert_eq!(ended(&[fault()]), None, "a liveness fault is no end");
         assert_eq!(
@@ -2080,6 +2100,15 @@ mod tests {
             None,
             "another spawn's result ends nothing"
         );
+        assert!(!has_ended_lenient(&[ok()], "u/implementer#1"));
+        let unreadable = || Event::new(TYPE_SPAWN_RESULT, b"\"unreadable\"".to_vec());
+        assert!(ended_by(&[ok(), unreadable()], id).is_err());
+        for (events, ends) in [
+            ([ok(), unreadable()], true),
+            ([fault(), unreadable()], false),
+        ] {
+            assert_eq!(has_ended_lenient(&events, id), ends);
+        }
     }
 
     #[test]

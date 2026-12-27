@@ -38,6 +38,7 @@ use crate::ledger::{
     RunState, Status, Unit, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
     TYPE_UNIT_STATUS,
 };
+use crate::metrics::STATUS_SPECULATION_REJECTED;
 use crate::prompt_surface::{
     debug_escaped, fill, ANSWER_LINE, ANSWER_PART_FORM, ANSWER_PART_ID, ANSWER_PART_QUESTION,
     ANSWER_REFUSED_HELD, ANSWER_REFUSED_LACKS, ANSWER_REFUSED_NO_QUESTION, ANSWER_REFUSED_RULES,
@@ -58,9 +59,10 @@ use crate::prompt_surface::{
 use crate::review::spec_name;
 use crate::run::{current_run, current_run_start, graph_node_id};
 use crate::spawn::{
-    attempt_of, decides_review, has_verdict_line, is_builder, latest_results_lenient,
-    recorded_lenient, recorded_request_lenient, resolves_conflict, respawns, spawn_role, unit_of,
-    verdict_approves, SpawnEvent, SpawnResult, META_SPAWN, TYPE_SPAWN_RESULT,
+    attempt_of, decides_review, has_ended_lenient, has_verdict_line, is_builder,
+    latest_results_lenient, recorded_lenient, recorded_request_lenient, resolves_conflict,
+    respawns, spawn_role, unit_of, verdict_approves, SpawnEvent, SpawnResult, META_SPAWN,
+    TYPE_SPAWN_RESULT,
 };
 
 /// What a question asks: the path of the spec it is about, the words of it the question quotes,
@@ -392,11 +394,11 @@ impl<'a> CurrentRun<'a> {
     /// Where the review the spawn `spawn` is in, at work on `piece`, stands for the claim `made`,
     /// its id and the index of its record: over at once where the spawn's request says no final
     /// verdict ends it, over with what the FIRST final verdict that decides it ([`decides_review`])
-    /// said of the claim, and over with none when the spawn's attempt fails before any. A verdict
-    /// after which the review asks its adjudicator again ([`respawns`]), or the spawn about to be
-    /// requested ([`Self::next`]) will, is none, and one that
-    /// blames infrastructure, whose review is run again, is the final one only when the attempt
-    /// then fails with no other. A result recorded again under its id replaces the one before it.
+    /// said of the claim, and over with none when the review ends before any ([`ends_review`]). A
+    /// verdict after which the review asks its adjudicator again ([`respawns`]), or the spawn about
+    /// to be requested ([`Self::next`]) will, is none, and one that blames infrastructure, whose
+    /// review a single lane runs again, is the final one only when the review then ends with no
+    /// other. A result recorded again under its id replaces the one before it.
     fn review(&self, spawn: &str, piece: &str, (id, made): (&str, usize)) -> Review {
         let follows = recorded_request_lenient(self.events, spawn)
             .is_some_and(|request| request.verdict_follows);
@@ -406,7 +408,7 @@ impl<'a> CurrentRun<'a> {
         let latest = latest_results_lenient(self.events);
         let mut set_aside = None;
         for (at, event) in self.events.iter().enumerate() {
-            if fails_after(event, piece, attempt_of(spawn)) {
+            if ends_review(event, piece, attempt_of(spawn)) {
                 return Review::Over(set_aside);
             }
             if event.type_ != TYPE_SPAWN_RESULT {
@@ -446,8 +448,8 @@ impl<'a> CurrentRun<'a> {
 
     /// Whether the claim recorded at the index `made` of [`Self::events`] on the piece `piece`, by
     /// the spawn `by` or the orchestrator, waits for a landing of that piece to end: the landing
-    /// had started with no agent resolving a conflict in it ([`resolves_conflict`]), and since then
-    /// it neither ended nor started one.
+    /// had started with no agent resolving a conflict in it ([`resolves_conflict`],
+    /// [`has_ended_lenient`]), and since then it neither ended nor started one.
     fn awaits_landing(&self, by: Option<&str>, piece: &str, made: usize) -> bool {
         let (before, since) = self.events.split_at(made);
         let mark = |event: &Event| landing_mark(event, piece);
@@ -458,11 +460,10 @@ impl<'a> CurrentRun<'a> {
         {
             return false;
         }
-        let results = latest_results_lenient(before);
         let of_the_piece = |id: &&String| unit_of(id) == Some(piece) && resolves_conflict(id);
         let at_work = (recorded_lenient(before).keys())
             .filter(of_the_piece)
-            .any(|id| !results.contains_key(id));
+            .any(|id| !has_ended_lenient(before, id));
         !at_work && !recorded_lenient(since).keys().any(|id| of_the_piece(&id))
     }
 }
@@ -478,18 +479,22 @@ enum LandingMark {
 /// ended, by [`STATUS_LANDING_OVER`] or by a record that ends whatever is under way on the piece,
 /// its landing, its attempt's failure or its hand-back. `None` for any other event.
 fn landing_mark(event: &Event, piece: &str) -> Option<LandingMark> {
-    let of = |event: &Event| event.decode::<Value>().filter(|said| said["id"] == piece);
     match event.type_.as_str() {
-        TYPE_UNIT_STATUS => match of(event)?["status"].as_str()? {
+        TYPE_UNIT_STATUS => match said_of(event, piece)?["status"].as_str()? {
             STATUS_LANDING_START => Some(LandingMark::Start),
             STATUS_LANDING_OVER => Some(LandingMark::End),
             _ => None,
         },
         TYPE_UNIT_INTEGRATED | TYPE_UNIT_FAILED | TYPE_UNIT_ESCALATED => {
-            of(event).map(|_| LandingMark::End)
+            said_of(event, piece).map(|_| LandingMark::End)
         }
         _ => None,
     }
+}
+
+/// What the lifecycle record `event` says, when it is of the piece `piece`.
+fn said_of(event: &Event, piece: &str) -> Option<Value> {
+    event.decode::<Value>().filter(|said| said["id"] == piece)
 }
 
 /// Where a review stands for a claim made in it: its final verdict still to come, or over, with
@@ -500,14 +505,19 @@ enum Review {
     Over(Option<Judged>),
 }
 
-/// Whether `event` records the piece `piece` as failed past its attempt `attempt`, which ends that
-/// attempt's review.
-fn fails_after(event: &Event, piece: &str, attempt: u32) -> bool {
-    event.type_ == TYPE_UNIT_FAILED
-        && event.decode::<Value>().is_some_and(|failed| {
-            let attempts = failed["attempts"].as_u64().unwrap_or_default();
-            failed["id"] == piece && attempts > u64::from(attempt)
-        })
+/// Whether `event` ends the review of the piece `piece` at its attempt `attempt`: it records the
+/// piece as failed past that attempt, or that attempt as a lane its group counts lost
+/// ([`STATUS_SPECULATION_REJECTED`]), whose review is never run again.
+fn ends_review(event: &Event, piece: &str, attempt: u32) -> bool {
+    match event.type_.as_str() {
+        TYPE_UNIT_FAILED => said_of(event, piece).is_some_and(|failed| {
+            failed["attempts"].as_u64().unwrap_or_default() > u64::from(attempt)
+        }),
+        TYPE_UNIT_STATUS => said_of(event, piece).is_some_and(|mark| {
+            mark["status"] == STATUS_SPECULATION_REJECTED && mark["attempt"] == attempt
+        }),
+        _ => false,
+    }
 }
 
 /// The questions `events` leave open, as [`asked`] folds them: each with no answer that stands

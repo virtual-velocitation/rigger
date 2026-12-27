@@ -325,9 +325,14 @@ impl RunCtx<'_> {
     /// `UnitStatus` marker - like [`STATUS_SPECULATION_CANCELLED`], its status is not a
     /// [`ledger::Status`] variant, so the ledger fold leaves the unit's real status untouched -
     /// that the METRICS fold counts directly as a review reject. The fold stays the single
-    /// counting authority; the producer only records the fact. Keyed by the candidate's attempt so a resume
-    /// RE-EVALUATING the recorded candidate dedups it, tagged with the `group`, and stamped with
-    /// the reviewed sha so a later approve on the SAME sha reads as a flip-flop (spec 11).
+    /// counting authority; the producer only records the fact. Keyed by the candidate's attempt so
+    /// a resume RE-EVALUATING the recorded candidate dedups it, tagged with the `group`, and
+    /// stamped with the reviewed sha so a later approve on the SAME sha reads as a flip-flop
+    /// (spec 11).
+    ///
+    /// It also ends the lane's review for the claims made in it (spec 202), by the `attempt` it
+    /// names, so it is recorded before the next lane starts and before the group reads whether a
+    /// question holds the unit.
     pub(super) fn record_speculation_reject(
         &self,
         st: &Stage,
@@ -353,6 +358,7 @@ impl RunCtx<'_> {
             json!({
                 "id": st.name,
                 "status": STATUS_SPECULATION_REJECTED,
+                "attempt": attempt,
                 "evidence": {
                     "speculation-rejected": format!(
                         "candidate {attempt} rejected by the adjudicator"

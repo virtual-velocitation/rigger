@@ -176,7 +176,9 @@ pub const META_WORKTREE_SHA: &str = "worktree_sha";
 /// cancelled marker, the METRICS fold DOES count it: it is the in-process review-reject signal
 /// that makes an adjudicator-rejected candidate visible to the spec-11 review-quality fold
 /// exactly as the single-lane `verified`-then-`UnitFailed` pair is, WITHOUT a resume-corrupting
-/// lifecycle status (addresses adv-u13-speculation-losers-invisible-to-review-metrics). It is
+/// lifecycle status (addresses adv-u13-speculation-losers-invisible-to-review-metrics). The CLAIM
+/// fold ([`crate::questions::asked`]) reads it too, with the `attempt` it carries: a lane counted
+/// lost is never reviewed again, so its review is over for the claims made in it (spec 202). It is
 /// recorded IN-PROCESS by the conductor (like every `UnitStatus`), so it survives on a live
 /// driver - unlike the adjudicator `SpawnResult` verdict, which only the out-of-process path
 /// records (adj-u1-verdict-reject-disjoint-attribution), so a fold keyed on that would be
