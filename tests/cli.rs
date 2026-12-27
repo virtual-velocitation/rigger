@@ -9044,10 +9044,15 @@ fn a_run_left_waiting_holds_itself_after_its_operators_release_and_the_same_way_
         assert_eq!(spawns, "", "{release} released starts no agent: {}", ran.2);
         record = ends_held_for(root, ran, "the orchestrator", &shown, &holds);
         let status = run_rigger_ok(root, &["status"]);
-        let needs_you = status.split_once("needs you:\n").map(|(_, after)| after);
+        // The statusline, then the list of what needs a person: the piece, and no hold.
+        let shown: Vec<&str> = (status.lines())
+            .skip_while(|line| !line.ends_with(" units . needs-you"))
+            .take_while(|line| *line != "current blockers:")
+            .collect();
+        let of_solo = format!("  solo: {}", common::fixtures::waiting_on(QUESTION_ID));
         assert_eq!(
-            needs_you.map(|after| after.contains("held - ")),
-            Some(false),
+            shown,
+            ["- . 0/1 units . needs-you", "needs you:", &of_solo],
             "{release}: {status}"
         );
     }
