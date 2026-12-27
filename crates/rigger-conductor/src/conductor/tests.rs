@@ -14135,12 +14135,13 @@ fn a_lane_git_refused_stays_refused_across_a_park() {
 /// run's log, naming the lane's tree, its branch and the keep's fault, and its tree and branch
 /// stay while the group races. Another lane winning settles the unit, the win removing the
 /// unkept lane's tree and branch with the group's other losers. With no winner, every lane
-/// asked, the run is held for the orchestrator on the keep's fault, uncharged, the unkept
-/// lane's tree and branch in place for the release.
+/// asked, or once a question holds the unit (spec 202), the run is held for the orchestrator on
+/// the keep's fault, uncharged, the unkept lane's tree and branch in place for the release.
 #[test]
 fn a_lane_whose_keep_fails_holds_the_run_only_when_no_lane_wins() {
     // Each row: what git refuses, the lanes it refuses, the lane whose keep fails, the agent
-    // each refused lane's refusal follows, and whether another lane wins.
+    // each refused lane's refusal follows, whether lane 1's builder claims the unit, and whether
+    // another lane wins.
     type Row = (
         &'static str,
         fn(&mut Stub, u32),
@@ -14148,14 +14149,16 @@ fn a_lane_whose_keep_fails_holds_the_run_only_when_no_lane_wins() {
         u32,
         &'static str,
         bool,
+        bool,
     );
-    let cases: [Row; 4] = [
+    let cases: [Row; 5] = [
         (
             "lane 1's checkpoint refused, lane 0 wins",
             refuse_checkpoint,
             &[1],
             1,
             "worker",
+            false,
             true,
         ),
         (
@@ -14164,6 +14167,7 @@ fn a_lane_whose_keep_fails_holds_the_run_only_when_no_lane_wins() {
             &[0],
             0,
             "adj",
+            false,
             true,
         ),
         (
@@ -14173,6 +14177,7 @@ fn a_lane_whose_keep_fails_holds_the_run_only_when_no_lane_wins() {
             0,
             "worker",
             false,
+            false,
         ),
         (
             "every lane's merge refused",
@@ -14181,15 +14186,29 @@ fn a_lane_whose_keep_fails_holds_the_run_only_when_no_lane_wins() {
             0,
             "adj",
             false,
+            false,
+        ),
+        (
+            "lane 0's checkpoint refused, lane 1's builder claims",
+            refuse_checkpoint,
+            &[0],
+            0,
+            "worker",
+            true,
+            false,
         ),
     ];
-    for (row, refuse, refused, unkept, agent, wins) in cases {
+    for (row, refuse, refused, unkept, agent, claims, wins) in cases {
         let repo = temp_git_project_with_commit();
         let repo_path = repo.path().to_str().unwrap().to_string();
         let store = Store::open(":memory:").unwrap();
         let mut driver = approving_speculation_stub();
         for lane in refused {
             refuse(&mut driver, *lane);
+        }
+        if claims {
+            let builder = spawn_id("s", ROLE_IMPLEMENTER, 1);
+            (driver.emits_by_spawn_id).extend([claims_its_piece(&builder, false)]);
         }
         // A ref under the lane's kept ref's name stops git writing that ref. Its tip is outside
         // HEAD's history, so the run's branch collection, which drops a held ref HEAD holds,
