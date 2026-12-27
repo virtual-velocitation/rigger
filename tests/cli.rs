@@ -8700,6 +8700,110 @@ fn what_an_interrupted_run_had_under_way_on_a_held_piece_finishes_when_it_goes_o
     }
 }
 
+/// WHOEVER CLAIMS A PIECE AS IT LANDS IS TOLD SO AT ONCE (spec 202): given an approved unit whose
+/// landing runs its check on the merged tree, when the operator claims it there, then the landing is
+/// not stopped and the claimant is told that the piece is landing and that the claim holds it only
+/// if it does not land; and once the check passes the piece lands and the claim holds nothing, or
+/// once it fails the piece does not land and is handed back for the question.
+#[cfg(unix)]
+#[test]
+fn whoever_claims_a_landing_piece_is_told_that_the_claim_holds_it_only_if_it_does_not_land() {
+    use common::cli::{claimed_text, run_payloads, run_state_line};
+    use common::fixtures::{a_harm, claiming, on_piece, QUESTION_ID};
+    use rigger::ledger::{TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
+    let claim = claiming("c-up", QUESTION_ID, on_piece(a_harm(), "solo")).to_string();
+    // (case, how the check of the merged tree ends, how the run shows the piece as it ends, how the
+    // run ended, the times it was handed back, landed and failed, what the question says of the
+    // claim)
+    let cases = [
+        (
+            "the piece lands",
+            "true",
+            "integrated",
+            "done: every unit integrated",
+            [0, 1, 0],
+            "it holds no piece, since solo has landed",
+        ),
+        (
+            "the piece does not land",
+            "exit 1",
+            "handed back for question q-x (left: q-x)",
+            "incomplete: not every unit integrated",
+            [1, 0, 1],
+            "it holds solo",
+        ),
+    ];
+    for (case, then, reads, ended, counts, holds) in cases {
+        // `theirs.rs` reaches the run branch as the unit is reviewed, so only the merged tree holds
+        // it, and the check of that tree waits until the operator has claimed.
+        let check = format!(
+            r#"here=$(dirname "$(command -v claude)"); if [ -e theirs.rs ]; then : > "$here/landing"; while [ ! -e "$here/told" ]; do sleep 0.05; done; {then}; fi"#
+        );
+        let arms = r#"    solo/lens:lens#0)
+        tree=$(git for-each-ref --format='%(worktreepath)' "refs/heads/$RIGGER_RUN_BRANCH")
+        echo theirs > "$tree/theirs.rs"
+        git -C "$tree" add theirs.rs && git -C "$tree" commit -q -m theirs && echo reviewed ;;
+    solo/adjudicator#0) echo '{"verdict":"approve"}' ;;
+"#;
+        let project = reviewed_solo_project(2, &check);
+        let scratch = tempfile::tempdir().unwrap();
+        let claims_as_it_lands = |fake: &Path| {
+            let [landing, told] = ["bin/landing", "bin/told"].map(|name| fake.join(name));
+            if landing.exists() && !told.exists() {
+                let printed = run_rigger_ok(project.path(), &["emit", "DecisionMade", &claim]);
+                std::fs::write(told, printed.lines().last().unwrap()).unwrap();
+            }
+        };
+        let (out, err, _, fake) = run_on_arms_beside(
+            project.path(),
+            &["run"],
+            scratch.path(),
+            &solo_arms(arms),
+            claims_as_it_lands,
+        );
+        let run = DrivenSolo {
+            project,
+            output: format!("{case}: stderr:\n{err}\nstdout:\n{out}"),
+            out,
+            fake,
+        };
+        let (root, output) = (run.project.path(), &run.output);
+        assert_eq!(
+            run.spawns(),
+            [
+                "solo/implementer#0",
+                "solo/lens:lens#0",
+                "solo/adjudicator#0"
+            ],
+            "{output}"
+        );
+        assert_eq!(
+            run.left("told"),
+            "the claim on q-x: whether it holds solo is not yet decided; solo is landing, and the \
+             claim holds it only if it does not land",
+            "{output}"
+        );
+        assert_eq!(
+            run.out.lines().skip(1).take(2).collect::<Vec<_>>(),
+            [run_state_line("solo", reads).as_str(), ended],
+            "{output}"
+        );
+        assert_eq!(
+            [TYPE_UNIT_ESCALATED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_FAILED]
+                .map(|type_| run_payloads(root, type_).len()),
+            counts,
+            "{output}"
+        );
+        let says = format!("{holds} (harm that cannot be undone: every stored row is dropped)");
+        run.owes_the_question_saying(&claimed_text(
+            root,
+            "c-up",
+            "for solo by no name given",
+            &says,
+        ));
+    }
+}
+
 /// A HELD PIECE WHOSE TREE GIT REFUSES IS CHARGED ONCE AND WAITS (spec 202): given a unit whose
 /// builder leaves conflict markers in `work.rs`, when a claim holds the unit, the builder's own as it
 /// builds, or the operator's while the run is held for that refusal, before its release, then the
