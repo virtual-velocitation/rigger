@@ -6807,9 +6807,9 @@ impl RunCtx<'_> {
                     None,
                     &st.name,
                     &format!(
-                        "unit {:?} escalated: all {} speculation candidates failed their gates, review, or post-merge integration, or git refused their work; {reason}",
+                        "unit {:?} escalated: all {width} speculation candidates failed their gates, review, or post-merge integration, or git refused their work; {reason}",
                         st.name,
-                        lanes.len(),
+                        width = lanes.len(),
                     ),
                     None,
                     None,
