@@ -22023,10 +22023,12 @@ fn an_answer_recorded_as_a_runs_last_checks_run_sets_its_piece_going() {
 }
 
 /// Drive the pieces `implement`, `o` and `d`, which needs `o`, each with one attempt, on `store`:
-/// `emits` recorded as its spawns run and `acts` as the run goes, the review of each piece of
-/// `rejects` rejecting it and any other approving. Returns the run's state and the spawns made.
+/// `asks` recorded by a person before any of them starts and `acts` as the run goes, `emits` as its
+/// spawns run, the review of each piece of `rejects` rejecting it and any other approving. Returns
+/// the run's state and the spawns made.
 fn drive_three_pieces(
     store: &Store,
+    asks: &[Value],
     emits: Vec<(String, Vec<(String, Value)>)>,
     acts: &[(Behind, Vec<Value>)],
     rejects: &[&str],
@@ -22049,6 +22051,10 @@ fn drive_three_pieces(
             .collect(),
         ..Stub::new()
     };
+    crate::run_store::ensure_started(store, &[]).unwrap();
+    for ask in asks {
+        crate::test_support::append_decisions(store, STREAM, [ask.clone()]);
+    }
     let mut ran = None;
     acting(store, acts, &mut |store| {
         ran = Some(run_isolated(&cfg, &stub_deps(store, &driver, Vec::new())).unwrap());
@@ -22085,9 +22091,8 @@ fn a_run_with_nothing_left_but_waiting_holds_itself_for_its_questions() {
             false,
         )]
     };
-    let as_o_starts = |says: Vec<Value>| vec![(Behind::Requested("o/implementer#0"), says)];
     let o_handed_back = "; handed back for another reason: o";
-    // (the case, what the spawns record, what the orchestrator does, the pieces rejected, the hold)
+    // (the case, what the spawns record, what the orchestrator asks, the pieces rejected, the hold)
     let rows = [
         (
             "one piece waits and the others land",
@@ -22104,9 +22109,13 @@ fn a_run_with_nothing_left_but_waiting_holds_itself_for_its_questions() {
             Some(waiting_hold("q-x (holds implement)", o_handed_back)),
         ),
         (
-            "two questions hold three pieces between them",
-            claims(),
-            as_o_starts(asks_and_claims("q-2", &["o", "implement"])),
+            "two questions hold two pieces between them",
+            vec![],
+            [
+                asks_and_claims("q-x", &["implement"]),
+                asks_and_claims("q-2", &["o", "implement"]),
+            ]
+            .concat(),
             vec![],
             Some(waiting_hold(
                 "q-x (holds implement), q-2 (holds implement, o)",
@@ -22116,7 +22125,7 @@ fn a_run_with_nothing_left_but_waiting_holds_itself_for_its_questions() {
         (
             "a question holds a piece that cannot start",
             vec![],
-            as_o_starts(asks_and_claims("q-2", &["d"])),
+            asks_and_claims("q-2", &["d"]),
             vec!["o"],
             Some(waiting_hold("q-2 (holds d)", o_handed_back)),
         ),
@@ -22129,17 +22138,17 @@ fn a_run_with_nothing_left_but_waiting_holds_itself_for_its_questions() {
         ),
         ("every piece lands", vec![], vec![], vec![], None),
     ];
-    for (name, emits, acts, rejects, hold) in rows {
+    for (name, emits, asks, rejects, hold) in rows {
         let store = Store::open(":memory:").unwrap();
-        let driven = |emits, acts: &[(Behind, Vec<Value>)]| {
-            let (rs, spawns) = drive_three_pieces(&store, emits, acts, &rejects);
+        let driven = |emits, asks: &[Value]| {
+            let (rs, spawns) = drive_three_pieces(&store, asks, emits, &[], &rejects);
             let open = rs.hold.map(|hold| (hold.latest, hold.manual));
             (open, holds_in(&run_log(&store)), spawns)
         };
         let open = || hold.clone().map(|hold| (hold, true));
         let once = Vec::from_iter(hold.clone());
 
-        let (stands, taken, _) = driven(emits, &acts);
+        let (stands, taken, _) = driven(emits, &asks);
         assert_eq!((stands, &taken), (open(), &once), "{name}");
         assert_eq!(
             driven(vec![], &[]),
@@ -22154,6 +22163,43 @@ fn a_run_with_nothing_left_but_waiting_holds_itself_for_its_questions() {
             (open(), [once.clone(), once].concat(), vec![]),
             "{name}, driven again after a release"
         );
+    }
+}
+
+/// A RUN WITH MORE THAN WAITING LEFT TAKES NO HOLD (spec 202): while a question holds one piece, the
+/// run ends unheld when another is still at work where the drive stops, or waits for a person's
+/// approval, since either goes on by its own way.
+#[test]
+fn a_run_with_a_piece_still_to_go_on_takes_no_hold_for_its_questions() {
+    use crate::test_support::holds_in;
+    let builder = |unit: &str| spawn_id(unit, ROLE_IMPLEMENTER, 0);
+    // (the case, the autonomy of `o`, the spawns still at work)
+    let rows = [
+        ("another is at work", "", vec![builder("o")]),
+        ("another waits for approval", "manual", vec![]),
+    ];
+    for (name, autonomy, at_work) in rows {
+        let mut cfg = per_unit_panel_cfg(None);
+        let other = Stage {
+            name: "o".into(),
+            autonomy: autonomy.into(),
+            ..cfg.workflow.stages["implement"].clone()
+        };
+        cfg.workflow.stages.insert("o".into(), other);
+        let driver = Stub {
+            emits_by_spawn_id: HashMap::from([claims_its_piece(&builder("implement"), false)]),
+            park_spawn_ids: at_work.into_iter().collect(),
+            ..Stub::new()
+        };
+        let store = Store::open(":memory:").unwrap();
+        let rs = run_isolated(&cfg, &stub_deps(&store, &driver, Vec::new())).unwrap();
+        assert_eq!(
+            rs.units["implement"].status,
+            ledger::Status::Escalated,
+            "{name}: premise: its piece is handed back for the question"
+        );
+        assert_ne!(rs.units["o"].status, ledger::Status::Integrated, "{name}");
+        assert_eq!(holds_in(&run_log(&store)), [], "{name}");
     }
 }
 
@@ -22220,15 +22266,12 @@ fn a_run_that_goes_on_with_an_answer_ends_the_hold_it_took_for_it() {
     ];
     for (name, asks, at_once, later, holds, ended_by, stands, left) in rows {
         let store = Store::open(":memory:").unwrap();
-        let mut acts = vec![(Behind::Requested("implement/implementer#0"), asks)];
-        if at_once {
-            acts.push((Behind::Held, says()));
-        }
-        let (mut rs, _) = drive_three_pieces(&store, vec![], &acts, &[]);
+        let acts = Vec::from_iter(at_once.then(|| (Behind::Held, says())));
+        let (mut rs, _) = drive_three_pieces(&store, &asks, vec![], &acts, &[]);
         if !at_once {
             append_decisions(&store, STREAM, [says().remove(0)]);
             store.append(STREAM, ExpectedRevision::Any, &later).unwrap();
-            (rs, _) = drive_three_pieces(&store, vec![], &[], &[]);
+            (rs, _) = drive_three_pieces(&store, &[], vec![], &[], &[]);
         }
         let log = run_log(&store);
         assert_eq!(holds_in(&log), holds, "{name}");
@@ -44312,12 +44355,14 @@ fn a_unit_git_refuses_on_every_attempt_escalates_when_its_bound_is_spent() {
 /// A HELD PIECE WHOSE TREE GIT REFUSES WAITS WITH ITS WORK KEPT, CHARGED ONCE AT MOST (spec 202):
 /// git refuses every checkpoint of `unit-a`'s work and a claim holds it for a question. The
 /// attempt that made the tree is charged the refusal once, whether the claim came before it or
-/// after, and the hand-back charges nothing more and holds the run no more; what only the checks
-/// left in the tree charges nothing. The one builder that ran is the only one started, the refused
+/// after, and the hand-back charges nothing more; the run, left with nothing but waiting, holds
+/// itself for the question and for no refusal; what only the checks left in the tree charges
+/// nothing. The one builder that ran is the only one started, the refused
 /// work is kept on the unit's kept ref, its branch does not move, and the piece reads as waiting.
 #[test]
 #[cfg(unix)]
 fn a_held_piece_whose_tree_git_refuses_waits_with_its_work_kept_and_is_charged_once_at_most() {
+    use crate::test_support::waiting_hold;
     use rigger_domain::questions;
     /// When the claim is made.
     #[derive(Clone, Copy, PartialEq)]
@@ -44416,10 +44461,11 @@ fn a_held_piece_whose_tree_git_refuses_waits_with_its_work_kept_and_is_charged_o
             Err(e) => panic!("{name}: a waiting piece ends no drive: {}", e.0),
         };
         let events = run_log(&store);
+        holds.push(waiting_hold("q-x (holds unit-a)", ""));
         assert_eq!(
             holds_in(&events),
             holds,
-            "{name}: the hand-back holds nothing"
+            "{name}: the hand-back holds nothing of its own"
         );
         assert_eq!(
             driver.spawn_ids(),
