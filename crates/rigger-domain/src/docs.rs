@@ -1432,9 +1432,13 @@ fn render_handle_an_escalation_skill(ctx: &DocsContext) -> String {
              unit built in parallel keeps its work the same way, every lane after the first under \
              `<unit-id>-spec<n>`. It waits on \
              those questions, the `left` list naming each with no answer yet (`rigger owed` shows \
-             them), and what needs it waits with it while every other unit goes on. `rigger \
-             resume-unit` refuses it, naming the questions left, and grants nothing. What \
-             follows is for a unit that gave up at its bound.\n",
+             them), and what needs it waits with it while every other unit goes on. Once each has \
+             an answer, a run that is going gives the unit one more attempt with no further act, \
+             whatever the answers say and even when it had none left, its agents told each \
+             question and its answer. A unit built in one lane goes on from the work kept, and \
+             that attempt counts as none of its attempts. `rigger resume-unit` refuses a unit \
+             that waits, naming the questions left, and grants nothing. What follows is for a \
+             unit that gave up at its bound.\n",
             &format!(
                 "An escalated unit gave up at its remediation bound - its stage's or fan-out \
                  template's own `max_retries`, else `defaults.max_retries` ({max} when neither \
