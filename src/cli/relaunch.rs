@@ -1137,6 +1137,7 @@ mod tests {
                 in_main_checkout: &|| true,
                 manually_held: &|_| false,
                 credentials: BTreeSet::new(),
+                drove: None,
             };
             let keeper = EnvKeeper::default();
             revive(dir.path(), &check, &keeper);
@@ -1251,6 +1252,7 @@ mod tests {
             in_main_checkout: &|| true,
             manually_held: &|_| false,
             credentials: BTreeSet::new(),
+            drove: None,
         };
         let keeper = EnvKeeper::default();
         revive(dir.path(), &check, &keeper);
@@ -1298,6 +1300,7 @@ mod tests {
                 in_main_checkout: &|| true,
                 manually_held: &|_| false,
                 credentials: BTreeSet::new(),
+                drove: None,
             };
             let checked = revive(dir.path(), &check, &EnvKeeper::default());
             let said = checked.line().unwrap_or_default();
@@ -1310,6 +1313,51 @@ mod tests {
                 (expected, flagged, false),
                 "{name}; record: {text}; said: {said}"
             );
+        }
+    }
+
+    /// A driver that ends as its hold is released relaunches itself on the connection it drove, which
+    /// its flag gave and its environment lacks or contradicts; one that recorded no connection hands
+    /// on none it was not given, so its relaunch needs none either.
+    #[test]
+    fn an_ending_driver_relaunches_itself_on_the_connection_it_drove() {
+        let url = "kurrentdb://127.0.0.1:2113?tls=false";
+        let ambient = std::env::var_os(CONN_ENV);
+        // (the case, the connection its flag gave, the one it drove, the one its relaunch is handed)
+        let rows = [
+            ("given by its flag", Some(url), Some(url), Some(url.into())),
+            (
+                "read from the project's file",
+                None,
+                Some(url),
+                ambient.clone().map(|_| url.into()),
+            ),
+            ("the embedded store", None, None, ambient),
+        ];
+        for (case, flag, drove, handed) in rows {
+            let dir = tempfile::tempdir().unwrap();
+            let parsed = RunArgs {
+                conn: flag.map(str::to_string),
+                ..RunArgs::default()
+            };
+            let kept = KeptRecord::hold(acquire_step_lock(dir.path()).unwrap());
+            kept.keep(&parsed, dir.path(), dir.path(), "a-run");
+            kept.leave_for_release();
+            drop(kept);
+            let check = Check {
+                now: now_secs(),
+                released: true,
+                in_main_checkout: &|| true,
+                manually_held: &|_| false,
+                credentials: credentials_had(None),
+                drove,
+            };
+            let keeper = EnvKeeper::default();
+            revive(dir.path(), &check, &keeper);
+            let conns: Vec<Option<OsString>> = (keeper.0.into_inner().into_iter())
+                .map(|env| env.get(CONN_ENV).cloned().flatten())
+                .collect();
+            assert_eq!(conns, [handed], "{case}");
         }
     }
 
