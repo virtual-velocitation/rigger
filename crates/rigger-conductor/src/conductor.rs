@@ -280,7 +280,8 @@ pub const META_SPEC_LOSERS: &str = "speculation_losers";
 
 /// The metadata key on a speculation group's `UnitEscalated` carrying why the group escalated,
 /// one line: the escalation lesson's reason when a lane lost on its work, else the outage every
-/// lane lost to, which teaches no lesson and records no failure.
+/// lane lost to, which teaches no lesson and records no failure. A group handed back for a question
+/// that holds its unit carries none (spec 202).
 pub const META_ESCALATION_REASON: &str = "escalation_reason";
 
 /// The `UnitStatus.status` token a CANCELLED speculation candidate carries (spec 13, unit 3).
