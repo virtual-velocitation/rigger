@@ -9793,7 +9793,8 @@ fn a_run_answered_or_released_as_it_holds_itself_ends_held_and_a_release_relaunc
 /// the operator starts the run by hand, then the run is held no more
 /// and neither `rigger status` nor `rigger watch` asks for q-x; and once `rigger resume-unit` gives
 /// `solo` an attempt, whether before that start or after it, the next `rigger run`, which it names,
-/// builds `solo` and then the piece that needs it.
+/// builds `solo` and then the piece that needs it. Resuming that piece itself by hand is refused before
+/// that start, naming the release that sets it going.
 #[cfg(unix)]
 #[test]
 fn a_run_started_after_its_last_answer_ends_its_hold_though_no_piece_can_go_on() {
@@ -9820,6 +9821,20 @@ fn a_run_started_after_its_last_answer_ends_its_hold_though_no_piece_can_go_on()
         assert!(hold_is_open(root), "premise: the run ends held");
         let answer = answering(ANSWER_ID, QUESTION_ID, "go on").to_string();
         seed_run_events(root, &[("DecisionMade", &answer)]);
+        // `after`, whose answer has come, has never started, and is resumed by hand no more than one
+        // handed back is.
+        let (_, err, ok) = run_rigger(root, &["resume-unit", "after"]);
+        assert_eq!(
+            (ok, err.lines().next()),
+            (
+                false,
+                Some(
+                    "rigger: resume-unit: no unit \"after\" in the current run; `rigger release` \
+                     sets it going"
+                )
+            ),
+            "{err}"
+        );
         if resumed_first {
             resumes();
         } else {
@@ -15690,7 +15705,8 @@ const LIVENESS_WORKFLOW: WorkflowFixture = WorkflowFixture {
 /// so a source-order pin on the run's lifecycle stays pointed at that seam.
 fn run_cli_source(run_rs: &str) -> &str {
     let at = run_rs
-        .find("fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {")
+        .find("\nfn run_cli(")
+        .map(|before| before + 1)
         .expect("src/cli/run.rs must still define run_cli, the `rigger run` lifecycle");
     let end = run_rs[at..]
         .find("\nfn ")
