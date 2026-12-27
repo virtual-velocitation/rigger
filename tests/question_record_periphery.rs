@@ -15,7 +15,8 @@
 //! its question or on one already asked, what each writer is told at once, what a show, `rigger owed`,
 //! `rigger watch` and the page say of it, in its run and in the next, the refusals of a claim on one
 //! already asked, the same decision lists, and what each agent of a run `rigger run` drives is told
-//! of its own claim: the agents that plan, that review a piece and that check the run in; and when a
+//! of its own claim, and how the run's end shows the piece it holds: the agents that plan, that review
+//! a piece and that check the run in; and when a
 //! reviewer's claim stops being undecided, whose driven outage is `tests/cli.rs`'s.
 //!
 //! NOT OWNED HERE: the guard's step, the fold and the line over hand-built events
