@@ -980,9 +980,10 @@ mod tests {
     use crate::spawn::{SpawnEvent, SpawnRequest, SpawnResult};
     use crate::test_support::{
         a_harm, a_question, already_asked, an_owed, an_unclear, answer_held_id_rows, answer_rows,
-        answering, asking_about, at, broken_answer, claiming, claiming_an_answer, ev_at, ev_value,
-        ground_rows, held_id_rows, named, not_knowing, obligation, on_piece, question_rows,
-        raising, told_line, ANSWER_ID, AS_SPACES, BREAKS_AND_CONTROLS, CLAIM_ID, QUESTION_ID,
+        answering, asking_about, at, broken_answer, claim_rows, claiming, claiming_an_answer,
+        ev_at, ev_value, ground_rows, held_id_rows, named, not_knowing, obligation, on_piece,
+        question_rows, raising, told_line, ANSWER_ID, AS_SPACES, BREAKS_AND_CONTROLS, CLAIM_ID,
+        QUESTION_ID,
     };
     use serde_json::json;
     use std::time::Duration;
@@ -2472,80 +2473,17 @@ mod tests {
     /// that concern a question are.
     #[test]
     fn the_guard_takes_a_claim_on_a_question_the_log_holds() {
-        let refusal =
-            |id: &str, rest: &str| Err(format!("refusing to emit DecisionMade \"{id}\": {rest}"));
-        let lacks = |id: &str, part: &str| {
-            refusal(
-                id,
-                &format!(
-                    "its claim lacks {part}. A claim on a question already asked is a record with \
-                     an `id` of its own and a `claim` object of `question`, the id of that \
-                     question, beside the claim's ground."
-                ),
-            )
-        };
-        let mut ruling = claiming(CLAIM_ID, QUESTION_ID, a_harm());
-        ruling["governs"] = json!(["a.rs"]);
-        let mut answer = answering(ANSWER_ID, QUESTION_ID, "wait");
-        answer["claim"] = a_harm();
-        // (the case, the payload, the guard's answer)
-        let rows = [
-            ("whole", claiming(CLAIM_ID, QUESTION_ID, a_harm()), Ok(())),
-            (
-                "one that shows no ground",
-                claiming(CLAIM_ID, QUESTION_ID, json!({})),
-                Ok(()),
-            ),
-            (
-                "no id",
-                json!({"claim": {"question": QUESTION_ID}}),
-                lacks("", "an `id` of its own"),
-            ),
-            (
-                "no question",
-                json!({"id": CLAIM_ID, "claim": a_harm()}),
-                lacks(CLAIM_ID, "`question`"),
-            ),
-            (
-                "a ruling",
-                ruling,
-                refusal(
-                    CLAIM_ID,
-                    "it carries both `claim` and `governs`, and a claim decides nothing. Claim \
-                     without `governs`, and record a decision under an id of its own.",
-                ),
-            ),
-            (
-                "the question's own id",
-                claiming(QUESTION_ID, QUESTION_ID, a_harm()),
-                refusal(
-                    QUESTION_ID,
-                    "a DecisionMade holds that id, and a claim on a question already asked has \
-                     an id of its own. Pick a new id.",
-                ),
-            ),
-            (
-                "a question no record asks",
-                claiming(CLAIM_ID, "q\"2", a_harm()),
-                refusal(
-                    CLAIM_ID,
-                    "it claims on \"q\\\"2\", and no question on the log has that id. `rigger \
-                     owed` lists each open question with its id.",
-                ),
-            ),
-            (
-                "an answer that claims",
-                answer,
-                refusal(
-                    ANSWER_ID,
-                    "it carries both `answer` and `claim`, and an answer settles the question it \
-                     names and nothing else. Answer without `claim`, and record a decision under \
-                     an id of its own.",
-                ),
-            ),
-        ];
         let log = answered_log(&[]);
-        for (case, payload, answer) in rows {
+        // The binary's decoder refuses this row before the guard reads it.
+        let no_id = (
+            "no id",
+            json!({"claim": {"question": QUESTION_ID}}),
+            Err(fill(
+                CLAIM_REFUSED_LACKS,
+                &[("id", ""), ("part", ANSWER_PART_ID)],
+            )),
+        );
+        for (case, payload, answer) in claim_rows().into_iter().chain([no_id]) {
             let event = recorded(payload, 9, None);
             assert_eq!(judged_over(&event, None, &log), answer, "{case}");
             if answer.is_ok() {

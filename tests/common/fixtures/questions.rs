@@ -642,3 +642,81 @@ pub fn ground_rows() -> Vec<(&'static str, Value, GroundShown)> {
         ),
     ]
 }
+
+/// THE CLAIM ROWS, each (the case, the `DecisionMade` payload, the emit guard's answer to the
+/// operator over a log whose one question is [`QUESTION_ID`]'s): `Ok` for a row that lands, else the
+/// guard's refusal, before a surface prefixes its own name. The answer is the same whoever writes
+/// the row, but for the row that also answers, which no agent may.
+pub fn claim_rows() -> Vec<(&'static str, Value, Result<(), String>)> {
+    let refusal =
+        |id: &str, rest: &str| Err(format!("refusing to emit DecisionMade \"{id}\": {rest}"));
+    let lacks = |id: &str, part: &str| {
+        refusal(
+            id,
+            &format!(
+                "its claim lacks {part}. A claim on a question already asked is a record with \
+                 an `id` of its own and a `claim` object of `question`, the id of that \
+                 question, beside the claim's ground."
+            ),
+        )
+    };
+    let mut ruling = claiming(CLAIM_ID, QUESTION_ID, a_harm());
+    ruling["governs"] = json!(["a.rs"]);
+    let mut answer = answering(ANSWER_ID, QUESTION_ID, "wait");
+    answer["claim"] = a_harm();
+    vec![
+        ("whole", claiming(CLAIM_ID, QUESTION_ID, a_harm()), Ok(())),
+        (
+            "one that shows no ground",
+            claiming(CLAIM_ID, QUESTION_ID, json!({})),
+            Ok(()),
+        ),
+        (
+            "a blank id",
+            claiming(" ", QUESTION_ID, a_harm()),
+            lacks(" ", "an `id` of its own"),
+        ),
+        (
+            "no question",
+            json!({"id": CLAIM_ID, "claim": a_harm()}),
+            lacks(CLAIM_ID, "`question`"),
+        ),
+        (
+            "a ruling",
+            ruling,
+            refusal(
+                CLAIM_ID,
+                "it carries both `claim` and `governs`, and a claim decides nothing. Claim \
+                 without `governs`, and record a decision under an id of its own.",
+            ),
+        ),
+        (
+            "the question's own id",
+            claiming(QUESTION_ID, QUESTION_ID, a_harm()),
+            refusal(
+                QUESTION_ID,
+                "a DecisionMade holds that id, and a claim on a question already asked has \
+                 an id of its own. Pick a new id.",
+            ),
+        ),
+        (
+            "a question no record asks",
+            claiming(CLAIM_ID, "q\"2", a_harm()),
+            refusal(
+                CLAIM_ID,
+                "it claims on \"q\\\"2\", and no question on the log has that id. `rigger \
+                 owed` lists each open question with its id.",
+            ),
+        ),
+        (
+            "an answer that claims",
+            answer,
+            refusal(
+                ANSWER_ID,
+                "it carries both `answer` and `claim`, and an answer settles the question it \
+                 names and nothing else. Answer without `claim`, and record a decision under \
+                 an id of its own.",
+            ),
+        ),
+    ]
+}
