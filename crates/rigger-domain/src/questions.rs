@@ -39,12 +39,13 @@ use crate::prompt_surface::{
     CLAIM_CONTRADICTION, CLAIM_FORCES, CLAIM_HARM, CLAIM_HOLDS, CLAIM_HOLDS_NONE,
     CLAIM_LACKS_CONTRADICTION, CLAIM_LACKS_GROUND, CLAIM_LACKS_HARM, CLAIM_LACKS_UNCLEAR,
     CLAIM_LINE, CLAIM_NONE_ANSWERED, CLAIM_NONE_EARLIER_RUN, CLAIM_NONE_LANDED,
-    CLAIM_NONE_NOT_BUILDER, CLAIM_NONE_NO_GROUND, CLAIM_NONE_NO_PIECE, CLAIM_PIECE, CLAIM_READING,
-    CLAIM_REFUSED_HELD, CLAIM_REFUSED_LACKS, CLAIM_REFUSED_NO_QUESTION, CLAIM_REFUSED_RULES,
-    CLAIM_TEXT, CLAIM_TOLD, CLAIM_UNCLEAR, CLAIM_UNREAD, QUESTIONS_ASKED, QUESTIONS_ASKED_OPEN,
-    QUESTIONS_ASKED_ROW, QUESTIONS_ASKED_STANDS, QUESTION_CHOICE, QUESTION_LINE, QUESTION_NO_NAME,
-    QUESTION_OWED_LINE, QUESTION_PIECE, QUESTION_REFUSED_ANSWERED, QUESTION_REFUSED_HELD,
-    QUESTION_REFUSED_LACKS, QUESTION_REFUSED_REPLACES, QUESTION_REFUSED_RULES,
+    CLAIM_NONE_NOT_BUILDER, CLAIM_NONE_NO_GROUND, CLAIM_NONE_NO_PIECE, CLAIM_NONE_ON_NO_PIECE,
+    CLAIM_PIECE, CLAIM_READING, CLAIM_REFUSED_HELD, CLAIM_REFUSED_LACKS, CLAIM_REFUSED_NO_QUESTION,
+    CLAIM_REFUSED_RULES, CLAIM_TEXT, CLAIM_TOLD, CLAIM_UNCLEAR, CLAIM_UNREAD, QUESTIONS_ASKED,
+    QUESTIONS_ASKED_OPEN, QUESTIONS_ASKED_ROW, QUESTIONS_ASKED_STANDS, QUESTION_CHOICE,
+    QUESTION_LINE, QUESTION_NO_NAME, QUESTION_OWED_LINE, QUESTION_PIECE, QUESTION_REFUSED_ANSWERED,
+    QUESTION_REFUSED_HELD, QUESTION_REFUSED_LACKS, QUESTION_REFUSED_REPLACES,
+    QUESTION_REFUSED_RULES,
 };
 #[cfg(any(feature = "store", not(feature = "core")))]
 use crate::review::spec_name;
@@ -103,8 +104,8 @@ pub struct Answer {
 
 /// A claim that a question holds a piece (spec 202): the id of the record that makes it, the
 /// question's own when it is made beside it; who made it, read as who asked is; the piece it is
-/// for, whichever pieces its words are about: an agent's the one its spawn is of, whatever it
-/// names, the orchestrator's the one it names; the ground it shows, `None` for one that shows none;
+/// for, whichever pieces its words are about: an agent's the one its spawn works on, whatever it
+/// names, and none for one that plans, the orchestrator's the one it names; the ground it shows, `None` for one that shows none;
 /// when it was made; and what it holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Claim {
@@ -160,8 +161,10 @@ pub enum Unheld {
     Answered,
     /// It claims unclear words, and no builder of its piece made it ([`is_builder`]).
     NotBuilder,
-    /// It names no piece the run has.
+    /// The orchestrator made it and names no piece the run has.
     NoPiece,
+    /// The agent that made it is at work on no piece: it plans, or judges the plan.
+    OnNoPiece,
     /// Its piece has landed.
     Landed,
 }
@@ -262,21 +265,23 @@ impl<'a> CurrentRun<'a> {
         answered: bool,
     ) -> Claim {
         let spawn = stamp(event);
+        let named = said(claim, "piece");
         let piece = match spawn {
-            Some(spawn) => unit_of(spawn).map(str::to_string),
-            None => said(claim, "piece"),
+            Some(spawn) => unit_of(spawn).filter(|unit| !self.plans(unit)),
+            None => named.as_deref(),
         };
         let ground = parse_ground(claim);
         let state = match &ground {
+            _ if spawn.is_some() && piece.is_none() => ClaimState::HoldsNone(Unheld::OnNoPiece),
             Err(lacks) => ClaimState::HoldsNone(Unheld::NoGround(lacks)),
             Ok(_) if index < self.from => ClaimState::HoldsNone(Unheld::EarlierRun),
             Ok(_) if answered => ClaimState::HoldsNone(Unheld::Answered),
-            Ok(ground) => self.state_of(ground, spawn, piece.as_deref()),
+            Ok(ground) => self.state_of(ground, spawn, piece),
         };
         Claim {
             id: said(payload, "id").unwrap_or_default(),
             by: by(event, payload),
-            piece,
+            piece: piece.map(str::to_string),
             ground: ground.ok(),
             at: event.recorded_at,
             state,
@@ -290,7 +295,8 @@ impl<'a> CurrentRun<'a> {
             return ClaimState::HoldsNone(Unheld::NotBuilder);
         }
         let has = |piece: &&str| {
-            spawn.is_some() || self.state().owed.contains(*piece) || self.unit(piece).is_some()
+            let recorded = self.state().owed.contains(*piece) || self.unit(piece).is_some();
+            spawn.is_some() || (recorded && !self.plans(piece))
         };
         let Some(piece) = piece.filter(has) else {
             return ClaimState::HoldsNone(Unheld::NoPiece);
@@ -302,6 +308,11 @@ impl<'a> CurrentRun<'a> {
             return ClaimState::AwaitsVerdict;
         }
         ClaimState::Holds
+    }
+
+    /// Whether the run plans in the unit `unit`, which is then no piece.
+    fn plans(&self, unit: &str) -> bool {
+        self.state().planning.contains(unit)
     }
 
     /// Where the piece `piece` stands, `None` for one the run has not started.
@@ -512,6 +523,7 @@ fn claim_state(claim: &Claim) -> String {
         Unheld::Answered => CLAIM_NONE_ANSWERED.to_string(),
         Unheld::NotBuilder => CLAIM_NONE_NOT_BUILDER.to_string(),
         Unheld::NoPiece => CLAIM_NONE_NO_PIECE.to_string(),
+        Unheld::OnNoPiece => CLAIM_NONE_ON_NO_PIECE.to_string(),
         Unheld::Landed => fill(CLAIM_NONE_LANDED, &piece),
     };
     fill(CLAIM_HOLDS_NONE, &[("why", &why)])

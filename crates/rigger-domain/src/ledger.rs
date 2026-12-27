@@ -243,6 +243,9 @@ pub struct RunState {
     /// older binary, or a hand-built slice), which then reads exactly as [`RunState::units`]
     /// alone does. [`RunState::unit_tally`] counts over it and `units` together.
     pub owed: BTreeSet<String>,
+    /// The units the run plans in, the `planning` of the same record: each is started and landed
+    /// as any unit is, and is no piece of the work an agent can hold (spec 202).
+    pub planning: BTreeSet<String>,
 }
 
 /// A run's open hold, folded from the `RunHeld` events since its last `RunReleased`.
@@ -700,9 +703,9 @@ pub const TYPE_BUDGET_EXHAUSTED: &str = "BudgetExhausted";
 /// `done` so the run never reports finished with a red phase-boundary gate.
 pub const TYPE_DEFERRED_GATE_FAILED: &str = "DeferredGateFailed";
 /// The conductor's DagRecorded event: the units the conductor's DAG
-/// holds, recorded once the plan is accepted and again whenever that set changes (a re-plan, a
-/// split, a unit added mid-run). Body: [`DagRecorded`]. Folded into [`RunState::owed`], so a run
-/// is done only when every unit it owes has landed, never merely every unit it started.
+/// holds, recorded before the run's first unit starts and again whenever that set changes (a plan, a
+/// re-plan, a split, a unit added mid-run). Body: [`DagRecorded`]. Folded into [`RunState::planning`]
+/// and [`RunState::owed`], so a run is done only when every unit it owes has landed, never merely every unit it started.
 pub const TYPE_DAG_RECORDED: &str = "DagRecorded";
 /// The conductor's ManualReview event (the conductor re-exports this as
 /// `conductor::TYPE_MANUAL_REVIEW`, the single source of the string): a Manual-autonomy
@@ -806,31 +809,32 @@ struct UnitIntegrated {
     commit: String,
 }
 /// The body of a [`TYPE_DAG_RECORDED`] event: every unit id the conductor's DAG holds, sorted
-/// ascending. The one shape the conductor writes and every fold reads.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// ascending, and those of them that plan ([`crate::wave::planning_stages`]), absent when none
+/// does. The one shape the conductor writes and every fold reads.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DagRecorded {
     pub units: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub planning: Vec<String>,
 }
 
 impl DagRecorded {
-    /// The record naming `units`, in ascending order.
-    pub fn of<'a>(units: impl IntoIterator<Item = &'a String>) -> Self {
+    /// The record naming `units`, in ascending order, `planning` those of them that plan.
+    pub fn of<'a>(units: impl IntoIterator<Item = &'a String>, planning: Vec<String>) -> Self {
         let set: BTreeSet<&String> = units.into_iter().collect();
         DagRecorded {
             units: set.into_iter().cloned().collect(),
+            planning,
         }
     }
 }
 
-/// The units the latest [`TYPE_DAG_RECORDED`] in `events` names, or the empty set when `events`
-/// holds none: what [`RunState::owed`] folds to over the same slice.
-pub fn recorded_dag(events: &[Event]) -> Result<BTreeSet<String>, serde_json::Error> {
+/// The latest [`TYPE_DAG_RECORDED`] in `events`, or one naming no unit when `events` holds none:
+/// what [`RunState::owed`] and [`RunState::planning`] fold to over the same slice.
+pub fn recorded_dag(events: &[Event]) -> Result<DagRecorded, serde_json::Error> {
     match events.iter().rfind(|e| e.type_ == TYPE_DAG_RECORDED) {
-        Some(e) => Ok(serde_json::from_slice::<DagRecorded>(&e.data)?
-            .units
-            .into_iter()
-            .collect()),
-        None => Ok(BTreeSet::new()),
+        Some(e) => serde_json::from_slice(&e.data),
+        None => Ok(DagRecorded::default()),
     }
 }
 
@@ -973,6 +977,7 @@ impl RunState {
             TYPE_DAG_RECORDED => {
                 let p: DagRecorded = serde_json::from_slice(&e.data)?;
                 self.owed = p.units.into_iter().collect();
+                self.planning = p.planning.into_iter().collect();
             }
             _ => {}
         }

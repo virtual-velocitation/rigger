@@ -330,8 +330,13 @@ pub const CLAIM_NONE_ANSWERED: &str = "its question already had an answer when i
 pub const CLAIM_NONE_NOT_BUILDER: &str =
     "only the agents that write a piece's code and tests claim unclear words on it";
 
-/// FRAMING: why a claim that names no piece the run has holds none (spec 202).
+/// FRAMING: why a claim the orchestrator makes naming no piece the run has holds none (spec 202).
 pub const CLAIM_NONE_NO_PIECE: &str = "it names no piece of this run in `piece`";
+
+/// FRAMING: why a claim by an agent at work on no piece, one that plans or judges the plan, holds
+/// none (spec 202).
+pub const CLAIM_NONE_ON_NO_PIECE: &str =
+    "the agent that made it is working on no piece of this run";
 
 /// FRAMING: why a claim on a piece that has landed, in `{piece}`, holds none (spec 202).
 pub const CLAIM_NONE_LANDED: &str = "{piece} has landed";
@@ -493,6 +498,7 @@ pub fn prompt_groups() -> &'static [Group] {
             CLAIM_NONE_ANSWERED,
             CLAIM_NONE_NOT_BUILDER,
             CLAIM_NONE_NO_PIECE,
+            CLAIM_NONE_ON_NO_PIECE,
             CLAIM_NONE_LANDED,
             CLAIM_LACKS_GROUND,
             CLAIM_LACKS_CONTRADICTION,

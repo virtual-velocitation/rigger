@@ -204,6 +204,17 @@ pub fn critique_gate_name(stages: &BTreeMap<String, Stage>) -> Option<String> {
         .map(|(name, _)| name.clone())
 }
 
+/// The names of the stages of `stages` that plan the work and build none of it: each producer
+/// ([`is_producer`]) and the gate that critiques the plan ([`critique_gate_name`]), in name order.
+/// An agent of one is at work on no piece (spec 202).
+pub fn planning_stages(stages: &BTreeMap<String, Stage>) -> Vec<String> {
+    let gate = critique_gate_name(stages);
+    (stages.iter())
+        .filter(|(name, st)| is_producer(st) || gate.as_ref() == Some(*name))
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
 /// What a workflow with no critic names neither of (spec 112): the one clause every message
 /// about a missing critic carries.
 pub const NO_CRITIC_CLAUSE: &str =
