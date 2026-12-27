@@ -20596,58 +20596,48 @@ fn an_answer_sets_a_piece_going_while_another_piece_is_under_way() {
     );
 }
 
-/// THE CHECKS AT A RUN'S END WAIT FOR EVERY WAITING PIECE (spec 202): they read the whole tree
-/// once, so while a piece waits for its answer they are not run, and once it lands they are.
+/// AN ANSWER THAT COMES WHILE THE RUN MAKES ITS LAST CHECKS SETS ITS PIECE GOING (spec 202): with
+/// nothing left but a waiting piece the run runs the checks kept for its end, and is still going
+/// as it does, so an answer recorded meanwhile gives the piece its attempt, with no second act.
 #[test]
-fn the_checks_at_a_runs_end_run_once_no_piece_waits() {
+fn an_answer_recorded_as_a_runs_last_checks_run_sets_its_piece_going() {
     use crate::test_support::{answering, QUESTION_ID};
-    let answer = || vec![answering("a-1", QUESTION_ID, "wait")];
-    // (the case, what a person records, the piece's status, the end-of-run checks run)
-    let rows = [
-        (
-            "it still waits",
-            vec![],
-            ledger::Status::Escalated,
-            Vec::<&str>::new(),
-        ),
-        (
-            "it went on and landed",
-            vec![(Behind::HandedBack("implement"), answer())],
-            ledger::Status::Integrated,
-            vec!["whole"],
-        ),
-    ];
-    for (name, acts, status, checks) in rows {
-        let mut cfg = per_unit_panel_cfg(None);
-        let whole = config::Gate {
-            kind: "deferred".into(),
-            ..gate_def("true")
-        };
-        cfg.workflow.gates.insert("whole".into(), whole);
-        let stage = cfg.workflow.stages.get_mut("implement").unwrap();
-        stage.gates.push("whole".into());
-        let builder = spawn_id("implement", ROLE_IMPLEMENTER, 0);
-        let driver = Stub {
-            output: "reviewed the diff".into(),
-            emits_by_spawn_id: HashMap::from([claims_its_piece(&builder, false)]),
-            output_by_agent: HashMap::from([("adj".into(), r#"{"verdict":"approve"}"#.into())]),
-            ..Stub::new()
-        };
-        let runner = RecordingRunner::new(&[]);
-        let store = Store::open(":memory:").unwrap();
-        let mut ran = None;
-        acting(&store, &acts, &mut |store| {
-            let deps = Deps {
-                gates: &runner,
-                ..stub_deps(store, &driver, Vec::new())
-            };
-            ran = Some(run_isolated(&cfg, &deps).unwrap());
-        });
-        assert_eq!(ran.unwrap().units["implement"].status, status, "{name}");
-        let mut ends = runner.calls();
-        ends.retain(|gate| gate == "whole");
-        assert_eq!(ends, checks, "{name}: the checks run at the run's end");
-    }
+    let mut cfg = per_unit_panel_cfg(None);
+    let whole = config::Gate {
+        kind: "deferred".into(),
+        ..gate_def("true")
+    };
+    cfg.workflow.gates.insert("whole".into(), whole);
+    let stage = cfg.workflow.stages.get_mut("implement").unwrap();
+    stage.gates.push("whole".into());
+    let builder = spawn_id("implement", ROLE_IMPLEMENTER, 0);
+    let driver = Stub {
+        output: "reviewed the diff".into(),
+        emits_by_spawn_id: HashMap::from([claims_its_piece(&builder, false)]),
+        output_by_agent: HashMap::from([("adj".into(), r#"{"verdict":"approve"}"#.into())]),
+        ..Stub::new()
+    };
+    let store = Store::open(":memory:").unwrap();
+    let answer = answering("a-1", QUESTION_ID, "wait");
+    let answer = Event::new(
+        contextgraph::TYPE_DECISION_MADE,
+        serde_json::to_vec(&answer).unwrap(),
+    );
+    let runner = RecordsWhileRunning::new(&store, "whole", vec![answer], GateEnds::Pass);
+    let deps = Deps {
+        gates: &runner,
+        ..stub_deps(&store, &driver, Vec::new())
+    };
+    let rs = run_isolated(&cfg, &deps).unwrap();
+    assert_eq!(
+        driver.spawn_ids(),
+        [vec![builder], whole_attempt(1)].concat()
+    );
+    let piece = &rs.units["implement"];
+    assert_eq!(
+        (piece.status, piece.attempts),
+        (ledger::Status::Integrated, 0)
+    );
 }
 
 /// THE ATTEMPT AN ANSWER GAVE COSTS NOTHING ACROSS A STOPPED RUN, AND EXTRA ATTEMPTS GIVEN EARLIER
