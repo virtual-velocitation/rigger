@@ -55,8 +55,10 @@ pub const HOLD_BY_HOST: &str = "host";
 /// The `by` of a hold a failed probe wrote, and of the release a passing probe wrote.
 pub const HOLD_BY_PROBE: &str = "probe";
 
-/// The [`RunHeld::by`] of the conductor, on a fault of its own that ended the run's drive: like
-/// an operator hold, only `rigger release` ends it.
+/// The [`RunHeld::by`] of the conductor, on a fault of its own that ended the run's drive or once
+/// nothing is left of the run but waiting: like an operator hold, only `rigger release` ends it,
+/// save that a run that goes on with an answer releases what it held for its questions, by this
+/// too.
 pub const HOLD_BY_CONDUCTOR: &str = "conductor";
 
 /// The metadata key that stamps every conductor-emitted event with the id of the run it
@@ -169,12 +171,13 @@ impl RunStarted {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RunHeld {
-    /// The hold's cause: an error category, `api-unstable`, `operator` or `conductor-fault`.
+    /// The hold's cause: an error category, `api-unstable`, `operator`, `conductor-fault` or
+    /// `waiting-for-answers`.
     pub cause: String,
     /// The error text of the line that sighted the hold, the conductor's fault as
     /// [`fault_detail`] writes it, else empty.
     pub detail: String,
-    /// The action text of the cause's row.
+    /// The action text of the cause's row, or the hold's own where that row names none.
     pub action: String,
     /// Whether the cause's row needs a person.
     pub needs_person: bool,
@@ -190,7 +193,8 @@ pub struct RunHeld {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RunReleased {
-    /// Who released the run: [`HOLD_BY_HOST`], [`HOLD_BY_PROBE`] or [`HOLD_BY_OPERATOR`].
+    /// Who released the run: [`HOLD_BY_HOST`], [`HOLD_BY_PROBE`], [`HOLD_BY_OPERATOR`] or
+    /// [`HOLD_BY_CONDUCTOR`].
     pub by: String,
     /// How long the hold lasted, in seconds.
     pub held_for_s: u64,

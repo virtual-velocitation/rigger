@@ -357,7 +357,11 @@ fn discipline_body(ctx: &DocsContext) -> String {
          charged and the release retries the unit, its next attempt told the refusal. A \
          `model_not_found` hold is the orchestrator's too. When the same fault holds the run \
          again after that release, the hold is for a person, and `rigger status` lists it under \
-         what needs you. {stop}\n",
+         what needs you. A run with nothing left but units that wait for an answer holds itself \
+         for the orchestrator as well, its cause `waiting-for-answers`: the hold names each open \
+         question with the units it holds and each unit handed back for another reason, its \
+         driver ends with nothing failed, and `rigger release` sets the run going. Held again \
+         after a release, it is the orchestrator's still. {stop}\n",
         stop = DRIVER_STOP_RULE
     );
 
@@ -1315,10 +1319,12 @@ fn render_resume_a_run_skill(_ctx: &DocsContext) -> String {
                  paragraph says, without `--fresh`, and a `{dash}` line beside it ends once \
                  a live driver serves the dash again. `rigger watch` also reports every open hold \
                  no probe ends, an operator hold, \
-                 the conductor's fault hold or a `model_not_found` hold, driver or no driver, naming who resolves it and \
+                 the conductor's fault hold, the hold of a run left waiting for answers or a \
+                 `model_not_found` hold, driver or no driver, naming who resolves it and \
                  how. A driver that returned is never relaunched, save one that ended with its \
                  run held for the orchestrator or a person, which `rigger release` relaunches: \
-                 one that parked on an operator hold, and one that ended on any error but a \
+                 one that parked on an operator hold, one whose run has nothing left but units \
+                 that wait for an answer, and one that ended on any error but a \
                  park, a step git refused over a unit's work and a spawn the API refused \
                  included, which holds the run naming the fault and exits non-zero. A \
                  driver that dies again within ten minutes of its relaunch, or one whose recorded \
@@ -1400,6 +1406,15 @@ fn render_resume_a_run_skill(_ctx: &DocsContext) -> String {
              tree first only if the fault shows no agent session can change it. Each attempt's \
              refusal is its own fault, so the unit's retry bound, not a recurrence, decides when \
              the unit escalates.\n",
+            "A hold whose cause is `waiting-for-answers` is no fault: nothing is left of the run \
+             but units that wait for an answer. It names each open question with the units it \
+             holds, then the units handed back for another reason. Get those questions answered \
+             (`rigger owed` shows each whole), then run `rigger release`, and the run gives each \
+             answered unit one more attempt. To send back a unit handed back for another reason, \
+             give it attempts with `rigger resume-unit <unit>`, then run `rigger release`: it is \
+             built, and the run holds itself again for the questions still open. That is not a fix that \
+             did not hold, however often it happens, so the hold stays yours and never becomes a \
+             person's.\n",
         ],
         "Do not reach for `--fresh` reflexively just because a run looks stuck: on a merely-interrupted run it abandons the \
          adoptable state your relaunch would otherwise have continued from, in exchange for \
@@ -1441,7 +1456,8 @@ fn render_handle_an_escalation_skill(ctx: &DocsContext) -> String {
              going, what it still waits for, or, when the run is not going, that it goes on once \
              the run does. No answer drops a unit: dropping it means changing \
              the spec and starting a new run. `rigger resume-unit` refuses a unit \
-             that waits, naming the questions left, and grants nothing. What follows is for a \
+             that waits, naming the questions left, and grants nothing. A run with nothing left but \
+             such units holds itself, which rigger-resume-a-run says how to end. What follows is for a \
              unit that gave up at its bound.\n",
             &format!(
                 "An escalated unit gave up at its remediation bound - its stage's or fan-out \

@@ -6,8 +6,8 @@
 //! probe that finds the account still failing waits longer before the next. The chain is the open
 //! hold and every hold behind it that a quick re-hold continued: a hold released and held again
 //! within 600 s keeps its probes' count, so a hold the host re-declares straight after a probe
-//! released it does not start over at 60 s. A manual hold, the operator's or the conductor's on a
-//! fault of its own, breaks the chain, since `rigger release` ends it, and is never probed itself;
+//! released it does not start over at 60 s. A manual hold, the operator's or the conductor's,
+//! breaks the chain, since `rigger release` ends it, and is never probed itself;
 //! a `model_not_found` hold is never probed either, its action being a configuration a probe
 //! cannot change.
 //!

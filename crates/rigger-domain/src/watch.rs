@@ -174,8 +174,8 @@ pub enum Signal {
     SpecDefect,
     DeadDriver,
     /// An open hold no probe ends ([`hold_probe::is_probed`]) whose latest `RunHeld` needs no
-    /// person: the conductor's on a fault of its own or a `model_not_found` hold, held for the
-    /// orchestrator to resolve.
+    /// person: the conductor's on a fault of its own, that of a run left waiting for answers or a
+    /// `model_not_found` hold, held for the orchestrator to resolve.
     OrchestratorHold,
     /// An open hold no probe ends whose latest `RunHeld` needs a person: the operator's, or a hold
     /// for the orchestrator whose fault recurred after a release or that landed on a person's hold.

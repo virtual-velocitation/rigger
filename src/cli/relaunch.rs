@@ -17,20 +17,22 @@
 //! took the step lock (done, escalated with nothing left, a halt, a refusal, an error), a panic
 //! that unwinds it, and the operator's interactive interrupt (Ctrl-C), which the driver answers by
 //! emptying its record ([`rigger::interrupt`]); a driver started ignoring interrupts is not ended
-//! by one. Each empties the record, so nothing relaunches the run.
+//! by one. Each empties the record, so nothing relaunches the run, save an end under a manual hold.
 //!
-//! AN OPERATOR HOLD IS THE STOP: no check relaunches a run an operator hold (`rigger hold`) stands
-//! on, and a driver started to adopt one parks the run's next launch and ends, leaving its record,
-//! so a held run stops for good however its driver then ends, until `rigger release` relaunches
-//! it. A hold of any other writer, an outage's, is waited out by the driver and released by itself.
+//! A MANUAL HOLD IS THE STOP: no check relaunches a run that an operator hold (`rigger hold`), a
+//! hold on a conductor fault or one the run took once nothing was left of it but waiting stands on.
+//! A driver started to adopt one parks the run's next launch and ends, and one whose drive ended
+//! with its fault or with nothing left but waiting ends, each leaving its record, so a held run
+//! stops for good however its driver then ends, until `rigger release` relaunches it. A hold of any
+//! other writer, an outage's, is waited out by the driver and released by itself.
 //!
 //! A RUN COMES BACK AT LOGIN WHERE ITS USER OPTED IN: a driver started with
 //! `--relaunch-at-login` registers, once it holds the step lock, one entry under its project's key
 //! with the OS's login-start facility ([`rigger::login_start`]), which runs its binary as
 //! `rigger run --at-login <root>` at the user's next login ([`relaunch_at_login`]). A driver the
 //! machine's end killed (a power loss, a reboot, a forced end) leaves its record and the entry,
-//! and that login relaunches the run through the one relaunch entry; a driver parked on an
-//! operator hold leaves both for `rigger release`. Without the flag nothing is registered. The
+//! and that login relaunches the run through the one relaunch entry; a driver that ends under a
+//! manual hold leaves both for `rigger release`. Without the flag nothing is registered. The
 //! entry's reapers are its driver as it ends, a login that finds no relaunch owed, and the sweep
 //! of every entry whose program is gone ([`sweep`]) that each flagged launch and `rigger setup`
 //! run.
@@ -251,9 +253,9 @@ impl KeptRecord {
         }
     }
 
-    /// Leave this driver's record in the lock as it ends, for `rigger release` to relaunch: the
-    /// driver parked on an operator hold, a stop on purpose, so the record carries no relaunch it
-    /// was started by.
+    /// Leave this driver's record in the lock as it ends, for `rigger release` to relaunch: its run
+    /// stands on a manual hold, a stop on purpose, so the record carries no relaunch it was started
+    /// by.
     pub(super) fn leave_for_release(&self) {
         let parked = self
             .lock

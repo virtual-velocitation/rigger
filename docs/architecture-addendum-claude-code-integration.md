@@ -210,7 +210,7 @@ who starts a daemon other sessions share, and when, is the handbook's rule
 
 ### 5.1 Classes and dispositions
 
-The classes are Claude Code's own error categories; rigger adds three causes it observes
+The classes are Claude Code's own error categories; rigger adds four causes it observes
 itself.
 
 | Category | Disposition | Released when |
@@ -224,6 +224,7 @@ itself.
 | three consecutive FAULTs across the run, a REJECTED close counting toward none | HOLD `api-unstable` | a canary turn succeeds |
 | a conductor fault: any error but a park that ends the run's drive, a halt, a REJECTED spawn and a step git refused over a unit's work included | HOLD `conductor-fault` for the orchestrator, the session that launched the run and watches it, the fault its detail; for a person when the same fault holds again after a release, or lands on a hold that needs a person | `rigger release`, by the orchestrator once it fixed the cause, else by a person |
 | a unit's checkpoint commit or the merge of the run branch into its worktree refused after its session ended | the attempt that step ended charged to the unit (`UnitFailed`, cause `git-refused`, the refusal its evidence) and its worktree kept; HOLD `conductor-fault` for the orchestrator, the fault naming the unit's attempt and the action saying the release retries the unit; each attempt's refusal is its own fault, so the unit's retry bound, not a recurrence, decides when the unit escalates; a unit a question holds waits for it with no HOLD, its work kept aside | `rigger release`, which launches the unit's next attempt, the refusal in its prompt |
+| nothing is left of the run but units that wait for an answer | HOLD `waiting-for-answers` for the orchestrator, naming each open question with the units it holds and each unit handed back for another reason; no fault, so held again after a release it is the orchestrator's still; a hold only a release ends keeps its own cause, and none is added | `rigger release`; the run itself, once it is going and sets an answered unit going |
 | host suspended, supervisor absent | an implicit hold interval (5.3) | the supervisor is alive |
 | operator | `rigger hold --reason <text>` | `rigger release` |
 
@@ -232,10 +233,11 @@ itself.
 ```
              first hold-class category | session death by a wait-class | 3 FAULTs | rigger hold
                                               | a conductor fault, a REJECTED spawn included
+                                              | nothing left but units that wait for an answer
   RUNNING ----------------------------------------------------------------------------> HELD
      ^                RunHeld {cause, detail, action, needs_person, by, model}           |
      |                                                                                   |
-     +------ RunReleased {by: host | probe | operator, held_for_s} <-- probe ladder -----+
+     +-- RunReleased {by: host | probe | operator | conductor, held_for_s} <-- probe ----+
 
   HELD:  no launch is requested
          live sessions are left alone: each finishes, or ends by itself
@@ -287,7 +289,7 @@ that cannot resume gets a fresh launch of the same spawn. Neither charges an att
   statusline health word is `held`; the dash health strip shows it.
 - `rigger watch` prints a line for every open hold no probe ends: `hold for the
   orchestrator`, a conductor fault or a missing model the launching session fixes at its
-  root and releases,
+  root and releases, or a run left waiting for answers it has answered and releases,
   or `hold for a person`.
 - Attention gains two crossings, `held` and `released`; the plugin monitor delivers each
   to the operator's session within seconds.

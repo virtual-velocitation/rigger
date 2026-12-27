@@ -293,8 +293,10 @@ pub struct Hold {
     /// When the hold started: the valid time of its first `RunHeld` in log order.
     pub since: SystemTime,
     /// Whether only `rigger release` ends this hold: any of its `RunHeld` events is by the
-    /// operator, or by the conductor on a fault of its own that ended the run's drive. No probe
-    /// releases it, no sighting moves it and no checking verb relaunches its run.
+    /// operator, or by the conductor, on a fault of its own that ended the run's drive or once
+    /// nothing was left of the run but waiting, a hold the run ends itself too once it is going and
+    /// goes on with an answer. No probe releases it, no sighting moves it and no checking verb
+    /// relaunches its run.
     pub manual: bool,
     /// Its latest `RunHeld`, whose cause is the hold's cause.
     pub latest: RunHeld,

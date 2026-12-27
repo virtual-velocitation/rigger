@@ -712,7 +712,7 @@ mod tests {
 
     /// WHAT A PERSON SEES: the HELD line names how long the run has been held, its cause and its
     /// action, and says the run resumes by itself only while the latest supervisor beat is no
-    /// older than 90 s and the hold is neither an operator hold nor a `model_not_found` hold;
+    /// older than 90 s and the hold is neither a manual hold nor a `model_not_found` hold;
     /// every other hold reads that `rigger release` ends it.
     #[test]
     fn held_line_says_the_run_resumes_by_itself_only_for_a_probed_hold_under_a_fresh_beat() {
