@@ -9090,6 +9090,150 @@ fn a_run_left_waiting_holds_itself_after_its_operators_release_and_the_same_way_
     );
 }
 
+/// The project and the fake host's arms of a run whose `solo` fails its one attempt while the operator
+/// claims that the question q-x holds `after`, which needs `solo` and so never starts: resumed,
+/// `solo` lands, and `after` builds once it may.
+#[cfg(unix)]
+fn a_claim_on_a_piece_that_cannot_start() -> (tempfile::TempDir, String) {
+    let project = reviewed_solo_project(1, "test ! -e broken.txt");
+    add_beside_solo(project.path(), "after", "needs: [solo]");
+    let breaks = format!(
+        "echo broken > broken.txt; echo '{}'",
+        common::cli::handed_over("done")
+    );
+    let arms = [
+        operator_claims_arm("solo/implementer#0", "after", &breaks),
+        builder_arm(
+            "solo/implementer#1",
+            "rm -f broken.txt; echo fixed > work.rs",
+        ),
+        reviewed_arms(1, r#"{"verdict":"approve"}"#),
+        builder_arm("after/implementer#*", "echo after > after.rs"),
+    ];
+    (project, solo_arms(&arms.concat()))
+}
+
+/// WHAT LANDS AS A RUN HOLDS ITSELF NEVER LEAVES IT WITH NOTHING TO BRING IT BACK (spec 202): given a
+/// run left with nothing but a waiting piece that cannot start, when its question is answered, or its
+/// hold released, right behind the hold and before its driver has ended, then the driver ends saying
+/// what the run is held for and leaves its record, after it drove the released run again and that run
+/// held itself again; and `rigger release` relaunches the run.
+#[cfg(unix)]
+#[test]
+fn a_run_answered_or_released_as_it_holds_itself_ends_held_and_a_release_relaunches_it() {
+    use common::fixtures::{answering, released_event, waiting_hold, ANSWER_ID, QUESTION_ID};
+    use rigger::run::{HOLD_BY_OPERATOR, TYPE_RUN_HELD, TYPE_RUN_RELEASED};
+    let answer = answering(ANSWER_ID, QUESTION_ID, "go on").to_string();
+    let release = released_event(HOLD_BY_OPERATOR, 0);
+    let release = String::from_utf8(release.data).unwrap();
+    // (the case, the record that lands, how many holds the run takes, who ended one)
+    let cases = [
+        ("answered", "DecisionMade", answer, 1, vec![]),
+        (
+            "released",
+            TYPE_RUN_RELEASED,
+            release,
+            2,
+            vec![HOLD_BY_OPERATOR],
+        ),
+    ];
+    for (case, type_, data, taken, released_by) in cases {
+        let (project, arms) = a_claim_on_a_piece_that_cannot_start();
+        let root = project.path();
+        // Another process's record, landing in the store right behind the run's first hold.
+        rusqlite::Connection::open(common::cli::rigger_file(root, "events.db"))
+            .unwrap()
+            .execute_batch(&format!(
+                "CREATE TRIGGER lands_behind AFTER INSERT ON events
+                 WHEN NEW.type = '{TYPE_RUN_HELD}'
+                     AND NOT EXISTS (SELECT 1 FROM events WHERE id = 'lands-behind')
+                 BEGIN
+                     INSERT INTO events
+                         (stream, type, id, data, meta, valid_from, recorded_at, revision)
+                     VALUES (NEW.stream, '{type_}', 'lands-behind', CAST('{data}' AS BLOB), '{{}}',
+                         NEW.valid_from, NEW.recorded_at, NEW.revision + 1);
+                 END;"
+            ))
+            .unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let (out, err, ok, _fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
+        let hold = waiting_hold(
+            "q-x (holds after)",
+            "; handed back for another reason: solo",
+        );
+        let shown = format!("waiting-for-answers - {}", hold.action);
+        let ran = (ok, how_the_run_ended(&out).join("\n"), err);
+        let holds = vec![hold; taken];
+        let record = ends_held_for(root, ran, "the orchestrator", &shown, &holds);
+        assert_eq!(run_releases(root), released_by, "{case}");
+        let released = invoke_over_record(root, &record, &["release"], &[]);
+        assert_eq!(
+            released.relaunches,
+            [relaunch_line(&record)],
+            "{case}: {}",
+            released.err
+        );
+    }
+}
+
+/// A RUN WHOSE QUESTIONS ARE ALL ANSWERED ENDS THE HOLD IT TOOK FOR THEM (spec 202): given a run that
+/// ended held for the question q-x on a piece that cannot start, since the `solo` it needs is out of
+/// attempts, when the operator answers q-x and starts the run by hand, then the run is held no more
+/// and neither `rigger status` nor `rigger watch` asks for q-x; and once `rigger resume-unit` gives
+/// `solo` an attempt, whether before that start or after it, the next `rigger run`, which it names,
+/// builds `solo` and then the piece that needs it.
+#[cfg(unix)]
+#[test]
+fn a_run_started_after_its_last_answer_ends_its_hold_though_no_piece_can_go_on() {
+    use common::cli::{driver_record, emit_decision};
+    use common::fixtures::{answering, ANSWER_ID, QUESTION_ID};
+    for resumed_first in [false, true] {
+        let (project, arms) = a_claim_on_a_piece_that_cannot_start();
+        let root = project.path();
+        // `rigger run`: how it ended, its stderr.
+        let runs = || {
+            let scratch = tempfile::tempdir().unwrap();
+            let (out, err, _, _fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
+            (how_the_run_ended(&out).join("\n"), err)
+        };
+        let resumes = || {
+            let resumed = run_rigger_ok(root, &["resume-unit", "solo"]);
+            assert_eq!(
+                resumed.matches("the next `rigger run`").count(),
+                1,
+                "{resumed}"
+            );
+        };
+        runs();
+        assert!(hold_is_open(root), "premise: the run ends held");
+        emit_decision(root, &answering(ANSWER_ID, QUESTION_ID, "go on"));
+        if resumed_first {
+            resumes();
+        } else {
+            let (ended, err) = runs();
+            assert_eq!(ended, "incomplete: not every unit integrated", "{err}");
+            assert_eq!(
+                (hold_is_open(root), driver_record(root)),
+                (false, String::new()),
+                "{err}"
+            );
+            for args in [&["status"][..], &["watch", "--once"]] {
+                let shown = run_rigger_ok(root, args);
+                let asks = ["waiting-for-answers", "q-x"].map(|text| shown.matches(text).count());
+                assert_eq!(asks, [0, 0], "rigger {args:?}: {shown}");
+            }
+            resumes();
+        }
+        let (ended, err) = runs();
+        assert_eq!(ended, "done: every unit integrated", "{err}");
+        assert_eq!(
+            (run_holds(root).len(), run_releases(root)),
+            (1, vec![rigger::run::HOLD_BY_CONDUCTOR.to_string()]),
+            "resumed first: {resumed_first}: the run ends its hold itself; {err}"
+        );
+    }
+}
+
 /// The marks `root`'s run holds of a piece that went on with its answer, oldest first.
 #[cfg(unix)]
 fn answered_marks(root: &Path) -> Vec<serde_json::Value> {
@@ -9478,7 +9622,7 @@ fn what_an_outage_cut_off_on_a_held_piece_finishes_before_the_piece_waits() {
         (
             "its review",
             [
-                operator_claims_arm("solo/lens:lens#0", "echo reviewed") + lens_rerun,
+                operator_claims_arm("solo/lens:lens#0", "solo", "echo reviewed") + lens_rerun,
                 shown_arm("solo/adjudicator#0~retry3", r#"{"verdict":"approve"}"#),
             ],
             vec![
@@ -9567,7 +9711,7 @@ fn what_an_interrupted_run_had_under_way_on_a_held_piece_finishes_when_it_goes_o
         ),
         (
             "its review",
-            operator_claims_arm("solo/lens:lens#0", waits),
+            operator_claims_arm("solo/lens:lens#0", "solo", waits),
             None,
             review.concat(),
             [
@@ -9578,7 +9722,7 @@ fn what_an_interrupted_run_had_under_way_on_a_held_piece_finishes_when_it_goes_o
         ),
         (
             "an agent resolving a conflict in its landing",
-            resolving(operator_claims_arm(RESOLVER, waits)),
+            resolving(operator_claims_arm(RESOLVER, "solo", waits)),
             None,
             resolves.clone(),
             to_the_resolver.clone(),
@@ -9809,7 +9953,7 @@ fn a_claimed_piece_a_group_builds_waits_with_each_lanes_work_kept() {
             "it is claimed during the first lane's review, which approves",
             [
                 second.clone(),
-                operator_claims_arm("solo/lens:lens#0", "echo reviewed"),
+                operator_claims_arm("solo/lens:lens#0", "solo", "echo reviewed"),
                 approves.clone(),
             ]
             .concat(),
@@ -9916,7 +10060,11 @@ fn an_answer_brings_back_the_lanes_still_in_the_running_each_from_its_own_work()
             "solo/implementer#1",
             &format!("echo \"{LANE_1}\" > work.rs"),
         ),
-        operator_claims_arm("solo/lens:lens#1", &format!("{answers}; echo reviewed")),
+        operator_claims_arm(
+            "solo/lens:lens#1",
+            "solo",
+            &format!("{answers}; echo reviewed"),
+        ),
         shown_arm("solo/adjudicator#1", approve),
         builder_arm("solo/implementer#3", finds),
         "    solo/lens:lens#3) echo reviewed ;;\n".to_string(),
@@ -9987,8 +10135,11 @@ fn a_group_an_answer_sets_going_is_judged_as_before_and_costs_nothing_whatever_i
     let answers = operator_answers(ANSWER_ID, "keep the rows");
     let held_review = |attempt: u32, verdict: &str| {
         let spawn = |role: &str| format!("solo/{role}#{attempt}");
-        operator_claims_arm(&spawn("lens:lens"), &format!("{answers}; echo reviewed"))
-            + &shown_arm(&spawn("adjudicator"), verdict)
+        operator_claims_arm(
+            &spawn("lens:lens"),
+            "solo",
+            &format!("{answers}; echo reviewed"),
+        ) + &shown_arm(&spawn("adjudicator"), verdict)
     };
     let builds =
         |attempt: u32, acts: &str| builder_arm(&format!("solo/implementer#{attempt}"), acts);
@@ -10299,10 +10450,10 @@ fn a_held_piece_whose_tree_git_refuses_is_charged_once_and_waits_with_that_tree_
 }
 
 /// The arm of [`drive_a_reviewed_solo_unit`] for the spawn `spawn` in which the operator claims that
-/// the question holds `solo`, what `rigger emit` answers kept as `told`, then runs `then`: a
+/// the question holds `piece`, what `rigger emit` answers kept as `told`, then runs `then`: a
 /// reviewer's own claim waits for the verdict, and the operator's holds the piece at once.
 #[cfg(unix)]
-fn operator_claims_arm(spawn: &str, then: &str) -> String {
+fn operator_claims_arm(spawn: &str, piece: &str, then: &str) -> String {
     use common::fixtures::{a_harm, claiming, on_piece, QUESTION_ID};
     format!(
         r#"    {spawn})
@@ -10310,7 +10461,7 @@ fn operator_claims_arm(spawn: &str, then: &str) -> String {
         {then} ;;
 "#,
         bin = common::rigger_bin().display(),
-        claim = claiming("c-up", QUESTION_ID, on_piece(a_harm(), "solo")),
+        claim = claiming("c-up", QUESTION_ID, on_piece(a_harm(), piece)),
     )
 }
 

@@ -22166,19 +22166,25 @@ fn a_run_with_nothing_left_but_waiting_holds_itself_for_its_questions() {
     }
 }
 
-/// A RUN WITH MORE THAN WAITING LEFT TAKES NO HOLD (spec 202): while a question holds one piece, the
-/// run ends unheld when another is still at work where the drive stops, or waits for a person's
-/// approval, since either goes on by its own way.
+/// A RUN HOLDS ITSELF FOR ITS QUESTIONS UNLESS A PIECE IS STILL AT WORK (spec 202): while a question
+/// holds one piece, the run ends unheld when another is at work where the drive stops, since that one
+/// goes on yet, and held when its workflow pauses the other for manual review, which the run pauses
+/// again however often it is driven.
 #[test]
-fn a_run_with_a_piece_still_to_go_on_takes_no_hold_for_its_questions() {
-    use crate::test_support::holds_in;
+fn a_run_with_a_waiting_piece_holds_itself_beside_a_paused_one_and_not_beside_one_at_work() {
+    use crate::test_support::{holds_in, waiting_hold};
     let builder = |unit: &str| spawn_id(unit, ROLE_IMPLEMENTER, 0);
-    // (the case, the autonomy of `o`, the spawns still at work)
+    // (the case, the autonomy of `o`, the spawns still at work, the holds taken)
     let rows = [
-        ("another is at work", "", vec![builder("o")]),
-        ("another waits for approval", "manual", vec![]),
+        ("another is at work", "", vec![builder("o")], vec![]),
+        (
+            "another is paused",
+            "manual",
+            vec![],
+            vec![waiting_hold("q-x (holds implement)", "")],
+        ),
     ];
-    for (name, autonomy, at_work) in rows {
+    for (name, autonomy, at_work, holds) in rows {
         let mut cfg = per_unit_panel_cfg(None);
         let other = Stage {
             name: "o".into(),
@@ -22196,9 +22202,9 @@ fn a_run_with_a_piece_still_to_go_on_takes_no_hold_for_its_questions() {
         assert_eq!(
             ["implement", "o"].map(|unit| rs.units[unit].status),
             [ledger::Status::Escalated, ledger::Status::Grounding],
-            "{name}: one piece is handed back for the question, and the other goes on yet"
+            "{name}: one piece is handed back for the question, and the other has not landed"
         );
-        assert_eq!(holds_in(&run_log(&store)), [], "{name}");
+        assert_eq!(holds_in(&run_log(&store)), holds, "{name}");
     }
 }
 
