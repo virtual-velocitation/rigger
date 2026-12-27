@@ -15219,8 +15219,17 @@ fn a_compensated_group(store: &Store, repo: &str) -> String {
 /// The contradiction a later unit's review names when it condemns `s`'s integrated change.
 const CONTRADICTION: &str = "s's integrated change contradicts the later unit";
 
-/// `s` integrating at a fresh commit of `repo`, and a later unit's review then queueing a
-/// compensation naming `s` for [`CONTRADICTION`].
+/// A later unit's review queueing a compensation naming `s` for [`CONTRADICTION`].
+fn s_condemned() -> Event {
+    Event::new(
+        ledger::TYPE_UNIT_STATUS,
+        serde_json::to_vec(&json!({"id": "s", "status": STATUS_COMPENSATION_QUEUED})).unwrap(),
+    )
+    .with_meta(META_COMPENSATE_TARGET, "s")
+    .with_meta(META_CONTRADICTION, CONTRADICTION)
+}
+
+/// `s` integrating at a fresh commit of `repo`, and then [`s_condemned`].
 fn s_integrated_then_condemned(repo: &str) -> [Event; 2] {
     std::fs::write(Path::new(repo).join("s.rs"), "fn s_condemned() {}\n").unwrap();
     for args in [
@@ -15235,12 +15244,7 @@ fn s_integrated_then_condemned(repo: &str) -> [Event; 2] {
             ledger::TYPE_UNIT_INTEGRATED,
             serde_json::to_vec(&json!({"id": "s", "commit": commit_c})).unwrap(),
         ),
-        Event::new(
-            ledger::TYPE_UNIT_STATUS,
-            serde_json::to_vec(&json!({"id": "s", "status": STATUS_COMPENSATION_QUEUED})).unwrap(),
-        )
-        .with_meta(META_COMPENSATE_TARGET, "s")
-        .with_meta(META_CONTRADICTION, CONTRADICTION),
+        s_condemned(),
     ]
 }
 
@@ -23457,6 +23461,937 @@ fn what_a_stopped_run_had_under_way_on_a_claimed_group_finishes_when_it_goes_on(
             &events,
             &expected,
         );
+    }
+}
+
+/// What each spawn found as it started, by its id: the `lane*.rs` files its tree held, in order,
+/// and the prompt it was given.
+type Turns = Mutex<BTreeMap<String, (Vec<String>, String)>>;
+
+/// A driver over `inner` that records each turn on `store` as a host does, its request as it starts
+/// and its result as it ends, one the log says ended answered from it, and keeps what each turn it
+/// starts `began` with.
+struct RecordsTurns<'a> {
+    inner: &'a Stub,
+    store: &'a dyn EventStore,
+    began: &'a Turns,
+}
+impl AgentDriver for RecordsTurns<'_> {
+    fn spawn(
+        &self,
+        a: &AgentDef,
+        prompt: &str,
+        opts: &SpawnOpts,
+        emit: &dyn Fn(&str, Value) -> Result<(), Error>,
+    ) -> Result<AgentResult, Error> {
+        let log = run_log(self.store);
+        if let Some(result) = spawn::ended_by(&log, &opts.id).unwrap() {
+            return match result.is_error() {
+                true => Err(Error(result.error)),
+                false => Ok(AgentResult {
+                    output: result.output,
+                    ..Default::default()
+                }),
+            };
+        }
+        if spawn::recorded_request_lenient(&log, &opts.id).is_none() {
+            let request = spawn_request(a, prompt, opts);
+            crate::spawn_store::park_in_run(self.store, &request, &opts.run_id, "").unwrap();
+        }
+        let began = (lane_files(&opts.dir, ""), prompt.to_string());
+        self.began.lock().unwrap().insert(opts.id.clone(), began);
+        let ran = self.inner.spawn(a, prompt, opts, emit);
+        let result = match &ran {
+            Ok(result) => spawn::SpawnResult::ok(&opts.id, &result.output),
+            Err(e) if is_parked(e) => return ran,
+            Err(e) => spawn::SpawnResult::failed(&opts.id, &e.0),
+        };
+        crate::spawn_store::record_result(self.store, &result).unwrap();
+        ran
+    }
+}
+
+/// The `lane*.rs` files of the tree at `dir`, or of its revision `at` where that names one, in
+/// order.
+fn lane_files(dir: &str, at: &str) -> Vec<String> {
+    let listed = match at {
+        "" => git_out(dir, &["ls-files", "--cached", "--others", "lane*.rs"]),
+        at => git_out(dir, &["ls-tree", "--name-only", at]),
+    };
+    let lanes = listed.lines().filter(|path| path.starts_with("lane"));
+    lanes.map(String::from).collect()
+}
+
+/// A person claims that a question holds the piece `s`, and answers it at once: the `n`th to.
+fn held_and_answered(n: usize) -> Vec<Value> {
+    use crate::test_support::{a_harm, a_question, answering, claiming, on_piece, raising};
+    let question = format!("q-{n}");
+    vec![
+        raising(&question, "wait?", &a_question()),
+        claiming(&format!("c-{n}"), &question, on_piece(a_harm(), "s")),
+        answering(&format!("a-{n}"), &question, "wait"),
+    ]
+}
+
+/// The [`group_cfg`] piece built by a group of three lanes, its one check red, and saying so, on a
+/// tree that holds `broken.rs`, or `theirs.rs` beside the work of a lane that `breaks` with it.
+fn three_lanes_cfg(author: bool, breaks: &str) -> Config {
+    let mut cfg = group_cfg(author, "merge");
+    let stage = cfg.workflow.stages.get_mut("s").unwrap();
+    stage.speculation_width = 3;
+    stage.coverage = "the lanes build it".into();
+    let check = format!(
+        "if test -e broken.rs || {{ test -e theirs.rs && test -e {breaks}; }}; \
+         then echo RED; exit 1; fi"
+    );
+    cfg.workflow.gates.insert("ok".into(), gate_def(&check));
+    cfg
+}
+
+/// A panel that approves the work of three lanes, each of whose builders writes the one file
+/// `lane<n>.rs`.
+fn three_lanes_stub() -> Stub {
+    let mut driver = approving_panel_stub(&["lens"]);
+    driver.write_files_by_spawn_id = (0..3)
+        .map(|lane| {
+            let file = format!("lane{lane}.rs");
+            (spawn_id("s", ROLE_IMPLEMENTER, lane), vec![file])
+        })
+        .collect();
+    driver
+}
+
+/// Run `cfg` over `store` in the repo at `repo`, each turn `driver` starts recorded on `store` and
+/// in `began` ([`RecordsTurns`]). Returns the piece `s` as that left it.
+fn run_recording_turns(
+    cfg: &Config,
+    store: &dyn EventStore,
+    repo: &str,
+    driver: &Stub,
+    began: &Turns,
+) -> ledger::Unit {
+    let turns = RecordsTurns {
+        inner: driver,
+        store,
+        began,
+    };
+    let deps = Deps {
+        driver: &turns,
+        run_branch: branch_of(repo),
+        repo: repo.into(),
+        ..stub_deps(store, driver, Vec::new())
+    };
+    run_isolated(cfg, &deps).unwrap().units["s"].clone()
+}
+
+/// A GROUP COMES BACK AS IT STOOD (spec 202): once every question that held it has an answer, each
+/// lane still in the running goes on from its own work, judged in the order it was before, and a
+/// lane whose checks failed, which its review rejected, whose builder crashed or which failed to
+/// land does not; a claim puts none out, nor does a landing one stopped, nor git refusing a lane's
+/// work, which comes back from where it was kept. When no lane is left in the running the whole
+/// group goes, each lane from its own work, and from a fresh tree where that was gone before the
+/// piece waited. All of them together are the one attempt the answer gave, which costs nothing
+/// whatever they lose; when every lane that came back loses, the piece is handed back as a group
+/// that lost is. Nothing any lane left stays once the group is over.
+#[test]
+fn a_group_goes_on_with_the_lanes_still_in_the_running_as_one_attempt_that_costs_nothing() {
+    use Behind::{HandedBack, Key, Requested};
+    let builders = |at: &[u32]| -> Vec<String> {
+        let built = at.iter().map(|at| spawn_id("s", ROLE_IMPLEMENTER, *at));
+        built.collect()
+    };
+    let judge = |at: u32| spawn_id("s", ROLE_ADJUDICATOR, at);
+    let reviews = |at: &[u32]| -> Vec<String> {
+        let review = |at: &u32| [spawn_id("s", &lens_role("lens"), *at), judge(*at)];
+        at.iter().flat_map(review).collect()
+    };
+    const LANES: [&str; 3] = ["lane0.rs", "lane1.rs", "lane2.rs"];
+    struct Row {
+        name: &'static str,
+        /// How the lanes differ from three that each build a file of their own and are approved,
+        /// and the attempts whose review rejects.
+        lanes: fn(&mut Stub),
+        rejects: &'static [u32],
+        /// Behind what the run branch gains `theirs.rs`, on which `lane0.rs` breaks when merged.
+        gains: Option<&'static str>,
+        /// Behind what a question holds the piece, answered at once.
+        holds: Vec<Behind>,
+        /// Every agent started, in order, and the number of each attempt an answer gave.
+        spawned: Vec<String>,
+        answered: &'static [u64],
+        /// What each builder an answer set going finds of the lanes' work, by its attempt.
+        finds: Vec<(u32, &'static [&'static str])>,
+        /// What the piece comes to: its status, the attempts counted, and the lane that landed.
+        status: (ledger::Status, u32),
+        lands: &'static [&'static str],
+        /// How many lanes each loss that read the piece as out of attempts says it had.
+        spent: &'static [u32],
+    }
+    let landed = (ledger::Status::Integrated, 0);
+    let rows = [
+        Row {
+            name: "held as lane 0 is built: no other had started, and none is out",
+            lanes: |driver| {
+                let files = &mut driver.write_files_by_spawn_id;
+                files.retain(|id, _| *id == spawn_id("s", ROLE_IMPLEMENTER, 0));
+            },
+            rejects: &[],
+            gains: None,
+            holds: vec![Requested("s/implementer#0")],
+            spawned: [builders(&[0, 1, 2, 3]), reviews(&[1])].concat(),
+            answered: &[1],
+            finds: vec![(1, &LANES[..1]), (2, &[]), (3, &[])],
+            status: landed,
+            lands: &LANES[..1],
+            spent: &[],
+        },
+        Row {
+            name: "lane 0's checks are red, held as lane 1's run",
+            lanes: |driver| breaks_the_tree(driver, 0),
+            rejects: &[],
+            gains: None,
+            holds: vec![Key("s/checks-start#1")],
+            spawned: [builders(&[0, 1, 2, 4, 5]), reviews(&[4])].concat(),
+            answered: &[3],
+            finds: vec![(4, &LANES[1..2]), (5, &LANES[2..])],
+            status: landed,
+            lands: &LANES[1..2],
+            spent: &[],
+        },
+        Row {
+            name: "lane 0 is rejected, held in lane 1's review, which approves",
+            lanes: |_| {},
+            rejects: &[0],
+            gains: None,
+            holds: vec![Requested("s/lens:lens#1")],
+            spawned: [
+                builders(&[0, 1, 2]),
+                reviews(&[0, 1]),
+                builders(&[4, 5]),
+                reviews(&[4]),
+            ]
+            .concat(),
+            answered: &[3],
+            finds: vec![(4, &LANES[1..2]), (5, &LANES[2..])],
+            status: landed,
+            lands: &LANES[1..2],
+            spent: &[],
+        },
+        Row {
+            name: "lane 0 crashed, held in lane 1's review, which rejects it",
+            lanes: |driver| _ = driver.fail_spawn_ids.insert("s/implementer#0".into()),
+            rejects: &[1],
+            gains: None,
+            holds: vec![Requested("s/lens:lens#1")],
+            spawned: [
+                builders(&[0, 1, 2]),
+                reviews(&[1]),
+                builders(&[5]),
+                reviews(&[5]),
+            ]
+            .concat(),
+            answered: &[3],
+            finds: vec![(5, &LANES[2..])],
+            status: landed,
+            lands: &LANES[2..],
+            spent: &[],
+        },
+        Row {
+            name: "lane 0 failed to land, held as lane 1's checks run",
+            lanes: |_| {},
+            rejects: &[],
+            gains: Some("s/door-checks-start#0"),
+            holds: vec![Key("s/checks-start#1")],
+            spawned: [
+                builders(&[0, 1, 2]),
+                reviews(&[0]),
+                builders(&[4, 5]),
+                reviews(&[4]),
+            ]
+            .concat(),
+            answered: &[3],
+            finds: vec![(4, &LANES[1..2]), (5, &LANES[2..])],
+            status: landed,
+            lands: &LANES[1..2],
+            spent: &[],
+        },
+        Row {
+            name: "lane 0 is approved, held as its last checks run",
+            lanes: |_| {},
+            rejects: &[],
+            gains: None,
+            holds: vec![Key("s/door-checks-start#0")],
+            spawned: [
+                builders(&[0, 1, 2]),
+                reviews(&[0]),
+                builders(&[3, 4, 5]),
+                reviews(&[3]),
+            ]
+            .concat(),
+            answered: &[3],
+            finds: vec![(3, &LANES[..1]), (4, &LANES[1..2]), (5, &LANES[2..])],
+            status: landed,
+            lands: &LANES[..1],
+            spent: &[],
+        },
+        Row {
+            name: "git refused lane 0's work, held as lane 2 is built",
+            lanes: |driver| refuse_checkpoint(driver, 0),
+            rejects: &[],
+            gains: None,
+            holds: vec![Requested("s/implementer#2")],
+            spawned: [builders(&[0, 1, 2, 3, 4, 5]), reviews(&[3])].concat(),
+            answered: &[3],
+            finds: vec![(3, &LANES[..1]), (4, &LANES[1..2]), (5, &LANES[2..])],
+            status: landed,
+            lands: &LANES[..1],
+            spent: &[],
+        },
+        Row {
+            name: "no lane is left, held in the last one's review: the whole group goes",
+            lanes: |driver| breaks_the_tree(driver, 0),
+            rejects: &[1, 2],
+            gains: None,
+            holds: vec![Requested("s/lens:lens#2")],
+            spawned: [
+                builders(&[0, 1, 2]),
+                reviews(&[1, 2]),
+                builders(&[4, 5, 6]),
+                reviews(&[5]),
+            ]
+            .concat(),
+            answered: &[4],
+            finds: vec![(4, &LANES[..1]), (5, &LANES[1..2]), (6, &LANES[2..])],
+            status: (ledger::Status::Integrated, 3),
+            lands: &LANES[1..2],
+            spent: &[],
+        },
+        Row {
+            name: "no lane was left, and none is after the answer",
+            lanes: |driver| breaks_the_tree(driver, 0),
+            rejects: &[1, 2, 5, 6],
+            gains: None,
+            holds: vec![Requested("s/lens:lens#2")],
+            spawned: [
+                builders(&[0, 1, 2]),
+                reviews(&[1, 2]),
+                builders(&[4, 5, 6]),
+                reviews(&[5, 6]),
+            ]
+            .concat(),
+            answered: &[4],
+            finds: vec![(4, &LANES[..1]), (5, &LANES[1..2]), (6, &LANES[2..])],
+            status: (ledger::Status::Escalated, 3),
+            lands: &[],
+            spent: &[3],
+        },
+        Row {
+            name: "the lanes that came back are lost, and it still has the attempts it had",
+            lanes: |driver| breaks_the_tree(driver, 0),
+            rejects: &[4, 5],
+            gains: None,
+            holds: vec![Key("s/checks-start#1")],
+            spawned: [builders(&[0, 1, 2, 4, 5]), reviews(&[4, 5])].concat(),
+            answered: &[3],
+            finds: vec![(4, &LANES[1..2]), (5, &LANES[2..])],
+            status: (ledger::Status::Escalated, 0),
+            lands: &[],
+            spent: &[2],
+        },
+        Row {
+            name: "a lane that came back fails to land, and the next lands",
+            lanes: |_| {},
+            rejects: &[],
+            gains: Some("s/door-checks-start#3"),
+            holds: vec![Key("s/checks-start#0")],
+            spawned: [builders(&[0, 1, 2, 3, 4, 5]), reviews(&[3, 4])].concat(),
+            answered: &[3],
+            finds: vec![(3, &LANES[..1]), (4, &LANES[1..2]), (5, &LANES[2..])],
+            status: landed,
+            lands: &LANES[1..2],
+            spent: &[],
+        },
+        Row {
+            name: "it was out of attempts before the claim: its lanes' work was gone",
+            lanes: |driver| {
+                breaks_the_tree(driver, 0);
+                let files = &mut driver.write_files_by_spawn_id;
+                let builder = spawn_id("s", ROLE_IMPLEMENTER, 4);
+                files.insert(builder, vec!["lane0.rs".into()]);
+            },
+            rejects: &[1, 2],
+            gains: None,
+            holds: vec![HandedBack("s")],
+            spawned: [
+                builders(&[0, 1, 2]),
+                reviews(&[1, 2]),
+                builders(&[4, 5, 6]),
+                reviews(&[4]),
+            ]
+            .concat(),
+            answered: &[4],
+            finds: vec![(4, &[]), (5, &[]), (6, &[])],
+            status: (ledger::Status::Integrated, 3),
+            lands: &LANES[..1],
+            spent: &[3],
+        },
+        Row {
+            name: "it was out of attempts before the claim, and git had refused lane 1's work",
+            lanes: |driver| {
+                breaks_the_tree(driver, 0);
+                refuse_checkpoint(driver, 1);
+            },
+            rejects: &[2],
+            gains: None,
+            holds: vec![HandedBack("s")],
+            spawned: [
+                builders(&[0, 1, 2]),
+                reviews(&[2]),
+                builders(&[5]),
+                reviews(&[5]),
+            ]
+            .concat(),
+            answered: &[4],
+            finds: vec![(5, &LANES[1..2])],
+            status: (ledger::Status::Integrated, 3),
+            lands: &LANES[1..2],
+            spent: &[3],
+        },
+        Row {
+            name: "held again as lane 1's checks run: lane 0, out before, stays out",
+            lanes: |driver| breaks_the_tree(driver, 0),
+            rejects: &[],
+            gains: None,
+            holds: vec![Key("s/checks-start#1"), Key("s/checks-start#4")],
+            spawned: [builders(&[0, 1, 2, 4, 5, 7, 8]), reviews(&[7])].concat(),
+            answered: &[3, 6],
+            finds: vec![
+                (4, &LANES[1..2]),
+                (5, &LANES[2..]),
+                (7, &LANES[1..2]),
+                (8, &LANES[2..]),
+            ],
+            status: landed,
+            lands: &LANES[1..2],
+            spent: &[],
+        },
+        Row {
+            name: "held again as the last lane is lost: lane 0, out before, goes too",
+            lanes: |driver| breaks_the_tree(driver, 0),
+            rejects: &[4, 5],
+            gains: None,
+            holds: vec![Key("s/checks-start#1"), Requested("s/lens:lens#5")],
+            spawned: [
+                builders(&[0, 1, 2, 4, 5]),
+                reviews(&[4, 5]),
+                builders(&[7, 8, 9]),
+                reviews(&[8]),
+            ]
+            .concat(),
+            answered: &[3, 7],
+            finds: vec![
+                (4, &LANES[1..2]),
+                (5, &LANES[2..]),
+                (7, &LANES[..1]),
+                (8, &LANES[1..2]),
+                (9, &LANES[2..]),
+            ],
+            status: landed,
+            lands: &LANES[1..2],
+            spent: &[],
+        },
+    ];
+    for row in rows {
+        let name = row.name;
+        let repo = temp_git_project_with_commit();
+        let repo_path = repo.path().to_str().unwrap().to_string();
+        let mut driver = three_lanes_stub();
+        let rejects = row.rejects.iter().map(|at| (judge(*at), REJECT_FEATURE));
+        driver
+            .output_by_spawn_id
+            .extend(rejects.map(|(id, says)| (id, says.to_string())));
+        (row.lanes)(&mut driver);
+        let inner = Store::open(":memory:").unwrap();
+        let gaining = LandsBehind::behind(
+            &inner,
+            |event| (row.gains).is_some_and(|key| Key(key).picks(event)),
+            |_| commit_on_the_run_branch(&repo_path, &[("theirs.rs", "theirs\n")]),
+        );
+        let holds: Vec<(Behind, Vec<Value>)> = (row.holds.into_iter().enumerate())
+            .map(|(n, behind)| (behind, held_and_answered(n)))
+            .collect();
+        let began = Turns::default();
+        let cfg = three_lanes_cfg(false, "lane0.rs");
+        let mut ran = None;
+        acting(&gaining, &holds, &mut |store| {
+            ran = Some(run_recording_turns(
+                &cfg, store, &repo_path, &driver, &began,
+            ));
+        });
+        let events = run_log(&inner);
+        assert_eq!(
+            driver.spawn_ids(),
+            row.spawned,
+            "{name}: the agents started"
+        );
+        assert_eq!(
+            attempts_answered(&events, "s"),
+            row.answered,
+            "{name}: the attempts that followed an answer"
+        );
+        let began = began.into_inner().unwrap();
+        for (at, finds) in row.finds {
+            let (found, _) = &began[&spawn_id("s", ROLE_IMPLEMENTER, at)];
+            assert_eq!(
+                found, finds,
+                "{name}: what the builder of attempt {at} finds"
+            );
+        }
+        let piece = ran.expect("it ran");
+        assert_eq!((piece.status, piece.attempts), row.status, "{name}");
+        assert_eq!(
+            lane_files(&repo_path, &branch_of(&repo_path).unwrap()),
+            row.lands,
+            "{name}: what lands"
+        );
+        let lessons = lessons_of(&events);
+        let spent: Vec<&str> = (lessons.iter())
+            .map(|lesson| lesson.split(" failed their").next().unwrap())
+            .collect();
+        let says =
+            |lanes: &u32| format!("unit \"s\" escalated: all {lanes} speculation candidates");
+        assert_eq!(
+            spent,
+            row.spent.iter().map(says).collect::<Vec<_>>(),
+            "{name}: how it reads as out of attempts"
+        );
+        let branch = unit_branch("s");
+        let mut left = worktree::lane_branches(&repo_path, &branch).unwrap();
+        left.extend(branch_present(&repo_path, &branch).then_some(branch));
+        left.extend(kept_refs(&repo_path));
+        assert_eq!(
+            left,
+            Vec::<String>::new(),
+            "{name}: nothing of a lane stays"
+        );
+        assert_eq!(
+            git_out(&repo_path, &["worktree", "list"]).lines().count(),
+            1,
+            "{name}: no lane's tree is left"
+        );
+    }
+}
+
+/// EACH LANE THAT COMES BACK IS TOLD ITS OWN (spec 202): every agent of the attempt that follows an
+/// answer, the one resolving a conflict of its landing included, reads first the question and its
+/// answer, whether review had approved that lane's work, and what that lane had still to repair as
+/// the piece began to wait, whoever or whatever found it, and nothing another lane had.
+#[test]
+fn each_lane_that_comes_back_is_told_how_its_own_work_stood() {
+    use crate::test_support::told_line;
+    use rigger_domain::questions;
+    use Behind::Key;
+    let id = |role: &str, at: u32| spawn_id("s", role, at);
+    let builder = |at: u32| id(ROLE_IMPLEMENTER, at);
+    let git = |args: &[&str]| args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+    let checks = |found: &str| PriorFailure {
+        gate_evidence: vec![found.into()],
+        ..Default::default()
+    };
+    let rejected = PriorFailure {
+        review_reason: REJECT_FEATURE.into(),
+        required: vec![RequiredItem {
+            finding: "close the unscoped read".into(),
+            path: "feature.rs".into(),
+            correctness: true,
+            pattern: String::new(),
+        }],
+        ..Default::default()
+    };
+    let refused = PriorFailure {
+        refusal: "REFUSED".into(),
+        ..Default::default()
+    };
+    let conflict = "integrate conflict unresolved; still unmerged: lane0.rs";
+    struct Row {
+        name: &'static str,
+        /// What some spawns run in their tree, the lanes whose checks go red, and the attempts
+        /// whose review rejects.
+        runs: Vec<(String, Vec<Vec<String>>)>,
+        breaks: Vec<u32>,
+        rejects: Vec<u32>,
+        /// Behind what the run branch gains a file, and the file.
+        gains: (&'static str, &'static str),
+        holds: &'static str,
+        /// The attempt lane 0 comes back at, and how each lane stood: whether its work was
+        /// approved, and what it had to repair.
+        gives: u32,
+        stood: [(bool, PriorFailure); 3],
+        /// The agents of the lanes that came back, each with the attempt it is of.
+        told: Vec<(String, u32)>,
+    }
+    let lane = |at: u32, reviewed: bool| -> Vec<(String, u32)> {
+        let reviewers = [id(&lens_role("lens"), at), id(ROLE_ADJUDICATOR, at)];
+        ([builder(at), id(ROLE_SDET_AUTHOR, at)].into_iter())
+            .chain(reviewers.into_iter().filter(|_| reviewed))
+            .map(|agent| (agent, at))
+            .collect()
+    };
+    let resolver = spawn_retry_id("s", ROLE_IMPLEMENTER, 3, 1);
+    let rows = [
+        Row {
+            name: "no lane was left: a red check, a reject and a red merged tree",
+            runs: vec![
+                (
+                    builder(4),
+                    vec![git(&["rm", "-q", "--ignore-unmatch", "broken.rs"])],
+                ),
+                (
+                    builder(6),
+                    vec![git(&["rm", "-q", "--ignore-unmatch", "lane2.rs"])],
+                ),
+            ],
+            breaks: vec![0],
+            rejects: vec![1, 4, 5],
+            gains: ("s/door-checks-start#2", "theirs.rs"),
+            holds: "s/landing-start#2",
+            gives: 4,
+            stood: [
+                (false, checks("ok: FAIL\nRED")),
+                (false, rejected),
+                (true, checks("ok: FAIL\nRED")),
+            ],
+            told: [lane(4, true), lane(5, true), lane(6, true)].concat(),
+        },
+        Row {
+            name: "all were left: a landing stopped at a conflict, one not judged, one git refused",
+            runs: vec![
+                (builder(2), detach_head()),
+                (
+                    resolver.clone(),
+                    vec![git(&["add", "-A"]), git(&["commit", "-q", "-m", "resolve"])],
+                ),
+            ],
+            breaks: vec![],
+            rejects: vec![],
+            gains: ("s/door-checks-start#0", "lane0.rs"),
+            holds: "s/landing-start#0",
+            gives: 3,
+            stood: [
+                (true, checks(conflict)),
+                (false, PriorFailure::default()),
+                (false, refused),
+            ],
+            told: [
+                lane(3, true),
+                vec![(resolver.clone(), 3)],
+                lane(4, false),
+                lane(5, false),
+            ]
+            .concat(),
+        },
+    ];
+    for row in rows {
+        let name = row.name;
+        let repo = temp_git_project_with_commit();
+        let repo_path = repo.path().to_str().unwrap().to_string();
+        let mut driver = three_lanes_stub();
+        let resolves = (resolver.clone(), vec!["lane0.rs".into()]);
+        driver.write_files_by_spawn_id.extend([resolves]);
+        driver.git_by_spawn_id = row.runs.into_iter().collect();
+        for lane in row.breaks {
+            breaks_the_tree(&mut driver, lane);
+        }
+        let rejects =
+            (row.rejects.iter()).map(|at| (id(ROLE_ADJUDICATOR, *at), REJECT_FEATURE.to_string()));
+        driver.output_by_spawn_id.extend(rejects);
+        let inner = Store::open(":memory:").unwrap();
+        let (behind, gained) = row.gains;
+        let gaining = LandsBehind::behind(
+            &inner,
+            |event| Key(behind).picks(event),
+            |_| commit_on_the_run_branch(&repo_path, &[(gained, "theirs\n")]),
+        );
+        let began = Turns::default();
+        let cfg = three_lanes_cfg(true, "lane2.rs");
+        let holds = [(Key(row.holds), held_and_answered(0))];
+        acting(&gaining, &holds, &mut |store| {
+            let piece = run_recording_turns(&cfg, store, &repo_path, &driver, &began);
+            assert_eq!(piece.status, ledger::Status::Integrated, "{name}");
+        });
+        let events = run_log(&inner);
+        assert_eq!(
+            attempts_answered(&events, "s"),
+            [u64::from(row.gives)],
+            "{name}"
+        );
+        // The question as it read while that attempt ran, before the piece landed.
+        let landed = |event: &Event| event.type_ == ledger::TYPE_UNIT_INTEGRATED;
+        let ran = &events[..events.iter().position(landed).unwrap()];
+        let question = questions::one_line(&questions::asked(ran)[0]);
+        let began = began.into_inner().unwrap();
+        let since = (began.keys()).filter(|id| attempt_of(id) >= row.gives);
+        let mut agents: Vec<&String> = row.told.iter().map(|(agent, _)| agent).collect();
+        agents.sort();
+        assert_eq!(
+            since.collect::<Vec<_>>(),
+            agents,
+            "{name}: the agents of the lanes that came back"
+        );
+        let task = task_block(&cfg.workflow.stages["s"]);
+        for (agent, at) in row.told {
+            let (approved, prior) = &row.stood[(at - row.gives) as usize];
+            let approved = match approved {
+                true => "Review had approved its work when it began to wait.\n",
+                false => "Its work was not approved when it began to wait.\n",
+            };
+            let waited = format!(
+                "This piece of work waited for an answer and goes on with it. Each question that \
+                 held it, opening with the answer that stands:\n- {}\n{approved}",
+                told_line(&question, Some("wait")),
+            );
+            let left = match prior.summary() {
+                left if left.is_empty() => {
+                    "No check or review had left anything to repair when it began to wait.\n\n"
+                        .to_string()
+                }
+                left => {
+                    let items = required_lines(&prior.required, "\n");
+                    format!("Still to repair when it began to wait:\n- {left}\n{items}\n")
+                }
+            };
+            // The builder reads what its checks and review left as its prior failure. Git takes the
+            // work it had refused once that comes back, so its refusal is told as it is to others.
+            let as_its_failure =
+                agent == builder(at) && !prior.is_empty() && prior.refusal.is_empty();
+            let told = match as_its_failure {
+                true => format!("{waited}\n{}", prior.block("s", at)),
+                false => waited + &left,
+            };
+            let (_, prompt) = &began[&agent];
+            let mut opens = match agent == resolver {
+                true => prompt.get(..told.len()).unwrap_or(prompt).to_string(),
+                false => prompt.split_once(&task).expect(&agent).0.to_string(),
+            };
+            if !prior.refusal.is_empty() {
+                // Git's words name the lane's own tree and branch, and a commit.
+                let (before, says) = opens.split_once("git refused: ").expect(&agent);
+                let branch = worktree::lane_name(&unit_branch("s"), at - row.gives);
+                let of_the_lane = format!("HEAD is not on the unit's branch {branch} ");
+                assert!(says.contains(&of_the_lane), "{name}: {agent}: {says}");
+                opens = format!("{before}git refused: REFUSED\n\n");
+            }
+            assert_eq!(opens, told, "{name}: what {agent} is told");
+        }
+        let before = (began.iter())
+            .filter(|(id, _)| attempt_of(id) < row.gives)
+            .find(|(_, (_, prompt))| prompt.contains("waited for an answer"));
+        assert_eq!(before, None, "{name}: no lane before it is told it waited");
+    }
+}
+
+/// THE LANES AN ANSWER SET GOING ARE THE SAME ACROSS A STOPPED RUN (spec 202): stopped with one of
+/// them at work, the run goes on with those lanes alone at the numbers they had, brings back
+/// nothing a second time, and counts nothing.
+#[test]
+fn a_group_an_answer_set_going_goes_on_as_it_was_across_a_stopped_run() {
+    let builder = |at: u32| spawn_id("s", ROLE_IMPLEMENTER, at);
+    let repo = temp_git_project_with_commit();
+    let repo_path = repo.path().to_str().unwrap().to_string();
+    let store = Store::open(":memory:").unwrap();
+    // Run a window of the run in which `parked` is still at work as it stops. Returns the agents
+    // started, what each builder found of the lanes' work, and what the piece came to.
+    let window = |parked: Option<String>, holds: &[(Behind, Vec<Value>)]| {
+        let mut driver = three_lanes_stub();
+        let again = (builder(5), vec!["lane2.rs".into()]);
+        driver.write_files_by_spawn_id.extend([again]);
+        breaks_the_tree(&mut driver, 0);
+        refuse_checkpoint(&mut driver, 2);
+        driver.park_spawn_ids = parked.into_iter().collect();
+        let began = Turns::default();
+        let cfg = three_lanes_cfg(false, "lane0.rs");
+        let mut ran = None;
+        acting(&store, holds, &mut |store| {
+            ran = Some(run_recording_turns(
+                &cfg, store, &repo_path, &driver, &began,
+            ));
+        });
+        let piece = ran.expect("it ran");
+        let found = |id: &String| began.lock().unwrap()[id].0.clone();
+        let builders = driver.spawn_ids().into_iter();
+        let found: Vec<(String, Vec<String>)> =
+            builders.map(|id| (id.clone(), found(&id))).collect();
+        (found, (piece.status, piece.attempts))
+    };
+    let had = |at: u32, lanes: &[&str]| {
+        let lanes = lanes.iter().map(|lane| lane.to_string());
+        (builder(at), lanes.collect::<Vec<_>>())
+    };
+    let holds = [(Behind::Key("s/checks-start#1"), held_and_answered(0))];
+    let (found, _) = window(Some(builder(5)), &holds);
+    assert_eq!(
+        found,
+        [
+            had(0, &[]),
+            had(1, &[]),
+            had(2, &[]),
+            had(4, &["lane1.rs"]),
+            had(5, &["lane2.rs"]),
+        ],
+        "it stops with the last lane at work"
+    );
+    let (found, left) = window(None, &[]);
+    let reviewer = |role: &str| (spawn_id("s", role, 4), vec!["lane1.rs".to_string()]);
+    assert_eq!(
+        found,
+        [
+            had(5, &["lane2.rs"]),
+            reviewer(&lens_role("lens")),
+            reviewer(ROLE_ADJUDICATOR),
+        ],
+        "it goes on with that lane"
+    );
+    assert_eq!(left, (ledger::Status::Integrated, 0));
+    assert_eq!(attempts_answered(&run_log(&store), "s"), [3]);
+    assert_eq!(
+        lane_files(&repo_path, &branch_of(&repo_path).unwrap()),
+        ["lane1.rs"]
+    );
+}
+
+/// THE LANES AN ANSWER SET GOING COST NOTHING AFTER IT EITHER (spec 202): a group that follows that
+/// attempt with no question between them, an operator's grant having followed its crash or a later
+/// piece's review having undone its landing, leaves the count each of its own lanes adds, as today,
+/// and none of the lanes before it. Its builders are told what any group's are after that, and
+/// nothing of the wait, each on a fresh tree.
+#[test]
+fn a_group_that_follows_the_one_an_answer_set_going_counts_no_lane_of_that_one() {
+    struct Row {
+        name: &'static str,
+        /// How the lanes end, those the answer set going, from attempt 3 on, among them, whether
+        /// lane 0's landing meets a file it breaks on, and what the piece comes to.
+        lanes: fn(&mut Stub),
+        gains: bool,
+        comes_to: (ledger::Status, u32),
+        /// What sets the next group going, the attempt its lane 0 is at, and what its builders are
+        /// told.
+        follows: fn(&Store),
+        next: u32,
+        told: PriorFailure,
+        /// The attempts whose review rejects, and what the piece then comes to.
+        rejects: &'static [u32],
+        left: (ledger::Status, u32),
+    }
+    let builder = |at: u32| spawn_id("s", ROLE_IMPLEMENTER, at);
+    let judge = |at: u32| spawn_id("s", ROLE_ADJUDICATOR, at);
+    let undone = |store: &Store| {
+        _ = store
+            .append(STREAM, ExpectedRevision::Any, &[s_condemned()])
+            .unwrap();
+    };
+    let contradicted = || PriorFailure {
+        contradiction: CONTRADICTION.into(),
+        ..Default::default()
+    };
+    let rows = [
+        Row {
+            name: "each crashed, and the group an operator's grant starts is lost",
+            lanes: |driver| {
+                let crashed = (3..6).map(|at| spawn_id("s", ROLE_IMPLEMENTER, at));
+                driver.fail_spawn_ids.extend(crashed);
+            },
+            gains: false,
+            comes_to: (ledger::Status::Escalated, 0),
+            follows: |store| grant_resume(store, "s", 1),
+            next: 6,
+            told: PriorFailure::default(),
+            rejects: &[6, 7, 8],
+            left: (ledger::Status::Escalated, 3),
+        },
+        Row {
+            name: "the last was out, the others crashed, and the group a grant starts is lost",
+            lanes: |driver| {
+                let crashed = (2..5).map(|at| spawn_id("s", ROLE_IMPLEMENTER, at));
+                driver.fail_spawn_ids.extend(crashed);
+            },
+            gains: false,
+            comes_to: (ledger::Status::Escalated, 0),
+            follows: |store| grant_resume(store, "s", 1),
+            next: 5,
+            told: PriorFailure::default(),
+            rejects: &[5, 6, 7],
+            left: (ledger::Status::Escalated, 3),
+        },
+        Row {
+            name: "the second landed, and a later piece's review undoes it",
+            lanes: |_| {},
+            gains: false,
+            comes_to: (ledger::Status::Integrated, 0),
+            follows: undone,
+            next: 6,
+            told: contradicted(),
+            rejects: &[3],
+            left: (ledger::Status::Integrated, 0),
+        },
+        Row {
+            name: "the first failed to land, the second landed, and a later review undoes it",
+            lanes: |_| {},
+            gains: true,
+            comes_to: (ledger::Status::Integrated, 0),
+            follows: undone,
+            next: 6,
+            told: contradicted(),
+            rejects: &[],
+            left: (ledger::Status::Integrated, 0),
+        },
+    ];
+    for row in rows {
+        let name = row.name;
+        let repo = temp_git_project_with_commit();
+        let repo_path = repo.path().to_str().unwrap().to_string();
+        let store = Store::open(":memory:").unwrap();
+        let cfg = three_lanes_cfg(false, "lane0.rs");
+        let mut driver = three_lanes_stub();
+        let next = row.next..row.next + 3;
+        for at in next.clone() {
+            let files = driver.write_files_by_spawn_id[&builder(at - row.next)].clone();
+            driver.write_files_by_spawn_id.insert(builder(at), files);
+        }
+        let rejects = row
+            .rejects
+            .iter()
+            .map(|at| (judge(*at), REJECT_FEATURE.to_string()));
+        driver.output_by_spawn_id.extend(rejects);
+        (row.lanes)(&mut driver);
+        let began = Turns::default();
+        let runs = |store: &dyn EventStore| {
+            let piece = run_recording_turns(&cfg, store, &repo_path, &driver, &began);
+            (piece.status, piece.attempts)
+        };
+        let gaining = LandsBehind::behind(
+            &store,
+            |event| row.gains && Behind::Key("s/door-checks-start#3").picks(event),
+            |_| commit_on_the_run_branch(&repo_path, &[("theirs.rs", "theirs\n")]),
+        );
+        let holds = [(Behind::Key("s/checks-start#0"), held_and_answered(0))];
+        let mut came_to = None;
+        acting(&gaining, &holds, &mut |store| came_to = Some(runs(store)));
+        assert_eq!(came_to, Some(row.comes_to), "{name}: premise");
+        assert_eq!(
+            attempts_answered(&run_log(&store), "s"),
+            [3],
+            "{name}: premise"
+        );
+        (row.follows)(&store);
+        assert_eq!(runs(&store), row.left, "{name}");
+        let began = began.into_inner().unwrap();
+        let task = task_block(&cfg.workflow.stages["s"]);
+        for at in next {
+            let (found, prompt) = &began[&builder(at)];
+            let opens = prompt.split_once(&task).expect(name).0;
+            assert_eq!(opens, row.told.block("s", at), "{name}: attempt {at}");
+            assert_eq!(found, &Vec::<String>::new(), "{name}: attempt {at}");
+        }
     }
 }
 
@@ -46169,8 +47104,8 @@ fn a_round_reviews_from_none_before_the_attempt_an_answer_gave() {
     }
 }
 
-/// A GROUP AN ANSWER SET GOING STARTS FRESH LANES (spec 202): they are numbered past every lane the
-/// run requested before the answer, and its records are told from the earlier group's.
+/// A GROUP AN ANSWER SET GOING NUMBERS ITS LANES FROM THE ATTEMPT THE ANSWER GAVE (spec 202), past
+/// every lane the run requested before it, and its records are told from the earlier group's.
 #[test]
 fn a_group_an_answer_set_going_numbers_its_lanes_past_those_before() {
     let requested = |attempt: u32| {
@@ -46186,6 +47121,12 @@ fn a_group_an_answer_set_going_numbers_its_lanes_past_those_before() {
             [lanes(), vec![went_on_at("s", 2), requested(2)]].concat(),
             Some(3),
             2,
+        ),
+        (
+            "it went on past an attempt no lane was requested at",
+            [lanes(), vec![went_on_at("s", 3), requested(3)]].concat(),
+            Some(3),
+            3,
         ),
     ];
     for (case, events, boundary, base) in rows {

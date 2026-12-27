@@ -9444,6 +9444,89 @@ fn a_claimed_piece_a_group_builds_waits_with_each_lanes_work_kept() {
     }
 }
 
+/// A PIECE A GROUP BUILDS IN PARALLEL GOES ON WITH THE LANES STILL IN THE RUNNING (spec 202): given a
+/// unit two lanes build, the first lost to its check, when the operator claims it for the question
+/// q-x and answers that during the second lane's review, then once that review approves the same
+/// `rigger run`, with no second act, starts the second lane alone again, its builder finding that
+/// lane's work and told that review had approved it, and it lands, charged nothing, neither lane's
+/// branch left.
+#[cfg(unix)]
+#[test]
+fn an_answer_brings_back_the_lanes_still_in_the_running_each_from_its_own_work() {
+    use common::cli::{handed_over, run_payloads};
+    use common::fixtures::ANSWER_ID;
+    use rigger::ledger::{TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
+    const LANE_1: &str = "pub fn other() {}";
+    let approve = r#"{"verdict":"approve"}"#;
+    let ends = |spawn: &str, acts: &str| {
+        let over = handed_over("done");
+        format!("    {spawn}) {acts}; echo '{over}' ;;\n")
+    };
+    let finds = r#"cp work.rs "$here/found"; printf '%s\n' "$first" > "$here/builder-shown""#;
+    let answers = operator_answers(ANSWER_ID, "keep the rows");
+    let arms = [
+        ends("solo/implementer#0", "echo broken > broken.txt"),
+        ends(
+            "solo/implementer#1",
+            &format!("echo \"{LANE_1}\" > work.rs"),
+        ),
+        operator_claims_arm("solo/lens:lens#1", &format!("{answers}; echo reviewed")),
+        shown_arm("solo/adjudicator#1", approve),
+        ends("solo/implementer#3", finds),
+        "    solo/lens:lens#3) echo reviewed ;;\n".to_string(),
+        shown_arm("solo/adjudicator#3", approve),
+    ]
+    .concat();
+    let project = reviewed_solo_project_under("speculation_width: 2", "test ! -e broken.txt");
+    let run = drive_solo_in(project, &arms, |_, _| {});
+    let (root, output) = (run.project.path(), &run.output);
+    assert_eq!(
+        run.spawns(),
+        [
+            "solo/implementer#0",
+            "solo/implementer#1",
+            "solo/lens:lens#1",
+            "solo/adjudicator#1",
+            "solo/implementer#3",
+            "solo/lens:lens#3",
+            "solo/adjudicator#3",
+        ],
+        "{output}"
+    );
+    assert_eq!(
+        answered_marks(root),
+        [serde_json::json!({"id": "solo", "status": "answered", "attempt": 2})],
+        "{output}"
+    );
+    assert_eq!(run.left("found"), format!("{LANE_1}\n"), "{output}");
+    let told = [
+        "This piece of work waited for an answer and goes on with it.",
+        r#"\n- The answer that stands: \"keep the rows\". q-x asked by no name given at "#,
+        "Review had approved its work when it began to wait.",
+        "No check or review had left anything to repair when it began to wait.",
+    ];
+    let shown = run.left("builder-shown");
+    assert_eq!(
+        told.map(|says| shown.matches(says).count()),
+        [1; 4],
+        "{shown}"
+    );
+    assert_eq!(
+        how_the_run_ended(&run.out),
+        ["done: every unit integrated"],
+        "{output}"
+    );
+    let landed = run_payloads(root, TYPE_UNIT_INTEGRATED).len();
+    let failed = run_payloads(root, TYPE_UNIT_FAILED);
+    assert_eq!((landed, failed), (1, vec![]), "{output}");
+    let branches = [
+        "for-each-ref",
+        "--format=%(refname)",
+        "refs/heads/rigger/u/",
+    ];
+    assert_eq!(git_out(root, &branches), "", "{output}");
+}
+
 /// A HELD PIECE WHOSE TREE GIT REFUSES IS CHARGED ONCE AND WAITS (spec 202): given a unit whose
 /// builder leaves conflict markers in `work.rs`, when a claim holds the unit, the builder's own as it
 /// builds, or the operator's while the run is held for that refusal, before its release, then the
