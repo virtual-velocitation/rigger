@@ -8141,12 +8141,18 @@ fn drive_a_reviewed_solo_unit(max_retries: u32, arms: &str) -> DrivenSolo {
 /// The project [`drive_a_reviewed_solo_unit`] runs in, before its run, its one check running `check`.
 #[cfg(unix)]
 fn reviewed_solo_project(max_retries: u32, check: &str) -> tempfile::TempDir {
+    reviewed_solo_project_under(&format!("max_retries: {max_retries}"), check)
+}
+
+/// [`reviewed_solo_project`] under the workflow default `default`.
+#[cfg(unix)]
+fn reviewed_solo_project_under(default: &str, check: &str) -> tempfile::TempDir {
     use common::cli::{emit_decision, write_scaffold};
     use common::fixtures::{a_question, raising, QUESTION_ID};
     let workflow = format!(
         r#"defaults:
   grounder: nop
-  max_retries: {max_retries}
+  {default}
 gates:
   ok: {{ run: {check}, kind: core }}
 stages:
@@ -8230,6 +8236,33 @@ fn shown_arm(spawn: &str, verdict: &str) -> String {
         printf '%s\n' "$first" > "$here/shown"
         echo '{verdict}' ;;
 "#
+    )
+}
+
+/// The arm of [`drive_a_reviewed_solo_unit`] for the lens spawn `spawn`, as whose review another
+/// piece's `file` reaches the run branch.
+#[cfg(unix)]
+fn theirs_lands_arm(spawn: &str, file: &str) -> String {
+    format!(
+        r#"    {spawn})
+        tree=$(git for-each-ref --format='%(worktreepath)' "refs/heads/$RIGGER_RUN_BRANCH")
+        echo theirs > "$tree/{file}"
+        git -C "$tree" add {file} && git -C "$tree" commit -q -m theirs && echo reviewed ;;
+"#
+    )
+}
+
+/// The first agent that resolves a conflict the landing of `solo` met.
+#[cfg(unix)]
+const RESOLVER: &str = "solo/implementer#0~retry1";
+
+/// The shell of an agent that resolves the conflict [`theirs_lands_arm`] makes in `work.rs`, keeping
+/// the unit's own.
+#[cfg(unix)]
+fn keeps_ours() -> String {
+    format!(
+        "git checkout -q --ours work.rs && git add work.rs && git commit -q --no-edit; echo '{}'",
+        common::cli::handed_over("done")
     )
 }
 
@@ -8615,11 +8648,12 @@ fn what_an_outage_cut_off_on_a_held_piece_finishes_before_the_piece_waits() {
 }
 
 /// WHAT A STOPPED RUN HAD UNDER WAY ON A HELD PIECE FINISHES WHEN IT GOES ON (spec 202), across two
-/// `rigger run`s: given a unit a claim holds, made while its builder or its lens is at work or once
-/// the run is stopped in the first of its checks, when the operator interrupts the run there and
+/// `rigger run`s: given a unit a claim holds, made while its builder, its lens or an agent resolving a
+/// conflict in its landing is at work or once the run is stopped in the first of its checks, when the operator interrupts the run there and
 /// starts it again, then the same run goes on: the builder's turn finishes and nothing more is
 /// started, the checks run to their end and no review is started, or the review finishes through to
-/// its final verdict, an approve that lands nothing, and the piece is handed back for its question.
+/// its final verdict, an approve that lands nothing, or the agent resolving a conflict finishes and
+/// nothing lands, and the piece is handed back for its question.
 #[cfg(unix)]
 #[test]
 fn what_an_interrupted_run_had_under_way_on_a_held_piece_finishes_when_it_goes_on() {
@@ -8664,6 +8698,26 @@ fn what_an_interrupted_run_had_under_way_on_a_held_piece_finishes_when_it_goes_o
             ],
             [1, 0],
         ),
+        (
+            "an agent resolving a conflict in its landing",
+            [
+                theirs_lands_arm("solo/lens:lens#0", "work.rs"),
+                shown_arm("solo/adjudicator#0", r#"{"verdict":"approve"}"#),
+                operator_claims_arm(RESOLVER, waits),
+            ]
+            .concat(),
+            format!("    {RESOLVER}) {} ;;\n", keeps_ours()),
+            [
+                vec![
+                    "solo/implementer#0",
+                    "solo/lens:lens#0",
+                    "solo/adjudicator#0",
+                    RESOLVER,
+                ],
+                vec![RESOLVER],
+            ],
+            [1, 0],
+        ),
     ];
     for (case, stopped, goes_on, spawns, checks) in cases {
         let project = reviewed_solo_project(2, check);
@@ -8704,7 +8758,8 @@ fn what_an_interrupted_run_had_under_way_on_a_held_piece_finishes_when_it_goes_o
 /// landing runs its check on the merged tree, when the operator claims it there, then the landing is
 /// not stopped and the claimant is told that the piece is landing and that the claim holds it only
 /// if it does not land; and once the check passes the piece lands and the claim holds nothing, or
-/// once it fails the piece does not land and is handed back for the question.
+/// once it fails the piece does not land and is handed back for the question. So is a piece claimed
+/// as its landing merges, when that merge then conflicts: no agent is started to resolve it.
 #[cfg(unix)]
 #[test]
 fn whoever_claims_a_landing_piece_is_told_that_the_claim_holds_it_only_if_it_does_not_land() {
@@ -8712,12 +8767,13 @@ fn whoever_claims_a_landing_piece_is_told_that_the_claim_holds_it_only_if_it_doe
     use common::fixtures::{a_harm, claiming, on_piece, QUESTION_ID};
     use rigger::ledger::{TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
     let claim = claiming("c-up", QUESTION_ID, on_piece(a_harm(), "solo")).to_string();
-    // (case, how the check of the merged tree ends, how the run shows the piece as it ends, how the
-    // run ended, the times it was handed back, landed and failed, what the question says of the
-    // claim)
+    // (case, what reaches the run branch as the unit is reviewed, how the check of the merged tree
+    // ends, how the run shows the piece as it ends, how the run ended, the times it was handed back,
+    // landed and failed, what the question says of the claim)
     let cases = [
         (
             "the piece lands",
+            "theirs.rs",
             "true",
             "integrated",
             "done: every unit integrated",
@@ -8726,26 +8782,38 @@ fn whoever_claims_a_landing_piece_is_told_that_the_claim_holds_it_only_if_it_doe
         ),
         (
             "the piece does not land",
+            "theirs.rs",
             "exit 1",
             "handed back for question q-x (left: q-x)",
             "incomplete: not every unit integrated",
             [1, 0, 1],
             "it holds solo",
         ),
+        (
+            "the piece meets a conflict that needs an agent",
+            "work.rs",
+            "true",
+            "handed back for question q-x (left: q-x)",
+            "incomplete: not every unit integrated",
+            [1, 0, 0],
+            "it holds solo",
+        ),
     ];
-    for (case, then, reads, ended, counts, holds) in cases {
-        // `theirs.rs` reaches the run branch as the unit is reviewed, so only the merged tree holds
-        // it, and the check of that tree waits until the operator has claimed.
-        let check = format!(
-            r#"here=$(dirname "$(command -v claude)"); if [ -e theirs.rs ]; then : > "$here/landing"; while [ ! -e "$here/told" ]; do sleep 0.05; done; {then}; fi"#
-        );
-        let arms = r#"    solo/lens:lens#0)
-        tree=$(git for-each-ref --format='%(worktreepath)' "refs/heads/$RIGGER_RUN_BRANCH")
-        echo theirs > "$tree/theirs.rs"
-        git -C "$tree" add theirs.rs && git -C "$tree" commit -q -m theirs && echo reviewed ;;
-    solo/adjudicator#0) echo '{"verdict":"approve"}' ;;
-"#;
+    let waits = r#"here=$(dirname "$(command -v claude)"); : > "$here/landing"; while [ ! -e "$here/told" ]; do sleep 0.05; done"#;
+    for (case, theirs, then, reads, ended, counts, holds) in cases {
+        // `theirs` reaches the run branch as the unit is reviewed. Only the merged tree holds
+        // `theirs.rs`, and the check of that tree waits until the operator has claimed; so does the
+        // merge of the two `work.rs`, which then conflicts.
+        let check = format!("if [ -e theirs.rs ]; then {waits}; {then}; fi");
+        let arms = [
+            theirs_lands_arm("solo/lens:lens#0", theirs),
+            shown_arm("solo/adjudicator#0", r#"{"verdict":"approve"}"#),
+        ];
         let project = reviewed_solo_project(2, &check);
+        let merges = format!("{waits}; exit 1");
+        git_ok(project.path(), &["config", "merge.waits.driver", &merges]);
+        let attributes = project.path().join(".git/info/attributes");
+        std::fs::write(attributes, "work.rs merge=waits\n").unwrap();
         let scratch = tempfile::tempdir().unwrap();
         let claims_as_it_lands = |fake: &Path| {
             let [landing, told] = ["bin/landing", "bin/told"].map(|name| fake.join(name));
@@ -8758,7 +8826,7 @@ fn whoever_claims_a_landing_piece_is_told_that_the_claim_holds_it_only_if_it_doe
             project.path(),
             &["run"],
             scratch.path(),
-            &solo_arms(arms),
+            &solo_arms(&arms.concat()),
             claims_as_it_lands,
         );
         let run = DrivenSolo {
@@ -8794,6 +8862,11 @@ fn whoever_claims_a_landing_piece_is_told_that_the_claim_holds_it_only_if_it_doe
             counts,
             "{output}"
         );
+        assert_eq!(
+            git_answer(root, &["show", "refs/heads/rigger/u/solo:work.rs"]).as_deref(),
+            (counts[1] == 0).then_some(WORK),
+            "work that did not land is kept on its branch; {output}"
+        );
         let says = format!("{holds} (harm that cannot be undone: every stored row is dropped)");
         run.owes_the_question_saying(&claimed_text(
             root,
@@ -8801,6 +8874,113 @@ fn whoever_claims_a_landing_piece_is_told_that_the_claim_holds_it_only_if_it_doe
             "for solo by no name given",
             &says,
         ));
+    }
+}
+
+/// A PIECE A GROUP BUILDS IN PARALLEL WAITS WITH EVERY LANE'S WORK (spec 202): given a unit two lanes
+/// build, when it is claimed as an agent is at work on a lane, then that turn finishes, after a stopped run
+/// too, a review through to its final verdict; no lane goes on to its checks once its builder
+/// ends, and nothing lands, even once approved or its conflict resolved; and the piece is handed
+/// back once for its question, uncharged, each lane's work kept on that lane's branch.
+#[cfg(unix)]
+#[test]
+fn a_claimed_piece_a_group_builds_waits_with_each_lanes_work_kept() {
+    use common::cli::{handed_over, FIRST_LAUNCH_WAITS_FOR_ITS_INTERRUPT};
+    use common::fixtures::{a_harm, claiming, QUESTION_ID};
+    const LANE_1: &str = "pub fn other() {}";
+    let claim = [claiming("c-up", QUESTION_ID, a_harm())];
+    let builds = format!(
+        "echo \"{LANE_1}\" > work.rs; echo '{}'",
+        handed_over("done")
+    );
+    let second = format!("    solo/implementer#1) {builds} ;;\n");
+    let approves = shown_arm("solo/adjudicator#0", r#"{"verdict":"approve"}"#);
+    let built = ["solo/implementer#0", "solo/implementer#1"];
+    let reviewed = [&built[..], &["solo/lens:lens#0", "solo/adjudicator#0"]].concat();
+    // (case, the arms, the arms it goes on with where the run is interrupted, every spawn in order,
+    // the runs of the check)
+    let cases = [
+        (
+            "the last lane's builder claims",
+            claiming_arm("solo/implementer#1", &claim, &builds),
+            None,
+            built.to_vec(),
+            0,
+        ),
+        (
+            "the last lane's builder claims and the run stops",
+            claiming_arm(
+                "solo/implementer#1",
+                &claim,
+                FIRST_LAUNCH_WAITS_FOR_ITS_INTERRUPT,
+            ),
+            Some(second.clone()),
+            [&built[..], &built[1..]].concat(),
+            0,
+        ),
+        (
+            "it is claimed during the first lane's review, which approves",
+            [
+                second.clone(),
+                operator_claims_arm("solo/lens:lens#0", "echo reviewed"),
+                approves.clone(),
+            ]
+            .concat(),
+            None,
+            reviewed.clone(),
+            1,
+        ),
+        (
+            "the agent resolving a conflict in the first lane's landing claims",
+            [
+                second,
+                theirs_lands_arm("solo/lens:lens#0", "work.rs"),
+                approves,
+                claiming_arm(RESOLVER, &claim, &keeps_ours()),
+            ]
+            .concat(),
+            None,
+            [&reviewed[..], &[RESOLVER]].concat(),
+            1,
+        ),
+    ];
+    let check = r#"echo ran >> "$(dirname "$(command -v claude)")/checks""#;
+    for (case, mut arms, goes_on, spawns, checks) in cases {
+        let project = reviewed_solo_project_under("speculation_width: 2", check);
+        let root = project.path();
+        let scratch = tempfile::tempdir().unwrap();
+        let mut fakes = Vec::new();
+        if let Some(goes_on) = goes_on {
+            let ended = common::cli::a_run_interrupted_at_its_waiting_launch(
+                root,
+                scratch.path(),
+                &solo_arms(&arms),
+            );
+            fakes.push(ended.fake);
+            arms = goes_on;
+        }
+        let (out, err, _, fake) = run_on_arms(root, &["run"], scratch.path(), &solo_arms(&arms));
+        fakes.push(fake);
+        let output = format!("{case}: stderr:\n{err}\nstdout:\n{out}");
+        let left = |name: &str| -> String {
+            let paths = fakes.iter().map(|fake| fake.path().join("bin").join(name));
+            paths
+                .map(|path| std::fs::read_to_string(path).unwrap_or_default())
+                .collect()
+        };
+        let made = left("spawns");
+        assert_eq!(made.lines().collect::<Vec<_>>(), spawns, "{output}");
+        assert_eq!(
+            left("checks").lines().count(),
+            checks,
+            "the runs of the check; {output}"
+        );
+        assert_waits_with_its_work_kept(root, &out, &left("told"), &output);
+        assert_eq!(
+            git_answer(root, &["show", "refs/heads/rigger/u/solo-spec1:work.rs"]).as_deref(),
+            Some(LANE_1),
+            "the second lane's work is kept on its branch; {output}"
+        );
     }
 }
 
