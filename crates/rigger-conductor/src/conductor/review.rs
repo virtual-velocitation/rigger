@@ -898,6 +898,10 @@ impl RunCtx<'_> {
     /// threaded straight through to [`Self::run_review_agents_concurrently`] (spec 64 c1
     /// round 3) so the wrapper can read the out-of-band any-parked signal after this call
     /// returns, independently of whatever this function's own `Result` propagates.
+    ///
+    /// A stage a question holds (spec 202) finishes the review under way, to its verdict, or the
+    /// checks under way, and is handed back in place of the review, the checks or the end that would
+    /// come next.
     pub(super) fn run_fan_out_review_loop(
         &self,
         st: &Stage,
@@ -921,6 +925,9 @@ impl RunCtx<'_> {
         // steps (the unit escalates at `max_retries` TOTAL, not per-window forever).
         let mut attempts = self.prior_attempts.get(&st.name).copied().unwrap_or(0);
         loop {
+            if self.starts_no_review(&st.name, attempts)? {
+                return self.hand_back(st, None, attempts);
+            }
             // Three-tier review (§3.2), communicating THROUGH THE CONTEXT GRAPH (item
             // 1): the expert lenses review the diff in parallel and EMIT each finding
             // as a ReviewFinding the projector folds ABOUT the diff's files live (and
@@ -997,12 +1004,19 @@ impl RunCtx<'_> {
             // below can tell "the gates never ran" (reject) from "the gates ran and failed"
             // (gate:<name>) without re-deriving `approved`.
             let gate_result = if approved {
+                if self.go(&st.name, attempts, Step::Door)? == Go::Back {
+                    return self.hand_back(st, None, attempts);
+                }
+                self.mark_checks_started(&st.name, STATUS_DOOR_CHECKS_START, attempts)?;
                 Some(self.run_gates(st, dir, attempts, GateSelection::Exhaustive)?)
             } else {
                 None
             };
             let gates_pass = gate_result.as_ref().is_some_and(|g| g.pass);
             if gates_pass {
+                if self.held(&st.name)? {
+                    return self.hand_back(st, None, attempts);
+                }
                 // Gap 16 invariant (spec 06 unit 3): the adjudicator's verdict is folded
                 // and acted on HERE - an approve (with green gates) integrates and returns
                 // BEFORE the `remediate` terminal check below. So a standalone review
@@ -1094,6 +1108,9 @@ impl RunCtx<'_> {
                 &[(META_WORKTREE_SHA, &worktree::head_sha_of(dir))],
             )?;
             if rem.decision == safety::Decision::Escalate {
+                if self.held(&st.name)? {
+                    return self.hand_back(st, None, attempts);
+                }
                 let why = if approved {
                     "its gates would not pass".to_string()
                 } else if reason.trim().is_empty() {

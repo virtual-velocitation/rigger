@@ -4,6 +4,8 @@
 //! step is over, under way or not started, and the piece is handed back ([`RunCtx::hand_back`],
 //! [`RunCtx::hand_back_group`]) instead of one being started. Its landing ([`RunCtx::land`]) goes
 //! on once started, as far as it can with no agent.
+//! A review stage, which builds and lands nothing, asks before its review
+//! ([`RunCtx::starts_no_review`]) and before the checks its approve leads to.
 
 use rigger_domain::questions::{self, STATUS_LANDING_OVER, STATUS_LANDING_START};
 
@@ -113,14 +115,26 @@ impl RunCtx<'_> {
     /// Whether this run requested the turn of `unit`'s builder `role` at `attempt`, under any id an
     /// outage's rerun spawns it by ([`spawn::is_builder`]).
     fn turn_requested(&self, unit: &str, role: &str, attempt: u32) -> Result<bool, Error> {
-        let events = self.recorded(&[spawn::TYPE_SPAWN_REQUESTED])?;
         let first = spawn_id(unit, role, attempt);
-        let of_the_turn = |id: &String| {
-            spawn::is_builder(id)
-                && spawn::unit_role_of(id) == spawn::unit_role_of(&first)
-                && spawn::attempt_of(id) == attempt
-        };
-        Ok(spawn::recorded_lenient(&events).keys().any(of_the_turn))
+        self.requested(attempt, |id| {
+            spawn::is_builder(id) && spawn::unit_role_of(id) == spawn::unit_role_of(&first)
+        })
+    }
+
+    /// Whether this run requested an agent at `attempt` whose spawn id `picks` accepts.
+    fn requested(&self, attempt: u32, picks: impl Fn(&str) -> bool) -> Result<bool, Error> {
+        let events = self.recorded(&[spawn::TYPE_SPAWN_REQUESTED])?;
+        let of_the_attempt = |id: &String| spawn::attempt_of(id) == attempt && picks(id);
+        Ok(spawn::recorded_lenient(&events).keys().any(of_the_attempt))
+    }
+
+    /// Whether a question holds the review stage `stage` before its review at `attempt` started: an
+    /// agent of that review requested means it is under way, and it goes through to its verdict.
+    pub(super) fn starts_no_review(&self, stage: &str, attempt: u32) -> Result<bool, Error> {
+        Ok(
+            self.held(stage)?
+                && !self.requested(attempt, |id| spawn::unit_of(id) == Some(stage))?,
+        )
     }
 
     /// The events of `types` this run's log holds.
