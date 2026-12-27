@@ -919,18 +919,26 @@ pub fn told(asked: &[Asked]) -> String {
     if asked.is_empty() {
         return String::new();
     }
-    let rows = asked.iter().map(|question| {
-        let says = question.standing().and_then(|answer| answer.says.as_ref());
-        let stands = says.map_or_else(
-            || QUESTIONS_ASKED_OPEN.to_string(),
-            |says| fill(QUESTIONS_ASKED_STANDS, &[("says", &unbroken(says))]),
-        );
-        fill(
-            QUESTIONS_ASKED_ROW,
-            &[("stands", &stands), ("question", &one_line(question))],
-        )
-    });
-    QUESTIONS_ASKED.to_string() + &rows.collect::<String>()
+    QUESTIONS_ASKED.to_string() + &asked.iter().map(told_row).collect::<String>()
+}
+
+/// The [`QUESTIONS_ASKED_ROW`] of `question`, as [`told`] says it.
+fn told_row(question: &Asked) -> String {
+    let says = question.standing().and_then(|answer| answer.says.as_ref());
+    let stands = says.map_or_else(
+        || QUESTIONS_ASKED_OPEN.to_string(),
+        |says| fill(QUESTIONS_ASKED_STANDS, &[("says", &unbroken(says))]),
+    );
+    fill(
+        QUESTIONS_ASKED_ROW,
+        &[("stands", &stands), ("question", &one_line(question))],
+    )
+}
+
+/// The questions of `asked` whose answers the piece `piece` went on with ([`Unheld::WentOn`]), a
+/// [`QUESTIONS_ASKED_ROW`] each, in the order they were asked.
+pub fn went_on_with(_asked: &[Asked], _piece: &str) -> String {
+    String::new()
 }
 
 /// What an adjudicator is told of the claims on `piece` its verdict decides, those of `asked` that
@@ -2392,6 +2400,58 @@ mod tests {
         (question.claims.iter())
             .map(|claim| (claim.piece.clone(), claim.state))
             .collect()
+    }
+
+    /// WHAT A PIECE WENT ON WITH (spec 202): each question that held it until it went on with the
+    /// answer, told as every question is, in the order they were asked, one that holds it still, or
+    /// held another piece, not among them.
+    #[test]
+    fn a_piece_is_told_each_question_whose_answer_it_went_on_with() {
+        let asks = |id: &str, piece: &str| {
+            let claim = claiming(&format!("c-{id}"), id, on_piece(a_harm(), piece));
+            [raising(id, "and?", &a_question()), claim].map(|asked| decided(asked, None))
+        };
+        let says = |question: &str| {
+            decided(
+                answering(&format!("a-{question}"), question, question),
+                None,
+            )
+        };
+        let went_on = |piece: &str| {
+            let mark = json!({"id": piece, "status": "answered", "attempt": 1});
+            ev_value(TYPE_UNIT_STATUS, mark)
+        };
+        let log = run_of(
+            [
+                ("q-1", "u1"),
+                ("q-2", "u2"),
+                ("q-3", "u1"),
+                ("q-4", "u1"),
+                ("q-5", "u1"),
+            ]
+            .iter()
+            .flat_map(|(id, piece)| asks(id, piece))
+            .chain(["q-3", "q-1", "q-2", "q-4"].map(says))
+            .chain([went_on("u1"), went_on("u2")])
+            .collect(),
+        );
+        let asked = asked(&log);
+        let lines = |ids: &[&str]| -> String {
+            (asked.iter())
+                .filter(|question| ids.contains(&&*question.id))
+                .map(|question| {
+                    format!("\n- {}", told_line(&one_line(question), Some(&question.id)))
+                })
+                .collect()
+        };
+        let rows = [
+            ("u1", lines(&["q-1", "q-3", "q-4"])),
+            ("u2", lines(&["q-2"])),
+            ("u3", String::new()),
+        ];
+        for (piece, told) in rows {
+            assert_eq!(went_on_with(&asked, piece), told, "{piece}");
+        }
     }
 
     /// WHAT A PIECE HANDED BACK WAITS ON (spec 202): each question a claim holds it for, in the

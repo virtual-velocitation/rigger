@@ -98,6 +98,21 @@ pub(super) fn handed_back(unit: &str, kept: &[ledger::Kept]) -> Value {
     }
 }
 
+/// How a piece stood as it began to wait (spec 202).
+#[derive(Default)]
+pub(super) struct Stood {
+    /// Whether review had approved its work.
+    pub(super) approved: bool,
+    /// What it had still to repair.
+    pub(super) left: PriorFailure,
+}
+
+/// How the piece `unit` stood as it began to wait for the answer its attempt under way in `run`
+/// followed; `None` for a piece whose attempt followed none.
+pub(super) fn stood(run: &[Event], _unit: &str) -> Result<Option<Stood>, Error> {
+    Ok((!run.is_empty()).then(Stood::default))
+}
+
 impl RunCtx<'_> {
     /// Whether a question holds the piece `unit` now: a claim on it that holds
     /// ([`questions::holding`]), read from the run as it stands. A step reads the stream only as

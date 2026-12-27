@@ -20496,6 +20496,576 @@ fn an_answer_gives_a_waiting_piece_one_more_attempt_that_costs_it_nothing() {
     }
 }
 
+/// WHAT A PIECE HAD STILL TO REPAIR AS IT BEGAN TO WAIT (spec 202), read from the log: what its last
+/// failure recorded, whoever or whatever found it, less what a later step of it passed, and a check
+/// that failed since with no attempt charged or a merge conflict no agent has worked on; and whether
+/// review had approved its work. An attempt that follows no answer waited for none.
+#[test]
+fn how_a_piece_stood_as_it_began_to_wait_is_what_nothing_since_has_passed() {
+    let said = |of: &str, mut body: Value, status: &str| {
+        body["id"] = json!(of);
+        body["status"] = json!(status);
+        Event::new(ledger::TYPE_UNIT_STATUS, body.to_string().into_bytes())
+    };
+    let status = |status: &str| said("u", json!({}), status);
+    let merge = |conflict: Option<&str>| {
+        let outcome = conflict.map_or("clean", |_| "conflict");
+        let evidence = json!({"evidence": {"outcome": outcome, "paths": conflict}});
+        said("u", evidence, STATUS_INTEGRATE_MERGE_OUTCOME)
+    };
+    let checked = |unit: &str, gate: &str, pass: bool| {
+        Event::new(
+            contextgraph::TYPE_GATE_VERDICT,
+            json!({"gate": gate, "pass": pass, "evidence": "red again"})
+                .to_string()
+                .into_bytes(),
+        )
+        .with_meta(META_GATE_UNIT, unit)
+    };
+    let failed = |of: &str, cause: &str, failure: PriorFailure| {
+        let body = failure.failed_body(of, 0, 1, 3, cause);
+        Event::new(ledger::TYPE_UNIT_FAILED, body.to_string().into_bytes())
+    };
+    let red = |cause: &str| {
+        let gate_evidence = vec!["ok: red".to_string()];
+        let red = PriorFailure {
+            gate_evidence,
+            ..Default::default()
+        };
+        failed("u", cause, red)
+    };
+    let refused = || {
+        let refused = PriorFailure {
+            refusal: "no conflict marker".into(),
+            ..Default::default()
+        };
+        failed("u", CAUSE_GIT_REFUSED, refused)
+    };
+    let item = || RequiredItem {
+        finding: "close it".into(),
+        path: "a.rs".into(),
+        ..Default::default()
+    };
+    let rejected = || {
+        let rejected = PriorFailure {
+            review_reason: "no".into(),
+            required: vec![item()],
+            ..Default::default()
+        };
+        failed("u", CAUSE_REJECT, rejected)
+    };
+    let condemned = || {
+        failed("u", CAUSE_REJECT, PriorFailure::default()).with_meta(META_CONTRADICTION, "it lied")
+    };
+    let resolver = |unit: &str| {
+        let id = spawn_retry_id(unit, ROLE_IMPLEMENTER, 0, 1);
+        let body = serde_json::to_vec(&spawn::SpawnResult::ok(&id, "resolved")).unwrap();
+        Event::new(spawn::TYPE_SPAWN_RESULT, body)
+    };
+    let answered = |of: &str| said(of, json!({"attempt": 1}), ledger::STATUS_ANSWERED);
+    let conflict = "gates failed: integrate conflict unresolved; still unmerged: a.rs,b.rs";
+    // Each row: what the piece's log held before its answer, whether its work was approved, and what
+    // was left to repair, with the REQUIRED items.
+    type Row<'a> = (&'a str, Vec<Event>, bool, &'a str, Vec<RequiredItem>);
+    let rows: Vec<Row> = vec![
+        ("nothing has judged it", vec![], false, "", vec![]),
+        (
+            "its build is over",
+            vec![status("green")],
+            false,
+            "",
+            vec![],
+        ),
+        (
+            "it was approved",
+            vec![status("green"), status("verified"), status("reviewed")],
+            true,
+            "",
+            vec![],
+        ),
+        (
+            "a review that renders no verdict led to its last checks",
+            vec![status("green"), status(STATUS_DOOR_CHECKS_START)],
+            true,
+            "",
+            vec![],
+        ),
+        (
+            "it was approved, and built again since",
+            vec![status("reviewed"), status("green")],
+            false,
+            "",
+            vec![],
+        ),
+        (
+            "a check failed",
+            vec![status("green"), red("gate:ok")],
+            false,
+            "gates failed: ok: red",
+            vec![],
+        ),
+        (
+            "a check failed past its approve",
+            vec![status("reviewed"), red("gate:ok")],
+            true,
+            "gates failed: ok: red",
+            vec![],
+        ),
+        (
+            "a check failed, and it was built again",
+            vec![red("gate:ok"), status("green")],
+            false,
+            "gates failed: ok: red",
+            vec![],
+        ),
+        (
+            "a check failed, and passed since",
+            vec![red("gate:ok"), checked("u", "ok", true)],
+            false,
+            "",
+            vec![],
+        ),
+        (
+            "a check failed, and failed again with no attempt charged",
+            vec![red("gate:ok"), checked("u", "ok", false)],
+            false,
+            "gates failed: ok: red again",
+            vec![],
+        ),
+        (
+            "a check failed, and others passed since",
+            vec![
+                red("gate:ok"),
+                checked("u", "o", true),
+                checked("v", "ok", true),
+            ],
+            false,
+            "gates failed: ok: red",
+            vec![],
+        ),
+        (
+            "a check failed and then passed with no attempt charged",
+            vec![checked("u", "ok", false), checked("u", "ok", true)],
+            false,
+            "",
+            vec![],
+        ),
+        (
+            "a check that failed before its last failure was charged",
+            vec![checked("u", "ok", false), rejected()],
+            false,
+            "review rejected: no",
+            vec![item()],
+        ),
+        (
+            "its merged tree failed a check its own tree passes",
+            vec![red(CAUSE_INTEGRATE_CONFLICT), checked("u", "ok", true)],
+            false,
+            "gates failed: ok: red",
+            vec![],
+        ),
+        (
+            "a review sent it back, and its checks passed since",
+            vec![
+                rejected(),
+                status("green"),
+                checked("u", "ok", true),
+                status("verified"),
+            ],
+            false,
+            "review rejected: no",
+            vec![item()],
+        ),
+        (
+            "a review sent it back, and another approved it",
+            vec![rejected(), status("green"), status("reviewed")],
+            true,
+            "",
+            vec![],
+        ),
+        (
+            "another piece's review was approved and its attempt failed",
+            vec![
+                rejected(),
+                said("v", json!({}), "reviewed"),
+                failed("v", CAUSE_REJECT, PriorFailure::default()),
+            ],
+            false,
+            "review rejected: no",
+            vec![item()],
+        ),
+        (
+            "git refused its work",
+            vec![refused()],
+            false,
+            "git refused: no conflict marker",
+            vec![],
+        ),
+        (
+            "git refused its work, and took the next turn's",
+            vec![refused(), status("green")],
+            false,
+            "",
+            vec![],
+        ),
+        (
+            "a later piece's review proved its work wrong",
+            vec![status("reviewed"), condemned(), status("green")],
+            false,
+            "compensated: it lied",
+            vec![],
+        ),
+        (
+            "a later piece's review proved its work wrong, and its repair was approved",
+            vec![condemned(), status("green"), status("reviewed")],
+            true,
+            "",
+            vec![],
+        ),
+        (
+            "its landing stopped at a conflict",
+            vec![status("reviewed"), merge(Some("a.rs,b.rs"))],
+            true,
+            conflict,
+            vec![],
+        ),
+        (
+            "its landing stopped at a conflict, and another piece's agent resolved its own",
+            vec![status("reviewed"), merge(Some("a.rs,b.rs")), resolver("v")],
+            true,
+            conflict,
+            vec![],
+        ),
+        (
+            "its landing met a conflict an agent worked on",
+            vec![status("reviewed"), merge(Some("a.rs,b.rs")), resolver("u")],
+            true,
+            "",
+            vec![],
+        ),
+        (
+            "its landing met a conflict and then merged",
+            vec![status("reviewed"), merge(Some("a.rs,b.rs")), merge(None)],
+            true,
+            "",
+            vec![],
+        ),
+        (
+            "its landing met a conflict that failed the attempt",
+            vec![merge(Some("a.rs")), red(CAUSE_INTEGRATE_CONFLICT)],
+            false,
+            "gates failed: ok: red",
+            vec![],
+        ),
+        (
+            "it waited before, and its attempt after that answer found more to repair",
+            vec![red("gate:ok"), answered("u"), rejected()],
+            false,
+            "review rejected: no",
+            vec![item()],
+        ),
+    ];
+    for (name, log, approved, left, required) in rows {
+        let since = [answered("u"), status("green"), answered("v")];
+        let run: Vec<Event> = log.into_iter().chain(since).collect();
+        let stood = wait::stood(&run, "u").unwrap().expect(name);
+        assert_eq!(
+            (stood.approved, &*stood.left.summary(), stood.left.required),
+            (approved, left, required),
+            "{name}"
+        );
+    }
+    let no_answer = [
+        ("it waited for none", vec![red("gate:ok"), answered("v")]),
+        (
+            "the attempt after its answer failed",
+            vec![answered("u"), red("gate:ok")],
+        ),
+    ];
+    for (name, run) in no_answer {
+        assert!(wait::stood(&run, "u").unwrap().is_none(), "{name}");
+    }
+}
+
+/// THE ATTEMPT AFTER AN ANSWER TELLS EACH OF ITS AGENTS WHAT THE PIECE WAITED FOR (spec 202): the
+/// builder, the test author and every reviewer read first each question that held the piece, opening
+/// with its answer, whether its work had been approved, and what was still to repair as it began to
+/// wait, a failed check included, which the builder reads as its prior failure. The builder goes on
+/// in its own session, told the same. No attempt before it or after it is told so.
+#[test]
+fn the_attempt_after_an_answer_tells_each_of_its_agents_what_the_piece_waited_for() {
+    use crate::test_support::{
+        a_harm, a_question, answering, claiming, on_piece, raising, told_line, QUESTION_ID,
+    };
+    use rigger_domain::questions;
+    use Behind::{HandedBack, Key};
+    let builder = |attempt: u32| spawn_id("implement", ROLE_IMPLEMENTER, attempt);
+    let lens = spawn_id("implement", &lens_role("lens"), 0);
+    let approve = r#"{"verdict":"approve"}"#;
+    let upholds = r#"{"verdict":"approve","claims_upheld":["c-x"]}"#;
+    let approved = "Review had approved its work when it began to wait.\n";
+    let not_approved = "Its work was not approved when it began to wait.\n";
+    let rejected = || PriorFailure {
+        review_reason: REJECT_FEATURE.into(),
+        required: vec![RequiredItem {
+            finding: "close the unscoped read".into(),
+            path: "feature.rs".into(),
+            correctness: true,
+            pattern: String::new(),
+        }],
+        ..Default::default()
+    };
+    let rejected_lines =
+        format!("- review rejected: {REJECT_FEATURE}\n- feature.rs: close the unscoped read\n");
+    struct Row<'a> {
+        name: &'a str,
+        /// The spawn that claims the piece, when it is not the orchestrator as its checks start.
+        claims: Option<(String, bool)>,
+        /// Whether its first build breaks the check, and each review's verdict by its attempt.
+        breaks: bool,
+        verdicts: Vec<(u32, &'a str)>,
+        /// The number of the attempt the answer gives, and how many follow it.
+        gives: u32,
+        after: usize,
+        /// What that attempt's agents are told: how review had judged the work, and what was left
+        /// to repair, as the builder's prior failure and in the words of every other agent.
+        approved: &'a str,
+        prior: PriorFailure,
+        left: &'a str,
+    }
+    let rows = [
+        Row {
+            name: "nothing had judged it",
+            claims: Some((builder(0), false)),
+            breaks: false,
+            verdicts: vec![(1, approve)],
+            gives: 1,
+            after: 0,
+            approved: not_approved,
+            prior: PriorFailure::default(),
+            left: "",
+        },
+        Row {
+            name: "its work was approved, and the attempt after the answer is rejected",
+            claims: Some((lens.clone(), true)),
+            breaks: false,
+            verdicts: vec![(0, upholds), (1, REJECT_FEATURE), (2, approve)],
+            gives: 1,
+            after: 1,
+            approved,
+            prior: PriorFailure::default(),
+            left: "",
+        },
+        Row {
+            name: "a review sent it back",
+            claims: Some((lens, true)),
+            breaks: false,
+            verdicts: vec![(0, REJECT_FEATURE), (2, approve)],
+            gives: 2,
+            after: 0,
+            approved: not_approved,
+            prior: rejected(),
+            left: &rejected_lines,
+        },
+        Row {
+            name: "a review sent it back, and the next builder claims",
+            claims: Some((builder(1), false)),
+            breaks: false,
+            verdicts: vec![(0, REJECT_FEATURE), (2, approve)],
+            gives: 2,
+            after: 0,
+            approved: not_approved,
+            prior: rejected(),
+            left: &rejected_lines,
+        },
+        Row {
+            name: "a check failed",
+            claims: None,
+            breaks: true,
+            verdicts: vec![(2, approve)],
+            gives: 2,
+            after: 0,
+            approved: not_approved,
+            prior: PriorFailure {
+                gate_evidence: vec!["ok: FAIL\nRED".into()],
+                ..Default::default()
+            },
+            left: "- gates failed: ok: FAIL\nRED\n",
+        },
+    ];
+    for row in rows {
+        let name = row.name;
+        let repo = temp_git_project_with_commit();
+        let repo_path = repo.path().to_str().unwrap().to_string();
+        let verdicts: Vec<(String, &str)> = (row.verdicts.iter())
+            .map(|(attempt, verdict)| (adjudicator_at(*attempt, 0), *verdict))
+            .collect();
+        let mut driver = session_stub(&verdicts);
+        driver.emits_by_spawn_id = (row.claims.iter())
+            .map(|(id, reviews)| claims_its_piece(id, *reviews))
+            .chain(verdicts_recorded(&verdicts))
+            .collect();
+        if row.breaks {
+            let files = |files: [&str; 2]| files.map(String::from).to_vec();
+            driver.write_files_by_spawn_id = HashMap::from([
+                (builder(0), files(["feature.rs", "broken.rs"])),
+                (builder(2), files(["feature.rs", "fixed.rs"])),
+            ]);
+        }
+        let mut acts = vec![(
+            HandedBack("implement"),
+            vec![answering("a-1", QUESTION_ID, "wait")],
+        )];
+        if row.claims.is_none() {
+            let claim = claiming("c-x", QUESTION_ID, on_piece(a_harm(), "implement"));
+            acts.push((
+                Key("implement/checks-start#0"),
+                vec![raising(QUESTION_ID, "wait?", &a_question()), claim],
+            ));
+        }
+        let mut cfg = session_cfg();
+        let check = "! test -e broken.rs || test -e fixed.rs || { echo RED; exit 1; }";
+        cfg.workflow.gates.insert("ok".into(), gate_def(check));
+        let store = Store::open(":memory:").unwrap();
+        acting(&store, &acts, &mut |store| {
+            let deps = Deps {
+                run_branch: branch_of(&repo_path),
+                repo: repo_path.clone(),
+                ..stub_deps(store, &driver, Vec::new())
+            };
+            let rs = run_isolated(&cfg, &deps).unwrap();
+            let status = rs.units["implement"].status;
+            assert_eq!(status, ledger::Status::Integrated, "{name}");
+        });
+        let events = run_log(&store);
+        assert_eq!(
+            attempts_answered(&events, "implement"),
+            [u64::from(row.gives)],
+            "{name}: the attempt the answer gave"
+        );
+        // The question as it read while that attempt ran, before the piece landed.
+        let landed = |event: &Event| event.type_ == ledger::TYPE_UNIT_INTEGRATED;
+        let ran = &events[..events.iter().position(landed).unwrap()];
+        let question = questions::one_line(&questions::asked(ran)[0]);
+        let waited = format!(
+            "This piece of work waited for an answer and goes on with it. Each question that held \
+             it, opening with the answer that stands:\n- {}\n{}",
+            told_line(&question, Some("wait")),
+            row.approved
+        );
+        let nothing = "No check or review had left anything to repair when it began to wait.\n\n";
+        let left = match row.left {
+            "" => nothing.to_string(),
+            left => format!("Still to repair when it began to wait:\n{left}\n"),
+        };
+        let told_all = format!("{waited}{left}");
+        let told_builder = match row.left {
+            "" => told_all.clone(),
+            _ => format!("{waited}\n{}", row.prior.block("implement", row.gives)),
+        };
+        // What opens each prompt, ahead of its task.
+        let task = task_block(&cfg.workflow.stages["implement"]);
+        let opens = |agent: &str| -> Vec<String> {
+            let opening = |prompt: &String| prompt.split_once(&task).expect(name).0.to_string();
+            driver.prompts_for(agent).iter().map(opening).collect()
+        };
+        for agent in ["worker", ROLE_SDET_AUTHOR, "lens", "adversary", "adj"] {
+            let told = match agent {
+                "worker" => &told_builder,
+                _ => &told_all,
+            };
+            let mut opened = opens(agent);
+            let at = opened.len() - 1 - row.after;
+            assert_eq!(&opened.remove(at), told, "{name}: what {agent} is told");
+            assert_eq!(
+                (opened.iter()).position(|opens| opens.contains("waited for an answer")),
+                None,
+                "{name}: no other attempt tells {agent} it waited"
+            );
+        }
+        assert_eq!(
+            driver.resume_of(&builder(row.gives)),
+            Some((
+                format!("sess-{}", builder(0)),
+                told_builder + &author_handover()
+            )),
+            "{name}: its builder goes on in its own session"
+        );
+        assert_eq!(
+            driver.resume_of(&spawn_id("implement", ROLE_SDET_AUTHOR, row.gives)),
+            Some((String::new(), String::new())),
+            "{name}: its test author starts on its whole prompt"
+        );
+    }
+}
+
+/// The agent that resolves a merge conflict in the attempt after an answer is told what the piece
+/// waited for too (spec 202), and its builder what its landing stopped at: a conflict nobody had
+/// worked on.
+#[test]
+fn a_conflict_a_landing_stopped_at_is_left_to_the_attempt_after_the_answer() {
+    use crate::test_support::{
+        a_harm, a_question, answering, claiming, on_piece, raising, QUESTION_ID,
+    };
+    use Behind::{HandedBack, Key};
+    let repo = temp_git_project_with_commit();
+    let repo_path = repo.path().to_str().unwrap().to_string();
+    let resolver = spawn_retry_id("s", ROLE_IMPLEMENTER, 1, 1);
+    let mut driver = landing_driver();
+    let resolves = driver.git_by_spawn_id.remove(FIRST_RESOLVER).unwrap();
+    driver.git_by_spawn_id.insert(resolver.clone(), resolves);
+    let settles = driver.write_files_by_spawn_id.remove(FIRST_RESOLVER);
+    (driver.write_files_by_spawn_id).insert(resolver.clone(), settles.unwrap());
+    let claim = claiming("c-x", QUESTION_ID, on_piece(a_harm(), "s"));
+    let acts = [
+        (HandedBack("s"), vec![answering("a-1", QUESTION_ID, "wait")]),
+        (
+            Key("s/landing-start#0"),
+            vec![raising(QUESTION_ID, "wait?", &a_question()), claim],
+        ),
+    ];
+    let inner = Store::open(":memory:").unwrap();
+    let lands = |_: &dyn EventStore| {
+        commit_on_the_run_branch(&repo_path, &[("feature.rs", "theirs\n")]);
+    };
+    let store = LandsBehind::behind(&inner, |event| Key("s/green#0").picks(event), lands);
+    acting(&store, &acts, &mut |store| {
+        let deps = Deps {
+            run_branch: branch_of(&repo_path),
+            repo: repo_path.clone(),
+            ..stub_deps(store, &driver, Vec::new())
+        };
+        let rs = run_isolated(&landing_cfg(), &deps).unwrap();
+        assert_eq!(rs.units["s"].status, ledger::Status::Integrated);
+    });
+    assert_eq!(resolvers_of(&driver), [resolver], "one agent resolves it");
+    let conflict = "integrate conflict unresolved; still unmerged: feature.rs";
+    let approved = "Review had approved its work when it began to wait.\n";
+    let builders = PriorFailure {
+        gate_evidence: vec![conflict.into()],
+        ..Default::default()
+    };
+    let left = [
+        ("its builder", 1, format!("\n{}", builders.block("s", 1))),
+        (
+            "the agent resolving the conflict",
+            2,
+            format!("Still to repair when it began to wait:\n- gates failed: {conflict}\n\n"),
+        ),
+    ];
+    let prompts = driver.prompts_for("worker");
+    assert_eq!(prompts.len(), 3, "two builders and the resolver");
+    for (agent, at, left) in left {
+        let told = format!("{approved}{left}");
+        let opens = prompts[at].find(&told);
+        assert!(
+            prompts[at].starts_with("This piece of work waited for an answer") && opens.is_some(),
+            "{agent} is told {told:?} first; got:\n{}",
+            prompts[at]
+        );
+    }
+}
+
 /// The spawns of a review of the [`per_unit_panel_cfg`] piece at `attempt`, in order, that an
 /// outage's rerun of the attempt makes.
 fn review_after_an_outage(attempt: u32) -> Vec<String> {
