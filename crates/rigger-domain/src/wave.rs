@@ -641,6 +641,35 @@ mod tests {
         }
     }
 
+    /// THE STAGES THAT PLAN are the producer and the plan-critique gate, each only where the workflow
+    /// has it: never the template a plan fans out to, a review of what was built, a check-in, nor a
+    /// review-only stage of a workflow that plans nothing.
+    #[test]
+    fn the_stages_that_plan_are_the_producer_and_the_gate_that_critiques_it() {
+        let build = "  implement:\n    agent: worker\n    strategy: fan-out\n    needs: [plan]\n  \
+                     checkin:\n    agent: worker\n    needs: [implement]\n  review:\n    \
+                     needs: [implement]\n    adversary: a\n    adjudicator: j\n";
+        let gate = "  plan-critique:\n    needs: [plan]\n    adversary: a\n    adjudicator: j\n";
+        // (the case, the stages, those that plan)
+        let rows: [(&str, String, &[&str]); 3] = [
+            (
+                "a plan and its critique",
+                format!("{PLAN}{gate}{build}"),
+                &["plan", "plan-critique"],
+            ),
+            (
+                "a plan no gate critiques",
+                format!("{PLAN}{build}"),
+                &["plan"],
+            ),
+            ("no plan", format!("{gate}{build}"), &[]),
+        ];
+        for (case, stages, planning) in rows {
+            let flow = workflow(&format!("stages:\n{stages}"));
+            assert_eq!(planning_stages(&flow.stages), planning, "{case}");
+        }
+    }
+
     /// The critic a test expects: `persona`, read from the stage `gate` names (`None` for
     /// `defaults.review`), bounded by the built-in bound, as under a workflow setting no
     /// `max_retries`.

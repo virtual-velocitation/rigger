@@ -3337,6 +3337,7 @@ mod tests {
                         ledger::TYPE_DAG_RECORDED,
                         serde_json::to_string(&ledger::DagRecorded {
                             units: units.iter().map(|unit| unit.to_string()).collect(),
+                            ..Default::default()
                         })
                         .unwrap(),
                     ),

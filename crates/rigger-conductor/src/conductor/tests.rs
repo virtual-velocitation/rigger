@@ -4660,7 +4660,7 @@ fn harvest_seeded(st: &Store, criteria: &[&str]) -> BTreeMap<String, Stage> {
 /// `harvest_proposed` records the
 /// units its DAG holds whenever that set changes, and only then. Over a two-criterion
 /// fan-out whose planner proposes one unit per criterion, the record names the static stages
-/// and both proposals and no superseded baseline; a second harvest, live or in a resumed
+/// and both proposals and no superseded baseline, and says which of them plan; a second harvest, live or in a resumed
 /// process, appends nothing; a later episode's proposal superseding an unstarted unit
 /// appends a record without it.
 #[test]
@@ -4749,6 +4749,12 @@ fn harvest_records_the_dag_it_holds_each_time_the_set_changes() {
             .unwrap();
         assert_eq!(recorded(&st), want, "step {n}: a live harvest");
     }
+    let log = st.read_stream(STREAM, 0, Direction::Forward).unwrap();
+    assert_eq!(
+        ledger::recorded_dag(&log).unwrap().planning,
+        set(&["plan", "plan-critique"]),
+        "the record names the stages that plan"
+    );
 }
 
 /// `harvest_proposed` sets a proposal's `run_at` on the stage it adds and lays a refine's

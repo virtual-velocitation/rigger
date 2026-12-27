@@ -1167,6 +1167,41 @@ mod tests {
         assert!(r.done());
     }
 
+    /// The latest `DagRecorded` says which units plan, as the run's own fold and the read of the
+    /// record both answer: one that names none, as an older binary's, says that none does, and a DAG
+    /// that plans nothing records only its units.
+    #[test]
+    fn the_latest_dag_record_names_the_units_that_plan() {
+        let record = |units: &[&str], planning: &[&str]| {
+            let owned = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+            DagRecorded::of(&owned(units), owned(planning))
+        };
+        let both = record(&["u1", "plan"], &["plan"]);
+        let wire = r#"{"units":["plan","u1"],"planning":["plan"]}"#;
+        assert_eq!(serde_json::to_string(&both).unwrap(), wire);
+        let bare = r#"{"units":["u1"]}"#;
+        assert_eq!(serde_json::to_string(&record(&["u1"], &[])).unwrap(), bare);
+        // (the records in log order, the units that plan)
+        let rows: [(&[&str], &[&str]); 4] = [
+            (&[], &[]),
+            (&[wire], &["plan"]),
+            (&[wire, bare], &[]),
+            (&[bare, wire], &["plan"]),
+        ];
+        for (records, planning) in rows {
+            let log: Vec<Event> = (records.iter())
+                .map(|body| ev(TYPE_DAG_RECORDED, body))
+                .collect();
+            let folded: Vec<String> = project(&log).unwrap().planning.into_iter().collect();
+            assert_eq!(folded, planning, "{records:?}");
+            assert_eq!(
+                recorded_dag(&log).unwrap().planning,
+                planning,
+                "{records:?}"
+            );
+        }
+    }
+
     #[test]
     fn folds_intermediate_lifecycle_states() {
         let events = vec![

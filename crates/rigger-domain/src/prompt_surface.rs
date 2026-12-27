@@ -554,6 +554,7 @@ mod tests {
         ("CLAIM_NONE_NOT_BUILDER", "FRAMING"),
         ("CLAIM_NONE_NO_GROUND", "FRAMING"),
         ("CLAIM_NONE_NO_PIECE", "FRAMING"),
+        ("CLAIM_NONE_ON_NO_PIECE", "FRAMING"),
         ("CLAIM_PIECE", "FRAMING"),
         ("CLAIM_READING", "FRAMING"),
         ("CLAIM_REFUSED_HELD", "FRAMING"),

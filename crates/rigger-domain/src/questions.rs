@@ -1994,13 +1994,17 @@ mod tests {
         decided(claiming(CLAIM_ID, QUESTION_ID, ground), spawn)
     }
 
-    /// A log of the question [`QUESTION_ID`], asked before any run, then a run owing the pieces
-    /// `u1` and `u2`, then `later`, a second apart from second 4.
+    /// A log of the question [`QUESTION_ID`], asked before any run, then a run that plans in `plan`
+    /// and `plan-critique` and owes the pieces `u1` and `u2`, then `later`, a second apart from second 4.
     fn run_of(later: Vec<Event>) -> Vec<Event> {
         let head = [
             decided(raising(QUESTION_ID, "wait?", &a_question()), None),
             ev_value(TYPE_RUN_STARTED, json!({"run": "r1"})),
-            ev_value(TYPE_DAG_RECORDED, json!({"units": ["u1", "u2"]})),
+            ev_value(
+                TYPE_DAG_RECORDED,
+                json!({"units": ["plan", "plan-critique", "u1", "u2"],
+                       "planning": ["plan", "plan-critique"]}),
+            ),
         ];
         let dated = |(mut event, secs): (Event, u64)| {
             event.position = secs;
@@ -2023,7 +2027,8 @@ mod tests {
     /// WHAT A CLAIM HOLDS, at the moment it is made and after: it holds its piece, an agent's the
     /// one its spawn is of and the orchestrator's the one it names, but for a claim that shows no
     /// ground, on a question already answered, for a piece that has landed or is none of the run's,
-    /// or of unclear words by any but the piece's builders.
+    /// or of unclear words by any but the piece's builders; and an agent that plans is at work on
+    /// none, whatever else is so of its claim.
     #[test]
     fn a_claim_holds_its_piece_but_where_the_record_says_it_holds_none() {
         use ClaimState::{Holds, HoldsNone};
@@ -2036,6 +2041,15 @@ mod tests {
         let unknown = || decided(not_knowing(ANSWER_ID, QUESTION_ID), None);
         let builder = "u1/implementer#0";
         let not_a_builder = || HoldsNone(Unheld::NotBuilder);
+        let on_no_piece = || HoldsNone(Unheld::OnNoPiece);
+        let judged_request = |id: &str| {
+            let request = SpawnRequest {
+                id: id.to_string(),
+                verdict_follows: true,
+                ..SpawnRequest::default()
+            };
+            request.to_event().expect("a request encodes")
+        };
         // (the case, the records after the run's start, the piece the claim is for, what it holds)
         type Row<'a> = (&'a str, Vec<Event>, Option<&'a str>, ClaimState);
         let rows: Vec<Row> = vec![
@@ -2048,9 +2062,33 @@ mod tests {
             ),
             (
                 "a planner's",
-                vec![harm("plan/planner#0")],
+                vec![harm("plan/implementer#0")],
+                None,
+                on_no_piece(),
+            ),
+            (
+                "a plan critic's whose review ends in a verdict",
+                vec![
+                    judged_request("plan-critique/adversary#0"),
+                    harm("plan-critique/adversary#0"),
+                ],
+                None,
+                on_no_piece(),
+            ),
+            (
+                "a planner's of unclear words that shows no ground, on an answered question",
+                vec![
+                    says(),
+                    claimed(json!({"ground": "unclear"}), Some("plan/replan#1")),
+                ],
+                None,
+                on_no_piece(),
+            ),
+            (
+                "the orchestrator's, naming the plan",
+                vec![named("plan")],
                 Some("plan"),
-                Holds,
+                HoldsNone(Unheld::NoPiece),
             ),
             (
                 "a conflict resolver's of harm",
@@ -2062,7 +2100,7 @@ mod tests {
                 "a stamp that is of no piece",
                 vec![harm("s-1")],
                 None,
-                HoldsNone(Unheld::NoPiece),
+                on_no_piece(),
             ),
             (
                 "the orchestrator's, naming one",
@@ -2442,6 +2480,12 @@ mod tests {
                 None,
                 ClaimState::HoldsNone(Unheld::NoPiece),
                 "it holds no piece, since it names no piece of this run in `piece`".to_string(),
+            ),
+            (
+                None,
+                ClaimState::HoldsNone(Unheld::OnNoPiece),
+                "it holds no piece, since the agent that made it is working on no piece of this run"
+                    .to_string(),
             ),
             (
                 Some("u1"),
