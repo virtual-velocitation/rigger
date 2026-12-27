@@ -11,8 +11,8 @@
 //!
 //! The kinds are a fixed, closed set (spec 19a): `building`, `reviewing`,
 //! `reject-recurrence`, `approved-not-integrated`, `escalated`, `waiting` (a unit handed back
-//! for the questions a claim holds it for, spec 202) and `resumed`. Determinism is
-//! by construction: units are folded from a [`BTreeMap`](std::collections::BTreeMap)
+//! for the questions a claim holds it for, spec 202), `answered` (a unit at the attempt an answer
+//! to them gave it) and `resumed`. Determinism is by construction: units are folded from a [`BTreeMap`](std::collections::BTreeMap)
 //! (lexical).
 //!
 //! ## On `approved-not-integrated`
@@ -75,7 +75,8 @@ pub enum Kind {
     /// The unit gave up at the remediation bound and is awaiting a human.
     Escalated,
     /// Spec 202: the unit was handed back while a claim holds it, and waits on the questions
-    /// the claims name, some of them perhaps answered ([`questions::waiting`]).
+    /// the claims name, some of them perhaps answered, or it went on with their answers
+    /// ([`Waiting::going`]) and is at the attempt they gave it ([`questions::waiting`]).
     Waiting(Waiting),
     /// Spec 88, criterion 3 (ESCALATION RESUMES): an operator ran `rigger resume-unit`
     /// on this unit and its grant is still in effect (no fresh escalation has retired
@@ -129,12 +130,13 @@ impl Blocker {
     /// A short, stable kind tag for grouping and styling (the dashboard uses it as a CSS
     /// class suffix; it is not shown as prose).
     pub fn kind_tag(&self) -> &'static str {
-        match self.kind {
+        match &self.kind {
             Kind::Building { .. } => "building",
             Kind::Reviewing => "reviewing",
             Kind::RejectRecurrence { .. } => "reject-recurrence",
             Kind::ApprovedNotIntegrated => "approved-not-integrated",
             Kind::Escalated => "escalated",
+            Kind::Waiting(waiting) if waiting.going => "answered",
             Kind::Waiting(_) => "waiting",
             Kind::Resumed { .. } => "resumed",
         }
@@ -192,14 +194,14 @@ pub fn stage_max_retries(stage: Option<&Stage>, defaults: &Defaults) -> (u32, Re
 /// the conductor escalates it at), and the run-wide bound only when that failure carries none.
 ///
 /// One [`Blocker`] per unit that has NOT integrated (an integrated unit is done, not a
-/// blocker), keyed by its [`Status`]:
+/// blocker): [`Kind::Resumed`] while an operator's grant is in effect, [`Kind::Waiting`] for one
+/// `waiting` names ([`questions::waiting`]), and any other keyed by its [`Status`]:
 /// - `Pending`/`Grounding`/`Red`/`Green` -> [`Kind::Building`] on attempt `attempts + 1`;
 /// - `Verified` -> [`Kind::Reviewing`];
 /// - `Reviewed` -> [`Kind::ApprovedNotIntegrated`];
 /// - `Failed` -> [`Kind::RejectRecurrence`] `#attempts/max` (mid-remediation), `max` the
 ///   unit's stamped bound;
-/// - `Escalated` -> [`Kind::Waiting`] for a unit `waiting` names ([`questions::waiting`]), else
-///   [`Kind::Escalated`].
+/// - `Escalated` -> [`Kind::Escalated`].
 ///
 /// The blockers follow the [`RunState::units`] `BTreeMap`'s lexical order, so the whole list
 /// is deterministic.
@@ -229,12 +231,16 @@ pub fn classify(
             });
             continue;
         }
+        if let Some(waits) = waiting.get(id) {
+            out.push(Blocker {
+                subject: id.clone(),
+                kind: Kind::Waiting(waits.clone()),
+            });
+            continue;
+        }
         let kind = match u.status {
             Status::Integrated => continue,
-            Status::Escalated => match waiting.get(id) {
-                Some(waits) => Kind::Waiting(waits.clone()),
-                None => Kind::Escalated,
-            },
+            Status::Escalated => Kind::Escalated,
             Status::Failed => Kind::RejectRecurrence {
                 n: u.attempts,
                 max: set_key(u.max_retries).unwrap_or(max_retries),

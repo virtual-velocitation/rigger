@@ -23,7 +23,7 @@
 //! lane but for those that read a store or a spec's path, as [`crate::review`] does.
 
 use std::cell::OnceCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 #[cfg(any(feature = "store", not(feature = "core")))]
 use std::path::Path;
 use std::time::SystemTime;
@@ -40,20 +40,24 @@ use crate::ledger::{
 };
 use crate::metrics::STATUS_SPECULATION_REJECTED;
 use crate::prompt_surface::{
-    debug_escaped, fill, ANSWER_LINE, ANSWER_PART_FORM, ANSWER_PART_ID, ANSWER_PART_QUESTION,
+    debug_escaped, fill, ANSWER_CLAIM, ANSWER_LINE, ANSWER_PART_FORM, ANSWER_PART_ID,
+    ANSWER_PART_QUESTION, ANSWER_PIECE_GOES_ON, ANSWER_PIECE_GOING, ANSWER_PIECE_WAITS,
     ANSWER_REFUSED_HELD, ANSWER_REFUSED_LACKS, ANSWER_REFUSED_NO_QUESTION, ANSWER_REFUSED_RULES,
-    ANSWER_REFUSED_SPAWN, ANSWER_REPLACED, ANSWER_UNKNOWN_LINE, CLAIMS_TO_DECIDE,
-    CLAIMS_TO_DECIDE_ROW, CLAIM_AWAITS_LANDING, CLAIM_AWAITS_VERDICT, CLAIM_CONTRADICTION,
-    CLAIM_FORCES, CLAIM_HARM, CLAIM_HOLDS, CLAIM_HOLDS_NONE, CLAIM_LACKS_CONTRADICTION,
-    CLAIM_LACKS_GROUND, CLAIM_LACKS_HARM, CLAIM_LACKS_UNCLEAR, CLAIM_LINE, CLAIM_NONE_ANSWERED,
-    CLAIM_NONE_EARLIER_RUN, CLAIM_NONE_LANDED, CLAIM_NONE_NOT_BUILDER, CLAIM_NONE_NO_GROUND,
-    CLAIM_NONE_NO_PIECE, CLAIM_NONE_ON_NO_PIECE, CLAIM_NONE_TURNED_DOWN, CLAIM_NONE_WENT_ON,
-    CLAIM_NOT_MENTIONED, CLAIM_PIECE, CLAIM_READING, CLAIM_REFUSED_HELD, CLAIM_REFUSED_LACKS,
-    CLAIM_REFUSED_NO_QUESTION, CLAIM_REFUSED_RULES, CLAIM_TEXT, CLAIM_TOLD, CLAIM_UNCLEAR,
-    CLAIM_UNREAD, CLAIM_UPHELD, QUESTIONS_ASKED, QUESTIONS_ASKED_OPEN, QUESTIONS_ASKED_ROW,
-    QUESTIONS_ASKED_STANDS, QUESTION_CHOICE, QUESTION_LINE, QUESTION_NO_NAME, QUESTION_OWED_LINE,
-    QUESTION_PIECE, QUESTION_REFUSED_ANSWERED, QUESTION_REFUSED_HELD, QUESTION_REFUSED_LACKS,
-    QUESTION_REFUSED_REPLACES, QUESTION_REFUSED_RULES,
+    ANSWER_REFUSED_SPAWN, ANSWER_REPLACED, ANSWER_TOLD, ANSWER_UNKNOWN_LINE, ANSWER_UNKNOWN_TOLD,
+    ANSWER_UNREAD, ANSWER_WAITS_FINISH, ANSWER_WAITS_LAND, ANSWER_WAITS_QUESTION, ANY_ANSWER_DOES,
+    CLAIMS_TO_DECIDE, CLAIMS_TO_DECIDE_ROW, CLAIM_AWAITS_LANDING, CLAIM_AWAITS_VERDICT,
+    CLAIM_CONTRADICTION, CLAIM_FORCES, CLAIM_HARM, CLAIM_HOLDS, CLAIM_HOLDS_NONE,
+    CLAIM_LACKS_CONTRADICTION, CLAIM_LACKS_GROUND, CLAIM_LACKS_HARM, CLAIM_LACKS_UNCLEAR,
+    CLAIM_LINE, CLAIM_NONE_ANSWERED, CLAIM_NONE_EARLIER_RUN, CLAIM_NONE_LANDED,
+    CLAIM_NONE_NOT_BUILDER, CLAIM_NONE_NO_GROUND, CLAIM_NONE_NO_PIECE, CLAIM_NONE_ON_NO_PIECE,
+    CLAIM_NONE_TURNED_DOWN, CLAIM_NONE_WENT_ON, CLAIM_NOT_MENTIONED, CLAIM_PIECE, CLAIM_READING,
+    CLAIM_REFUSED_HELD, CLAIM_REFUSED_LACKS, CLAIM_REFUSED_NO_QUESTION, CLAIM_REFUSED_RULES,
+    CLAIM_TEXT, CLAIM_TOLD, CLAIM_UNCLEAR, CLAIM_UNREAD, CLAIM_UPHELD, QUESTIONS_ASKED,
+    QUESTIONS_ASKED_OPEN, QUESTIONS_ASKED_ROW, QUESTIONS_ASKED_STANDS, QUESTION_CHOICE,
+    QUESTION_LINE, QUESTION_NO_NAME, QUESTION_OWED_LINE, QUESTION_PIECE, QUESTION_REFUSED_ANSWERED,
+    QUESTION_REFUSED_HELD, QUESTION_REFUSED_LACKS, QUESTION_REFUSED_REPLACES,
+    QUESTION_REFUSED_RULES, UNDER_WAY_CHECKS, UNDER_WAY_LAST_CHECKS, UNDER_WAY_REVIEW,
+    UNDER_WAY_STEP,
 };
 #[cfg(any(feature = "store", not(feature = "core")))]
 use crate::review::spec_name;
@@ -211,7 +215,18 @@ pub enum Unheld {
 impl Claim {
     /// Whether this claim holds the piece `piece` now.
     fn holds(&self, piece: &str) -> bool {
-        self.state == ClaimState::Holds && self.piece.as_deref() == Some(piece)
+        self.stands(ClaimState::Holds, piece)
+    }
+
+    /// Whether this claim held the piece `piece` until it went on with an answer
+    /// ([`Unheld::WentOn`]).
+    fn went_on(&self, piece: &str) -> bool {
+        self.stands(ClaimState::HoldsNone(Unheld::WentOn), piece)
+    }
+
+    /// Whether this claim is for the piece `piece` and in the state `state`.
+    fn stands(&self, state: ClaimState, piece: &str) -> bool {
+        self.state == state && self.piece.as_deref() == Some(piece)
     }
 }
 
@@ -417,6 +432,45 @@ impl<'a> CurrentRun<'a> {
         (mark["status"] == STATUS_ANSWERED).then(|| said(&mark, "id"))?
     }
 
+    /// What the piece `piece`, which a claim holds, still waits for before it goes on (spec 202):
+    /// each question of `asked` that holds it and no answer stands for ([`ANSWER_WAITS_QUESTION`]),
+    /// then, unless it is handed back, what is under way on it, each agent at work on it
+    /// ([`has_ended_lenient`]) or, between two, the step its status says it is at
+    /// ([`ANSWER_WAITS_FINISH`]), or, when it has not started, each unit it needs that has not landed
+    /// ([`ANSWER_WAITS_LAND`]).
+    fn still_waits_for(&self, piece: &str, asked: &[Asked]) -> Vec<String> {
+        let mut waits: Vec<String> = claimed_so(asked, |claim| claim.holds(piece))
+            .filter(|question| question.standing().is_none())
+            .map(|question| fill(ANSWER_WAITS_QUESTION, &[("question", &question.id)]))
+            .collect();
+        let finish = |what: &str| fill(ANSWER_WAITS_FINISH, &[("what", what)]);
+        let step = match self.unit(piece).map(|unit| unit.status) {
+            Some(Status::Escalated) => return waits,
+            Some(Status::Green) => UNDER_WAY_CHECKS,
+            Some(Status::Verified) => UNDER_WAY_REVIEW,
+            Some(Status::Reviewed) => UNDER_WAY_LAST_CHECKS,
+            Some(_) => UNDER_WAY_STEP,
+            None => {
+                let landed = |unit: &&String| {
+                    (self.unit(unit)).is_some_and(|unit| unit.status == Status::Integrated)
+                };
+                let needs = self.state().needs.get(piece).into_iter().flatten();
+                let unlanded = needs.filter(|unit| !landed(unit));
+                waits.extend(unlanded.map(|unit| fill(ANSWER_WAITS_LAND, &[("piece", unit)])));
+                return waits;
+            }
+        };
+        let at_work: Vec<String> = (recorded_lenient(self.events).keys())
+            .filter(|id| unit_of(id) == Some(piece) && !has_ended_lenient(self.events, id))
+            .map(|id| finish(id))
+            .collect();
+        match at_work.is_empty() {
+            true => waits.push(finish(step)),
+            false => waits.extend(at_work),
+        }
+        waits
+    }
+
     /// Whether the run plans in the unit `unit`, which is then no piece.
     fn plans(&self, unit: &str) -> bool {
         self.state().planning.contains(unit)
@@ -563,9 +617,9 @@ pub fn open(events: &[Event]) -> Vec<Asked> {
     open
 }
 
-/// What a piece handed back for its questions waits on (spec 202): every question a claim holds it
-/// for ([`holding`]), and those of them no answer stands for ([`Asked::standing`]), each in the
-/// order its question was first asked.
+/// What a piece handed back for its questions waits on (spec 202), or went on with: every question a
+/// claim holds it for ([`holding`]), or held it for until it went on, and those of them no answer
+/// stands for ([`Asked::standing`]), each in the order its question was first asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Waiting {
     pub questions: Vec<String>,
@@ -577,9 +631,21 @@ pub struct Waiting {
 }
 
 impl Waiting {
-    /// How the piece reads wherever it is shown: handed back for its questions, and which of them
-    /// are left, `none` once each has an answer.
+    /// How the piece reads wherever it is shown, on one line ([`unbroken`]): handed back for its
+    /// questions, which of them are left, `none` once each has an answer, who answered the others,
+    /// and, while one is left, what any answer does ([`ANY_ANSWER_DOES`]); or, once it went on,
+    /// answered, by whom and which.
     pub fn line(&self) -> String {
+        let answered: Vec<String> = (self.answered.iter())
+            .map(|(question, by)| format!("{by} ({question})"))
+            .collect();
+        let answered = match answered.is_empty() {
+            true => String::new(),
+            false => unbroken(&format!("answered by {}", answered.join(", "))),
+        };
+        if self.going {
+            return answered;
+        }
         let noun = match self.questions.len() {
             1 => "question",
             _ => "questions",
@@ -588,20 +654,31 @@ impl Waiting {
             true => "none".to_string(),
             false => self.left.join(", "),
         };
-        format!(
+        let handed_back = format!(
             "handed back for {noun} {} (left: {left})",
             self.questions.join(", ")
-        )
+        );
+        let does = match self.left.is_empty() {
+            true => String::new(),
+            false => fill(ANY_ANSWER_DOES, &[("piece", "it")]),
+        };
+        let parts = [handed_back, answered].into_iter();
+        let parts: Vec<String> = parts.filter(|part| !part.is_empty()).collect();
+        parts.join(", ") + &does
     }
 }
 
 /// The ids of the questions of `asked` that a claim holds the piece `piece` for: each with a claim
 /// on `piece` that holds ([`ClaimState::Holds`]), in order.
 pub fn holding(asked: &[Asked], piece: &str) -> Vec<String> {
-    (asked.iter())
-        .filter(|question| question.claims.iter().any(|claim| claim.holds(piece)))
+    (claimed_so(asked, |claim| claim.holds(piece)))
         .map(|question| question.id.clone())
         .collect()
+}
+
+/// The questions of `asked` with a claim `so` is true of, in order.
+fn claimed_so(asked: &[Asked], so: impl Fn(&Claim) -> bool) -> impl Iterator<Item = &Asked> {
+    (asked.iter()).filter(move |question| question.claims.iter().any(&so))
 }
 
 /// Whether a claim of `asked` holds the piece `piece`, or will unless the landing it was made during
@@ -615,36 +692,46 @@ pub fn claimed(asked: &[Asked], piece: &str) -> bool {
 }
 
 /// Each piece of `read`'s current run that is handed back ([`Status::Escalated`]) while a claim
-/// holds it ([`holding`]), with what it waits on. `read` is any read holding every `DecisionMade`
-/// and the current run's events, as [`read_log`]'s and [`crate::run::read::read_run`]'s do; the
-/// questions are folded only when the run has a piece handed back.
+/// holds it ([`holding`]), with what it waits on, and each that is at the attempt its answers gave
+/// it ([`Unit::free_attempt`]) and has not landed, with what it went on with. `read` is any read
+/// holding every `DecisionMade` and the current run's events, as [`read_log`]'s and
+/// [`crate::run::read::read_run`]'s do; the questions are folded only when the run has such a piece.
 pub fn waiting(read: &[Event]) -> BTreeMap<String, Waiting> {
     let run = CurrentRun::of(read, None);
-    let handed_back: Vec<&str> = (run.state().units.values())
-        .filter(|unit| unit.status == Status::Escalated)
-        .map(|unit| unit.id.as_str())
+    // Each such piece, and whether it went on.
+    let pieces: Vec<(&str, bool)> = (run.state().units.values())
+        .filter(|unit| match unit.status {
+            Status::Escalated => true,
+            Status::Integrated => false,
+            _ => unit.free_attempt == Some(unit.at_attempt),
+        })
+        .map(|unit| (unit.id.as_str(), unit.status != Status::Escalated))
         .collect();
-    if handed_back.is_empty() {
+    if pieces.is_empty() {
         return BTreeMap::new();
     }
     let asked = asked(read);
-    let open = |id: &String| {
-        (asked.iter()).any(|question| &question.id == id && question.standing().is_none())
+    let waits = |(piece, going): (&str, bool)| {
+        let of_it = |claim: &Claim| match going {
+            true => claim.went_on(piece),
+            false => claim.holds(piece),
+        };
+        let mut waits = Waiting {
+            questions: Vec::new(),
+            left: Vec::new(),
+            answered: Vec::new(),
+            going,
+        };
+        for question in claimed_so(&asked, of_it) {
+            waits.questions.push(question.id.clone());
+            match question.standing() {
+                Some(answer) => (waits.answered).push((question.id.clone(), answer.by.clone())),
+                None => waits.left.push(question.id.clone()),
+            }
+        }
+        (!waits.questions.is_empty()).then(|| (piece.to_string(), waits))
     };
-    let waits = |piece: &str| {
-        let questions = holding(&asked, piece);
-        let left = questions.iter().filter(|id| open(id)).cloned().collect();
-        (!questions.is_empty()).then(|| {
-            let waits = Waiting {
-                questions,
-                left,
-                answered: Vec::new(),
-                going: false,
-            };
-            (piece.to_string(), waits)
-        })
-    };
-    handed_back.into_iter().filter_map(waits).collect()
+    pieces.into_iter().filter_map(waits).collect()
 }
 
 /// The records of `read` from before its current run ([`crate::run::current_run`]) that concern a
@@ -741,8 +828,9 @@ fn claimed_on<'a>(event: &Event, payload: &'a Value) -> Option<(String, &'a Valu
 /// The one renderer of a question, through [`QUESTION_LINE`]: its id, who asked, [`QUESTION_PIECE`]
 /// when it was raised on a piece, when in UTC ([`utc`]), its spec, summary and quoted words, each
 /// choice as a numbered [`QUESTION_CHOICE`], the one it recommends, and each of its answers
-/// ([`answer_line`]) and then each claim on it ([`claim_line`]) in the order recorded. Its words and
-/// theirs print as given.
+/// ([`answer_line`]) and then each claim on it ([`claim_line`]) in the order recorded, then, once for
+/// each piece those claims hold, what any answer does ([`ANY_ANSWER_DOES`]). Its words and theirs
+/// print as given.
 pub fn line(asked: &Asked) -> String {
     let piece = (asked.piece.as_deref()).map_or_else(String::new, |piece| {
         fill(QUESTION_PIECE, &[("piece", piece)])
@@ -765,6 +853,13 @@ pub fn line(asked: &Asked) -> String {
         .map(|answer| answer_line(answer, stands))
         .collect();
     let claims: String = asked.claims.iter().map(claim_line).collect();
+    let held: BTreeSet<&str> = (asked.claims.iter())
+        .filter(|claim| claim.state == ClaimState::Holds)
+        .filter_map(|claim| claim.piece.as_deref())
+        .collect();
+    let does: String = (held.into_iter())
+        .map(|piece| fill(ANY_ANSWER_DOES, &[("piece", piece)]))
+        .collect();
     fill(
         QUESTION_LINE,
         &[
@@ -779,6 +874,7 @@ pub fn line(asked: &Asked) -> String {
             ("recommends", &asked.question.recommends),
             ("answers", &answers),
             ("claims", &claims),
+            ("does", &does),
         ],
     )
 }
@@ -910,15 +1006,78 @@ pub fn told_of_claim(
     Some(told(CLAIM_TOLD, "state", &claim_state(claim)))
 }
 
-/// What whoever records the answer `record` carries, at `at` on the log, is told of the pieces its
-/// question holds.
+/// WHAT WHOEVER ANSWERS IS TOLD at once (spec 202), on one line ([`unbroken`]), of the answer the
+/// `DecisionMade` payload `record`, recorded at the position `at`, carries ([`ANSWER_TOLD`],
+/// [`ANSWER_UNKNOWN_TOLD`]): for each piece its question held then, or could come to hold, that the
+/// piece is going or what it still waits for ([`piece_told`]), or, of a claim that holds none now or
+/// is not yet decided, its [`claim_state`]. When the log cannot be read back, that the answer is
+/// recorded and why no more is known ([`ANSWER_UNREAD`]). `None` for a record that answers nothing,
+/// `read` not called, and for a question no piece waited for.
+///
+/// Which claims the answer meets is what they held as it was recorded, so a piece the run set going
+/// before `read` read the log back is still told of. `read` reads the log the answer was just
+/// appended to, as [`read_log`] does, and `driven` says whether a driver is at work on the run.
 pub fn told_of_answer(
-    _record: &Value,
-    _at: Position,
-    _read: impl FnOnce() -> Result<Vec<Event>, String>,
-    _driven: impl Fn() -> bool,
+    record: &Value,
+    at: Position,
+    read: impl FnOnce() -> Result<Vec<Event>, String>,
+    driven: impl Fn() -> bool,
 ) -> Option<String> {
-    None
+    let (question, says) = parse_answer(carried(record, "answer")?).ok()?;
+    let told = |text: &str, slot: &str, value: &str| {
+        unbroken(&fill(text, &[("question", &question), (slot, value)]))
+    };
+    let read = match read() {
+        Ok(read) => read,
+        Err(why) => return Some(told(ANSWER_UNREAD, "why", &why)),
+    };
+    let claims = |asked: &[Asked]| -> Option<Vec<Claim>> {
+        let on = asked.iter().find(|asked| asked.id == question)?;
+        Some(on.claims.clone())
+    };
+    let until = read.partition_point(|event| event.position <= at);
+    let met = claims(&asked(&read[..until]))?;
+    let now = asked(&read);
+    let run = CurrentRun::of(&read, None);
+    let mut rows: Vec<String> = Vec::new();
+    for (met, claim) in met.iter().zip(claims(&now)?) {
+        if matches!(met.state, ClaimState::HoldsNone(_)) {
+            continue;
+        }
+        let row = match (claim.state, claim.piece.as_deref()) {
+            (ClaimState::Holds, Some(piece)) => {
+                piece_told(piece, &run.still_waits_for(piece, &now), &run, &driven)
+            }
+            (ClaimState::HoldsNone(Unheld::WentOn), Some(piece)) => {
+                piece_told(piece, &[], &run, &driven)
+            }
+            _ => fill(
+                ANSWER_CLAIM,
+                &[("claim", &claim.id), ("state", &claim_state(&claim))],
+            ),
+        };
+        if !rows.contains(&row) {
+            rows.push(row);
+        }
+    }
+    let text = match says {
+        Some(_) => ANSWER_TOLD,
+        None => ANSWER_UNKNOWN_TOLD,
+    };
+    (!rows.is_empty()).then(|| told(text, "told", &rows.join("; ")))
+}
+
+/// What whoever answered is told of the piece `piece`: each of `what` it still waits for
+/// ([`ANSWER_PIECE_WAITS`]); with none, that it is going ([`ANSWER_PIECE_GOING`]), or, when no
+/// driver is at work on `run`, as `driven` says, or it is held, that it goes on once the run does
+/// ([`ANSWER_PIECE_GOES_ON`]).
+fn piece_told(piece: &str, what: &[String], run: &CurrentRun, driven: impl Fn() -> bool) -> String {
+    let text = match what.is_empty() {
+        false => ANSWER_PIECE_WAITS,
+        true if run.state().hold.is_none() && driven() => ANSWER_PIECE_GOING,
+        true => ANSWER_PIECE_GOES_ON,
+    };
+    fill(text, &[("piece", piece), ("what", &what.join(", for "))])
 }
 
 /// [`line`] on one line ([`unbroken`]), for a list of questions.
@@ -961,12 +1120,7 @@ fn told_row(question: &Asked) -> String {
 /// The questions of `asked` whose answers the piece `piece` went on with ([`Unheld::WentOn`]), a
 /// [`QUESTIONS_ASKED_ROW`] each, in the order they were asked.
 pub fn went_on_with(asked: &[Asked], piece: &str) -> String {
-    let went_on = |claim: &Claim| {
-        claim.state == ClaimState::HoldsNone(Unheld::WentOn)
-            && claim.piece.as_deref() == Some(piece)
-    };
-    (asked.iter())
-        .filter(|question| question.claims.iter().any(went_on))
+    claimed_so(asked, |claim| claim.went_on(piece))
         .map(told_row)
         .collect()
 }

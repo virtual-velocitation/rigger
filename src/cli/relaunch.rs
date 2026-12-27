@@ -765,6 +765,15 @@ fn unrelaunched_release(path: &Path) -> Option<String> {
     ))
 }
 
+/// Whether a driver is at work on the run whose store is at `rigger_dir`: the step lock holds a
+/// record and cannot be taken. A lock with no record, or none, is of no driver at work and is not
+/// touched, so asking makes no lock file, and one that cannot be read is told as none.
+pub(crate) fn driver_at_work(rigger_dir: &Path) -> bool {
+    let path = rigger_dir.join("step.lock");
+    std::fs::metadata(&path).is_ok_and(|lock| lock.len() > 0)
+        && matches!(HeldLock::try_take(&path), Ok(None))
+}
+
 /// The file under `rigger_dir` a relaunched driver's output went to, while it holds something;
 /// `None` while it is missing, empty, or its metadata cannot be read. `rigger status`
 /// ([`stopped_relaunch_line`]) and `rigger watch` read a driver as ended from it only once their

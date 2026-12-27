@@ -1015,6 +1015,16 @@ pub(crate) fn cmd_emit(args: &[String]) -> Res {
         if let Some(claim) = emitted.claim {
             println!("{claim}");
         }
+        // Whoever answers a question is told at once of each piece that waited for it.
+        let read =
+            || rigger::questions::read_log(store, conductor::STREAM).map_err(|e| e.to_string());
+        let driven = || relaunch::driver_at_work(&loc.dir);
+        let answered = *typ == rigger::contextgraph::TYPE_DECISION_MADE;
+        let told = answered
+            .then(|| rigger::questions::told_of_answer(&data, emitted.position, read, driven));
+        if let Some(told) = told.flatten() {
+            println!("{told}");
+        }
         Ok(())
     })
 }
