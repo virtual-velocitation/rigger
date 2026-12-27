@@ -66,7 +66,9 @@ impl RunCtx<'_> {
 
     /// What `unit` is told on entering its lifecycle at its attempt numbered `attempt`, the one reader the
     /// single-lane path and every speculation lane share. At the attempt an answer gave it, that is
-    /// what it had still to repair as it began to wait ([`stood`](wait::stood)). At any other it is the
+    /// what it had still to repair as it began to wait ([`stood`](wait::stood)), but for git's
+    /// refusal of its work, which that work says as it comes back
+    /// ([`bring_back_kept`](RunCtx::bring_back_kept)). At any other it is the
     /// [`logged_prior_failure`](RunCtx::logged_prior_failure), then, on a compensation re-entry
     /// (spec 12, unit 4), the recorded contradiction, so a unit a later unit's review proved
     /// wrong, reverted and re-entered fixes that specific defect rather than blindly
@@ -75,7 +77,10 @@ impl RunCtx<'_> {
     pub(super) fn re_entry_failure(&self, unit: &str, attempt: u32) -> Result<PriorFailure, Error> {
         if self.logged_unit(unit).free_attempt == Some(attempt) {
             if let Some(stood) = wait::stood(&self.read_current_run()?, unit)? {
-                return Ok(stood.left);
+                return Ok(PriorFailure {
+                    refusal: String::new(),
+                    ..stood.left
+                });
             }
         }
         let mut prior = self.logged_prior_failure(unit, attempt);

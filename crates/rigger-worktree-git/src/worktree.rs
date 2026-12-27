@@ -948,8 +948,19 @@ impl Worktree {
     /// stands. Where the branch changed the same lines since, the conflict stays in the tree, for
     /// the next commit to refuse ([`commit_refusal`]). A tree with uncommitted work of its own is
     /// left as it is. Returns whether the work came back, `false` when git no longer holds the keep.
-    pub fn bring_back(&self, _kept: &Kept) -> Result<bool, Error> {
-        Ok(false)
+    pub fn bring_back(&self, kept: &Kept) -> Result<bool, Error> {
+        if ref_commit(&self.repo, &kept.commit)?.is_none() {
+            return Ok(false);
+        }
+        if self.changed_files()?.is_empty() {
+            let merge = ["merge", "--squash", "--ff", &kept.commit];
+            if let Err((_, out)) = run_git_with_status(&self.dir, &merge) {
+                if self.conflicting_paths()?.is_empty() {
+                    return Err(git_failed(&merge, out));
+                }
+            }
+        }
+        Ok(true)
     }
 
     /// The staged paths whose index content carries conflict-marker text the in-progress merge

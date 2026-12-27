@@ -106,7 +106,8 @@ pub(super) struct Stood {
     pub(super) approved: bool,
     /// What it had still to repair.
     pub(super) left: PriorFailure,
-    /// The tree it had, where git refused to commit it.
+    /// The tree it had, where git refused to commit it: the last kept aside since its builder last
+    /// handed over.
     pub(super) kept: Option<ledger::Kept>,
 }
 
@@ -118,7 +119,8 @@ pub(super) struct Stood {
 /// failed since with no attempt charged is left too; a review's reason, its REQUIRED list and a
 /// contradiction, by a later approve; git's refusal, by a turn of its builder that git took. What
 /// its merged tree failed, no check of its own tree passes. A merge conflict its landing stopped at
-/// is left until an agent worked on it.
+/// is left until an agent worked on it, and past that where the tree was kept aside with what that
+/// agent left.
 pub(super) fn stood(run: &[Event], unit: &str) -> Result<Option<Stood>, Error> {
     let said = |event: &Event| -> Option<Value> {
         let said: Value = event.decode()?;
@@ -136,7 +138,7 @@ pub(super) fn stood(run: &[Event], unit: &str) -> Result<Option<Stood>, Error> {
         return Ok(None);
     }
     let mut stood = Stood::default();
-    let (mut on_merged, mut conflict) = (false, String::new());
+    let (mut on_merged, mut conflict, mut worked_on) = (false, String::new(), false);
     let mut checked: BTreeMap<String, (bool, String)> = BTreeMap::new();
     for event in &run[..mark] {
         match event.type_.as_str() {
@@ -145,15 +147,27 @@ pub(super) fn stood(run: &[Event], unit: &str) -> Result<Option<Stood>, Error> {
                 stood.left = PriorFailure::logged(&state.units[unit]);
                 stood.left.contradiction =
                     (event.meta.get(META_CONTRADICTION).cloned()).unwrap_or_default();
+                stood.kept = state.units[unit].keeps.last().cloned();
                 on_merged = state.units[unit].cause == CAUSE_INTEGRATE_CONFLICT;
                 conflict.clear();
                 checked.clear();
+            }
+            ledger::TYPE_UNIT_ESCALATED => {
+                let kept = said(event)
+                    .map(|said| said["kept"].clone())
+                    .unwrap_or_default();
+                let kept: Vec<ledger::Kept> = serde_json::from_value(kept).unwrap_or_default();
+                if let Some(kept) = kept.into_iter().next_back() {
+                    stood.kept = Some(kept);
+                    worked_on = false;
+                }
             }
             ledger::TYPE_UNIT_STATUS => {
                 let Some(mark) = said(event) else { continue };
                 match mark["status"].as_str().unwrap_or_default() {
                     "green" => {
                         stood.approved = false;
+                        stood.kept = None;
                         stood.left.refusal.clear();
                     }
                     // The checks an approve leads to start on one alone, and a review that renders
@@ -167,6 +181,7 @@ pub(super) fn stood(run: &[Event], unit: &str) -> Result<Option<Stood>, Error> {
                     STATUS_INTEGRATE_MERGE_OUTCOME => {
                         let paths = mark["evidence"]["paths"].as_str();
                         conflict = paths.unwrap_or_default().to_string();
+                        worked_on = false;
                     }
                     _ => {}
                 }
@@ -180,9 +195,7 @@ pub(super) fn stood(run: &[Event], unit: &str) -> Result<Option<Stood>, Error> {
             spawn::TYPE_SPAWN_RESULT => {
                 let id = event.decode::<Value>().unwrap_or_default()["id"].clone();
                 let id = id.as_str().unwrap_or_default();
-                if spawn::unit_of(id) == Some(unit) && spawn::resolves_conflict(id) {
-                    conflict.clear();
-                }
+                worked_on |= spawn::unit_of(id) == Some(unit) && spawn::resolves_conflict(id);
             }
             _ => {}
         }
@@ -195,7 +208,7 @@ pub(super) fn stood(run: &[Event], unit: &str) -> Result<Option<Stood>, Error> {
             evidence.push(of_gate + &found);
         }
     }
-    if !conflict.is_empty() {
+    if !conflict.is_empty() && !worked_on {
         evidence.push(fill(WAITED_CONFLICT, &[("paths", &conflict)]));
     }
     Ok(Some(stood))
@@ -204,12 +217,14 @@ pub(super) fn stood(run: &[Event], unit: &str) -> Result<Option<Stood>, Error> {
 /// What opens the prompt of each agent of the attempt that follows an answer (spec 202), through
 /// [`WAITED`]: `questions`, a row for each that held the piece, then how the piece `stood` as it
 /// began to wait: whether its work was approved, and what was left to repair, which is left out
-/// when the prompt says it anyway (`says_left`).
+/// when the prompt says it anyway (`says_left`), unless git had refused its work: such a prompt says
+/// only what git refuses still.
 fn waited_block(questions: &str, stood: &Stood, says_left: bool) -> String {
     let approved = match stood.approved {
         true => WAITED_APPROVED,
         false => WAITED_NOT_APPROVED,
     };
+    let says_left = says_left && stood.left.refusal.is_empty();
     let left = match (stood.left.is_empty(), says_left) {
         (true, _) => WAITED_LEFT_NOTHING.to_string(),
         (false, true) => String::new(),
@@ -285,6 +300,38 @@ impl RunCtx<'_> {
         }
         self.refold(&going)?;
         Ok(going)
+    }
+
+    /// GO ON FROM THE WORK THE PIECE STILL HAD (spec 202): before the first turn of the builder of
+    /// the attempt numbered `attempt`, which an answer gave stage `st`'s unit, the tree git refused
+    /// to commit as the unit began to wait ([`Stood::kept`]) comes back into its tree `wt`
+    /// ([`Worktree::bring_back`]) and is committed onto its branch. Returns git's refusal where git
+    /// refuses it still, the work left in the tree for that builder; empty when git took it, or
+    /// nothing was kept.
+    pub(super) fn bring_back_kept(
+        &self,
+        st: &Stage,
+        wt: Option<&Worktree>,
+        attempt: u32,
+    ) -> Result<String, Error> {
+        let given = self.logged_unit(&st.name).free_attempt == Some(attempt);
+        let Some(wt) = wt.filter(|_| given) else {
+            return Ok(String::new());
+        };
+        if self.turn_requested(&st.name, ROLE_IMPLEMENTER, attempt)? {
+            return Ok(String::new());
+        }
+        let stood = stood(&self.read_current_run()?, &st.name)?;
+        let Some(kept) = stood.and_then(|stood| stood.kept) else {
+            return Ok(String::new());
+        };
+        if !git_step(wt.bring_back(&kept))? {
+            return Ok(String::new());
+        }
+        match wt.commit_checkpoint(&format!("wip({}): tree it waited with", st.name)) {
+            Err(worktree::StepError::Refused(why)) => Ok(why),
+            taken => git_step(taken).map(|_| String::new()),
+        }
     }
 
     /// What the lane does about `step` of the piece `unit` at `attempt`. On a piece a question

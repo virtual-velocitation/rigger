@@ -5190,8 +5190,9 @@ impl RunCtx<'_> {
         // is charged for a halt, so the same attempt goes on in that tree, its prompt naming
         // the refusal. That prompt is always built: a halted implementer has no result, so the
         // unit cannot resume past implementing, and an infra rerun after its gates requests no
-        // implementer that could have halted.
-        let mut capture_refused = String::new();
+        // implementer that could have halted. Before the first request of the implementer of an
+        // attempt that follows an answer, it is git's refusal of the tree the unit waited with.
+        let mut capture_refused = self.bring_back_kept(st, wt, attempts)?;
         let halted_commit = match wt {
             // THE HALTED-SPAWN CHECKPOINT (spec 103), decided: capturing a dirty tree as
             // this recovery commit is reserved for a GENUINE halt - the named spawn was
