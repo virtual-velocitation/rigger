@@ -10,7 +10,8 @@
 //! question step ([`refuse_emit`]), whose refusals are the domain registry's
 //! `questions::refuse_emit` texts, the one fold of what was asked, answered and claimed ([`asked`],
 //! answering each [`Asked`] with who asked, when, on which piece, its answers and its claims, each
-//! with what it holds, a [`ClaimState`]), what whoever makes a claim is told of it
+//! with what it holds, a [`ClaimState`], and [`asked_once_requested`], the same fold as it reads
+//! once a spawn about to be requested is), what whoever makes a claim is told of it
 //! ([`told_of_claim`]), which answer stands ([`Asked::standing`]), which
 //! questions are open ([`open`]), the one test of whether one is about a spec ([`is_about`]) and
 //! what is open about a run's ([`open_about_run`]), the one read of the log the fold needs
@@ -206,8 +207,21 @@ impl Asked {
 /// own events tell: `events` that hold a claim hold those too, as [`read_log`]'s and
 /// [`crate::run::read::read_run`]'s do.
 pub fn asked(events: &[Event]) -> Vec<Asked> {
+    fold(events, None)
+}
+
+/// [`asked`] as `events` read once the spawn `spawn` is requested: a verdict after which that
+/// request asks its adjudicator again ([`respawns`]) is then none. The conductor builds a spawn's
+/// task before its request is recorded, so this is how an adjudicator about to be asked again
+/// reads the claims its verdict decides ([`to_decide`]).
+pub fn asked_once_requested(events: &[Event], spawn: &str) -> Vec<Asked> {
+    fold(events, Some(spawn))
+}
+
+/// The fold [`asked`] and [`asked_once_requested`] share, `next` the spawn about to be requested.
+fn fold(events: &[Event], next: Option<&str>) -> Vec<Asked> {
     let mut asked: Vec<Asked> = Vec::new();
-    let run = CurrentRun::of(events);
+    let run = CurrentRun::of(events, next);
     for (index, event) in events.iter().enumerate() {
         let Some(payload) = payload(event) else {
             continue;
@@ -239,21 +253,23 @@ pub fn asked(events: &[Event]) -> Vec<Asked> {
 }
 
 /// The current run of a read of the log ([`current_run`]), which says what a claim holds now: its
-/// `events`, the index the read holds the first of them at, and what they fold to
-/// ([`Self::state`]), kept once folded.
+/// `events`, the index the read holds the first of them at, the spawn about to be requested, if
+/// any, and what they fold to ([`Self::state`]), kept once folded.
 struct CurrentRun<'a> {
     events: &'a [Event],
     from: usize,
+    next: Option<&'a str>,
     state: OnceCell<RunState>,
 }
 
 impl<'a> CurrentRun<'a> {
-    /// The current run of the read `events`.
-    fn of(events: &'a [Event]) -> Self {
+    /// The current run of the read `events`, as it reads once `next`, if any, is requested.
+    fn of(events: &'a [Event], next: Option<&'a str>) -> Self {
         let run = current_run(events);
         CurrentRun {
             events: run,
             from: events.len() - run.len(),
+            next,
             state: OnceCell::new(),
         }
     }
@@ -357,7 +373,8 @@ impl<'a> CurrentRun<'a> {
     /// its id and the index of its record: over at once where the spawn's request says no final
     /// verdict ends it, over with what the FIRST final verdict that decides it ([`decides_review`])
     /// said of the claim, and over with none when the spawn's attempt fails before any. A verdict
-    /// after which the review asks its adjudicator again ([`respawns`]) is none, and one that
+    /// after which the review asks its adjudicator again ([`respawns`]), or the spawn about to be
+    /// requested ([`Self::next`]) will, is none, and one that
     /// blames infrastructure, whose review is run again, is the final one only when the attempt
     /// then fails with no other. A result recorded again under its id replaces the one before it.
     fn review(&self, spawn: &str, piece: &str, (id, made): (&str, usize)) -> Review {
@@ -383,10 +400,11 @@ impl<'a> CurrentRun<'a> {
             }) else {
                 continue;
             };
-            let asked_again = |request: &String| respawns(request, &result.id);
-            let Some(verdict) = (result.adjudication())
-                .filter(|_| !recorded_lenient(&self.events[at..]).keys().any(asked_again))
-            else {
+            let asked_again = |request: &str| respawns(request, &result.id);
+            let Some(verdict) = (result.adjudication()).filter(|_| {
+                !(self.next.is_some_and(asked_again)
+                    || (recorded_lenient(&self.events[at..]).keys()).any(|r| asked_again(r)))
+            }) else {
                 continue;
             };
             let lists = |claims: &[String]| at > made && claims.iter().any(|claim| claim == id);

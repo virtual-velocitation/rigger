@@ -1427,9 +1427,12 @@ impl RunCtx<'_> {
             let mut block = round_findings_block(&found, role, whole_round, reviews, &unstamped);
             if whole_round {
                 // The claims its verdict decides, read as afresh: an earlier run may have asked the
-                // question one is made on, so the read is the log's, not the run's.
+                // question one is made on, so the read is the log's, not the run's. It reads as it
+                // will once this spawn is requested, so a respawn is told the claims the verdict it
+                // replaces would have decided.
                 let log = questions::read_log(self.deps.store, STREAM).map_err(infra_fault)?;
-                block.push_str(&questions::to_decide(&questions::asked(&log), &st.name));
+                let asked = questions::asked_once_requested(&log, &id);
+                block.push_str(&questions::to_decide(&asked, &st.name));
             }
             let held = found.iter().any(|f| f.role == role);
             // A later round's first spawn of this role continues the session the role's last
