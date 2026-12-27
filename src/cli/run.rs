@@ -1545,12 +1545,11 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
         let refused = held.take_rejected_spawn();
         let parked = held.take_parked();
         // A log that cannot be read is read as waiting, as a hold below is read as standing.
-        let waits = || {
-            runscope::read::read_run(&folding, conductor::STREAM).map_or(true, |log| {
+        let held_waiting = rs.hold.as_ref().is_some_and(|hold| hold.manual)
+            && runscope::read::read_run(&folding, conductor::STREAM).map_or(true, |log| {
                 rigger::questions::left_to_answer(&log).is_some()
-            })
-        };
-        if !parked && !(rs.hold.as_ref().is_some_and(|hold| hold.manual) && waits()) {
+            });
+        if !(parked || held_waiting) {
             break rs;
         }
         // A hold read that fails is read as standing: a run not proved free of one launches

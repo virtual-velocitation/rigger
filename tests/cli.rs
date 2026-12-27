@@ -5287,7 +5287,8 @@ const A_HOLD_STANDS_FOR: Duration = Duration::from_secs(1);
 
 /// A `beside` for [`run_on_arms_beside`] standing in for `rigger release`: up to `budget` times, it
 /// releases as the operator a hold of `root`'s run once the hold has stood
-/// [`A_HOLD_STANDS_FOR`] with `due` true throughout. Past the budget a hold stays open.
+/// [`A_HOLD_STANDS_FOR`] with `due` true throughout. Past the budget a hold stays open, and so does
+/// the one a run left waiting for answers ends with (spec 202), whose driver waits for no release.
 fn releasing_holds<'a>(
     root: &'a Path,
     budget: usize,
@@ -5296,7 +5297,9 @@ fn releasing_holds<'a>(
     let mut released = 0;
     let mut standing_since = None;
     move |_| {
-        if released == budget || !hold_is_open(root) || !due(root) {
+        let open = folded_run(root).hold;
+        let holds_a_launch = open.is_some_and(|hold| hold.latest.cause != "waiting-for-answers");
+        if released == budget || !holds_a_launch || !due(root) {
             standing_since = None;
         } else if standing_since.get_or_insert_with(Instant::now).elapsed() >= A_HOLD_STANDS_FOR {
             seed_an_operator_release(root);
@@ -8632,10 +8635,16 @@ fn a_piece_a_question_holds_is_handed_back_for_it_and_waits_with_its_work_kept()
         // Resuming it by hand `when` is refused, reading the piece as `line`, and grants nothing.
         let refused = |line: &str, when: &str| {
             let (out, err, ok) = run_rigger(root, &["resume-unit", "solo"]);
+            // The run ended holding itself for its question, which the check behind the refusal says.
+            let run = common::cli::current_run_id_of(root).unwrap();
             let refusal = waiting_resume_refusal("solo", line);
+            let held = format!(
+                "rigger: run {run} is held and no driver is alive for it; `rigger release` \
+                 relaunches it"
+            );
             assert_eq!(
-                (ok, err.lines().last()),
-                (false, Some(refusal.as_str())),
+                (ok, err.lines().collect::<Vec<_>>()),
+                (false, vec![refusal.as_str(), held.as_str()]),
                 "{case}, {when}: {out}"
             );
             assert_eq!(
@@ -10067,13 +10076,13 @@ fn a_group_an_answer_sets_going_is_judged_as_before_and_costs_nothing_whatever_i
 /// builder leaves conflict markers in `work.rs`, when a claim holds the unit, the builder's own as it
 /// builds, or the operator's while the run is held for that refusal, before its release, then the
 /// refusal is charged once, nothing more is started, the run ends showing the piece handed back for
-/// its question, and the work is kept on the unit's kept ref, off its branch, named by the failure
+/// its question and holds itself for that question alone, and the work is kept on the unit's kept ref, off its branch, named by the failure
 /// that kept it or, where the failure had kept nothing, by the hand-back.
 #[cfg(unix)]
 #[test]
 fn a_held_piece_whose_tree_git_refuses_is_charged_once_and_waits_with_that_tree_kept() {
     use common::cli::{emit_decision, handed_over, run_payloads, run_state_line};
-    use common::fixtures::{a_harm, claiming, on_piece, QUESTION_ID};
+    use common::fixtures::{a_harm, claiming, on_piece, waiting_hold, QUESTION_ID};
     use rigger::ledger::{TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
     use serde_json::{json, Value};
     // Spelled by count: this file is itself committed under the guard that refuses the markers.
@@ -10120,7 +10129,10 @@ fn a_held_piece_whose_tree_git_refuses_is_charged_once_and_waits_with_that_tree_
             (out, output, spawns) = drive("");
             assert_eq!(spawns, "", "the released run starts nothing; {output}");
         }
-        assert_eq!(run_holds(root).len(), usize::from(at_the_hold), "{output}");
+        let holds = run_holds(root);
+        let (waiting, refusals) = holds.split_last().expect("the run holds itself");
+        assert_eq!(waiting, &waiting_hold("q-x (holds solo)", ""), "{output}");
+        assert_eq!(refusals.len(), usize::from(at_the_hold), "{output}");
         let waits = run_state_line("solo", &common::fixtures::waiting_on("q-x"));
         assert_eq!(
             out.lines().skip(1).take(2).collect::<Vec<_>>(),
