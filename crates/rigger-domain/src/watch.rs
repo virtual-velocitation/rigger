@@ -458,9 +458,9 @@ pub struct WatchInputs<'a> {
     /// The open questions about the run's spec ([`questions::open_about_run`]), none for a run
     /// with no spec.
     pub questions: &'a [questions::Asked],
-    /// The pieces handed back for a question that holds them ([`questions::waiting`], spec 202),
-    /// folded over the same read of the run stream: [`Signal::Escalated`] names what each waits
-    /// on instead of a human.
+    /// The pieces handed back for a question that holds them, or going on with its answer
+    /// ([`questions::waiting`], spec 202), folded over the same read of the run stream:
+    /// [`Signal::Escalated`] names what each handed back waits on instead of a human.
     pub waiting: &'a BTreeMap<String, questions::Waiting>,
 }
 

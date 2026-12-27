@@ -872,8 +872,8 @@ pub type DashInputs = (Vec<Event>, Vec<Event>, HashMap<String, u64>, Questions);
 pub type OpenQuestions = Box<dyn FnOnce() -> Option<Vec<questions::Asked>>>;
 
 /// What the log of questions, read beside the run's own events, says of the run: the questions
-/// open about its spec ([`OpenQuestions`]) and each piece handed back for a question that holds it
-/// ([`questions::waiting`], spec 202). Both read every run's decisions, a question asked before the
+/// open about its spec ([`OpenQuestions`]) and each piece handed back for a question that holds it,
+/// or going on with its answer ([`questions::waiting`], spec 202). Both read every run's decisions, a question asked before the
 /// run started included, which the run's own events do not hold; `asked_before` holds those records
 /// ([`questions::before_the_run`]), which the console page's own fold reads before the run's.
 pub struct Questions {
@@ -1066,8 +1066,9 @@ pub struct UnitView {
     /// The spec-defect stop this unit carries ([`ledger::Unit::spec_defect_reason`], spec 112
     /// criterion 5), empty for every other unit: the reason the page's spec-defect block prints.
     pub spec_defect_reason: String,
-    /// What a unit handed back for a question waits on ([`questions::Waiting::line`], spec 202),
-    /// empty for every other unit: the line the page's inbox prints for it.
+    /// What a unit handed back for a question waits on, or who answered one that went on
+    /// ([`questions::Waiting::line`], spec 202), empty for every other unit: the line the page's
+    /// inbox prints for a unit handed back.
     pub waiting: String,
 }
 
@@ -1285,7 +1286,7 @@ pub struct TreeNode {
     /// The live courier "doing" line for a RUNNING agent (spec 14's `latest_activity`),
     /// folded onto its tree node so the spine subsumes the old live-agent-activity panel
     /// without losing it. A unit handed back for a question carries the questions it waits on
-    /// here instead (spec 202). Absent on every other node and on agents with nothing reported
+    /// here instead, and one that went on who answered them (spec 202). Absent on every other node and on agents with nothing reported
     /// yet.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doing: Option<String>,
@@ -1377,7 +1378,8 @@ pub struct ConsoleSnapshotView {
 /// carries no stamped bound (one an older binary wrote); every failure the conductor records
 /// carries the bound it escalates that unit at, which the line names. `release` is what the
 /// ready-to-release handoff names (spec 38, criterion 3), threaded from the serving command, with
-/// the pieces handed back for a question, which read as waiting on it (spec 202).
+/// the pieces handed back for a question, which read as waiting on it, and those that went on with
+/// its answer, which read as answered (spec 202).
 #[allow(clippy::too_many_arguments)]
 pub fn build_state(
     events: &[Event],
@@ -2344,7 +2346,8 @@ pub fn build_run_tree(
 /// Build one unit node: its present lifecycle stages, in the order a unit walks them.
 /// `Implement`/`Review` carry worker roles + agents; `Gates`/`Integrate` collapse to a driver
 /// line. A unit's own node carries its live status (the shared blocker classification), and a
-/// unit waiting on questions their [`questions::Waiting::line`] beside it.
+/// unit waiting on questions, or that went on with their answers, its
+/// [`questions::Waiting::line`] beside it.
 fn unit_node(
     u: &ledger::Unit,
     spawns: &[&spawn::SpawnRequest],
@@ -2417,7 +2420,8 @@ fn unit_node(
     }
 
     let auto_expand = stages.iter().any(|s| s.auto_expand);
-    // A unit handed back for a question shows the questions it waits on beside its status.
+    // A unit handed back for a question shows the questions it waits on beside its status, and one
+    // that went on who answered them.
     let waiting = blocker.and_then(|b| match &b.kind {
         blocker::Kind::Waiting(waits) => Some(waits.line()),
         _ => None,
@@ -2632,7 +2636,8 @@ fn advanced_past_gates(s: ledger::Status) -> bool {
 
 /// The live status a unit node carries: terminal units read their ledger status, save a unit
 /// handed back for a question that holds it, which reads `waiting` (spec 202); in-flight units
-/// read the SHARED blocker classification (`building` / `reviewing` / `reject-recurrence` / ...)
+/// read the SHARED blocker classification (`building` / `reviewing` / `reject-recurrence` /
+/// `answered` / ...)
 /// so the tree and `rigger status` cannot drift.
 fn unit_live_status(u: &ledger::Unit, blocker: Option<&blocker::Blocker>) -> String {
     let waits = blocker.is_some_and(|b| matches!(b.kind, blocker::Kind::Waiting(_)));

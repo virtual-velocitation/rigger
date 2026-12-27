@@ -919,7 +919,9 @@ pub(crate) fn cmd_ground(args: &[String]) -> Res {
 /// per-project event store and the `graph.db` projector on the `conductor::STREAM`.
 /// A bad / non-object JSON payload, or a record the shared core's emit guard refuses before the
 /// append (`rigger::contextgraph::check_emit`, whose doc lists what it refuses), is a clear error
-/// to stderr with a non-zero exit.
+/// to stderr with a non-zero exit. After the emitted line, whoever claims that a question holds a
+/// piece, or answers one, is told what comes of it ([`rigger::questions::told_of_claim`],
+/// [`rigger::questions::told_of_answer`]).
 pub(crate) fn cmd_emit(args: &[String]) -> Res {
     // Optional `--spawn <id>`: stamp the emit with the EMITTING spawn's id
     // ([`META_SPAWN`](conductor::META_SPAWN)) at RECORD time. An agent's `rigger emit` is

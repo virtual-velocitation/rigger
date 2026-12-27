@@ -207,8 +207,8 @@ pub struct ConsoleState {
 /// and the console page render (spec 93 Design, "ONE FOLD" - "so the terminal
 /// and the page are one authority"). `read` is a run-stream read: the units, the
 /// dock's holds and the statusline fold its current run ([`run::current_run`]), and
-/// what a piece handed back for its questions waits on ([`questions::waiting`]) folds
-/// the whole of it, since a question may have been asked before the run started
+/// what a piece handed back for its questions waits on, or went on with
+/// ([`questions::waiting`]), folds the whole of it, since a question may have been asked before the run started
 /// (`rigger status` passes `read_run`'s read; the page, its run's feed read after
 /// the records of questions from before the run). Calls
 /// [`blocker::from_events`] (rather

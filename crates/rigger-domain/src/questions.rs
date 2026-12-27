@@ -12,7 +12,8 @@
 //! answering each [`Asked`] with who asked, when, on which piece, its answers and its claims, each
 //! with what it holds, a [`ClaimState`], and [`asked_once_requested`], the same fold as it reads
 //! once a spawn about to be requested is), what whoever makes a claim is told of it
-//! ([`told_of_claim`]), which answer stands ([`Asked::standing`]), which
+//! ([`told_of_claim`]) and whoever answers of the pieces that waited for it ([`told_of_answer`]),
+//! what a piece handed back for its questions waits on or went on with ([`waiting`]), which answer stands ([`Asked::standing`]), which
 //! questions are open ([`open`]), the one test of whether one is about a spec ([`is_about`]) and
 //! what is open about a run's ([`open_about_run`]), the one read of the log the fold needs
 //! ([`read_log`]), the one read of every question asked about a spec ([`read_about`]), the one renderer of a question with its answers ([`line`]), whose texts
