@@ -1110,6 +1110,22 @@ fn whoever_answers_is_told_at_once_what_each_piece_still_waits_for() {
             Some("u1 goes on once the run does".into()),
         ),
         (
+            "its piece was resumed by hand after it was handed back, and nothing has started on it since",
+            vec![
+                of("UnitStarted", "u1"),
+                of("UnitEscalated", "u1"),
+                (
+                    "UnitResumed",
+                    json!({"unit": "u1", "attempts_granted": 1, "by": "operator"}).to_string(),
+                ),
+            ],
+            vec![by_operator("u1")],
+            false,
+            vec![],
+            vec![u1_held],
+            Some("u1 goes on once the run does".into()),
+        ),
+        (
             "another question holds its piece",
             vec![],
             vec![by_operator("u1")],

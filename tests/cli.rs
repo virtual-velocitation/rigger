@@ -9613,12 +9613,14 @@ fn an_answer_brings_its_run_back_or_says_why_it_starts_nothing_and_what_will() {
 /// a run left waiting for the question q-x, whose driver has said that the run is held and has not let
 /// go of the step lock, when the operator answers q-x or releases the hold, which starts nothing while
 /// that driver is there, then the driver relaunches the run once it has let the lock go: it finds the
-/// hold gone in the store it drove, though the project's configuration names another by then.
+/// hold gone in the store it drove, though the project's configuration names another by then, and one
+/// whose server only its `--conn` names needs no connection in its environment.
 #[cfg(unix)]
 #[test]
 fn a_run_answered_or_released_as_its_held_driver_ends_is_relaunched_by_that_driver() {
-    use common::cli::{driver_record, rigger_command, rigger_file};
-    use common::fixtures::{a_harm, answering, claiming, ANSWER_ID, QUESTION_ID};
+    use common::cli::{driver_record, rigger_command, rigger_file, run_rigger_envs_ok};
+    use common::fixtures::{a_harm, a_question, answering, claiming, raising};
+    use common::fixtures::{ANSWER_ID, QUESTION_ID};
     use std::io::{Read, Write};
     use std::os::fd::OwnedFd;
     use std::os::unix::net::UnixStream;
@@ -9630,36 +9632,34 @@ fn a_run_answered_or_released_as_its_held_driver_ends_is_relaunched_by_that_driv
     let arms = solo_arms(&claiming_arm("solo/implementer#0", &claim, &waits));
     let answer = answering(ANSWER_ID, QUESTION_ID, "keep the rows").to_string();
     let released = "released the current run's hold";
-    let elsewhere = "kurrentdb://127.0.0.1:1/?tls=false";
+    let brought_back =
+        "the answer to q-x is taken: solo goes on once the run does; the answer brings the run back";
     // (how the run is started, the act, the last line it prints, the server the project's secret file
-    // names as the driver ends)
-    let rows = [
-        (
-            vec!["run"],
-            vec!["emit", "DecisionMade", &answer],
-            "the answer to q-x is taken: solo goes on once the run does; the answer brings the run \
-             back",
-            None,
-        ),
-        (vec!["run"], vec!["release"], released, None),
-        (
-            vec!["run", "--eventstore", "sqlite"],
-            vec!["release"],
-            released,
-            Some(elsewhere),
-        ),
-    ];
-    for (run, act, says, names) in rows {
+    // names as the driver ends, the server the run is driven on)
+    type Row<'a> = (
+        &'a [&'a str],
+        &'a [&'a str],
+        &'a str,
+        Option<&'a str>,
+        Option<&'a str>,
+    );
+    let relaunches = |(run, act, says, names, conn): Row<'_>| {
         let project = reviewed_solo_project(1, "true");
         let root = project.path();
         let (scratch, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let (fake, path_env) = install_fake_claude(&arms);
         let env = fake_claude_env(&path_env, scratch.path());
+        // The operator's own commands name the run's server; its driver's environment never does.
+        let on_server: Vec<_> = conn.map(|conn| (CONN_VAR, conn)).into_iter().collect();
+        if conn.is_some() {
+            let asked = raising(QUESTION_ID, "wait?", &a_question()).to_string();
+            run_rigger_envs_ok(root, &["emit", "DecisionMade", &asked], &on_server);
+        }
         // The run's stdout is a socket this test fills while the builder is at work, so the driver
         // waits at the first line it prints once its drive is over, its step lock still held.
         let (mut reads, mut prints) = UnixStream::pair().unwrap();
         let said = scratch.path().join("stderr");
-        let child = rigger_command(root, &run, &env, state.path())
+        let child = rigger_command(root, run, &env, state.path())
             .stdin(std::process::Stdio::null())
             .stdout(OwnedFd::from(prints.try_clone().unwrap()))
             .stderr(std::fs::File::create(&said).unwrap())
@@ -9684,8 +9684,9 @@ fn a_run_answered_or_released_as_its_held_driver_ends_is_relaunched_by_that_driv
         });
 
         let _ = std::fs::remove_file(common::relaunch_record());
-        let printed = run_rigger_ok(root, &act);
+        let printed = run_rigger_envs_ok(root, act, &on_server);
         assert_eq!(printed.lines().last(), Some(says), "{act:?}: {}", err());
+        // `hold_is_open` reads the local store: of a run on a server the act's last line says it.
         assert_eq!(
             (recorded_relaunches(), hold_is_open(root)),
             (vec![], false),
@@ -9703,7 +9704,18 @@ fn a_run_answered_or_released_as_its_held_driver_ends_is_relaunched_by_that_driv
         let case = format!("{run:?}, {act:?}: {}", err());
         assert_eq!(recorded_relaunches(), [line], "{case}");
         assert_eq!(err().matches(RELAUNCHED).count(), 1, "{case}");
-    }
+    };
+    let answers = ["emit", "DecisionMade", &answer];
+    relaunches((&["run"], &answers, brought_back, None, None));
+    relaunches((&["run"], &["release"], released, None, None));
+    let elsewhere = Some("kurrentdb://127.0.0.1:1/?tls=false");
+    let local = ["run", "--eventstore", "sqlite"];
+    relaunches((&local, &["release"], released, elsewhere, None));
+    common::fixtures::with_kurrentdb(|conn| {
+        let server = ["run", "--eventstore", "kurrentdb", "--conn", conn];
+        relaunches((&server, &answers, brought_back, None, Some(conn)));
+        relaunches((&server, &["release"], released, None, Some(conn)));
+    });
 }
 
 /// NOTHING BUT A RELEASE OR AN ANSWER STARTS A HELD RUN, WHATEVER STORE THE MACHINE NAMES (spec 202):
