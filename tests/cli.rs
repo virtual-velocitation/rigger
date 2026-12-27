@@ -8123,7 +8123,7 @@ impl DrivenSolo {
 /// fake's directory.
 #[cfg(unix)]
 fn drive_a_reviewed_solo_unit(max_retries: u32, arms: &str) -> DrivenSolo {
-    let project = reviewed_solo_project(max_retries);
+    let project = reviewed_solo_project(max_retries, "true");
     let root = project.path();
     let arms = solo_arms(arms);
     let scratch = tempfile::tempdir().unwrap();
@@ -8138,9 +8138,9 @@ fn drive_a_reviewed_solo_unit(max_retries: u32, arms: &str) -> DrivenSolo {
     }
 }
 
-/// The project [`drive_a_reviewed_solo_unit`] runs in, before its run.
+/// The project [`drive_a_reviewed_solo_unit`] runs in, before its run, its one check running `check`.
 #[cfg(unix)]
-fn reviewed_solo_project(max_retries: u32) -> tempfile::TempDir {
+fn reviewed_solo_project(max_retries: u32, check: &str) -> tempfile::TempDir {
     use common::cli::{emit_decision, write_scaffold};
     use common::fixtures::{a_question, raising, QUESTION_ID};
     let workflow = format!(
@@ -8148,7 +8148,7 @@ fn reviewed_solo_project(max_retries: u32) -> tempfile::TempDir {
   grounder: nop
   max_retries: {max_retries}
 gates:
-  ok: {{ run: "true", kind: core }}
+  ok: {{ run: {check}, kind: core }}
 stages:
   solo:
     agent: worker
@@ -8157,7 +8157,8 @@ stages:
     review:
       lenses: [lens]
       adjudicator: judge
-"#
+"#,
+        check = serde_json::json!(check),
     );
     let project = temp_git_project_with_commit();
     let root = project.path();
@@ -8614,28 +8615,44 @@ fn what_an_outage_cut_off_on_a_held_piece_finishes_before_the_piece_waits() {
 }
 
 /// WHAT A STOPPED RUN HAD UNDER WAY ON A HELD PIECE FINISHES WHEN IT GOES ON (spec 202), across two
-/// `rigger run`s: given a unit held by a claim made while its builder or its lens is at work, when
-/// the operator interrupts the run there and starts it again, then the same run goes on: the
-/// builder's turn finishes and nothing more is started, or the review finishes through to its final
-/// verdict, an approve that lands nothing, and the piece is handed back for its question.
+/// `rigger run`s: given a unit a claim holds, made while its builder or its lens is at work or once
+/// the run is stopped in the first of its checks, when the operator interrupts the run there and
+/// starts it again, then the same run goes on: the builder's turn finishes and nothing more is
+/// started, the checks run to their end and no review is started, or the review finishes through to
+/// its final verdict, an approve that lands nothing, and the piece is handed back for its question.
 #[cfg(unix)]
 #[test]
 fn what_an_interrupted_run_had_under_way_on_a_held_piece_finishes_when_it_goes_on() {
     use common::cli::{run_payloads, FIRST_LAUNCH_WAITS_FOR_ITS_INTERRUPT};
-    use common::fixtures::{a_harm, claiming, QUESTION_ID};
+    use common::fixtures::{a_harm, claiming, on_piece, QUESTION_ID};
     let claim = claiming("c-up", QUESTION_ID, a_harm());
     let waits = FIRST_LAUNCH_WAITS_FOR_ITS_INTERRUPT;
     let review = [
         "    solo/lens:lens#0) echo reviewed ;;\n",
         &shown_arm("solo/adjudicator#0", r#"{"verdict":"approve"}"#),
     ];
-    // (case, the interrupted run's arms, the arms it goes on with, the spawns of each)
+    // Beside the fake host each run finds, the check marks that it ran and, where the builder left
+    // `cut-off`, waits for the run's interrupt.
+    let check = r#"here=$(dirname "$(command -v claude)"); echo ran >> "$here/checks"; if [ -e "$here/cut-off" ]; then : > "$here/started"; while [ ! -e "$here/release" ]; do sleep 0.05; done; exit 1; fi"#;
+    // (case, the interrupted run's arms, the arms it goes on with, the spawns of each, the runs of
+    // the check in each)
     let cases = [
         (
             "its builder's turn",
             claiming_arm("solo/implementer#0", &[claim], waits),
             String::new(),
             [vec!["solo/implementer#0"], vec!["solo/implementer#0"]],
+            [0, 0],
+        ),
+        (
+            "its checks, before any gave its verdict",
+            format!(
+                "    solo/implementer#0) : > \"$here/cut-off\"; {} ;;\n",
+                writes_work()
+            ),
+            String::new(),
+            [vec!["solo/implementer#0"], vec![]],
+            [1, 1],
         ),
         (
             "its review",
@@ -8645,10 +8662,11 @@ fn what_an_interrupted_run_had_under_way_on_a_held_piece_finishes_when_it_goes_o
                 vec!["solo/implementer#0", "solo/lens:lens#0"],
                 vec!["solo/lens:lens#0", "solo/adjudicator#0"],
             ],
+            [1, 0],
         ),
     ];
-    for (case, stopped, goes_on, spawns) in cases {
-        let project = reviewed_solo_project(2);
+    for (case, stopped, goes_on, spawns, checks) in cases {
+        let project = reviewed_solo_project(2, check);
         let root = project.path();
         let scratch = tempfile::tempdir().unwrap();
         let ended = common::cli::a_run_interrupted_at_its_waiting_launch(
@@ -8656,11 +8674,20 @@ fn what_an_interrupted_run_had_under_way_on_a_held_piece_finishes_when_it_goes_o
             scratch.path(),
             &solo_arms(&stopped),
         );
-        let (out, err, _, fake) = run_on_arms(root, &["run"], scratch.path(), &solo_arms(&goes_on));
-        let output = format!("{case}: stderr:\n{err}\nstdout:\n{out}");
         let left = |fake: &tempfile::TempDir, name: &str| {
             std::fs::read_to_string(fake.path().join("bin").join(name)).unwrap_or_default()
         };
+        // No agent is at work in the checks to claim, so the operator does.
+        let mut told = left(&ended.fake, "told");
+        if told.is_empty() {
+            let claim = claiming("c-up", QUESTION_ID, on_piece(a_harm(), "solo")).to_string();
+            let printed = run_rigger_ok(root, &["emit", "DecisionMade", &claim]);
+            told = printed.lines().last().unwrap().to_string();
+        }
+        let (out, err, _, fake) = run_on_arms(root, &["run"], scratch.path(), &solo_arms(&goes_on));
+        let output = format!("{case}: stderr:\n{err}\nstdout:\n{out}");
+        let ran = [&ended.fake, &fake].map(|fake| left(fake, "checks").lines().count());
+        assert_eq!(ran, checks, "the runs of its check; {output}");
         let made = [&ended.fake, &fake].map(|fake| left(fake, "spawns"));
         let made = made.each_ref().map(|made| made.lines().collect::<Vec<_>>());
         assert_eq!(made, spawns, "{output}");
@@ -8669,7 +8696,95 @@ fn what_an_interrupted_run_had_under_way_on_a_held_piece_finishes_when_it_goes_o
             1,
             "the same run goes on; {output}"
         );
-        assert_waits_with_its_work_kept(root, &out, &left(&ended.fake, "told"), &output);
+        assert_waits_with_its_work_kept(root, &out, &told, &output);
+    }
+}
+
+/// A HELD PIECE WHOSE TREE GIT REFUSES IS CHARGED ONCE AND WAITS (spec 202): given a unit whose
+/// builder leaves conflict markers in `work.rs`, when a claim holds the unit, the builder's own as it
+/// builds, or the operator's while the run is held for that refusal, before its release, then the
+/// refusal is charged once, nothing more is started, the run ends showing the piece handed back for
+/// its question, and the work is kept on the unit's kept ref, off its branch, named by the failure
+/// that kept it or, where the failure had kept nothing, by the hand-back.
+#[cfg(unix)]
+#[test]
+fn a_held_piece_whose_tree_git_refuses_is_charged_once_and_waits_with_that_tree_kept() {
+    use common::cli::{emit_decision, handed_over, run_payloads, run_state_line};
+    use common::fixtures::{a_harm, claiming, on_piece, QUESTION_ID};
+    use rigger::ledger::{TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
+    use serde_json::{json, Value};
+    // Spelled by count: this file is itself committed under the guard that refuses the markers.
+    let [ours, split, theirs] = ["<", "=", ">"].map(|mark| mark.repeat(7));
+    let refused = format!("{ours} ours\nmine\n{split}\ntheirs\n{theirs} theirs");
+    let leaves = format!(
+        "printf '%s\\n' '{refused}' > work.rs; echo '{}'",
+        handed_over("done")
+    );
+    // (case, the builder's arm, whether the operator claims at the hold)
+    let cases = [
+        (
+            "its builder claims",
+            claiming_arm(
+                "solo/implementer#0",
+                &[claiming("c-up", QUESTION_ID, a_harm())],
+                &leaves,
+            ),
+            false,
+        ),
+        (
+            "the operator claims while the run is held for the refusal",
+            format!("    solo/implementer#0) {leaves} ;;\n"),
+            true,
+        ),
+    ];
+    for (case, arm, at_the_hold) in cases {
+        let project = reviewed_solo_project(3, "true");
+        let root = project.path();
+        let scratch = tempfile::tempdir().unwrap();
+        let drive = |arms: &str| {
+            let (out, err, _, fake) = run_on_arms(root, &["run"], scratch.path(), &solo_arms(arms));
+            let spawns = std::fs::read_to_string(fake.path().join("bin/spawns"));
+            let output = format!("{case}: stderr:\n{err}\nstdout:\n{out}");
+            (out, output, spawns.unwrap_or_default())
+        };
+        let (mut out, mut output, spawns) = drive(&arm);
+        assert_eq!(spawns, "solo/implementer#0\n", "{output}");
+        if at_the_hold {
+            let claim = claiming("c-up", QUESTION_ID, on_piece(a_harm(), "solo"));
+            emit_decision(root, &claim);
+            seed_an_operator_release(root);
+            let spawns;
+            (out, output, spawns) = drive("");
+            assert_eq!(spawns, "", "the released run starts nothing; {output}");
+        }
+        assert_eq!(run_holds(root).len(), usize::from(at_the_hold), "{output}");
+        let waits = run_state_line("solo", "handed back for question q-x (left: q-x)");
+        assert_eq!(
+            out.lines().skip(1).take(2).collect::<Vec<_>>(),
+            [waits.as_str(), "incomplete: not every unit integrated"],
+            "{output}"
+        );
+        let commit = git_answer(root, &["rev-parse", "refs/heads/rigger/kept/solo"]);
+        let kept = json!([{"reference": "rigger/kept/solo", "commit": commit}]);
+        let of = |type_: &str, field: &str| -> Vec<Value> {
+            let records = run_payloads(root, type_).into_iter();
+            records.map(|record| record[field].clone()).collect()
+        };
+        assert_eq!(of(TYPE_UNIT_FAILED, "cause"), ["git-refused"], "{output}");
+        let (failed, handed_back) = match at_the_hold {
+            true => (json!([]), kept),
+            false => (kept, Value::Null),
+        };
+        assert_eq!(of(TYPE_UNIT_FAILED, "kept"), [failed], "{output}");
+        assert_eq!(of(TYPE_UNIT_ESCALATED, "kept"), [handed_back], "{output}");
+        assert_eq!(of(TYPE_UNIT_INTEGRATED, "id"), [""; 0], "{output}");
+        let work =
+            |on: &str| git_answer(root, &["show", &format!("refs/heads/rigger/{on}:work.rs")]);
+        assert_eq!(
+            (work("kept/solo").as_deref(), work("u/solo")),
+            (Some(refused.as_str()), None),
+            "the refused work is kept off the unit's branch; {output}"
+        );
     }
 }
 
