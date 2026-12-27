@@ -8267,6 +8267,29 @@ fn shown_arm(spawn: &str, verdict: &str) -> String {
     )
 }
 
+/// The arm of [`drive_a_reviewed_solo_unit`] for the builder spawn `spawn` that runs `acts` and hands
+/// its turn over.
+#[cfg(unix)]
+fn builder_arm(spawn: &str, acts: &str) -> String {
+    let over = common::cli::handed_over("done");
+    format!("    {spawn}) {acts}; echo '{over}' ;;\n")
+}
+
+/// The arms of [`drive_a_reviewed_solo_unit`] for the review of the attempt `attempt`, whose
+/// adjudicator gives `verdict` ([`shown_arm`]).
+#[cfg(unix)]
+fn reviewed_arms(attempt: u32, verdict: &str) -> String {
+    format!("    solo/lens:lens#{attempt}) echo reviewed ;;\n")
+        + &shown_arm(&format!("solo/adjudicator#{attempt}"), verdict)
+}
+
+/// The branches the units of `root`'s run have, a group's lanes' included, one to a line.
+#[cfg(unix)]
+fn unit_branches(root: &Path) -> String {
+    let units = "refs/heads/rigger/u/";
+    git_out(root, &["for-each-ref", "--format=%(refname)", units])
+}
+
 /// The arm of [`drive_a_reviewed_solo_unit`] for the lens spawn `spawn`, as whose review another
 /// piece's `file` reaches the run branch.
 #[cfg(unix)]
@@ -8825,25 +8848,18 @@ fn an_answer_sets_a_handed_back_piece_going_while_another_is_built_and_an_i_dont
 #[cfg(unix)]
 #[test]
 fn a_failed_attempt_after_an_answer_leaves_the_piece_the_attempts_it_had() {
-    use common::cli::{handed_over, run_payloads, run_state_line};
+    use common::cli::{run_payloads, run_state_line};
     use common::fixtures::{a_harm, claiming, ANSWER_ID, QUESTION_ID};
     use rigger::ledger::TYPE_UNIT_FAILED;
     let claim = [claiming("c-up", QUESTION_ID, a_harm())];
     let answers = operator_answers(ANSWER_ID, "keep the rows");
-    let builds = |spawn: &str, acts: &str| {
-        format!("    {spawn}) {acts}; echo '{}' ;;\n", handed_over("done"))
-    };
-    let reviews = |attempt: u32, verdict: &str| {
-        format!("    solo/lens:lens#{attempt}) echo reviewed ;;\n")
-            + &shown_arm(&format!("solo/adjudicator#{attempt}"), verdict)
-    };
     let mut upholds: serde_json::Value = serde_json::from_str(REQUIRED_REJECT).unwrap();
     upholds["claims_upheld"] = serde_json::json!(["c-up"]);
     let rejected_then_answered = [
         claiming_arm("solo/lens:lens#0", &claim, "echo reviewed"),
         format!("    solo/adjudicator#0) {answers}; echo '{upholds}' ;;\n"),
-        builds("solo/implementer#2", "echo two > two.txt"),
-        reviews(2, REQUIRED_REJECT),
+        builder_arm("solo/implementer#2", "echo two > two.txt"),
+        reviewed_arms(2, REQUIRED_REJECT),
     ]
     .concat();
     let whole = |attempt: u32| {
@@ -8867,8 +8883,8 @@ fn a_failed_attempt_after_an_answer_leaves_the_piece_the_attempts_it_had() {
             2,
             [
                 rejected_then_answered,
-                builds("solo/implementer#3", "echo three > three.txt"),
-                reviews(3, REQUIRED_REJECT),
+                builder_arm("solo/implementer#3", "echo three > three.txt"),
+                reviewed_arms(3, REQUIRED_REJECT),
             ]
             .concat(),
             [whole(0), whole(2), whole(3)].concat(),
@@ -8886,9 +8902,9 @@ fn a_failed_attempt_after_an_answer_leaves_the_piece_the_attempts_it_had() {
                     &claim,
                     &format!("{answers}; {}", writes_work()),
                 ),
-                builds("solo/implementer#1", "echo broken > broken.txt"),
-                builds("solo/implementer#2", "rm broken.txt"),
-                reviews(2, r#"{"verdict":"approve"}"#),
+                builder_arm("solo/implementer#1", "echo broken > broken.txt"),
+                builder_arm("solo/implementer#2", "rm broken.txt"),
+                reviewed_arms(2, r#"{"verdict":"approve"}"#),
             ]
             .concat(),
             [
@@ -9453,26 +9469,22 @@ fn a_claimed_piece_a_group_builds_waits_with_each_lanes_work_kept() {
 #[cfg(unix)]
 #[test]
 fn an_answer_brings_back_the_lanes_still_in_the_running_each_from_its_own_work() {
-    use common::cli::{handed_over, run_payloads};
+    use common::cli::run_payloads;
     use common::fixtures::ANSWER_ID;
     use rigger::ledger::{TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
     const LANE_1: &str = "pub fn other() {}";
     let approve = r#"{"verdict":"approve"}"#;
-    let ends = |spawn: &str, acts: &str| {
-        let over = handed_over("done");
-        format!("    {spawn}) {acts}; echo '{over}' ;;\n")
-    };
     let finds = r#"cp work.rs "$here/found"; printf '%s\n' "$first" > "$here/builder-shown""#;
     let answers = operator_answers(ANSWER_ID, "keep the rows");
     let arms = [
-        ends("solo/implementer#0", "echo broken > broken.txt"),
-        ends(
+        builder_arm("solo/implementer#0", "echo broken > broken.txt"),
+        builder_arm(
             "solo/implementer#1",
             &format!("echo \"{LANE_1}\" > work.rs"),
         ),
         operator_claims_arm("solo/lens:lens#1", &format!("{answers}; echo reviewed")),
         shown_arm("solo/adjudicator#1", approve),
-        ends("solo/implementer#3", finds),
+        builder_arm("solo/implementer#3", finds),
         "    solo/lens:lens#3) echo reviewed ;;\n".to_string(),
         shown_arm("solo/adjudicator#3", approve),
     ]
@@ -9519,12 +9531,190 @@ fn an_answer_brings_back_the_lanes_still_in_the_running_each_from_its_own_work()
     let landed = run_payloads(root, TYPE_UNIT_INTEGRATED).len();
     let failed = run_payloads(root, TYPE_UNIT_FAILED);
     assert_eq!((landed, failed), (1, vec![]), "{output}");
-    let branches = [
-        "for-each-ref",
-        "--format=%(refname)",
-        "refs/heads/rigger/u/",
+    assert_eq!(unit_branches(root), "", "{output}");
+}
+
+/// A GROUP COMES BACK AS IT STOOD, WHATEVER ITS LANES THEN COME TO (spec 202): given a unit two lanes
+/// build, when the operator claims it for the question q-x and answers that during a lane's review,
+/// then the same `rigger run` starts again each lane still in the running, or both when none is, in
+/// the order they had. Each builder finds its own lane's work and is told how that alone stood. The
+/// first lane to pass lands. Whatever they lose, the unit is charged nothing for it, and once both
+/// are lost it reads as out of attempts. No lane's branch is left.
+#[cfg(unix)]
+#[test]
+fn a_group_an_answer_sets_going_is_judged_as_before_and_costs_nothing_whatever_it_loses() {
+    use common::cli::{run_payloads, run_state_line};
+    use common::fixtures::ANSWER_ID;
+    use rigger::ledger::{TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
+    use serde_json::json;
+    const LANE_1: &str = "pub fn other() {}";
+    let approve = r#"{"verdict":"approve"}"#;
+    let answers = operator_answers(ANSWER_ID, "keep the rows");
+    let held_review = |attempt: u32, verdict: &str| {
+        let spawn = |role: &str| format!("solo/{role}#{attempt}");
+        operator_claims_arm(&spawn("lens:lens"), &format!("{answers}; echo reviewed"))
+            + &shown_arm(&spawn("adjudicator"), verdict)
+    };
+    let builds =
+        |attempt: u32, acts: &str| builder_arm(&format!("solo/implementer#{attempt}"), acts);
+    // A builder that comes back keeps what it finds and is told under its own attempt.
+    let comes_back = |attempt: u32, acts: &str| {
+        let keeps = format!(
+            r#"cp work.rs "$here/found{attempt}"; printf '%s\n' "$first" > "$here/told{attempt}"; {acts}"#
+        );
+        builds(attempt, &keeps)
+    };
+    let lane_0 = |acts: &str| builds(0, &format!("echo \"{WORK}\" > work.rs; {acts}"));
+    let lane_1 = builds(1, &format!("echo \"{LANE_1}\" > work.rs"));
+    let spawned = |lane: &[&str]| -> Vec<String> {
+        lane.iter().map(|spawn| format!("solo/{spawn}")).collect()
+    };
+    // What a returning builder can be told of how its lane stood.
+    let says = [
+        "Review had approved its work when it began to wait.",
+        "Its work was not approved when it began to wait.",
+        "No check or review had left anything to repair when it began to wait.",
+        "Your previous attempt failed these gates: ok: FAIL",
+        "Your previous attempt was rejected by review: ",
     ];
-    assert_eq!(git_out(root, &branches), "", "{output}");
+    let approved = [1, 0, 1, 0, 0];
+    let unjudged = [0, 1, 1, 0, 0];
+    let red = [0, 1, 0, 1, 0];
+    let rejected = [0, 1, 0, 0, 1];
+    // (case, the arms, the spawns in order, the lanes each hand-back names as still in the running,
+    // the attempt the answer gave, what its two builders are told, each failure's count, how the
+    // piece reads as the run ends, the work that landed)
+    let cases = [
+        (
+            "both were in the running, and the first is now rejected",
+            [
+                lane_0("true"),
+                lane_1.clone(),
+                held_review(0, approve),
+                comes_back(2, "true"),
+                comes_back(3, "true"),
+                reviewed_arms(2, REQUIRED_REJECT),
+                reviewed_arms(3, approve),
+            ]
+            .concat(),
+            spawned(&[
+                "implementer#0",
+                "implementer#1",
+                "lens:lens#0",
+                "adjudicator#0",
+                "implementer#2",
+                "implementer#3",
+                "lens:lens#2",
+                "adjudicator#2",
+                "lens:lens#3",
+                "adjudicator#3",
+            ]),
+            vec![json!([0, 1])],
+            2,
+            [approved, unjudged],
+            vec![],
+            "integrated",
+            Some(LANE_1),
+        ),
+        (
+            "both were in the running, and both are now lost",
+            [
+                lane_0("true"),
+                lane_1.clone(),
+                held_review(0, approve),
+                comes_back(2, "echo broken > broken.txt"),
+                comes_back(3, "true"),
+                reviewed_arms(3, REQUIRED_REJECT),
+            ]
+            .concat(),
+            spawned(&[
+                "implementer#0",
+                "implementer#1",
+                "lens:lens#0",
+                "adjudicator#0",
+                "implementer#2",
+                "implementer#3",
+                "lens:lens#3",
+                "adjudicator#3",
+            ]),
+            vec![json!([0, 1]), json!([])],
+            2,
+            [approved, unjudged],
+            vec![0],
+            "escalated",
+            None,
+        ),
+        (
+            "none was in the running, so the whole group goes",
+            [
+                lane_0("echo broken > broken.txt"),
+                lane_1,
+                held_review(1, REQUIRED_REJECT),
+                comes_back(3, "true"),
+                comes_back(4, "true"),
+                reviewed_arms(4, approve),
+            ]
+            .concat(),
+            spawned(&[
+                "implementer#0",
+                "implementer#1",
+                "lens:lens#1",
+                "adjudicator#1",
+                "implementer#3",
+                "implementer#4",
+                "lens:lens#4",
+                "adjudicator#4",
+            ]),
+            vec![json!([])],
+            3,
+            [red, rejected],
+            vec![2],
+            "integrated",
+            Some(LANE_1),
+        ),
+    ];
+    for (case, arms, spawns, running, given, told, charged, reads, lands) in cases {
+        let project = reviewed_solo_project_under("speculation_width: 2", "test ! -e broken.txt");
+        let run = drive_solo_in(project, &arms, |_, _| {});
+        let (root, output) = (run.project.path(), format!("{case}: {}", run.output));
+        assert_eq!(run.spawns(), spawns, "{output}");
+        let of = |type_: &str, field: &str| -> Vec<serde_json::Value> {
+            let records = run_payloads(root, type_).into_iter();
+            records.map(|record| record[field].clone()).collect()
+        };
+        assert_eq!(of(TYPE_UNIT_ESCALATED, "running"), running, "{output}");
+        assert_eq!(
+            answered_marks(root),
+            [json!({"id": "solo", "status": "answered", "attempt": given})],
+            "{output}"
+        );
+        for (lane, (work, told)) in [WORK, LANE_1].into_iter().zip(told).enumerate() {
+            let left = |name: &str| run.left(&format!("{name}{}", given + lane));
+            assert_eq!(left("found"), format!("{work}\n"), "lane {lane}: {output}");
+            let shown = left("told");
+            assert_eq!(
+                says.map(|says| shown.matches(says).count()),
+                told,
+                "{case}: lane {lane}: {shown}"
+            );
+        }
+        assert_eq!(of(TYPE_UNIT_FAILED, "attempts"), charged, "{output}");
+        let shown = run.out.lines().filter(|line| line.starts_with("  solo "));
+        assert_eq!(
+            shown.collect::<Vec<_>>(),
+            [run_state_line("solo", reads)],
+            "{output}"
+        );
+        let landed: Vec<Option<String>> = (of(TYPE_UNIT_INTEGRATED, "commit").iter())
+            .map(|commit| git_answer(root, &["show", &format!("{}:work.rs", commit.as_str()?)]))
+            .collect();
+        let lands: Vec<_> = lands
+            .into_iter()
+            .map(|work| Some(work.to_string()))
+            .collect();
+        assert_eq!(landed, lands, "{output}");
+        assert_eq!(unit_branches(root), "", "{output}");
+    }
 }
 
 /// A HELD PIECE WHOSE TREE GIT REFUSES IS CHARGED ONCE AND WAITS (spec 202): given a unit whose
