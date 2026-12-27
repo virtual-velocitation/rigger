@@ -31,7 +31,7 @@ use crate::contextgraph::{superseded, TYPE_DECISION_MADE};
 use crate::eventstore::{age_at, utc, Event};
 #[cfg(any(feature = "store", not(feature = "core")))]
 use crate::eventstore::{Error as StoreError, EventStore};
-use crate::ledger::{RunState, Status};
+use crate::ledger::{RunState, Status, Unit};
 use crate::prompt_surface::{
     debug_escaped, fill, ANSWER_LINE, ANSWER_PART_FORM, ANSWER_PART_ID, ANSWER_PART_QUESTION,
     ANSWER_REFUSED_HELD, ANSWER_REFUSED_LACKS, ANSWER_REFUSED_NO_QUESTION, ANSWER_REFUSED_RULES,
@@ -51,8 +51,8 @@ use crate::prompt_surface::{
 use crate::review::spec_name;
 use crate::run::{current_run, current_run_start, graph_node_id};
 use crate::spawn::{
-    is_builder, is_same_review, recorded_request_lenient, spawn_role, unit_of, SpawnEvent,
-    SpawnResult, META_SPAWN, TYPE_SPAWN_RESULT,
+    attempt_of, decides_review, is_builder, recorded_request_lenient, spawn_role, unit_of,
+    SpawnEvent, SpawnResult, META_SPAWN, TYPE_SPAWN_RESULT,
 };
 
 /// What a question asks: the path of the spec it is about, the words of it the question quotes,
@@ -142,7 +142,7 @@ pub struct Cited {
 }
 
 /// WHAT A CLAIM HOLDS, now: its piece, no piece and why, or not yet decided, which the final verdict
-/// of the review its spawn is in decides.
+/// of the review its spawn is in decides, or the end of its attempt with none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClaimState {
     Holds,
@@ -301,10 +301,10 @@ impl<'a> CurrentRun<'a> {
         let Some(piece) = piece.filter(has) else {
             return ClaimState::HoldsNone(Unheld::NoPiece);
         };
-        if self.unit(piece) == Some(Status::Integrated) {
+        if (self.unit(piece)).is_some_and(|unit| unit.status == Status::Integrated) {
             return ClaimState::HoldsNone(Unheld::Landed);
         }
-        if spawn.is_some_and(|spawn| self.awaits_verdict(spawn)) {
+        if spawn.is_some_and(|spawn| self.awaits_verdict(spawn, piece)) {
             return ClaimState::AwaitsVerdict;
         }
         ClaimState::Holds
@@ -315,22 +315,26 @@ impl<'a> CurrentRun<'a> {
         self.state().planning.contains(unit)
     }
 
-    /// Where the piece `piece` stands, `None` for one the run has not started.
-    fn unit(&self, piece: &str) -> Option<Status> {
-        self.state().units.get(piece).map(|unit| unit.status)
+    /// The run's record of the piece `piece`, `None` for one the run has not started.
+    fn unit(&self, piece: &str) -> Option<&Unit> {
+        self.state().units.get(piece)
     }
 
-    /// Whether the review the spawn `spawn` is in ends in a final verdict, as its request says, and
-    /// no adjudicator of that review has given one.
-    fn awaits_verdict(&self, spawn: &str) -> bool {
+    /// Whether a final verdict is still to decide a claim by the spawn `spawn`, at work on `piece`:
+    /// its request says its review ends in one, no adjudicator has given one that decides that
+    /// review ([`decides_review`]), and its attempt has not failed, which ends the review with
+    /// none.
+    fn awaits_verdict(&self, spawn: &str, piece: &str) -> bool {
         let follows = recorded_request_lenient(self.events, spawn)
             .is_some_and(|request| request.verdict_follows);
+        let failed = (self.unit(piece)).is_some_and(|unit| unit.attempts > attempt_of(spawn));
         let gives_it = |result: SpawnResult| {
             let verdict = (result.adjudication()).and_then(|adjudication| adjudication.verdict);
-            !result.is_error() && verdict.is_some() && is_same_review(&result.id, spawn)
+            !result.is_error() && verdict.is_some() && decides_review(&result.id, spawn)
         };
         let results = self.events.iter().filter(|e| e.type_ == TYPE_SPAWN_RESULT);
         follows
+            && !failed
             && !results
                 .filter_map(|e| SpawnResult::from_event(e).ok())
                 .any(gives_it)

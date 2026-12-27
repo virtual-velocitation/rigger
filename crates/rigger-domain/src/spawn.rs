@@ -507,11 +507,13 @@ fn review_ordinal_of(id: &str) -> u32 {
     retry_of(id) / (REVIEWER_RESPAWN_BOUND + 1)
 }
 
-/// Whether the spawns `a` and `b` ran in one review round: of the same unit, attempt and infra
-/// rerun, however each was respawned in it.
-pub fn is_same_review(a: &str, b: &str) -> bool {
-    let round = |id| (unit_of(id), attempt_of(id), review_ordinal_of(id));
-    round(a) == round(b)
+/// Whether the final verdict the adjudicator spawn `verdict` gave decides the review the spawn
+/// `reviewer` is in: one of the same unit, given in the reviewer's own infra rerun of its attempt
+/// or a later one, however either was respawned in it. A later attempt's decides it too, that
+/// review being over; an earlier rerun's or attempt's does not.
+pub fn decides_review(verdict: &str, reviewer: &str) -> bool {
+    let round = |id| (attempt_of(id), review_ordinal_of(id));
+    unit_of(verdict) == unit_of(reviewer) && round(verdict) >= round(reviewer)
 }
 
 /// An adjudicator's DISPOSITION, parsed from its recorded verdict line (spec 11): the
