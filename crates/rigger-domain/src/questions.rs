@@ -2261,9 +2261,12 @@ mod tests {
     }
 
     /// A REVIEWER'S CLAIM IS UNDECIDED UNTIL THE FINAL VERDICT of the review it is in, where its
-    /// spawn's request says one follows: the verdict of the same piece, attempt and rerun, however
-    /// each of the two was respawned, and no result that gives none. Where none follows, and for
-    /// the agent that gives the verdict, it holds at once; one that holds none is never undecided.
+    /// spawn's request says one follows: the verdict of the same piece and attempt, given in the
+    /// claimant's own infra rerun or a later one and not in an earlier one, however each of the two
+    /// was respawned, and no result that gives none. Once that attempt is over with no such
+    /// verdict, charged as failed or followed by a later one's verdict, the claim holds. Where no
+    /// verdict follows, and for the agent that gives it, it holds at once; one that holds none is
+    /// never undecided.
     #[test]
     fn a_reviewers_claim_is_undecided_until_the_final_verdict_of_its_review() {
         use ClaimState::{AwaitsVerdict, Holds, HoldsNone};
@@ -2278,6 +2281,13 @@ mod tests {
         let result = |result: SpawnResult| result.to_event().expect("a result encodes");
         let approve = "{\"verdict\":\"approve\"}";
         let gave = |id: &str| result(SpawnResult::ok(id, approve));
+        let rejected = |id: &str| {
+            let words = "words\n{\"verdict\":\"reject\"}";
+            result(SpawnResult::ok(id, words))
+        };
+        let failed = |unit: &str, attempts: u32| {
+            ev_value(TYPE_UNIT_FAILED, json!({"id": unit, "attempts": attempts}))
+        };
         let lens = "u1/lens:sdet#1";
         let reviewed = |id: &str, ground: Value, last: Vec<Event>| {
             [vec![request(id, true), claimed(ground, Some(id))], last].concat()
@@ -2302,13 +2312,7 @@ mod tests {
             ),
             (
                 "the verdict rejects",
-                harm(
-                    lens,
-                    vec![result(SpawnResult::ok(
-                        "u1/adjudicator#1",
-                        "words\n{\"verdict\":\"reject\"}",
-                    ))],
-                ),
+                harm(lens, vec![rejected("u1/adjudicator#1")]),
                 Holds,
             ),
             (
@@ -2317,11 +2321,28 @@ mod tests {
                 AwaitsVerdict,
             ),
             (
-                "another attempt's verdict",
-                harm(
-                    lens,
-                    vec![gave("u1/adjudicator#0"), gave("u1/adjudicator#2")],
-                ),
+                "an earlier attempt's verdict, of a later rerun",
+                harm(lens, vec![gave("u1/adjudicator#0~retry3")]),
+                AwaitsVerdict,
+            ),
+            (
+                "a later attempt's verdict, of an earlier rerun",
+                harm("u1/lens:sdet#1~retry3", vec![gave("u1/adjudicator#2")]),
+                Holds,
+            ),
+            (
+                "its attempt failed with no verdict",
+                harm(lens, vec![failed("u1", 2)]),
+                Holds,
+            ),
+            (
+                "the attempt before its own failed",
+                harm(lens, vec![failed("u1", 1)]),
+                AwaitsVerdict,
+            ),
+            (
+                "another piece's attempt failed",
+                harm(lens, vec![failed("u2", 2)]),
                 AwaitsVerdict,
             ),
             (
@@ -2332,7 +2353,12 @@ mod tests {
             (
                 "the verdict of the rerun after it",
                 harm(lens, vec![gave("u1/adjudicator#1~retry3")]),
-                AwaitsVerdict,
+                Holds,
+            ),
+            (
+                "the verdict of the rerun after it, a reject",
+                harm(lens, vec![rejected("u1/adjudicator#1~retry3")]),
+                Holds,
             ),
             (
                 "a respawned lens's, of a rerun",
