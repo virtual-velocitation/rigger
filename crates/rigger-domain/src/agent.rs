@@ -228,6 +228,9 @@ pub struct SpawnOpts {
     /// [`SpawnRequest::reviews`](crate::spawn::SpawnRequest::reviews) for the thin
     /// driver to render inside the action phrase.
     pub reviews: Vec<String>,
+    /// Whether this spawn reviews in a round that ends in a final verdict, copied to
+    /// [`SpawnRequest::verdict_follows`](crate::spawn::SpawnRequest::verdict_follows).
+    pub verdict_follows: bool,
     /// The per-spawn settings JSON (spec 104 criterion 1): the stream-json host merges the
     /// hooks bound to the spawn and rigger's session hooks and status line onto it, the cli
     /// host the session ones alone, and each passes the result as `--settings`. Empty means no
@@ -322,6 +325,7 @@ impl SpawnOpts {
             env: Vec::new(),
             build_cache: String::new(),
             reviews: Vec::new(),
+            verdict_follows: false,
             settings_json: String::new(),
             host,
             resumed_from: String::new(),
@@ -378,6 +382,7 @@ pub fn spawn_request(agent: &AgentDef, prompt: &str, opts: &SpawnOpts) -> SpawnR
         // adversary/adjudicator roster onto the parked request, the same additive seam
         // `title` establishes, so the persisted request carries it for a reader to render.
         reviews: opts.reviews.clone(),
+        verdict_follows: opts.verdict_follows,
         // The build cache the conductor chose (`spawn_env`), recorded so every reader of the
         // spawn names the same directory.
         cargo_target_dir: opts.build_cache.clone(),

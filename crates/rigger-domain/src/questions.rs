@@ -2,20 +2,25 @@
 //! recommends}`, raised by an agent of a run or at the terminal, and an answer to one: a
 //! `DecisionMade` carrying `answer {question, says}`, or `answer {question, unknown: true}` for an
 //! "I don't know", recorded at the terminal alone. A question decides nothing, and an answer
-//! settles the one question it names. This module declares each record's shape once ([`Question`]
-//! and [`Answer`], each read by one parse), the tests that mark an event a question
-//! ([`is_question`]) or either record ([`asks_or_answers`]), the emit guard's question step
-//! ([`refuse_emit`]), whose refusals are the domain registry's `questions::refuse_emit` texts, the
-//! one fold of what was asked and answered ([`asked`], answering each [`Asked`] with who asked,
-//! when, on which piece, and its answers), which answer stands ([`Asked::standing`]), which
+//! settles the one question it names. A question can claim to hold a piece (spec 202): `claim
+//! {ground, ...}` beside `question`, or `claim {question, ground, ...}` on a later record of its own
+//! id for one already asked. This module declares each record's shape once ([`Question`],
+//! [`Answer`] and a claim's [`Ground`], each read by one parse), the tests that mark an event a
+//! question ([`is_question`]) or any of the three ([`concerns_a_question`]), the emit guard's
+//! question step ([`refuse_emit`]), whose refusals are the domain registry's
+//! `questions::refuse_emit` texts, the one fold of what was asked, answered and claimed ([`asked`],
+//! answering each [`Asked`] with who asked, when, on which piece, its answers and its claims, each
+//! with what it holds, a [`ClaimState`]), what whoever makes a claim is told of it
+//! ([`told_of_claim`]), which answer stands ([`Asked::standing`]), which
 //! questions are open ([`open`]), the one test of whether one is about a spec ([`is_about`]) and
-//! what is open about a run's ([`open_about_run`]), the one read of every question asked about a
-//! spec ([`read_about`]), the one renderer of a question with its answers ([`line`]), whose texts
+//! what is open about a run's ([`open_about_run`]), the one read of the log the fold needs
+//! ([`read_log`]), the one read of every question asked about a spec ([`read_about`]), the one renderer of a question with its answers ([`line`]), whose texts
 //! are the registry's `questions::line` group, with its forms for a list ([`one_line`]) and for the
 //! list of what is owed ([`owed_line`]), and what an agent started on a spec is told of the
 //! questions asked about it ([`told`]). It reads no clock, and is pure and compiles in the `core`
 //! lane but for those that read a store or a spec's path, as [`crate::review`] does.
 
+use std::cell::OnceCell;
 #[cfg(any(feature = "store", not(feature = "core")))]
 use std::path::Path;
 use std::time::SystemTime;
@@ -26,19 +31,28 @@ use crate::contextgraph::{superseded, TYPE_DECISION_MADE};
 use crate::eventstore::{age_at, utc, Event};
 #[cfg(any(feature = "store", not(feature = "core")))]
 use crate::eventstore::{Error as StoreError, EventStore};
+use crate::ledger::{RunState, Status};
 use crate::prompt_surface::{
     debug_escaped, fill, ANSWER_LINE, ANSWER_PART_FORM, ANSWER_PART_ID, ANSWER_PART_QUESTION,
     ANSWER_REFUSED_HELD, ANSWER_REFUSED_LACKS, ANSWER_REFUSED_NO_QUESTION, ANSWER_REFUSED_RULES,
-    ANSWER_REFUSED_SPAWN, ANSWER_REPLACED, ANSWER_UNKNOWN_LINE, QUESTIONS_ASKED,
-    QUESTIONS_ASKED_OPEN, QUESTIONS_ASKED_ROW, QUESTIONS_ASKED_STANDS, QUESTION_CHOICE,
-    QUESTION_LINE, QUESTION_NO_NAME, QUESTION_OWED_LINE, QUESTION_PIECE, QUESTION_REFUSED_ANSWERED,
-    QUESTION_REFUSED_HELD, QUESTION_REFUSED_LACKS, QUESTION_REFUSED_REPLACES,
-    QUESTION_REFUSED_RULES,
+    ANSWER_REFUSED_SPAWN, ANSWER_REPLACED, ANSWER_UNKNOWN_LINE, CLAIM_AWAITS_VERDICT,
+    CLAIM_CONTRADICTION, CLAIM_FORCES, CLAIM_HARM, CLAIM_HOLDS, CLAIM_HOLDS_NONE,
+    CLAIM_LACKS_CONTRADICTION, CLAIM_LACKS_GROUND, CLAIM_LACKS_HARM, CLAIM_LACKS_UNCLEAR,
+    CLAIM_LINE, CLAIM_NONE_ANSWERED, CLAIM_NONE_EARLIER_RUN, CLAIM_NONE_LANDED,
+    CLAIM_NONE_NOT_BUILDER, CLAIM_NONE_NO_GROUND, CLAIM_NONE_NO_PIECE, CLAIM_PIECE, CLAIM_READING,
+    CLAIM_REFUSED_HELD, CLAIM_REFUSED_LACKS, CLAIM_REFUSED_NO_QUESTION, CLAIM_REFUSED_RULES,
+    CLAIM_TEXT, CLAIM_TOLD, CLAIM_UNCLEAR, CLAIM_UNREAD, QUESTIONS_ASKED, QUESTIONS_ASKED_OPEN,
+    QUESTIONS_ASKED_ROW, QUESTIONS_ASKED_STANDS, QUESTION_CHOICE, QUESTION_LINE, QUESTION_NO_NAME,
+    QUESTION_OWED_LINE, QUESTION_PIECE, QUESTION_REFUSED_ANSWERED, QUESTION_REFUSED_HELD,
+    QUESTION_REFUSED_LACKS, QUESTION_REFUSED_REPLACES, QUESTION_REFUSED_RULES,
 };
 #[cfg(any(feature = "store", not(feature = "core")))]
 use crate::review::spec_name;
-use crate::run::{current_run_start, graph_node_id};
-use crate::spawn::{spawn_role, unit_of, META_SPAWN};
+use crate::run::{current_run, current_run_start, graph_node_id};
+use crate::spawn::{
+    is_builder, is_same_review, recorded_request_lenient, spawn_role, unit_of, SpawnEvent,
+    SpawnResult, META_SPAWN, TYPE_SPAWN_RESULT,
+};
 
 /// What a question asks: the path of the spec it is about, the words of it the question quotes,
 /// both as given and compared with no file, the choices, and the one of them it recommends.
@@ -62,7 +76,7 @@ pub struct Choice {
 /// when, each read from the id's first record. A record a
 /// run's spawn stamped was asked by that spawn's role on its unit, whatever name it gives; any
 /// other was asked by the `by` it gives, or by [`QUESTION_NO_NAME`], on no piece. Its `answers` are
-/// every [`Answer`] recorded to it, in log order.
+/// every [`Answer`] recorded to it and its `claims` every [`Claim`], each in log order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Asked {
     pub id: String,
@@ -73,6 +87,7 @@ pub struct Asked {
     pub at: SystemTime,
     pub restated: u32,
     pub answers: Vec<Answer>,
+    pub claims: Vec<Claim>,
 }
 
 /// One answer to a question: its id, what it `says`, one of the question's choices or the
@@ -86,6 +101,71 @@ pub struct Answer {
     pub at: SystemTime,
 }
 
+/// A claim that a question holds a piece (spec 202): the id of the record that makes it, the
+/// question's own when it is made beside it; who made it, read as who asked is; the piece it is
+/// for, whichever pieces its words are about: an agent's the one its spawn is of, whatever it
+/// names, the orchestrator's the one it names; the ground it shows, `None` for one that shows none;
+/// when it was made; and what it holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Claim {
+    pub id: String,
+    pub by: String,
+    pub piece: Option<String>,
+    pub ground: Option<Ground>,
+    pub at: SystemTime,
+    pub state: ClaimState,
+}
+
+/// THE GROUNDS a claim holds a piece by, each with what it must show, taken as given and compared
+/// with no file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ground {
+    /// Texts that contradict, at least two.
+    Contradiction(Vec<Cited>),
+    /// The words that force the change to leave something broken or false.
+    Forces(String),
+    /// Harm that cannot be undone, named.
+    Harm(String),
+    /// Words that read more than one way, and at least two such readings.
+    Unclear {
+        quote: String,
+        readings: Vec<String>,
+    },
+}
+
+/// Words a claim quotes and where they stand.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cited {
+    pub quote: String,
+    pub at: String,
+}
+
+/// WHAT A CLAIM HOLDS, now: its piece, no piece and why, or not yet decided, which the final verdict
+/// of the review its spawn is in decides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClaimState {
+    Holds,
+    HoldsNone(Unheld),
+    AwaitsVerdict,
+}
+
+/// Why a claim holds no piece. Such a claim leaves its question standing as any other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unheld {
+    /// It does not show its ground: what it lacks, a `CLAIM_LACKS_` text.
+    NoGround(&'static str),
+    /// It was made before the current run started.
+    EarlierRun,
+    /// An answer stood for its question when it was made.
+    Answered,
+    /// It claims unclear words, and no builder of its piece made it ([`is_builder`]).
+    NotBuilder,
+    /// It names no piece the run has.
+    NoPiece,
+    /// Its piece has landed.
+    Landed,
+}
+
 impl Asked {
     /// THE ANSWER THAT STANDS: the latest that says something, which settles the question. An "I
     /// don't know" settles nothing and replaces nothing, so with those alone, or none, it is
@@ -95,18 +175,24 @@ impl Asked {
     }
 }
 
-/// THE FOLD of what was asked and answered: every question `events` holds, settled ones included,
-/// once per id, in the order each id was first asked. `events` is any read holding every
+/// THE FOLD of what was asked, answered and claimed: every question `events` holds, settled ones
+/// included, once per id, in the order each id was first asked. `events` is any read holding every
 /// `DecisionMade` in log order. A question restated under its id takes the newest summary and
 /// `question` and keeps its first record's asker, piece and time, and its answers. Once an answer
 /// stands ([`Asked::standing`]) a restatement changes nothing, so the question reads with the words
 /// that answer was given to: the emit guard refuses one, and this passes over one that reached the
 /// log another way. A later record of that id without `question` drops nothing, and neither does
 /// one whose `supersedes` names it. An answer joins the question it names, when that was asked
-/// before it.
+/// before it, and so does a claim, with what it holds now ([`ClaimState`]), which the current run's
+/// own events tell: `events` that hold a claim hold those too, as [`read_log`]'s and
+/// [`crate::run::read::read_run`]'s do.
 pub fn asked(events: &[Event]) -> Vec<Asked> {
     let mut asked: Vec<Asked> = Vec::new();
-    for (event, payload) in events.iter().filter_map(|e| Some((e, payload(e)?))) {
+    let run = CurrentRun::of(events);
+    for (index, event) in events.iter().enumerate() {
+        let Some(payload) = payload(event) else {
+            continue;
+        };
         if let Some(next) = read_question(event, &payload) {
             match asked.iter_mut().find(|first| first.id == next.id) {
                 Some(first) if first.standing().is_none() => {
@@ -122,8 +208,122 @@ pub fn asked(events: &[Event]) -> Vec<Asked> {
                 answered.answers.push(answer);
             }
         }
+        if let Some((question, claim)) = claimed_on(event, &payload) {
+            if let Some(on) = asked.iter_mut().find(|first| first.id == question) {
+                let answered = on.standing().is_some();
+                let claim = run.read_claim(event, &payload, claim, index, answered);
+                on.claims.push(claim);
+            }
+        }
     }
     asked
+}
+
+/// The current run of a read of the log ([`current_run`]), which says what a claim holds now: its
+/// `events`, the index the read holds the first of them at, and what they fold to
+/// ([`Self::state`]), kept once folded.
+struct CurrentRun<'a> {
+    events: &'a [Event],
+    from: usize,
+    state: OnceCell<RunState>,
+}
+
+impl<'a> CurrentRun<'a> {
+    /// The current run of the read `events`.
+    fn of(events: &'a [Event]) -> Self {
+        let run = current_run(events);
+        CurrentRun {
+            events: run,
+            from: events.len() - run.len(),
+            state: OnceCell::new(),
+        }
+    }
+
+    /// The pieces the run has and where each stands, folded only when a claim asks. A record that
+    /// cannot be read is passed over, so none keeps a question from showing.
+    fn state(&self) -> &RunState {
+        self.state.get_or_init(|| {
+            let mut state = RunState::new();
+            for event in self.events {
+                let _ = state.apply(event);
+            }
+            state
+        })
+    }
+
+    /// The [`Claim`] that `event`, a `DecisionMade` of `payload` at `index` of the read, makes by
+    /// `claim`, `answered` telling whether an answer stood for its question then.
+    fn read_claim(
+        &self,
+        event: &Event,
+        payload: &Value,
+        claim: &Value,
+        index: usize,
+        answered: bool,
+    ) -> Claim {
+        let spawn = stamp(event);
+        let piece = match spawn {
+            Some(spawn) => unit_of(spawn).map(str::to_string),
+            None => said(claim, "piece"),
+        };
+        let ground = parse_ground(claim);
+        let state = match &ground {
+            Err(lacks) => ClaimState::HoldsNone(Unheld::NoGround(lacks)),
+            Ok(_) if index < self.from => ClaimState::HoldsNone(Unheld::EarlierRun),
+            Ok(_) if answered => ClaimState::HoldsNone(Unheld::Answered),
+            Ok(ground) => self.state_of(ground, spawn, piece.as_deref()),
+        };
+        Claim {
+            id: said(payload, "id").unwrap_or_default(),
+            by: by(event, payload),
+            piece,
+            ground: ground.ok(),
+            at: event.recorded_at,
+            state,
+        }
+    }
+
+    /// What a claim this run made on an open question holds, given the ground it shows, the spawn
+    /// that made it, `None` for the orchestrator, and the piece it is for.
+    fn state_of(&self, ground: &Ground, spawn: Option<&str>, piece: Option<&str>) -> ClaimState {
+        if matches!(ground, Ground::Unclear { .. }) && !spawn.is_some_and(is_builder) {
+            return ClaimState::HoldsNone(Unheld::NotBuilder);
+        }
+        let has = |piece: &&str| {
+            spawn.is_some() || self.state().owed.contains(*piece) || self.unit(piece).is_some()
+        };
+        let Some(piece) = piece.filter(has) else {
+            return ClaimState::HoldsNone(Unheld::NoPiece);
+        };
+        if self.unit(piece) == Some(Status::Integrated) {
+            return ClaimState::HoldsNone(Unheld::Landed);
+        }
+        if spawn.is_some_and(|spawn| self.awaits_verdict(spawn)) {
+            return ClaimState::AwaitsVerdict;
+        }
+        ClaimState::Holds
+    }
+
+    /// Where the piece `piece` stands, `None` for one the run has not started.
+    fn unit(&self, piece: &str) -> Option<Status> {
+        self.state().units.get(piece).map(|unit| unit.status)
+    }
+
+    /// Whether the review the spawn `spawn` is in ends in a final verdict, as its request says, and
+    /// no adjudicator of that review has given one.
+    fn awaits_verdict(&self, spawn: &str) -> bool {
+        let follows = recorded_request_lenient(self.events, spawn)
+            .is_some_and(|request| request.verdict_follows);
+        let gives_it = |result: SpawnResult| {
+            let verdict = (result.adjudication()).and_then(|adjudication| adjudication.verdict);
+            !result.is_error() && verdict.is_some() && is_same_review(&result.id, spawn)
+        };
+        let results = self.events.iter().filter(|e| e.type_ == TYPE_SPAWN_RESULT);
+        follows
+            && !results
+                .filter_map(|e| SpawnResult::from_event(e).ok())
+                .any(gives_it)
+    }
 }
 
 /// The questions `events` leave open, as [`asked`] folds them: each with no answer that stands
@@ -153,15 +353,28 @@ pub fn open_about_run(read: &[Event], root: &Path) -> Option<Vec<Asked>> {
     Some(about(open(read), &spec, root))
 }
 
+/// What [`asked`] needs of the log on `stream`: every decision of it, whichever run recorded it,
+/// and, when one of them makes a claim, the current run's own events beside them
+/// ([`crate::run::read::read_run`]), which say what that claim holds.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub fn read_log(store: &dyn EventStore, stream: &str) -> Result<Vec<Event>, StoreError> {
+    let decisions = crate::run::read::read_decisions(store, stream)?;
+    let claims = |event: &Event| payload(event).is_some_and(|p| claimed_on(event, &p).is_some());
+    if decisions.iter().any(claims) {
+        return crate::run::read::read_run(store, stream);
+    }
+    Ok(decisions)
+}
+
 /// Every question about the spec at `spec` ([`is_about`]), settled ones included, whichever run
-/// asked it, as `store`'s run stream holds them now: [`asked`] over one read of its decisions.
+/// asked it, as `store`'s run stream holds them now: [`asked`] over what [`read_log`] reads.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub fn read_about(
     store: &dyn EventStore,
     spec: &str,
     root: &Path,
 ) -> Result<Vec<Asked>, StoreError> {
-    let read = crate::run::read::read_decisions(store, crate::run::STREAM)?;
+    let read = read_log(store, crate::run::STREAM)?;
     Ok(about(asked(&read), spec, root))
 }
 
@@ -177,18 +390,35 @@ pub fn is_question(event: &Event) -> bool {
     payload(event).is_some_and(|payload| read_question(event, &payload).is_some())
 }
 
-/// Whether `event` is a question ([`is_question`]) or an answer to one: a `DecisionMade` with an id
-/// whose `answer` is whole and which no run's spawn stamped.
-pub fn asks_or_answers(event: &Event) -> bool {
+/// Whether `event` is a question ([`is_question`]), an answer to one, a `DecisionMade` with an id
+/// whose `answer` is whole and which no run's spawn stamped, or a claim on one already asked, a
+/// `DecisionMade` with an id whose `claim` names the question, whatever ground it shows.
+pub fn concerns_a_question(event: &Event) -> bool {
     payload(event).is_some_and(|payload| {
-        read_question(event, &payload).is_some() || read_answer(event, &payload).is_some()
+        read_question(event, &payload).is_some()
+            || read_answer(event, &payload).is_some()
+            || claimed_on(event, &payload).is_some()
     })
+}
+
+/// The id of the question the `DecisionMade` `event` of `payload` claims on, and its `claim`: the
+/// question it raises, or the one `claim` names. `None` for one that claims nothing, has no id or
+/// names no question.
+fn claimed_on<'a>(event: &Event, payload: &'a Value) -> Option<(String, &'a Value)> {
+    let claim = carried(payload, "claim")?;
+    let id = said(payload, "id")?;
+    let question = match read_question(event, payload) {
+        Some(_) => id,
+        None => said(claim, "question")?,
+    };
+    Some((question, claim))
 }
 
 /// The one renderer of a question, through [`QUESTION_LINE`]: its id, who asked, [`QUESTION_PIECE`]
 /// when it was raised on a piece, when in UTC ([`utc`]), its spec, summary and quoted words, each
-/// choice as a numbered [`QUESTION_CHOICE`], the one it recommends, and each of its answers in the
-/// order recorded ([`answer_line`]). Its words and theirs print as given.
+/// choice as a numbered [`QUESTION_CHOICE`], the one it recommends, and each of its answers
+/// ([`answer_line`]) and then each claim on it ([`claim_line`]) in the order recorded. Its words and
+/// theirs print as given.
 pub fn line(asked: &Asked) -> String {
     let piece = (asked.piece.as_deref()).map_or_else(String::new, |piece| {
         fill(QUESTION_PIECE, &[("piece", piece)])
@@ -210,6 +440,7 @@ pub fn line(asked: &Asked) -> String {
     let answers: String = (asked.answers.iter())
         .map(|answer| answer_line(answer, stands))
         .collect();
+    let claims: String = asked.claims.iter().map(claim_line).collect();
     fill(
         QUESTION_LINE,
         &[
@@ -223,6 +454,7 @@ pub fn line(asked: &Asked) -> String {
             ("choices", &choices),
             ("recommends", &asked.question.recommends),
             ("answers", &answers),
+            ("claims", &claims),
         ],
     )
 }
@@ -245,6 +477,96 @@ fn answer_line(answer: &Answer, stands: Option<&Answer>) -> String {
         ANSWER_LINE,
         &[id, by, at, ("says", says), ("replaced", replaced)],
     )
+}
+
+/// `claim` on its question's [`line`], through [`CLAIM_LINE`]: who made it, for which piece when it
+/// is for one, when, and [`claim_holds`].
+fn claim_line(claim: &Claim) -> String {
+    let piece = (claim.piece.as_deref())
+        .map_or_else(String::new, |piece| fill(CLAIM_PIECE, &[("piece", piece)]));
+    fill(
+        CLAIM_LINE,
+        &[
+            ("id", &claim.id),
+            ("piece", &piece),
+            ("by", &claim.by),
+            ("at", &utc(claim.at)),
+            ("state", &claim_state(claim)),
+            ("ground", &ground_shown(claim)),
+        ],
+    )
+}
+
+/// THE THREE THINGS a claim is said to do: hold its piece ([`CLAIM_HOLDS`]), hold none and why
+/// ([`CLAIM_HOLDS_NONE`]), or be not yet decided and what decides it ([`CLAIM_AWAITS_VERDICT`]).
+fn claim_state(claim: &Claim) -> String {
+    let piece = [("piece", claim.piece.as_deref().unwrap_or_default())];
+    let unheld = match claim.state {
+        ClaimState::Holds => return fill(CLAIM_HOLDS, &piece),
+        ClaimState::AwaitsVerdict => return fill(CLAIM_AWAITS_VERDICT, &piece),
+        ClaimState::HoldsNone(unheld) => unheld,
+    };
+    let why = match unheld {
+        Unheld::NoGround(lacks) => fill(CLAIM_NONE_NO_GROUND, &[("lacks", lacks)]),
+        Unheld::EarlierRun => CLAIM_NONE_EARLIER_RUN.to_string(),
+        Unheld::Answered => CLAIM_NONE_ANSWERED.to_string(),
+        Unheld::NotBuilder => CLAIM_NONE_NOT_BUILDER.to_string(),
+        Unheld::NoPiece => CLAIM_NONE_NO_PIECE.to_string(),
+        Unheld::Landed => fill(CLAIM_NONE_LANDED, &piece),
+    };
+    fill(CLAIM_HOLDS_NONE, &[("why", &why)])
+}
+
+/// The ground `claim` shows, its words as given, or nothing for one that shows none.
+fn ground_shown(claim: &Claim) -> String {
+    match &claim.ground {
+        None => String::new(),
+        Some(Ground::Contradiction(texts)) => {
+            let texts: Vec<String> = (texts.iter())
+                .map(|text| fill(CLAIM_TEXT, &[("quote", &text.quote), ("at", &text.at)]))
+                .collect();
+            fill(CLAIM_CONTRADICTION, &[("texts", &texts.join(", against "))])
+        }
+        Some(Ground::Forces(forces)) => fill(CLAIM_FORCES, &[("forces", forces)]),
+        Some(Ground::Harm(harm)) => fill(CLAIM_HARM, &[("harm", harm)]),
+        Some(Ground::Unclear { quote, readings }) => {
+            let readings: Vec<String> = (readings.iter().zip(1..))
+                .map(|(reading, n)| {
+                    fill(
+                        CLAIM_READING,
+                        &[("n", &n.to_string()), ("reading", reading)],
+                    )
+                })
+                .collect();
+            let slots = [("quote", &**quote), ("readings", &readings.join("; "))];
+            fill(CLAIM_UNCLEAR, &slots)
+        }
+    }
+}
+
+/// What whoever made the claim `event` carries is told of it at once, on one line ([`unbroken`]):
+/// what it holds now ([`CLAIM_TOLD`], [`claim_state`]), or, when the log cannot be
+/// read back, that the claim is recorded and why its hold is not known ([`CLAIM_UNREAD`]). `None`,
+/// and `read` not called, for an event that claims nothing. `read` reads the log `event` was just
+/// appended to, as [`read_log`] does.
+pub fn told_of_claim(
+    event: &Event,
+    read: impl FnOnce() -> Result<Vec<Event>, String>,
+) -> Option<String> {
+    let payload = payload(event)?;
+    let (question, _) = claimed_on(event, &payload)?;
+    let told = |text: &str, slot: &str, value: &str| {
+        unbroken(&fill(text, &[("question", &question), (slot, value)]))
+    };
+    let read = match read() {
+        Ok(read) => read,
+        Err(why) => return Some(told(CLAIM_UNREAD, "why", &why)),
+    };
+    let id = said(&payload, "id")?;
+    let asked = asked(&read);
+    let on = asked.iter().find(|asked| asked.id == question)?;
+    let claim = on.claims.iter().rfind(|claim| claim.id == id)?;
+    Some(told(CLAIM_TOLD, "state", &claim_state(claim)))
 }
 
 /// [`line`] on one line ([`unbroken`]), for a list of questions.
@@ -295,8 +617,9 @@ pub fn owed_line(asked: &Asked, now: SystemTime) -> String {
 }
 
 /// The emit guard's question step, which every emit surface runs through `check_emit`. It judges a
-/// `DecisionMade` carrying `question` ([`refuse_a_question`]) or `answer` ([`refuse_an_answer`]),
-/// one carrying both as a question, and passes every other record. `held` reads the decisions,
+/// `DecisionMade` carrying `question` ([`refuse_a_question`]), `answer` ([`refuse_an_answer`]) or
+/// `claim` ([`refuse_a_claim`]), one carrying several as the first of them, and passes every other
+/// record. `held` reads the decisions,
 /// lessons and findings the log holds under an id, and is called only for a record whose own shape
 /// passes. `run` is the one read of the run `check_emit` makes for a stamped emit, `None` for the
 /// operator's. `decisions` reads a log holding every `DecisionMade`, and is called only for a
@@ -310,10 +633,14 @@ pub fn refuse_emit(
     let Some(payload) = payload(event) else {
         return Ok(());
     };
-    match (carried(&payload, "question"), carried(&payload, "answer")) {
-        (Some(question), _) => refuse_a_question(event, &payload, question, run, held, decisions),
-        (None, Some(answer)) => refuse_an_answer(event, &payload, answer, held),
-        (None, None) => Ok(()),
+    if let Some(question) = carried(&payload, "question") {
+        refuse_a_question(event, &payload, question, run, held, decisions)
+    } else if let Some(answer) = carried(&payload, "answer") {
+        refuse_an_answer(event, &payload, answer, held)
+    } else if let Some(claim) = carried(&payload, "claim") {
+        refuse_a_claim(event, &payload, claim, held)
+    } else {
+        Ok(())
     }
 }
 
@@ -325,7 +652,8 @@ pub fn refuse_emit(
 /// whose id a question recorded before the run's start holds, since [`asked`] would restate that
 /// one ([`QUESTION_REFUSED_REPLACES`]), which the operator may do to any open question; then one
 /// restating a question an answer stands for, since that answer was given to the words the question
-/// has ([`QUESTION_REFUSED_ANSWERED`]).
+/// has ([`QUESTION_REFUSED_ANSWERED`]). A `claim` beside it is refused for nothing: one that holds
+/// no piece leaves the question standing, and whoever made it is told ([`told_of_claim`]).
 fn refuse_a_question(
     event: &Event,
     payload: &Value,
@@ -371,8 +699,8 @@ fn refuse_a_question(
 /// THE ANSWER RULE: only the orchestrator or a person answers, so it refuses any answer a run's
 /// spawn stamped, whatever its shape and whatever name it gives ([`ANSWER_REFUSED_SPAWN`]); then
 /// one with a blank id or lacking a part ([`parse_answer`]), naming the first it lacks
-/// ([`ANSWER_REFUSED_LACKS`]); then one that also carries `governs`, `supersedes` or `owed`, through
-/// which it would settle more than its question ([`ANSWER_REFUSED_RULES`]); then one whose id any
+/// ([`ANSWER_REFUSED_LACKS`]); then one that also carries `claim`, or `governs`, `supersedes` or
+/// `owed`, through which it would do more than settle its question ([`ANSWER_REFUSED_RULES`]); then one whose id any
 /// record holds, an earlier answer included ([`ANSWER_REFUSED_HELD`]); then one naming an id no
 /// question was raised under, a later ruling's under that id hiding none
 /// ([`ANSWER_REFUSED_NO_QUESTION`]).
@@ -395,15 +723,68 @@ fn refuse_an_answer(
         Ok((question, _)) => question,
         Err(part) => return refused(ANSWER_REFUSED_LACKS, "part", part),
     };
-    if let Some(field) = ruling_key(payload) {
+    let field = (carried(payload, "claim").map(|_| "claim")).or_else(|| ruling_key(payload));
+    if let Some(field) = field {
         return refused(ANSWER_REFUSED_RULES, "field", field);
     }
-    if let Some(holder) = held(&id)?.first() {
-        return refused(ANSWER_REFUSED_HELD, "type", &holder.type_);
+    refuse_ids(
+        &shown,
+        &id,
+        &question,
+        held,
+        [ANSWER_REFUSED_HELD, ANSWER_REFUSED_NO_QUESTION],
+    )
+}
+
+/// THE RULE ON A CLAIM MADE ON A QUESTION ALREADY ASKED, for any writer: it refuses one with a
+/// blank id or naming no question ([`CLAIM_REFUSED_LACKS`]); then one that also carries `governs`,
+/// `supersedes` or `owed`, through which it would read as a ruling ([`CLAIM_REFUSED_RULES`]); then
+/// one whose ids [`refuse_ids`] refuses ([`CLAIM_REFUSED_HELD`], [`CLAIM_REFUSED_NO_QUESTION`]). It
+/// refuses none for its ground: a claim that holds no piece lands and says so.
+fn refuse_a_claim(
+    event: &Event,
+    payload: &Value,
+    claim: &Value,
+    held: impl Fn(&str) -> Result<Vec<Event>, String>,
+) -> Result<(), String> {
+    let shown = shown_id(event);
+    let refused =
+        |text: &str, slot: &str, value: &str| Err(fill(text, &[("id", &shown), (slot, value)]));
+    let Some(id) = said(payload, "id") else {
+        return refused(CLAIM_REFUSED_LACKS, "part", ANSWER_PART_ID);
+    };
+    let Some(question) = said(claim, "question") else {
+        return refused(CLAIM_REFUSED_LACKS, "part", ANSWER_PART_QUESTION);
+    };
+    if let Some(field) = ruling_key(payload) {
+        return refused(CLAIM_REFUSED_RULES, "field", field);
     }
-    if !held(&question)?.iter().any(is_question) {
-        let question = debug_escaped(&question);
-        return refused(ANSWER_REFUSED_NO_QUESTION, "question", &question);
+    refuse_ids(
+        &shown,
+        &id,
+        &question,
+        held,
+        [CLAIM_REFUSED_HELD, CLAIM_REFUSED_NO_QUESTION],
+    )
+}
+
+/// The ids of a record made to a question, an answer or a claim on it: refused by the first of
+/// `refusals` when any record holds its own `id`, `shown` as a refusal prints it, and by the second
+/// when no question was raised under the id `question` it names, a later ruling's under that id
+/// hiding none.
+fn refuse_ids(
+    shown: &str,
+    id: &str,
+    question: &str,
+    held: impl Fn(&str) -> Result<Vec<Event>, String>,
+    [is_held, asks_none]: [&str; 2],
+) -> Result<(), String> {
+    if let Some(holder) = held(id)?.first() {
+        return Err(fill(is_held, &[("id", shown), ("type", &holder.type_)]));
+    }
+    if !held(question)?.iter().any(is_question) {
+        let question = debug_escaped(question);
+        return Err(fill(asks_none, &[("id", shown), ("question", &question)]));
     }
     Ok(())
 }
@@ -436,12 +817,18 @@ fn read_question(event: &Event, payload: &Value) -> Option<Asked> {
         id: said(payload, "id")?,
         summary: said(payload, "summary").unwrap_or_default(),
         question: parse(carried(payload, "question")?).ok()?,
-        by: spawn.map_or_else(|| name(payload), |spawn| spawn_role(spawn).to_string()),
+        by: by(event, payload),
         piece: spawn.and_then(unit_of).map(str::to_string),
         at: event.recorded_at,
         restated: 0,
         answers: Vec::new(),
+        claims: Vec::new(),
     })
+}
+
+/// Who wrote the `DecisionMade` `event` of `payload`: its spawn's role, or the [`name`] it gives.
+fn by(event: &Event, payload: &Value) -> String {
+    stamp(event).map_or_else(|| name(payload), |spawn| spawn_role(spawn).to_string())
 }
 
 /// The one read of a `DecisionMade` of `payload` as an answer, beside the id of the question it
@@ -503,6 +890,42 @@ fn parse_answer(answer: &Value) -> Result<(String, Option<String>), &'static str
     Ok((question, says.filter(|says| !is_unknown(says))))
 }
 
+/// THE GROUND `claim` shows, or what it lacks to show the one it names, a `CLAIM_LACKS_` text: a
+/// contradiction by both its texts, each quoted and with where it stands, or by the words that
+/// force the break; harm by its name; unclear words by those words and two readings that differ.
+fn parse_ground(claim: &Value) -> Result<Ground, &'static str> {
+    let listed = |key: &str| claim.get(key).and_then(Value::as_array);
+    match claim.get("ground").and_then(Value::as_str) {
+        Some("contradiction") => {
+            let cited = |text: &Value| {
+                Some(Cited {
+                    quote: said(text, "quote")?,
+                    at: said(text, "at")?,
+                })
+            };
+            let texts: Option<Vec<Cited>> =
+                listed("texts").and_then(|texts| texts.iter().map(cited).collect());
+            (texts
+                .filter(|texts| texts.len() >= 2)
+                .map(Ground::Contradiction))
+            .or_else(|| said(claim, "forces").map(Ground::Forces))
+            .ok_or(CLAIM_LACKS_CONTRADICTION)
+        }
+        Some("harm") => (said(claim, "harm").map(Ground::Harm)).ok_or(CLAIM_LACKS_HARM),
+        Some("unclear") => {
+            let readings: Vec<String> = (listed("readings").into_iter().flatten())
+                .filter_map(|reading| words(reading.as_str()?))
+                .collect();
+            let differ = |first: &String| readings.iter().any(|r| r.trim() != first.trim());
+            let quote = said(claim, "quote").filter(|_| readings.first().is_some_and(differ));
+            quote
+                .map(|quote| Ground::Unclear { quote, readings })
+                .ok_or(CLAIM_LACKS_UNCLEAR)
+        }
+        _ => Err(CLAIM_LACKS_GROUND),
+    }
+}
+
 /// THE SHAPE: `question` as a [`Question`], or the first part it lacks, in the order spec, quote,
 /// choices, each choice's name and what it leads to, recommends. A part is lacking when it is
 /// absent, blank or not text, and `recommends` also when it is none of the choices. It reads each
@@ -537,7 +960,11 @@ fn parse(question: &Value) -> Result<Question, String> {
 
 /// The text `object` holds under `key`, as given; `None` when it holds none, or only blanks.
 fn said(object: &Value, key: &str) -> Option<String> {
-    let text = object.get(key)?.as_str()?;
+    words(object.get(key)?.as_str()?)
+}
+
+/// `text` as given; `None` when it holds only blanks.
+fn words(text: &str) -> Option<String> {
     (!text.trim().is_empty()).then(|| text.to_string())
 }
 

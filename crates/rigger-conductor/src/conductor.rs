@@ -30,7 +30,8 @@ use crate::prompt_surface::*;
 use crate::run::fault_text;
 use crate::safety;
 use crate::spawn::{
-    self, review_step_role, spawn_id, spawn_retry_id, speculation_group_id, ReviewKind,
+    self, implementer_retry, review_retry_window, review_step_role, spawn_id, spawn_retry_id,
+    speculation_group_id, ReviewKind, CONFLICT_RESOLVE_BOUND, REVIEWER_RESPAWN_BOUND,
     ROLE_ADJUDICATOR, ROLE_ADVERSARY, ROLE_IMPLEMENTER, ROLE_SDET_AUTHOR,
 };
 #[cfg(test)]
@@ -1544,23 +1545,6 @@ enum PlanCommitOutcome {
     Conflict(String),
 }
 
-/// Bound on implementer respawns [`RunCtx::integrate_and_emit`]'s conflict-resolution loop
-/// makes to resolve ONE integration merge conflict (spec 88, criterion 1) before treating
-/// it as a genuine remediation failure rather than a free re-park: mirrors
-/// [`REVIEWER_RESPAWN_BOUND`]'s identical role for a degenerate reviewer result - bounded so
-/// a conflict a real agent truly cannot resolve still converges through ordinary
-/// remediation instead of spinning.
-const CONFLICT_RESOLVE_BOUND: u32 = 3;
-
-/// The implementer retry id a unit's stage run under infra retry `ordinal` spawns as (F3): 0 on
-/// the stage's first run, and on every rerun a multiple of `CONFLICT_RESOLVE_BOUND + 1` - past
-/// the `~retry1..=CONFLICT_RESOLVE_BOUND` ids the same attempt's integration spawns its
-/// conflict-resolution rounds under ([`RunCtx::spawn_conflict_resolution_implementer`]) - so a
-/// rerun's recorded result is never replayed as a conflict resolution's.
-fn implementer_retry(ordinal: u32) -> u32 {
-    ordinal * (CONFLICT_RESOLVE_BOUND + 1)
-}
-
 /// The remediation prompt for a merge-conflict re-park (spec 88, criterion 1): lists ONLY
 /// the conflicting SOURCE paths a real edit must resolve - never a full re-implementation
 /// prompt, and never a registered regenerable path also in conflict (the conductor
@@ -2535,29 +2519,6 @@ enum ResumePhase {
     /// review and go straight to integrate - the work was approved, only the merge did
     /// not land.
     Reviewed,
-}
-
-/// The number of times a reviewer whose result is DEGENERATE (empty or whitespace-only)
-/// is respawned before the run halts (Gap 18, spec 07). A degenerate reviewer result is
-/// an INFRASTRUCTURE fault, not a verdict, so the conductor respawns the SAME reviewer
-/// under a fresh deterministic id ([`spawn_retry_id`]); bounded here so a persistently
-/// broken reviewer agent/driver cannot loop the conductor forever. The reviewer runs at
-/// most `1 + REVIEWER_RESPAWN_BOUND` times (its original spawn plus this many respawns)
-/// in one review round, after which [`degenerate_reviewer`] halts the run, or, when a spawn
-/// of the round recorded an error, the round reruns under the F3 infra retry
-/// ([`SPAWN_CRASH_MARKER`]). A reviewer, sdet author or re-planner whose
-/// record the emit guard refused re-runs once inside the same window
-/// ([`rerun_once_on_refusal`]).
-const REVIEWER_RESPAWN_BOUND: u32 = 2;
-
-/// The reviewer retry ids one review round spans: the round a unit's stage runs under infra
-/// retry `ordinal` (F3; 0 for its first run) owns the `1 + REVIEWER_RESPAWN_BOUND` retry ids
-/// after every earlier round's, so an infra rerun's reviewers are fresh spawns that never
-/// replay the verdicts of the round the outage spoiled, while each round keeps its own
-/// degenerate/error respawns.
-fn review_retry_window(ordinal: u32) -> std::ops::RangeInclusive<u32> {
-    let first = ordinal * (REVIEWER_RESPAWN_BOUND + 1);
-    first..=first + REVIEWER_RESPAWN_BOUND
 }
 
 /// One ReviewFinding a review round recorded: the step `role` whose spawn recorded it, its `id`

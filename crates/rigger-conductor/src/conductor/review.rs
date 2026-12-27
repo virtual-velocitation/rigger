@@ -532,6 +532,7 @@ impl RunCtx<'_> {
         let unit_agents = self.cfg.workflow.unit_agent_ids(st);
         let offered = self.deps.spawn_host.offered.as_deref();
         let told = (!defer_reviewed).then_some((&in_force, unit_agents.as_slice(), offered));
+        let judged = step_adjudicator(&steps).is_some();
         let mut verdict = None;
         for (index, step) in steps.iter().enumerate() {
             let k = step_ordinal(&steps, index);
@@ -566,6 +567,7 @@ impl RunCtx<'_> {
                     round.as_ref(),
                     &packet,
                     &roster,
+                    judged,
                 ),
                 ReviewStep::Adversary(id) => self.run_finding_reviewer(
                     st,
@@ -579,6 +581,7 @@ impl RunCtx<'_> {
                     round.as_ref(),
                     &packet,
                     &roster,
+                    judged,
                 ),
                 ReviewStep::Adjudicator(id) => self
                     .run_adjudicator(
@@ -901,6 +904,7 @@ impl RunCtx<'_> {
         // its lone lens on the parallel path, so `strategy` is honored even without an
         // explicit lens list (§3.2).
         let lenses = fan_out_lenses(st);
+        let judged = !st.adjudicator.is_empty();
         // Resume/replay-continuity, mirroring the per-unit path (`run_single_stage`):
         // seed the attempt counter from the prior log's folded `UnitFailed attempts:N`.
         // A rejected standalone-review stage is `Failed` - which is NOT terminal - so it
@@ -942,6 +946,7 @@ impl RunCtx<'_> {
                 // change itself.
                 "",
                 &step_roster(&[ReviewStep::Lenses(lenses.clone())], 0, review_step_role),
+                judged,
             )?;
             if !st.adversary.is_empty() {
                 self.run_finding_reviewer(
@@ -957,12 +962,13 @@ impl RunCtx<'_> {
                     None,
                     "",
                     &review_roster(&lenses),
+                    judged,
                 )?;
             }
             // The neutral adjudicator's verdict gates the stage (§3.2), fail-closed:
             // it approves ONLY on an explicit `approve`, blocking integration
             // otherwise, no matter the static gates.
-            let (approved, reason, adj_resolved) = if st.adjudicator.is_empty() {
+            let (approved, reason, adj_resolved) = if !judged {
                 (true, String::new(), String::new())
             } else {
                 self.run_adjudicator(
@@ -1137,8 +1143,8 @@ impl RunCtx<'_> {
     // Each argument is a distinct review input - the stage, its lens ids, the worktree dir,
     // the attempt and its infra retry ordinal, the step's ordinal among the lens steps, the
     // any-parked out-param, the unit worktree, the later-round block, the round's review packet,
-    // the lens step's roster - the same primitive-argument shape `run_reviewer` carries this
-    // allow for.
+    // the lens step's roster, whether a verdict ends the round - the same primitive-argument shape
+    // `run_reviewer` carries this allow for.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn run_review_agents_concurrently(
         &self,
@@ -1157,6 +1163,8 @@ impl RunCtx<'_> {
         packet: &str,
         // The roster every lens of this step carries ([`step_roster`]), the caller's value.
         roster: &[String],
+        // Whether a final verdict ends this review, the caller's word from the panel it routed.
+        judged: bool,
     ) -> Result<(), Error> {
         // The lenses run in chunks of the declared width, each chunk a scoped thread group, and
         // an unbounded width runs them all at once. Every lens still runs.
@@ -1182,6 +1190,7 @@ impl RunCtx<'_> {
                                 round,
                                 packet,
                                 roster,
+                                judged,
                             )
                         })
                     })
@@ -1245,11 +1254,12 @@ impl RunCtx<'_> {
     /// `roster` is the step's routed review roster (spec 67, criterion 4) - the CALLER's
     /// already-computed value over the routed panel (light or full), [`step_roster`] or
     /// [`review_roster`], empty for a lens - stamped verbatim as this spawn's
-    /// [`SpawnOpts::reviews`].
+    /// [`SpawnOpts::reviews`]. `judged` is whether a final verdict ends the round, from the same
+    /// panel, stamped as its [`SpawnOpts::verdict_follows`].
     // Each argument is a distinct review input (stage, step kind, agent id, dir, attempt and its
     // infra retry ordinal, the step's ordinal, the ensure-on-park worktree, the later-round block,
-    // the round's review packet, the step's roster) - the same primitive-argument shape
-    // `run_reviewer` carries this allow for.
+    // the round's review packet, the step's roster, whether a verdict ends it) - the same
+    // primitive-argument shape `run_reviewer` carries this allow for.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn run_finding_reviewer(
         &self,
@@ -1264,6 +1274,7 @@ impl RunCtx<'_> {
         round: Option<&ReviewRound>,
         packet: &str,
         roster: &[String],
+        judged: bool,
     ) -> Result<(), Error> {
         // The output is not a verdict - the findings go to the graph - so the substantive result
         // is discarded here; the shared `run_reviewer` loop only needs it to be non-degenerate
@@ -1292,6 +1303,7 @@ impl RunCtx<'_> {
             resume.as_deref(),
             wt,
             roster,
+            judged,
         )?;
         Ok(())
     }
@@ -1345,7 +1357,9 @@ impl RunCtx<'_> {
     /// recorded: every one when `whole_round` is set (a unit's adjudicator), else the role's own. `reviews` is the routed review roster
     /// (spec 67, criterion 4) this spawn's `SpawnOpts` carries verbatim - empty for a lens,
     /// the tokens of every earlier step's spawns for an adversary or the adjudicator - always
-    /// the CALLER's already-computed value, never re-derived here.
+    /// the CALLER's already-computed value, never re-derived here. So is `verdict_follows`, the
+    /// spawn's [`SpawnOpts::verdict_follows`]: true for a lens or an adversary whose round ends in
+    /// an adjudicator's verdict, false for the adjudicator, which gives it.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn run_reviewer(
         &self,
@@ -1377,6 +1391,7 @@ impl RunCtx<'_> {
         // and speculation lifecycles).
         wt: Option<&Worktree>,
         reviews: &[String],
+        verdict_follows: bool,
     ) -> Result<AgentResult, Error> {
         let agent_def = self.stage_agent(st, tier, agent_id, attempt)?;
         // The round's first retry id is the reviewer's ORIGINAL spawn (its plain `spawn_id` on
@@ -1395,8 +1410,11 @@ impl RunCtx<'_> {
         let mut errored: Option<String> = None;
         for retry in window {
             let id = spawn_retry_id(&st.name, role, attempt, retry);
-            let opts =
-                self.reviewer_spawn_opts(&id, tier, agent_id, dir, attempt, parallel, st, reviews)?;
+            let opts = SpawnOpts {
+                verdict_follows,
+                ..self
+                    .reviewer_spawn_opts(&id, tier, agent_id, dir, attempt, parallel, st, reviews)?
+            };
             // The findings this round already recorded, read afresh for every spawn: a reviewer
             // re-driven within its round (its driver died after it recorded, or its result was
             // degenerate or verdict-less) is told its own, and the adjudicator every one.
@@ -1802,6 +1820,7 @@ impl RunCtx<'_> {
             resume.as_deref(),
             wt,
             roster,
+            false,
         )?;
         // The resolved model the adjudicator started on (spec 05 line 52) rides back with the
         // verdict so the `reviewed` status - this spawn's unit event - can carry it.

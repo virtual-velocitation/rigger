@@ -454,6 +454,66 @@ pub fn retry_of(id: &str) -> u32 {
         .unwrap_or(0)
 }
 
+/// Bound on implementer respawns the conductor's conflict-resolution loop makes to resolve ONE
+/// integration merge conflict (spec 88, criterion 1) before treating it as a genuine remediation
+/// failure rather than a free re-park: mirrors [`REVIEWER_RESPAWN_BOUND`]'s identical role for a
+/// degenerate reviewer result - bounded so a conflict a real agent truly cannot resolve still
+/// converges through ordinary remediation instead of spinning.
+pub const CONFLICT_RESOLVE_BOUND: u32 = 3;
+
+/// The implementer retry id a unit's stage run under infra retry `ordinal` spawns as (F3): 0 on
+/// the stage's first run, and on every rerun a multiple of `CONFLICT_RESOLVE_BOUND + 1` - past
+/// the `~retry1..=CONFLICT_RESOLVE_BOUND` ids the same attempt's integration spawns its
+/// conflict-resolution rounds under - so a rerun's recorded result is never replayed as a conflict
+/// resolution's, and [`is_builder`] tells the two apart.
+pub fn implementer_retry(ordinal: u32) -> u32 {
+    ordinal * (CONFLICT_RESOLVE_BOUND + 1)
+}
+
+/// Whether the spawn `id` BUILDS its piece, writing its code and tests (spec 202): the
+/// implementer, but at a retry between two of [`implementer_retry`]'s, which is the
+/// merge-conflict resolver's, and the [`ROLE_SDET_AUTHOR`].
+pub fn is_builder(id: &str) -> bool {
+    match spawn_role(id) {
+        ROLE_IMPLEMENTER => retry_of(id).is_multiple_of(implementer_retry(1)),
+        role => role == ROLE_SDET_AUTHOR,
+    }
+}
+
+/// The number of times a reviewer whose result is DEGENERATE (empty or whitespace-only)
+/// is respawned before the run halts (Gap 18, spec 07). A degenerate reviewer result is
+/// an INFRASTRUCTURE fault, not a verdict, so the conductor respawns the SAME reviewer
+/// under a fresh deterministic id ([`spawn_retry_id`]); bounded here so a persistently
+/// broken reviewer agent/driver cannot loop the conductor forever. The reviewer runs at
+/// most `1 + REVIEWER_RESPAWN_BOUND` times (its original spawn plus this many respawns)
+/// in one review round, after which the conductor halts the run, or, when a spawn of the round
+/// recorded an error, reruns the round under the F3 infra retry. A reviewer, sdet author or
+/// re-planner whose record the emit guard refused re-runs once inside the same window.
+pub const REVIEWER_RESPAWN_BOUND: u32 = 2;
+
+/// The reviewer retry ids one review round spans: the round a unit's stage runs under infra
+/// retry `ordinal` (F3; 0 for its first run) owns the `1 + REVIEWER_RESPAWN_BOUND` retry ids
+/// after every earlier round's, so an infra rerun's reviewers are fresh spawns that never
+/// replay the verdicts of the round the outage spoiled, while each round keeps its own
+/// degenerate/error respawns.
+pub fn review_retry_window(ordinal: u32) -> std::ops::RangeInclusive<u32> {
+    let first = ordinal * (REVIEWER_RESPAWN_BOUND + 1);
+    first..=first + REVIEWER_RESPAWN_BOUND
+}
+
+/// The infra retry ordinal of the round the review spawn `id` ran in: the one whose
+/// [`review_retry_window`] holds its retry.
+fn review_ordinal_of(id: &str) -> u32 {
+    retry_of(id) / (REVIEWER_RESPAWN_BOUND + 1)
+}
+
+/// Whether the spawns `a` and `b` ran in one review round: of the same unit, attempt and infra
+/// rerun, however each was respawned in it.
+pub fn is_same_review(a: &str, b: &str) -> bool {
+    let round = |id| (unit_of(id), attempt_of(id), review_ordinal_of(id));
+    round(a) == round(b)
+}
+
 /// An adjudicator's DISPOSITION, parsed from its recorded verdict line (spec 11): the
 /// finding ids it UPHELD and the rejection `cause`. The single source both the
 /// review-quality metric ([`crate::metrics`] finding-survival) and the context-graph
@@ -652,6 +712,12 @@ pub struct SpawnRequest {
     /// back-compatible field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reviews: Vec<String>,
+    /// Whether this spawn reviews in a round that ends in a final verdict, the conductor's word
+    /// from the panel it routed (spec 202): what a claim this spawn makes on a question waits on.
+    /// Omitted from the wire when false (any other spawn, a panel with no adjudicator, or an older
+    /// conductor).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub verdict_follows: bool,
     /// The build cache the CONDUCTOR chose for this spawn - the site cache its declared build
     /// environment resolves `{build_cache}` to: the unit's `cargo-target-<slug>` cache for a
     /// spawn that builds the unit's tree, the unit's `review-target-<slug>` cache for a review

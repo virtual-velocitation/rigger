@@ -252,18 +252,30 @@ pub const SPEC_LINE: &str = "SPEC: {path}\n";
 
 /// CONTRACT: how an agent raises a question about the run's spec (spec 201), the `rigger_emit`
 /// call and the `DecisionMade` JSON shape the emit guard takes as a question, `{spec}` holding
-/// the spec's path as a JSON string; printed once in each agent's first task text, and never in a
+/// the spec's path as a JSON string, and how it claims that one holds its piece, the shape each
+/// ground is shown in (spec 202); printed once in each agent's first task text, and never in a
 /// run started with no spec.
 pub const QUESTION_ASK: &str = "\n\nRaise a question about this spec by calling the rigger_emit \
      tool with type \"DecisionMade\" and data:\n{\"id\":\"<new-short-id>\",\"summary\":\"<the \
      question, one line>\",\"question\":{\"spec\":{spec},\"quote\":\"<the words of the spec it is \
      about>\",\"choices\":[{\"choice\":\"<one choice>\",\"leads_to\":\"<what it leads \
      to>\"},{\"choice\":\"<another choice>\",\"leads_to\":\"<what that one leads \
-     to>\"}],\"recommends\":\"<one choice>\"}}\nA question is not a finding and holds no work. It \
+     to>\"}],\"recommends\":\"<one choice>\"}}\nA question is not a finding. It \
      needs every part shown, with at least one choice; `recommends` is spelled as the `choice` it \
      recommends is; and it carries no `governs`, `supersedes` or `owed`. Where the spec says \
      nothing on a point, quote the nearest words and say in the summary that the spec is silent \
-     there.";
+     there. A question holds no work by itself. It can claim to hold the piece you are working \
+     on, by a `claim` beside its `question` that shows one of these \
+     grounds:\n{\"ground\":\"contradiction\",\"texts\":[{\"quote\":\"<one \
+     text>\",\"at\":\"<where it stands>\"},{\"quote\":\"<the text against \
+     it>\",\"at\":\"<where that one \
+     stands>\"}]}\n{\"ground\":\"contradiction\",\"forces\":\"<the words that force the change \
+     to leave something broken or false>\"}\n{\"ground\":\"harm\",\"harm\":\"<the harm that \
+     cannot be undone>\"}\n{\"ground\":\"unclear\",\"quote\":\"<the \
+     words>\",\"readings\":[\"<one reading>\",\"<another reading>\"]}\nOnly the agents that \
+     write a piece's code and tests claim unclear words on it. To claim on an open question \
+     already asked, record a \"DecisionMade\" of a new `id` and that `claim`, with the question's \
+     id as the claim's `question`.";
 
 /// FRAMING: the unit's task block, its `{name}` and its criterion `{criterion}` verbatim, printed
 /// only for a non-producer stage that owns a criterion.

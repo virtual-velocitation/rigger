@@ -21,7 +21,7 @@
 //! Spec 138's overdue-obligation signal is driven through the same binary: its line printed past a
 //! declared age bound, over an obligation older than the current run, and its absence with no
 //! bound. So is spec 201's: every open question about the run's spec, from any run, never overdue,
-//! printed again by a streaming watch once it is restated or an "I don't know" is said to it.
+//! printed again by a streaming watch once it is restated, claimed on or an "I don't know" is said to it.
 //!
 //! NOT OWNED here: `watch::detect`/`Signal`/`Anomaly`/`WatchInputs`/`Dedup`/the threshold
 //! constants (`src/watch.rs`) - the pure domain core, exhaustively covered by the implementer's

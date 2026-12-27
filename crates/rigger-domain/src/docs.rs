@@ -1545,7 +1545,7 @@ fn render_watch_a_run_skill(ctx: &DocsContext) -> String {
                  older than the age bound `.rigger/workflow.yml` declares in \
                  `defaults.obligation_age_bound`, and its response: {}. And it prints an `{}` \
                  line for every question open about the run's spec, whatever run asked it, again \
-                 when it is restated or an \"I don't know\" is said to it, and its response: \
+                 when it is restated, claimed on or an \"I don't know\" is said to it, and its response: \
                  {}. The manual look above is the FALLBACK for when nothing is armed, exercised at least once per \
                  remediation cycle even while `rigger watch` is running.\n",
                 ctx.watch_poll_interval_secs,

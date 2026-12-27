@@ -355,6 +355,7 @@ impl RunCtx<'_> {
             // `None`: like `run_fan_out_review_loop`, this gate reviews in a throwaway
             // worktree of the DAG under critique, never a durable unit
             // worktree - outside ensure-on-park's (spec 64 criterion 3) blast radius.
+            let judged = !gate_st.adjudicator.is_empty();
             if !gate_st.adversary.is_empty() {
                 self.run_reviewer(
                     gate_st,
@@ -376,10 +377,11 @@ impl RunCtx<'_> {
                     // The DAG-level critique names no lens tier of its own (spec 67, c4): an
                     // empty roster here is the honest one, never a fabricated lens.
                     &[],
+                    judged,
                 )?;
             }
             // TIER 3: the adjudicator renders the gating verdict over the DAG, fail-closed.
-            let (approved, reason, adj_resolved) = if gate_st.adjudicator.is_empty() {
+            let (approved, reason, adj_resolved) = if !judged {
                 (true, String::new(), String::new())
             } else {
                 let result = self.run_reviewer(
@@ -399,6 +401,7 @@ impl RunCtx<'_> {
                     // No lens tier at the DAG level, so the shared helper's roster reduces to
                     // just the adversary token when one ran (spec 67, c4) - never fabricated.
                     &adjudicator_roster(&[], &gate_st.adversary),
+                    false,
                 )?;
                 (
                     verdict_approves(&result.output),
