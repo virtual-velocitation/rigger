@@ -728,7 +728,7 @@ impl RunCtx<'_> {
         let adjudication = spawn::Adjudication::parse(&reason).unwrap_or_default();
         // A reject blaming infrastructure judged no code (F3): it reaches the stage's failure
         // cause whole, so the stage reruns uncharged.
-        let Some(round) = round.filter(|_| !adjudication.is_infra_fault()) else {
+        let Some(round) = round.filter(|_| !spawn::rejects_for_infra(&reason)) else {
             return Ok((false, reason, adjudication.required, adjudication.run_at));
         };
         let (kept, dropped): (Vec<_>, Vec<_>) = adjudication
@@ -1008,7 +1008,7 @@ impl RunCtx<'_> {
                 if self.go(&st.name, attempts, Step::Door)? == Go::Back {
                     return self.hand_back(st, None, attempts);
                 }
-                self.mark_checks_started(&st.name, STATUS_DOOR_CHECKS_START, attempts)?;
+                self.mark(&st.name, STATUS_DOOR_CHECKS_START, attempts, json!({}))?;
                 Some(self.run_gates(st, dir, attempts, GateSelection::Exhaustive)?)
             } else {
                 None
@@ -1873,9 +1873,9 @@ impl RunCtx<'_> {
 /// a reject a later review round cannot hold the next attempt to. A reject blaming
 /// infrastructure judged no code, so it requires nothing and is never this (F3).
 pub(super) fn rejects_without_required(output: &str) -> bool {
-    !verdict_approves(output)
+    !(verdict_approves(output) || spawn::rejects_for_infra(output))
         && spawn::Adjudication::parse(output)
-            .is_some_and(|a| a.verdict.is_some() && a.required.is_empty() && !a.is_infra_fault())
+            .is_some_and(|a| a.verdict.is_some() && a.required.is_empty())
 }
 
 /// The first line of the `reviewed` evidence of a later round's reject that converged: every

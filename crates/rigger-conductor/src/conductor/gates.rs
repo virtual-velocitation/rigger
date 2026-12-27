@@ -96,7 +96,7 @@ impl RunCtx<'_> {
         attempt: u32,
         infra: &mut InfraRetries,
     ) -> Result<GateOutcome, Error> {
-        self.mark_checks_started(&st.name, STATUS_DOOR_CHECKS_START, attempt)?;
+        self.mark(&st.name, STATUS_DOOR_CHECKS_START, attempt, json!({}))?;
         loop {
             let full =
                 self.run_gates_at(st, dir, attempt, infra.ordinal, GateSelection::Exhaustive)?;

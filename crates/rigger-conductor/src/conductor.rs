@@ -324,7 +324,7 @@ const STATUS_REVIEW_TIER: &str = "review-tier";
 const STATUS_REVIEW_ROUND_START: &str = "review-round-start";
 
 /// The `UnitStatus.status` token of the mark a lane records before the first gate of an
-/// attempt's checks, those its review waits for ([`RunCtx::mark_checks_started`]), so a run that
+/// attempt's checks, those its review waits for ([`RunCtx::mark`]), so a run that
 /// stopped before any of them gave a verdict tells they were under way
 /// ([`RunCtx::attempt_gates_started`]). Like [`STATUS_REVIEW_ROUND_START`] it is deliberately NOT
 /// a [`ledger::Status`] variant, so the ledger and metrics folds ignore it.
@@ -1485,7 +1485,7 @@ impl GateOutcome {
     fn fail(&mut self, gid: &str, evidence: &str, class: failure::FailureClass) {
         self.infra = (self.pass || self.infra) && class == failure::FailureClass::Infra;
         self.pass = false;
-        self.evidence.push(format!("{gid}: {evidence}"));
+        self.evidence.push(gate_line(gid, evidence));
     }
 
     /// The cause wire a red outcome stamps (spec 69, criterion 3): [`CAUSE_INFRA_GATE`] for an
@@ -1497,6 +1497,12 @@ impl GateOutcome {
             gate_failure_cause(&self.evidence)
         }
     }
+}
+
+/// The evidence line of a failing gate `gate` that found `found`; with nothing found, what every
+/// line of that gate starts with.
+fn gate_line(gate: &str, found: &str) -> String {
+    format!("{gate}: {found}")
 }
 
 /// Which gates a [`run_gates`](RunCtx::run_gates) pass runs (spec 12, unit 3).
@@ -1759,12 +1765,29 @@ struct LostLanes {
     refusals: BTreeMap<String, String>,
 }
 
+/// The field of a group's hand-back naming its lanes still in the running
+/// ([`LostLanes::handed_back`]).
+const GROUP_RUNNING: &str = "running";
+
+/// The field of a group's hand-back giving git's words for each lane lost on its refusal, by the
+/// lane's branch.
+const GROUP_REFUSED: &str = "refused";
+
 /// A speculation lane whose merge broke post-merge: its attempt, the re-gate's evidence and the
 /// lane worktree's sha, read after that worktree was re-asserted.
 struct LaneBreak {
     attempt: u32,
     evidence: Vec<String>,
     sha: String,
+}
+
+/// Every lane of a group that still has a tree: its `candidates` and those Phase A lost whose trees
+/// it keeps until its outcome (`left`, [`LostLanes::left`]).
+fn lane_trees<'a>(
+    candidates: &'a [SpecCandidate],
+    left: &'a [Worktree],
+) -> impl Iterator<Item = &'a Worktree> {
+    candidates.iter().map(|c| &c.wt).chain(left)
 }
 
 impl LostLanes {
@@ -1820,15 +1843,15 @@ impl LostLanes {
 
     /// The record that hands `unit` back, its lanes lost or stopped for a question, naming where the
     /// work git refused is `kept` ([`handed_back`](wait::handed_back)) and what the log does not say
-    /// of its lanes: which are still in the running (`running`), and what git said to each one lost on
-    /// its refusal (`refused`, by the lane's branch). An answer brings the unit back by them (spec
+    /// of its lanes: which are still in the running ([`GROUP_RUNNING`]), and what git said to each one
+    /// lost on its refusal ([`GROUP_REFUSED`], by the lane's branch). An answer brings the unit back by them (spec
     /// 202), one to a question asked only once the unit was handed back included.
     fn handed_back(&self, unit: &str, kept: &[ledger::Kept]) -> Value {
         let mut body = wait::handed_back(unit, kept);
         let mut running = self.unjudged.clone();
         running.sort_unstable();
-        body["running"] = json!(running);
-        body["refused"] = json!(self.refusals);
+        body[GROUP_RUNNING] = json!(running);
+        body[GROUP_REFUSED] = json!(self.refusals);
         body
     }
 
@@ -1997,14 +2020,14 @@ fn free_lanes(events: &[Event], unit: &str) -> std::ops::Range<u32> {
 
 /// The lanes a speculation group of `unit`, `width` wide, drives, in order, read from the run slice
 /// `events` at the group's start. One an answer set going drives those its hand-back says were
-/// still in the running (`running`, [`LostLanes::handed_back`]), the whole group when none was
+/// still in the running ([`GROUP_RUNNING`], [`LostLanes::handed_back`]), the whole group when none was
 /// (spec 202); every other drives them all.
 fn speculation_lanes(events: &[Event], unit: &str, width: u32) -> Vec<u32> {
     let answered = re_entry_boundary(events, unit)
         .filter(|boundary| answer_gave(&events[*boundary], unit).is_some());
     let running: Vec<u32> = answered
         .and_then(|boundary| latest_escalation(&events[..boundary], unit)?.decode::<Value>())
-        .and_then(|body| serde_json::from_value(body["running"].clone()).ok())
+        .and_then(|body| serde_json::from_value(body[GROUP_RUNNING].clone()).ok())
         .unwrap_or_default();
     match running.is_empty() {
         true => (0..width).collect(),
@@ -3483,7 +3506,9 @@ fn drive(
         // the checks at its end (spec 202): it was still going then. With nothing left but waiting
         // it holds itself, and ends. One that starts under that hold with every question answered
         // ends it first, so that what a person resumed may start.
-        ctx.left_to_answer()?;
+        if ctx.left_to_answer()?.is_none() {
+            ctx.end_answers_hold()?;
+        }
         let left_waiting = loop {
             // The wave loop runs only once the plan-critique gate released the fan-out (or the
             // workflow wires no gate, so it stayed released). A held gate leaves the frontier
@@ -5901,7 +5926,7 @@ impl RunCtx<'_> {
                         Go::Past => GateOutcome::green(),
                         Go::On => {
                             checkpoint_attempt(wt, &st.name, attempts)?;
-                            self.mark_checks_started(&st.name, STATUS_CHECKS_START, attempts)?;
+                            self.mark(&st.name, STATUS_CHECKS_START, attempts, json!({}))?;
                             self.run_gates_at(
                                 st,
                                 dir,
@@ -6537,7 +6562,7 @@ impl RunCtx<'_> {
             if self.go(&st.name, attempt, Step::Checks)? == Go::Back {
                 return self.hand_back_group(st, &group, &candidates, i, lost);
             }
-            self.mark_checks_started(&st.name, STATUS_CHECKS_START, attempt)?;
+            self.mark(&st.name, STATUS_CHECKS_START, attempt, json!({}))?;
             let gate_outcome =
                 self.run_gates(st, &dir, attempt, GateSelection::Narrowed(&blast_radius))?;
             if !gate_outcome.pass {
@@ -6617,7 +6642,7 @@ impl RunCtx<'_> {
             if self.go(&st.name, attempt, Step::Door)? == Go::Back {
                 return self.hand_back_group(st, &group, &candidates, i, lost);
             }
-            self.mark_checks_started(&st.name, STATUS_DOOR_CHECKS_START, attempt)?;
+            self.mark(&st.name, STATUS_DOOR_CHECKS_START, attempt, json!({}))?;
             let full = self.run_gates(st, &dir, attempt, GateSelection::Exhaustive)?;
             if !full.pass {
                 lost.gates(full.cause(), full.evidence);
@@ -6761,7 +6786,7 @@ impl RunCtx<'_> {
         // Clean up the losing lanes' worktrees, the candidates' and those Phase A lost: each lane
         // git refused was kept when it was refused, and its record below names where.
         let left = std::mem::take(&mut lost.left);
-        let trees = || candidates.iter().map(|c| &c.wt).chain(&left);
+        let trees = || lane_trees(&candidates, &left);
         if !held {
             trees().for_each(|wt| self.remove_lane(wt));
             self.drop_lanes_left_out(st, &lanes);
@@ -10487,6 +10512,11 @@ fn write_peers_pointer(b: &mut String) {
 fn write_lookup_pointer(b: &mut String) {
     b.push_str(LOOKUP_LEAD_IN);
     b.push_str(LOOKUP_VERBS);
+}
+
+/// The branch of lane `lane` of the group that builds `unit`.
+fn lane_branch(unit: &str, lane: u32) -> String {
+    worktree::lane_name(&unit_branch(unit), lane)
 }
 
 /// The DETERMINISTIC branch a unit's worktree uses across runs (resume-continuity):

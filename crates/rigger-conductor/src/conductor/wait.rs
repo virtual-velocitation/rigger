@@ -144,7 +144,7 @@ pub(super) fn stood(run: &[Event], unit: &str, attempt: u32) -> Result<Option<St
         return Ok(None);
     }
     let lane = group.then(|| attempt.saturating_sub(given));
-    let branch = lane.map(|lane| worktree::lane_name(&unit_branch(unit), lane));
+    let branch = lane.map(|lane| lane_branch(unit, lane));
     let own_keep = |kept: &&ledger::Kept| {
         (branch.as_ref()).is_none_or(|branch| worktree::is_keep_of(kept, branch))
     };
@@ -190,7 +190,7 @@ pub(super) fn stood(run: &[Event], unit: &str, attempt: u32) -> Result<Option<St
                 }
                 let refused = branch
                     .as_ref()
-                    .and_then(|lane| said["refused"][lane].as_str());
+                    .and_then(|lane| said[GROUP_REFUSED][lane].as_str());
                 if let Some(refused) = refused {
                     stood.left.refusal = refused.to_string();
                 }
@@ -244,10 +244,13 @@ pub(super) fn stood(run: &[Event], unit: &str, attempt: u32) -> Result<Option<St
                 }
                 if result.is_adjudicator() {
                     stood.judge(verdict_approves(&result.output));
-                    let verdict = spawn::Adjudication::parse(&result.output).unwrap_or_default();
-                    if lane.is_some() && !stood.approved && !verdict.is_infra_fault() {
+                    if lane.is_some()
+                        && !stood.approved
+                        && !spawn::rejects_for_infra(&result.output)
+                    {
+                        let verdict = spawn::Adjudication::parse(&result.output);
+                        stood.left.required = verdict.unwrap_or_default().required;
                         stood.left.review_reason = result.output;
-                        stood.left.required = verdict.required;
                     }
                 }
             }
@@ -256,7 +259,7 @@ pub(super) fn stood(run: &[Event], unit: &str, attempt: u32) -> Result<Option<St
     }
     let evidence = &mut stood.left.gate_evidence;
     for (gate, (pass, found)) in checked {
-        let of_gate = format!("{gate}: ");
+        let of_gate = gate_line(&gate, "");
         evidence.retain(|line| on_merged || !line.starts_with(&of_gate));
         if !pass {
             evidence.push(of_gate + &found);
@@ -347,26 +350,21 @@ impl RunCtx<'_> {
         Ok(!questions::holding(&questions::asked(&log), unit).is_empty())
     }
 
-    /// What the run is left to have answered ([`questions::left_to_answer`]). With nothing left,
-    /// the hold it took for its questions, if one stands, asks for no answer any more and is ended,
-    /// whether or not a piece can go on: one that needs a piece handed back may be answered and
-    /// unable to start.
+    /// What the run is left to have answered ([`questions::left_to_answer`]).
     pub(super) fn left_to_answer(&self) -> Result<Option<String>, Error> {
         let log = crate::run::read::read_run(self.deps.store, STREAM).map_err(infra_fault)?;
-        let left = questions::left_to_answer(&log);
-        if left.is_none() {
-            self.end_answers_hold()?;
-        }
-        Ok(left)
+        Ok(questions::left_to_answer(&log))
     }
 
     /// HOLD THE RUN FOR ITS QUESTIONS (spec 202), called once nothing in it can go on, a piece its
     /// workflow pauses for manual review included: where an open question still holds a piece, the
     /// run holds itself for the orchestrator, naming what is left to have answered
-    /// ([`RunCtx::left_to_answer`], [`crate::run_store::hold_for_answers`]). Where none does, a run
-    /// ends as it ends. Returns whether it is left waiting.
+    /// ([`RunCtx::left_to_answer`], [`crate::run_store::hold_for_answers`]). Where none does, the hold
+    /// it took for them, if one stands, is ended and a run ends as it ends. Returns whether it is left
+    /// waiting.
     pub(super) fn hold_for_answers(&self) -> Result<bool, Error> {
         let Some(left) = self.left_to_answer()? else {
+            self.end_answers_hold()?;
             return Ok(false);
         };
         crate::run_store::hold_for_answers(&self.deps.folding(), &left).map_err(infra_fault)?;
@@ -374,8 +372,10 @@ impl RunCtx<'_> {
     }
 
     /// End the hold the run took for its questions, where it stands
-    /// ([`crate::run_store::release_answers_hold`]).
-    fn end_answers_hold(&self) -> Result<(), Error> {
+    /// ([`crate::run_store::release_answers_hold`]): once a piece goes on, and once nothing is left to
+    /// have answered, whether or not a piece can go on, since one that needs a piece handed back may
+    /// be answered and unable to start.
+    pub(super) fn end_answers_hold(&self) -> Result<(), Error> {
         let now = std::time::SystemTime::now();
         let by = crate::run::HOLD_BY_CONDUCTOR;
         crate::run_store::release_answers_hold(&self.deps.folding(), by, now).map_err(infra_fault)
@@ -417,7 +417,12 @@ impl RunCtx<'_> {
         self.refold(&going)?;
         for piece in &going {
             let past = past_requested(&log, piece).max(self.effective_attempts(piece) + 1);
-            self.mark(piece, ledger::STATUS_ANSWERED, past, json!({}))?;
+            self.mark(
+                piece,
+                ledger::STATUS_ANSWERED,
+                past,
+                json!({"attempt": past}),
+            )?;
             terminal.remove(piece);
         }
         self.refold(&going)?;
@@ -575,13 +580,19 @@ impl RunCtx<'_> {
         landing
     }
 
-    /// Record the mark `status` of `unit` at `attempt`, once, with what `said` adds to it: its
-    /// landing's ([`STATUS_LANDING_START`], [`STATUS_LANDING_OVER`]), or that it goes on with an
-    /// answer ([`ledger::STATUS_ANSWERED`]).
-    fn mark(&self, unit: &str, status: &str, attempt: u32, mut said: Value) -> Result<(), Error> {
+    /// Record the mark `status` of `unit` at `attempt`, once ([`mark_key`]), with what `said` adds to
+    /// it: the start of a run of checks, before its first gate ([`STATUS_CHECKS_START`],
+    /// [`STATUS_DOOR_CHECKS_START`]), its landing's start and end ([`STATUS_LANDING_START`],
+    /// [`STATUS_LANDING_OVER`]), or that it goes on with an answer ([`ledger::STATUS_ANSWERED`]).
+    pub(super) fn mark(
+        &self,
+        unit: &str,
+        status: &str,
+        attempt: u32,
+        mut said: Value,
+    ) -> Result<(), Error> {
         said["id"] = json!(unit);
         said["status"] = json!(status);
-        said["attempt"] = json!(attempt);
         let key = mark_key(unit, status, attempt);
         self.emit_keyed(&key, ledger::TYPE_UNIT_STATUS, said)
     }
@@ -680,21 +691,6 @@ impl RunCtx<'_> {
             self.catch_up_owed_regeneration(wt, unit, attempt)?;
         }
         Ok(Integration::stopped())
-    }
-
-    /// Record that the run of checks `status` names ([`STATUS_CHECKS_START`] or
-    /// [`STATUS_DOOR_CHECKS_START`]) starts on `unit` at `attempt`, once, before its first gate.
-    pub(super) fn mark_checks_started(
-        &self,
-        unit: &str,
-        status: &str,
-        attempt: u32,
-    ) -> Result<(), Error> {
-        self.emit_keyed(
-            &mark_key(unit, status, attempt),
-            ledger::TYPE_UNIT_STATUS,
-            json!({"id": unit, "status": status}),
-        )
     }
 
     /// HAND A HELD PIECE BACK: stage `st`'s unit, at its attempt numbered `attempt`, stops for

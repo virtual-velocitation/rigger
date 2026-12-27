@@ -65,7 +65,7 @@ impl RunCtx<'_> {
             lost.handed_back(&st.name, lost.kept()),
             &[(META_SPEC_GROUP, group)],
         )?;
-        for wt in candidates.iter().map(|c| &c.wt).chain(&lost.left) {
+        for wt in lane_trees(candidates, &lost.left) {
             self.remove_or_say(wt);
         }
         Ok(false)
@@ -83,7 +83,7 @@ impl RunCtx<'_> {
         lost: &mut LostLanes,
     ) -> Result<(), Error> {
         let mut kept = Vec::new();
-        for wt in candidates.iter().map(|c| &c.wt).chain(&lost.left) {
+        for wt in lane_trees(candidates, &lost.left) {
             git_step(wt.ensure_present())?;
             let lane = &wt.branch;
             let committed = git_step(
@@ -121,7 +121,7 @@ impl RunCtx<'_> {
     pub(super) fn drop_lanes_left_out(&self, st: &Stage, lanes: &[u32]) {
         for lane in 0..self.effective_speculation_width(st) {
             if !lanes.contains(&lane) {
-                let branch = worktree::lane_name(&unit_branch(&st.name), lane);
+                let branch = lane_branch(&st.name, lane);
                 let _ = Worktree::delete_branch(&self.deps.repo, &branch);
             }
         }
@@ -197,7 +197,7 @@ impl RunCtx<'_> {
     ) -> Result<Worktree, Error> {
         let scratch = self.scratch_root();
         let dir = worktree::lane_name(&unit_worktree_dir(&scratch, &st.name), lane);
-        let branch = worktree::lane_name(&unit_branch(&st.name), lane);
+        let branch = lane_branch(&st.name, lane);
         git_step(Worktree::create(&self.deps.repo, &dir, &branch, &scratch))
     }
 

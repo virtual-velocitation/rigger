@@ -587,57 +587,56 @@ pub const CAUSE_INFRA_FAULT: &str = "infra-fault";
 pub const CAUSE_SPEC_AMBIGUITY: &str = "spec-ambiguity";
 
 impl Adjudication {
-    /// Parse an adjudicator's raw `output` for its grown verdict line (spec 11): the LAST
-    /// JSON object line carrying a `verdict`, `upheld`, or `discarded` field yields each field
-    /// of an [`Adjudication`], empty where the line states none. `None` when the output carries no
-    /// verdict line (an old-contract adjudicator, or unparseable output). The single
-    /// verdict-line parse every reader shares - [`SpawnResult::adjudication`] for a recorded
-    /// result, the conductor for the verdict a review round just returned.
+    /// Parse an adjudicator's raw `output` for its grown verdict line (spec 11): the LAST JSON
+    /// line whose `verdict` is a string, whatever lists follow it, or, where none is, the last that
+    /// carries a `verdict`, `upheld` or `discarded` field. It yields each field of an
+    /// [`Adjudication`], empty where the line states none. `None` when the output carries no such
+    /// line. The single verdict-line parse every reader shares - [`SpawnResult::adjudication`] for a
+    /// recorded result, the conductor for the verdict a review round just returned, and
+    /// [`last_verdict`] for the verdict alone.
     pub fn parse(output: &str) -> Option<Adjudication> {
-        for line in output.lines().rev() {
-            let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
-                continue;
-            };
-            if v.get("verdict").is_none()
-                && v.get("upheld").is_none()
-                && v.get("discarded").is_none()
-            {
-                continue;
-            }
-            // One string-array reader for every id list, so no two can drift on how a verdict
-            // array is decoded.
-            let str_array = |key: &str| -> Vec<String> {
-                v.get(key)
-                    .and_then(Value::as_array)
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|x| x.as_str().map(str::to_owned))
-                            .collect()
-                    })
-                    .unwrap_or_default()
-            };
-            let cause = v
-                .get("cause")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .filter(|s| !s.is_empty());
-            let verdict = v.get("verdict").and_then(Value::as_str).map(str::to_owned);
-            let required = v
-                .get("required")
-                .and_then(|r| serde_json::from_value(r.clone()).ok())
-                .unwrap_or_default();
-            return Some(Adjudication {
-                upheld: str_array("upheld"),
-                discarded: str_array("discarded"),
-                cause,
-                verdict,
-                required,
-                run_at: RunAt::read_map(&v["run_at"], ROLE_ADJUDICATOR),
-                claims_upheld: str_array("claims_upheld"),
-                claims_turned_down: str_array("claims_turned_down"),
-            });
-        }
-        None
+        let lines = || {
+            (output.lines().rev())
+                .filter_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
+        };
+        let disposes = |v: &Value| {
+            ["verdict", "upheld", "discarded"]
+                .iter()
+                .any(|key| v.get(key).is_some())
+        };
+        let v = (lines().find(|v| v["verdict"].is_string())).or_else(|| lines().find(disposes))?;
+        // One string-array reader for every id list, so no two can drift on how a verdict
+        // array is decoded.
+        let str_array = |key: &str| -> Vec<String> {
+            v.get(key)
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let cause = v
+            .get("cause")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .filter(|s| !s.is_empty());
+        let verdict = v.get("verdict").and_then(Value::as_str).map(str::to_owned);
+        let required = v
+            .get("required")
+            .and_then(|r| serde_json::from_value(r.clone()).ok())
+            .unwrap_or_default();
+        Some(Adjudication {
+            upheld: str_array("upheld"),
+            discarded: str_array("discarded"),
+            cause,
+            verdict,
+            required,
+            run_at: RunAt::read_map(&v["run_at"], ROLE_ADJUDICATOR),
+            claims_upheld: str_array("claims_upheld"),
+            claims_turned_down: str_array("claims_turned_down"),
+        })
     }
 
     /// Whether the verdict blames infrastructure ([`CAUSE_INFRA_FAULT`]): the review could
@@ -674,6 +673,14 @@ pub fn verdict_approves(output: &str) -> bool {
     last_verdict(output).is_some_and(|v| v.eq_ignore_ascii_case(VERDICT_APPROVE))
 }
 
+/// Whether an adjudicator's `output` rejects and blames infrastructure
+/// ([`Adjudication::is_infra_fault`]): such a verdict judged nothing, so it is not its review's last
+/// word where that review is run again, uncharged. THE one rule for which verdicts are so.
+pub fn rejects_for_infra(output: &str) -> bool {
+    !verdict_approves(output)
+        && Adjudication::parse(output).is_some_and(|verdict| verdict.is_infra_fault())
+}
+
 /// The verdict value (case-insensitive) that APPROVES a unit on the result channel: the
 /// single literal [`verdict_approves`] recognizes. Exposed as a `pub const` so any facing
 /// surface that must name the verdict line - the generated `using-rigger` discipline (spec
@@ -681,22 +688,14 @@ pub fn verdict_approves(output: &str) -> bool {
 /// letting it silently drift from the gate.
 pub const VERDICT_APPROVE: &str = "approve";
 
-/// The verdict value on the LAST JSON line of `output` that carries a top-level
-/// `verdict` string field, or `None` when `output` has NO parseable verdict line (no
-/// JSON, or JSON without a `verdict` string). This is the SINGLE place a verdict line is
-/// recognized on the result channel: [`verdict_approves`] reads its VALUE for the
+/// The verdict value of `output`'s verdict line, the one [`Adjudication::parse`] reads: the LAST
+/// JSON line that carries a top-level `verdict` string, or `None` when `output` has none (no
+/// JSON, or JSON without a `verdict` string). [`verdict_approves`] reads its VALUE for the
 /// fail-closed approval, and the runtime verdict-channel-mismatch backstop (spec 18,
 /// unit 3, [`has_verdict_line`]) reads its PRESENCE to tell a gating spawn that DECIDED a
 /// verdict on the result channel (approve or reject) from one that returned none at all.
 pub(crate) fn last_verdict(output: &str) -> Option<String> {
-    for line in output.lines().rev() {
-        if let Ok(v) = serde_json::from_str::<Value>(line.trim()) {
-            if let Some(verdict) = v.get("verdict").and_then(|x| x.as_str()) {
-                return Some(verdict.to_string());
-            }
-        }
-    }
-    None
+    Adjudication::parse(output)?.verdict
 }
 
 /// Whether `output` carries ANY parseable verdict line - a JSON line with a top-level
