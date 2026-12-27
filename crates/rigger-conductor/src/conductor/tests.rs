@@ -20946,6 +20946,12 @@ fn how_a_lane_stood_is_what_its_own_records_say_in_every_group_it_ran_in() {
         )
     };
     let waits_again = || vec![handed_back(&[]), went_on_at("u", 2)];
+    // The group ends unmerged, the lane at `at` having won.
+    let won = |at: u32| {
+        let green = json!({"id": "u", "status": "green", "running": [at]});
+        of_group(event(ledger::TYPE_UNIT_STATUS, green))
+            .with_meta(META_REPLAY_KEY, green_key("u", at))
+    };
     let red = "gates failed: ok: red";
     let sent_back = format!("review rejected: {REJECT_FEATURE}");
     let blames_the_host = r#"{"verdict":"reject","cause":"infra-fault"}"#;
@@ -21125,6 +21131,46 @@ fn how_a_lane_stood_is_what_its_own_records_say_in_every_group_it_ran_in() {
             false,
         ),
         (
+            "it was approved, and won",
+            vec![approved(1), won(1)],
+            &[],
+            true,
+            "",
+            false,
+        ),
+        (
+            "it won, and its last checks failed as the run went on with it alone at attempt 2",
+            vec![approved(1), won(1), checked(2, false)],
+            &[],
+            true,
+            red,
+            false,
+        ),
+        (
+            "review sent it back and git refused it before lane 0 won, which went on alone since",
+            vec![
+                handed_back(&[1]),
+                went_on_at("u", 2),
+                judged(3, REJECT_FEATURE),
+                checked(3, false),
+                won(2),
+                checked(3, false),
+                approved(3),
+            ],
+            &[],
+            false,
+            "",
+            false,
+        ),
+        (
+            "lane 0 had won, and it was approved in the next group",
+            vec![built(1), won(0), went_on_at("u", 2), approved(3)],
+            &[],
+            true,
+            "",
+            false,
+        ),
+        (
             "every lane was lost, and git had refused its work",
             vec![lost(&[1, 0])],
             &[],
@@ -21161,6 +21207,14 @@ fn how_a_lane_stood_is_what_its_own_records_say_in_every_group_it_ran_in() {
 const NOTHING_LEFT: &str =
     "No check or review had left anything to repair when it began to wait.\n\n";
 
+/// What tells an agent how review had judged its work as its piece began to wait: `approved` or not.
+fn told_its_judgement(approved: bool) -> &'static str {
+    match approved {
+        true => "Review had approved its work when it began to wait.\n",
+        false => "Its work was not approved when it began to wait.\n",
+    }
+}
+
 /// What an agent of the attempt after the answer "wait" to the first question of `events` is told its
 /// piece waited for, and how review had judged its work: `approved` or not.
 fn told_it_waited(events: &[Event], approved: bool) -> String {
@@ -21169,10 +21223,7 @@ fn told_it_waited(events: &[Event], approved: bool) -> String {
     let landed = |event: &Event| event.type_ == ledger::TYPE_UNIT_INTEGRATED;
     let ran = events.iter().position(landed).unwrap_or(events.len());
     let question = questions::one_line(&questions::asked(&events[..ran])[0]);
-    let judged = match approved {
-        true => "Review had approved its work when it began to wait.\n",
-        false => "Its work was not approved when it began to wait.\n",
-    };
+    let judged = told_its_judgement(approved);
     format!(
         "This piece of work waited for an answer and goes on with it. Each question that held it, \
          opening with the answer that stands:\n- {}\n{judged}",
@@ -24896,6 +24947,237 @@ fn a_group_that_comes_back_and_never_merges_leaves_the_branch_of_the_lane_that_w
     .chain(branch_present(&repo_path, &branch).then_some(branch))
     .collect();
     assert_eq!(left, ["rigger/u/s-spec1"]);
+}
+
+/// A GROUP THAT ENDED UNMERGED COMES BACK AS IT ENDED (spec 202): claimed and answered once one of its
+/// lanes was approved on a stage that does not merge, the lane that won goes on from its approved
+/// work, which stays on its branch, no lane that lost comes back, and one that review never judged
+/// does, on a fresh tree, since its own went as the group ended. Each lane is told its own standing,
+/// whether or not the group had waited before, and whether or not the run stopped in between.
+#[test]
+fn a_group_that_ended_unmerged_comes_back_as_it_ended() {
+    use Behind::{Held, Key};
+    struct Row {
+        name: &'static str,
+        /// How the lanes and the workflow differ from three lanes whose review approves each, and
+        /// the attempts whose review rejects.
+        lanes: fn(&mut Stub),
+        cfg: fn(&mut Config),
+        rejects: &'static [u32],
+        /// Behind what a question holds the piece, answered at once.
+        holds: Vec<(Behind, Vec<Value>)>,
+        /// Where the run stopped before any claim, if it did: the record it had still to make, if
+        /// one. The piece is claimed then, and answered as the run holds itself for that.
+        stopped: Option<Option<&'static str>>,
+        /// Each builder started, the attempts an answer gave, and of each builder the last answer
+        /// set going, by its attempt, the lanes' work it finds and whether it is told review had
+        /// approved it.
+        built: &'static [u32],
+        answered: &'static [u64],
+        comes_back: Vec<(u32, &'static [&'static str], bool)>,
+        /// The lane that won, whose branch alone stays, with its work.
+        won: u32,
+    }
+    const LANES: [&str; 3] = ["lane0.rs", "lane1.rs", "lane2.rs"];
+    let builder = |at: u32| spawn_id("s", ROLE_IMPLEMENTER, at);
+    let rows = [
+        Row {
+            name: "lane 0 was rejected and lane 1 won",
+            lanes: |_| {},
+            cfg: |_| {},
+            rejects: &[0],
+            holds: vec![(Key("s/ended-unmerged#1"), held_and_answered(0))],
+            stopped: None,
+            built: &[0, 1, 2, 4, 5],
+            answered: &[3],
+            comes_back: vec![(4, &LANES[1..2], true), (5, &[], false)],
+            won: 1,
+        },
+        Row {
+            name: "so it was after an earlier wait, which every lane came back from",
+            lanes: |_| {},
+            cfg: |_| {},
+            rejects: &[3],
+            holds: vec![
+                (Key("s/checks-start#0"), held_and_answered(0)),
+                (Key("s/ended-unmerged#4"), held_and_answered(1)),
+            ],
+            stopped: None,
+            built: &[0, 1, 2, 3, 4, 5, 7, 8],
+            answered: &[3, 6],
+            comes_back: vec![(7, &LANES[1..2], true), (8, &[], false)],
+            won: 1,
+        },
+        Row {
+            name: "lane 0 won, and no other was judged",
+            lanes: |_| {},
+            cfg: |_| {},
+            rejects: &[],
+            holds: vec![(Key("s/ended-unmerged#0"), held_and_answered(0))],
+            stopped: None,
+            built: &[0, 1, 2, 3, 4, 5],
+            answered: &[3],
+            comes_back: vec![(3, &LANES[..1], true), (4, &[], false), (5, &[], false)],
+            won: 0,
+        },
+        Row {
+            name: "lane 0 won, its review rendering no verdict",
+            lanes: |_| {},
+            cfg: |cfg| {
+                cfg.workflow.defaults.review = Default::default();
+                cfg.workflow.stages.get_mut("s").unwrap().review = Default::default();
+            },
+            rejects: &[],
+            holds: vec![(Key("s/ended-unmerged#0"), held_and_answered(0))],
+            stopped: None,
+            built: &[0, 1, 2, 3, 4, 5],
+            answered: &[3],
+            comes_back: vec![(3, &LANES[..1], true), (4, &[], false), (5, &[], false)],
+            won: 0,
+        },
+        Row {
+            name: "git refused lane 0's work, which puts it out no more than a wait does",
+            lanes: |driver| refuse_checkpoint(driver, 0),
+            cfg: |_| {},
+            // Lane 0 comes back judged first, so its review is what lets lane 1 win again.
+            rejects: &[3],
+            holds: vec![(Key("s/ended-unmerged#1"), held_and_answered(0))],
+            stopped: None,
+            built: &[0, 1, 2, 3, 4, 5],
+            answered: &[3],
+            comes_back: vec![(3, &[], false), (4, &LANES[1..2], true), (5, &[], false)],
+            won: 1,
+        },
+        Row {
+            name: "lane 0 was rejected, lane 2 crashed, and lane 1 alone was left",
+            lanes: |driver| _ = driver.fail_spawn_ids.insert("s/implementer#2".into()),
+            cfg: |_| {},
+            rejects: &[0],
+            holds: vec![(Key("s/ended-unmerged#1"), held_and_answered(0))],
+            stopped: None,
+            built: &[0, 1, 2, 4],
+            answered: &[3],
+            comes_back: vec![(4, &LANES[1..2], true)],
+            won: 1,
+        },
+        Row {
+            name: "lane 0 won, and the claim came once the run had stopped",
+            lanes: |_| {},
+            cfg: |_| {},
+            rejects: &[],
+            holds: vec![],
+            stopped: Some(None),
+            built: &[0, 1, 2, 3, 4, 5],
+            answered: &[3],
+            comes_back: vec![(3, &LANES[..1], true), (4, &[], false), (5, &[], false)],
+            won: 0,
+        },
+        Row {
+            name: "lane 0 was rejected, lane 1 won, and the claim came once the run had stopped",
+            lanes: |_| {},
+            cfg: |_| {},
+            rejects: &[0],
+            holds: vec![],
+            stopped: Some(None),
+            built: &[0, 1, 2, 4, 5],
+            answered: &[3],
+            comes_back: vec![(4, &LANES[1..2], true), (5, &[], false)],
+            won: 1,
+        },
+        Row {
+            name: "lane 0 won, and the run stopped before it recorded that it ended",
+            lanes: |_| {},
+            cfg: |_| {},
+            rejects: &[],
+            holds: vec![],
+            stopped: Some(Some("s/ended-unmerged#0")),
+            built: &[0, 1, 2, 3, 4, 5],
+            answered: &[3],
+            comes_back: vec![(3, &LANES[..1], true), (4, &[], false), (5, &[], false)],
+            won: 0,
+        },
+        Row {
+            name: "lane 0 was rejected, lane 1 won, and the run stopped before it recorded the end",
+            lanes: |_| {},
+            cfg: |_| {},
+            rejects: &[0],
+            holds: vec![],
+            stopped: Some(Some("s/ended-unmerged#1")),
+            built: &[0, 1, 2, 4, 5],
+            answered: &[3],
+            comes_back: vec![(4, &LANES[1..2], true), (5, &[], false)],
+            won: 1,
+        },
+    ];
+    for row in rows {
+        let name = row.name;
+        let repo = temp_git_project_with_commit();
+        let repo_path = repo.path().to_str().unwrap().to_string();
+        let mut store = Store::open(":memory:").unwrap();
+        let mut cfg = three_lanes_cfg(false, "lane0.rs");
+        cfg.workflow.stages.get_mut("s").unwrap().on_pass = "none".into();
+        (row.cfg)(&mut cfg);
+        let mut driver = three_lanes_stub();
+        (row.lanes)(&mut driver);
+        let rejects = (row.rejects.iter())
+            .map(|at| (spawn_id("s", ROLE_ADJUDICATOR, *at), REJECT_FEATURE.into()));
+        driver.output_by_spawn_id.extend(rejects);
+        let began = Turns::default();
+        let window = |store: &Store, holds: &[(Behind, Vec<Value>)]| {
+            acting(store, holds, &mut |store| {
+                run_recording_turns(&cfg, store, &repo_path, &driver, &began);
+            })
+        };
+        window(&store, &row.holds);
+        if let Some(unrecorded) = row.stopped {
+            if let Some(key) = unrecorded {
+                let unrecorded = |event: &Event| Key(key).picks(event);
+                let mut log = run_log(&store);
+                log.truncate(log.iter().position(unrecorded).expect(name));
+                store = Store::open(":memory:").unwrap();
+                store.append(STREAM, ExpectedRevision::Any, &log).unwrap();
+            }
+            let mut claims = held_and_answered(0);
+            let answer = claims.split_off(2);
+            for claim in claims {
+                crate::test_support::append_decisions(&store, STREAM, [claim]);
+            }
+            window(&store, &[(Held, answer)]);
+        }
+        let mut built = driver.spawn_ids();
+        built.retain(|id| id.contains(ROLE_IMPLEMENTER));
+        let of = |at: &u32| builder(*at);
+        assert_eq!(built, Vec::from_iter(row.built.iter().map(of)), "{name}");
+        assert_eq!(
+            attempts_answered(&run_log(&store), "s"),
+            row.answered,
+            "{name}"
+        );
+        let began = began.into_inner().unwrap();
+        let task = task_block(&cfg.workflow.stages["s"]);
+        for (at, finds, approved) in row.comes_back {
+            let (found, prompt) = &began[&builder(at)];
+            assert_eq!(found, finds, "{name}: what the builder at {at} finds");
+            let (opens, _) = prompt.split_once(&task).unwrap();
+            let (questions, _) = opens.rsplit_once(told_its_judgement(approved)).expect(name);
+            let stands = opens.strip_prefix(questions).unwrap();
+            assert_eq!(
+                stands,
+                told_its_judgement(approved).to_string() + NOTHING_LEFT,
+                "{name}: what the builder at {at} is told"
+            );
+        }
+        let branch = unit_branch("s");
+        let left: Vec<(String, Vec<String>)> = (worktree::lane_branches(&repo_path, &branch)
+            .unwrap()
+            .into_iter())
+        .chain(branch_present(&repo_path, &branch).then_some(branch.clone()))
+        .map(|lane| (lane.clone(), lane_files(&repo_path, &lane)))
+        .collect();
+        let won = worktree::lane_name(&branch, row.won);
+        let its_work = vec![LANES[row.won as usize].to_string()];
+        assert_eq!(left, [(won, its_work)], "{name}: the branches left");
+    }
 }
 
 /// EACH LANE THAT COMES BACK IS TOLD ITS OWN (spec 202): every agent of the attempt that follows an
