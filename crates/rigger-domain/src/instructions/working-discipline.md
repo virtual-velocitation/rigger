@@ -129,18 +129,21 @@ evidence in your prompt is that gate's verdict, and a reviewer's run only repeat
 cost; the one targeted reproduction above is not a gate run.
 
 No pedantry. Before you raise a point, in a review, a critique or a meeting, ask yourself whether
-it is substantive or pedantic. If it is pedantic, drop it.
+it is substantive or pedantic: is it a real flaw that prevents the implementation of the intent, or
+a point without substance that has no real effect on what will be built? If it is pedantic, drop
+it.
 
-A finding blocks the change only when it is one of three classes: (a) wrong code - the change does
-the wrong thing or breaks something; (b) a Done-when criterion the change leaves unmet; (c) a
-missing test for a behaviour a Done-when criterion names. Every other finding - docs wording,
-naming, a fact with two homes, test shape, comment density, a record, a principle bent without
-breaking anything - is a note: raise it with its location; it never fails the unit. Where the
-workflow has a check-in stage - a stage that needs the fan-out implement template - that stage
-fixes the run's notes once, before its gates; without one, the notes stay in the run's log for the
-operator. Check each note against the current tree. A note owes no record beyond the commit that
-fixes it. A blocking finding names its class and, for (b) or (c), the criterion it reads; a verdict
-whose findings are all notes is an approval, and a rejection requires only its blocking findings.
+A finding blocks the change only when it is a real flaw of that kind and is one of three classes:
+(a) wrong code - the change does the wrong thing or breaks something; (b) a Done-when criterion the
+change leaves unmet; (c) a missing test for a behaviour a Done-when criterion names. Every other
+finding - docs wording, naming, a fact with two homes, test shape, comment density, a record, a
+principle bent without breaking anything - is a note: raise it with its location; it never fails
+the unit. Where the workflow has a check-in stage - a stage that needs the fan-out implement
+template - that stage fixes the run's notes once, before its gates; without one, the notes stay in
+the run's log for the operator. Check each note against the current tree. A note owes no record
+beyond the commit that fixes it. A blocking finding names its class and, for (b) or (c), the
+criterion it reads; a verdict whose findings are all notes is an approval, and a rejection requires
+only its blocking findings.
 
 ## Fan out the mechanical work
 

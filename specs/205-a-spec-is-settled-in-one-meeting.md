@@ -159,9 +159,11 @@ S8. `planning-a-spec`, step 7, its first sentence; and `rigger-resume-a-run`, on
 
 S9. The working discipline (`crates/rigger-domain/src/instructions/working-discipline.md`): a new
 paragraph of its own, directly before the paragraph that opens "A finding blocks the change only
-when it is one of three classes".
+when it is a real flaw of that kind and is one of three classes".
 - New: `No pedantry. Before you raise a point, in a review, a critique or a meeting, ask yourself
-  whether it is substantive or pedantic. If it is pedantic, drop it.`
+  whether it is substantive or pedantic: is it a real flaw that prevents the implementation of the
+  intent, or a point without substance that has no real effect on what will be built? If it is
+  pedantic, drop it.`
 
 S10. This project's questioner (`.rigger/agents/questioner.md:41`).
 - Old: `A question is BLOCKING only when the builders could not start without its answer, or would
@@ -203,9 +205,11 @@ the text.
 
 1. One meeting settles one text. It ends when every seat has nothing to add.
 2. **No pedantry.** Before raising a point, a seat asks itself whether it is substantive or
-   pedantic, and drops it if it is pedantic. A pedantic point never blocks and never holds a spec,
-   a meeting or a run: the builder settles it and names it in the hand-back. The author may not
-   call a seat's point pedantic alone. Another seat has to agree.
+   pedantic: a real flaw that prevents the implementation of the intent, or a point without
+   substance that has no real effect on what will be built. It drops the point if it is pedantic. A
+   pedantic point never blocks and never holds a spec, a meeting or a run: the builder settles it
+   and names it in the hand-back. The author may not call a seat's point pedantic alone. Another
+   seat has to agree.
 3. You are the chair. The author owns the text. You may be both.
 4. Seat every view that matters before the first turn: one seat each for who builds the work, who
    tests it, who reviews it and who runs it, and one for anyone else the text touches. Each seat is
@@ -327,7 +331,6 @@ change for it.
 
 | You notice | Do |
 |---|---|
-| Two readings in a row each found a case the text never named | The text is a list of cases. Table it: which sentence is the promise, and what are its only exceptions? |
 | You are about to write into the text an answer no seat gave | Table it as a question |
 | You are about to tell one seat something the others have not read | Put it in the record |
 | A seat answers only the chair, round after round | Ask it who it is answering |
