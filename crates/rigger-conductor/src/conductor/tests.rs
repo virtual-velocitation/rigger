@@ -20493,8 +20493,9 @@ fn a_claim_made_while_a_piece_lands_holds_it_only_if_it_does_not_land() {
 /// What a landing of the piece `s` that a stopped run cut off was doing.
 #[derive(Clone, Copy, PartialEq)]
 enum CutOff {
-    /// An agent was resolving a conflict in it, having recorded these: whether it claimed.
-    Resolving { claims: bool },
+    /// An agent was resolving a conflict in it: whether it claimed, and whether its host found it
+    /// silent and recorded that, for the run to run it again.
+    Resolving { claims: bool, stalls: bool },
     /// Rigger was about to move the run branch, with no agent at work.
     Merging,
 }
@@ -20502,8 +20503,9 @@ enum CutOff {
 /// A LANDING A STOPPED RUN CUT OFF GOES ON WHERE IT WAS (spec 202): an agent resolving a conflict
 /// in it, which claimed or whose piece the orchestrator claimed while the run was stopped, finishes
 /// its turn when the run goes on, once and none when its turn had ended, and the landing stops
-/// there, its resolution on the piece's branch and the piece waiting. A landing cut off with no
-/// agent at work goes on to land the piece, and the claim made meanwhile holds nothing.
+/// there, its resolution on the piece's branch and the piece waiting. An agent its host found silent
+/// is still at work. A landing cut off with no agent at work goes on to land the piece, and the
+/// claim made meanwhile holds nothing.
 #[test]
 fn a_landing_a_stopped_run_cut_off_goes_on_and_a_claim_holds_the_piece_only_if_it_does_not_land() {
     use rigger_domain::questions;
@@ -20514,10 +20516,13 @@ fn a_landing_a_stopped_run_cut_off_goes_on_and_a_claim_holds_the_piece_only_if_i
     // stopped, what the orchestrator is told when it claims meanwhile, the resolvers the run
     // starts going on, whether the piece lands)
     type Row<'a> = (&'a str, CutOff, bool, Option<&'a str>, &'a [&'a str], bool);
-    let rows: [Row; 4] = [
+    let rows: [Row; 5] = [
         (
             "the agent resolving a conflict claimed",
-            CutOff::Resolving { claims: true },
+            CutOff::Resolving {
+                claims: true,
+                stalls: false,
+            },
             false,
             None,
             &[FIRST_RESOLVER],
@@ -20525,7 +20530,21 @@ fn a_landing_a_stopped_run_cut_off_goes_on_and_a_claim_holds_the_piece_only_if_i
         ),
         (
             "the orchestrator claims while that agent's turn is cut off",
-            CutOff::Resolving { claims: false },
+            CutOff::Resolving {
+                claims: false,
+                stalls: false,
+            },
+            false,
+            Some(holds),
+            &[FIRST_RESOLVER],
+            false,
+        ),
+        (
+            "the orchestrator claims once that agent stalled, before it is run again",
+            CutOff::Resolving {
+                claims: false,
+                stalls: true,
+            },
             false,
             Some(holds),
             &[FIRST_RESOLVER],
@@ -20533,7 +20552,10 @@ fn a_landing_a_stopped_run_cut_off_goes_on_and_a_claim_holds_the_piece_only_if_i
         ),
         (
             "that agent claimed, and its turn ended while the run was stopped",
-            CutOff::Resolving { claims: true },
+            CutOff::Resolving {
+                claims: true,
+                stalls: false,
+            },
             true,
             None,
             &[],
@@ -20575,7 +20597,7 @@ fn a_landing_a_stopped_run_cut_off_goes_on_and_a_claim_holds_the_piece_only_if_i
                     "{name}: premise: the run stops in the landing"
                 );
             }
-            CutOff::Resolving { claims } => {
+            CutOff::Resolving { claims, stalls } => {
                 let gaining = LandsBehind::behind(
                     &inner,
                     |event| Behind::Key("s/door-checks-start#0").picks(event),
@@ -20595,6 +20617,11 @@ fn a_landing_a_stopped_run_cut_off_goes_on_and_a_claim_holds_the_piece_only_if_i
                     ledger::Status::Reviewed,
                     "{name}: premise: the run stops with the resolver at work"
                 );
+                if stalls {
+                    let fault =
+                        spawn::SpawnResult::liveness_fault(FIRST_RESOLVER, "silent", "infra");
+                    crate::spawn_store::record_result(&inner, &fault).unwrap();
+                }
             }
         }
         if ends {
@@ -20923,6 +20950,10 @@ fn a_group_a_question_holds_finishes_what_is_under_way_and_waits_with_every_lane
         let verdict = if approves { "approve" } else { "reject" };
         json!({"verdict": verdict, claims: [CLAIM_ID]}).to_string()
     };
+    // A reject that blames infrastructure: a group runs no lane's review again.
+    let blames = |claims: &str| {
+        json!({"verdict": "reject", "cause": "infra-fault", claims: [CLAIM_ID]}).to_string()
+    };
     /// Who claims, and when.
     enum Claims {
         /// The spawn, during its turn, and whether it reviews.
@@ -21072,6 +21103,66 @@ fn a_group_a_question_holds_finishes_what_is_under_way_and_waits_with_every_lane
             ..row(
                 "lane 1's reviewer claims and both are rejected: no lane is left, charged once",
                 in_review(lens(1)),
+            )
+        },
+        Row {
+            verdicts: vec![
+                (judge(0), blames("claims_upheld")),
+                (judge(1), verdict(true, "claims_turned_down")),
+            ],
+            spawned: reviewed(0),
+            checks: first,
+            ..row(
+                "lane 0's reviewer claims, its reject blames infrastructure: lane 1's checks, \
+                 whose verdict would turn the claim down, are not started",
+                in_review(lens(0)),
+            )
+        },
+        Row {
+            verdicts: vec![(judge(0), blames("upheld"))],
+            spawned: reviewed(0),
+            checks: first,
+            ..row(
+                "lane 0's reviewer claims, its reject blames infrastructure and says nothing of it",
+                in_review(lens(0)),
+            )
+        },
+        Row {
+            lanes: |driver| breaks_the_tree(driver, 0),
+            verdicts: vec![(judge(1), blames("claims_upheld"))],
+            spawned: reviewed(1),
+            checks: both,
+            left: GroupLeft {
+                status: (ledger::Status::Escalated, 2),
+                ..waits([BUILT, BUILT])
+            },
+            ..row(
+                "lane 1's reviewer claims, its reject blames infrastructure, lane 0's red: no \
+                 lane is left, charged once",
+                in_review(lens(1)),
+            )
+        },
+        Row {
+            verdicts: vec![
+                (judge(0), blames("upheld")),
+                (judge(1), blames("claims_upheld")),
+            ],
+            spawned: [reviewed(0), vec![lens(1), judge(1)]].concat(),
+            checks: both,
+            ..row(
+                "lane 1's reviewer claims and both rejects blame infrastructure: no lane is left",
+                in_review(lens(1)),
+            )
+        },
+        Row {
+            verdicts: vec![(judge(0), blames("claims_turned_down"))],
+            spawned: [reviewed(0), vec![lens(1), judge(1)]].concat(),
+            checks: both,
+            left: landed(),
+            ..row(
+                "lane 0's claim is turned down by a reject that blames infrastructure and lane 1 \
+                 lands",
+                in_review(lens(0)),
             )
         },
         Row {

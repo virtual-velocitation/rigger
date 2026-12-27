@@ -2869,9 +2869,10 @@ mod tests {
     /// mention holds, one it turns down holds nothing, whether it approves the work or rejects it,
     /// and the claim says which of the three it was from then on, whatever a later verdict says or
     /// the piece does. The verdict that decides is the first final one: not a reject that blames
-    /// infrastructure, whose review is run again, unless the attempt fails with no other; and not
-    /// one after which its review asks the adjudicator again. Only a claim made before the verdict
-    /// is upheld or turned down by it, and only a reviewer's.
+    /// infrastructure, whose review is run again, unless the attempt fails with no other or is a
+    /// lane its group counts lost; and not one after which its review asks the adjudicator again. A
+    /// later lane's verdict decides no claim of an earlier lane's review. Only a claim made before
+    /// the verdict is upheld or turned down by it, and only a reviewer's.
     #[test]
     fn the_final_verdict_of_its_review_decides_a_reviewers_claim_and_the_claim_says_how() {
         use ClaimState::{AwaitsVerdict, Holds, HoldsNone};
@@ -2897,6 +2898,12 @@ mod tests {
             lists
         };
         let after = |records: Vec<Event>| [claim(), records].concat();
+        // The mark a group records at the attempt of a lane it counts lost.
+        let lane = |piece: &str, status: &str, attempt: u32| {
+            let mark = json!({"id": piece, "status": status, "attempt": attempt});
+            ev_value(TYPE_UNIT_STATUS, mark)
+        };
+        let lost = |attempt: u32| lane("u1", "speculation-rejected", attempt);
         // (the case, the records after the run's start, what the claim holds, what the verdict said)
         type Row<'a> = (&'a str, Vec<Event>, ClaimState, Option<Judged>);
         let mut rows: Vec<Row> = vec![
@@ -3020,6 +3027,68 @@ mod tests {
                 Some(TurnedDown),
             ),
             (
+                "upheld by one, and its lane is lost",
+                after(vec![says(verdict_at, "reject", blames(up())), lost(1)]),
+                Holds,
+                Some(Upheld),
+            ),
+            (
+                "turned down by one, and its lane is lost",
+                after(vec![says(verdict_at, "reject", blames(down())), lost(1)]),
+                turned_down,
+                Some(TurnedDown),
+            ),
+            (
+                "not mentioned by one, and its lane is lost",
+                after(vec![says(verdict_at, "reject", blames(silent())), lost(1)]),
+                Holds,
+                Some(NotMentioned),
+            ),
+            (
+                "its lane is lost with no verdict",
+                after(vec![lost(1)]),
+                Holds,
+                None,
+            ),
+            (
+                "upheld by one, its lane lost, and turned down by a later lane's verdict",
+                after(vec![
+                    says(verdict_at, "reject", blames(up())),
+                    lost(1),
+                    says("u1/adjudicator#2", "approve", down()),
+                ]),
+                Holds,
+                Some(Upheld),
+            ),
+            (
+                "upheld by one, and the lanes before and after it are lost",
+                after(vec![
+                    lost(0),
+                    says(verdict_at, "reject", blames(up())),
+                    lost(2),
+                ]),
+                AwaitsVerdict,
+                None,
+            ),
+            (
+                "upheld by one, and another piece's lane is lost",
+                after(vec![
+                    says(verdict_at, "reject", blames(up())),
+                    lane("u2", "speculation-rejected", 1),
+                ]),
+                AwaitsVerdict,
+                None,
+            ),
+            (
+                "upheld by one, and another mark of its lane",
+                after(vec![
+                    says(verdict_at, "reject", blames(up())),
+                    lane("u1", "speculation-cancelled", 1),
+                ]),
+                AwaitsVerdict,
+                None,
+            ),
+            (
                 "turned down by an approve that names infrastructure",
                 after(vec![says(verdict_at, "approve", blames(down()))]),
                 turned_down,
@@ -3135,7 +3204,8 @@ mod tests {
     /// is told so: while no agent resolves a conflict in that landing, the claim holds the piece
     /// only if the landing ends without landing it, and nothing once it lands. A claim made before
     /// the landing, after it, or while an agent resolves a conflict in it, that agent's own
-    /// included, holds at once, and so does one the landing starts such an agent after.
+    /// included, holds at once, and so does one the landing starts such an agent after. An agent
+    /// its host found silent is still at work: it is run again, under the same id.
     #[test]
     fn a_claim_made_during_a_landing_is_undecided_until_the_landing_ends() {
         let undecided =
@@ -3154,6 +3224,10 @@ mod tests {
         let next_resolver = "u1/implementer#0~retry2";
         let starts = |id: &str| reviewing(id, false);
         let done = |id: &str| resulted(id, "resolved");
+        let stalled = |id: &str| {
+            let fault = SpawnResult::liveness_fault(id, "silent", "infra");
+            fault.to_event().expect("a result encodes")
+        };
         let lens = "u1/lens:sdet#0";
         let verdict = |lists: Value| {
             let mut line = lists;
@@ -3265,6 +3339,44 @@ mod tests {
                     starts(resolver),
                     (SpawnResult::failed(resolver, "stopped").to_event())
                         .expect("a result encodes"),
+                    claim(),
+                ],
+                undecided,
+            ),
+            (
+                "made once that agent stalled, before it is run again",
+                vec![lands("u1"), starts(resolver), stalled(resolver), claim()],
+                holds,
+            ),
+            (
+                "made once that agent stalled, and its turn then ended",
+                vec![
+                    lands("u1"),
+                    starts(resolver),
+                    stalled(resolver),
+                    claim(),
+                    done(resolver),
+                ],
+                holds,
+            ),
+            (
+                "made once that agent stalled and, run again, ended its turn",
+                vec![
+                    lands("u1"),
+                    starts(resolver),
+                    stalled(resolver),
+                    done(resolver),
+                    claim(),
+                ],
+                undecided,
+            ),
+            (
+                "made once that agent's turn is over, a result that cannot be read on the log",
+                vec![
+                    lands("u1"),
+                    starts(resolver),
+                    done(resolver),
+                    ev_value(TYPE_SPAWN_RESULT, json!("unreadable")),
                     claim(),
                 ],
                 undecided,
