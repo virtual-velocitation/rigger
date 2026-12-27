@@ -1347,6 +1347,41 @@ mod tests {
         assert_eq!((lock.len(), lock.modified().unwrap()), (0, emptied_at));
     }
 
+    /// The hold a driver ended under may stand until the store that driver drove proves it gone: while it
+    /// is open there, and where a hold in that log does not read or the log does not open.
+    #[test]
+    fn a_hold_may_stand_until_the_store_its_driver_drove_proves_it_gone() {
+        use crate::test_support::{held_event, released_event, run_started};
+        let held = || held_event("operator", runscope::HOLD_BY_OPERATOR);
+        let released = || released_event(runscope::HOLD_BY_OPERATOR, 0);
+        let unreadable = Event::new(runscope::TYPE_RUN_HELD, b"not a hold".to_vec());
+        // (case, what the log holds past its run's start, `None` for no log to open, the answer)
+        let rows = [
+            ("held", Some(vec![held()]), true),
+            ("released", Some(vec![held(), released()]), false),
+            (
+                "held in a record that does not read",
+                Some(vec![held(), released(), unreadable]),
+                true,
+            ),
+            ("its log does not open", None, true),
+        ];
+        for (case, events, stands) in rows {
+            let project = tempfile::tempdir().unwrap();
+            let loc = StoreLocation::at(project.path().join(RIGGER_DIR));
+            if let Some(events) = events {
+                std::fs::create_dir(&loc.dir).unwrap();
+                let log = Store::open(&loc.file("events.db")).unwrap();
+                let events = [vec![run_started("a-run", &[])], events].concat();
+                Namespaced::new(&log, &loc.identity().unwrap())
+                    .append(conductor::STREAM, ExpectedRevision::Any, &events)
+                    .unwrap();
+            }
+            let answer = a_hold_may_stand(&loc, &StoreSelection::Sqlite);
+            assert_eq!(answer, stands, "{case}");
+        }
+    }
+
     /// What a login-start facility was asked, in order, kept in memory; given a reason, it refuses
     /// every registration with it, recording nothing for it.
     #[derive(Clone, Default)]

@@ -9612,11 +9612,12 @@ fn an_answer_brings_its_run_back_or_says_why_it_starts_nothing_and_what_will() {
 /// AN ANSWER OR A RELEASE THAT LANDS AS A HELD DRIVER ENDS LEAVES NOTHING MORE TO DO (spec 202): given
 /// a run left waiting for the question q-x, whose driver has said that the run is held and has not let
 /// go of the step lock, when the operator answers q-x or releases the hold, which starts nothing while
-/// that driver is there, then the driver relaunches the run once it has let the lock go.
+/// that driver is there, then the driver relaunches the run once it has let the lock go: it finds the
+/// hold gone in the store it drove, though the project's configuration names another by then.
 #[cfg(unix)]
 #[test]
 fn a_run_answered_or_released_as_its_held_driver_ends_is_relaunched_by_that_driver() {
-    use common::cli::{driver_record, rigger_command};
+    use common::cli::{driver_record, rigger_command, rigger_file};
     use common::fixtures::{a_harm, answering, claiming, ANSWER_ID, QUESTION_ID};
     use std::io::{Read, Write};
     use std::os::fd::OwnedFd;
@@ -9628,16 +9629,27 @@ fn a_run_answered_or_released_as_its_held_driver_ends_is_relaunched_by_that_driv
     );
     let arms = solo_arms(&claiming_arm("solo/implementer#0", &claim, &waits));
     let answer = answering(ANSWER_ID, QUESTION_ID, "keep the rows").to_string();
-    // (the act, the last line it prints)
-    let acts = [
+    let released = "released the current run's hold";
+    let elsewhere = "kurrentdb://127.0.0.1:1/?tls=false";
+    // (how the run is started, the act, the last line it prints, the server the project's secret file
+    // names as the driver ends)
+    let rows = [
         (
+            vec!["run"],
             vec!["emit", "DecisionMade", &answer],
             "the answer to q-x is taken: solo goes on once the run does; the answer brings the run \
              back",
+            None,
         ),
-        (vec!["release"], "released the current run's hold"),
+        (vec!["run"], vec!["release"], released, None),
+        (
+            vec!["run", "--eventstore", "sqlite"],
+            vec!["release"],
+            released,
+            Some(elsewhere),
+        ),
     ];
-    for (act, says) in acts {
+    for (run, act, says, names) in rows {
         let project = reviewed_solo_project(1, "true");
         let root = project.path();
         let (scratch, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -9647,7 +9659,7 @@ fn a_run_answered_or_released_as_its_held_driver_ends_is_relaunched_by_that_driv
         // waits at the first line it prints once its drive is over, its step lock still held.
         let (mut reads, mut prints) = UnixStream::pair().unwrap();
         let said = scratch.path().join("stderr");
-        let child = rigger_command(root, &["run"], &env, state.path())
+        let child = rigger_command(root, &run, &env, state.path())
             .stdin(std::process::Stdio::null())
             .stdout(OwnedFd::from(prints.try_clone().unwrap()))
             .stderr(std::fs::File::create(&said).unwrap())
@@ -9681,13 +9693,61 @@ fn a_run_answered_or_released_as_its_held_driver_ends_is_relaunched_by_that_driv
             err()
         );
         let line = relaunch_line(&driver_record(root));
+        if let Some(conn) = names {
+            std::fs::write(rigger_file(root, "store.conn"), conn).unwrap();
+        }
 
         drop(prints);
         reads.read_to_end(&mut Vec::new()).unwrap();
         assert!(driver.child().wait().unwrap().success(), "{}", err());
-        assert_eq!(recorded_relaunches(), [line], "{act:?}: {}", err());
-        assert_eq!(err().matches(RELAUNCHED).count(), 1, "{act:?}: {}", err());
+        let case = format!("{run:?}, {act:?}: {}", err());
+        assert_eq!(recorded_relaunches(), [line], "{case}");
+        assert_eq!(err().matches(RELAUNCHED).count(), 1, "{case}");
     }
+}
+
+/// NOTHING BUT A RELEASE OR AN ANSWER STARTS A HELD RUN, WHATEVER STORE THE MACHINE NAMES (spec 202):
+/// given a run left waiting for the question q-x in the local store its `--eventstore sqlite` chose,
+/// while the environment or the project's secret file selects a server where the project has no run and
+/// so no hold, when its driver ends, then nothing relaunches it: its hold stands, and its record waits
+/// for `rigger release`.
+#[cfg(unix)]
+#[test]
+fn a_run_held_in_the_store_its_flag_chose_is_not_relaunched_as_its_driver_ends() {
+    use common::cli::{current_run_id_of, rigger_file};
+    use common::fixtures::{a_harm, claiming, waiting_hold, QUESTION_ID};
+    let claim = [claiming("c-up", QUESTION_ID, a_harm())];
+    let arms = solo_arms(&claiming_arm("solo/implementer#0", &claim, &writes_work()));
+    let project = reviewed_solo_project(1, "true");
+    let root = project.path();
+    let hold = waiting_hold("q-x (holds solo)", "");
+    let shown = format!("waiting-for-answers - {}", hold.action);
+    let ends_held = |case: &str, envs: &[(&str, &str)]| {
+        let _ = std::fs::remove_file(common::relaunch_record());
+        let scratch = tempfile::tempdir().unwrap();
+        let args = ["run", "--eventstore", "sqlite"];
+        let (out, err, ok, _fake) =
+            run_on_arms_beside_with(root, &args, envs, scratch.path(), &arms, |_| {});
+        let ran = (ok, how_the_run_ended(&out).join("\n"), err.clone());
+        let holds = std::slice::from_ref(&hold);
+        let record = ends_held_for(root, ran, "the orchestrator", &shown, holds);
+        let run = current_run_id_of(root).unwrap();
+        assert!(
+            relaunch_line(&record).ends_with(&format!("run --eventstore sqlite --adopt {run}")),
+            "{case}: {record}"
+        );
+        assert_eq!(
+            (recorded_relaunches(), hold_is_open(root)),
+            (vec![], true),
+            "{case}: {err}"
+        );
+    };
+    ends_held("no server is named", &[]);
+    common::fixtures::with_kurrentdb(|conn| {
+        ends_held("the environment names a server", &[(CONN_VAR, conn)]);
+        std::fs::write(rigger_file(root, "store.conn"), conn).unwrap();
+        ends_held("the project's secret file names a server", &[]);
+    });
 }
 
 /// Assert that a `rigger run` in `root`, read as (whether it ended well, how it ended, its stderr),
