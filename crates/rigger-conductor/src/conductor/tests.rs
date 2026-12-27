@@ -20175,8 +20175,9 @@ fn an_answer_gives_a_waiting_piece_one_more_attempt_that_costs_it_nothing() {
         emits: Vec<(String, Vec<(String, Value)>)>,
         acts: Vec<(Behind, Vec<Value>)>,
         verdicts: Vec<(u32, &'a str)>,
-        /// The spawns that crash.
+        /// The spawns that crash, and what each spawn but the first builder's writes.
         crashes: Vec<String>,
+        writes: Vec<(String, Vec<String>)>,
         /// What it comes to: the spawns made in order, the attempts that followed an answer, the
         /// piece's status and the attempts counted, and the questions it still waits on.
         spawns: Vec<String>,
@@ -20196,6 +20197,7 @@ fn an_answer_gives_a_waiting_piece_one_more_attempt_that_costs_it_nothing() {
         acts,
         verdicts,
         crashes: vec![],
+        writes: vec![],
         spawns,
         answered: vec![1],
         status: (ledger::Status::Integrated, 0),
@@ -20295,6 +20297,19 @@ fn an_answer_gives_a_waiting_piece_one_more_attempt_that_costs_it_nothing() {
                 answered_after(),
                 vec![(1, approve)],
                 vec![],
+            )
+        },
+        Row {
+            writes: vec![
+                (builder(1), vec!["broken.rs".into()]),
+                (builder(2), vec!["fixed.rs".into()]),
+            ],
+            ..landed(
+                "a check fails in its attempt, which counts for nothing",
+                builder_claims(),
+                answered_after(),
+                vec![(2, approve)],
+                [vec![builder(0), builder(1)], whole(2..=2)].concat(),
             )
         },
         Row {
@@ -20434,11 +20449,16 @@ fn an_answer_gives_a_waiting_piece_one_more_attempt_that_costs_it_nothing() {
                         .map(|retry| (adjudicator_at(*attempt, retry), verdict.to_string()))
                 })
                 .collect(),
-            // The attempts after the first change nothing.
-            write_files_by_spawn_id: HashMap::from([(builder(0), vec!["feature.rs".into()])]),
+            // The attempts after the first change nothing, unless the row says so.
+            write_files_by_spawn_id: (row.writes.into_iter())
+                .chain([(builder(0), vec!["feature.rs".into()])])
+                .collect(),
             fail_spawn_ids: row.crashes.into_iter().collect(),
             ..Stub::new()
         };
+        let mut cfg = per_unit_panel_cfg(Some(row.bound));
+        let check = gate_def("! test -e broken.rs || test -e fixed.rs");
+        cfg.workflow.gates.insert("ok".into(), check);
         let store = Store::open(":memory:").unwrap();
         let mut ran = None;
         acting(&store, &row.acts, &mut |store| {
@@ -20447,7 +20467,7 @@ fn an_answer_gives_a_waiting_piece_one_more_attempt_that_costs_it_nothing() {
                 repo: repo_path.clone(),
                 ..stub_deps(store, &driver, Vec::new())
             };
-            ran = Some(run_isolated(&per_unit_panel_cfg(Some(row.bound)), &deps).unwrap());
+            ran = Some(run_isolated(&cfg, &deps).unwrap());
         });
         let rs = ran.expect("it ran");
         let events = run_log(&store);
@@ -20766,6 +20786,7 @@ fn the_check_in_and_a_review_stage_go_on_with_an_answer() {
     let at_checkin = |role: &str, attempt: u32| spawn_id("checkin", role, attempt);
     let finding = lens_finding("n-one", &["src/a.rs:3"], "name the bound");
     let driver = Stub {
+        output: "reviewed the diff".into(),
         emits_by_spawn_id: HashMap::from([
             (spawn_id(&unit, &lens_role("lens"), 0), vec![finding]),
             claims_its_piece(&at_checkin(ROLE_IMPLEMENTER, 0), false),
@@ -45073,6 +45094,84 @@ fn round_delta_base_is_the_latest_review_round_before_the_attempt() {
         "the latest earlier round wins"
     );
     assert_eq!(base(3), None, "the latest earlier round recorded no sha");
+}
+
+/// The mark `unit` goes on by at `attempt` once the question it waited for is answered.
+fn went_on_at(unit: &str, attempt: u32) -> Event {
+    let mark = json!({"id": unit, "status": "answered", "attempt": attempt});
+    Event::new(ledger::TYPE_UNIT_STATUS, serde_json::to_vec(&mark).unwrap())
+}
+
+/// THE REVIEW AFTER AN ANSWER IS A FIRST ONE (spec 202): no round from before the attempt an
+/// answer gave a unit is one its later rounds review from, whichever attempt first reaches its
+/// review; from that review on, each round reviews from the one before.
+#[test]
+fn a_round_reviews_from_none_before_the_attempt_an_answer_gave() {
+    let before = || vec![round_start("u", 0, "sha0"), went_on_at("other", 1)];
+    let with = |more: Vec<Event>| [before(), more].concat();
+    let rows = [
+        ("no answer set it going", with(vec![]), 1, Some("sha0")),
+        (
+            "the answer's attempt",
+            with(vec![went_on_at("u", 1)]),
+            1,
+            None,
+        ),
+        (
+            "the answer's attempt never came to its review",
+            with(vec![went_on_at("u", 1)]),
+            2,
+            None,
+        ),
+        (
+            "the round after the answer's",
+            with(vec![went_on_at("u", 1), round_start("u", 1, "sha1")]),
+            2,
+            Some("sha1"),
+        ),
+        (
+            "a second answer",
+            with(vec![
+                went_on_at("u", 1),
+                round_start("u", 1, "sha1"),
+                went_on_at("u", 2),
+            ]),
+            2,
+            None,
+        ),
+    ];
+    for (case, events, attempt, base) in rows {
+        assert_eq!(
+            round_delta_base(&events, "u", attempt).as_deref(),
+            base,
+            "{case}"
+        );
+    }
+}
+
+/// A GROUP AN ANSWER SET GOING STARTS FRESH LANES (spec 202): they are numbered past every lane the
+/// run requested before the answer, and its records are told from the earlier group's.
+#[test]
+fn a_group_an_answer_set_going_numbers_its_lanes_past_those_before() {
+    let requested = |attempt: u32| {
+        let id = spawn_id("s", ROLE_IMPLEMENTER, attempt);
+        let (kind, request) = spawn_requested(&id, false);
+        Event::new(&kind, serde_json::to_vec(&request).unwrap())
+    };
+    let lanes = || vec![requested(0), requested(1), went_on_at("other", 2)];
+    let rows = [
+        ("it waits", lanes(), None, 0),
+        (
+            "it went on",
+            [lanes(), vec![went_on_at("s", 2), requested(2)]].concat(),
+            Some(3),
+            2,
+        ),
+    ];
+    for (case, events, boundary, base) in rows {
+        assert_eq!(re_entry_boundary(&events, "s"), boundary, "{case}");
+        assert_eq!(speculation_lane_base(&events, "s"), base, "{case}");
+    }
 }
 
 /// A round delta takes its base only from the unit branch's own history: the branch's
