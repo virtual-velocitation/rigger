@@ -163,7 +163,7 @@ mod tests {
         );
         let host = Host::default();
         let driver = AskedDriver::new(&host, &store);
-        let mut told = || {
+        let told = || {
             let opts = continuing(Some("specs/run.md"));
             driver
                 .spawn(&agent("worker"), "the prompt\n", &opts, &no_emit)

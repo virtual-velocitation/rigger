@@ -1753,7 +1753,8 @@ mod tests {
             emitted,
             Emitted {
                 position: events[0].position,
-                fold: Fold::Folded
+                fold: Fold::Folded,
+                claim: None
             },
             "the emit reports the store's position and the fold it made"
         );

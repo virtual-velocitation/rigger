@@ -910,7 +910,7 @@ fn whoever_claims_is_told_at_once_what_the_claim_holds() {
             (&claimed, spawn),
             "{case}"
         );
-        let told = format!("the claim on {QUESTION_ID}: {holds}{ground}");
+        let told = format!("the claim on {QUESTION_ID}: {holds}");
         let printed = emit_folded_line("DecisionMade", landed.0) + &told + "\n";
         assert_eq!(observed, (printed, String::new(), true), "{case}");
         let line = question_line(root, QUESTION_ID, "no name given", "holds no work")
@@ -943,7 +943,7 @@ fn a_question_raised_with_a_claim_lands_whether_or_not_the_claim_shows_its_groun
         let (printed, _, landed) = run_rigger_envs(root, &argv, &[("RIGGER_SPAWN", SPAWN)]);
         assert!(landed, "{case}");
         let holds = match shows {
-            Ok(ground) => format!("it holds u1{ground}"),
+            Ok(_) => "it holds u1".to_string(),
             Err(lacks) => {
                 format!("it holds no piece, since it does not show its ground: {lacks}")
             }
@@ -969,7 +969,7 @@ fn every_place_a_question_shows_says_what_a_claim_on_it_holds_in_that_run() {
     let owing = [("DagRecorded", r#"{"units":["u1"]}"#)];
     start_run(root, "r1", SPEC);
     seed_run_events(root, &owing);
-    emit_decision(root, &asking_about("q-1", SPEC));
+    emit_decision(root, &raising("q-1", "wait?", &a_question()));
     claim("c-1");
     let reads = |claims: &[(&str, &str)], case: &str| {
         let said: String = (claims.iter())
