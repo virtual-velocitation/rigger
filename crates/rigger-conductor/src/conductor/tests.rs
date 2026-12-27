@@ -21186,6 +21186,73 @@ fn a_conflict_a_landing_stopped_at_is_left_to_the_attempt_after_the_answer() {
     }
 }
 
+/// WHETHER REVIEW HAD APPROVED A PIECE'S WORK AS IT BEGAN TO WAIT (spec 202) is what its latest
+/// verdict says, a review stage's included, which records its approve nowhere else while its checks
+/// are not started; and work a later piece's review proved wrong is approved no longer.
+#[test]
+fn a_piece_reads_as_approved_by_its_latest_verdict_until_its_work_is_proved_wrong() {
+    let recorded = |of: &str, body: Value| Event::new(of, body.to_string().into_bytes());
+    let judged = |unit: &str, attempt: u32, verdict: &str| {
+        let id = spawn_id(unit, ROLE_ADJUDICATOR, attempt);
+        let result = serde_json::to_value(spawn::SpawnResult::ok(&id, verdict)).unwrap();
+        recorded(spawn::TYPE_SPAWN_RESULT, result)
+    };
+    let approves = |unit: &str, attempt: u32| judged(unit, attempt, r#"{"verdict":"approve"}"#);
+    let reviewed = || {
+        let body = json!({"id": "u", "status": "reviewed"});
+        recorded(ledger::TYPE_UNIT_STATUS, body)
+    };
+    let failed = |cause: &str| {
+        let body = PriorFailure::default().failed_body("u", 0, 1, 3, cause);
+        recorded(ledger::TYPE_UNIT_FAILED, body)
+    };
+    let lens = {
+        let id = spawn_id("u", &lens_role("lens"), 0);
+        let result = spawn::SpawnResult::ok(&id, r#"{"verdict":"approve"}"#);
+        recorded(
+            spawn::TYPE_SPAWN_RESULT,
+            serde_json::to_value(result).unwrap(),
+        )
+    };
+    let rows = [
+        ("its verdict approves", vec![approves("u", 0)], true),
+        (
+            "its verdict rejects",
+            vec![judged("u", 0, REJECT_FEATURE)],
+            false,
+        ),
+        (
+            "its first verdict approved, its checks failed and its next rejects",
+            vec![
+                approves("u", 0),
+                failed("gate:ok"),
+                judged("u", 1, REJECT_FEATURE),
+            ],
+            false,
+        ),
+        (
+            "another piece's verdict approves",
+            vec![approves("v", 0)],
+            false,
+        ),
+        ("a lens says it approves", vec![lens], false),
+        (
+            "it was approved, and a later piece's review proved it wrong",
+            vec![
+                reviewed(),
+                failed(CAUSE_REJECT).with_meta(META_CONTRADICTION, "it lied"),
+            ],
+            false,
+        ),
+    ];
+    for (name, mut run, approved) in rows {
+        let mark = json!({"id": "u", "status": ledger::STATUS_ANSWERED, "attempt": 1});
+        run.push(recorded(ledger::TYPE_UNIT_STATUS, mark));
+        let stood = wait::stood(&run, "u").unwrap().expect(name);
+        assert_eq!(stood.approved, approved, "{name}");
+    }
+}
+
 /// THE TREE A PIECE BEGAN TO WAIT WITH (spec 202) is the last one kept aside since its builder last
 /// handed over: with the failure of the attempt that ended, or with the hand-back alone. A merge an
 /// agent left unfinished in it is still to repair.
