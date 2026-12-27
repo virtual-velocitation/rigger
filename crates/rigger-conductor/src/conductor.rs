@@ -2064,7 +2064,9 @@ fn last_stood<'a>(events: &'a [Event], unit: &str) -> Option<&'a Event> {
 fn settles_group(e: &Event, unit: &str) -> bool {
     e.type_ == ledger::TYPE_UNIT_STATUS
         && e.meta.contains_key(META_SPEC_GROUP)
-        && (e.decode::<Value>()).is_some_and(|said| said["id"] == unit && said["status"] == "green")
+        && (e.decode::<Value>()).is_some_and(|said| {
+            said["id"] == unit && said["status"] == ledger::Status::Green.as_str()
+        })
 }
 
 /// `unit`'s latest `UnitEscalated` in the run slice `events`.
@@ -6300,8 +6302,9 @@ impl RunCtx<'_> {
     /// finishes, and the first that would start hands the whole group back
     /// ([`Self::hand_back_group`]), or, when no lane is left in the running, the loss is recorded
     /// and the group waits with every lane's work. The answer brings it back as it stood: the lanes
-    /// still in the running ([`speculation_lanes`]), each from its own work and told how that work
-    /// stood ([`Self::stood`]), all of them together the one attempt the answer gave, which costs
+    /// still in the running ([`speculation_lanes`]), each from its own work, or on a fresh tree where
+    /// that went as another lane won and never merged, and told how its work stood
+    /// ([`Self::stood`]), all of them together the one attempt the answer gave, which costs
     /// nothing ([`Self::count_lanes`]). When each of those loses, the unit is handed back as any
     /// group that lost is.
     fn run_speculation(&self, st: &Stage) -> Result<bool, Error> {
@@ -6691,7 +6694,8 @@ impl RunCtx<'_> {
                     return self.hand_back_group(st, &group, &candidates, i, lost);
                 }
                 // Verified + approved but never merges (`on_pass: none`): the group settled on a
-                // winner, but no code lands. Record the winner's deferred green/verified/reviewed
+                // winner, but no code lands. Record the lanes still in the running, for an answer to
+                // bring back (spec 202), with the winner's deferred green/verified/reviewed
                 // (the verified-but-unmerged checkpoint - the group is terminal here, so no later
                 // lane is in flight), cancel the other candidates, and stop.
                 self.record_lane_breaks(st, entry, &lost)?;
