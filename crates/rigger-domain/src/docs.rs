@@ -509,8 +509,10 @@ demand evidence on.
 
 /// The `planning-a-spec` skill from step 7 to its end, the text [`render_planning_a_spec_skill`]
 /// sets after the project's constraint list.
-const PLANNING_A_SPEC_FROM_STEP_7: &str = r#"**7. Preflight, then launch.** Run the `spec-preflight` skill and, under a workflow with a
-critic, `rigger critique <spec>` before launch. `rigger validate` is mandatory (it catches
+const PLANNING_A_SPEC_FROM_STEP_7: &str = r#"**7. Preflight, the meeting, then launch.** Walk `spec-preflight` Steps 1 and 2, hold the spec's
+meeting with the `spec-meeting` skill, then finish `spec-preflight`: under a workflow with a
+critic, `rigger critique <spec>` on the settled text before launch.
+`rigger validate` is mandatory (it catches
 model-alias drift - run `rigger canary --if-model-changed` on a warning); `rigger reset --runs`
 before a large run; anchor `--base` on the ref the work must land on. Launch with `rigger run <spec> --base <ref>`
 only.
@@ -540,13 +542,13 @@ escalates? Restart fresh: durable branches carry the work.
 "#;
 
 /// The `spec-preflight` skill's body (spec 112, criterion 4): the pre-launch procedure that runs
-/// after `planning-a-spec` - the landing-order simulation, the per-criterion corner walk and the
-/// `rigger critique` adversary pass, then resolving and recording every BLOCKING finding. Spec
-/// 112 ships it byte for byte as the fenced block closing its Notes section. It carries no
+/// after `planning-a-spec` - the landing-order simulation and the per-criterion corner walk before
+/// the spec's meeting, then the `rigger critique` adversary pass on the settled text, whose lines
+/// are tabled in that meeting and settled and recorded there. Spec 112 ships it byte for byte as the fenced block closing its Notes section. It carries no
 /// code-derived facts, so it is a plain constant.
 const SPEC_PREFLIGHT_BODY: &str = r#"---
 name: spec-preflight
-description: Use before launching any rigger spec, after planning-a-spec - simulate landing order and walk every criterion's corners, then run rigger critique on the spec and close every BLOCKING finding before launch.
+description: Use before launching any rigger spec, after planning-a-spec - simulate landing order and walk every criterion's corners before the spec's meeting, then after it run rigger critique on the settled text and take every line it prints to that meeting.
 ---
 
 # Spec preflight
@@ -568,8 +570,10 @@ repeat planning-a-spec (`../planning-a-spec/SKILL.md`); run that recipe first, t
 
 ## When
 
-- After the draft passes planning-a-spec.
-- Before `rigger validate`.
+- Steps 1 and 2 after the draft passes planning-a-spec and before its meeting (the `spec-meeting`
+  skill), and again over what the meeting changed before it ends. A "no" found once the meeting has
+  begun is tabled there, not fixed alone.
+- Steps 3 and 4 after the meeting, before `rigger validate`.
 - Before any launch or relaunch.
 - Again after any mid-run Design amendment.
 - Never skipped for a small spec.
@@ -640,15 +644,18 @@ gated, so skip Steps 3 and 4.2. Each finding is one line:
 
     <id> | BLOCKING or NON-BLOCKING | <criterion or Design block> | <exact reading that breaks> | <smallest Design change that closes it>
 
-## Step 4: resolve, record, re-run
+## Step 4: table, settle, record
 
-1. Close every BLOCKING finding in Design or Global constraints. Once a run has built code, never
-   edit a criterion. Before any run, a criterion rewrite is allowed, and Steps 1-3 then run again
-   from the top.
-2. Run `rigger critique <spec>` on the amended text until it returns no BLOCKING finding. Close or
-   record each NON-BLOCKING one.
-3. Close a BLOCKING finding you judge wrong, or already decided, with a recorded resolution
-   instead of a text change (`<ids>` are the quoted finding ids):
+1. Table every line the critique printed in the spec's meeting (the `spec-meeting` skill), as
+   printed. Do not answer one in the text yourself. Once a run has built code, never edit a
+   criterion. Before any run the meeting may settle a criterion rewrite, and Steps 1 and 2 are then
+   walked again over what changed.
+2. When the meeting has changed the text, run `rigger critique <spec>` on the settled text. Never
+   run it on a text the meeting has not settled.
+3. Close a finding with a recorded resolution instead of a text change in three cases only: the
+   seats of the meeting call it pedantic; the meeting settles that the text stands as it is; or a
+   decision recorded before it already answers it and the seats agree that it does (`<ids>` are the
+   quoted finding ids):
 
        rigger emit DecisionMade '{"id":"preflight-<short>","governs":["<spec>"],"resolves":[<ids>],"summary":"closed <ids>: <one line each>"}'
 
@@ -661,7 +668,8 @@ Refusal rule: do not launch, relaunch, or amend-and-continue with an open BLOCKI
 
 When a review or plan-critique reject names a defect in the spec itself:
 
-1. Amend Design and Global constraints only; a criterion edit orphans the live run, and a
+1. Take the defect to the spec's meeting (the `spec-meeting` skill) and amend Design and Global
+   constraints only, to what it settles; a criterion edit orphans the live run, and a
    plan-critique stop is closed by critiquing the amended spec (`rigger critique <spec>`), then
    relaunching on it, which begins a new run.
 2. Land the amendment between steps, never while a step is mid-flight.
@@ -1358,9 +1366,10 @@ fn render_resume_a_run_skill(_ctx: &DocsContext) -> String {
              UNCHANGED. It is a one-shot new-run boundary, never the default way to continue \
              interrupted work.\n",
             "A run its plan-critique gate stopped on a spec defect (its halt opens `amend the \
-             spec and relaunch`) is never adopted by a command naming its spec: amend the spec, \
-             critique it with `rigger critique <spec>`, then relaunch on it, which begins a new \
-             run with no `--fresh`.\n",
+             spec and relaunch`) is never adopted by a command naming its spec: take the \
+             defect to the spec's meeting (the `spec-meeting` skill), amend the spec to what it \
+             settles, critique it with `rigger critique <spec>`, then relaunch on it, which \
+             begins a new run with no `--fresh`.\n",
             "A run that is HELD, not dead, launches nothing until the hold ends, and its driver \
              decides what ends it. A `rigger run` driver stays alive through the hold, and a \
              passing probe ends an outage hold by itself, save a `model_not_found` hold, which \
