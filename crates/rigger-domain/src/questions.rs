@@ -1206,7 +1206,7 @@ mod tests {
     use crate::contextgraph::TYPE_LESSON_LEARNED;
     use crate::ledger::{
         TYPE_DAG_RECORDED, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
-        TYPE_UNIT_STARTED,
+        TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
     };
     use crate::prompt_surface::{CLAIM_LACKS_GROUND, CLAIM_LACKS_HARM};
     use crate::run::TYPE_RUN_STARTED;
@@ -3050,6 +3050,236 @@ mod tests {
                 panic!("{case}: one claim");
             };
             assert_eq!((claim.state, claim.judged), (state, said), "{case}");
+        }
+    }
+
+    /// A CLAIM MADE DURING A LANDING IS UNDECIDED UNTIL THE LANDING ENDS (spec 202), and its claimant
+    /// is told so: while no agent resolves a conflict in that landing, the claim holds the piece
+    /// only if the landing ends without landing it, and nothing once it lands. A claim made before
+    /// the landing, after it, or while an agent resolves a conflict in it, that agent's own
+    /// included, holds at once, and so does one the landing starts such an agent after.
+    #[test]
+    fn a_claim_made_during_a_landing_is_undecided_until_the_landing_ends() {
+        let undecided =
+            "whether it holds u1 is not yet decided; u1 is landing, and the claim holds \
+                         it only if it does not land";
+        let holds = "it holds u1";
+        let landed = "it holds no piece, since u1 has landed";
+        let marked = |piece: &str, status: &str| {
+            ev_value(TYPE_UNIT_STATUS, json!({"id": piece, "status": status}))
+        };
+        let lands = |piece: &str| marked(piece, "landing-start");
+        let over = |piece: &str| marked(piece, "landing-over");
+        let ended = |kind: &str, piece: &str| ev_value(kind, json!({"id": piece, "attempts": 1}));
+        let claim = || claimed(on_piece(a_harm(), "u1"), None);
+        let resolver = "u1/implementer#0~retry1";
+        let next_resolver = "u1/implementer#0~retry2";
+        let starts = |id: &str| reviewing(id, false);
+        let done = |id: &str| resulted(id, "resolved");
+        let lens = "u1/lens:sdet#0";
+        let verdict = |lists: Value| {
+            let mut line = lists;
+            line["verdict"] = json!("approve");
+            resulted("u1/adjudicator#0", &line.to_string())
+        };
+        // (the case, the records after the run's start, what the claimant is told its claim does)
+        type Row<'a> = (&'a str, Vec<Event>, String);
+        let rows: Vec<Row> = [
+            ("made during it", vec![lands("u1"), claim()], undecided),
+            (
+                "made during it by an agent still at work on the piece",
+                vec![lands("u1"), claimed(a_harm(), Some("u1/implementer#0"))],
+                undecided,
+            ),
+            ("made before it", vec![claim(), lands("u1")], holds),
+            (
+                "made during another piece's",
+                vec![lands("u2"), claim()],
+                holds,
+            ),
+            (
+                "it ended without landing",
+                vec![lands("u1"), claim(), over("u1")],
+                holds,
+            ),
+            (
+                "it landed the piece",
+                vec![lands("u1"), claim(), ended(TYPE_UNIT_INTEGRATED, "u1")],
+                landed,
+            ),
+            (
+                "it failed the piece's attempt",
+                vec![lands("u1"), claim(), ended(TYPE_UNIT_FAILED, "u1")],
+                holds,
+            ),
+            (
+                "it handed the piece back",
+                vec![lands("u1"), claim(), ended(TYPE_UNIT_ESCALATED, "u1")],
+                holds,
+            ),
+            (
+                "another piece's landing ended",
+                vec![
+                    lands("u2"),
+                    lands("u1"),
+                    claim(),
+                    over("u2"),
+                    ended(TYPE_UNIT_INTEGRATED, "u2"),
+                    ended(TYPE_UNIT_FAILED, "u2"),
+                    ended(TYPE_UNIT_ESCALATED, "u2"),
+                ],
+                undecided,
+            ),
+            (
+                "another landing of the piece follows the one it was made in",
+                vec![lands("u1"), claim(), over("u1"), lands("u1")],
+                holds,
+            ),
+            (
+                "made after it ended without landing",
+                vec![lands("u1"), over("u1"), claim()],
+                holds,
+            ),
+            (
+                "made after it failed the piece's attempt",
+                vec![lands("u1"), ended(TYPE_UNIT_FAILED, "u1"), claim()],
+                holds,
+            ),
+            (
+                "made after it handed the piece back",
+                vec![lands("u1"), ended(TYPE_UNIT_ESCALATED, "u1"), claim()],
+                holds,
+            ),
+            (
+                "made during the one after it",
+                vec![lands("u1"), over("u1"), lands("u1"), claim()],
+                undecided,
+            ),
+            (
+                "the landing is an earlier run's",
+                vec![
+                    lands("u1"),
+                    ev_value(TYPE_RUN_STARTED, json!({"run": "r2"})),
+                    ended(TYPE_UNIT_STARTED, "u1"),
+                    claim(),
+                ],
+                holds,
+            ),
+            (
+                "made while an agent resolves a conflict in it",
+                vec![lands("u1"), starts(resolver), claim()],
+                holds,
+            ),
+            (
+                "made by that agent",
+                vec![lands("u1"), claimed(a_harm(), Some(resolver))],
+                holds,
+            ),
+            (
+                "made once that agent's turn is over",
+                vec![lands("u1"), starts(resolver), done(resolver), claim()],
+                undecided,
+            ),
+            (
+                "made once that agent's turn failed",
+                vec![
+                    lands("u1"),
+                    starts(resolver),
+                    (SpawnResult::failed(resolver, "stopped").to_event())
+                        .expect("a result encodes"),
+                    claim(),
+                ],
+                undecided,
+            ),
+            (
+                "made while a second such agent is at work",
+                vec![
+                    lands("u1"),
+                    starts(resolver),
+                    done(resolver),
+                    starts(next_resolver),
+                    claim(),
+                ],
+                holds,
+            ),
+            (
+                "such an agent starts after it",
+                vec![lands("u1"), claim(), starts(resolver)],
+                holds,
+            ),
+            (
+                "such an agent starts after it, and ends its turn",
+                vec![lands("u1"), claim(), starts(resolver), done(resolver)],
+                holds,
+            ),
+            (
+                "another piece's such agent is at work",
+                vec![
+                    lands("u1"),
+                    starts("u2/implementer#0~retry1"),
+                    claim(),
+                    starts("u2/implementer#0~retry2"),
+                ],
+                undecided,
+            ),
+            (
+                "the rerun of the piece's builder is on the log, and is no such agent",
+                vec![lands("u1"), starts("u1/implementer#0~retry4"), claim()],
+                undecided,
+            ),
+            (
+                "a reviewer's, its verdict still to come",
+                vec![
+                    reviewing(lens, true),
+                    lands("u1"),
+                    claimed(a_harm(), Some(lens)),
+                ],
+                "whether it holds u1 is not yet decided; the final verdict of the review decides it",
+            ),
+        ]
+        .into_iter()
+        .map(|(case, log, says)| (case, log, says.to_string()))
+        .chain([
+            (
+                "a reviewer's, made after its review's verdict",
+                vec![
+                    reviewing(lens, true),
+                    verdict(json!({})),
+                    lands("u1"),
+                    claimed(a_harm(), Some(lens)),
+                ],
+                format!(
+                    "{undecided}, and the final verdict of the review did not mention the claim"
+                ),
+            ),
+            (
+                "a reviewer's its verdict turned down",
+                vec![
+                    reviewing(lens, true),
+                    lands("u1"),
+                    claimed(a_harm(), Some(lens)),
+                    verdict(json!({"claims_turned_down": [CLAIM_ID]})),
+                ],
+                "it holds no piece, since the final verdict of the review turned the claim down"
+                    .to_string(),
+            ),
+        ])
+        .collect();
+        for (case, later, says) in rows {
+            let made = (later.iter().find(|event| event.type_ == TYPE_DECISION_MADE))
+                .expect("one claim")
+                .clone();
+            let log = run_of(later);
+            assert_eq!(
+                told_of_claim(&made, || Ok(log.clone())),
+                Some(format!("the claim on {QUESTION_ID}: {says}")),
+                "{case}"
+            );
+            let held = match says == holds {
+                true => vec![QUESTION_ID.to_string()],
+                false => vec![],
+            };
+            assert_eq!(holding(&asked(&log), "u1"), held, "{case}");
         }
     }
 
