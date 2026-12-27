@@ -616,7 +616,7 @@ mod tests {
     fn a_unit_handed_back_while_a_claim_holds_it_reads_as_waiting_on_its_questions() {
         use crate::contextgraph::TYPE_DECISION_MADE;
         use crate::spawn::META_SPAWN;
-        use crate::test_support::{a_harm, a_question, claiming, ev_value, raising};
+        use crate::test_support::{a_harm, a_question, claiming, ev_value, raising, waiting_on};
         let decided = |data| ev_value(TYPE_DECISION_MADE, data);
         let events = positioned(vec![
             decided(raising("q-1", "wait?", &a_question())),
@@ -630,11 +630,58 @@ mod tests {
         assert_eq!(
             lines(&blockers),
             [
-                "u: handed back for question q-1 (left: q-1)",
+                &*format!("u: {}", waiting_on("q-1")),
                 "v: escalated (awaiting a human)"
             ]
         );
         let tags: Vec<&str> = blockers.iter().map(Blocker::kind_tag).collect();
         assert_eq!(tags, ["waiting", "escalated"]);
+    }
+
+    /// Spec 202: a unit at the attempt an answer gave it reads as answered and by whom, through
+    /// every step of that attempt, never as granted attempts; once that attempt fails it reads as
+    /// any unit whose attempt failed.
+    #[test]
+    fn a_unit_at_the_attempt_an_answer_gave_it_reads_as_answered_and_by_whom() {
+        use crate::contextgraph::TYPE_DECISION_MADE;
+        use crate::test_support::{
+            a_harm, a_question, answering, claiming, ev_value, named, on_piece, raising,
+        };
+        let decided = |data| ev_value(TYPE_DECISION_MADE, data);
+        let status = |status: &str| {
+            let mark = serde_json::json!({"id": "u", "status": status, "attempt": 1});
+            ev_value(ledger::TYPE_UNIT_STATUS, mark)
+        };
+        let mut log = vec![
+            decided(raising("q-1", "wait?", &a_question())),
+            ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"u"}"#),
+            decided(claiming("c-1", "q-1", on_piece(a_harm(), "u"))),
+            ev(ledger::TYPE_UNIT_ESCALATED, r#"{"id":"u"}"#),
+            decided(named(answering("a-1", "q-1", "go on"), "sam")),
+        ];
+        let answered = ("answered", "u: answered by sam (q-1)");
+        // (the next record, the unit's tag and line then)
+        let rows = [
+            (status("answered"), answered),
+            (ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"u"}"#), answered),
+            (status("green"), answered),
+            (status("verified"), answered),
+            (status("reviewed"), answered),
+            (
+                ev(
+                    ledger::TYPE_UNIT_FAILED,
+                    r#"{"id":"u","attempts":1,"attempt":1,"cause":"reject"}"#,
+                ),
+                ("reject-recurrence", "u: reject-recurrence #1/3 (reject)"),
+            ),
+        ];
+        for (next, reads) in rows {
+            log.push(next);
+            let blockers = from_events(&positioned(log.clone()), 3).unwrap();
+            let [blocker] = &blockers[..] else {
+                panic!("one unit");
+            };
+            assert_eq!((blocker.kind_tag(), &*blocker.full_line()), reads);
+        }
     }
 }

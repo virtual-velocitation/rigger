@@ -4759,6 +4759,60 @@ fn harvest_records_the_dag_it_holds_each_time_the_set_changes() {
     );
 }
 
+/// THE DAG IS RECORDED WITH WHAT EACH UNIT NEEDS LANDED FIRST (spec 202), for each that needs any: a
+/// need that names the fan-out template, which no unit is, as each unit that serves a criterion now,
+/// a planner's refinement in the place of the baseline it supersedes, and any other as it is.
+#[test]
+fn the_recorded_dag_names_the_units_each_unit_needs() {
+    let criteria = [
+        "criterion A: the alpha module",
+        "criterion B: the beta module",
+    ];
+    let cid = |n: usize| criterion_stable_id(n, criteria[n - 1]);
+    let st = Store::open(":memory:").unwrap();
+    append_proposals(
+        &st,
+        &[
+            ("u-a", criteria[0], cid(1), Vec::new()),
+            ("u-b", criteria[1], cid(2), vec!["u-a", "ghost"]),
+        ],
+    );
+    let mut cfg = supersede_cfg();
+    let checkin = Stage {
+        name: "checkin".into(),
+        agent: "worker".into(),
+        needs: vec!["implement".into(), "plan".into()],
+        ..Default::default()
+    };
+    cfg.workflow
+        .stages
+        .insert("checkin".into(), checkin.clone());
+    let driver = Stub::new();
+    let deps = stub_deps(&st, &driver, criteria.map(str::to_string).to_vec());
+    let ctx = RunCtx::for_test(&cfg, &deps);
+    let mut stages = seed_refine_dag(&deps.criteria);
+    stages.insert("checkin".into(), checkin);
+    ctx.harvest_proposed(
+        &mut stages,
+        &mut HashSet::new(),
+        &mut HashSet::new(),
+        &mut HashSet::new(),
+    )
+    .unwrap();
+    let log = st.read_stream(STREAM, 0, Direction::Forward).unwrap();
+    let recorded = ledger::recorded_dag(&log).unwrap().needs;
+    let recorded = serde_json::to_value(recorded).unwrap();
+    assert_eq!(
+        recorded,
+        json!({
+            "checkin": ["plan", "u-a", "u-b"],
+            "plan-critique": ["plan"],
+            "u-a": ["plan-critique"],
+            "u-b": ["ghost", "plan-critique", "u-a"],
+        })
+    );
+}
+
 /// `harvest_proposed` sets a proposal's `run_at` on the stage it adds and lays a refine's
 /// over it per agent id, each entry made by the proposal's spawn stamp and by nothing its
 /// data says. A started unit's refine is taken; an integrated or an escalated unit's is not.
@@ -19156,6 +19210,8 @@ fn waiting_on_the_question(
     let waiting = rigger_domain::questions::Waiting {
         questions: left(),
         left: left(),
+        answered: vec![],
+        going: false,
     };
     (waits.then(|| (piece.to_string(), waiting)).into_iter()).collect()
 }

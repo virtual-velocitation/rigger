@@ -282,6 +282,9 @@ pub struct RunState {
     /// The units the run plans in, the `planning` of the same record: each is started and landed
     /// as any unit is, and is no piece of the work an agent can hold (spec 202).
     pub planning: BTreeSet<String>,
+    /// The units each unit needs landed before it starts, for each that needs any: the `needs` of
+    /// the same record.
+    pub needs: BTreeMap<String, Vec<String>>,
 }
 
 /// A run's open hold, folded from the `RunHeld` events since its last `RunReleased`.
@@ -875,6 +878,9 @@ pub struct DagRecorded {
     pub units: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub planning: Vec<String>,
+    /// The units each unit needs landed before it starts, for each that needs any.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub needs: BTreeMap<String, Vec<String>>,
 }
 
 impl DagRecorded {
@@ -884,6 +890,7 @@ impl DagRecorded {
         DagRecorded {
             units: set.into_iter().cloned().collect(),
             planning,
+            needs: BTreeMap::new(),
         }
     }
 }
@@ -1219,7 +1226,7 @@ mod tests {
 
     /// The latest `DagRecorded` says which units plan, as the run's own fold and the read of the
     /// record both answer: one that names none, as an older binary's, says that none does, and a DAG
-    /// that plans nothing records only its units.
+    /// that plans nothing records only its units. It says what each unit needs landed first too.
     #[test]
     fn the_latest_dag_record_names_the_units_that_plan() {
         let record = |units: &[&str], planning: &[&str]| {
@@ -1238,6 +1245,16 @@ mod tests {
             (&[wire, bare], &[]),
             (&[bare, wire], &["plan"]),
         ];
+        let needing = r#"{"units":["u1","u2"],"needs":{"u2":["u1"]}}"#;
+        assert_eq!(
+            serde_json::to_string(&serde_json::from_str::<DagRecorded>(needing).unwrap()).unwrap(),
+            needing
+        );
+        let needs = project(&[ev(TYPE_DAG_RECORDED, needing)]).unwrap().needs;
+        assert_eq!(
+            needs,
+            BTreeMap::from([("u2".to_string(), vec!["u1".to_string()])])
+        );
         for (records, planning) in rows {
             let log: Vec<Event> = (records.iter())
                 .map(|body| ev(TYPE_DAG_RECORDED, body))

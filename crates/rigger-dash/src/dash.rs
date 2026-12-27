@@ -10522,29 +10522,39 @@ mod tests {
     /// Spec 202: a piece handed back for a question reads as waiting on it wherever the dash shows
     /// it, the questions it waits on and those left beside it: its unit view, its blocker line, its
     /// run-tree node and its spec's root, and the page's inbox prints that line in place of the
-    /// escalation; a piece handed back with no question holding it reads as escalated.
+    /// escalation; a piece handed back with no question holding it reads as escalated, and one that
+    /// went on with the answer as answered and by whom.
     #[test]
     fn a_piece_handed_back_for_a_question_reads_as_waiting_on_it_with_the_questions_left() {
-        let events = positioned(vec![
-            ev("UnitStarted", r#"{"id":"u9-a"}"#),
-            ev("UnitEscalated", r#"{"id":"u9-a"}"#),
-        ]);
-        let line = "handed back for question q-1 (left: q-1)";
+        let handed_back = || ev("UnitEscalated", r#"{"id":"u9-a"}"#);
+        let answered = r#"{"id":"u9-a","status":"answered","attempt":1}"#;
         let waits = questions::Waiting {
             questions: vec!["q-1".to_string()],
             left: vec!["q-1".to_string()],
+            answered: vec![],
+            going: false,
         };
-        // (the pieces waiting, then the unit view's waiting line, its blocker's kind and line,
-        // its tree node's status and line, and its spec root's status)
-        type Row = (
+        let went_on = questions::Waiting {
+            left: vec![],
+            answered: vec![("q-1".to_string(), "sam".to_string())],
+            going: true,
+            ..waits.clone()
+        };
+        let line = &*waits.line();
+        // (the unit's latest record, what the log of questions says of it, then the unit view's
+        // waiting line, its blocker's kind and line, its tree node's status and line, and its spec
+        // root's status)
+        type Row<'a> = (
+            Event,
             BTreeMap<String, questions::Waiting>,
-            &'static str,
+            &'a str,
             (&'static str, String),
             (&'static str, Option<String>),
             &'static str,
         );
-        let rows: [Row; 2] = [
+        let rows: [Row; 3] = [
             (
+                handed_back(),
                 BTreeMap::new(),
                 "",
                 (
@@ -10555,14 +10565,24 @@ mod tests {
                 "escalated",
             ),
             (
-                BTreeMap::from([("u9-a".to_string(), waits)]),
+                handed_back(),
+                BTreeMap::from([("u9-a".to_string(), waits.clone())]),
                 line,
                 ("waiting", format!("u9-a: {line}")),
                 ("waiting", Some(line.to_string())),
                 "waiting",
             ),
+            (
+                ev("UnitStatus", answered),
+                BTreeMap::from([("u9-a".to_string(), went_on)]),
+                "answered by sam (q-1)",
+                ("answered", "u9-a: answered by sam (q-1)".to_string()),
+                ("answered", Some("answered by sam (q-1)".to_string())),
+                "building",
+            ),
         ];
-        for (waiting, unit, blocker, node, root) in rows {
+        for (latest, waiting, unit, blocker, node, root) in rows {
+            let events = positioned(vec![ev("UnitStarted", r#"{"id":"u9-a"}"#), latest]);
             let release = Release {
                 questions: Questions {
                     waiting,

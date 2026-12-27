@@ -1199,13 +1199,16 @@ mod tests {
         let waits = questions::Waiting {
             questions: vec!["q-1".to_string(), "q-2".to_string()],
             left: vec!["q-2".to_string()],
+            answered: vec![("q-1".to_string(), "sam".to_string())],
+            going: false,
         };
+        let line = format!(
+            "handed back for questions q-1, q-2 (left: q-2), answered by sam (q-1){}",
+            crate::test_support::what_an_answer_does("it")
+        );
         let rows = [
             (BTreeMap::new(), "escalated - awaiting a human"),
-            (
-                BTreeMap::from([("u-esc".to_string(), waits)]),
-                "handed back for questions q-1, q-2 (left: q-2)",
-            ),
+            (BTreeMap::from([("u-esc".to_string(), waits)]), &*line),
         ];
         for (waiting, detail) in rows {
             let anomalies = detect(&WatchInputs {

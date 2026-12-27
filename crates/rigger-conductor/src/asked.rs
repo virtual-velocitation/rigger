@@ -81,7 +81,8 @@ mod tests {
     use crate::run::STREAM;
     use crate::test_support::{
         a_harm, agent, already_asked, answering, append_decisions, asking_about, claiming,
-        implementer_opts, no_emit, not_knowing, test_spawn_host, told_line, ReadsFailWhenArmed,
+        implementer_opts, no_emit, not_knowing, test_spawn_host, told_line, what_an_answer_does,
+        ReadsFailWhenArmed,
     };
 
     /// What one launch was handed: its prompt, then its options' `questions`, `resumed_from`,
@@ -173,7 +174,8 @@ mod tests {
             holds.to_string()
         };
         let harm = " (harm that cannot be undone: every stored row is dropped)";
-        assert_eq!(told(), format!("it holds u1{harm}"));
+        let does = what_an_answer_does("u1");
+        assert_eq!(told(), format!("it holds u1{harm}{does}"));
         start("r2");
         assert_eq!(
             told(),

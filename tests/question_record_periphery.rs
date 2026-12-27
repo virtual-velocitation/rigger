@@ -37,8 +37,8 @@ use common::cli::{
 use common::fixtures::{
     a_harm, a_question, an_unclear, answer_held_id_rows, answer_rows, answering, asking_about,
     claim_rows, claiming, folds, ground_rows, held_id_rows, named, not_an_object, not_knowing,
-    on_piece, question_rows, raising, ANSWER_ID, AS_SPACES, BREAKS_AND_CONTROLS, CLAIM_ID,
-    NOT_OBJECTS, QUESTION_ID,
+    on_piece, question_rows, raising, waiting_on, what_an_answer_does, ANSWER_ID, AS_SPACES,
+    BREAKS_AND_CONTROLS, CLAIM_ID, NOT_OBJECTS, QUESTION_ID,
 };
 use common::mcp::{peer_listing, peer_surfaces, McpSession};
 use rigger_domain::prompt_surface::{fill, ANSWER_REFUSED_SPAWN, QUESTION_REFUSED_ANSWERED};
@@ -823,7 +823,8 @@ const HARM: &str = " (harm that cannot be undone: every stored row is dropped)";
 /// none and why, or what decides it: a builder's holds the piece it works on, whatever piece it
 /// names; the operator's the piece it names; one with no ground, of unclear words from none of the
 /// piece's builders, or for no piece of the run holds none; and a reviewer's whose review ends in a
-/// final verdict is not yet decided. The question then shows each claim with those words.
+/// final verdict is not yet decided. The question then shows each claim with those words, and for a
+/// piece it holds what any answer does.
 #[test]
 fn whoever_claims_is_told_at_once_what_the_claim_holds() {
     let lens = "u1/lens:sdet#0";
@@ -926,8 +927,11 @@ fn whoever_claims_is_told_at_once_what_the_claim_holds() {
         let told = format!("the claim on {QUESTION_ID}: {holds}");
         let printed = emit_folded_line("DecisionMade", landed.0) + &told + "\n";
         assert_eq!(observed, (printed, String::new(), true), "{case}");
+        let held = holds.strip_prefix("it holds ");
+        let held = held.filter(|held| !held.starts_with("no piece"));
         let line = question_line(root, QUESTION_ID, "no name given", "holds no work")
-            + &claimed_text(root, CLAIM_ID, who, &format!("{holds}{ground}"));
+            + &claimed_text(root, CLAIM_ID, who, &format!("{holds}{ground}"))
+            + &held.map_or_else(String::new, what_an_answer_does);
         let show = expected_show(QUESTION_ID, &line, None);
         assert_eq!(shown(root, QUESTION_ID), show, "{case}");
         assert_eq!(owed_questions(root), [line], "{case}");
@@ -972,7 +976,8 @@ fn a_question_raised_with_a_claim_lands_whether_or_not_the_claim_shows_its_groun
 /// A HOLD LASTS FOR THE RUN IT WAS CLAIMED IN: given a question about a run's spec and a claim that
 /// holds a piece, when the claim is read by its own id or the question by its, or in `rigger owed`,
 /// `rigger watch --once`, `rigger status` of a run ready to merge and the exported page, then each
-/// says what it holds. Once the piece lands each says so, once a new run starts each says it holds
+/// says what it holds, and that any answer sends the piece back to be worked on and what dropping it
+/// takes. Once the piece lands each says so, once a new run starts each says it holds
 /// none there, and made again in that run it holds again.
 #[test]
 fn every_place_a_question_shows_says_what_a_claim_on_it_holds_in_that_run() {
@@ -995,7 +1000,12 @@ fn every_place_a_question_shows_says_what_a_claim_on_it_holds_in_that_run() {
                 )
             })
             .collect();
-        let line = question_line(root, "q-1", "no name given", "holds no work") + &said;
+        let holds = claims.iter().any(|(_, holds)| *holds == "it holds u1");
+        let does = match holds {
+            true => what_an_answer_does("u1"),
+            false => String::new(),
+        };
+        let line = question_line(root, "q-1", "no name given", "holds no work") + &said + &does;
         for (id, summary) in [("q-1", Some("wait?")), ("c-1", None)] {
             let site = expected_site(id, summary, &line, None);
             assert_eq!(shown(root, id), site, "{case}: a show of {id}");
@@ -1164,7 +1174,7 @@ fn each_agent_of_a_driven_run_is_told_what_its_claim_holds_by_the_work_it_does()
     let undecided =
         "whether it holds u-widget is not yet decided; the final verdict of the review \
                      decides it";
-    let waits = "handed back for question q-x (left: q-x)";
+    let waits = &*waiting_on("q-x");
     // (the case, each spawn that claims, in the order the run starts them, and what it is told, and
     // how the run's end shows each piece after the plan)
     type Row<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a [(&'a str, &'a str)]);
@@ -1328,10 +1338,15 @@ fn a_reviewers_claim_shows_as_holding_once_its_review_gives_a_verdict_or_its_att
         let claimed = claiming(CLAIM_ID, QUESTION_ID, a_harm()).to_string();
         let argv = ["emit", "DecisionMade", &claimed];
         run_rigger_envs_ok(root, &argv, &[("RIGGER_SPAWN", lens)]);
+        let does = |holds: &str| match holds == undecided {
+            true => String::new(),
+            false => what_an_answer_does("u1"),
+        };
         let shows = |holds: &str| {
             let said = format!("{holds}{HARM}");
             question_line(root, QUESTION_ID, "no name given", "holds no work")
                 + &claimed_text(root, CLAIM_ID, "for u1 by lens:sdet", &said)
+                + &does(holds)
         };
         assert_eq!(owed_questions(root), [shows(undecided)], "before {body}");
         seed_run_events(root, &[(type_, &body)]);

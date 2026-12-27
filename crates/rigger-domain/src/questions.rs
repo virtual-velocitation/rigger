@@ -31,7 +31,7 @@ use std::time::SystemTime;
 use serde_json::Value;
 
 use crate::contextgraph::{superseded, TYPE_DECISION_MADE};
-use crate::eventstore::{age_at, utc, Event};
+use crate::eventstore::{age_at, utc, Event, Position};
 #[cfg(any(feature = "store", not(feature = "core")))]
 use crate::eventstore::{Error as StoreError, EventStore};
 use crate::ledger::{
@@ -570,6 +570,10 @@ pub fn open(events: &[Event]) -> Vec<Asked> {
 pub struct Waiting {
     pub questions: Vec<String>,
     pub left: Vec<String>,
+    /// Each of `questions` an answer stands for, beside who gave it.
+    pub answered: Vec<(String, String)>,
+    /// Whether the piece went on with those answers and is at the attempt they gave it.
+    pub going: bool,
 }
 
 impl Waiting {
@@ -630,7 +634,15 @@ pub fn waiting(read: &[Event]) -> BTreeMap<String, Waiting> {
     let waits = |piece: &str| {
         let questions = holding(&asked, piece);
         let left = questions.iter().filter(|id| open(id)).cloned().collect();
-        (!questions.is_empty()).then(|| (piece.to_string(), Waiting { questions, left }))
+        (!questions.is_empty()).then(|| {
+            let waits = Waiting {
+                questions,
+                left,
+                answered: Vec::new(),
+                going: false,
+            };
+            (piece.to_string(), waits)
+        })
     };
     handed_back.into_iter().filter_map(waits).collect()
 }
@@ -896,6 +908,17 @@ pub fn told_of_claim(
     let on = asked.iter().find(|asked| asked.id == question)?;
     let claim = on.claims.iter().rfind(|claim| claim.id == id)?;
     Some(told(CLAIM_TOLD, "state", &claim_state(claim)))
+}
+
+/// What whoever records the answer `record` carries, at `at` on the log, is told of the pieces its
+/// question holds.
+pub fn told_of_answer(
+    _record: &Value,
+    _at: Position,
+    _read: impl FnOnce() -> Result<Vec<Event>, String>,
+    _driven: impl Fn() -> bool,
+) -> Option<String> {
+    None
 }
 
 /// [`line`] on one line ([`unbroken`]), for a list of questions.
@@ -1352,8 +1375,8 @@ mod tests {
         a_harm, a_question, already_asked, an_owed, an_unclear, answer_held_id_rows, answer_rows,
         answering, asking_about, at, broken_answer, claim_rows, claiming, claiming_an_answer,
         ev_at, ev_value, ground_rows, held_id_rows, named, not_knowing, obligation, on_piece,
-        question_rows, raising, told_line, ANSWER_ID, AS_SPACES, BREAKS_AND_CONTROLS, CLAIM_ID,
-        QUESTION_ID,
+        question_rows, raising, told_line, what_an_answer_does, ANSWER_ID, AS_SPACES,
+        BREAKS_AND_CONTROLS, CLAIM_ID, QUESTION_ID,
     };
     use serde_json::json;
     use std::time::Duration;
@@ -2464,7 +2487,8 @@ mod tests {
     /// WHAT A PIECE HANDED BACK WAITS ON (spec 202): each question a claim holds it for, in the
     /// order they were asked, and those of them no answer stands for, and it reads so; a piece
     /// that is not handed back, or that no claim holds, waits on none. Once it has gone on with
-    /// the answer to a question, the claim that held it for that question holds it no longer.
+    /// the answer to a question, the claim that held it for that question holds it no longer, and it
+    /// reads as answered and by whom until the attempt the answer gave it ends.
     #[test]
     fn a_piece_handed_back_while_a_claim_holds_it_waits_on_its_questions_and_shows_those_left() {
         let builder = Some("u1/implementer#0");
@@ -2478,10 +2502,29 @@ mod tests {
         let claim_second = || decided(claiming("c-2", "q-2", a_harm()), builder);
         let says =
             |question: &str| decided(answering(&format!("a-{question}"), question, "wait"), None);
-        let waits = |questions: &[&str], left: &[&str]| Waiting {
-            questions: questions.iter().map(|id| id.to_string()).collect(),
-            left: left.iter().map(|id| id.to_string()).collect(),
+        let waits = |questions: &[&str], left: &[&str]| {
+            let answered = questions.iter().filter(|id| !left.contains(id));
+            Waiting {
+                questions: questions.iter().map(|id| id.to_string()).collect(),
+                left: left.iter().map(|id| id.to_string()).collect(),
+                answered: answered
+                    .map(|id| (id.to_string(), "no name given".to_string()))
+                    .collect(),
+                going: false,
+            }
         };
+        let gone_on = |questions: &[&str]| Waiting {
+            going: true,
+            ..waits(questions, &[])
+        };
+        let holds = what_an_answer_does("it");
+        let left_one = format!("handed back for question q-x (left: q-x){holds}");
+        let left_second = format!("handed back for question q-2 (left: q-2){holds}");
+        let left_of_two = format!(
+            "handed back for questions q-x, q-2 (left: q-2), answered by no name given (q-x){holds}"
+        );
+        let left_none =
+            "handed back for question q-x (left: none), answered by no name given (q-x)";
         // (the case, the records after the run's start, each piece waiting and what it waits
         // on, and how each reads)
         type Row<'a> = (&'a str, Vec<Event>, Vec<(&'a str, Waiting)>, Vec<&'a str>);
@@ -2490,13 +2533,13 @@ mod tests {
                 "a claim holds it and no answer stands",
                 vec![claim(), handed_back("u1")],
                 vec![("u1", waits(&["q-x"], &["q-x"]))],
-                vec!["handed back for question q-x (left: q-x)"],
+                vec![&*left_one],
             ),
             (
                 "its one question has an answer",
                 vec![claim(), says("q-x"), handed_back("u1")],
                 vec![("u1", waits(&["q-x"], &[]))],
-                vec!["handed back for question q-x (left: none)"],
+                vec![left_none],
             ),
             (
                 "two questions hold it and one has an answer",
@@ -2508,13 +2551,13 @@ mod tests {
                     handed_back("u1"),
                 ],
                 vec![("u1", waits(&["q-x", "q-2"], &["q-2"]))],
-                vec!["handed back for questions q-x, q-2 (left: q-2)"],
+                vec![&*left_of_two],
             ),
             (
                 "the orchestrator's claim names it",
                 vec![claimed(on_piece(a_harm(), "u2"), None), handed_back("u2")],
                 vec![("u2", waits(&["q-x"], &["q-x"]))],
-                vec!["handed back for question q-x (left: q-x)"],
+                vec![&*left_one],
             ),
             (
                 "a claim holds it but it is not handed back",
@@ -2566,10 +2609,83 @@ mod tests {
                 vec![],
             ),
             (
+                "it went on with the answer",
+                vec![claim(), says("q-x"), handed_back("u1"), went_on("u1")],
+                vec![("u1", gone_on(&["q-x"]))],
+                vec!["answered by no name given (q-x)"],
+            ),
+            (
+                "it went on with the answers to two questions, one a later answer replaced",
+                vec![
+                    ask_second(),
+                    claim_second(),
+                    claim(),
+                    says("q-x"),
+                    says("q-2"),
+                    handed_back("u1"),
+                    went_on("u1"),
+                    decided(
+                        named(answering("a-later", "q-x", "go on"), "sam\nlee"),
+                        None,
+                    ),
+                ],
+                vec![(
+                    "u1",
+                    Waiting {
+                        answered: vec![
+                            ("q-x".to_string(), "sam\nlee".to_string()),
+                            ("q-2".to_string(), "no name given".to_string()),
+                        ],
+                        ..gone_on(&["q-x", "q-2"])
+                    },
+                )],
+                vec!["answered by sam lee (q-x), no name given (q-2)"],
+            ),
+            (
+                "it went on, and that attempt failed",
+                vec![
+                    claim(),
+                    says("q-x"),
+                    handed_back("u1"),
+                    went_on("u1"),
+                    ev_value(
+                        TYPE_UNIT_FAILED,
+                        json!({"id": "u1", "attempts": 0, "attempt": 1}),
+                    ),
+                ],
+                vec![],
+                vec![],
+            ),
+            (
+                "it went on and landed",
+                vec![
+                    claim(),
+                    says("q-x"),
+                    handed_back("u1"),
+                    went_on("u1"),
+                    ev_value(TYPE_UNIT_INTEGRATED, json!({"id": "u1"})),
+                ],
+                vec![],
+                vec![],
+            ),
+            (
+                "it went on, and is claimed on another question before it is handed back",
+                vec![
+                    claim(),
+                    says("q-x"),
+                    handed_back("u1"),
+                    went_on("u1"),
+                    ask_second(),
+                    claim_second(),
+                ],
+                vec![("u1", gone_on(&["q-x"]))],
+                vec!["answered by no name given (q-x)"],
+            ),
+            (
                 "another piece went on",
                 vec![claim(), says("q-x"), went_on("u2"), handed_back("u1")],
                 vec![("u1", waits(&["q-x"], &[]))],
-                vec!["handed back for question q-x (left: none)"],
+                vec![left_none],
             ),
             (
                 "it went on, and is claimed on another question",
@@ -2583,7 +2699,7 @@ mod tests {
                     handed_back("u1"),
                 ],
                 vec![("u1", waits(&["q-2"], &["q-2"]))],
-                vec!["handed back for question q-2 (left: q-2)"],
+                vec![&*left_second],
             ),
             (
                 "it went on while one of its questions had no answer",
@@ -2597,7 +2713,7 @@ mod tests {
                     handed_back("u1"),
                 ],
                 vec![("u1", waits(&["q-2"], &["q-2"]))],
-                vec!["handed back for question q-2 (left: q-2)"],
+                vec![&*left_second],
             ),
         ];
         for (case, later, want, lines) in rows {
@@ -2609,7 +2725,7 @@ mod tests {
             assert_eq!(got, want, "{case}");
             let read: Vec<String> = got.values().map(Waiting::line).collect();
             assert_eq!(read, lines, "{case}");
-            for (piece, waits) in &got {
+            for (piece, waits) in got.iter().filter(|(_, waits)| !waits.going) {
                 assert_eq!(holding(&asked(&log), piece), waits.questions, "{case}");
             }
             let run = crate::run::current_run(&log).to_vec();
@@ -3759,6 +3875,7 @@ mod tests {
             let [question] = &read[..] else {
                 panic!("{case}: one question");
             };
+            let holds = shown.map_or_else(|_| String::new(), |_| what_an_answer_does("u1"));
             let (state, words) = match shown {
                 Ok(ground) => (ClaimState::Holds, format!("it holds u1{ground}")),
                 Err(lacks) => (
@@ -3778,7 +3895,7 @@ mod tests {
                 line(question),
                 format!(
                     "{unclaimed}; q-1 claimed for u1 by implementer at 1970-01-01T00:00:05Z: \
-                     {words}"
+                     {words}{holds}"
                 ),
                 "{case}"
             );
@@ -3787,7 +3904,9 @@ mod tests {
 
     /// WHEREVER A QUESTION SHOWS, each claim on it says one thing after the answers: the piece it
     /// holds, that it holds none and why, or that it is not yet decided and what decides it; and
-    /// who made it, for which piece when it has one, and when. In a list it is all on one line.
+    /// who made it, for which piece when it has one, and when. A question that holds a piece then
+    /// says once of that piece what any answer does and what dropping it takes. In a list it is all
+    /// on one line.
     #[test]
     fn a_question_renders_what_each_claim_on_it_holds() {
         let ground = " (harm that cannot be undone: every\nrow)";
@@ -3896,13 +4015,21 @@ mod tests {
                 claims: vec![
                     claim(piece, state, judged),
                     claim(Some("u2"), ClaimState::Holds, None),
+                    claim(Some("u2"), ClaimState::Holds, None),
                 ],
                 ..answered.clone()
             };
+            let on_u2 =
+                format!("; c-1 claimed for u2 by sam at 1970-01-01T00:00:02Z: it holds u2{ground}");
+            let held = match state {
+                ClaimState::Holds => what_an_answer_does("u1"),
+                _ => String::new(),
+            };
             let shown = format!(
-                "{}; c-1 claimed{on} by sam at 1970-01-01T00:00:02Z: {words}{ground}; c-1 claimed \
-                 for u2 by sam at 1970-01-01T00:00:02Z: it holds u2{ground}",
-                line(answered)
+                "{}; c-1 claimed{on} by sam at 1970-01-01T00:00:02Z: {words}{ground}{on_u2}{on_u2}\
+                 {held}{}",
+                line(answered),
+                what_an_answer_does("u2")
             );
             assert_eq!(line(&question), shown);
             assert_eq!(one_line(&question), shown.replace('\n', " "));
@@ -3991,6 +4118,259 @@ mod tests {
             answering("a-1", "q-1", "wait"),
         ] {
             assert_eq!(told_of_claim(&decided(quiet, None), failed), None);
+        }
+    }
+
+    /// WHOEVER ANSWERS IS TOLD OF EACH PIECE ITS QUESTION HOLDS (spec 202), on one line: that it is
+    /// going, or each thing it still waits for: a question left, the agents at work on it or the step
+    /// it is at, or, for one that has not started, the pieces it needs. Of a claim not yet decided it
+    /// is told the words the question shows for it. A question that holds nothing says nothing, and a
+    /// piece that went on before the log was read back is going all the same.
+    #[test]
+    fn whoever_answers_is_told_that_the_piece_is_going_or_what_it_still_waits_for() {
+        let builder = "u1/implementer#0";
+        let marked = |piece: &str, status: &str| {
+            let mark = json!({"id": piece, "status": status, "attempt": 1});
+            ev_value(TYPE_UNIT_STATUS, mark)
+        };
+        let of = |kind: &str, piece: &str| ev_value(kind, json!({"id": piece}));
+        let handed_back = |piece: &str| of(TYPE_UNIT_ESCALATED, piece);
+        let started = |piece: &str| of(TYPE_UNIT_STARTED, piece);
+        let claims = |piece: &str| claimed(on_piece(a_harm(), piece), None);
+        let second = |piece: &str| {
+            let claim = claiming("c-2", "q-2", on_piece(a_harm(), piece));
+            [raising("q-2", "and?", &a_question()), claim].map(|asked| decided(asked, None))
+        };
+        let needing = |needs: Value| {
+            let dag = json!({"units": ["u1", "u2", "u3"], "needs": needs});
+            ev_value(TYPE_DAG_RECORDED, dag)
+        };
+        let lens = "u1/lens:sdet#0";
+        let held = |reason: &str| {
+            let hold = json!({"cause": "operator", "detail": reason, "action": "wait",
+                              "by": "operator", "needs_person": true});
+            ev_value(crate::run::TYPE_RUN_HELD, hold)
+        };
+        let undecided = "claim c-x: whether it holds u1 is not yet decided;";
+        // (the case, the records before the answer, those after it, what the answerer is told)
+        type Row<'a> = (&'a str, Vec<Event>, Vec<Event>, Option<String>);
+        let rows: Vec<Row> = [
+            ("no claim is on it", vec![], vec![], None),
+            (
+                "its piece is handed back",
+                vec![claims("u1"), handed_back("u1")],
+                vec![],
+                Some("u1 is going"),
+            ),
+            (
+                "its piece went on before the read back",
+                vec![claims("u1"), handed_back("u1")],
+                vec![marked("u1", "answered")],
+                Some("u1 is going"),
+            ),
+            (
+                "its piece went on with an earlier answer",
+                vec![
+                    claims("u1"),
+                    decided(answering("a-0", QUESTION_ID, "wait"), None),
+                    handed_back("u1"),
+                    marked("u1", "answered"),
+                ],
+                vec![],
+                None,
+            ),
+            (
+                "another question holds its piece",
+                [vec![claims("u1"), handed_back("u1")], second("u1").to_vec()].concat(),
+                vec![],
+                Some("u1 still waits for an answer to q-2"),
+            ),
+            (
+                "another question holds another piece",
+                [vec![claims("u1"), handed_back("u1")], second("u2").to_vec()].concat(),
+                vec![],
+                Some("u1 is going"),
+            ),
+            (
+                "an agent that never ended is on the piece, and another question holds it",
+                [
+                    vec![
+                        started("u1"),
+                        reviewing(builder, false),
+                        reviewing("u2/implementer#0", false),
+                        claimed(a_harm(), Some(builder)),
+                    ],
+                    second("u1").to_vec(),
+                ]
+                .concat(),
+                vec![],
+                Some("u1 still waits for an answer to q-2, for u1/implementer#0 to finish"),
+            ),
+            (
+                "its builder ended and its checks run",
+                vec![
+                    started("u1"),
+                    reviewing(builder, false),
+                    claimed(a_harm(), Some(builder)),
+                    resulted(builder, "done"),
+                    marked("u1", "green"),
+                ],
+                vec![],
+                Some("u1 still waits for its checks to finish"),
+            ),
+            (
+                "it is between two agents of its review",
+                vec![started("u1"), claims("u1"), marked("u1", "verified")],
+                vec![],
+                Some("u1 still waits for its review to finish"),
+            ),
+            (
+                "the checks its approve leads to run",
+                vec![started("u1"), claims("u1"), marked("u1", "reviewed")],
+                vec![],
+                Some("u1 still waits for its last checks to finish"),
+            ),
+            (
+                "it has just started",
+                vec![started("u1"), claims("u1")],
+                vec![],
+                Some("u1 still waits for the step it is at to finish"),
+            ),
+            (
+                "it has not started and needs pieces, one of them landed",
+                vec![
+                    needing(json!({"u1": ["u2", "u3"]})),
+                    of(TYPE_UNIT_INTEGRATED, "u2"),
+                    claims("u1"),
+                ],
+                vec![],
+                Some("u1 still waits for u3 to land"),
+            ),
+            (
+                "it has not started and needs none",
+                vec![needing(json!({"u2": ["u1"]})), claims("u1")],
+                vec![],
+                Some("u1 is going"),
+            ),
+            (
+                "it holds two pieces, one claimed twice",
+                vec![
+                    claims("u2"),
+                    decided(claiming("c-3", QUESTION_ID, on_piece(a_harm(), "u1")), None),
+                    decided(claiming("c-4", QUESTION_ID, on_piece(a_harm(), "u2")), None),
+                    handed_back("u2"),
+                    started("u1"),
+                ],
+                vec![],
+                Some("u2 is going; u1 still waits for the step it is at to finish"),
+            ),
+            (
+                "a claim that shows no ground is beside one that holds",
+                vec![
+                    claimed(on_piece(json!({}), "u2"), None),
+                    decided(claiming("c-3", QUESTION_ID, on_piece(a_harm(), "u1")), None),
+                    handed_back("u1"),
+                ],
+                vec![],
+                Some("u1 is going"),
+            ),
+            (
+                "its claim is not yet decided by the review it is in",
+                vec![
+                    started("u1"),
+                    reviewing(lens, true),
+                    claimed(a_harm(), Some(lens)),
+                ],
+                vec![],
+                Some(&*format!(
+                    "{undecided} the final verdict of the review decides it"
+                )),
+            ),
+            (
+                "its claim was made as the piece lands",
+                vec![started("u1"), marked("u1", "landing-start"), claims("u1")],
+                vec![],
+                Some(&*format!(
+                    "{undecided} u1 is landing, and the claim holds it only if it does not land"
+                )),
+            ),
+            (
+                "that landing landed the piece before the read back",
+                vec![started("u1"), marked("u1", "landing-start"), claims("u1")],
+                vec![of(TYPE_UNIT_INTEGRATED, "u1")],
+                Some("claim c-x: it holds no piece, since u1 has landed"),
+            ),
+            (
+                "that landing ended without landing it before the read back",
+                vec![started("u1"), marked("u1", "landing-start"), claims("u1")],
+                vec![marked("u1", "landing-over"), handed_back("u1")],
+                Some("u1 is going"),
+            ),
+            (
+                "the run is held",
+                vec![claims("u1"), handed_back("u1"), held("a pause")],
+                vec![],
+                Some("u1 goes on once the run does"),
+            ),
+        ]
+        .into_iter()
+        .map(|(case, before, after, told)| {
+            let told = told.map(|told| format!("the answer to q-x is taken: {told}"));
+            (case, before, after, told)
+        })
+        .collect();
+        let answer = answering(ANSWER_ID, QUESTION_ID, "wait");
+        for (case, before, after, told) in rows {
+            // The records of `run_of`'s head are at 1 to 3.
+            let at = u64::try_from(before.len()).unwrap() + 4;
+            let log = run_of([before, vec![decided(answer.clone(), None)], after].concat());
+            let read = || Ok(log.clone());
+            assert_eq!(told_of_answer(&answer, at, read, || true), told, "{case}");
+        }
+    }
+
+    /// An "I don't know" settles nothing, and whoever says it is told what the piece still waits
+    /// for, that very question among it; where no driver is at work a piece whose questions are all
+    /// answered goes on once the run does; and one whose log cannot be read back is told that its
+    /// answer is recorded and why no more is known. A record that answers nothing is told nothing.
+    #[test]
+    fn whoever_answers_is_told_so_whatever_the_answer_and_the_state_of_the_run() {
+        let waits = || {
+            vec![
+                claimed(on_piece(a_harm(), "u1"), None),
+                ev_value(TYPE_UNIT_ESCALATED, json!({"id": "u1"})),
+            ]
+        };
+        let told = |record: Value, driven: bool| {
+            let log = run_of([waits(), vec![decided(record.clone(), None)]].concat());
+            told_of_answer(&record, 6, || Ok(log), || driven)
+        };
+        let unsure =
+            "the \"I don't know\" to q-x is recorded, and settles nothing: u1 still waits \
+                      for an answer to q-x";
+        for driven in [true, false] {
+            let said = told(not_knowing(ANSWER_ID, QUESTION_ID), driven);
+            assert_eq!(said.as_deref(), Some(unsure));
+        }
+        assert_eq!(
+            told(answering(ANSWER_ID, QUESTION_ID, "wait"), false).as_deref(),
+            Some("the answer to q-x is taken: u1 goes on once the run does")
+        );
+        let failed = || Err("the read\nfailed".to_string());
+        let answer = answering(ANSWER_ID, QUESTION_ID, "wait");
+        assert_eq!(
+            told_of_answer(&answer, 6, failed, || true).as_deref(),
+            Some(
+                "the answer to q-x is recorded, and what waits for it could not be read: the read \
+                 failed"
+            )
+        );
+        for quiet in [
+            json!({"id": "d-1"}),
+            raising("q-1", "s", &a_question()),
+            claiming("c-1", "q-1", a_harm()),
+        ] {
+            assert_eq!(told_of_answer(&quiet, 6, failed, || true), None);
         }
     }
 }
