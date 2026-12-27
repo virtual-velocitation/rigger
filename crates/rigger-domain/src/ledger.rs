@@ -77,6 +77,8 @@ pub struct Unit {
     /// red / green / verify / review summaries.
     pub evidence: BTreeMap<String, String>,
     pub attempts: u32,
+    pub at_attempt: u32,
+    pub free_attempt: Option<u32>,
     pub commit: String,
     /// The most recent `UnitFailed`'s `cause` (spec 69, criterion 3: the cause wire) -
     /// the conductor's own closed-vocabulary tag (`reject`, `gate:<name>`,
@@ -161,6 +163,10 @@ impl Unit {
                 self.keeps.push(kept);
             }
         }
+    }
+
+    pub fn counted_before(&self, _number: u32) -> u32 {
+        self.attempts
     }
 
     /// The spec-defect stop this unit carries (spec 112, criterion 5): its escalation's reason
@@ -879,6 +885,8 @@ impl RunState {
             branch: String::new(),
             evidence: BTreeMap::new(),
             attempts: 0,
+            at_attempt: 0,
+            free_attempt: None,
             commit: String::new(),
             cause: String::new(),
             max_retries: 0,
@@ -1154,6 +1162,8 @@ pub fn project(events: &[Event]) -> Result<RunState, serde_json::Error> {
 mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
+    use serde_json::json;
+
     use super::*;
     use crate::contextgraph::TYPE_DECISION_MADE;
     use crate::run::current_run;
@@ -1271,6 +1281,126 @@ mod tests {
                 attempts_granted: 2,
             })
         );
+    }
+
+    /// THE ATTEMPT THAT FOLLOWS AN ANSWER COSTS NOTHING (spec 202): the mark a waiting piece goes on
+    /// by puts it under way again at the attempt the mark numbers, with the attempts counted against
+    /// it and the extra ones given to it as they were; that attempt adds nothing to the count
+    /// whatever comes of it, and every attempt after it counts one.
+    #[test]
+    fn a_piece_goes_on_with_an_answer_at_no_cost_to_the_attempts_it_had() {
+        let started = || ev_value(TYPE_UNIT_STARTED, json!({"id": "u"}));
+        let failed = |count: u32, attempt: u32| {
+            let failure = json!({"id": "u", "attempts": count, "attempt": attempt});
+            ev_value(TYPE_UNIT_FAILED, failure)
+        };
+        let failed_before_numbers =
+            |count: u32| ev_value(TYPE_UNIT_FAILED, json!({"id": "u", "attempts": count}));
+        let handed_back = || ev_value(TYPE_UNIT_ESCALATED, json!({"id": "u"}));
+        let given = |attempts: u32| {
+            let grant = json!({"unit": "u", "attempts_granted": attempts});
+            ev_value(TYPE_UNIT_RESUMED, grant)
+        };
+        let went_on = |attempt: u32| {
+            let mark = json!({"id": "u", "status": "answered", "attempt": attempt});
+            ev_value(TYPE_UNIT_STATUS, mark)
+        };
+        // (the case, the records, where they leave the unit: its status, the count of its
+        // attempts, its widened bound, the number of the attempt it is at, that of its latest
+        // attempt after an answer, and the count before each of the three attempts from there)
+        type Left = (Status, u32, u32, u32, Option<u32>, [u32; 3]);
+        let rows: Vec<(&str, Vec<Event>, Left)> = vec![
+            (
+                "none has failed",
+                vec![started()],
+                (Status::Grounding, 0, 0, 0, None, [0, 1, 2]),
+            ),
+            (
+                "it went on with none failed",
+                vec![started(), handed_back(), went_on(1)],
+                (Status::Grounding, 0, 0, 1, Some(1), [0, 0, 1]),
+            ),
+            (
+                "it went on after one failed",
+                vec![started(), failed(1, 0), handed_back(), went_on(2)],
+                (Status::Grounding, 1, 0, 2, Some(2), [1, 1, 2]),
+            ),
+            (
+                "its attempt after the answer failed",
+                vec![
+                    started(),
+                    failed(1, 0),
+                    handed_back(),
+                    went_on(2),
+                    failed(1, 2),
+                ],
+                (Status::Failed, 1, 0, 3, Some(2), [1, 2, 3]),
+            ),
+            (
+                "the attempt after that one failed too",
+                vec![
+                    started(),
+                    failed(1, 0),
+                    handed_back(),
+                    went_on(2),
+                    failed(1, 2),
+                    failed(2, 3),
+                ],
+                (Status::Failed, 2, 0, 4, Some(2), [2, 3, 4]),
+            ),
+            (
+                "it waited again and went on with the next answer",
+                vec![
+                    started(),
+                    handed_back(),
+                    went_on(1),
+                    handed_back(),
+                    went_on(2),
+                ],
+                (Status::Grounding, 0, 0, 2, Some(2), [0, 0, 1]),
+            ),
+            (
+                "it went on with extra attempts given earlier",
+                vec![
+                    started(),
+                    failed(3, 2),
+                    handed_back(),
+                    given(2),
+                    failed(4, 3),
+                    handed_back(),
+                    went_on(5),
+                ],
+                (Status::Grounding, 4, 5, 5, Some(5), [4, 4, 5]),
+            ),
+            (
+                "failures recorded before they named their attempt",
+                vec![
+                    started(),
+                    failed_before_numbers(1),
+                    failed_before_numbers(2),
+                ],
+                (Status::Failed, 2, 0, 2, None, [2, 3, 4]),
+            ),
+        ];
+        for (case, records, left) in rows {
+            let run = project(&records).unwrap();
+            let u = &run.units["u"];
+            let at = left.3;
+            let before = [at, at + 1, at + 2].map(|number| u.counted_before(number));
+            assert_eq!(
+                (
+                    u.status,
+                    u.attempts,
+                    u.resume_bound,
+                    u.at_attempt,
+                    u.free_attempt,
+                    before
+                ),
+                left,
+                "{case}"
+            );
+            assert!(!run.is_terminal("u"), "{case}");
+        }
     }
 
     #[test]

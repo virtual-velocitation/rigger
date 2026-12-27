@@ -2362,11 +2362,16 @@ mod tests {
 
     /// WHAT A PIECE HANDED BACK WAITS ON (spec 202): each question a claim holds it for, in the
     /// order they were asked, and those of them no answer stands for, and it reads so; a piece
-    /// that is not handed back, or that no claim holds, waits on none.
+    /// that is not handed back, or that no claim holds, waits on none. Once it has gone on with
+    /// the answer to a question, the claim that held it for that question holds it no longer.
     #[test]
     fn a_piece_handed_back_while_a_claim_holds_it_waits_on_its_questions_and_shows_those_left() {
         let builder = Some("u1/implementer#0");
         let handed_back = |piece: &str| ev_value(TYPE_UNIT_ESCALATED, json!({"id": piece}));
+        let went_on = |piece: &str| {
+            let mark = json!({"id": piece, "status": "answered", "attempt": 1});
+            ev_value(TYPE_UNIT_STATUS, mark)
+        };
         let claim = || claimed(a_harm(), builder);
         let ask_second = || decided(raising("q-2", "and?", &a_question()), None);
         let claim_second = || decided(claiming("c-2", "q-2", a_harm()), builder);
@@ -2433,6 +2438,65 @@ mod tests {
                 vec![says("q-x"), claim(), handed_back("u1")],
                 vec![],
                 vec![],
+            ),
+            (
+                "it went on with the answer, and is handed back with no other claim",
+                vec![
+                    claim(),
+                    says("q-x"),
+                    handed_back("u1"),
+                    went_on("u1"),
+                    handed_back("u1"),
+                ],
+                vec![],
+                vec![],
+            ),
+            (
+                "it went on with the answer, and the question is answered again",
+                vec![
+                    claim(),
+                    says("q-x"),
+                    handed_back("u1"),
+                    went_on("u1"),
+                    decided(answering("a-later", "q-x", "go on"), None),
+                    handed_back("u1"),
+                ],
+                vec![],
+                vec![],
+            ),
+            (
+                "another piece went on",
+                vec![claim(), says("q-x"), went_on("u2"), handed_back("u1")],
+                vec![("u1", waits(&["q-x"], &[]))],
+                vec!["handed back for question q-x (left: none)"],
+            ),
+            (
+                "it went on, and is claimed on another question",
+                vec![
+                    claim(),
+                    says("q-x"),
+                    handed_back("u1"),
+                    went_on("u1"),
+                    ask_second(),
+                    claim_second(),
+                    handed_back("u1"),
+                ],
+                vec![("u1", waits(&["q-2"], &["q-2"]))],
+                vec!["handed back for question q-2 (left: q-2)"],
+            ),
+            (
+                "it went on while one of its questions had no answer",
+                vec![
+                    claim(),
+                    says("q-x"),
+                    ask_second(),
+                    claim_second(),
+                    handed_back("u1"),
+                    went_on("u1"),
+                    handed_back("u1"),
+                ],
+                vec![("u1", waits(&["q-2"], &["q-2"]))],
+                vec!["handed back for question q-2 (left: q-2)"],
             ),
         ];
         for (case, later, want, lines) in rows {
@@ -2735,6 +2799,10 @@ mod tests {
         let failed = |unit: &str, attempts: u32| {
             ev_value(TYPE_UNIT_FAILED, json!({"id": unit, "attempts": attempts}))
         };
+        let failed_at = |unit: &str, attempts: u32, attempt: u32| {
+            let failure = json!({"id": unit, "attempts": attempts, "attempt": attempt});
+            ev_value(TYPE_UNIT_FAILED, failure)
+        };
         let lens = "u1/lens:sdet#1";
         let reviewed = |id: &str, ground: Value, last: Vec<Event>| {
             [vec![reviewing(id, true), claimed(ground, Some(id))], last].concat()
@@ -2790,6 +2858,16 @@ mod tests {
             (
                 "another piece's attempt failed",
                 harm(lens, vec![failed("u2", 2)]),
+                AwaitsVerdict,
+            ),
+            (
+                "its attempt failed at no cost to the count",
+                harm(lens, vec![failed_at("u1", 1, 1)]),
+                Holds,
+            ),
+            (
+                "the attempt before its own failed, and says which it was",
+                harm(lens, vec![failed_at("u1", 1, 0)]),
                 AwaitsVerdict,
             ),
             (
@@ -3760,7 +3838,8 @@ mod tests {
     }
 
     /// THE CLAIMANT IS TOLD what its own claim, the latest under its id, holds now, on one line,
-    /// or what decides it; a record that claims nothing is told nothing, and one whose log cannot
+    /// or what decides it, and that it holds none once its piece went on with the answer; a record
+    /// that claims nothing is told nothing, and one whose log cannot
     /// be read is told its claim is recorded and why its hold is not known.
     #[test]
     fn a_claimant_is_told_what_its_claim_holds() {
@@ -3771,6 +3850,16 @@ mod tests {
         assert_eq!(
             told(&harm, run_of(vec![earlier, harm.clone()])).as_deref(),
             Some("the claim on q-x: it holds u1")
+        );
+        let went_on = json!({"id": "u1", "status": "answered", "attempt": 1});
+        let since = run_of(vec![
+            harm.clone(),
+            decided(answering(ANSWER_ID, QUESTION_ID, "wait"), None),
+            ev_value(TYPE_UNIT_STATUS, went_on),
+        ]);
+        assert_eq!(
+            told(&harm, since).as_deref(),
+            Some("the claim on q-x: it holds no piece, since u1 went on with the answer")
         );
         let ungrounded = claimed(json!({}), builder);
         assert_eq!(

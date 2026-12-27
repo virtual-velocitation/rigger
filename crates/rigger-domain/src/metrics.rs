@@ -1884,6 +1884,18 @@ mod tests {
             ],
             &[("review_reject", 2), ("review_approve", 0)],
         );
+        // A piece whose work was at review as it began to wait for an answer: the attempt the
+        // answer gives it fails before any review of its own, which is no review reject.
+        a_failure_before_the_review_after_an_answer_is_not_a_review_reject: assert_counters(
+            &[
+                started("w", "impl"),
+                status("w", "verified"),
+                escalated("w"),
+                status("w", "answered"),
+                failed("w"),
+            ],
+            &[("review_reject", 0), ("review_approve", 0)],
+        );
         // A fan-out review stage that rejects once (UnitFailed) and on the next
         // attempt approves (reviewed) yields exactly one reject and one approve.
         fan_out_reject_then_approve_counts_one_each: assert_counters(
