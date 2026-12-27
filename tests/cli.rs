@@ -8197,6 +8197,21 @@ stages:
     project
 }
 
+/// [`reviewed_solo_project`] under one retry, with a second unit `unit`, built with no review, whose
+/// `needs` line is `needs`.
+#[cfg(unix)]
+fn reviewed_solo_project_beside(unit: &str, needs: &str) -> tempfile::TempDir {
+    let project = reviewed_solo_project(1, "true");
+    let workflow = project.path().join(".rigger/workflow.yml");
+    let two = std::fs::read_to_string(&workflow).unwrap()
+        + &format!(
+            "  {unit}:\n    agent: worker\n    {needs}\n    gates: [ok]\n    on_pass: merge\n"
+        );
+    std::fs::write(&workflow, two).unwrap();
+    commit_definitions(project.path());
+    project
+}
+
 /// The fake host's arms of [`drive_a_reviewed_solo_unit`], `arms` before those it answers itself.
 #[cfg(unix)]
 fn solo_arms(arms: &str) -> String {
@@ -8807,12 +8822,7 @@ fn an_answer_sets_a_handed_back_piece_going_while_another_is_built_and_an_i_dont
     use common::cli::{handed_over, release_the_unit, run_payloads};
     use common::fixtures::{a_harm, answering, claiming, not_knowing, ANSWER_ID, QUESTION_ID};
     use rigger::ledger::{TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
-    let project = reviewed_solo_project(1, "true");
-    let workflow = project.path().join(".rigger/workflow.yml");
-    let two = std::fs::read_to_string(&workflow).unwrap()
-        + "  other:\n    agent: worker\n    gates: [ok]\n    on_pass: merge\n";
-    std::fs::write(&workflow, two).unwrap();
-    commit_definitions(project.path());
+    let project = reviewed_solo_project_beside("other", "needs: []");
     let claim = [claiming("c-up", QUESTION_ID, a_harm())];
     let arms = [
         claiming_arm("solo/implementer#0", &claim, &writes_work()),
@@ -8926,12 +8936,7 @@ fn whoever_answers_for_a_piece_not_started_is_told_which_piece_it_still_needs() 
     use common::cli::{handed_over, run_payloads};
     use common::fixtures::{a_harm, answering, claiming, on_piece, ANSWER_ID, QUESTION_ID};
     use rigger::ledger::TYPE_UNIT_FAILED;
-    let project = reviewed_solo_project(1, "true");
-    let workflow = project.path().join(".rigger/workflow.yml");
-    let two = std::fs::read_to_string(&workflow).unwrap()
-        + "  after:\n    agent: worker\n    needs: [solo]\n    gates: [ok]\n    on_pass: merge\n";
-    std::fs::write(&workflow, two).unwrap();
-    commit_definitions(project.path());
+    let project = reviewed_solo_project_beside("after", "needs: [solo]");
     let arms = [
         format!(
             r#"    solo/implementer#0)

@@ -1053,8 +1053,8 @@ fn every_place_a_question_shows_says_what_a_claim_on_it_holds_in_that_run() {
 
 /// WHOEVER ANSWERS IS TOLD AT ONCE (spec 202): given a run no driver is at work on and an open
 /// question, when `sam` answers it through `rigger emit`, then the reply names each piece the
-/// question holds and all it still waits for, a question left, an agent at work or a piece to land,
-/// or that it goes on once the run does; of a claim not yet decided it gives the very words the
+/// question holds and all it still waits for, a question left, an agent at work, the step it is
+/// at or a piece to land, or that it goes on once the run does; of a claim not yet decided it gives the very words the
 /// question then shows for that claim; and it names no piece when the question holds none.
 #[test]
 fn whoever_answers_is_told_at_once_what_each_piece_still_waits_for() {
@@ -1065,7 +1065,10 @@ fn whoever_answers_is_told_at_once_what_each_piece_still_waits_for() {
         ("SpawnRequested", request.to_string())
     };
     let of = |type_: &'static str, id: &str| (type_, json!({"id": id}).to_string());
-    let landing = json!({"id": "u1", "status": "landing-start", "attempt": 0}).to_string();
+    let marked = |status: &str| {
+        let mark = json!({"id": "u1", "status": status, "attempt": 0});
+        ("UnitStatus", mark.to_string())
+    };
     let by_operator = |piece: &str| (None, on_piece(a_harm(), piece));
     let undecided = "whether it holds u1 is not yet decided;";
     let by_verdict = &*format!("{undecided} the final verdict of the review decides it");
@@ -1085,7 +1088,7 @@ fn whoever_answers_is_told_at_once_what_each_piece_still_waits_for() {
         Option<String>,
     );
     let u1_held = ("for u1 by no name given", "it holds u1");
-    let rows: [Row; 8] = [
+    let mut rows: Vec<Row> = vec![
         (
             "nothing claims it",
             vec![],
@@ -1134,6 +1137,15 @@ fn whoever_answers_is_told_at_once_what_each_piece_still_waits_for() {
             Some("u2 still waits for u1 to land".into()),
         ),
         (
+            "its piece has not started, and the run's record says nothing of what any needs",
+            vec![("DagRecorded", r#"{"units":["u1","u2"]}"#.to_string())],
+            vec![by_operator("u2")],
+            false,
+            vec![],
+            vec![("for u2 by no name given", "it holds u2")],
+            Some("u2 goes on once the run does".into()),
+        ),
+        (
             "it holds two pieces, one of them handed back",
             vec![],
             vec![by_operator("u1"), by_operator("u2")],
@@ -1153,7 +1165,7 @@ fn whoever_answers_is_told_at_once_what_each_piece_still_waits_for() {
         ),
         (
             "its claim was made as the piece lands",
-            vec![of("UnitStarted", "u1"), ("UnitStatus", landing)],
+            vec![of("UnitStarted", "u1"), marked("landing-start")],
             vec![by_operator("u1")],
             false,
             vec![],
@@ -1161,6 +1173,27 @@ fn whoever_answers_is_told_at_once_what_each_piece_still_waits_for() {
             Some(format!("claim c-0: {by_landing}")),
         ),
     ];
+    // With no agent at work, the step the piece is at.
+    for (case, at, step) in [
+        ("it has just started", None, "the step it is at"),
+        ("its checks run", Some("green"), "its checks"),
+        ("its review is under way", Some("verified"), "its review"),
+        (
+            "its approve's checks run",
+            Some("reviewed"),
+            "its last checks",
+        ),
+    ] {
+        rows.push((
+            case,
+            vec![of("UnitStarted", "u1")],
+            vec![by_operator("u1")],
+            false,
+            at.map(marked).into_iter().collect(),
+            vec![u1_held],
+            Some(format!("u1 still waits for {step} to finish")),
+        ));
+    }
     for (case, before, claims, second, after, shows, told) in rows {
         let dir = temp_store_project();
         let root = dir.path();
