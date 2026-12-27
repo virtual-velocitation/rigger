@@ -46,7 +46,7 @@ impl RunCtx<'_> {
         })
     }
 
-    /// Integrate `st` at `attempts` under `approval`, rerunning the merge uncharged on a
+    /// Land `st` at `attempts` under `approval` ([`Self::land`]), rerunning the merge uncharged on a
     /// [`spawn_crash`] its conflict resolver returned (a store fault before a round's launch):
     /// each crash records an infra-retry mark under `infra`'s ordinal ([`CAUSE_INFRA_SPAWN`]),
     /// spends no resolver round and blocks nothing, and past the taxonomy's infra limit the
@@ -60,7 +60,7 @@ impl RunCtx<'_> {
         infra: &mut InfraRetries,
     ) -> Result<Integration, Error> {
         loop {
-            match infra_crash(self.integrate_and_emit(wt, st, attempts, approval))? {
+            match infra_crash(self.land(wt, st, attempts, approval))? {
                 Ok(integration) => return Ok(integration),
                 Err(crash) => {
                     *infra = self.retry_infra_failure(

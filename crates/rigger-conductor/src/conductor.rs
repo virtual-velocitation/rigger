@@ -1529,6 +1529,19 @@ struct Integration {
     /// caller falls to remediation exactly like a pre-merge gate failure. `None` on a clean
     /// integration (or a read-only / no-change unit).
     blocked: Option<Vec<String>>,
+    /// The landing stopped for a claim on the unit (spec 202, [`RunCtx::land`]): nothing more of
+    /// it lands, and the caller hands the unit back.
+    stopped: bool,
+}
+
+impl Integration {
+    /// A landing that stopped for a claim on its unit.
+    fn stopped() -> Self {
+        Integration {
+            stopped: true,
+            ..Default::default()
+        }
+    }
 }
 
 /// What a producer (`plan`) stage's worktree held when it reached its DAG-terminal
@@ -5259,10 +5272,6 @@ impl RunCtx<'_> {
                 let cause = full.cause();
                 return self.charge_resumed_approve(st, wt, attempts, full.evidence, &cause);
             }
-            // Its checks finished, the landing of a piece a question holds is not started.
-            if !landing && self.held(&st.name)? {
-                return self.hand_back(st, wt, attempts);
-            }
             // The prior window approved the unit: a `reviewed` is emitted ONLY on an explicit
             // adjudicator approve (`review_unit` / the fan-out review stage), and a review that
             // renders no verdict records the start of its door's checks, or an integrate attempt,
@@ -5275,6 +5284,9 @@ impl RunCtx<'_> {
                 IntegrationApproval::approved(),
                 &mut infra,
             )?;
+            if integration.stopped {
+                return self.hand_back(st, wt, attempts);
+            }
             if let Some(evidence) = integration.blocked {
                 // spec 12, unit 5: the MERGED tree failed the post-merge re-gate on a RESUMED
                 // merge (a batch-mate integrated onto the run branch since this unit was
@@ -5989,12 +6001,6 @@ impl RunCtx<'_> {
                                         // before attempt-counter) is load-bearing; reversing it
                                         // re-opens the bug where unit-2's approved-on-attempt-6
                                         // review was recorded as UnitFailed/UnitEscalated.
-                                        //
-                                        // A question that came to hold the piece while its
-                                        // checks ran stops it before the landing (spec 202).
-                                        if self.held(&st.name)? {
-                                            return self.hand_back(st, wt, attempts);
-                                        }
                                         let integration = self.integrate_under_infra_retry(
                                             wt,
                                             st,
@@ -6002,6 +6008,11 @@ impl RunCtx<'_> {
                                             IntegrationApproval::approved(),
                                             &mut infra,
                                         )?;
+                                        // A question that came to hold the piece before its
+                                        // landing, or during it, stopped it (spec 202).
+                                        if integration.stopped {
+                                            return self.hand_back(st, wt, attempts);
+                                        }
                                         match integration.blocked {
                                             None => {
                                                 self.emit(
@@ -6902,6 +6913,11 @@ impl RunCtx<'_> {
     /// crash points this table implies (one between each row's record-before and mutation, one
     /// between each row's mutation and record-after), each resuming to the same final log and
     /// run branch - see that file's own header for the fixture-by-fixture mapping.
+    ///
+    /// Its one caller is [`Self::land`], which decides whether it starts. Under way, it goes on for
+    /// a claimed unit (spec 202) until it needs an agent: a conflict in need of one ends it with
+    /// none started ([`Self::starts_no_resolver`]), and the turn of an agent resolving one, once a
+    /// question holds the unit, is its last ([`Self::stop_landing`]).
     fn integrate_and_emit(
         &self,
         wt: Option<&Worktree>,
@@ -7291,6 +7307,17 @@ impl RunCtx<'_> {
                                 ..Default::default()
                             });
                         }
+                        // The landing of a claimed piece starts no agent (spec 202): it ends
+                        // here, on the approved tip when no agent worked on this conflict, and
+                        // on what the last one left when one did.
+                        if self.starts_no_resolver(&st.name, attempt, retry)? {
+                            drop(lock);
+                            if retry > 1 {
+                                return self.stop_landing(wt, &st.name, attempt);
+                            }
+                            git_step(wt.reset_branch_to(&unit_head_before_merge))?;
+                            return Ok(Integration::stopped());
+                        }
                         // Durably record the still-owed regeneration BEFORE placeholder-staging
                         // it (round 3 fix for adv-u88c1r2-accept-incoming-precedes-durable-
                         // record-crash-window, upheld round 2 REJECT): the OLD order ran
@@ -7336,13 +7363,32 @@ impl RunCtx<'_> {
                         // this iteration observed before the spawn. A resolver whose record the emit
                         // guard refused re-runs once at the next round's id, told why, so the
                         // re-run spends one of the episode's `CONFLICT_RESOLVE_BOUND` rounds.
+                        // The resolver's turn ends the landing of a piece a question holds, a
+                        // turn whose record was refused included, and no re-run of it is started
+                        // on a claimed piece (spec 202).
                         drop(lock);
-                        rerun_once_on_refusal(retry..=CONFLICT_RESOLVE_BOUND, |round, refused| {
-                            retry = round;
-                            self.spawn_conflict_resolution_implementer(
-                                st, wt, attempt, round, &source, refused,
-                            )
-                        })?;
+                        let mut no_rerun = false;
+                        let turn = rerun_once_on_refusal(
+                            retry..=CONFLICT_RESOLVE_BOUND,
+                            |round, refused| {
+                                no_rerun = round > retry
+                                    && self.starts_no_resolver(&st.name, attempt, round)?;
+                                if no_rerun {
+                                    return Ok(());
+                                }
+                                retry = round;
+                                self.spawn_conflict_resolution_implementer(
+                                    st, wt, attempt, round, &source, refused,
+                                )
+                            },
+                        );
+                        let refused = turn_over(turn)?;
+                        if no_rerun || self.held(&st.name)? {
+                            return self.stop_landing(wt, &st.name, attempt);
+                        }
+                        if let Some(refused) = refused {
+                            return Err(refused);
+                        }
                         // Defense in depth (spec 64 criterion 3): the spawn just above is real
                         // wall-clock time, the window in which an out-of-band actor could
                         // delete the worktree before the next iteration's read consumes it.
@@ -7486,7 +7532,7 @@ impl RunCtx<'_> {
         }
         Ok(Integration {
             commit,
-            blocked: None,
+            ..Default::default()
         })
     }
 
@@ -11491,7 +11537,7 @@ mod prompt_context;
 mod review;
 mod speculation;
 mod wait;
-use wait::{Go, Step};
+use wait::{turn_over, Go, Step};
 
 #[cfg(test)]
 mod tests;

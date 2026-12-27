@@ -3,9 +3,17 @@
 //! it takes on a piece. The log says whether that step is over, under way or not started, and the
 //! lane hands the piece back ([`RunCtx::hand_back`]) instead of starting one.
 
-use rigger_domain::questions;
+use rigger_domain::questions::{self, STATUS_LANDING_OVER, STATUS_LANDING_START};
 
 use super::*;
+
+/// What a [`STATUS_LANDING_OVER`] mark says blocked the landing: the evidence its attempt is
+/// charged with. A mark with neither this nor [`LANDING_REFUSED`] is of a landing that stopped for
+/// a claim.
+const LANDING_BLOCKED: &str = "blocked";
+
+/// What a [`STATUS_LANDING_OVER`] mark says git answered when it refused the landing.
+const LANDING_REFUSED: &str = "refused";
 
 /// What the single lane starts on a piece in one attempt, in order.
 #[derive(Clone, Copy)]
@@ -31,6 +39,16 @@ pub(super) enum Go {
     Past,
     /// Hand the piece back: a question holds it, and the log does not record the step's start.
     Back,
+}
+
+/// The turn `turn` of an agent resolving a conflict, once it is over: `Some` is the refusal of a
+/// record it made ([`EMIT_REFUSED_MARKER`]). Any other error means the turn is not over, or never
+/// began, and returns.
+pub(super) fn turn_over(turn: Result<(), Error>) -> Result<Option<Error>, Error> {
+    match turn {
+        Err(e) if carries_marker(&e, EMIT_REFUSED_MARKER) => Ok(Some(e)),
+        turn => turn.map(|()| None),
+    }
 }
 
 impl RunCtx<'_> {
@@ -84,12 +102,7 @@ impl RunCtx<'_> {
     /// Whether this run requested the turn of `unit`'s builder `role` at `attempt`, under any id an
     /// outage's rerun spawns it by ([`spawn::is_builder`]).
     fn turn_requested(&self, unit: &str, role: &str, attempt: u32) -> Result<bool, Error> {
-        let events = crate::run::read::read_current_run_typed(
-            self.deps.store,
-            STREAM,
-            &[crate::run::TYPE_RUN_STARTED, spawn::TYPE_SPAWN_REQUESTED],
-        )
-        .map_err(infra_fault)?;
+        let events = self.recorded(&[spawn::TYPE_SPAWN_REQUESTED])?;
         let first = spawn_id(unit, role, attempt);
         let of_the_turn = |id: &String| {
             spawn::is_builder(id)
@@ -97,6 +110,177 @@ impl RunCtx<'_> {
                 && spawn::attempt_of(id) == attempt
         };
         Ok(spawn::recorded_lenient(&events).keys().any(of_the_turn))
+    }
+
+    /// The events of `types` this run's log holds.
+    fn recorded(&self, types: &[&str]) -> Result<Vec<Event>, Error> {
+        let types = [&[crate::run::TYPE_RUN_STARTED], types].concat();
+        crate::run::read::read_current_run_typed(self.deps.store, STREAM, &types)
+            .map_err(infra_fault)
+    }
+
+    /// LAND A PIECE (spec 202): merge stage `st`'s approved unit at `attempt` through
+    /// [`Self::integrate_and_emit`], which stops a landing under way for a claim, and record its
+    /// start, and its end when it lands nothing, so that a claim made meanwhile is told the piece is
+    /// landing ([`questions::ClaimState::AwaitsLanding`]).
+    ///
+    /// The landing of a piece a question holds is not started, and one the log records as over is
+    /// not made again: its record answers. One that started before a question held the piece goes on
+    /// where a stopped run cut it off, unless it was then waiting for an agent resolving a conflict,
+    /// whose turn ends it ([`Self::end_with_the_resolver`]). A landing git refused for the unit's
+    /// own work is over too. Any other error leaves it under way, for the run to go on with.
+    pub(super) fn land(
+        &self,
+        wt: Option<&Worktree>,
+        st: &Stage,
+        attempt: u32,
+        approval: IntegrationApproval,
+    ) -> Result<Integration, Error> {
+        let unit = &st.name;
+        if let Some(over) = self.landing_over(unit, attempt)? {
+            return over;
+        }
+        if !(self.replayed_keys).contains(&checks_start_key(unit, STATUS_LANDING_START, attempt)) {
+            // An earlier rigger recorded no start of the landing it left under way, which may
+            // have moved the run branch, so it goes on.
+            if (self.integrate_attempted).contains(&conflict_regenerate_key(unit, attempt)) {
+                return self.integrate_and_emit(wt, st, attempt, approval);
+            }
+            if self.held(unit)? {
+                return Ok(Integration::stopped());
+            }
+        }
+        self.mark_landing(unit, STATUS_LANDING_START, attempt, json!({}))?;
+        // Read again behind the mark, so a claim recorded just before it stops the landing.
+        let landing = match self.held(unit)? {
+            true => self.end_with_the_resolver(wt, st, attempt),
+            false => self.integrate_and_emit(wt, st, attempt, approval),
+        };
+        let over = match &landing {
+            Ok(Integration { stopped: true, .. }) => json!({}),
+            Ok(Integration {
+                blocked: Some(evidence),
+                ..
+            }) => json!({ LANDING_BLOCKED: evidence }),
+            Err(e) if self.lane_error(unit, attempt, e) == LaneError::Refused => {
+                json!({ LANDING_REFUSED: refusal_text(e) })
+            }
+            _ => return landing,
+        };
+        self.mark_landing(unit, STATUS_LANDING_OVER, attempt, over)?;
+        landing
+    }
+
+    /// Record the mark `status` ([`STATUS_LANDING_START`] or [`STATUS_LANDING_OVER`]) of `unit`'s
+    /// landing at `attempt`, once, with what `said` adds to it.
+    fn mark_landing(
+        &self,
+        unit: &str,
+        status: &str,
+        attempt: u32,
+        mut said: Value,
+    ) -> Result<(), Error> {
+        said["id"] = json!(unit);
+        said["status"] = json!(status);
+        said["attempt"] = json!(attempt);
+        let key = checks_start_key(unit, status, attempt);
+        self.emit_keyed(&key, ledger::TYPE_UNIT_STATUS, said)
+    }
+
+    /// How `unit`'s landing at `attempt` ended when the log records that it landed nothing
+    /// ([`Self::land`]): blocked by its merged tree's checks or an unresolved conflict, refused by
+    /// git, or stopped for a claim. `None` while the log records no such end.
+    fn landing_over(
+        &self,
+        unit: &str,
+        attempt: u32,
+    ) -> Result<Option<Result<Integration, Error>>, Error> {
+        let key = checks_start_key(unit, STATUS_LANDING_OVER, attempt);
+        if !self.replayed_keys.contains(&key) {
+            return Ok(None);
+        }
+        let marks = self.recorded(&[ledger::TYPE_UNIT_STATUS])?;
+        let mark = |event: &&Event| event.meta.get(META_REPLAY_KEY) == Some(&key);
+        let said: Value = (marks.iter().find(mark))
+            .and_then(|event| event.decode())
+            .unwrap_or_default();
+        if let Some(refusal) = said[LANDING_REFUSED].as_str() {
+            return Ok(Some(Err(marked(CONTENT_REFUSAL_MARKER, refusal))));
+        }
+        let blocked: Option<Vec<String>> = serde_json::from_value(said[LANDING_BLOCKED].clone())?;
+        Ok(Some(Ok(Integration {
+            stopped: blocked.is_none(),
+            blocked,
+            ..Default::default()
+        })))
+    }
+
+    /// Whether a landing of `unit` at `attempt` that meets a conflict starts no agent for its round
+    /// `retry`: the unit is claimed ([`questions::claimed`]), and the log records no request of that
+    /// agent, whose turn would then be under way.
+    pub(super) fn starts_no_resolver(
+        &self,
+        unit: &str,
+        attempt: u32,
+        retry: u32,
+    ) -> Result<bool, Error> {
+        let log = crate::run::read::read_run(self.deps.store, STREAM).map_err(infra_fault)?;
+        let id = spawn_retry_id(unit, ROLE_IMPLEMENTER, attempt, retry);
+        Ok(questions::claimed(&questions::asked(&log), unit)
+            && spawn::recorded_request_lenient(&log, &id).is_none())
+    }
+
+    /// End the landing at `attempt` of a piece a question holds, on its tree `wt`: the turn of an
+    /// agent resolving a conflict in it that a stopped run cut off finishes first.
+    fn end_with_the_resolver(
+        &self,
+        wt: Option<&Worktree>,
+        st: &Stage,
+        attempt: u32,
+    ) -> Result<Integration, Error> {
+        let Some(wt) = wt else {
+            return Ok(Integration::stopped());
+        };
+        let log = self.recorded(&[spawn::TYPE_SPAWN_REQUESTED, spawn::TYPE_SPAWN_RESULT])?;
+        let ended = |id: &str| spawn::ended_by(&log, id).map(|result| result.is_some());
+        for (id, request) in spawn::recorded_lenient(&log) {
+            let resolves = spawn::unit_of(&id) == Some(&st.name)
+                && spawn::attempt_of(&id) == attempt
+                && spawn::resolves_conflict(&id);
+            if resolves && !ended(&id)? {
+                git_step(wt.ensure_present())?;
+                turn_over(self.spawn_conflict_resolution_implementer(
+                    st,
+                    wt,
+                    attempt,
+                    spawn::retry_of(&id),
+                    &request.blast_radius,
+                    &RefusedRecord::default(),
+                ))?;
+            }
+        }
+        self.stop_landing(wt, &st.name, attempt)
+    }
+
+    /// Stop `unit`'s landing at `attempt` for a claim on it, once an agent resolved a conflict in
+    /// its tree `wt`: a regeneration that resolution still owes is made on top of the merge it
+    /// concludes, so the unit's branch holds the whole of it. What an agent left unfinished, which
+    /// git refuses to commit, stays in the tree, for the hand-back to keep aside.
+    pub(super) fn stop_landing(
+        &self,
+        wt: &Worktree,
+        unit: &str,
+        attempt: u32,
+    ) -> Result<Integration, Error> {
+        git_step(wt.ensure_present())?;
+        if !self.regenerate_pending_for(unit, attempt).is_empty() {
+            match checkpoint_attempt(Some(wt), unit, attempt) {
+                Err(e) if refused_unit_work(&e) => return Ok(Integration::stopped()),
+                concluded => concluded?,
+            }
+            self.catch_up_owed_regeneration(wt, unit, attempt)?;
+        }
+        Ok(Integration::stopped())
     }
 
     /// Record that the run of checks `status` names ([`STATUS_CHECKS_START`] or

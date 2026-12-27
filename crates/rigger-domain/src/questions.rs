@@ -557,6 +557,16 @@ pub fn holding(asked: &[Asked], piece: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether a claim of `asked` holds the piece `piece`, or will unless the landing it was made during
+/// lands the piece ([`ClaimState::AwaitsLanding`]): that landing starts no agent.
+pub fn claimed(asked: &[Asked], piece: &str) -> bool {
+    let claims = |claim: &Claim| {
+        matches!(claim.state, ClaimState::Holds | ClaimState::AwaitsLanding)
+            && claim.piece.as_deref() == Some(piece)
+    };
+    (asked.iter()).any(|question| question.claims.iter().any(claims))
+}
+
 /// Each piece of `read`'s current run that is handed back ([`Status::Escalated`]) while a claim
 /// holds it ([`holding`]), with what it waits on. `read` is any read holding every `DecisionMade`
 /// and the current run's events, as [`read_log`]'s and [`crate::run::read::read_run`]'s do; the
