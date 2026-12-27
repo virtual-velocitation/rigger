@@ -44,11 +44,11 @@ impl RunCtx<'_> {
 
     /// HAND A HELD GROUP BACK (spec 202): stage `st`'s unit, which `group` builds, stops for the
     /// questions that hold it with a lane still in the running, as [`Self::hand_back`] stops a
-    /// single lane: those that built nothing to judge ([`LostLanes::unjudged`]) and `candidates` from
-    /// the one at `judged` on, which it stops at. Each lane's work is kept first
-    /// ([`Self::keep_lanes`]), and the trees go once the hand-back is recorded, so a run cut off
-    /// before it meets each lane as it stood. No attempt is charged, a group being charged only when
-    /// no lane wins. Returns `false`: nothing landed.
+    /// single lane. Still in the running, and named so, are the lanes that built nothing to judge
+    /// ([`LostLanes::unjudged`]) and `candidates` from the one at `judged` on, which it stops at.
+    /// Each lane's work is kept first ([`Self::keep_lanes`]), and the trees go once the hand-back is
+    /// recorded, so a run cut off before it meets each lane as it stood. No attempt is charged, a
+    /// group being charged only when no lane is left. Returns `false`: nothing landed.
     pub(super) fn hand_back_group(
         &self,
         st: &Stage,
