@@ -173,7 +173,7 @@ impl RunCtx<'_> {
             format!("speculation winner {attempt} implemented by {}", st.agent),
         );
         self.emit_keyed_meta(
-            &format!("{}/green#{attempt}", st.name),
+            &green_key(&st.name, attempt),
             ledger::TYPE_UNIT_STATUS,
             json!({"id": st.name, "status": "green", "evidence": green}),
             &[

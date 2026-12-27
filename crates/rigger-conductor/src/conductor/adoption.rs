@@ -408,8 +408,9 @@ impl RunCtx<'_> {
     /// recorded status proves how far it got CONTINUES from that phase instead of
     /// restarting from implement:
     /// - last status `reviewed` (the adjudicator approved, only the merge was
-    ///   interrupted), or last status `green`/`verified` on a stage carrying no review whose
-    ///   log records an integrate attempt at the unit's current attempt
+    ///   interrupted), or last status `green`/`verified` where the log records, at the unit's
+    ///   current attempt, the start of the checks only an approve leads to
+    ///   ([`STATUS_DOOR_CHECKS_START`]), or on a stage carrying no review an integrate attempt
     ///   ([`RunCtx::integrate_attempted`]: its gates passed, its empty panel approved
     ///   trivially, and only the merge was interrupted) -> [`ResumePhase::Reviewed`]: skip
     ///   implement AND review, integrate.
@@ -446,9 +447,19 @@ impl RunCtx<'_> {
         let integrating = self
             .integrate_attempted
             .contains(&conflict_regenerate_key(&st.name, attempts));
+        let at_the_door = self.replayed_keys.contains(&checks_start_key(
+            &st.name,
+            STATUS_DOOR_CHECKS_START,
+            attempts,
+        ));
         let phase = match prior {
             // Approved last window; only the merge was interrupted -> integrate.
             ledger::Status::Reviewed => ResumePhase::Reviewed,
+            // A review that renders no verdict records no `reviewed` either: the checks its
+            // approve led to having started is the log's proof of it, so no reviewer runs again.
+            ledger::Status::Green | ledger::Status::Verified if at_the_door => {
+                ResumePhase::Reviewed
+            }
             // A stage carrying no review approves trivially and records no `reviewed`, so
             // its last status stays `verified` through the merge: an integrate attempt at
             // this attempt is its approval reaching the merge -> integrate, never back

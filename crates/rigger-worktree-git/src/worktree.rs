@@ -839,22 +839,21 @@ impl Worktree {
     }
 
     /// Keep the tree as it stands on its kept ref ([`kept_ref`]), off the unit's branch, with no
-    /// hook and no guard, for the attempt that spent the unit's retry bound with work outside a
-    /// commit (work git refused a step on, a plan its planner left uncommitted): the escalation
-    /// removes the tree, and this commit is where its work is kept. It takes every path
-    /// `git add -A` would stage, through an index of its own in the tree's git directory (the
-    /// tree's own index is left as it is, a lock on it included, and a lock a cut-off keep left on
-    /// its own is cleared first), on one commit whose one parent is the tree's HEAD. The unit's
-    /// branch never moves, wherever HEAD stands: content git refused never enters the branch's
-    /// history, and a merge in progress is no parent, so git still meets its conflict when the
-    /// branch is checked out again. A clean tree whose HEAD the branch's tip is not is kept as
+    /// hook and no guard, for a unit that escalates with work outside a commit (work git refused a
+    /// step on, a plan its planner left uncommitted), its retry bound spent or a question holding
+    /// it: the escalation removes the tree, and this commit is where its work is kept. It takes
+    /// every path `git add -A` would stage, through an index of its own in the tree's git directory
+    /// (the tree's own index is left as it is, a lock on it included, and a lock a cut-off keep
+    /// left on its own is cleared first), on one commit whose one parent is the tree's HEAD. The
+    /// unit's branch never moves, wherever HEAD stands: content git refused never enters the
+    /// branch's history, and a merge in progress is no parent, so git still meets its conflict when
+    /// the branch is checked out again. A clean tree whose HEAD the branch's tip is not is kept as
     /// HEAD itself; a clean tree at the tip keeps nothing (`None`). A kept ref already holding a
-    /// keep of this tree on this HEAD answers that commit, so a keep repeated after a cut-off
-    /// drive makes no second copy. A kept ref holding another commit is set aside first
-    /// ([`set_kept_aside`]), so no kept tree is lost; while a worktree has it checked out, the
-    /// keep lands under its own [`orphaned_ref`] instead and the checked-out ref is left as it
-    /// stands. Every failure names the step, the branch and the ref on its first line, the same
-    /// each time.
+    /// keep of this tree on this HEAD answers that commit, so a keep repeated after a cut-off drive
+    /// makes no second copy. A kept ref holding another commit is set aside first
+    /// ([`set_kept_aside`]), so no kept tree is lost; while a worktree has it checked out, the keep
+    /// lands under its own [`orphaned_ref`] instead and the checked-out ref is left as it stands.
+    /// Every failure names the step, the branch and the ref on its first line, the same each time.
     pub fn keep_tree_aside(&self, message: &str) -> Result<Option<Kept>, Error> {
         self.keep_aside(message, false)
     }

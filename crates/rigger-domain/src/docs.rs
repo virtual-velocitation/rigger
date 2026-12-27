@@ -1427,10 +1427,11 @@ fn render_handle_an_escalation_skill(ctx: &DocsContext) -> String {
             "A unit that reads `handed back for question <ids> (left: <ids>)` did not give up: a \
              claim that a question holds it stands, so once what was under way on it finished \
              nothing more was started on it and nothing of it landed. Its work is kept on its \
-             durable branch, and the claim charged it no attempt. It waits on those questions, \
-             the `left` list naming each with no answer yet (`rigger owed` shows them), and what \
-             needs it waits with it while every other unit goes on. `rigger resume-unit` refuses \
-             it, naming the questions left, and grants nothing. What \
+             durable branch, a tree git refused to commit on its kept ref \
+             (`rigger/kept/<unit-id>`) instead, and the claim charged it no attempt. It waits on \
+             those questions, the `left` list naming each with no answer yet (`rigger owed` shows \
+             them), and what needs it waits with it while every other unit goes on. `rigger \
+             resume-unit` refuses it, naming the questions left, and grants nothing. What \
              follows is for a unit that gave up at its bound.\n",
             &format!(
                 "An escalated unit gave up at its remediation bound - its stage's or fan-out \

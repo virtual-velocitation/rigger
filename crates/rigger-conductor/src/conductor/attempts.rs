@@ -63,8 +63,8 @@ impl RunCtx<'_> {
 
     /// The trees kept for `unit` that the run's log recorded before this process
     /// ([`ledger::Unit::keeps`]), which its landing removes ([`worktree::reap_keeps`]). A keep
-    /// at the retry bound is made only by an attempt that escalates its unit, so the log holds
-    /// every such keep of a unit this process lands.
+    /// at the retry bound, or of a unit a question holds, is made only where its unit escalates,
+    /// so the log holds every such keep of a unit this process lands.
     pub(super) fn recorded_keeps(&self, unit: &str) -> &[ledger::Kept] {
         self.prior_keeps.get(unit).map_or(&[], Vec::as_slice)
     }
@@ -116,6 +116,34 @@ impl RunCtx<'_> {
     /// the next attempt, or escalation once its retry bound ([`Self::max_retries_for`]) is spent.
     pub(super) fn remediation(&self, st: &Stage, attempts: u32) -> safety::Remediation {
         safety::remediate(attempts, self.max_retries_for(&st.name, st))
+    }
+
+    /// CHARGE THE FAILURE OF A RESUMED APPROVE: stage `st`'s unit, approved in a prior window at
+    /// `attempts` attempts already failed, failed past its approve on `gate_evidence` of `cause`
+    /// (its door's checks, or the re-gate of its merge). It is the unit's failed attempt, charged
+    /// through its remediation, so the unit re-enters its lifecycle next step - or escalates on the
+    /// attempt that spends its bound - rather than wedging on a resumed merge it can never safely
+    /// land; a unit a question holds is handed back for it instead ([`Self::hand_back`]). Its
+    /// evidence rides along (gap 61), so the later process that re-enters the unit prompts it from
+    /// the log. Returns `false`: nothing landed.
+    pub(super) fn charge_resumed_approve(
+        &self,
+        st: &Stage,
+        wt: Option<&Worktree>,
+        attempts: u32,
+        gate_evidence: Vec<String>,
+        cause: &str,
+    ) -> Result<bool, Error> {
+        let failure = PriorFailure {
+            gate_evidence,
+            ..Default::default()
+        };
+        let run_at = RunAtMap::default();
+        let rem = self.charge_failed_attempt(st, wt, attempts, &failure, cause, run_at)?;
+        if rem.decision != safety::Decision::Escalate && self.held(&st.name)? {
+            return self.hand_back(st, wt, rem.attempts);
+        }
+        Ok(false)
     }
 
     /// THE UNIT'S REMEDIATION CHARGE: unit `st`, `attempts` attempts already failed, failed
@@ -198,15 +226,16 @@ impl RunCtx<'_> {
     /// ([`Self::charge_failed_attempt`], cause [`CAUSE_GIT_REFUSED`]): git's message is the
     /// failure's refusal, so the next attempt's prompt carries it on its own line, and the
     /// REQUIRED list the attempt owed stays owed, as a red gate leaves it. Unless the bound is
-    /// spent, the drive ends on the refusal marked with [`UNIT_RETRY_MARKER`], its first line
-    /// naming the attempt, so the run is held for the orchestrator and its release launches the
-    /// next attempt, in the tree the caller keeps for it with the work it held at the refusal.
-    /// The attempt that spends the bound has no next attempt to continue that tree: its work
-    /// is kept first on the unit's kept ref, off its branch ([`Self::kept_at_the_bound`]), where
-    /// the escalation hands the unit to a person, its lesson naming the commit (a unit a question
-    /// holds records no lesson, its attempt's record naming the commit alone), and the unit
-    /// escalates (`Ok(false)`, no hold), the caller removing the tree as it removes any
-    /// escalated unit's.
+    /// spent or a question holds the unit, the drive ends on the refusal marked with
+    /// [`UNIT_RETRY_MARKER`], its first line naming the attempt, so the run is held for the
+    /// orchestrator and its release launches the next attempt, in the tree the caller keeps for it
+    /// with the work it held at the refusal. The attempt that spends the bound, and one of a unit a
+    /// question holds, has no next attempt to continue that tree: its work is kept first on the
+    /// unit's kept ref, off its branch ([`Self::kept_at_the_bound`]), and the unit escalates
+    /// (`Ok(false)`, no hold), the caller removing the tree as it removes any escalated unit's. At
+    /// the bound the escalation hands the unit to a person, its lesson naming the commit; a unit a
+    /// question holds is handed back for it (spec 202) and records no lesson, its attempt's record
+    /// naming the commit alone.
     pub(super) fn charge_refused_work(
         &self,
         st: &Stage,
@@ -215,10 +244,13 @@ impl RunCtx<'_> {
         e: &Error,
     ) -> Result<bool, Error> {
         let refusal = refusal_text(e);
+        // Read once: a claim made between two reads would let the escalation remove a tree nothing
+        // kept.
+        let held = self.held(&st.name)?;
         let failure = PriorFailure {
             refusal: refusal.clone(),
             required: open.required.clone(),
-            kept: self.kept_at_the_bound(st, wt, open.attempts, "which git refused")?,
+            kept: self.kept_at_the_bound(st, wt, open.attempts, held, "which git refused")?,
             ..Default::default()
         };
         let rem = self.charge_failed_attempt(
@@ -232,6 +264,10 @@ impl RunCtx<'_> {
         if rem.decision == safety::Decision::Escalate {
             return Ok(false);
         }
+        if held {
+            self.emit(ledger::TYPE_UNIT_ESCALATED, json!({"id": st.name}))?;
+            return Ok(false);
+        }
         Err(marked(
             UNIT_RETRY_MARKER,
             format!(
@@ -241,25 +277,28 @@ impl RunCtx<'_> {
         ))
     }
 
-    /// THE ESCALATING ATTEMPT'S TREE: unit `st`'s attempt, `attempts` attempts already failed,
-    /// failed with work its tree holds outside a commit, `what` saying whose (work git refused a
-    /// step on, a plan its planner left uncommitted). When that attempt spends the unit's retry
-    /// bound, no next attempt continues the tree and the escalation removes it, so its work is
-    /// kept first on the unit's kept ref ([`Worktree::keep_tree_aside`]), exactly as the attempt
-    /// left it, the unit's branch left at its last guarded tip so nothing git refused enters the
-    /// history a later attempt builds on or lands. Returns where, for the escalation lesson and
-    /// the attempt's record ([`PriorFailure::kept`]); empty when the attempt does not spend the
-    /// bound, the unit has no tree, or the tree holds nothing its branch lacks. A keep git cannot
+    /// THE ESCALATING ATTEMPT'S TREE: unit `st`'s attempt, `attempts` attempts already failed, ends
+    /// with work its tree holds outside a commit, `what` saying whose (work git refused a step on,
+    /// a plan its planner left uncommitted). When that attempt spends the unit's retry bound, or a
+    /// question holds the unit (`held`), no next attempt continues the tree and the escalation
+    /// removes it, so its work is kept first on the unit's kept ref
+    /// ([`Worktree::keep_tree_aside`]), exactly as the attempt left it, the unit's branch left at
+    /// its last guarded tip so nothing git refused enters the history a later attempt builds on or
+    /// lands. Returns where, for the escalation lesson and the attempt's record
+    /// ([`PriorFailure::kept`]), or the hand-back's ([`Self::hand_back`]); empty when neither
+    /// holds, the unit has no tree, or the tree holds nothing its branch lacks. A keep git cannot
     /// make ends the drive on that fault, uncharged, the tree kept.
     pub(super) fn kept_at_the_bound(
         &self,
         st: &Stage,
         wt: Option<&Worktree>,
         attempts: u32,
+        held: bool,
         what: &str,
     ) -> Result<Vec<ledger::Kept>, Error> {
         let next = self.remediation(st, attempts);
-        let (safety::Decision::Escalate, Some(w)) = (next.decision, wt) else {
+        let escalates = held || next.decision == safety::Decision::Escalate;
+        let (true, Some(w)) = (escalates, wt) else {
             return Ok(Vec::new());
         };
         let kept = git_step(w.keep_tree_aside(&format!(

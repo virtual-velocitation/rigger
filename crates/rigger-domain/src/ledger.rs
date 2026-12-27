@@ -138,8 +138,9 @@ pub struct Unit {
     /// leaves it - so it is read through [`Unit::spec_defect_reason`], which holds it only while
     /// the unit stays escalated.
     pub escalation_reason: String,
-    /// Every tree kept aside for this unit ([`Kept`]), as each `UnitFailed` recorded it,
-    /// accumulated across failures in the order recorded, a repeat recorded once: unlike the
+    /// Every tree kept aside for this unit ([`Kept`]), as each `UnitFailed` recorded it, or the
+    /// `UnitEscalated` of a unit handed back with a tree git refused that no attempt was charged
+    /// for, accumulated in the order recorded, a repeat recorded once: unlike the
     /// failure's other specifics, a later failure never overwrites it, so the unit's integration
     /// removes every keep the unit made, one since set aside included, by its commit. Empty on a
     /// unit that kept nothing, and on a record that predates the field (serde-defaulted).
@@ -153,6 +154,15 @@ pub struct Unit {
 }
 
 impl Unit {
+    /// Fold the trees one record kept aside onto [`Self::keeps`], a repeat once.
+    fn keep(&mut self, kept: Vec<Kept>) {
+        for kept in kept {
+            if !self.keeps.contains(&kept) {
+                self.keeps.push(kept);
+            }
+        }
+    }
+
     /// The spec-defect stop this unit carries (spec 112, criterion 5): its escalation's reason
     /// while the unit stays escalated and the reason is non-empty, else `None` - the one fact
     /// the step's halt and every needs-you surface derive a stop from.
@@ -178,8 +188,9 @@ pub struct RequiredItem {
 
 /// A tree rigger kept aside for a unit, off its branch: the ref that held it when it was kept,
 /// short form (`rigger/kept/<unit>`, or `rigger/orphaned/<unit>-<12-char sha>` when a worktree had
-/// the kept ref checked out), and the commit. Carried on `UnitFailed` ([`Unit::keeps`]), so the
-/// unit's integration removes exactly the keeps it made, identified by their commits.
+/// the kept ref checked out), and the commit. Carried on `UnitFailed` and `UnitEscalated`
+/// ([`Unit::keeps`]), so the unit's integration removes exactly the keeps it made, identified by
+/// their commits.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Kept {
@@ -793,6 +804,10 @@ struct UnitEscalated {
     /// other escalation, and on a record that predates it.
     #[serde(default)]
     reason: String,
+    /// The trees kept aside for the unit on this escalation ([`Unit::keeps`]), absent on an
+    /// escalation that kept none, and on a record that predates it.
+    #[serde(default)]
+    kept: Vec<Kept>,
 }
 #[derive(Deserialize)]
 struct UnitResumed {
@@ -926,11 +941,7 @@ impl RunState {
                 u.refusal = p.refusal;
                 u.review_reason = p.review_reason;
                 u.required = p.required;
-                for kept in p.kept {
-                    if !u.keeps.contains(&kept) {
-                        u.keeps.push(kept);
-                    }
-                }
+                u.keep(p.kept);
                 u.run_at.lay_over(p.run_at);
             }
             TYPE_UNIT_ESCALATED => {
@@ -938,6 +949,7 @@ impl RunState {
                 let u = self.unit(&p.id);
                 u.status = Status::Escalated;
                 u.escalation_reason = p.reason;
+                u.keep(p.kept);
                 // Spec 88, criterion 3: a fresh escalation retires any earlier grant's
                 // display banner - "a second escalation after the grant is final
                 // again until the next resume". `resume_bound` is left alone: it is

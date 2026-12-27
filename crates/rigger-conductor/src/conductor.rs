@@ -321,6 +321,18 @@ const STATUS_REVIEW_TIER: &str = "review-tier";
 /// ignore it - the mark exists purely as log-derived ground truth for this one read.
 const STATUS_REVIEW_ROUND_START: &str = "review-round-start";
 
+/// The `UnitStatus.status` token of the mark the single lane records before the first gate of an
+/// attempt's checks, those its review waits for ([`RunCtx::mark_checks_started`]), so a run that
+/// stopped before any of them gave a verdict tells they were under way
+/// ([`RunCtx::attempt_gates_started`]). Like [`STATUS_REVIEW_ROUND_START`] it is deliberately NOT
+/// a [`ledger::Status`] variant, so the ledger and metrics folds ignore it.
+const STATUS_CHECKS_START: &str = "checks-start";
+
+/// [`STATUS_CHECKS_START`]'s twin for the checks an attempt's approve leads to, before its landing
+/// ([`RunCtx::run_door_checks`]). It is also the log's record that the attempt's review is over,
+/// approved, where the review renders no verdict.
+const STATUS_DOOR_CHECKS_START: &str = "door-checks-start";
+
 /// The `UnitStatus` token of a SPAWN SESSION mark: spawn [`META_SPAWN`] of the unit, at the
 /// mark's `attempt` and in its `dir`, ran as the Claude Code session [`META_SESSION_ID`] names (continuing
 /// [`META_RESUMED_FROM`] when it was resumed). A later attempt or review round of the same
@@ -360,6 +372,18 @@ fn review_round_start_key(unit: &str, attempt: u32) -> String {
     format!("{unit}/review-round-start#{attempt}")
 }
 
+/// The replay key of the mark `status` ([`STATUS_CHECKS_START`] or [`STATUS_DOOR_CHECKS_START`])
+/// that `unit`'s checks started at `attempt`.
+fn checks_start_key(unit: &str, status: &str, attempt: u32) -> String {
+    format!("{unit}/{status}#{attempt}")
+}
+
+/// The replay key of the `green` status `unit`'s builder handing its work over at `attempt`
+/// records (a speculation winner's at its lane).
+fn green_key(unit: &str, attempt: u32) -> String {
+    format!("{unit}/green#{attempt}")
+}
+
 /// The replay key of the `reviewed` status an approve records for `unit` at `attempt` (a
 /// speculation winner's at its lane, a review gate's at its own attempt).
 fn reviewed_key(unit: &str, attempt: u32) -> String {
@@ -388,8 +412,9 @@ fn failed_key(unit: &str, attempt: u32) -> String {
 }
 
 /// The replay key of the `verified` status `unit` records once its gates at `attempt` pass (a
-/// speculation winner's at its lane), which [`RunCtx::attempt_gates_started`] reads back for an
-/// attempt whose gate selection ran no gate.
+/// speculation winner's at its lane): the end of the attempt's checks ([`RunCtx::go`]), and, for
+/// an attempt whose gate selection ran no gate and whose driver recorded no start of its checks,
+/// the proof that they started ([`RunCtx::attempt_gates_started`]).
 fn verified_key(unit: &str, attempt: u32) -> String {
     format!("{unit}/verified#{attempt}")
 }
@@ -2310,11 +2335,12 @@ struct PriorFailure {
     /// 89, criterion 1: A HALT NEVER DISCARDS A TREE). Empty except on the one re-entry
     /// that found the freshly adopted worktree genuinely dirty.
     halted_commit: String,
-    /// Where the tree of the attempt that spent the unit's retry bound with work outside a
-    /// commit is kept ([`RunCtx::kept_at_the_bound`]): work git refused a step on
-    /// ([`RunCtx::charge_refused_work`]) or a plan its planner left uncommitted. The escalation
-    /// lesson names each, and the attempt's `UnitFailed` records each ([`ledger::Unit::keeps`]),
-    /// so the unit's integration removes it by its commit; no prompt carries it.
+    /// Where the tree of the attempt that escalates the unit, its retry bound spent or a question
+    /// holding it, with work outside a commit is kept ([`RunCtx::kept_at_the_bound`]): work git
+    /// refused a step on ([`RunCtx::charge_refused_work`]) or a plan its planner left uncommitted.
+    /// The escalation lesson, where one is recorded, names each, and the attempt's `UnitFailed`
+    /// records each ([`ledger::Unit::keeps`]), so the unit's integration removes it by its commit;
+    /// no prompt carries it.
     kept: Vec<ledger::Kept>,
 }
 
@@ -2513,11 +2539,11 @@ enum ResumePhase {
     Implemented,
     /// The unit was APPROVED in a prior window and its branch carries committed work,
     /// but the merge was interrupted (no UnitIntegrated): its adjudicator approved (last
-    /// status `reviewed`), or its stage carries no review and its log records an
-    /// integrate attempt at its current attempt (last status `green`/`verified`, since
-    /// an empty panel's trivial approve records no `reviewed`). SKIP both implement and
-    /// review and go straight to integrate - the work was approved, only the merge did
-    /// not land.
+    /// status `reviewed`), or, its last status `green`/`verified` since a review that
+    /// renders no verdict records no `reviewed`, its log records at its current attempt the
+    /// start of the checks its approve leads to ([`STATUS_DOOR_CHECKS_START`]) or, on a stage
+    /// carrying no review, an integrate attempt. SKIP both implement and review and go
+    /// straight to integrate - the work was approved, only the merge did not land.
     Reviewed,
 }
 
@@ -5199,13 +5225,23 @@ impl RunCtx<'_> {
             _ => String::new(),
         };
         // Resume-continuity, Reviewed phase: the unit was APPROVED in a prior window (its
-        // adjudicator's `reviewed`, or the trivial approve of a stage carrying no review whose
-        // log records an integrate attempt) and its branch carries the committed, approved
+        // adjudicator's `reviewed`, or, of a review that renders no verdict, the recorded start of
+        // what its approve leads to) and its branch carries the committed, approved
         // code - only the merge was interrupted. Skip BOTH implement and review and integrate
         // the existing work directly. No implementer, no lenses/adversary/adjudicator spawn:
         // the approval is settled, re-reviewing would re-litigate it and re-spend its spawns.
         // A `none`-on_pass unit (verified-but-never-merged by design) still does not merge.
         if phase == ResumePhase::Reviewed {
+            let attempts = self.prior_attempts.get(&st.name).copied().unwrap_or(0);
+            open.attempts = attempts;
+            // An approved piece a question holds starts nothing more (spec 202), whatever its
+            // `on_pass`: only the checks its approve led to finish, when the log records them as
+            // started. A landing the log records as started is the landing's own to stop.
+            let landing =
+                (self.integrate_attempted).contains(&conflict_regenerate_key(&st.name, attempts));
+            if !landing && self.go(&st.name, attempts, Step::Door)? == Go::Back {
+                return self.hand_back(st, wt, attempts);
+            }
             if !integrates(st) {
                 return Ok(false);
             }
@@ -5213,64 +5249,24 @@ impl RunCtx<'_> {
             // prior window approved the unit after its blast-radius-narrowed inner loop, but
             // may have crashed BEFORE the integrate-time exhaustive suite ran.
             // So re-assert the FULL library here before merging - "done" is measured against the
-            // exhaustive suite, never the narrowed subset (R6). Cheap: every gate the prior
-            // window already ran replays its recorded verdict; only gates it skipped run now.
-            let attempts = self.prior_attempts.get(&st.name).copied().unwrap_or(0);
-            open.attempts = attempts;
-            // An all-infra red is an outage, not the approved code (F3): the suite reruns
-            // uncharged under the next retry ordinal until the taxonomy's infra limit halts
-            // the step.
+            // exhaustive suite, never the narrowed subset (R6).
             let mut infra = InfraRetries::recorded(&events, &st.name, attempts);
-            let full = loop {
-                let full =
-                    self.run_gates_at(st, dir, attempts, infra.ordinal, GateSelection::Exhaustive)?;
-                if full.pass || !full.infra {
-                    break full;
-                }
-                infra = self.retry_infra_failure(
-                    &st.name,
-                    attempts,
-                    infra,
-                    &full.cause(),
-                    &full.evidence.join(" | "),
-                    None,
-                )?;
-            };
+            let full = self.run_door_checks(st, dir, attempts, &mut infra)?;
             if !full.pass {
                 // The exhaustive suite is red on a resumed approve (a skipped gate fails):
-                // do NOT integrate a failing tree. It is the unit's failed attempt, charged
-                // through its remediation, so the unit re-enters its lifecycle next step - or
-                // escalates on the attempt that spends its bound - rather than wedging forever
-                // on a resumed merge it can never safely land. spec 69, criterion 3: the
-                // failure is a plain gate failure - name the gate. Its evidence rides along
-                // (gap 61), so the later process that re-enters the unit prompts it from the log.
+                // do NOT integrate a failing tree. spec 69, criterion 3: the failure is a plain
+                // gate failure - name the gate.
                 let cause = full.cause();
-                let failure = PriorFailure {
-                    gate_evidence: full.evidence,
-                    ..Default::default()
-                };
-                self.charge_failed_attempt(
-                    st,
-                    wt,
-                    attempts,
-                    &failure,
-                    &cause,
-                    RunAtMap::default(),
-                )?;
-                return Ok(false);
+                return self.charge_resumed_approve(st, wt, attempts, full.evidence, &cause);
             }
-            // A question that came to hold the piece once its approve was read waits here, its
-            // checks above finished: the landing is not started (spec 202). One the log records
-            // as started is the landing's own to stop.
-            let landing =
-                (self.integrate_attempted).contains(&conflict_regenerate_key(&st.name, attempts));
+            // Its checks finished, the landing of a piece a question holds is not started.
             if !landing && self.held(&st.name)? {
                 return self.hand_back(st, wt, attempts);
             }
             // The prior window approved the unit: a `reviewed` is emitted ONLY on an explicit
-            // adjudicator approve (`review_unit` / the fan-out review stage), and a stage
-            // carrying no review records an integrate attempt only past its passed gates and
-            // its empty panel's trivial approve - so this resumed merge carries a real
+            // adjudicator approve (`review_unit` / the fan-out review stage), and a review that
+            // renders no verdict records the start of its door's checks, or an integrate attempt,
+            // only past its passed gates and its approve - so this resumed merge carries a real
             // approval.
             let integration = self.integrate_under_infra_retry(
                 wt,
@@ -5283,26 +5279,11 @@ impl RunCtx<'_> {
                 // spec 12, unit 5: the MERGED tree failed the post-merge re-gate on a RESUMED
                 // merge (a batch-mate integrated onto the run branch since this unit was
                 // approved, and the two auto-merged into a broken tree). The merge was rolled
-                // back; it is the unit's failed attempt, charged through its remediation, so
-                // the unit re-enters its lifecycle next step and re-implements against the
-                // changed world - or escalates on the attempt that spends its bound - rather
-                // than wedging on a resumed merge it can never safely land. spec 69, criterion
-                // 3: a resumed merge whose post-merge re-gate went red is a merge conflict, not
-                // a plain gate failure. The merge-break evidence rides along (gap 61), so the
-                // later process that re-enters the unit prompts it from the log.
-                let failure = PriorFailure {
-                    gate_evidence: evidence,
-                    ..Default::default()
-                };
-                self.charge_failed_attempt(
-                    st,
-                    wt,
-                    attempts,
-                    &failure,
-                    CAUSE_INTEGRATE_CONFLICT,
-                    RunAtMap::default(),
-                )?;
-                return Ok(false);
+                // back, and the unit's next attempt re-implements against the changed world.
+                // spec 69, criterion 3: a resumed merge whose post-merge re-gate went red is a
+                // merge conflict, not a plain gate failure.
+                let cause = CAUSE_INTEGRATE_CONFLICT;
+                return self.charge_resumed_approve(st, wt, attempts, evidence, cause);
             }
             self.emit(
                 ledger::TYPE_UNIT_INTEGRATED,
@@ -5398,6 +5379,15 @@ impl RunCtx<'_> {
                 ..PriorFailure::default()
             };
             open.required = next.required.clone();
+            // The next builder of a piece a question holds is not started (spec 202), and one whose
+            // turn the log records as over is not started again.
+            if !skip_implement && !st.agent.is_empty() {
+                match self.go(&st.name, attempts, Step::Builder)? {
+                    Go::On => {}
+                    Go::Past => skip_implement = true,
+                    Go::Back => return self.hand_back(st, wt, attempts),
+                }
+            }
             if skip_implement {
                 // Reuse the prior window's committed implementation: re-record the
                 // `green` status (the ledger reflects the reused diff) without
@@ -5412,7 +5402,7 @@ impl RunCtx<'_> {
                     ),
                 );
                 self.emit_keyed_meta(
-                    &format!("{}/green#{attempts}", st.name),
+                    &green_key(&st.name, attempts),
                     ledger::TYPE_UNIT_STATUS,
                     json!({"id": st.name, "status": "green", "evidence": green}),
                     &[(META_MODEL_ALIAS, &impl_alias)],
@@ -5420,13 +5410,6 @@ impl RunCtx<'_> {
                 // Subsequent iterations (after a review reject) re-implement normally.
                 skip_implement = false;
             } else if !st.agent.is_empty() {
-                // A held piece's next builder is not started (spec 202). One whose attempt's
-                // first spawn the log records is under way, its infra reruns included.
-                let first =
-                    spawn_retry_id(&st.name, ROLE_IMPLEMENTER, attempts, implementer_retry(0));
-                if self.held(&st.name)? && !self.requested(&first)? {
-                    return self.hand_back(st, wt, attempts);
-                }
                 let agent_def = self.stage_agent(st, "agent", &st.agent, attempts)?;
                 // An infra rerun (F3) spawns under its retry ordinal's id, so a crashed or
                 // halted run's recorded result is never replayed as this run's.
@@ -5608,7 +5591,7 @@ impl RunCtx<'_> {
                         // Stamped with the requested alias AND the resolved id the spawn
                         // started on (spec 05 line 52).
                         self.emit_keyed_meta(
-                            &format!("{}/green#{attempts}", st.name),
+                            &green_key(&st.name, attempts),
                             ledger::TYPE_UNIT_STATUS,
                             json!({"id": st.name, "status": "green", "evidence": green}),
                             &[
@@ -5674,11 +5657,8 @@ impl RunCtx<'_> {
                 && !is_producer(st)
                 && !self.attempt_gates_started(&st.name, attempts)
             {
-                // Nor the agent that would next write a held piece's tests, unless the log
-                // records its attempt's first spawn (spec 202).
-                let first = *review_retry_window(0).start();
-                let first = spawn_retry_id(&st.name, ROLE_SDET_AUTHOR, attempts, first);
-                if self.held(&st.name)? && !self.requested(&first)? {
+                // Nor is the agent that would next write a held piece's tests started (spec 202).
+                if self.go(&st.name, attempts, Step::Author)? == Go::Back {
                     return self.hand_back(st, wt, attempts);
                 }
                 let seam = self.spawn_sdet_author(st, wt, dir, attempts, infra.ordinal, &prior);
@@ -5780,6 +5760,7 @@ impl RunCtx<'_> {
                                 st,
                                 wt,
                                 attempts,
+                                false,
                                 "whose plan was left outside a commit",
                             )?;
                         }
@@ -5813,25 +5794,31 @@ impl RunCtx<'_> {
                     // worktree-less path (no `wt`, e.g. an `isolation: none` agent or a
                     // repo-less run) has no commit step and is unchanged.
                     //
-                    // A held piece's checks are not started (spec 202); a run of them the log
-                    // records as started finishes whole.
-                    if self.held(&st.name)? && !self.attempt_gates_started(&st.name, attempts) {
-                        return self.hand_back(st, wt, attempts);
-                    }
-                    checkpoint_attempt(wt, &st.name, attempts)?;
                     // Blast-radius gate selection (spec 12, unit 3): the implement/remediate
                     // INNER LOOP runs only the gates whose `inputs:` intersect the unit's grounded
                     // blast radius (its `grounded_seed`, the SAME radius the spawn uses),
                     // skipping and logging the rest. A remediation iteration
                     // then re-verifies only what its change could have touched; the exhaustive suite
                     // is asserted once at the integrate door below.
-                    let gate_outcome = self.run_gates_at(
-                        st,
-                        dir,
-                        attempts,
-                        infra.ordinal,
-                        GateSelection::Narrowed(&blast_radius),
-                    )?;
+                    //
+                    // The checks of a piece a question holds are not started (spec 202), a run of
+                    // them under way finishes whole, and one that passed is not made again for the
+                    // rerun of a review an outage cut short.
+                    let gate_outcome = match self.go(&st.name, attempts, Step::Checks)? {
+                        Go::Back => return self.hand_back(st, wt, attempts),
+                        Go::Past => GateOutcome::green(),
+                        Go::On => {
+                            checkpoint_attempt(wt, &st.name, attempts)?;
+                            self.mark_checks_started(&st.name, STATUS_CHECKS_START, attempts)?;
+                            self.run_gates_at(
+                                st,
+                                dir,
+                                attempts,
+                                infra.ordinal,
+                                GateSelection::Narrowed(&blast_radius),
+                            )?
+                        }
+                    };
                     if gate_outcome.pass {
                         // Ensure-on-park, defense in depth (spec 64 criterion 3): `stage_worktree`
                         // asserted this worktree exists exactly ONCE, before this call began - the
@@ -5882,24 +5869,26 @@ impl RunCtx<'_> {
                         // wide structural change earns the full panel by size. On the non-symbols
                         // default `radius.safe == radius.precise`, so routing is byte-for-byte unchanged.
                         //
-                        // Nor its review (spec 202), unless the log records the round started:
-                        // that one finishes to its final verdict, infra reruns included.
-                        let round = review_round_start_key(&st.name, attempts);
-                        if self.held(&st.name)? && !self.replayed_keys.contains(&round) {
-                            return self.hand_back(st, wt, attempts);
-                        }
-                        let review = self.review_unit(
-                            st,
-                            dir,
-                            attempts,
-                            infra.ordinal,
-                            attempts > 0,
-                            false,
-                            &radius.safe,
-                            any_parked,
-                            wt,
-                            &prior.required,
-                        );
+                        // Nor is the review of a piece a question holds started (spec 202): one
+                        // under way finishes to its final verdict, an outage's rerun included, and
+                        // one whose verdict is in, which only an approve leaves at this attempt, is
+                        // not made again.
+                        let review = match self.go(&st.name, attempts, Step::Review)? {
+                            Go::Back => return self.hand_back(st, wt, attempts),
+                            Go::Past => Ok(ReviewOutcome::approved(String::new())),
+                            Go::On => self.review_unit(
+                                st,
+                                dir,
+                                attempts,
+                                infra.ordinal,
+                                attempts > 0,
+                                false,
+                                &radius.safe,
+                                any_parked,
+                                wt,
+                                &prior.required,
+                            ),
+                        };
                         match infra_crash(review)? {
                             // A review tier's spawn crashed: an outage of the round, never a
                             // verdict (op-105-sdet-seam-joins-the-infra-retry). The stage reruns
@@ -5960,8 +5949,9 @@ impl RunCtx<'_> {
                                 }
                                 if review.approved {
                                     // An approve of a held piece, one upholding its claim
-                                    // included, starts nothing more and counts nothing (spec 202).
-                                    if self.held(&st.name)? {
+                                    // included, starts nothing more and counts nothing (spec 202):
+                                    // only the checks it already led to finish.
+                                    if self.go(&st.name, attempts, Step::Door)? == Go::Back {
                                         return self.hand_back(st, wt, attempts);
                                     }
                                     // on_pass governs integration (§3.2): empty or `merge` lands
@@ -5981,13 +5971,8 @@ impl RunCtx<'_> {
                                     // merge and feeds remediation, exactly like an inner-loop gate
                                     // failure. `integrate_and_emit` itself is untouched - the
                                     // exhaustive suite gates whether it is CALLED.
-                                    let full = self.run_gates_at(
-                                        st,
-                                        dir,
-                                        attempts,
-                                        infra.ordinal,
-                                        GateSelection::Exhaustive,
-                                    )?;
+                                    let full =
+                                        self.run_door_checks(st, dir, attempts, &mut infra)?;
                                     if full.pass {
                                         // The gates passed AND the review explicitly approved: the
                                         // only path that mints an `IntegrationApproval`, so the
@@ -6077,8 +6062,9 @@ impl RunCtx<'_> {
             // `UnitFailed`. The stage reruns at the SAME attempt under the next retry ordinal -
             // re-implementing only when the implementer itself crashed, otherwise re-running the
             // seam (when it crashed before any gate), re-gating and re-reviewing the committed
-            // tree - until the taxonomy's infra limit halts the step. `prior` is left as it was:
-            // an outage is no feedback for the author.
+            // tree - until the taxonomy's infra limit halts the step. An outage past the approve
+            // never reaches here: the door's checks rerun alone ([`Self::run_door_checks`]). `prior`
+            // is left as it was: an outage is no feedback for the author.
             if is_infra_cause(&cause) {
                 let evidence = spawn_err
                     .clone()
@@ -11505,6 +11491,7 @@ mod prompt_context;
 mod review;
 mod speculation;
 mod wait;
+use wait::{Go, Step};
 
 #[cfg(test)]
 mod tests;

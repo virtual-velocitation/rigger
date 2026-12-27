@@ -60,17 +60,50 @@ impl RunCtx<'_> {
             .max()
     }
 
-    /// Whether `unit`'s gates already started at `attempt`, read from existing records only
-    /// (op-105-sdet-seam-joins-the-infra-retry): a gate verdict at this attempt
+    /// Whether `unit`'s gates already started at `attempt` (op-105-sdet-seam-joins-the-infra-retry):
+    /// the log holds the mark the lane records before their first gate ([`STATUS_CHECKS_START`]) or,
+    /// where a driver that recorded none ran them, a gate verdict at this attempt
     /// ([`gate_verdict_high_water`](RunCtx::gate_verdict_high_water), every `~retry{n}` rerun
-    /// included), or this attempt's [`verified_key`] stamp replayed or emitted, which a
-    /// gate-free selection records with no verdict. Gates start only once the sdet seam has
-    /// returned, so a re-entered attempt (an adopting relaunch, an F3 review rerun) for which this
-    /// holds never re-runs the seam over a tip its gates, `verified` and review-round start all
-    /// replay from the log.
+    /// included) or this attempt's [`verified_key`] stamp, which a gate-free selection records
+    /// with no verdict. Gates start only once the sdet seam has returned, so a re-entered attempt
+    /// (an adopting relaunch, an F3 review rerun) for which this holds never re-runs the seam over
+    /// a tip its gates, `verified` and review-round start all replay from the log.
     pub(super) fn attempt_gates_started(&self, unit: &str, attempt: u32) -> bool {
-        self.gate_verdict_high_water(unit) == Some(attempt)
+        let mark = checks_start_key(unit, STATUS_CHECKS_START, attempt);
+        self.replayed_keys.contains(&mark)
+            || self.gate_verdict_high_water(unit) == Some(attempt)
             || self.replayed_keys.contains(&verified_key(unit, attempt))
+    }
+
+    /// THE INTEGRATE DOOR'S CHECKS (spec 12, unit 3): the FULL gate library over stage `st`'s
+    /// approved tree at `dir`, their start recorded first ([`STATUS_DOOR_CHECKS_START`]). Cheap: a
+    /// gate this attempt already ran replays its recorded verdict, so only the gates its inner
+    /// loop skipped run. An all-infra red is an outage, not the approved code (F3): the suite alone
+    /// reruns uncharged under `infra`'s next retry ordinal, so no reviewer runs again on the tree
+    /// its verdict approved, until the taxonomy's infra limit halts the step.
+    pub(super) fn run_door_checks(
+        &self,
+        st: &Stage,
+        dir: &str,
+        attempt: u32,
+        infra: &mut InfraRetries,
+    ) -> Result<GateOutcome, Error> {
+        self.mark_checks_started(&st.name, STATUS_DOOR_CHECKS_START, attempt)?;
+        loop {
+            let full =
+                self.run_gates_at(st, dir, attempt, infra.ordinal, GateSelection::Exhaustive)?;
+            if full.pass || !full.infra {
+                return Ok(full);
+            }
+            *infra = self.retry_infra_failure(
+                &st.name,
+                attempt,
+                *infra,
+                &full.cause(),
+                &full.evidence.join(" | "),
+                None,
+            )?;
+        }
     }
 
     /// Log a gate SKIP (spec 12, unit 3): the pass did not run `gid` for `reason` - the inner
