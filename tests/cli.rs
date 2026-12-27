@@ -8916,6 +8916,270 @@ fn an_answer_alone_brings_back_a_run_that_is_not_going_and_its_piece_lands() {
     }
 }
 
+/// WHAT WHOEVER ANSWERS IS TOLD SETS THE PIECE GOING DOES SO (spec 202): given a run a person
+/// interrupted in the review whose lens claimed `solo`, one that had ended with `solo` out of attempts
+/// before the operator claimed it, or one that held itself for q-x and its operator then held too, when
+/// the operator answers q-x, then nothing is started, and the operator is told which it is and what
+/// will set `solo` going, a start or a release; and that act alone then finishes what was cut off,
+/// builds `solo` once more and lands it in the same run, charged nothing for the wait.
+#[cfg(unix)]
+#[test]
+fn the_act_an_answer_that_starts_nothing_names_sets_its_piece_going() {
+    use common::cli::{
+        a_run_interrupted_at_its_waiting_launch, current_run_id_of, driver_record, emit_decision,
+        run_payloads, FIRST_LAUNCH_WAITS_FOR_ITS_INTERRUPT as WAITS,
+    };
+    use common::fixtures::{a_harm, answering, claiming, on_piece, ANSWER_ID, QUESTION_ID};
+    use rigger::ledger::{TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
+    let claim = [claiming("c-up", QUESTION_ID, a_harm())];
+    let approve = r#"{"verdict":"approve"}"#;
+    // The arms of the act that sets `solo` going, once `charged` of its attempts were charged.
+    let goes_on = |charged: usize| {
+        let next = charged + 1;
+        let repairs = "rm -f broken.txt; echo fixed > work.rs";
+        let arms = [
+            reviewed_arms(0, approve),
+            builder_arm(&format!("solo/implementer#{next}"), repairs),
+            reviewed_arms(u32::try_from(next).unwrap(), approve),
+        ];
+        solo_arms(&arms.concat())
+    };
+    let once_more = |charged: usize| {
+        ["implementer", "lens:lens", "adjudicator"]
+            .map(|agent| format!("solo/{agent}#{}", charged + 1))
+    };
+    // How the run whose fake host answers from the arms stops, under a scratch root: that host's
+    // directory, kept for a session the stop strands.
+    type Stops = fn(&Path, &Path, &str) -> tempfile::TempDir;
+    fn ends_by_itself(root: &Path, scratch: &Path, arms: &str) -> tempfile::TempDir {
+        let (out, err, _, fake) = run_on_arms(root, &["run"], scratch, arms);
+        assert_eq!(
+            how_the_run_ended(&out),
+            ["incomplete: not every unit integrated"],
+            "{err}"
+        );
+        fake
+    }
+    let start = "`rigger run` sets it going";
+    let release = "`rigger release` sets it going";
+    let (run, no_more) = (vec!["run"], vec![]);
+    // (case, the arms of the attempt before the answer, how the run stops, what the answerer is told
+    // of the piece and of the run, the act that sets it going, the attempts charged before the answer,
+    // what was cut off and finishes first)
+    type Row<'a> = (&'a str, String, Stops, String, &'a str, usize, Vec<&'a str>);
+    let rows: [Row; 3] = [
+        (
+            "a person interrupted it",
+            claiming_arm("solo/lens:lens#0", &claim, &format!("{WAITS}    echo reviewed")),
+            |root, scratch, arms| a_run_interrupted_at_its_waiting_launch(root, scratch, arms).fake,
+            "claim c-up: whether it holds solo is not yet decided; the final verdict of the review \
+             decides it; the answer starts nothing: a person stopped the run, or a start of it by hand \
+             failed"
+                .to_string(),
+            start,
+            0,
+            vec!["solo/lens:lens#0", "solo/adjudicator#0"],
+        ),
+        (
+            "it had ended before the claim",
+            builder_arm("solo/implementer#0", "echo broken > broken.txt"),
+            |root, scratch, arms| {
+                let fake = ends_by_itself(root, scratch, arms);
+                emit_decision(
+                    root,
+                    &claiming("c-up", QUESTION_ID, on_piece(a_harm(), "solo")),
+                );
+                fake
+            },
+            "solo goes on once the run does; the answer starts nothing: the run had ended, or was \
+             stopped, before the claim was made"
+                .to_string(),
+            start,
+            1,
+            no_more.clone(),
+        ),
+        (
+            "its operator held it as it waited",
+            claiming_arm("solo/implementer#0", &claim, &writes_work()),
+            |root, scratch, arms| {
+                let fake = ends_by_itself(root, scratch, arms);
+                run_rigger_ok(root, &["hold", "--reason", HOLD_REASON]);
+                fake
+            },
+            format!(
+                "solo goes on once the run does; the answer starts nothing: the run is also held for a \
+                 person (operator - {HOLD_REASON})"
+            ),
+            release,
+            0,
+            no_more,
+        ),
+    ];
+    for (case, arms, stops, told, sets, charged, cut_off) in rows {
+        let project = reviewed_solo_project(1, "test ! -e broken.txt");
+        let root = project.path();
+        let scratch = tempfile::tempdir().unwrap();
+        let _stopped = stops(root, scratch.path(), &solo_arms(&arms));
+        let left = (driver_record(root), run_holds(root), run_releases(root));
+
+        // The step lock is left as the run left it, since when it was emptied says when the run ended.
+        let _ = std::fs::remove_file(common::relaunch_record());
+        let answer = answering(ANSWER_ID, QUESTION_ID, "keep the rows").to_string();
+        let (out, err, ok) = run_rigger_envs(root, &["emit", "DecisionMade", &answer], &[]);
+        let said = format!("the answer to q-x is taken: {told}; {sets}");
+        assert_eq!(
+            (ok, out.lines().last(), &*err),
+            (true, Some(&*said), ""),
+            "{case}"
+        );
+        assert_eq!(
+            (
+                recorded_relaunches(),
+                (driver_record(root), run_holds(root), run_releases(root))
+            ),
+            (vec![], left.clone()),
+            "{case}: the answer starts nothing and leaves the run as it was"
+        );
+
+        let id = current_run_id_of(root).unwrap();
+        let mut args = run.clone();
+        if sets == release {
+            run_rigger_ok(root, &["release"]);
+            assert_eq!(recorded_relaunches(), [relaunch_line(&left.0)], "{case}");
+            args.extend(["--adopt", &id]);
+        }
+        let (out, err, _, fake) = run_on_arms(root, &args, scratch.path(), &goes_on(charged));
+        let output = format!("{case}: stderr:\n{err}\nstdout:\n{out}");
+        let launched = std::fs::read_to_string(fake.path().join("bin/spawns")).unwrap_or_default();
+        let again = once_more(charged);
+        let spawns = (cut_off.into_iter()).chain(again.iter().map(String::as_str));
+        assert_eq!(
+            launched.lines().collect::<Vec<_>>(),
+            spawns.collect::<Vec<_>>(),
+            "{output}"
+        );
+        assert_eq!(
+            how_the_run_ended(&out),
+            ["done: every unit integrated"],
+            "{output}"
+        );
+        assert_eq!(
+            (
+                run_payloads(root, TYPE_UNIT_INTEGRATED).len(),
+                run_payloads(root, TYPE_UNIT_FAILED).len(),
+                run_payloads(root, rigger::run::TYPE_RUN_STARTED).len(),
+                driver_record(root),
+            ),
+            (1, charged, 1, String::new()),
+            "the same run lands it once, charged nothing more; {output}"
+        );
+    }
+}
+
+/// AN ANSWER BRINGS THE RUN BACK FOR THE PIECE IT FREES, AND THE RUN HOLDS ITSELF AGAIN FOR THE
+/// OTHER (spec 202): given a run that held itself with `solo` waiting for the question q-x and `other`
+/// for q-2, when the operator answers q-2, then the run comes back, builds `other` alone once more and
+/// lands it, and holds itself for q-x, still for the orchestrator; and when the operator answers q-x,
+/// then the run comes back again, builds `solo` once more and lands it.
+#[cfg(unix)]
+#[test]
+fn an_answer_that_frees_one_of_two_pieces_brings_the_run_back_until_only_the_other_waits() {
+    use common::cli::{current_run_id_of, driver_record, emit_decision, run_payloads};
+    use common::fixtures::{a_harm, a_question, answering, claiming, raising, waiting_hold};
+    use rigger::ledger::{TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
+    use rigger::run::HOLD_BY_OPERATOR;
+    let project = reviewed_solo_project_beside("other", "needs: []");
+    let root = project.path();
+    emit_decision(root, &raising("q-2", "and?", &a_question()));
+    let claims = |id: &str, question: &str| [claiming(id, question, a_harm())];
+    let arms = solo_arms(
+        &[
+            claiming_arm("solo/implementer#0", &claims("c-up", "q-x"), &writes_work()),
+            claiming_arm("other/implementer#0", &claims("c-2", "q-2"), &writes_work()),
+            builder_arm("solo/implementer#1", ":"),
+            reviewed_arms(1, r#"{"verdict":"approve"}"#),
+            builder_arm(
+                "other/implementer#1",
+                "rm -f work.rs; echo 'pub fn other() {}' > other.rs",
+            ),
+        ]
+        .concat(),
+    );
+    // `rigger run <args>`: how it ended ([`ends_held_for`]), and the spawns it launched.
+    let runs = |args: &[&str]| {
+        let scratch = tempfile::tempdir().unwrap();
+        let (out, err, ok, fake) = run_on_arms(root, args, scratch.path(), &arms);
+        let spawns = std::fs::read_to_string(fake.path().join("bin/spawns")).unwrap_or_default();
+        let spawns: Vec<String> = spawns.lines().map(str::to_string).collect();
+        ((ok, how_the_run_ended(&out).join("\n"), err), spawns)
+    };
+    let holds = ["q-x (holds solo), q-2 (holds other)", "q-x (holds solo)"]
+        .map(|questions| waiting_hold(questions, ""));
+    let ends_held = |ran, held: &[rigger::run::RunHeld]| {
+        let shown = format!("waiting-for-answers - {}", held.last().unwrap().action);
+        ends_held_for(root, ran, "the orchestrator", &shown, held)
+    };
+    // The run `record` left, brought back by the answer to `question`, which frees `piece`.
+    let answered = |record: &str, question: &str, piece: &str| {
+        let answer = answering(&format!("a-{question}"), question, "go on").to_string();
+        let after = invoke_over_record(root, record, &["emit", "DecisionMade", &answer], &[]);
+        let said = format!(
+            "the answer to {question} is taken: {piece} goes on once the run does; the answer brings \
+             the run back"
+        );
+        assert_eq!(
+            (after.out.lines().last(), after.relaunches),
+            (Some(&*said), vec![relaunch_line(record)]),
+            "{}",
+            after.err
+        );
+        runs(&["run", "--adopt", &current_run_id_of(root).unwrap()])
+    };
+    let landed = || -> Vec<serde_json::Value> {
+        let landed = run_payloads(root, TYPE_UNIT_INTEGRATED);
+        landed.iter().map(|body| body["id"].clone()).collect()
+    };
+
+    let record = ends_held(runs(&["run"]).0, &holds[..1]);
+    let (ran, spawns) = answered(&record, "q-2", "other");
+    assert_eq!(spawns, ["other/implementer#1"], "{}", ran.2);
+    let record = ends_held(ran, &holds);
+    assert_eq!(landed(), ["other"]);
+
+    let ((ok, ended, err), spawns) = answered(&record, "q-x", "solo");
+    assert_eq!(
+        (ok, &*ended, spawns),
+        (
+            true,
+            "done: every unit integrated",
+            [
+                "solo/implementer#1",
+                "solo/lens:lens#1",
+                "solo/adjudicator#1"
+            ]
+            .map(str::to_string)
+            .to_vec()
+        ),
+        "{err}"
+    );
+    assert_eq!(landed(), ["other", "solo"], "{err}");
+    assert_eq!(
+        (
+            run_holds(root),
+            run_releases(root),
+            run_payloads(root, TYPE_UNIT_FAILED),
+            driver_record(root)
+        ),
+        (
+            holds.to_vec(),
+            vec![HOLD_BY_OPERATOR.to_string(); 2],
+            vec![],
+            String::new()
+        ),
+        "{err}"
+    );
+}
+
 /// What became of the run whose question was answered while it was not going, one row's in
 /// [`an_answer_brings_its_run_back_or_says_why_it_starts_nothing_and_what_will`].
 enum Became {
