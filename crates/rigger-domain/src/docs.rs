@@ -1432,11 +1432,15 @@ fn render_handle_an_escalation_skill(ctx: &DocsContext) -> String {
              unit built in parallel keeps its work the same way, every lane after the first under \
              `<unit-id>-spec<n>`. It waits on \
              those questions, the `left` list naming each with no answer yet (`rigger owed` shows \
-             them), and what needs it waits with it while every other unit goes on. Once each has \
+             them), its line then naming who answered the others, and what needs it waits with it while every other unit goes on. Once each has \
              an answer, a run that is going gives the unit one more attempt with no further act, \
              whatever the answers say and even when it had none left, its agents told each \
              question and its answer. A unit built in one lane goes on from the work kept, and \
-             that attempt counts as none of its attempts. `rigger resume-unit` refuses a unit \
+             that attempt counts as none of its attempts: until it ends the unit reads \
+             `answered by <who> (<id>)`. Whoever answers is told by `rigger emit` that the unit is \
+             going, what it still waits for, or, when the run is not going, that it goes on once \
+             the run does. No answer drops a unit: dropping it means changing \
+             the spec and starting a new run. `rigger resume-unit` refuses a unit \
              that waits, naming the questions left, and grants nothing. What follows is for a \
              unit that gave up at its bound.\n",
             &format!(
