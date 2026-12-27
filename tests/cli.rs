@@ -8601,6 +8601,100 @@ fn a_piece_a_question_holds_is_handed_back_for_it_and_waits_with_its_work_kept()
     }
 }
 
+/// AN ANSWER SETS A WAITING PIECE GOING IN THE RUN THAT IS GOING (spec 202): given a unit claimed for
+/// the question q-x with one attempt to its name, when the operator answers q-x at the terminal while
+/// its builder is at work or while the review that approves it is, then once what is under way finishes
+/// the same `rigger run`, with no second act, builds, checks and reviews it once more, its reviewer
+/// told what it waited for and the answer, and it lands, charged nothing.
+#[cfg(unix)]
+#[test]
+fn an_answer_given_while_the_run_goes_sets_its_piece_going_with_no_second_act() {
+    use common::cli::{handed_over, run_payloads};
+    use common::fixtures::{a_harm, answering, claiming, ANSWER_ID, QUESTION_ID};
+    use rigger::ledger::{TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
+    let claim = [claiming("c-up", QUESTION_ID, a_harm())];
+    let answers = format!(
+        "env -u RIGGER_SPAWN '{bin}' emit DecisionMade '{answer}' >/dev/null 2>&1",
+        bin = common::rigger_bin().display(),
+        answer = answering(ANSWER_ID, QUESTION_ID, "keep the rows"),
+    );
+    let upholds = r#"{"verdict":"approve","claims_upheld":["c-up"]}"#;
+    // The attempt after the answer, whose builder changes nothing.
+    let after = [
+        format!(
+            "    solo/implementer#1) echo '{}' ;;\n",
+            handed_over("nothing to change")
+        ),
+        "    solo/lens:lens#1) echo reviewed ;;\n".to_string(),
+        shown_arm("solo/adjudicator#1", r#"{"verdict":"approve"}"#),
+    ]
+    .concat();
+    let once_more = [
+        "solo/implementer#1",
+        "solo/lens:lens#1",
+        "solo/adjudicator#1",
+    ];
+    // (case, the arms of the attempt that claims, its spawns, how its work stood)
+    let cases = [
+        (
+            "answered while its builder is at work",
+            claiming_arm(
+                "solo/implementer#0",
+                &claim,
+                &format!("{answers}; {}", writes_work()),
+            ),
+            vec!["solo/implementer#0"],
+            "Its work was not approved when it began to wait.",
+        ),
+        (
+            "answered while its final verdict is given",
+            [
+                claiming_arm("solo/lens:lens#0", &claim, "echo reviewed"),
+                format!("    solo/adjudicator#0) {answers}; echo '{upholds}' ;;\n"),
+            ]
+            .concat(),
+            vec![
+                "solo/implementer#0",
+                "solo/lens:lens#0",
+                "solo/adjudicator#0",
+            ],
+            "Review had approved its work when it began to wait.",
+        ),
+    ];
+    for (case, arms, mut spawns, stood) in cases {
+        let run = drive_a_reviewed_solo_unit(1, &[arms, after.clone()].concat());
+        let root = run.project.path();
+        let output = format!("{case}: {}", run.output);
+        spawns.extend(once_more);
+        assert_eq!(run.spawns(), spawns, "{output}");
+        assert_eq!(
+            how_the_run_ended(&run.out),
+            ["done: every unit integrated"],
+            "{output}"
+        );
+        assert_eq!(
+            (
+                run_payloads(root, TYPE_UNIT_INTEGRATED).len(),
+                run_payloads(root, TYPE_UNIT_FAILED),
+            ),
+            (1, vec![]),
+            "it lands once, charged nothing; {output}"
+        );
+        // The task its adjudicator read, on the one line its host gives it.
+        let told = [
+            "This piece of work waited for an answer and goes on with it.",
+            r#"\n- The answer that stands: \"keep the rows\". q-x asked by no name given at "#,
+            stood,
+        ];
+        let shown = run.left("shown");
+        assert_eq!(
+            told.map(|says| shown.matches(says).count()),
+            [1; 3],
+            "{case}: {shown}"
+        );
+    }
+}
+
 /// WHAT IS UNDER WAY ON A HELD PIECE IS NEVER DROPPED (spec 202): given a unit held by a claim made
 /// while its builder or its review is at work, when an outage then stops that work, then
 /// the builder's turn is run again to its end, or the review through to its final verdict, an
