@@ -2325,6 +2325,11 @@ fn result_refusal(
 /// substring, so it is one named constant.
 const STEP_BUSY_TOKEN: &str = "another `rigger run` is already running";
 
+/// The step lock's file under `rigger_dir`, a project's `.rigger` directory.
+fn step_lock(rigger_dir: &Path) -> PathBuf {
+    rigger_dir.join("step.lock")
+}
+
 /// Acquire the exclusive advisory lock that SERIALIZES `rigger run`s, returning it held as a
 /// [`HeldLock`] guard - released when it drops, explicitly, so a child forked meanwhile never
 /// keeps it held, and by the OS when the process dies, so a crashed run never wedges the next. A
@@ -2332,7 +2337,7 @@ const STEP_BUSY_TOKEN: &str = "another `rigger run` is already running";
 /// refuse fast and loudly ([`STEP_BUSY_TOKEN`]) rather than blocking, and the refusal stands until
 /// the operator re-runs it. See the call sites for why two at once corrupt the run.
 ///
-/// `rigger_dir` is the `.rigger` directory the lock file (`step.lock`) lives under, so a caller
+/// `rigger_dir` is the `.rigger` directory the lock file ([`step_lock`]) lives under, so a caller
 /// resolves it exactly as it resolves every other store file: the driver always runs against the
 /// CWD-relative [`RIGGER_DIR`] (it just ensured that directory exists), while a probe run from a
 /// nested worktree - [`refuse_derived_reset_if_live`]'s live-writer guard (spec 71, criterion 2) -
@@ -2341,7 +2346,7 @@ const STEP_BUSY_TOKEN: &str = "another `rigger run` is already running";
 /// misread "not this repo's `.rigger`" as "the lock is held" - the false refusal a nested-worktree
 /// caller must never produce.
 fn acquire_step_lock(rigger_dir: &Path) -> Result<HeldLock, Box<dyn std::error::Error>> {
-    let path = rigger_dir.join("step.lock");
+    let path = step_lock(rigger_dir);
     HeldLock::try_take(&path)?.ok_or_else(|| {
         format!(
             "{STEP_BUSY_TOKEN} in this repo (lock {}). Refusing to run concurrently: two \

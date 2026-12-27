@@ -1049,16 +1049,21 @@ impl RunState {
     /// every unit it started ([`RunState::units`]) together, landed counting the ids whose unit is
     /// `Integrated`. With no DAG recorded the total is the started units alone, as it always was.
     pub fn unit_tally(&self) -> (usize, usize) {
-        let ids: BTreeSet<&String> = self.owed.iter().chain(self.units.keys()).collect();
-        let landed = ids
-            .iter()
-            .filter(|id| {
-                self.units
-                    .get(**id)
-                    .is_some_and(|u| u.status == Status::Integrated)
-            })
-            .count();
+        let ids = self.unit_ids();
+        let landed = ids.iter().filter(|id| self.landed(id)).count();
         (landed, ids.len())
+    }
+
+    /// The ids of every unit the run has: those it owes ([`RunState::owed`]) and those it started
+    /// ([`RunState::units`]).
+    pub fn unit_ids(&self) -> BTreeSet<&str> {
+        let ids = self.owed.iter().chain(self.units.keys());
+        ids.map(String::as_str).collect()
+    }
+
+    /// Whether the unit `id` has landed.
+    pub fn landed(&self, id: &str) -> bool {
+        (self.units.get(id)).is_some_and(|unit| unit.status == Status::Integrated)
     }
 
     /// Whether the run owes a unit it has not started yet: an id of [`RunState::owed`] with no

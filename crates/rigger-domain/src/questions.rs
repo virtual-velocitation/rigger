@@ -12,8 +12,8 @@
 //! answering each [`Asked`] with who asked, when, on which piece, its answers and its claims, each
 //! with what it holds, a [`ClaimState`], and [`asked_once_requested`], the same fold as it reads
 //! once a spawn about to be requested is), what whoever makes a claim is told of it
-//! ([`told_of_claim`]) and whoever answers of the pieces that waited for it, a run that is not going
-//! brought back with one left no open question ([`told_of_answer`]), whether the answers a piece waits
+//! ([`told_of_claim`]) and whoever answers of the pieces that waited for it ([`told_of_answer`]), what
+//! that answer met and the run it frees, to be brought back ([`met_by_answer`]), whether the answers a piece waits
 //! for have come ([`answered`]),
 //! what a piece handed back for its questions waits on or went on with ([`waiting`]), what a run with
 //! nothing left but waiting is left to have answered ([`left_to_answer`]), which answer stands ([`Asked::standing`]), which
@@ -40,7 +40,7 @@ use crate::eventstore::{age_at, utc, Event, Position};
 use crate::eventstore::{Error as StoreError, EventStore};
 use crate::ledger::{
     RunState, Status, Unit, UnitFailed, STATUS_ANSWERED, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED,
-    TYPE_UNIT_INTEGRATED, TYPE_UNIT_STATUS,
+    TYPE_UNIT_INTEGRATED, TYPE_UNIT_RESUMED, TYPE_UNIT_STATUS,
 };
 use crate::metrics::STATUS_SPECULATION_REJECTED;
 use crate::prompt_surface::{
@@ -69,8 +69,8 @@ use crate::review::spec_name;
 use crate::run::{current_run, current_run_start, graph_node_id};
 use crate::spawn::{
     attempt_of, decides_review, has_ended_lenient, has_verdict_line, is_builder,
-    latest_results_lenient, recorded_lenient, recorded_request_lenient, resolves_conflict,
-    respawns, spawn_role, unit_of, verdict_approves, SpawnEvent, SpawnResult, META_SPAWN,
+    latest_results_lenient, recorded_lenient, recorded_request_lenient, rejects_for_infra,
+    resolves_conflict, respawns, spawn_role, unit_of, SpawnEvent, SpawnResult, META_SPAWN,
     TYPE_SPAWN_RESULT,
 };
 
@@ -247,6 +247,11 @@ impl Asked {
     pub fn standing(&self) -> Option<&Answer> {
         self.answers.iter().rfind(|answer| answer.says.is_some())
     }
+
+    /// Whether the question is open: no answer to it stands.
+    pub fn is_open(&self) -> bool {
+        self.standing().is_none()
+    }
 }
 
 /// THE FOLD of what was asked, answered and claimed: every question `events` holds, settled ones
@@ -287,7 +292,7 @@ fn fold(events: &[Event], next: Option<&str>) -> Vec<Asked> {
         };
         if let Some(next) = read_question(event, &payload) {
             match asked.iter_mut().find(|first| first.id == next.id) {
-                Some(first) if first.standing().is_none() => {
+                Some(first) if first.is_open() => {
                     first.summary = next.summary;
                     first.question = next.question;
                     first.restated += 1;
@@ -302,7 +307,7 @@ fn fold(events: &[Event], next: Option<&str>) -> Vec<Asked> {
         }
         if let Some((question, claim)) = claimed_on(event, &payload) {
             if let Some(on) = asked.iter_mut().find(|first| first.id == question) {
-                let answered = on.standing().is_some();
+                let answered = !on.is_open();
                 let claim = run.read_claim(event, &payload, claim, index, answered);
                 on.claims.push(claim);
             }
@@ -314,7 +319,7 @@ fn fold(events: &[Event], next: Option<&str>) -> Vec<Asked> {
 /// Each claim of `asked` that holds the piece `piece` for a question an answer stands for holds it no
 /// longer: the piece went on with that answer.
 fn spend_the_answered(asked: &mut [Asked], piece: &str) {
-    let answered = asked.iter_mut().filter(|q| q.standing().is_some());
+    let answered = asked.iter_mut().filter(|q| !q.is_open());
     for claim in answered.flat_map(|question| &mut question.claims) {
         if claim.holds(piece) {
             claim.state = ClaimState::HoldsNone(Unheld::WentOn);
@@ -408,13 +413,12 @@ impl<'a> CurrentRun<'a> {
             return (ClaimState::HoldsNone(Unheld::NotBuilder), None);
         }
         let has = |piece: &&str| {
-            let recorded = self.state().owed.contains(*piece) || self.unit(piece).is_some();
-            spawn.is_some() || (recorded && !self.plans(piece))
+            spawn.is_some() || (self.state().unit_ids().contains(piece) && !self.plans(piece))
         };
         let Some(piece) = piece.filter(has) else {
             return (ClaimState::HoldsNone(Unheld::NoPiece), None);
         };
-        let landed = (self.unit(piece)).is_some_and(|unit| unit.status == Status::Integrated);
+        let landed = self.state().landed(piece);
         let review = spawn.map_or(Review::Over(None), |spawn| self.review(spawn, piece, made));
         let state = match review {
             Review::Over(Some(Judged::TurnedDown)) => ClaimState::HoldsNone(Unheld::TurnedDown),
@@ -447,22 +451,21 @@ impl<'a> CurrentRun<'a> {
     /// handed back, what is under way on it, each agent at work on it
     /// ([`has_ended_lenient`]) or, between two, the step its status says it is at
     /// ([`ANSWER_WAITS_FINISH`]), or, when it has not started, each unit it needs that has not landed
-    /// ([`ANSWER_WAITS_LAND`]).
+    /// ([`ANSWER_WAITS_LAND`]). Nothing is under way on one that awaits a start
+    /// ([`Self::awaits_a_start`]).
     fn still_waits_for(&self, piece: &str, asked: &[Asked]) -> Vec<String> {
         let mut waits = left_open(asked, piece);
         let finish = |what: &str| fill(ANSWER_WAITS_FINISH, &[("what", what)]);
         let step = match self.unit(piece).map(|unit| unit.status) {
             Some(Status::Escalated) => return waits,
+            Some(_) if self.awaits_a_start(piece) => return waits,
             Some(Status::Green) => UNDER_WAY_CHECKS,
             Some(Status::Verified) => UNDER_WAY_REVIEW,
             Some(Status::Reviewed) => UNDER_WAY_LAST_CHECKS,
             Some(_) => UNDER_WAY_STEP,
             None => {
-                let landed = |unit: &&String| {
-                    (self.unit(unit)).is_some_and(|unit| unit.status == Status::Integrated)
-                };
                 let needs = self.state().needs.get(piece).into_iter().flatten();
-                let unlanded = needs.filter(|unit| !landed(unit));
+                let unlanded = needs.filter(|unit| !self.state().landed(unit));
                 waits.extend(unlanded.map(|unit| fill(ANSWER_WAITS_LAND, &[("piece", unit)])));
                 return waits;
             }
@@ -476,6 +479,20 @@ impl<'a> CurrentRun<'a> {
             false => waits.extend(at_work),
         }
         waits
+    }
+
+    /// Whether the piece `piece` was resumed by hand ([`Unit::resumed`]) and no agent has started on
+    /// it since: a run takes it up only as it next starts.
+    fn awaits_a_start(&self, piece: &str) -> bool {
+        let resumes = |event: &Event| {
+            event.type_ == TYPE_UNIT_RESUMED
+                && (event.decode::<Value>()).is_some_and(|said| said["unit"] == piece)
+        };
+        self.unit(piece).is_some_and(|unit| unit.resumed.is_some())
+            && self.events.iter().rposition(resumes).is_some_and(|at| {
+                let since = recorded_lenient(&self.events[at..]);
+                !since.keys().any(|id| unit_of(id) == Some(piece))
+            })
     }
 
     /// Whether the run plans in the unit `unit`, which is then no piece.
@@ -534,7 +551,7 @@ impl<'a> CurrentRun<'a> {
             } else {
                 Judged::NotMentioned
             };
-            if verdict.is_infra_fault() && !verdict_approves(&result.output) {
+            if rejects_for_infra(&result.output) {
                 set_aside = Some(judged);
             } else {
                 return Review::Over(Some(judged));
@@ -620,7 +637,7 @@ fn ends_review(event: &Event, piece: &str, attempt: u32) -> bool {
 /// ([`Asked::standing`]).
 pub fn open(events: &[Event]) -> Vec<Asked> {
     let mut open = asked(events);
-    open.retain(|asked| asked.standing().is_none());
+    open.retain(Asked::is_open);
     open
 }
 
@@ -692,7 +709,7 @@ fn claimed_so(asked: &[Asked], so: impl Fn(&Claim) -> bool) -> impl Iterator<Ite
 /// claim not yet decided, still may ([`ANSWER_WAITS_CLAIM`]), in order.
 fn left_open(asked: &[Asked], piece: &str) -> Vec<String> {
     (claimed_so(asked, |claim| claim.may_hold(piece)))
-        .filter(|question| question.standing().is_none())
+        .filter(|question| question.is_open())
         .map(|question| {
             let text = match question.claims.iter().any(|claim| claim.holds(piece)) {
                 true => ANSWER_WAITS_QUESTION,
@@ -771,7 +788,7 @@ pub fn waiting(read: &[Event]) -> BTreeMap<String, Waiting> {
 pub fn left_to_answer(read: &[Event]) -> Option<String> {
     let asked = asked(read);
     let questions: Vec<String> = (asked.iter())
-        .filter(|question| question.standing().is_none())
+        .filter(|question| question.is_open())
         .filter_map(|question| {
             let held: BTreeSet<&str> = (question.claims.iter())
                 .filter_map(|claim| claim.piece.as_deref().filter(|piece| claim.holds(piece)))
@@ -1055,9 +1072,7 @@ pub fn told_of_claim(
 ) -> Option<String> {
     let payload = payload(event)?;
     let (question, _) = claimed_on(event, &payload)?;
-    let told = |text: &str, slot: &str, value: &str| {
-        unbroken(&fill(text, &[("question", &question), (slot, value)]))
-    };
+    let told = |text, slot, value| said_of_question(&question, text, slot, value);
     let read = match read() {
         Ok(read) => read,
         Err(why) => return Some(told(CLAIM_UNREAD, "why", &why)),
@@ -1069,46 +1084,70 @@ pub fn told_of_claim(
     Some(told(CLAIM_TOLD, "state", &claim_state(claim)))
 }
 
-/// WHAT WHOEVER ANSWERS IS TOLD at once (spec 202), on one line ([`unbroken`]), of the answer the
-/// `DecisionMade` payload `record`, recorded at the position `at`, carries ([`ANSWER_TOLD`],
-/// [`ANSWER_UNKNOWN_TOLD`]): for each piece its question held then, or could come to hold, that the
-/// piece is going or what it still waits for ([`piece_told`]), or, of a claim that holds none now or
-/// is not yet decided, its [`claim_state`], with any other open question on its piece. When the log
-/// cannot be read back, that the answer is recorded and why no more is known ([`ANSWER_UNREAD`]).
-/// `None` for a record that answers nothing, `read` not called, and for a question no piece waited for.
+/// `text` on one line ([`unbroken`]), said of the question `question`, its `slot` filled with `value`.
+fn said_of_question(question: &str, text: &str, slot: &str, value: &str) -> String {
+    unbroken(&fill(text, &[("question", question), (slot, value)]))
+}
+
+/// What an answer met (spec 202), read back from the log once it was recorded
+/// ([`met_by_answer`]): what whoever gave it is told ([`told_of_answer`]), and what it freed.
+pub struct Met {
+    question: String,
+    /// Whether it says something, and so settles its question.
+    settles: bool,
+    /// What is told of each piece and claim, or why the log could not be read back.
+    rows: Result<Vec<String>, String>,
+    /// The run to bring back: it is not going, and the answer left a piece of it with no open
+    /// question.
+    pub frees: Option<Freed>,
+}
+
+/// A run that is not going, a piece of which an answer left with no open question that holds it, or
+/// still may ([`left_open`]), and when the first claim so freed was made.
+pub struct Freed {
+    pub run: RunState,
+    pub claimed_at: SystemTime,
+}
+
+/// What the answer the `DecisionMade` payload `record`, recorded at the position `at`, carries met:
+/// for each piece its question held then, or could come to hold, that the piece is going or what it
+/// still waits for ([`piece_told`]), or, of a claim that holds none now or is not yet decided, its
+/// [`claim_state`], with any other open question on its piece. Of a claim an earlier run made,
+/// whoever answers its question first is told that nothing sets that run's piece going
+/// ([`ANSWER_OTHER_RUN`]). `None` for a record that answers nothing, `read` not called, and for a
+/// question no piece waited for.
 ///
 /// AN ANSWER BRINGS BACK A RUN THAT IS NOT GOING: where the run is held or `driven` says no driver is
-/// at work on it, an answer that leaves a piece with no open question that holds it, or still may
-/// ([`left_open`]), calls `bring_back` once, with the run and when the first claim it so frees a piece
-/// of was made. The reply then ends that the answer brings the run back ([`ANSWER_BRINGS_BACK`]), or
-/// starts nothing and why, as `bring_back` says ([`ANSWER_STARTS_NOTHING`]). An answer that leaves each
-/// piece another open question, and an "I don't know", call it for nothing. Of a claim an earlier run
-/// made, whoever answers its question first is told that nothing sets that run's piece going
-/// ([`ANSWER_OTHER_RUN`]).
+/// at work on it, one that leaves a piece with no open question frees it ([`Met::frees`]), for the
+/// caller to bring back. One that leaves each piece another open question, and an "I don't know",
+/// free nothing.
 ///
 /// Which claims the answer meets is what they held as it was recorded, so a piece the run set going
 /// before `read` read the log back is still told of. `read` reads the log the answer was just
 /// appended to, as [`read_log`] does.
-pub fn told_of_answer(
+pub fn met_by_answer(
     record: &Value,
     at: Position,
     read: impl FnOnce() -> Result<Vec<Event>, String>,
     driven: impl FnOnce() -> bool,
-    bring_back: impl FnOnce(&RunState, SystemTime) -> Result<(), String>,
-) -> Option<String> {
+) -> Option<Met> {
     let (question, says) = parse_answer(carried(record, "answer")?).ok()?;
-    let told = |text: &str, slot: &str, value: &str| {
-        unbroken(&fill(text, &[("question", &question), (slot, value)]))
-    };
+    let settles = says.is_some();
     let read = match read() {
         Ok(read) => read,
-        Err(why) => return Some(told(ANSWER_UNREAD, "why", &why)),
+        Err(why) => {
+            return Some(Met {
+                question,
+                settles,
+                rows: Err(why),
+                frees: None,
+            })
+        }
     };
     let on = |asked: &[Asked]| asked.iter().find(|asked| asked.id == question).cloned();
     let until = read.partition_point(|event| event.position <= at);
     let met = on(&asked(&read[..until]))?;
     let now = asked(&read);
-    let settles = says.is_some();
     // Whether the question was open until this answer.
     let first = settles && met.answers.iter().filter(|a| a.says.is_some()).count() == 1;
     let run = CurrentRun::of(&read, None);
@@ -1128,7 +1167,8 @@ pub fn told_of_answer(
             }
             (ClaimState::HoldsNone(_), _) => continue,
             (_, ClaimState::Holds) => {
-                vec![piece_told(piece, &run.still_waits_for(piece, &now), going)]
+                let goes = going && !run.awaits_a_start(piece);
+                vec![piece_told(piece, &run.still_waits_for(piece, &now), goes)]
             }
             (_, ClaimState::HoldsNone(Unheld::WentOn)) => vec![piece_told(piece, &[], going)],
             (_, state) => {
@@ -1149,17 +1189,41 @@ pub fn told_of_answer(
             }
         }
     }
-    if let Some(claimed_at) = freed.into_iter().min().filter(|_| !going) {
-        rows.push(match bring_back(run.state(), claimed_at) {
-            Ok(()) => ANSWER_BRINGS_BACK.to_string(),
-            Err(why) => fill(ANSWER_STARTS_NOTHING, &[("why", &why)]),
-        });
+    if rows.is_empty() {
+        return None;
     }
-    let text = match settles {
+    let first_claim = freed.into_iter().min().filter(|_| !going);
+    let frees = (first_claim.zip(run.state.into_inner()))
+        .map(|(claimed_at, run)| Freed { run, claimed_at });
+    Some(Met {
+        question,
+        settles,
+        rows: Ok(rows),
+        frees,
+    })
+}
+
+/// WHAT WHOEVER ANSWERS IS TOLD at once (spec 202), on one line ([`unbroken`]), of what the answer
+/// `met` ([`ANSWER_TOLD`], [`ANSWER_UNKNOWN_TOLD`]), ending, where the run it freed was to be brought
+/// back, that it was (`brought_back`, [`ANSWER_BRINGS_BACK`]) or why the answer starts nothing
+/// ([`ANSWER_STARTS_NOTHING`]). When the log could not be read back, that the answer is recorded and
+/// why no more is known ([`ANSWER_UNREAD`]).
+pub fn told_of_answer(met: &Met, brought_back: Option<Result<(), String>>) -> String {
+    let told = |text, slot, value| said_of_question(&met.question, text, slot, value);
+    let rows = match &met.rows {
+        Ok(rows) => rows,
+        Err(why) => return told(ANSWER_UNREAD, "why", why),
+    };
+    let became = brought_back.map(|back| match back {
+        Ok(()) => ANSWER_BRINGS_BACK.to_string(),
+        Err(why) => fill(ANSWER_STARTS_NOTHING, &[("why", &why)]),
+    });
+    let text = match met.settles {
         true => ANSWER_TOLD,
         false => ANSWER_UNKNOWN_TOLD,
     };
-    (!rows.is_empty()).then(|| told(text, "told", &rows.join("; ")))
+    let rows: Vec<&str> = rows.iter().chain(&became).map(String::as_str).collect();
+    told(text, "told", &rows.join("; "))
 }
 
 /// What whoever answered is told of the piece `piece`: each of `what` it still waits for
@@ -1284,6 +1348,11 @@ pub fn refuse_emit(
     }
 }
 
+/// The refusal `text` of the record shown as `id`, its `slot` filled with `value`.
+fn refusal(id: &str, text: &str, slot: &str, value: &str) -> Result<(), String> {
+    Err(fill(text, &[("id", id), (slot, value)]))
+}
+
 /// THE QUESTION RULE, for any writer: it refuses one with a blank id or lacking a part ([`parse`]),
 /// naming the first it lacks ([`QUESTION_REFUSED_LACKS`]); then one that also carries `answer`, or
 /// `governs`, `supersedes` or `owed`, through which it would read as a ruling
@@ -1303,8 +1372,7 @@ fn refuse_a_question(
     decisions: impl Fn() -> Result<Vec<Event>, String>,
 ) -> Result<(), String> {
     let shown = shown_id(event);
-    let refused =
-        |text: &str, slot: &str, value: &str| Err(fill(text, &[("id", &shown), (slot, value)]));
+    let refused = |text, slot, value| refusal(&shown, text, slot, value);
     let Some(id) = said(payload, "id") else {
         return refused(QUESTION_REFUSED_LACKS, "part", "id");
     };
@@ -1330,7 +1398,7 @@ fn refuse_a_question(
         Some(events) => asked(events),
         None => asked(&decisions()?),
     };
-    if asked.iter().any(|q| q.id == id && q.standing().is_some()) {
+    if asked.iter().any(|q| q.id == id && !q.is_open()) {
         return Err(fill(QUESTION_REFUSED_ANSWERED, &[("id", &shown)]));
     }
     Ok(())
@@ -1351,8 +1419,7 @@ fn refuse_an_answer(
     held: impl Fn(&str) -> Result<Vec<Event>, String>,
 ) -> Result<(), String> {
     let shown = shown_id(event);
-    let refused =
-        |text: &str, slot: &str, value: &str| Err(fill(text, &[("id", &shown), (slot, value)]));
+    let refused = |text, slot, value| refusal(&shown, text, slot, value);
     if stamp(event).is_some() {
         return Err(fill(ANSWER_REFUSED_SPAWN, &[("id", &shown)]));
     }
@@ -1388,8 +1455,7 @@ fn refuse_a_claim(
     held: impl Fn(&str) -> Result<Vec<Event>, String>,
 ) -> Result<(), String> {
     let shown = shown_id(event);
-    let refused =
-        |text: &str, slot: &str, value: &str| Err(fill(text, &[("id", &shown), (slot, value)]));
+    let refused = |text, slot, value| refusal(&shown, text, slot, value);
     let Some(id) = said(payload, "id") else {
         return refused(CLAIM_REFUSED_LACKS, "part", ANSWER_PART_ID);
     };
@@ -4465,6 +4531,20 @@ mod tests {
         }
     }
 
+    /// What whoever records the answer `record` at `at` is told, the run it frees handed to
+    /// `bring_back`, as `rigger emit` does.
+    fn answered_so(
+        record: &Value,
+        at: Position,
+        read: impl FnOnce() -> Result<Vec<Event>, String>,
+        driven: impl FnOnce() -> bool,
+        bring_back: impl FnOnce(&RunState, SystemTime) -> Result<(), String>,
+    ) -> Option<String> {
+        let met = met_by_answer(record, at, read, driven)?;
+        let back = (met.frees.as_ref()).map(|freed| bring_back(&freed.run, freed.claimed_at));
+        Some(told_of_answer(&met, back))
+    }
+
     /// WHOEVER ANSWERS IS TOLD OF EACH PIECE ITS QUESTION HOLDS (spec 202), on one line: that it is
     /// going, or each thing it still waits for: a question left, the agents at work on it or the step
     /// it is at, or, for one that has not started, the pieces it needs. Of a claim not yet decided it
@@ -4706,7 +4786,7 @@ mod tests {
             let log = run_of([before, vec![decided(answer.clone(), None)], after].concat());
             let read = || Ok(log.clone());
             let stays = |_: &RunState, _: SystemTime| Err("it is held".to_string());
-            let said = told_of_answer(&answer, at, read, || true, stays);
+            let said = answered_so(&answer, at, read, || true, stays);
             assert_eq!(said, told, "{case}");
         }
     }
@@ -4734,14 +4814,14 @@ mod tests {
                 (ev_value(TYPE_RUN_STARTED, json!({"run": "r2"})), None),
             ] {
                 let log = run_of(vec![claim(), second, decided(unsure.clone(), None)]);
-                let said = told_of_answer(&unsure, 6, || Ok(log), || driven, never);
+                let said = answered_so(&unsure, 6, || Ok(log), || driven, never);
                 assert_eq!(said.as_deref(), told);
             }
         }
         let failed = || Err("the read\nfailed".to_string());
         let answer = answering(ANSWER_ID, QUESTION_ID, "wait");
         assert_eq!(
-            told_of_answer(&answer, 6, failed, || true, never).as_deref(),
+            answered_so(&answer, 6, failed, || true, never).as_deref(),
             Some(
                 "the answer to q-x is recorded, and what waits for it could not be read: the read \
                  failed"
@@ -4752,7 +4832,7 @@ mod tests {
             raising("q-1", "s", &a_question()),
             claiming("c-1", "q-1", a_harm()),
         ] {
-            assert_eq!(told_of_answer(&quiet, 6, failed, || true, never), None);
+            assert_eq!(answered_so(&quiet, 6, failed, || true, never), None);
         }
     }
 
@@ -4970,7 +5050,7 @@ mod tests {
                     outcome
                 };
                 let read = || Ok(log.clone());
-                let said = told_of_answer(&answer, answered_at, read, || driven, bring_back);
+                let said = answered_so(&answer, answered_at, read, || driven, bring_back);
                 let expected = told.map(|told| match brought {
                     Some(_) => format!("the answer to q-x is taken: {told}; {became}"),
                     None => format!("the answer to q-x is taken: {told}"),

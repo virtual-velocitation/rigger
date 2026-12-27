@@ -1023,16 +1023,14 @@ pub(crate) fn cmd_emit(args: &[String]) -> Res {
         let read =
             || rigger::questions::read_log(store, conductor::STREAM).map_err(|e| e.to_string());
         let driven = || relaunch::driver_at_work(&loc.dir);
-        let bring_back = |run: &rigger::ledger::RunState, claimed_at| {
-            relaunch::bring_back(&Site::here(), &loc.dir, run, claimed_at)
-        };
-        let answered = *typ == rigger::contextgraph::TYPE_DECISION_MADE;
-        let told = answered.then(|| {
-            let at = emitted.position;
-            rigger::questions::told_of_answer(&data, at, read, driven, bring_back)
-        });
-        if let Some(told) = told.flatten() {
-            println!("{told}");
+        let decision = *typ == rigger::contextgraph::TYPE_DECISION_MADE;
+        let met = decision
+            .then(|| rigger::questions::met_by_answer(&data, emitted.position, read, driven));
+        if let Some(met) = met.flatten() {
+            let back = met.frees.as_ref().map(|freed| {
+                relaunch::bring_back(&Site::here(), &loc.dir, &freed.run, freed.claimed_at)
+            });
+            println!("{}", rigger::questions::told_of_answer(&met, back));
         }
         Ok(())
     })
