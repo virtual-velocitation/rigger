@@ -8217,6 +8217,10 @@ fn solo_arms(arms: &str) -> String {
 #[cfg(unix)]
 const WORK: &str = "pub fn work() {}";
 
+/// What the builder of the second lane writes to `work.rs` where a group builds `solo`.
+#[cfg(unix)]
+const LANE_1: &str = "pub fn other() {}";
+
 /// The shell that writes [`WORK`] to `work.rs` and hands the turn over.
 #[cfg(unix)]
 fn writes_work() -> String {
@@ -8742,6 +8746,27 @@ fn an_answer_given_while_the_run_goes_sets_its_piece_going_with_no_second_act() 
     }
 }
 
+/// Add to the workflow of [`reviewed_solo_project`] at `root` the unit `other`, which one lane builds
+/// and nobody reviews, beside `solo`.
+#[cfg(unix)]
+fn add_other_beside_solo(root: &Path) {
+    let workflow = root.join(".rigger/workflow.yml");
+    let two = std::fs::read_to_string(&workflow).unwrap()
+        + "  other:\n    agent: worker\n    gates: [ok]\n    on_pass: merge\n    speculation_width: 1\n";
+    std::fs::write(&workflow, two).unwrap();
+    commit_definitions(root);
+}
+
+/// The arm of the builder of `other` ([`add_other_beside_solo`]), at work until
+/// [`release_the_unit`](common::cli::release_the_unit), so that the run goes on.
+#[cfg(unix)]
+fn other_waits_arm() -> String {
+    builder_arm(
+        "other/implementer#0",
+        r#"while [ ! -e "$here/release" ]; do sleep 0.05; done; echo "pub fn other() {}" > other.rs"#,
+    )
+}
+
 /// The marks `root`'s run holds of a piece that went on with its answer, oldest first.
 #[cfg(unix)]
 fn answered_marks(root: &Path) -> Vec<serde_json::Value> {
@@ -8762,11 +8787,7 @@ fn an_answer_sets_a_handed_back_piece_going_while_another_is_built_and_an_i_dont
     use common::fixtures::{a_harm, answering, claiming, not_knowing, ANSWER_ID, QUESTION_ID};
     use rigger::ledger::{TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
     let project = reviewed_solo_project(1, "true");
-    let workflow = project.path().join(".rigger/workflow.yml");
-    let two = std::fs::read_to_string(&workflow).unwrap()
-        + "  other:\n    agent: worker\n    gates: [ok]\n    on_pass: merge\n";
-    std::fs::write(&workflow, two).unwrap();
-    commit_definitions(project.path());
+    add_other_beside_solo(project.path());
     let claim = [claiming("c-up", QUESTION_ID, a_harm())];
     let arms = [
         claiming_arm("solo/implementer#0", &claim, &writes_work()),
@@ -8777,13 +8798,7 @@ fn an_answer_sets_a_handed_back_piece_going_while_another_is_built_and_an_i_dont
         ),
         "    solo/lens:lens#1) echo reviewed ;;\n".to_string(),
         shown_arm("solo/adjudicator#1", r#"{"verdict":"approve"}"#),
-        format!(
-            r#"    other/implementer#0)
-        while [ ! -e "$here/release" ]; do sleep 0.05; done
-        echo "pub fn other() {{}}" > other.rs; echo '{}' ;;
-"#,
-            handed_over("done")
-        ),
+        other_waits_arm(),
     ]
     .concat();
     // How long the piece is watched to keep waiting: past the second in which a going run looks.
@@ -9336,7 +9351,6 @@ fn whoever_claims_a_landing_piece_is_told_that_the_claim_holds_it_only_if_it_doe
 fn a_claimed_piece_a_group_builds_waits_with_each_lanes_work_kept() {
     use common::cli::{handed_over, FIRST_LAUNCH_WAITS_FOR_ITS_INTERRUPT};
     use common::fixtures::{a_harm, claiming, QUESTION_ID};
-    const LANE_1: &str = "pub fn other() {}";
     let claim = [claiming("c-up", QUESTION_ID, a_harm())];
     let builds = format!(
         "echo \"{LANE_1}\" > work.rs; echo '{}'",
@@ -9472,7 +9486,6 @@ fn an_answer_brings_back_the_lanes_still_in_the_running_each_from_its_own_work()
     use common::cli::run_payloads;
     use common::fixtures::ANSWER_ID;
     use rigger::ledger::{TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
-    const LANE_1: &str = "pub fn other() {}";
     let approve = r#"{"verdict":"approve"}"#;
     let finds = r#"cp work.rs "$here/found"; printf '%s\n' "$first" > "$here/builder-shown""#;
     let answers = operator_answers(ANSWER_ID, "keep the rows");
@@ -9537,17 +9550,18 @@ fn an_answer_brings_back_the_lanes_still_in_the_running_each_from_its_own_work()
 /// A GROUP COMES BACK AS IT STOOD, WHATEVER ITS LANES THEN COME TO (spec 202): given a unit two lanes
 /// build, when the operator claims it for the question q-x and answers that during a lane's review,
 /// then the same `rigger run` starts again each lane still in the running, or both when none is, in
-/// the order they had. Each builder finds its own lane's work and is told how that alone stood. The
+/// the order they had. Each builder finds its own lane's work and is told how that alone stood. So it
+/// goes when the claim comes only once the unit is out of attempts, but each lane then starts on a
+/// fresh tree, its work gone before the unit waited. The
 /// first lane to pass lands. Whatever they lose, the unit is charged nothing for it, and once both
 /// are lost it reads as out of attempts. No lane's branch is left.
 #[cfg(unix)]
 #[test]
 fn a_group_an_answer_sets_going_is_judged_as_before_and_costs_nothing_whatever_it_loses() {
-    use common::cli::{run_payloads, run_state_line};
-    use common::fixtures::ANSWER_ID;
+    use common::cli::{emit_decision, release_the_unit, run_payloads, run_state_line};
+    use common::fixtures::{a_harm, answering, claiming, on_piece, ANSWER_ID, QUESTION_ID};
     use rigger::ledger::{TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
     use serde_json::json;
-    const LANE_1: &str = "pub fn other() {}";
     let approve = r#"{"verdict":"approve"}"#;
     let answers = operator_answers(ANSWER_ID, "keep the rows");
     let held_review = |attempt: u32, verdict: &str| {
@@ -9560,7 +9574,7 @@ fn a_group_an_answer_sets_going_is_judged_as_before_and_costs_nothing_whatever_i
     // A builder that comes back keeps what it finds and is told under its own attempt.
     let comes_back = |attempt: u32, acts: &str| {
         let keeps = format!(
-            r#"cp work.rs "$here/found{attempt}"; printf '%s\n' "$first" > "$here/told{attempt}"; {acts}"#
+            r#"cat work.rs > "$here/found{attempt}" 2>/dev/null; printf '%s\n' "$first" > "$here/told{attempt}"; {acts}"#
         );
         builds(attempt, &keeps)
     };
@@ -9571,19 +9585,21 @@ fn a_group_an_answer_sets_going_is_judged_as_before_and_costs_nothing_whatever_i
     };
     // What a returning builder can be told of how its lane stood.
     let says = [
+        r#"\n- The answer that stands: \"keep the rows\". q-x asked by no name given at "#,
         "Review had approved its work when it began to wait.",
         "Its work was not approved when it began to wait.",
         "No check or review had left anything to repair when it began to wait.",
         "Your previous attempt failed these gates: ok: FAIL",
         "Your previous attempt was rejected by review: ",
     ];
-    let approved = [1, 0, 1, 0, 0];
-    let unjudged = [0, 1, 1, 0, 0];
-    let red = [0, 1, 0, 1, 0];
-    let rejected = [0, 1, 0, 0, 1];
+    let approved = [1, 1, 0, 1, 0, 0];
+    let unjudged = [1, 0, 1, 1, 0, 0];
+    let red = [1, 0, 1, 0, 1, 0];
+    let rejected = [1, 0, 1, 0, 0, 1];
     // (case, the arms, the spawns in order, the lanes each hand-back names as still in the running,
-    // the attempt the answer gave, what its two builders are told, each failure's count, how the
+    // the attempt the answer gave, what its two builders find in `work.rs` and are told, each failure's count, how the
     // piece reads as the run ends, the work that landed)
+    let both_lanes = [WORK, LANE_1].map(|work| format!("{work}\n"));
     let cases = [
         (
             "both were in the running, and the first is now rejected",
@@ -9611,6 +9627,7 @@ fn a_group_an_answer_sets_going_is_judged_as_before_and_costs_nothing_whatever_i
             ]),
             vec![json!([0, 1])],
             2,
+            both_lanes.clone(),
             [approved, unjudged],
             vec![],
             "integrated",
@@ -9639,6 +9656,7 @@ fn a_group_an_answer_sets_going_is_judged_as_before_and_costs_nothing_whatever_i
             ]),
             vec![json!([0, 1]), json!([])],
             2,
+            both_lanes.clone(),
             [approved, unjudged],
             vec![0],
             "escalated",
@@ -9648,7 +9666,7 @@ fn a_group_an_answer_sets_going_is_judged_as_before_and_costs_nothing_whatever_i
             "none was in the running, so the whole group goes",
             [
                 lane_0("echo broken > broken.txt"),
-                lane_1,
+                lane_1.clone(),
                 held_review(1, REQUIRED_REJECT),
                 comes_back(3, "true"),
                 comes_back(4, "true"),
@@ -9667,20 +9685,71 @@ fn a_group_an_answer_sets_going_is_judged_as_before_and_costs_nothing_whatever_i
             ]),
             vec![json!([])],
             3,
+            both_lanes,
             [red, rejected],
             vec![2],
             "integrated",
             Some(LANE_1),
         ),
+        (
+            "it was out of attempts before the claim, its lanes' work gone",
+            [
+                lane_0("echo broken > broken.txt"),
+                lane_1,
+                reviewed_arms(1, REQUIRED_REJECT),
+                comes_back(3, &format!("echo \"{WORK}\" > work.rs")),
+                comes_back(4, "true"),
+                reviewed_arms(3, approve),
+                other_waits_arm(),
+            ]
+            .concat(),
+            spawned(&[
+                "implementer#0",
+                "implementer#1",
+                "lens:lens#1",
+                "adjudicator#1",
+                "implementer#3",
+                "implementer#4",
+                "lens:lens#3",
+                "adjudicator#3",
+            ]),
+            vec![json!([])],
+            3,
+            [String::new(), String::new()],
+            [red, rejected],
+            vec![2],
+            "integrated",
+            Some(WORK),
+        ),
     ];
-    for (case, arms, spawns, running, given, told, charged, reads, lands) in cases {
+    for (case, arms, spawns, running, given, finds, told, charged, reads, lands) in cases {
         let project = reviewed_solo_project_under("speculation_width: 2", "test ! -e broken.txt");
-        let run = drive_solo_in(project, &arms, |_, _| {});
+        // Where no agent of the unit claims, the operator does once it is handed back, `other` at work.
+        let after = arms.contains(&other_waits_arm());
+        if after {
+            add_other_beside_solo(project.path());
+        }
+        let mut claimed = false;
+        let run = drive_solo_in(project, &arms, |root, fake| {
+            if after && !claimed && !run_payloads(root, TYPE_UNIT_ESCALATED).is_empty() {
+                let claim = claiming("c-up", QUESTION_ID, on_piece(a_harm(), "solo"));
+                emit_decision(root, &claim);
+                emit_decision(root, &answering(ANSWER_ID, QUESTION_ID, "keep the rows"));
+                claimed = true;
+            }
+            // Until then `other`'s builder is held, so the run is going as the answer comes.
+            if claimed && !answered_marks(root).is_empty() {
+                release_the_unit(fake);
+            }
+        });
         let (root, output) = (run.project.path(), format!("{case}: {}", run.output));
-        assert_eq!(run.spawns(), spawns, "{output}");
+        let mut made = run.spawns();
+        made.retain(|spawn| spawn.starts_with("solo/"));
+        assert_eq!(made, spawns, "{output}");
         let of = |type_: &str, field: &str| -> Vec<serde_json::Value> {
             let records = run_payloads(root, type_).into_iter();
-            records.map(|record| record[field].clone()).collect()
+            let of_solo = records.filter(|record| record["id"] == "solo");
+            of_solo.map(|record| record[field].clone()).collect()
         };
         assert_eq!(of(TYPE_UNIT_ESCALATED, "running"), running, "{output}");
         assert_eq!(
@@ -9688,9 +9757,9 @@ fn a_group_an_answer_sets_going_is_judged_as_before_and_costs_nothing_whatever_i
             [json!({"id": "solo", "status": "answered", "attempt": given})],
             "{output}"
         );
-        for (lane, (work, told)) in [WORK, LANE_1].into_iter().zip(told).enumerate() {
+        for (lane, (work, told)) in finds.into_iter().zip(told).enumerate() {
             let left = |name: &str| run.left(&format!("{name}{}", given + lane));
-            assert_eq!(left("found"), format!("{work}\n"), "lane {lane}: {output}");
+            assert_eq!(left("found"), work, "lane {lane}: {output}");
             let shown = left("told");
             assert_eq!(
                 says.map(|says| shown.matches(says).count()),
