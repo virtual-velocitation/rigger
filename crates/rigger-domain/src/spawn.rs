@@ -1274,6 +1274,42 @@ mod tests {
         }
     }
 
+    /// A verdict line lists the claims it upholds and those it turns down in two lists of their own,
+    /// apart from the findings it upholds and discards; one that lists none, or lists them in
+    /// another shape, decides none, and the lists alone make no line a verdict line.
+    #[test]
+    fn the_claims_a_verdict_decides_parse_apart_from_its_findings() {
+        let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        let line = r#"{"verdict":"approve","upheld":["f-1"],"discarded":["f-2"],"claims_upheld":["c-1","c-2"],"claims_turned_down":["c-3"]}"#;
+        // (the output, the findings upheld and discarded, the claims upheld and turned down)
+        let rows = [
+            (
+                format!("the reasoning\n{line}"),
+                Some([
+                    ids(&["f-1"]),
+                    ids(&["f-2"]),
+                    ids(&["c-1", "c-2"]),
+                    ids(&["c-3"]),
+                ]),
+            ),
+            (
+                format!("{line}\n{{\"verdict\":\"reject\"}}"),
+                Some([ids(&[]), ids(&[]), ids(&[]), ids(&[])]),
+            ),
+            (
+                r#"{"verdict":"reject","claims_upheld":"c-1","claims_turned_down":[{"id":"c-3"}]}"#
+                    .to_string(),
+                Some([ids(&[]), ids(&[]), ids(&[]), ids(&[])]),
+            ),
+            (r#"{"claims_turned_down":["c-3"]}"#.to_string(), None),
+        ];
+        for (output, expected) in rows {
+            let parsed = Adjudication::parse(&output)
+                .map(|a| [a.upheld, a.discarded, a.claims_upheld, a.claims_turned_down]);
+            assert_eq!(parsed, expected, "{output}");
+        }
+    }
+
     /// A verdict line states, by agent id, what its unit's agents run at from the next attempt:
     /// each entry the adjudicator's, whoever the line names, and one that states no model and no
     /// effort dropped. A line that states none, or states them in another shape, is empty.
@@ -2184,6 +2220,28 @@ mod tests {
             let id = spawn_retry_id("u1", ROLE_ADVERSARY, 0, retry);
             assert_eq!(review_ordinal_of(&id), ordinal, "{id}");
             assert!(review_retry_window(ordinal).contains(&retry), "{id}");
+        }
+    }
+
+    /// A RESPAWN WITHIN ONE REVIEW: a later retry of the same role on the same unit and attempt, in
+    /// the same window of retries; never the spawn itself, an earlier one, or one of the next
+    /// rerun's window, another attempt, role or unit.
+    #[test]
+    fn a_respawn_is_a_later_retry_of_the_same_review_spawn_in_its_window() {
+        // (the later spawn, the earlier, whether it is its respawn)
+        let rows = [
+            ("u1/adjudicator#1~retry1", "u1/adjudicator#1", true),
+            ("u1/adjudicator#1~retry2", "u1/adjudicator#1~retry1", true),
+            ("u1/adjudicator#1~retry4", "u1/adjudicator#1~retry3", true),
+            ("u1/adjudicator#1", "u1/adjudicator#1", false),
+            ("u1/adjudicator#1", "u1/adjudicator#1~retry1", false),
+            ("u1/adjudicator#1~retry3", "u1/adjudicator#1~retry2", false),
+            ("u1/adjudicator#2~retry1", "u1/adjudicator#1", false),
+            ("u1/adversary#1~retry1", "u1/adjudicator#1", false),
+            ("u2/adjudicator#1~retry1", "u1/adjudicator#1", false),
+        ];
+        for (later, earlier, expected) in rows {
+            assert_eq!(respawns(later, earlier), expected, "{later} of {earlier}");
         }
     }
 

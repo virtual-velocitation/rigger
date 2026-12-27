@@ -2030,6 +2030,21 @@ mod tests {
         head.into_iter().chain(later).zip(1..).map(dated).collect()
     }
 
+    /// The request of the review spawn `id`, saying whether a final verdict ends its review.
+    fn reviewing(id: &str, verdict_follows: bool) -> Event {
+        let request = SpawnRequest {
+            id: id.to_string(),
+            verdict_follows,
+            ..SpawnRequest::default()
+        };
+        request.to_event().expect("a request encodes")
+    }
+
+    /// The result the spawn `id` ended with, whose output is `words`.
+    fn resulted(id: &str, words: &str) -> Event {
+        (SpawnResult::ok(id, words).to_event()).expect("a result encodes")
+    }
+
     /// Each claim on the one question of `log`: the piece it is for and what it holds.
     fn claims_of(log: &[Event]) -> Vec<(Option<String>, ClaimState)> {
         let [question] = &asked(log)[..] else {
@@ -2058,14 +2073,6 @@ mod tests {
         let builder = "u1/implementer#0";
         let not_a_builder = || HoldsNone(Unheld::NotBuilder);
         let on_no_piece = || HoldsNone(Unheld::OnNoPiece);
-        let judged_request = |id: &str| {
-            let request = SpawnRequest {
-                id: id.to_string(),
-                verdict_follows: true,
-                ..SpawnRequest::default()
-            };
-            request.to_event().expect("a request encodes")
-        };
         // (the case, the records after the run's start, the piece the claim is for, what it holds)
         type Row<'a> = (&'a str, Vec<Event>, Option<&'a str>, ClaimState);
         let rows: Vec<Row> = vec![
@@ -2085,7 +2092,7 @@ mod tests {
             (
                 "a plan critic's whose review ends in a verdict",
                 vec![
-                    judged_request("plan-critique/adversary#0"),
+                    reviewing("plan-critique/adversary#0", true),
                     harm("plan-critique/adversary#0"),
                 ],
                 None,
@@ -2274,27 +2281,15 @@ mod tests {
     #[test]
     fn a_reviewers_claim_is_undecided_until_the_final_verdict_of_its_review() {
         use ClaimState::{AwaitsVerdict, Holds, HoldsNone};
-        let request = |id: &str, verdict_follows| {
-            let request = SpawnRequest {
-                id: id.to_string(),
-                verdict_follows,
-                ..SpawnRequest::default()
-            };
-            request.to_event().expect("a request encodes")
-        };
-        let result = |result: SpawnResult| result.to_event().expect("a result encodes");
         let approve = "{\"verdict\":\"approve\"}";
-        let gave = |id: &str| result(SpawnResult::ok(id, approve));
-        let rejected = |id: &str| {
-            let words = "words\n{\"verdict\":\"reject\"}";
-            result(SpawnResult::ok(id, words))
-        };
+        let gave = |id: &str| resulted(id, approve);
+        let rejected = |id: &str| resulted(id, "words\n{\"verdict\":\"reject\"}");
         let failed = |unit: &str, attempts: u32| {
             ev_value(TYPE_UNIT_FAILED, json!({"id": unit, "attempts": attempts}))
         };
         let lens = "u1/lens:sdet#1";
         let reviewed = |id: &str, ground: Value, last: Vec<Event>| {
-            [vec![request(id, true), claimed(ground, Some(id))], last].concat()
+            [vec![reviewing(id, true), claimed(ground, Some(id))], last].concat()
         };
         let harm = |id: &str, last| reviewed(id, a_harm(), last);
         // (the case, the records after the run's start, what the claim holds)
@@ -2382,20 +2377,19 @@ mod tests {
             ),
             (
                 "a result with no verdict",
-                harm(
-                    lens,
-                    vec![result(SpawnResult::ok("u1/adjudicator#1", "words"))],
-                ),
+                harm(lens, vec![resulted("u1/adjudicator#1", "words")]),
                 AwaitsVerdict,
             ),
             (
                 "a result that failed",
                 harm(
                     lens,
-                    vec![result(SpawnResult {
+                    vec![SpawnResult {
                         output: approve.to_string(),
                         ..SpawnResult::failed("u1/adjudicator#1", "stopped")
-                    })],
+                    }
+                    .to_event()
+                    .expect("a result encodes")],
                 ),
                 AwaitsVerdict,
             ),
@@ -2406,7 +2400,7 @@ mod tests {
             ),
             (
                 "no verdict follows",
-                vec![request(lens, false), claimed(a_harm(), Some(lens))],
+                vec![reviewing(lens, false), claimed(a_harm(), Some(lens))],
                 Holds,
             ),
             ("no request", vec![claimed(a_harm(), Some(lens))], Holds),
@@ -2431,6 +2425,321 @@ mod tests {
                 "{case}"
             );
         }
+    }
+
+    /// THE FINAL VERDICT DECIDES A REVIEWER'S CLAIM: a claim it upholds holds and one it does not
+    /// mention holds, one it turns down holds nothing, whether it approves the work or rejects it,
+    /// and the claim says which of the three it was from then on, whatever a later verdict says or
+    /// the piece does. The verdict that decides is the first final one: not a reject that blames
+    /// infrastructure, whose review is run again, unless the attempt fails with no other; and not
+    /// one after which its review asks the adjudicator again. Only a claim made before the verdict
+    /// is upheld or turned down by it, and only a reviewer's.
+    #[test]
+    fn the_final_verdict_of_its_review_decides_a_reviewers_claim_and_the_claim_says_how() {
+        use ClaimState::{AwaitsVerdict, Holds, HoldsNone};
+        use Judged::{NotMentioned, TurnedDown, Upheld};
+        let lens = "u1/lens:sdet#1";
+        let verdict_at = "u1/adjudicator#1";
+        let turned_down = HoldsNone(Unheld::TurnedDown);
+        let landed = || ev_value(TYPE_UNIT_INTEGRATED, json!({"id": "u1"}));
+        let failed =
+            |attempts: u32| ev_value(TYPE_UNIT_FAILED, json!({"id": "u1", "attempts": attempts}));
+        let claim = || vec![reviewing(lens, true), claimed(a_harm(), Some(lens))];
+        // The result of `id`: a verdict of `word` that lists the claims `lists` does.
+        let says = |id: &str, word: &str, lists: Value| {
+            let mut line = lists;
+            line["verdict"] = json!(word);
+            resulted(id, &format!("words\n{line}"))
+        };
+        let up = || json!({"claims_upheld": ["c-0", CLAIM_ID]});
+        let down = || json!({"claims_turned_down": ["c-0", CLAIM_ID]});
+        let silent = || json!({});
+        let blames = |mut lists: Value| {
+            lists["cause"] = json!("infra-fault");
+            lists
+        };
+        let after = |records: Vec<Event>| [claim(), records].concat();
+        // (the case, the records after the run's start, what the claim holds, what the verdict said)
+        type Row<'a> = (&'a str, Vec<Event>, ClaimState, Option<Judged>);
+        let mut rows: Vec<Row> = vec![
+            ("no verdict yet", claim(), AwaitsVerdict, None),
+            (
+                "the attempt failed with no verdict",
+                after(vec![failed(2)]),
+                Holds,
+                None,
+            ),
+            (
+                "turned down after the attempt failed with no verdict",
+                after(vec![failed(2), says("u1/adjudicator#2", "approve", down())]),
+                Holds,
+                None,
+            ),
+            (
+                "turned down by the verdict of an attempt after it, its own not failed",
+                after(vec![says("u1/adjudicator#2", "approve", down())]),
+                turned_down,
+                Some(TurnedDown),
+            ),
+            (
+                "in both lists",
+                after(vec![says(
+                    verdict_at,
+                    "approve",
+                    json!({"claims_upheld": [CLAIM_ID], "claims_turned_down": [CLAIM_ID]}),
+                )]),
+                Holds,
+                Some(Upheld),
+            ),
+            (
+                "among the findings the verdict upholds and discards",
+                after(vec![says(
+                    verdict_at,
+                    "approve",
+                    json!({"upheld": [CLAIM_ID], "discarded": [CLAIM_ID]}),
+                )]),
+                Holds,
+                Some(NotMentioned),
+            ),
+            (
+                "another claim alone in the lists",
+                after(vec![says(
+                    verdict_at,
+                    "approve",
+                    json!({"claims_upheld": ["c-0"], "claims_turned_down": ["c-1"]}),
+                )]),
+                Holds,
+                Some(NotMentioned),
+            ),
+            (
+                "lists of another shape",
+                after(vec![says(
+                    verdict_at,
+                    "approve",
+                    json!({"claims_turned_down": CLAIM_ID}),
+                )]),
+                Holds,
+                Some(NotMentioned),
+            ),
+            (
+                "a verdict line above one that gives no verdict",
+                after(vec![resulted(
+                    verdict_at,
+                    "{\"verdict\":\"approve\"}\n{\"upheld\":[]}",
+                )]),
+                Holds,
+                Some(NotMentioned),
+            ),
+            (
+                "turned down, then a later attempt's verdict says nothing",
+                after(vec![
+                    says(verdict_at, "reject", down()),
+                    failed(2),
+                    says("u1/adjudicator#2", "approve", silent()),
+                ]),
+                turned_down,
+                Some(TurnedDown),
+            ),
+            (
+                "turned down, then the review of a rerun after it upholds it",
+                after(vec![
+                    says(verdict_at, "approve", down()),
+                    reviewing("u1/adjudicator#1~retry3", false),
+                    says("u1/adjudicator#1~retry3", "approve", up()),
+                ]),
+                turned_down,
+                Some(TurnedDown),
+            ),
+            (
+                "turned down by an earlier rerun's verdict",
+                vec![
+                    reviewing("u1/lens:sdet#1~retry3", true),
+                    claimed(a_harm(), Some("u1/lens:sdet#1~retry3")),
+                    says("u1/adjudicator#1~retry2", "approve", down()),
+                ],
+                AwaitsVerdict,
+                None,
+            ),
+            (
+                "turned down by a reject that blames infrastructure",
+                after(vec![says(verdict_at, "reject", blames(down()))]),
+                AwaitsVerdict,
+                None,
+            ),
+            (
+                "turned down by one, and not mentioned by the rerun's verdict",
+                after(vec![
+                    says(verdict_at, "reject", blames(down())),
+                    says("u1/adjudicator#1~retry3", "approve", silent()),
+                ]),
+                Holds,
+                Some(NotMentioned),
+            ),
+            (
+                "turned down by one, and the attempt failed with no other",
+                after(vec![says(verdict_at, "reject", blames(down())), failed(2)]),
+                turned_down,
+                Some(TurnedDown),
+            ),
+            (
+                "turned down by an approve that names infrastructure",
+                after(vec![says(verdict_at, "approve", blames(down()))]),
+                turned_down,
+                Some(TurnedDown),
+            ),
+            (
+                "turned down by a verdict after which the adjudicator is asked again",
+                after(vec![
+                    says(verdict_at, "reject", down()),
+                    reviewing("u1/adjudicator#1~retry1", false),
+                ]),
+                AwaitsVerdict,
+                None,
+            ),
+            (
+                "turned down by such a verdict, and upheld by the one asked for",
+                after(vec![
+                    says(verdict_at, "reject", down()),
+                    reviewing("u1/adjudicator#1~retry1", false),
+                    says("u1/adjudicator#1~retry1", "reject", up()),
+                ]),
+                Holds,
+                Some(Upheld),
+            ),
+            (
+                "turned down in a result the same spawn recorded again without a word of it",
+                after(vec![
+                    says(verdict_at, "approve", down()),
+                    says(verdict_at, "approve", silent()),
+                ]),
+                Holds,
+                Some(NotMentioned),
+            ),
+            (
+                "made after the verdict that lists its id",
+                vec![
+                    reviewing(lens, true),
+                    says(verdict_at, "approve", down()),
+                    claimed(a_harm(), Some(lens)),
+                ],
+                Holds,
+                Some(NotMentioned),
+            ),
+            (
+                "turned down, and the piece landed",
+                after(vec![says(verdict_at, "approve", down()), landed()]),
+                turned_down,
+                Some(TurnedDown),
+            ),
+            (
+                "upheld, and the piece landed",
+                after(vec![says(verdict_at, "approve", up()), landed()]),
+                HoldsNone(Unheld::Landed),
+                Some(Upheld),
+            ),
+            (
+                "a builder's, turned down",
+                vec![
+                    claimed(a_harm(), Some("u1/implementer#1")),
+                    says(verdict_at, "approve", down()),
+                ],
+                Holds,
+                None,
+            ),
+            (
+                "the adjudicator's own, turned down",
+                vec![
+                    reviewing(verdict_at, false),
+                    claimed(a_harm(), Some(verdict_at)),
+                    says(verdict_at, "approve", down()),
+                ],
+                Holds,
+                None,
+            ),
+            (
+                "a reviewer's of unclear words, upheld",
+                vec![
+                    reviewing(lens, true),
+                    claimed(an_unclear(), Some(lens)),
+                    says(verdict_at, "approve", up()),
+                ],
+                HoldsNone(Unheld::NotBuilder),
+                None,
+            ),
+        ];
+        // What a verdict says of the claim, and what it makes of it, whatever it makes of the work.
+        for word in ["approve", "reject"] {
+            for (lists, state, said) in [
+                (up(), Holds, Upheld),
+                (down(), turned_down, TurnedDown),
+                (silent(), Holds, NotMentioned),
+            ] {
+                let mut records = after(vec![says(verdict_at, word, lists)]);
+                if word == "reject" {
+                    records.push(failed(2));
+                }
+                rows.push((word, records, state, Some(said)));
+            }
+        }
+        for (case, later, state, said) in rows {
+            let log = run_of(later);
+            let [question] = &asked(&log)[..] else {
+                panic!("{case}: one question");
+            };
+            let [claim] = &question.claims[..] else {
+                panic!("{case}: one claim");
+            };
+            assert_eq!((claim.state, claim.judged), (state, said), "{case}");
+        }
+    }
+
+    /// WHAT AN ADJUDICATOR IS TOLD OF THE CLAIMS ITS VERDICT DECIDES: each question with a claim on
+    /// its piece that waits for the verdict, the ids of those claims ahead of the question's line,
+    /// in the order they were asked, and how its verdict line says which it upholds and which it
+    /// turns down, apart from the work; nothing of a claim on another piece or one already decided,
+    /// and nothing at all where none waits.
+    #[test]
+    fn an_adjudicator_is_told_each_claim_that_waits_for_its_verdict_and_how_to_decide_it() {
+        let lens = "u1/lens:sdet#0";
+        let by = |id: &str, question: &str, spawn: &str| {
+            decided(claiming(id, question, a_harm()), Some(spawn))
+        };
+        let log = run_of(vec![
+            decided(raising("q-2", "and\nthis?", &a_question()), None),
+            decided(raising("q-3", "this too?", &a_question()), None),
+            reviewing(lens, true),
+            reviewing("u2/adversary#0", true),
+            by("c-1", QUESTION_ID, lens),
+            by("c-2", "q-2", lens),
+            by("c-3", "q-2", "u2/adversary#0"),
+            by("c-4", "q-2", "u1/implementer#0"),
+            by("c-5", "q-2", lens),
+            by("c-6", "q-3", "u1/implementer#0"),
+        ]);
+        let asked = asked(&log);
+        let [first, second, _] = &asked[..] else {
+            panic!("three questions");
+        };
+        let told = |piece: &str, rows: &str| {
+            format!(
+                "\n\nCLAIMS YOUR VERDICT DECIDES. Each question below carries a claim that \
+                 {piece} must not land until the question is answered, the claim's id first. Say \
+                 what you make of each on your verdict line, by id and apart from the findings: in \
+                 \"claims_upheld\":[\"<claim id>\"] when what it shows is so, in \
+                 \"claims_turned_down\":[\"<claim id>\"] when it is not. A claim you uphold \
+                 holds {piece}, and so does one you leave out; one you turn down holds nothing. A \
+                 claim has no part in whether you approve or reject the work: judge that as if \
+                 nobody had claimed.{rows}\n"
+            )
+        };
+        let row = |ids: &str, question: &Asked| format!("\n- {ids}: {}", one_line(question));
+        let mine = row("c-1", first) + &row("c-2, c-5", second);
+        assert_eq!(to_decide(&asked, "u1"), told("u1", &mine));
+        assert_eq!(to_decide(&asked, "u2"), told("u2", &row("c-3", second)));
+        assert_eq!(to_decide(&asked, "u3"), "");
+        let verdict = resulted("u1/adjudicator#0", "{\"verdict\":\"approve\"}");
+        let decided = super::asked(&[log, vec![verdict]].concat());
+        assert_eq!(to_decide(&decided, "u1"), "");
     }
 
     /// THE THREE GROUNDS: each claim that shows its ground holds, and prints with it; each that
@@ -2480,20 +2789,55 @@ mod tests {
     fn a_question_renders_what_each_claim_on_it_holds() {
         let ground = " (harm that cannot be undone: every\nrow)";
         let harm = Ground::Harm("every\nrow".to_string());
-        let claim = |piece: Option<&str>, state| Claim {
+        let claim = |piece: Option<&str>, state, judged| Claim {
             id: "c-1".to_string(),
             by: "sam".to_string(),
             piece: piece.map(str::to_string),
             ground: Some(harm.clone()),
             at: at(2),
             state,
+            judged,
         };
-        // (the piece, the state, the words after when it was made, before its ground)
+        // (the piece, the state, what a verdict said of it, the words after when it was made, before its ground)
         let rows = [
-            (Some("u1"), ClaimState::Holds, "it holds u1".to_string()),
+            (
+                Some("u1"),
+                ClaimState::Holds,
+                None,
+                "it holds u1".to_string(),
+            ),
+            (
+                Some("u1"),
+                ClaimState::Holds,
+                Some(Judged::Upheld),
+                "it holds u1, and the final verdict of the review upheld the claim".to_string(),
+            ),
+            (
+                Some("u1"),
+                ClaimState::Holds,
+                Some(Judged::NotMentioned),
+                "it holds u1, and the final verdict of the review did not mention the claim"
+                    .to_string(),
+            ),
+            (
+                Some("u1"),
+                ClaimState::HoldsNone(Unheld::TurnedDown),
+                Some(Judged::TurnedDown),
+                "it holds no piece, since the final verdict of the review turned the claim down"
+                    .to_string(),
+            ),
+            (
+                Some("u1"),
+                ClaimState::HoldsNone(Unheld::Landed),
+                Some(Judged::Upheld),
+                "it holds no piece, since u1 has landed, and the final verdict of the review \
+                 upheld the claim"
+                    .to_string(),
+            ),
             (
                 Some("u1"),
                 ClaimState::AwaitsVerdict,
+                None,
                 "whether it holds u1 is not yet decided; the final verdict of the review decides \
                  it"
                 .to_string(),
@@ -2501,6 +2845,7 @@ mod tests {
             (
                 Some("u1"),
                 ClaimState::HoldsNone(Unheld::EarlierRun),
+                None,
                 "it holds no piece, since it was made in an earlier run, and a claim holds only \
                  in the run it is made in"
                     .to_string(),
@@ -2508,12 +2853,14 @@ mod tests {
             (
                 Some("u1"),
                 ClaimState::HoldsNone(Unheld::Answered),
+                None,
                 "it holds no piece, since its question already had an answer when it was made"
                     .to_string(),
             ),
             (
                 Some("u1"),
                 ClaimState::HoldsNone(Unheld::NotBuilder),
+                None,
                 "it holds no piece, since only the agents that write a piece's code and tests \
                  claim unclear words on it"
                     .to_string(),
@@ -2521,26 +2868,32 @@ mod tests {
             (
                 None,
                 ClaimState::HoldsNone(Unheld::NoPiece),
+                None,
                 "it holds no piece, since it names no piece of this run in `piece`".to_string(),
             ),
             (
                 None,
                 ClaimState::HoldsNone(Unheld::OnNoPiece),
+                None,
                 "it holds no piece, since the agent that made it is working on no piece of this run"
                     .to_string(),
             ),
             (
                 Some("u1"),
                 ClaimState::HoldsNone(Unheld::Landed),
+                None,
                 "it holds no piece, since u1 has landed".to_string(),
             ),
         ];
         let answered = answered_log(&[(answering("a-1", QUESTION_ID, "wait"), None)]);
         let answered = &asked(&answered)[0];
-        for (piece, state, words) in rows {
+        for (piece, state, judged, words) in rows {
             let on = piece.map_or_else(String::new, |piece| format!(" for {piece}"));
             let question = Asked {
-                claims: vec![claim(piece, state), claim(Some("u2"), ClaimState::Holds)],
+                claims: vec![
+                    claim(piece, state, judged),
+                    claim(Some("u2"), ClaimState::Holds, None),
+                ],
                 ..answered.clone()
             };
             let shown = format!(

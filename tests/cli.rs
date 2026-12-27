@@ -8073,16 +8073,17 @@ fn a_session_dying_with_no_result_relaunches_only_on_a_held_run() {
     }
 }
 
-/// AN OUTAGE LEAVES NO CLAIM UNDECIDED FOR GOOD (spec 202): given a unit whose lens claims that a
-/// question holds it, when each session of the adjudicator that would give the final verdict dies,
-/// so that the review is run again, and the rerun's rejects the work, then the lens was told that
-/// the final verdict decides its claim, and once the run ends the question says the claim holds the
-/// unit.
+/// THE FINAL VERDICT DECIDES A REVIEWER'S CLAIMS, AFTER AN OUTAGE TOO (spec 202): given a unit whose
+/// lens claims three times that a question holds it, when each session of the adjudicator that would
+/// give the final verdict dies, so that the review is run again, and the rerun's rejects the work,
+/// upholds one claim, turns one down and leaves one out, then the lens was told that the final
+/// verdict decides each claim, that adjudicator was shown all three, and once the run ends the
+/// question says of each which it was and what it holds.
 #[cfg(unix)]
 #[test]
-fn a_reviewers_claim_holds_once_the_rerun_of_its_review_after_an_outage_gives_the_verdict() {
+fn a_reviewers_claims_are_decided_by_the_verdict_the_rerun_of_its_review_after_an_outage_gives() {
     use common::cli::{claimed_text, emit_decision, handed_over, question_line, write_scaffold};
-    use common::fixtures::{a_harm, a_question, claiming, raising, CLAIM_ID, QUESTION_ID};
+    use common::fixtures::{a_harm, a_question, claiming, raising, QUESTION_ID};
     let workflow = r#"defaults:
   grounder: nop
   max_retries: 1
@@ -8097,23 +8098,46 @@ stages:
       lenses: [lens]
       adjudicator: judge
 "#;
+    // (the claim, what the question says of it once the verdict is given)
+    let decided = [
+        (
+            "c-up",
+            "it holds solo, and the final verdict of the review upheld the claim",
+        ),
+        (
+            "c-down",
+            "it holds no piece, since the final verdict of the review turned the claim down",
+        ),
+        (
+            "c-left-out",
+            "it holds solo, and the final verdict of the review did not mention the claim",
+        ),
+    ];
+    let claims = decided.map(|(id, _)| format!("'{}'", claiming(id, QUESTION_ID, a_harm())));
+    let mut verdict: serde_json::Value = serde_json::from_str(REQUIRED_REJECT).unwrap();
+    verdict["claims_upheld"] = serde_json::json!(["c-up"]);
+    verdict["claims_turned_down"] = serde_json::json!(["c-down"]);
     let arms = format!(
         r#"  *)
     printf '%s\n' "$RIGGER_SPAWN" >> "$here/spawns"
     case "$RIGGER_SPAWN" in
     solo/implementer#0) echo "pub fn work() {{}}" > work.rs; echo '{done}' ;;
     solo/lens:lens#0)
-        '{bin}' emit --spawn "$RIGGER_SPAWN" DecisionMade '{claim}' > "$here/told" 2>&1
+        for claim in {claims}; do
+            '{bin}' emit --spawn "$RIGGER_SPAWN" DecisionMade "$claim" 2>&1 | tail -n 1 >> "$here/told"
+        done
         echo reviewed ;;
     solo/lens:lens#0~retry3) echo reviewed ;;
-    solo/adjudicator#0~retry3) echo '{REQUIRED_REJECT}' ;;
+    solo/adjudicator#0~retry3)
+        printf '%s\n' "$first" > "$here/shown"
+        echo '{verdict}' ;;
     *) exit 1 ;;
     esac
     ;;
 "#,
         done = handed_over("done"),
         bin = common::rigger_bin().display(),
-        claim = claiming(CLAIM_ID, QUESTION_ID, a_harm()),
+        claims = claims.join(" "),
     );
     let dir = temp_git_project_with_commit();
     let root = dir.path();
@@ -8147,21 +8171,21 @@ stages:
         ],
         "the review is run again, and its rerun gives the one verdict; {output}"
     );
+    let undecided =
+        "the claim on q-x: whether it holds solo is not yet decided; the final verdict \
+                     of the review decides it";
     assert_eq!(
-        left("told").lines().nth(1),
-        Some(
-            "the claim on q-x: whether it holds solo is not yet decided; the final verdict of the \
-             review decides it"
-        ),
+        left("told").lines().collect::<Vec<_>>(),
+        [undecided; 3],
         "{output}"
     );
-    let line = question_line(root, QUESTION_ID, "no name given", "holds no work")
-        + &claimed_text(
-            root,
-            CLAIM_ID,
-            "for solo by lens:lens",
-            "it holds solo (harm that cannot be undone: every stored row is dropped)",
-        );
+    let shown = r"\n- c-up, c-down, c-left-out: q-x asked by no name given at ";
+    assert_eq!(left("shown").matches(shown).count(), 1, "{output}");
+    let said = decided.map(|(id, holds)| {
+        let says = format!("{holds} (harm that cannot be undone: every stored row is dropped)");
+        claimed_text(root, id, "for solo by lens:lens", &says)
+    });
+    let line = question_line(root, QUESTION_ID, "no name given", "holds no work") + &said.concat();
     let owed = run_rigger_ok(root, &["owed"]);
     let shown = owed
         .lines()

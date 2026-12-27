@@ -1274,6 +1274,7 @@ fn a_reviewers_claim_shows_as_holding_once_its_review_gives_a_verdict_or_its_att
     let lens = "u1/lens:sdet#1~retry3";
     let undecided =
         "whether it holds u1 is not yet decided; the final verdict of the review decides it";
+    let unmentioned = "it holds u1, and the final verdict of the review did not mention the claim";
     let verdict = |id: &str| {
         let result = json!({"id": id, "output": "{\"verdict\":\"reject\"}"});
         ("SpawnResult", result.to_string())
@@ -1285,8 +1286,8 @@ fn a_reviewers_claim_shows_as_holding_once_its_review_gives_a_verdict_or_its_att
     // (the record after the claim, what the question then says of it)
     let rows = [
         (verdict("u1/adjudicator#1~retry2"), undecided),
-        (verdict("u1/adjudicator#1~retry3"), "it holds u1"),
-        (verdict("u1/adjudicator#1~retry6"), "it holds u1"),
+        (verdict("u1/adjudicator#1~retry3"), unmentioned),
+        (verdict("u1/adjudicator#1~retry6"), unmentioned),
         (failed(1), undecided),
         (failed(2), "it holds u1"),
     ];

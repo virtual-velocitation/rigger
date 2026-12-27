@@ -17074,9 +17074,18 @@ fn adjudicator_at(attempt: u32, retry: u32) -> String {
 /// round has a delta; each adjudicator spawn named in `verdicts` answers its verdict and
 /// every other spawn answers prose. Returns the run's state, its log and the driver.
 fn run_review_rounds(verdicts: &[(String, &str)]) -> (RunState, Vec<Event>, Stub) {
+    run_review_rounds_emitting(verdicts, HashMap::new())
+}
+
+/// [`run_review_rounds`] in which each spawn named in `emits` first records what it gives.
+fn run_review_rounds_emitting(
+    verdicts: &[(String, &str)],
+    emits: HashMap<String, Vec<(String, Value)>>,
+) -> (RunState, Vec<Event>, Stub) {
     let repo = temp_git_project_with_commit();
     let driver = Stub {
         output: "reviewed the diff".into(),
+        emits_by_spawn_id: emits,
         output_by_spawn_id: verdicts
             .iter()
             .map(|(id, verdict)| (id.clone(), verdict.to_string()))
@@ -18979,6 +18988,77 @@ fn a_later_round_reject_naming_no_required_item_respawns_the_adjudicator() {
         1,
         "only round 0's reject charges an attempt"
     );
+}
+
+/// THE CLAIMS A VERDICT DECIDES ARE SHOWN TO THE ADJUDICATOR THAT GIVES IT (spec 202): given a lens
+/// that claims in each of two rounds, the first round's review run again after a reject that blames
+/// infrastructure, each adjudicator's task ends with the claims that wait for its verdict: the
+/// rerun's with the one the first left undecided, the second round's with that round's alone. No
+/// other reviewer's task names one.
+#[test]
+fn each_adjudicator_is_shown_the_claims_that_wait_for_its_verdict() {
+    use rigger_domain::questions;
+    let claims = |attempt: u32, id: &str| {
+        let lens = spawn_id("implement", &lens_role("lens"), attempt);
+        let request = spawn::SpawnRequest {
+            id: lens.clone(),
+            verdict_follows: true,
+            ..Default::default()
+        };
+        let question = json!({
+            "id": id, "summary": "wait?",
+            "question": {"spec": "s.md", "quote": "words", "recommends": "wait",
+                         "choices": [{"choice": "wait", "leads_to": "the piece stops"}]},
+            "claim": {"ground": "harm", "harm": "every stored row is dropped"},
+        });
+        let emits = vec![
+            (
+                spawn::TYPE_SPAWN_REQUESTED.to_string(),
+                serde_json::to_value(request).unwrap(),
+            ),
+            (contextgraph::TYPE_DECISION_MADE.to_string(), question),
+        ];
+        (lens, emits)
+    };
+    let rerun = *review_retry_window(1).start();
+    let (_, events, driver) = run_review_rounds_emitting(
+        &[
+            (
+                adjudicator_at(0, 0),
+                r#"{"verdict":"reject","cause":"infra-fault","claims_turned_down":["q-1"]}"#,
+            ),
+            (adjudicator_at(0, rerun), REJECT_FEATURE),
+            (adjudicator_at(1, 0), r#"{"verdict":"approve"}"#),
+        ],
+        HashMap::from([claims(0, "q-1"), claims(1, "q-2")]),
+    );
+    // What an adjudicator is told once the claim beside the question `id` is recorded.
+    let shown = |id: &str| {
+        let made = events
+            .iter()
+            .position(|e| crate::run::graph_node_id(e).as_deref() == Some(id));
+        let told = questions::to_decide(
+            &questions::asked(&events[..=made.expect("the question is on the log")]),
+            "implement",
+        );
+        assert!(
+            told.contains(&format!("\n- {id}: {id} asked by ")),
+            "{told}"
+        );
+        told
+    };
+    let marker = "\n\nCLAIMS YOUR VERDICT DECIDES";
+    let tails = |agent: &str| -> Vec<Option<String>> {
+        (driver.prompts_for(agent).iter())
+            .map(|task| task.find(marker).map(|at| task[at..].to_string()))
+            .collect()
+    };
+    assert_eq!(
+        tails("adj"),
+        [Some(shown("q-1")), Some(shown("q-1")), Some(shown("q-2"))]
+    );
+    assert_eq!(tails("lens"), [None, None, None]);
+    assert_eq!(tails("adversary"), [None, None, None]);
 }
 
 /// The bodies of the lessons recorded about exactly `path`.
