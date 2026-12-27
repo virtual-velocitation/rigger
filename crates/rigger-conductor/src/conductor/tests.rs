@@ -21526,6 +21526,200 @@ fn what_a_stopped_run_had_under_way_on_a_claimed_group_finishes_when_it_goes_on(
     }
 }
 
+/// A REVIEW STAGE A QUESTION HOLDS WAITS AS ANY PIECE DOES (spec 202): the review under way goes
+/// through to its final verdict, across a stopped run too, and a run of its checks finishes, but no
+/// review, no check and no next attempt is started after. The stage is handed back once for the
+/// question and never reads as done or as out of attempts. A reject counts as it does today, and a
+/// claim turned down holds nothing.
+#[test]
+fn a_review_stage_a_question_holds_finishes_its_review_and_waits() {
+    use crate::test_support::CLAIM_ID;
+    let (lens, judge) = (
+        spawn_id("s", &lens_role("lens"), 0),
+        spawn_id("s", ROLE_ADJUDICATOR, 0),
+    );
+    let panel = [lens.clone(), judge.clone()];
+    let approve = |claims: &str| json!({"verdict": "approve", claims: [CLAIM_ID]}).to_string();
+    let reject = || json!({"verdict": "reject", "claims_upheld": [CLAIM_ID]}).to_string();
+    let first: &[&str] = &["s/gate:ok#0"];
+    let handed_back = |attempts| (ledger::Status::Escalated, attempts);
+    // (the case, what the orchestrator claims behind, or its reviewer claims, the verdict, the bound
+    // on its attempts, whether its check goes red, the agents that finish, the checks run, each to
+    // its verdict, and the stage's status and attempts). The run stops once an agent is requested
+    // that the orchestrator claims behind, and goes on.
+    type Row<'a> = (
+        &'a str,
+        Option<Behind>,
+        String,
+        u32,
+        bool,
+        &'a [String],
+        &'a [&'a str],
+        (ledger::Status, u32),
+    );
+    let rows: [Row; 9] = [
+        (
+            "claimed as it starts: no review is started",
+            Some(Behind::Key("s/started")),
+            approve("claims_upheld"),
+            2,
+            false,
+            &[],
+            &[],
+            handed_back(0),
+        ),
+        (
+            "its reviewer claims and it is approved: no check is started",
+            None,
+            approve("claims_upheld"),
+            2,
+            false,
+            &panel,
+            &[],
+            handed_back(0),
+        ),
+        (
+            "its reviewer claims and it is rejected: no second review is started",
+            None,
+            reject(),
+            2,
+            false,
+            &panel,
+            &[],
+            handed_back(1),
+        ),
+        (
+            "its reviewer claims and it is rejected on its last attempt",
+            None,
+            reject(),
+            1,
+            false,
+            &panel,
+            &[],
+            handed_back(1),
+        ),
+        (
+            "its reviewer's claim is turned down",
+            None,
+            approve("claims_turned_down"),
+            2,
+            false,
+            &panel,
+            first,
+            (ledger::Status::Integrated, 0),
+        ),
+        (
+            "claimed as its reviewer reads, and the run stops: its review goes on to its verdict",
+            Some(Behind::Requested("s/lens:lens#0")),
+            approve("claims_upheld"),
+            2,
+            false,
+            &panel,
+            &[],
+            handed_back(0),
+        ),
+        (
+            "claimed as its checks run",
+            Some(Behind::Key("s/door-checks-start#0")),
+            approve("claims_upheld"),
+            2,
+            false,
+            &panel,
+            first,
+            handed_back(0),
+        ),
+        (
+            "claimed as its checks go red",
+            Some(Behind::Key("s/door-checks-start#0")),
+            approve("claims_upheld"),
+            2,
+            true,
+            &panel,
+            first,
+            handed_back(1),
+        ),
+        (
+            "claimed as its checks go red on its last attempt",
+            Some(Behind::Key("s/door-checks-start#0")),
+            approve("claims_upheld"),
+            1,
+            true,
+            &panel,
+            first,
+            handed_back(1),
+        ),
+    ];
+    for (name, behind, verdict, bound, red, spawned, checks, status) in rows {
+        let repo = temp_git_project_with_commit();
+        let repo_path = repo.path().to_str().unwrap().to_string();
+        if red {
+            commit_on_the_run_branch(&repo_path, &[("broken.rs", "broken\n")]);
+        }
+        let mut cfg = landing_cfg();
+        let stage = cfg.workflow.stages.get_mut("s").unwrap();
+        *stage = Stage {
+            name: "s".into(),
+            agents: vec!["lens".into()],
+            adjudicator: "judge".into(),
+            max_retries: bound,
+            gates: stage.gates.clone(),
+            on_pass: "merge".into(),
+            ..Default::default()
+        };
+        let inner = Store::open(":memory:").unwrap();
+        let store = LandsBehind::behind(
+            &inner,
+            |event| behind.is_some_and(|behind| behind.picks(event)),
+            |store| _ = claim_s(store),
+        );
+        let unused = Stub::new();
+        let goes_on = |driver: &dyn AgentDriver| {
+            let deps = Deps {
+                driver,
+                run_branch: branch_of(&repo_path),
+                repo: repo_path.clone(),
+                ..stub_deps(&store, &unused, Vec::new())
+            };
+            run_isolated(&cfg, &deps).unwrap()
+        };
+        let mut driver = approving_panel_stub(&["lens"]);
+        if behind.is_none() {
+            (driver.emits_by_spawn_id).extend([claims_its_piece(&lens, true)]);
+        }
+        if matches!(behind, Some(Behind::Requested(_))) {
+            goes_on(&crate::driver::replay::ReplayDriver::new(&store));
+        }
+        (driver.emits_by_spawn_id).extend(verdicts_recorded(&[(judge.clone(), &verdict)]));
+        driver.output_by_spawn_id.insert(judge.clone(), verdict);
+        let piece = goes_on(&driver).units["s"].clone();
+        let events = run_log(&inner);
+        assert_eq!(driver.spawn_ids(), spawned, "{name}: the agents started");
+        assert_eq!(
+            unit_gate_verdict_keys(&events, "s"),
+            checks,
+            "{name}: the checks run, each to its verdict"
+        );
+        assert_eq!((piece.status, piece.attempts), status, "{name}");
+        let waits = status.0 == ledger::Status::Escalated;
+        assert_eq!(
+            rigger_domain::questions::waiting(&events),
+            waiting_on_the_question("s", waits),
+            "{name}: what waits"
+        );
+        assert_eq!(
+            [ledger::TYPE_UNIT_ESCALATED, ledger::TYPE_UNIT_FAILED]
+                .map(|kind| count_of_type(&events, kind)),
+            [usize::from(waits), status.1 as usize],
+            "{name}: times handed back, and failures"
+        );
+        assert_eq!(
+            payloads_of_type(&events, contextgraph::TYPE_LESSON_LEARNED),
+            Vec::<Value>::new(),
+            "{name}: no lesson reads the piece as out of attempts"
+        );
+    }
+}
+
 /// The bodies of the lessons recorded about exactly `path`.
 fn lessons_about(events: &[Event], path: &str) -> Vec<Value> {
     events
