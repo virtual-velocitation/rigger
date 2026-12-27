@@ -1509,14 +1509,15 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
     let channel = socket
         .as_ref()
         .map(|s| s as &dyn rigger::gate_channel::GateChannel);
-    // A driver that parked a launch on a manual hold drives again once the hold is gone, since a
-    // release while it still runs relaunches nothing; it ends only while the hold stands. A drive
-    // that failed under such a hold, the conductor's own fault hold included, leaves its record
-    // for `rigger release` the same way, and so does a drive whose spawn the API refused, which
-    // the decorator parked on the hold it put on the run: that driver fails, naming the fault. A
-    // drive that ended its run waiting for answers under such a hold, the one it took for them or
-    // the operator's, leaves its record too, and nothing failed.
-    // Each drive holds a verdict key of its own, as a relaunched driver would.
+    // A driver that parked a launch on a manual hold, or whose drive left the run with nothing but
+    // waiting for answers, drives again once the hold is gone, since a release while it still runs
+    // relaunches nothing; it ends only while the hold stands. A drive that failed under such a
+    // hold, the conductor's own fault hold included, leaves its record for `rigger release` the
+    // same way, and so does a drive whose spawn the API refused, which the decorator parked on the
+    // hold it put on the run: that driver fails, naming the fault. A drive left waiting for answers
+    // ends under the hold it took for them, or the operator's, and leaves its record too, answered
+    // since or not, and nothing failed. Each drive holds a verdict key of its own, as a relaunched
+    // driver would.
     let rs = loop {
         let verdict_key = rigger::verdict_mac::VerdictKey::generate()?;
         let driven = beating(
@@ -1544,12 +1545,7 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
         };
         let refused = held.take_rejected_spawn();
         let parked = held.take_parked();
-        // A log that cannot be read is read as waiting, as a hold below is read as standing.
-        let held_waiting = rs.hold.as_ref().is_some_and(|hold| hold.manual)
-            && runscope::read::read_run(&folding, conductor::STREAM).map_or(true, |log| {
-                rigger::questions::left_to_answer(&log).is_some()
-            });
-        if !(parked || held_waiting) {
+        if !(parked || rs.left_waiting) {
             break rs;
         }
         // A hold read that fails is read as standing: a run not proved free of one launches

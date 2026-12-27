@@ -22142,6 +22142,11 @@ fn a_run_with_nothing_left_but_waiting_holds_itself_for_its_questions() {
         let store = Store::open(":memory:").unwrap();
         let driven = |emits, asks: &[Value]| {
             let (rs, spawns) = drive_three_pieces(&store, asks, emits, &[], &rejects);
+            assert_eq!(
+                rs.left_waiting,
+                hold.is_some(),
+                "{name}: how the drive says it ended"
+            );
             let open = rs.hold.map(|hold| (hold.latest, hold.manual));
             (open, holds_in(&run_log(&store)), spawns)
         };
@@ -22204,6 +22209,7 @@ fn a_run_with_a_waiting_piece_holds_itself_beside_a_paused_one_and_not_beside_on
             [ledger::Status::Escalated, ledger::Status::Grounding],
             "{name}: one piece is handed back for the question, and the other has not landed"
         );
+        assert_eq!(rs.left_waiting, !holds.is_empty(), "{name}");
         assert_eq!(holds_in(&run_log(&store)), holds, "{name}");
     }
 }

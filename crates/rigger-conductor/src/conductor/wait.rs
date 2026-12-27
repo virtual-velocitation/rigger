@@ -6,7 +6,8 @@
 //! on once started, as far as it can with no agent. Once each question that holds it has an answer,
 //! the run that is going gives it one more attempt ([`RunCtx::set_going`]), whose agents are told
 //! what it waited for and how it stood ([`RunCtx::waited`]). A run with nothing left but waiting
-//! holds itself ([`RunCtx::hold_for_answers`]), and ends that hold once a piece goes on.
+//! holds itself ([`RunCtx::hold_for_answers`]), and ends that hold once a piece goes on or nothing
+//! is left to have answered.
 //! A review stage, which builds and lands nothing, asks before its review
 //! ([`RunCtx::starts_no_review`]) and before the checks its approve leads to.
 
@@ -346,15 +347,37 @@ impl RunCtx<'_> {
         Ok(!questions::holding(&questions::asked(&log), unit).is_empty())
     }
 
-    /// HOLD THE RUN FOR ITS QUESTIONS (spec 202), called once nothing in it can go on: where an open
-    /// question still holds a piece, the run holds itself for the orchestrator, naming what is left
-    /// to have answered ([`questions::left_to_answer`], [`crate::run_store::hold_for_answers`]).
-    /// Where none does, a run ends as it ends.
-    pub(super) fn hold_for_answers(&self) -> Result<(), Error> {
+    /// What the run is left to have answered ([`questions::left_to_answer`]). With nothing left,
+    /// the hold it took for its questions, if one stands, asks for no answer any more and is ended,
+    /// whether or not a piece can go on: one that needs a piece handed back may be answered and
+    /// unable to start.
+    pub(super) fn left_to_answer(&self) -> Result<Option<String>, Error> {
         let log = crate::run::read::read_run(self.deps.store, STREAM).map_err(infra_fault)?;
-        questions::left_to_answer(&log).map_or(Ok(()), |left| {
-            crate::run_store::hold_for_answers(&self.deps.folding(), &left).map_err(infra_fault)
-        })
+        let left = questions::left_to_answer(&log);
+        if left.is_none() {
+            self.end_answers_hold()?;
+        }
+        Ok(left)
+    }
+
+    /// HOLD THE RUN FOR ITS QUESTIONS (spec 202), called once nothing in it can go on, a piece its
+    /// workflow pauses for manual review included: where an open question still holds a piece, the
+    /// run holds itself for the orchestrator, naming what is left to have answered
+    /// ([`RunCtx::left_to_answer`], [`crate::run_store::hold_for_answers`]). Where none does, a run
+    /// ends as it ends. Returns whether it is left waiting.
+    pub(super) fn hold_for_answers(&self) -> Result<bool, Error> {
+        let Some(left) = self.left_to_answer()? else {
+            return Ok(false);
+        };
+        crate::run_store::hold_for_answers(&self.deps.folding(), &left).map_err(infra_fault)?;
+        Ok(true)
+    }
+
+    /// End the hold the run took for its questions, where it stands
+    /// ([`crate::run_store::release_answers_hold`]).
+    fn end_answers_hold(&self) -> Result<(), Error> {
+        let now = std::time::SystemTime::now();
+        crate::run_store::release_answers_hold(&self.deps.folding(), now).map_err(infra_fault)
     }
 
     /// SET THE ANSWERED PIECES GOING (spec 202): each stage of `stages` handed back for its
@@ -389,8 +412,7 @@ impl RunCtx<'_> {
         if going.is_empty() {
             return Ok(going);
         }
-        let now = std::time::SystemTime::now();
-        crate::run_store::release_answers_hold(&self.deps.folding(), now).map_err(infra_fault)?;
+        self.end_answers_hold()?;
         self.refold(&going)?;
         for piece in &going {
             let past = past_requested(&log, piece).max(self.effective_attempts(piece) + 1);

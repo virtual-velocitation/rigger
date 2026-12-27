@@ -551,8 +551,9 @@ pub fn release_probed_hold(
 }
 
 /// Release the hold the current run took for its questions ([`hold_for_answers`]) as `RunReleased
-/// {by: conductor}`, carrying how long it stood at `now`, since the run goes on (spec 202): an
-/// unheld run and a hold whose latest `RunHeld` is of another cause take nothing.
+/// {by: conductor}`, carrying how long it stood at `now`, since the run goes on or has nothing left
+/// to have answered (spec 202): an unheld run and a hold whose latest `RunHeld` is of another cause
+/// take nothing.
 pub fn release_answers_hold(store: &dyn EventStore, now: SystemTime) -> Result<(), Error> {
     let ours = |hold: &Hold| hold.latest.cause == WAITING_FOR_ANSWERS;
     release_if(store, HOLD_BY_CONDUCTOR, now, ours).map(drop)

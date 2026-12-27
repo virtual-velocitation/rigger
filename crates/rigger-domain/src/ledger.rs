@@ -254,6 +254,11 @@ pub struct RunState {
     /// pass parked its spawn is in the log read back afterwards, yet the pass never folded it,
     /// so only this says the run still owes the work that result unlocks.
     pub parked: bool,
+    /// Whether THIS run process's conductor pass ended with nothing left that the run can do while
+    /// an open question held a piece (spec 202), so under the hold it took for its questions or one
+    /// that stood already. A fact of the live pass too, never folded by [`project`]: an answer or a
+    /// release recorded since is in the log read back, and changes nothing of how the pass ended.
+    pub left_waiting: bool,
     /// Unit ids currently awaiting a human: a `ManualReview` was emitted for the unit and
     /// the run does not (yet) class it terminal - the manual-review half of the
     /// action-needed inbox. Deduped and lexically ordered for a stable render. Folded by
@@ -295,8 +300,8 @@ pub struct Hold {
     /// Whether only `rigger release` ends this hold: any of its `RunHeld` events is by the
     /// operator, or by the conductor, on a fault of its own that ended the run's drive or once
     /// nothing was left of the run but waiting, a hold the run ends itself too once it is going and
-    /// goes on with an answer. No probe releases it, no sighting moves it and no checking verb
-    /// relaunches its run.
+    /// goes on with an answer or has none left to wait for. No probe releases it, no sighting moves
+    /// it and no checking verb relaunches its run.
     pub manual: bool,
     /// Its latest `RunHeld`, whose cause is the hold's cause.
     pub latest: RunHeld,

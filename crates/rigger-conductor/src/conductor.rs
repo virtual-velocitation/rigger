@@ -3481,8 +3481,10 @@ fn drive(
 
         // The run goes round again when a piece was set going by an answer that came while it made
         // the checks at its end (spec 202): it was still going then. With nothing left but waiting
-        // it holds itself, and ends.
-        loop {
+        // it holds itself, and ends. One that starts under that hold with every question answered
+        // ends it first, so that what a person resumed may start.
+        ctx.left_to_answer()?;
+        let left_waiting = loop {
             // The wave loop runs only once the plan-critique gate released the fan-out (or the
             // workflow wires no gate, so it stayed released). A held gate leaves the frontier
             // unscheduled; the run reports the gate's escalation/park, never a fan-out over an
@@ -3575,17 +3577,19 @@ fn drive(
             if !(ctx.set_going(&stages, &integrated, &mut terminal)?).is_empty() {
                 continue;
             }
-            if converged {
-                ctx.hold_for_answers()?;
-            }
+            // A parked spawn goes on yet. A piece paused for manual review does not: it is paused
+            // again at every drive, so beside it the run is left waiting all the same.
+            let left_waiting = !ctx.parked.load(Ordering::SeqCst) && ctx.hold_for_answers()?;
             // Once more: an answer recorded before the hold landed is seen here and ends it, and one
             // recorded after finds the run held on the log.
             if (ctx.set_going(&stages, &integrated, &mut terminal)?).is_empty() {
-                break;
+                break left_waiting;
             }
-        }
+        };
 
-        settle_run_state(&ctx)
+        let mut rs = settle_run_state(&ctx)?;
+        rs.left_waiting = left_waiting;
+        Ok(rs)
     })
 }
 
