@@ -36,6 +36,7 @@ use crate::test_support::strand_worktree_at;
 use crate::test_support::temp_git_project_with_commit;
 use crate::test_support::test_spawn_host;
 use crate::test_support::trimmed_stdout;
+use crate::test_support::FailAppendContaining;
 use crate::test_support::LandsBehind;
 use crate::test_support::RecordsRead;
 use crate::test_support::DECLARED_BJL;
@@ -20447,6 +20448,17 @@ fn a_claim_made_while_a_piece_lands_holds_it_only_if_it_does_not_land() {
                 "{name}: feature.rs and gen.txt on {branch}"
             );
         }
+        if left.waits {
+            let settled = !left.resolvers.is_empty() && !left.kept;
+            assert_eq!(
+                git_out(
+                    &repo_path,
+                    &["rev-list", "--merges", "--count", &unit_branch("s")]
+                ),
+                u32::from(settled).to_string(),
+                "{name}: whether a finished resolution's merge is concluded on its branch"
+            );
+        }
         let kept = match left.kept {
             true => vec![worktree::kept_ref(&unit_branch("s"))],
             false => Vec::new(),
@@ -20456,6 +20468,319 @@ fn a_claim_made_while_a_piece_lands_holds_it_only_if_it_does_not_land() {
             .map(|keep| keep.reference.clone())
             .collect();
         assert_eq!(recorded, kept, "{name}: the hand-back names what is kept");
+    }
+}
+
+/// What a landing of the piece `s` that a stopped run cut off was doing.
+#[derive(Clone, Copy, PartialEq)]
+enum CutOff {
+    /// An agent was resolving a conflict in it, having recorded these: whether it claimed.
+    Resolving { claims: bool },
+    /// Rigger was about to move the run branch, with no agent at work.
+    Merging,
+}
+
+/// A LANDING A STOPPED RUN CUT OFF GOES ON WHERE IT WAS (spec 202): an agent resolving a conflict
+/// in it, which claimed or whose piece the orchestrator claimed while the run was stopped, finishes
+/// its turn when the run goes on, once and none when its turn had ended, and the landing stops
+/// there, its resolution on the piece's branch and the piece waiting. A landing cut off with no
+/// agent at work goes on to land the piece, and the claim made meanwhile holds nothing.
+#[test]
+fn a_landing_a_stopped_run_cut_off_goes_on_and_a_claim_holds_the_piece_only_if_it_does_not_land() {
+    use rigger_domain::questions;
+    let undecided = "the claim on q-x: whether it holds s is not yet decided; s is landing, and \
+                     the claim holds it only if it does not land";
+    let holds = "the claim on q-x: it holds s";
+    // (the case, what the landing was doing, whether the resolver's turn ends while the run is
+    // stopped, what the orchestrator is told when it claims meanwhile, the resolvers the run
+    // starts going on, whether the piece lands)
+    type Row<'a> = (&'a str, CutOff, bool, Option<&'a str>, &'a [&'a str], bool);
+    let rows: [Row; 4] = [
+        (
+            "the agent resolving a conflict claimed",
+            CutOff::Resolving { claims: true },
+            false,
+            None,
+            &[FIRST_RESOLVER],
+            false,
+        ),
+        (
+            "the orchestrator claims while that agent's turn is cut off",
+            CutOff::Resolving { claims: false },
+            false,
+            Some(holds),
+            &[FIRST_RESOLVER],
+            false,
+        ),
+        (
+            "that agent claimed, and its turn ended while the run was stopped",
+            CutOff::Resolving { claims: true },
+            true,
+            None,
+            &[],
+            false,
+        ),
+        (
+            "the orchestrator claims while a landing with no agent at work is cut off",
+            CutOff::Merging,
+            false,
+            Some(undecided),
+            &[],
+            true,
+        ),
+    ];
+    for (name, cut_off, ends, told, resolvers, lands) in rows {
+        let repo = temp_git_project_with_commit();
+        let repo_path = repo.path().to_str().unwrap().to_string();
+        let run_branch = branch_of(&repo_path).expect("the run lands on a branch");
+        let inner = Store::open(":memory:").unwrap();
+        let window = |store: &dyn EventStore, driver: &Stub| {
+            let deps = Deps {
+                run_branch: Some(run_branch.clone()),
+                repo: repo_path.clone(),
+                ..stub_deps(store, driver, Vec::new())
+            };
+            let state = run_isolated(&landing_cfg(), &deps);
+            release_the_hold(&deps);
+            state
+        };
+        let mut stopped = landing_driver();
+        match cut_off {
+            CutOff::Merging => {
+                let faults = FailAppendContaining {
+                    inner: &inner,
+                    needle: "\"integrate-landing-intent\"",
+                };
+                assert!(
+                    window(&faults, &stopped).is_err(),
+                    "{name}: premise: the run stops in the landing"
+                );
+            }
+            CutOff::Resolving { claims } => {
+                let gaining = LandsBehind::behind(
+                    &inner,
+                    |event| Behind::Key("s/door-checks-start#0").picks(event),
+                    |_| commit_on_the_run_branch(&repo_path, &[("feature.rs", "theirs\n")]),
+                );
+                let mut records = vec![spawn_requested(FIRST_RESOLVER, false)];
+                if claims {
+                    records.extend(claims_its_piece(FIRST_RESOLVER, false).1);
+                }
+                (stopped.emits_by_spawn_id).insert(FIRST_RESOLVER.into(), records);
+                stopped.write_files_by_spawn_id.remove(FIRST_RESOLVER);
+                stopped.git_by_spawn_id.remove(FIRST_RESOLVER);
+                stopped.park_after_emits_ids.insert(FIRST_RESOLVER.into());
+                let state = window(&gaining, &stopped).unwrap();
+                assert_eq!(
+                    state.units["s"].status,
+                    ledger::Status::Reviewed,
+                    "{name}: premise: the run stops with the resolver at work"
+                );
+            }
+        }
+        if ends {
+            let scratch = crate::worktree::scratch_root_from_env(&physical(&repo_path), "");
+            let tree = unit_worktree_dir(&scratch, "s");
+            std::fs::write(Path::new(&tree).join("feature.rs"), "work\n").unwrap();
+            run_git(&tree, &["add", "-A"]);
+            run_git(&tree, &["commit", "-q", "-m", "resolve"]);
+            let done = spawn::SpawnResult::ok(FIRST_RESOLVER, "resolved");
+            crate::spawn_store::record_result(&inner, &done).unwrap();
+        }
+        assert_eq!(
+            told.map(|_| claim_s(&inner)).as_deref(),
+            told,
+            "{name}: told"
+        );
+        let driver = landing_driver();
+        let rs = window(&inner, &driver).unwrap();
+        assert_eq!(
+            driver.spawn_ids(),
+            resolvers,
+            "{name}: the spawns made going on"
+        );
+        let status = match lands {
+            true => ledger::Status::Integrated,
+            false => ledger::Status::Escalated,
+        };
+        let piece = &rs.units["s"];
+        assert_eq!((piece.status, piece.attempts), (status, 0), "{name}");
+        let events = run_log(&inner);
+        assert_eq!(
+            questions::waiting(&events),
+            waiting_on_the_question("s", !lands),
+            "{name}: what waits"
+        );
+        let over = match lands {
+            true => Vec::new(),
+            false => vec![json!({})],
+        };
+        assert_eq!(
+            landings_over(&events),
+            over,
+            "{name}: how the landing ended"
+        );
+        let on_run = match lands {
+            true => "work\n",
+            false => "theirs\n",
+        };
+        assert_eq!(
+            file_at(&repo_path, &run_branch, "feature.rs").as_deref(),
+            Some(on_run),
+            "{name}: the run branch"
+        );
+        if !lands {
+            let branch = unit_branch("s");
+            assert_eq!(
+                file_at(&repo_path, &branch, "feature.rs").as_deref(),
+                Some("work\n"),
+                "{name}: the resolution is on the piece's branch"
+            );
+            assert_eq!(
+                git_out(&repo_path, &["rev-list", "--merges", "--count", &branch]),
+                "1",
+                "{name}: its merge is concluded there"
+            );
+        }
+    }
+}
+
+/// A LANDING IS TAKEN UP BY WHAT THE LOG RECORDS OF IT (spec 202): the piece `s` is approved, its
+/// last checks passed and its landing started when the run stopped. A claim recorded before that
+/// start stops the landing, and one recorded after it lets it land, as does one on a landing whose
+/// start an earlier rigger left unrecorded. A landing the log records as
+/// over is not made again, claimed or not: the piece is handed back for the claim, charged for what
+/// blocked the landing or for git's refusal of it and for nothing else.
+#[test]
+fn a_landing_the_log_records_as_over_is_not_made_again() {
+    use rigger_domain::questions;
+    let over = |how: Value| {
+        let mut body = json!({"id": "s", "status": "landing-over", "attempt": 0});
+        (body.as_object_mut().unwrap()).extend(how.as_object().unwrap().clone());
+        Event::new(ledger::TYPE_UNIT_STATUS, serde_json::to_vec(&body).unwrap())
+            .with_meta(META_REPLAY_KEY, "s/landing-over#0")
+    };
+    let started = || vec![lane_status("landing-start")];
+    let claim = || orchestrators_claim_on("s");
+    let blocked = || over(json!({"blocked": ["ok: the merged tree is red"]}));
+    let refused = || over(json!({"refused": "git refuses this merge"}));
+    // (the case, the log past the last checks' start, the piece's status and attempts, whether it
+    // waits, and its failure's cause, checks and refusal)
+    type Row<'a> = (
+        &'a str,
+        Vec<Event>,
+        (ledger::Status, u32),
+        bool,
+        Option<(&'a str, Value, Value)>,
+    );
+    let rows: Vec<Row> = vec![
+        (
+            "claimed before it started",
+            [claim(), started()].concat(),
+            (ledger::Status::Escalated, 0),
+            true,
+            None,
+        ),
+        (
+            "claimed after it started",
+            [started(), claim()].concat(),
+            (ledger::Status::Integrated, 0),
+            false,
+            None,
+        ),
+        (
+            "claimed, and an earlier rigger, which records no start, had started it",
+            [vec![lane_status("integrate-merge-attempt")], claim()].concat(),
+            (ledger::Status::Integrated, 0),
+            false,
+            None,
+        ),
+        (
+            "claimed, and it stopped for the claim",
+            [started(), claim(), vec![over(json!({}))]].concat(),
+            (ledger::Status::Escalated, 0),
+            true,
+            None,
+        ),
+        (
+            "claimed, and the checks of the merged tree went red",
+            [started(), claim(), vec![blocked()]].concat(),
+            (ledger::Status::Escalated, 1),
+            true,
+            Some((
+                CAUSE_INTEGRATE_CONFLICT,
+                json!(["ok: the merged tree is red"]),
+                json!(""),
+            )),
+        ),
+        (
+            "claimed, and git refused it",
+            [started(), claim(), vec![refused()]].concat(),
+            (ledger::Status::Escalated, 1),
+            true,
+            Some((
+                CAUSE_GIT_REFUSED,
+                json!([]),
+                json!("git refuses this merge"),
+            )),
+        ),
+        (
+            "not claimed, and the checks of the merged tree went red",
+            [started(), vec![blocked()]].concat(),
+            (ledger::Status::Failed, 1),
+            false,
+            Some((
+                CAUSE_INTEGRATE_CONFLICT,
+                json!(["ok: the merged tree is red"]),
+                json!(""),
+            )),
+        ),
+    ];
+    for (name, landing, status, waits, failure) in rows {
+        let repo = temp_git_project_with_commit();
+        let repo_path = repo.path().to_str().unwrap().to_string();
+        let store = Store::open(":memory:").unwrap();
+        let approved = [
+            approved_but_unmerged_s(),
+            vec![lane_status("door-checks-start")],
+        ]
+        .concat();
+        seed_prior_window_s(&repo_path, &store, [approved, landing].concat());
+        let driver = approving_panel_stub(&["lens"]);
+        let deps = Deps {
+            run_branch: branch_of(&repo_path),
+            repo: repo_path.clone(),
+            ..stub_deps(&store, &driver, Vec::new())
+        };
+        let rs = run_isolated(&landing_cfg(), &deps).unwrap();
+        assert_eq!(driver.spawn_ids(), [""; 0], "{name}: no agent is started");
+        let piece = &rs.units["s"];
+        assert_eq!((piece.status, piece.attempts), status, "{name}");
+        let events = run_log(&store);
+        assert_eq!(
+            questions::waiting(&events),
+            waiting_on_the_question("s", waits),
+            "{name}: what waits"
+        );
+        let failed: Vec<(Value, Value, Value)> =
+            (payloads_of_type(&events, ledger::TYPE_UNIT_FAILED).iter())
+                .map(|f| {
+                    (
+                        f["cause"].clone(),
+                        f["gate_evidence"].clone(),
+                        f["refusal"].clone(),
+                    )
+                })
+                .collect();
+        let expected: Vec<(Value, Value, Value)> = (failure.into_iter())
+            .map(|(cause, checks, refusal)| (json!(cause), checks, refusal))
+            .collect();
+        assert_eq!(failed, expected, "{name}: what it is charged for");
+        assert_eq!(
+            repo.path().join("feature.rs").exists(),
+            status.0 == ledger::Status::Integrated,
+            "{name}: whether its work is on the run branch"
+        );
     }
 }
 
