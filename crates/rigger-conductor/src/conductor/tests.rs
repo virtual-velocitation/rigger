@@ -2921,6 +2921,38 @@ fn fan_out_checkin_cfg(implement_gate: &str, checkin_gate: &str) -> Config {
     cfg
 }
 
+/// [`fan_out_checkin_cfg`] whose units, the check-in among them, the agent `lens` reviews and `judge`
+/// judges.
+fn reviewed_checkin_cfg() -> Config {
+    let mut cfg = fan_out_checkin_cfg("ok", "ok");
+    for id in ["lens", "judge"] {
+        cfg.agents.insert(id.into(), agent(id));
+    }
+    cfg.workflow.defaults.review = config::ReviewPanel {
+        lenses: vec!["lens".into()],
+        adjudicator: "judge".into(),
+        ..Default::default()
+    };
+    cfg
+}
+
+/// [`landing_cfg`] whose stage `s` is a review stage of one attempt, reviewed by `lens` and judged by
+/// `judge`, with the gates it had.
+fn review_of_s_cfg() -> Config {
+    let mut cfg = landing_cfg();
+    let stage = cfg.workflow.stages.get_mut("s").unwrap();
+    *stage = Stage {
+        name: "s".into(),
+        agents: vec!["lens".into()],
+        adjudicator: "judge".into(),
+        max_retries: 1,
+        gates: stage.gates.clone(),
+        on_pass: "merge".into(),
+        ..Default::default()
+    };
+    cfg
+}
+
 #[test]
 fn a_stage_needing_the_fan_out_template_becomes_ready_once_every_criterion_unit_integrates() {
     // Spec 91, criterion 1, rule 1: the fan-out implement TEMPLATE is a template,
@@ -21345,25 +21377,8 @@ fn the_check_in_and_a_review_stage_tell_their_agents_what_they_waited_for() {
     use rigger_domain::questions;
     let approve = r#"{"verdict":"approve"}"#;
     let nothing = "No check or review had left anything to repair when it began to wait.\n";
-    let mut checks_in = fan_out_checkin_cfg("ok", "ok");
-    for id in ["lens", "judge"] {
-        checks_in.agents.insert(id.into(), agent(id));
-    }
-    checks_in.workflow.defaults.review = config::ReviewPanel {
-        lenses: vec!["lens".into()],
-        adjudicator: "judge".into(),
-        ..Default::default()
-    };
-    let mut reviews = landing_cfg();
-    let stage = reviews.workflow.stages.get_mut("s").unwrap();
-    *stage = Stage {
-        name: "s".into(),
-        agents: vec!["lens".into()],
-        adjudicator: "judge".into(),
-        max_retries: 1,
-        on_pass: "merge".into(),
-        ..Default::default()
-    };
+    let checks_in = reviewed_checkin_cfg();
+    let reviews = review_of_s_cfg();
     let checkin = |role: &str| spawn_id("checkin", role, 0);
     let lens = spawn_id("s", &lens_role("lens"), 0);
     let judge = |piece: &str| spawn_id(piece, ROLE_ADJUDICATOR, 0);
@@ -22421,15 +22436,7 @@ fn the_check_in_and_a_review_stage_go_on_with_an_answer() {
         (piece.status, piece.attempts)
     };
 
-    let mut cfg = fan_out_checkin_cfg("ok", "ok");
-    for id in ["lens", "adj"] {
-        cfg.agents.insert(id.into(), agent(id));
-    }
-    cfg.workflow.defaults.review = config::ReviewPanel {
-        lenses: vec!["lens".into()],
-        adjudicator: "adj".into(),
-        ..Default::default()
-    };
+    let cfg = reviewed_checkin_cfg();
     let unit = sweep_unit(1);
     let at_checkin = |role: &str, attempt: u32| spawn_id("checkin", role, attempt);
     let finding = lens_finding("n-one", &["src/a.rs:3"], "name the bound");
@@ -22439,7 +22446,7 @@ fn the_check_in_and_a_review_stage_go_on_with_an_answer() {
             (spawn_id(&unit, &lens_role("lens"), 0), vec![finding]),
             claims_its_piece(&at_checkin(ROLE_IMPLEMENTER, 0), false),
         ]),
-        output_by_agent: HashMap::from([("adj".into(), approve.into())]),
+        output_by_agent: HashMap::from([("judge".into(), approve.into())]),
         output_by_spawn_id: HashMap::from([(
             spawn_id(&unit, ROLE_ADJUDICATOR, 0),
             r#"{"verdict":"approve","upheld":["n-one"]}"#.to_string(),
@@ -22497,17 +22504,7 @@ fn the_check_in_and_a_review_stage_go_on_with_an_answer() {
         ),
     ];
     for (name, verdicts, again, left) in rows {
-        let mut cfg = landing_cfg();
-        let stage = cfg.workflow.stages.get_mut("s").unwrap();
-        *stage = Stage {
-            name: "s".into(),
-            agents: vec!["lens".into()],
-            adjudicator: "judge".into(),
-            max_retries: 1,
-            gates: stage.gates.clone(),
-            on_pass: "merge".into(),
-            ..Default::default()
-        };
+        let cfg = review_of_s_cfg();
         let verdicts: Vec<(String, &str)> =
             [0, again].map(judge).into_iter().zip(verdicts).collect();
         let mut driver = approving_panel_stub(&["lens"]);
@@ -24335,6 +24332,25 @@ fn a_group_goes_on_with_the_lanes_still_in_the_running_as_one_attempt_that_costs
             lanes: |_| {},
             rejects: &[],
             gains: Some("s/door-checks-start#0"),
+            holds: vec![Key("s/checks-start#1")],
+            spawned: [
+                builders(&[0, 1, 2]),
+                reviews(&[0]),
+                builders(&[4, 5]),
+                reviews(&[4]),
+            ]
+            .concat(),
+            answered: &[3],
+            finds: vec![(4, &LANES[1..2]), (5, &LANES[2..])],
+            status: landed,
+            lands: &LANES[1..2],
+            spent: &[],
+        },
+        Row {
+            name: "git refused lane 0's merge, held as lane 1's checks run",
+            lanes: |driver| refuse_merge(driver, 0),
+            rejects: &[],
+            gains: None,
             holds: vec![Key("s/checks-start#1")],
             spawned: [
                 builders(&[0, 1, 2]),

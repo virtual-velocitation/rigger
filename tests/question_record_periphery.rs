@@ -1175,6 +1175,17 @@ fn whoever_answers_is_told_at_once_what_each_piece_still_waits_for() {
             Some(format!("claim c-0: {by_landing}")),
         ),
     ];
+    let stopped = json!({"id": "plan-critique", "reason": "criterion 2 says two things"});
+    let stopped = vec![("UnitEscalated", stopped.to_string())];
+    rows.push((
+        "the run had stopped on a defect in its spec",
+        vec![],
+        vec![by_operator("u1")],
+        false,
+        stopped.clone(),
+        vec![u1_held],
+        Some("u1 goes on once the run does".into()),
+    ));
     // With no agent at work, the step the piece is at.
     for (case, at, step) in [
         ("it has just started", None, "the step it is at"),
@@ -1227,6 +1238,10 @@ fn whoever_answers_is_told_at_once_what_each_piece_still_waits_for() {
         assert_eq!(landed.1, answer, "{case}");
         let stays = match second {
             true => String::new(),
+            false if after == stopped => format!(
+                "; the answer starts nothing: the run stopped on a defect in its spec; nothing sets \
+                 this run's pieces going, and `rigger run {SPEC}` on the amended spec starts a new run"
+            ),
             false => format!(
                 "; the answer starts nothing: the run had ended, or was stopped, before the claim \
                  was made; `rigger run {SPEC}` sets it going"

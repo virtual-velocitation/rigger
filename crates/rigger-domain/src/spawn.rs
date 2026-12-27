@@ -1362,7 +1362,8 @@ mod tests {
 
     /// A verdict line lists the claims it upholds and those it turns down in two lists of their own,
     /// apart from the findings it upholds and discards; one that lists none, or lists them in
-    /// another shape, decides none, and the lists alone make no line a verdict line.
+    /// another shape, decides none, and the lists alone make no line a verdict line. The line read is
+    /// the one that says `verdict`, whatever lists follow it.
     #[test]
     fn the_claims_a_verdict_decides_parse_apart_from_its_findings() {
         let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
@@ -1386,6 +1387,19 @@ mod tests {
                 r#"{"verdict":"reject","claims_upheld":"c-1","claims_turned_down":[{"id":"c-3"}]}"#
                     .to_string(),
                 Some([ids(&[]), ids(&[]), ids(&[]), ids(&[])]),
+            ),
+            (
+                format!("{line}\n{{\"upheld\":[\"f-9\"],\"claims_upheld\":[\"c-3\"]}}"),
+                Some([
+                    ids(&["f-1"]),
+                    ids(&["f-2"]),
+                    ids(&["c-1", "c-2"]),
+                    ids(&["c-3"]),
+                ]),
+            ),
+            (
+                r#"{"upheld":["f-1"]}"#.to_string(),
+                Some([ids(&["f-1"]), ids(&[]), ids(&[]), ids(&[])]),
             ),
             (r#"{"claims_turned_down":["c-3"]}"#.to_string(), None),
         ];

@@ -1614,7 +1614,7 @@ mod tests {
     use crate::contextgraph::TYPE_LESSON_LEARNED;
     use crate::ledger::{
         TYPE_DAG_RECORDED, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
-        TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
+        TYPE_UNIT_RESUMED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
     };
     use crate::prompt_surface::{CLAIM_LACKS_GROUND, CLAIM_LACKS_HARM};
     use crate::run::TYPE_RUN_STARTED;
@@ -4468,8 +4468,9 @@ mod tests {
     /// WHOEVER ANSWERS IS TOLD OF EACH PIECE ITS QUESTION HOLDS (spec 202), on one line: that it is
     /// going, or each thing it still waits for: a question left, the agents at work on it or the step
     /// it is at, or, for one that has not started, the pieces it needs. Of a claim not yet decided it
-    /// is told the words the question shows for it. A question that holds nothing says nothing, and a
-    /// piece that went on before the log was read back is going all the same.
+    /// is told the words the question shows for it. A question that holds nothing says nothing, a
+    /// piece that went on before the log was read back is going all the same, and one resumed by hand
+    /// that no agent has started on since goes on once the run does.
     #[test]
     fn whoever_answers_is_told_that_the_piece_is_going_or_what_it_still_waits_for() {
         let builder = "u1/implementer#0";
@@ -4494,6 +4495,20 @@ mod tests {
             let hold = json!({"cause": "operator", "detail": reason, "action": "wait",
                               "by": "operator", "needs_person": true});
             ev_value(crate::run::TYPE_RUN_HELD, hold)
+        };
+        // A piece handed back out of attempts, its one builder over.
+        let had_failed = || {
+            vec![
+                started("u1"),
+                reviewing(builder, false),
+                resulted(builder, "done"),
+                ev_value(TYPE_UNIT_FAILED, json!({"id": "u1", "attempts": 1})),
+                handed_back("u1"),
+            ]
+        };
+        let resumed = |piece: &str| {
+            let grant = json!({"unit": piece, "attempts_granted": 1, "by": "operator"});
+            ev_value(TYPE_UNIT_RESUMED, grant)
         };
         let undecided = "claim c-x: whether it holds u1 is not yet decided;";
         // (the case, the records before the answer, those after it, what the answerer is told)
@@ -4577,6 +4592,27 @@ mod tests {
             (
                 "it has just started",
                 vec![started("u1"), claims("u1")],
+                vec![],
+                Some("u1 still waits for the step it is at to finish"),
+            ),
+            (
+                "it was resumed by hand, and no agent has started on it since",
+                [had_failed(), vec![resumed("u1"), claims("u1")]].concat(),
+                vec![],
+                Some("u1 goes on once the run does"),
+            ),
+            (
+                "it was resumed by hand, and is between two agents",
+                [
+                    had_failed(),
+                    vec![
+                        resumed("u1"),
+                        reviewing("u1/implementer#1", false),
+                        resulted("u1/implementer#1", "done"),
+                        claims("u1"),
+                    ],
+                ]
+                .concat(),
                 vec![],
                 Some("u1 still waits for the step it is at to finish"),
             ),
