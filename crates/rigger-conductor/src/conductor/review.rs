@@ -1030,7 +1030,7 @@ impl RunCtx<'_> {
                 // on_pass governs integration (§3.2): any value other than empty /
                 // `merge` runs the gates but does not mark the stage integrated.
                 if !integrates(st) {
-                    return Ok(false);
+                    return self.end_unmerged(&st.name, attempts);
                 }
                 // A standalone review stage produces NO code artifact, so it must not
                 // fabricate an integration (item 7). The terminal status is `reviewed`

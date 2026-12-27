@@ -88,6 +88,9 @@ pub struct Unit {
     /// The number of the attempt this unit's most recent answer gave it ([`STATUS_ANSWERED`]),
     /// which is never counted against it. `None` for a unit no answer set going.
     pub free_attempt: Option<u32>,
+    /// Whether the attempt this unit is at ended approved, its work kept unmerged
+    /// ([`STATUS_ENDED_UNMERGED`]).
+    pub ended_unmerged: bool,
     pub commit: String,
     /// The most recent `UnitFailed`'s `cause` (spec 69, criterion 3: the cause wire) -
     /// the conductor's own closed-vocabulary tag (`reject`, `gate:<name>`,
@@ -722,6 +725,10 @@ pub const TYPE_UNIT_ESCALATED: &str = "UnitEscalated";
 /// each has an answer (spec 202), `attempt` the number of the attempt it is given for it. Not a
 /// [`Status`]: it leaves the unit under way again at that attempt, whatever it had reached.
 pub const STATUS_ANSWERED: &str = "answered";
+/// The `UnitStatus.status` token of the mark a piece whose stage does not merge ends an approved
+/// attempt by (spec 202): nothing more is done on it, whatever [`Status`] it last recorded, though it
+/// never lands. Not a [`Status`]: it leaves the unit's as it was.
+pub const STATUS_ENDED_UNMERGED: &str = "ended-unmerged";
 /// Spec 88, criterion 3 (ESCALATION RESUMES): `rigger resume-unit <unit> [--attempts
 /// N]` (default 1) appends this - the one new event type the criterion introduces -
 /// so an operator can grant an escalated unit more remediation depth without
@@ -974,6 +981,9 @@ impl RunState {
                     u.status = Status::Grounding;
                     u.at_attempt = p.attempt;
                     u.free_attempt = Some(p.attempt);
+                    u.ended_unmerged = false;
+                } else if p.status == STATUS_ENDED_UNMERGED {
+                    u.ended_unmerged = true;
                 }
                 u.evidence.extend(p.evidence);
             }

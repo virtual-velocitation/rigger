@@ -448,17 +448,15 @@ impl<'a> CurrentRun<'a> {
 
     /// What the piece `piece`, which a claim holds, still waits for before it goes on (spec 202):
     /// each open question of `asked` that holds it or still may ([`left_open`]), then, unless it is
-    /// handed back, what is under way on it, each agent at work on it
+    /// over ([`Self::is_over`]), what is under way on it, each agent at work on it
     /// ([`has_ended_lenient`]) or, between two, the step its status says it is at
     /// ([`ANSWER_WAITS_FINISH`]), or, when it has not started, each unit it needs that has not landed
-    /// ([`ANSWER_WAITS_LAND`]). Nothing is under way on one that awaits a start
-    /// ([`Self::awaits_a_start`]).
+    /// ([`ANSWER_WAITS_LAND`]).
     fn still_waits_for(&self, piece: &str, asked: &[Asked]) -> Vec<String> {
         let mut waits = left_open(asked, piece);
         let finish = |what: &str| fill(ANSWER_WAITS_FINISH, &[("what", what)]);
         let step = match self.unit(piece).map(|unit| unit.status) {
-            Some(Status::Escalated) => return waits,
-            Some(_) if self.awaits_a_start(piece) => return waits,
+            Some(_) if self.is_over(piece) => return waits,
             Some(Status::Green) => UNDER_WAY_CHECKS,
             Some(Status::Verified) => UNDER_WAY_REVIEW,
             Some(Status::Reviewed) => UNDER_WAY_LAST_CHECKS,
@@ -481,14 +479,26 @@ impl<'a> CurrentRun<'a> {
         waits
     }
 
-    /// Whether the piece `piece` was resumed by hand ([`Unit::resumed`]) and no agent has started on
-    /// it since: a run takes it up only as it next starts.
+    /// WHETHER THE PIECE `piece` IS OVER, though it has not landed: nothing is under way on it, and a
+    /// run that is going does nothing more on it by itself. It was handed back
+    /// ([`Status::Escalated`]), it ended with its work kept unmerged ([`Unit::ended_unmerged`]), or it
+    /// awaits a start ([`Self::awaits_a_start`]). While a claim holds one, it waits for its answers.
+    fn is_over(&self, piece: &str) -> bool {
+        self.unit(piece)
+            .is_some_and(|unit| unit.status == Status::Escalated || unit.ended_unmerged)
+            || self.awaits_a_start(piece)
+    }
+
+    /// Whether the piece `piece` stands as a resume by hand left it ([`Unit::resumed`]), no agent
+    /// started on it since and no answer given it an attempt: a run takes it up only as it next
+    /// starts, or with an answer.
     fn awaits_a_start(&self, piece: &str) -> bool {
         let resumes = |event: &Event| {
             event.type_ == TYPE_UNIT_RESUMED
                 && (event.decode::<Value>()).is_some_and(|said| said["unit"] == piece)
         };
-        self.unit(piece).is_some_and(|unit| unit.resumed.is_some())
+        self.unit(piece)
+            .is_some_and(|unit| unit.resumed.is_some() && unit.status == Status::Failed)
             && self.events.iter().rposition(resumes).is_some_and(|at| {
                 let since = recorded_lenient(&self.events[at..]);
                 !since.keys().any(|id| unit_of(id) == Some(piece))
@@ -641,7 +651,7 @@ pub fn open(events: &[Event]) -> Vec<Asked> {
     open
 }
 
-/// What a piece handed back for its questions waits on (spec 202), or went on with: every question a
+/// What a piece that waits for its questions waits on (spec 202), or went on with: every question a
 /// claim holds it for ([`holding`]), or held it for until it went on, and those of them no answer
 /// stands for ([`Asked::standing`]), each in the order its question was first asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -655,6 +665,12 @@ pub struct Waiting {
 }
 
 impl Waiting {
+    /// Whether `waiting` ([`waiting`]) says that the piece `piece` waits, as a piece handed back for its
+    /// questions does, whatever its status: what a surface that lists what is handed back asks.
+    pub fn waits(waiting: &BTreeMap<String, Waiting>, piece: &str) -> bool {
+        waiting.get(piece).is_some_and(|waits| !waits.going)
+    }
+
     /// How the piece reads wherever it is shown, on one line ([`unbroken`]): handed back for its
     /// questions, which of them are left, `none` once each has an answer, who answered the others,
     /// and, while one is left, what any answer does ([`ANY_ANSWER_DOES`]); or, once it went on,
@@ -737,27 +753,30 @@ pub fn claimed(asked: &[Asked], piece: &str) -> bool {
     (asked.iter()).any(|question| question.claims.iter().any(claims))
 }
 
-/// Each piece of `read`'s current run that is handed back ([`Status::Escalated`]) while a claim
-/// holds it ([`holding`]), with what it waits on, and each that is at the attempt its answers gave
-/// it ([`Unit::free_attempt`]) and has not landed, with what it went on with. `read` is any read
+/// Each piece of `read`'s current run that is over ([`CurrentRun::is_over`]) while a claim holds it
+/// ([`holding`]), with what it waits on, and each other that is at the attempt its answers gave it
+/// ([`Unit::free_attempt`]) and has not landed or been handed back, with what it went on with. `read`
+/// is any read
 /// holding every `DecisionMade` and the current run's events, as [`read_log`]'s and
 /// [`crate::run::read::read_run`]'s do; the questions are folded only when the run has such a piece.
 pub fn waiting(read: &[Event]) -> BTreeMap<String, Waiting> {
     let run = CurrentRun::of(read, None);
-    // Each such piece, and whether it went on.
-    let pieces: Vec<(&str, bool)> = (run.state().units.values())
-        .filter(|unit| match unit.status {
-            Status::Escalated => true,
-            Status::Integrated => false,
-            _ => unit.free_attempt == Some(unit.at_attempt),
+    // Each piece that may be one: whether it is over, and whether it may have gone on.
+    let pieces: Vec<(&str, bool, bool)> = (run.state().units.values())
+        .filter(|unit| unit.status != Status::Integrated)
+        .map(|unit| {
+            let went_on =
+                unit.status != Status::Escalated && unit.free_attempt == Some(unit.at_attempt);
+            (unit.id.as_str(), run.is_over(&unit.id), went_on)
         })
-        .map(|unit| (unit.id.as_str(), unit.status != Status::Escalated))
+        .filter(|(_, over, went_on)| *over || *went_on)
         .collect();
     if pieces.is_empty() {
         return BTreeMap::new();
     }
     let asked = asked(read);
-    let waits = |(piece, going): (&str, bool)| {
+    let waits = |(piece, over, went_on): (&str, bool, bool)| {
+        let going = went_on && (!over || holding(&asked, piece).is_empty());
         let of_it = |claim: &Claim| match going {
             true => claim.went_on(piece),
             false => claim.holds(piece),
@@ -1167,8 +1186,7 @@ pub fn met_by_answer(
             }
             (ClaimState::HoldsNone(_), _) => continue,
             (_, ClaimState::Holds) => {
-                let goes = going && !run.awaits_a_start(piece);
-                vec![piece_told(piece, &run.still_waits_for(piece, &now), goes)]
+                vec![piece_told(piece, &run.still_waits_for(piece, &now), going)]
             }
             (_, ClaimState::HoldsNone(Unheld::WentOn)) => vec![piece_told(piece, &[], going)],
             (_, state) => {
@@ -3032,6 +3050,33 @@ mod tests {
                     handed_back("u1"),
                     went_on("u1"),
                     unmerged(),
+                ],
+                vec![("u1", gone_on(&["q-x"]))],
+                vec!["answered by no name given (q-x)"],
+            ),
+            (
+                "it was resumed by hand and went on, and it is claimed on another question since",
+                vec![
+                    handed_back("u1"),
+                    resumed(),
+                    claim(),
+                    says("q-x"),
+                    went_on("u1"),
+                    ask_second(),
+                    claim_second(),
+                ],
+                vec![("u1", gone_on(&["q-x"]))],
+                vec!["answered by no name given (q-x)"],
+            ),
+            (
+                "its attempt ended unmerged and it went on, and it is claimed on another question since",
+                vec![
+                    unmerged(),
+                    claim(),
+                    says("q-x"),
+                    went_on("u1"),
+                    ask_second(),
+                    claim_second(),
                 ],
                 vec![("u1", gone_on(&["q-x"]))],
                 vec!["answered by no name given (q-x)"],

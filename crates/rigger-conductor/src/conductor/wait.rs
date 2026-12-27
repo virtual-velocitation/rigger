@@ -381,8 +381,18 @@ impl RunCtx<'_> {
         crate::run_store::release_answers_hold(&self.deps.folding(), by, now).map_err(infra_fault)
     }
 
-    /// SET THE ANSWERED PIECES GOING (spec 202): each stage of `stages` handed back for its
-    /// questions, every one of which now has an answer that stands, enters its lifecycle again for
+    /// END `unit`'s approved attempt numbered `attempt` with its work kept unmerged, as its stage's
+    /// `on_pass` says, and record that nothing more is done on it
+    /// ([`ledger::STATUS_ENDED_UNMERGED`]): a claim made since then holds a piece that is over, which
+    /// waits as one handed back does ([`questions::waiting`]). Returns `false`: nothing landed.
+    pub(super) fn end_unmerged(&self, unit: &str, attempt: u32) -> Result<bool, Error> {
+        self.mark(unit, ledger::STATUS_ENDED_UNMERGED, attempt, json!({}))?;
+        Ok(false)
+    }
+
+    /// SET THE ANSWERED PIECES GOING (spec 202): each stage of `stages` that is over in this process
+    /// and waits for its questions, handed back or not ([`questions::waiting`]), every one of which
+    /// now has an answer that stands, enters its lifecycle again for
     /// one more attempt. It leaves `terminal`, so the frontier offers it as it offers any stage
     /// that is ready, and the mark it goes on by ([`ledger::STATUS_ANSWERED`]) records the attempt
     /// it is given, which costs it nothing. The hold the run took for its questions, if one stands,
@@ -583,7 +593,8 @@ impl RunCtx<'_> {
     /// Record the mark `status` of `unit` at `attempt`, once ([`mark_key`]), with what `said` adds to
     /// it: the start of a run of checks, before its first gate ([`STATUS_CHECKS_START`],
     /// [`STATUS_DOOR_CHECKS_START`]), its landing's start and end ([`STATUS_LANDING_START`],
-    /// [`STATUS_LANDING_OVER`]), or that it goes on with an answer ([`ledger::STATUS_ANSWERED`]).
+    /// [`STATUS_LANDING_OVER`]), that it ended unmerged ([`ledger::STATUS_ENDED_UNMERGED`]), or that
+    /// it goes on with an answer ([`ledger::STATUS_ANSWERED`]).
     pub(super) fn mark(
         &self,
         unit: &str,

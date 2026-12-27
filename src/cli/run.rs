@@ -424,11 +424,11 @@ pub(crate) fn cmd_run(args: &[String]) -> Res {
 /// already treats `Failed` this way - no second resume path is introduced) and
 /// `rigger status` names the grant until it is spent or superseded by a fresh resume.
 ///
-/// Refuses loudly, appending nothing, when: the unit is unknown to the current run; its
-/// status is not `Escalated` (only a unit that genuinely gave up may be resumed - a
-/// mid-remediation or already-landed unit has nothing to resume FROM); it was handed back for
-/// a question that holds it, its questions answered or not ([`rigger::questions::waiting`],
-/// spec 202), the refusal reading the piece as every surface does, the questions left named. Each of
+/// Refuses loudly, appending nothing, when: the unit is unknown to the current run; it waits for
+/// a question that holds it, whatever its status, its questions answered or not
+/// ([`rigger::questions::waiting`], spec 202), the refusal reading the piece as every surface does,
+/// the questions left named; its status is not `Escalated` (only a unit that genuinely gave up may be
+/// resumed - a mid-remediation or already-landed unit has nothing to resume FROM). Each of
 /// these refusals of a piece whose answers have come ([`rigger::questions::answered`]) names what
 /// sets it going ([`what_sets_going`]). It refuses too when its
 /// recorded durable branch no longer exists in the repo (deleted or reclaimed out of band) -
@@ -482,21 +482,21 @@ pub(crate) fn cmd_resume_unit(args: &[String]) -> Res {
         let unit = rs.units.get(unit_id).ok_or_else(|| {
             format!("resume-unit: no unit {unit_id:?} in the current run{sets_going}")
         })?;
+        let waiting = rigger::questions::waiting(&read);
+        if let Some(waits) = waiting.get(unit_id).filter(|waits| !waits.going) {
+            return Err(format!(
+                "resume-unit: unit {unit_id:?} is {} - a piece handed back for a question is not \
+                 resumed by hand, so nothing was granted{sets_going}",
+                waits.line()
+            )
+            .into());
+        }
         if unit.status != ledger::Status::Escalated {
             return Err(format!(
                 "resume-unit: unit {unit_id:?} is not escalated (status: {:?}) - only a unit \
                  that has genuinely given up (\"escalated (awaiting a human)\") can be \
                  resumed{sets_going}",
                 unit.status.as_str()
-            )
-            .into());
-        }
-        let waiting = rigger::questions::waiting(&read);
-        if let Some(waits) = waiting.get(unit_id) {
-            return Err(format!(
-                "resume-unit: unit {unit_id:?} is {} - a piece handed back for a question is not \
-                 resumed by hand, so nothing was granted{sets_going}",
-                waits.line()
             )
             .into());
         }

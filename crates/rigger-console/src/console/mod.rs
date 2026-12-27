@@ -81,8 +81,9 @@ impl Dock {
 ///   as its entry of [`ledger::hold_attention`], naming the hold's latest cause and action. A
 ///   hold that needs no person shows on `rigger status`'s HELD line and the statusline only, and
 ///   an `events` slice whose hold events that fold cannot decode lists no held entry.
-/// - **escalated** - every unit whose [`Status`] is currently [`Status::Escalated`]: a unit
-///   handed back while a claim holds it (spec 202) with its [`Waiting::line`], the questions
+/// - **escalated** - every unit whose [`Status`] is currently [`Status::Escalated`], or that waits
+///   for its questions whatever its status ([`Waiting::waits`]): a unit
+///   that a claim holds (spec 202) with its [`Waiting::line`], the questions
 ///   it waits on and those left, as its detail; any other listed under the spec-defect stop's
 ///   own kind and reason when it stopped the run on one ([`AttentionEntry::escalation`], spec
 ///   112 criterion 5).
@@ -118,7 +119,7 @@ pub fn dock(run: &RunState, events: &[Event], waiting: &BTreeMap<String, Waiting
     }
 
     for u in run.units.values() {
-        if u.status == Status::Escalated {
+        if u.status == Status::Escalated || Waiting::waits(waiting, &u.id) {
             needs_you.push(match waiting.get(&u.id) {
                 Some(waits) => {
                     AttentionEntry::unit_scoped(ledger::ATTENTION_ESCALATED, &u.id, waits.line())

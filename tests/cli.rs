@@ -33348,9 +33348,10 @@ fn said_of_pieces(state: &serde_json::Value) -> [serde_json::Value; 3] {
     ]
 }
 
-/// A WAITING PIECE SHOWS ITS QUESTIONS WHEREVER IT IS SHOWN (spec 202): given a piece handed back
-/// while its builder's claim holds it for a question asked before the run and the operator's for one
-/// asked in it, beside a piece handed back that no question holds, when each question is answered in
+/// A WAITING PIECE SHOWS ITS QUESTIONS WHEREVER IT IS SHOWN (spec 202): given a piece that is over,
+/// handed back, resumed by hand since with nothing started on it, or approved on a stage that does not
+/// merge, while its builder's claim holds it for a question asked before the run and the operator's
+/// for one asked in it, beside a piece handed back that no question holds, when each question is answered in
 /// turn, then `rigger status`, `rigger watch --once`, the page `rigger dash --export` writes, and the
 /// state a `rigger dash` serves of its own project and of an attached one each name both questions
 /// and those left, and read the other piece as escalated; the refusal of a resume by hand names the
@@ -33358,6 +33359,23 @@ fn said_of_pieces(state: &serde_json::Value) -> [serde_json::Value; 3] {
 /// before the run, and no plain decision, beside a feed whose claim names its spawn.
 #[test]
 fn every_place_a_waiting_piece_is_shown_names_its_questions_and_those_left() {
+    let handed_back = ("UnitEscalated", r#"{"id":"u1"}"#);
+    let grant = r#"{"unit":"u1","attempts_granted":1,"by":"operator"}"#;
+    for over in [
+        [handed_back].as_slice(),
+        &[handed_back, ("UnitResumed", grant)],
+        &[
+            ("UnitStatus", r#"{"id":"u1","status":"reviewed"}"#),
+            ("UnitStatus", r#"{"id":"u1","status":"ended-unmerged"}"#),
+        ],
+    ] {
+        a_waiting_piece_shows_its_questions_everywhere(over);
+    }
+}
+
+/// [`every_place_a_waiting_piece_is_shown_names_its_questions_and_those_left`] for a piece `u1` whose
+/// last records are `over`.
+fn a_waiting_piece_shows_its_questions_everywhere(over: &[(&str, &str)]) {
     use common::cli::{emit_decision, exported_state, run_payloads, start_run};
     use common::fixtures::{a_harm, a_question, answering, claiming, on_piece, raising};
     use serde_json::{json, Value};
@@ -33382,11 +33400,9 @@ fn every_place_a_waiting_piece_is_shown_names_its_questions_and_those_left() {
     emit_decision(root, &claiming("c-2", "q-2", on_piece(a_harm(), "u1")));
     seed_run_events(
         root,
-        &[
-            ("UnitEscalated", r#"{"id":"u1"}"#),
-            ("UnitEscalated", r#"{"id":"u2"}"#),
-        ],
+        &[over, &[("UnitEscalated", r#"{"id":"u2"}"#)]].concat(),
     );
+    let granted = run_payloads(root, rigger::ledger::TYPE_UNIT_RESUMED);
 
     // (the question answered first, what then follows the questions the piece was handed back for)
     let does = common::fixtures::what_an_answer_does("it");
@@ -33478,7 +33494,7 @@ fn every_place_a_waiting_piece_is_shown_names_its_questions_and_those_left() {
         let refusal = waiting_resume_refusal("u1", &line) + sets;
         assert_eq!((ok, err.lines().last()), (false, Some(&refusal[..])));
         let resumed = run_payloads(root, rigger::ledger::TYPE_UNIT_RESUMED);
-        assert_eq!(resumed, [json!(null); 0], "{then}");
+        assert_eq!(resumed, granted, "{then}");
     }
 }
 

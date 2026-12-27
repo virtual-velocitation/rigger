@@ -571,10 +571,10 @@ pub fn detect(inputs: &WatchInputs) -> Vec<Anomaly> {
     let mut out = Vec::new();
 
     // Signal 1: escalated blockers - a gate stopped on a spec defect under its own signal,
-    // its escalation's reason the detail (spec 112, criterion 5); a piece handed back for a
-    // question names the questions it waits on (spec 202).
+    // its escalation's reason the detail (spec 112, criterion 5); a piece that waits for a
+    // question, whatever its status, names the questions it waits on (spec 202).
     for (id, u) in &run.units {
-        if u.status == ledger::Status::Escalated {
+        if u.status == ledger::Status::Escalated || questions::Waiting::waits(inputs.waiting, id) {
             let (signal, detail) = match (u.spec_defect_reason(), inputs.waiting.get(id)) {
                 (Some(reason), _) => (Signal::SpecDefect, reason.to_string()),
                 (None, Some(waits)) => (Signal::Escalated, waits.line()),

@@ -73,7 +73,7 @@ pub enum Kind {
     ApprovedNotIntegrated,
     /// The unit gave up at the remediation bound and is awaiting a human.
     Escalated,
-    /// Spec 202: the unit was handed back while a claim holds it, and waits on the questions
+    /// Spec 202: the unit is over, handed back or not, while a claim holds it, and waits on the questions
     /// the claims name, some of them perhaps answered, or it went on with their answers
     /// ([`Waiting::going`]) and is at the attempt they gave it ([`crate::questions::waiting`]).
     Waiting(Waiting),
@@ -193,8 +193,8 @@ pub fn stage_max_retries(stage: Option<&Stage>, defaults: &Defaults) -> (u32, Re
 /// the conductor escalates it at), and the run-wide bound only when that failure carries none.
 ///
 /// One [`Blocker`] per unit that has NOT integrated (an integrated unit is done, not a
-/// blocker): [`Kind::Resumed`] while an operator's grant is in effect, [`Kind::Waiting`] for one
-/// `waiting` names ([`crate::questions::waiting`]), and any other keyed by its [`Status`]:
+/// blocker): [`Kind::Waiting`] for one `waiting` names ([`crate::questions::waiting`]),
+/// [`Kind::Resumed`] while an operator's grant is in effect, and any other keyed by its [`Status`]:
 /// - `Pending`/`Grounding`/`Red`/`Green` -> [`Kind::Building`] on attempt `attempts + 1`;
 /// - `Verified` -> [`Kind::Reviewing`];
 /// - `Reviewed` -> [`Kind::ApprovedNotIntegrated`];
@@ -214,6 +214,15 @@ pub fn classify(
         if u.status == Status::Integrated {
             continue;
         }
+        // A piece resumed by hand and then claimed waits all the same, so this comes before the
+        // grant (spec 202).
+        if let Some(waits) = waiting.get(id) {
+            out.push(Blocker {
+                subject: id.clone(),
+                kind: Kind::Waiting(waits.clone()),
+            });
+            continue;
+        }
         // Spec 88, criterion 3: a still-in-effect resume grant overrides the unit's
         // raw status kind (Failed while re-parked, or Grounding/Red/Green once its
         // implementer has picked the resume back up) - the operator's own action
@@ -227,13 +236,6 @@ pub fn classify(
                     by: grant.by.clone(),
                     attempts_granted: grant.attempts_granted,
                 },
-            });
-            continue;
-        }
-        if let Some(waits) = waiting.get(id) {
-            out.push(Blocker {
-                subject: id.clone(),
-                kind: Kind::Waiting(waits.clone()),
             });
             continue;
         }

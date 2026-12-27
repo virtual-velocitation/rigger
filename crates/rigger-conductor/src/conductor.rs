@@ -376,8 +376,8 @@ fn review_round_start_key(unit: &str, attempt: u32) -> String {
 }
 
 /// The replay key of the mark `status` that `unit` records once at `attempt`: the start of its
-/// checks ([`STATUS_CHECKS_START`], [`STATUS_DOOR_CHECKS_START`]), its landing's start and end, or
-/// that it goes on at `attempt` with an answer ([`ledger::STATUS_ANSWERED`]).
+/// checks ([`STATUS_CHECKS_START`], [`STATUS_DOOR_CHECKS_START`]), its landing's start and end, that
+/// it ended unmerged ([`ledger::STATUS_ENDED_UNMERGED`]), or that it goes on at `attempt` with an answer ([`ledger::STATUS_ANSWERED`]).
 fn mark_key(unit: &str, status: &str, attempt: u32) -> String {
     format!("{unit}/{status}#{attempt}")
 }
@@ -5357,7 +5357,7 @@ impl RunCtx<'_> {
                 return self.hand_back(st, wt, attempts);
             }
             if !integrates(st) {
-                return Ok(false);
+                return self.end_unmerged(&st.name, attempts);
             }
             // The exhaustive integrate door still gates a RESUMED merge (spec 12, unit 3): a
             // prior window approved the unit after its blast-radius-narrowed inner loop, but
@@ -6076,7 +6076,7 @@ impl RunCtx<'_> {
                                     // never integrates - the verified, reviewed work stays
                                     // un-merged.
                                     if !integrates(st) {
-                                        return Ok(false);
+                                        return self.end_unmerged(&st.name, attempts);
                                     }
                                     // The integrate door's EXHAUSTIVE gate (spec 12, unit 3):
                                     // "done" is asserted against the FULL gate library, never the
@@ -6675,7 +6675,7 @@ impl RunCtx<'_> {
                 // The refused lanes' keeps go with the group; the unit's own recorded keeps wait
                 // for its landing.
                 let _ = worktree::drop_keeps(&self.deps.repo, lost.kept());
-                return Ok(false);
+                return self.end_unmerged(&st.name, attempt);
             }
             let integration = match self.land(
                 Some(&candidates[i].wt),

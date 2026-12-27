@@ -22130,8 +22130,21 @@ fn a_piece_that_ended_unmerged_goes_on_with_an_answer_and_a_paused_one_stays_pau
             ..Stub::new()
         };
         let store = Store::open(":memory:").unwrap();
+        // A group races its lanes in worktrees of a repository.
+        let repo = temp_git_project_with_commit();
+        let repo_path = repo.path().to_str().unwrap().to_string();
         acting(&store, &[(Behind::Key(over), says)], &mut |store| {
-            run_isolated(&cfg, &stub_deps(store, &driver, Vec::new())).unwrap();
+            let turns = RecordsTurns {
+                inner: &driver,
+                store,
+                began: &Turns::default(),
+            };
+            let deps = Deps {
+                run_branch: branch_of(&repo_path),
+                repo: repo_path.clone(),
+                ..stub_deps(store, &turns, Vec::new())
+            };
+            run_isolated(&cfg, &deps).unwrap();
         });
         assert_eq!(
             attempts_answered(&run_log(&store), "implement"),
@@ -28770,8 +28783,8 @@ fn review_identity(review: crate::config::ReviewPanel) -> (Vec<String>, String) 
 /// protocols spec 121 cut, the adjudicator's rows for its silent members, the next
 /// attempt's protocol, choice and models block spec 136 tells the adjudicator, the task
 /// block's words spec 200 changed, the blank line spec 201 put ahead of the findings protocol
-/// where no evidence and no packet stand between it and the text before, and the mark spec 202
-/// records before the checks start.
+/// where no evidence and no packet stand between it and the text before, and the marks spec 202
+/// records before the checks start and as the stage, which does not merge, ends.
 fn assert_review_identity(review: crate::config::ReviewPanel, golden: &[&str]) {
     let (lines, prompts) = review_identity(review);
     assert_eq!(lines, golden, "the review task prompts:\n{prompts}");
@@ -28797,7 +28810,7 @@ fn tiered_review_panel(high_risk_paths: &[&str]) -> crate::config::ReviewPanel {
 // adjudicator's again once it was told each member of its roster that recorded no finding,
 // and again once it was told the next attempt's protocol, its own attempt's choice and the
 // host's models (spec 136), and every review prompt's once the task block called the criterion
-// what the unit must deliver (spec 200), with the mark that the checks started (spec 202): each
+// what the unit must deliver (spec 200), with the marks that the checks started and that the stage ended unmerged (spec 202): each
 // review spawn, then each status stamp.
 const ARCHITECTURE_LENS_SPAWN: &str = r#"s/lens:architecture-reviewer#0 [] d7ea9ebabb649b9e"#;
 const SDET_LENS_SPAWN: &str = r#"s/lens:sdet#0 [] 756f9d2c4ba034aa"#;
@@ -28816,6 +28829,7 @@ const FULL_TIER_STAMP: &str = r#""review-tier" {"blast-radius":"1","empty-radius
 const ROUND_START_STAMP: &str = r#""review-round-start" null None"#;
 const REVIEWED_STAMP: &str =
     r#""reviewed" {"review":"{\"verdict\":\"approve\"}"} Some("adjudicator-model")"#;
+const ENDED_UNMERGED_STAMP: &str = r#""ended-unmerged" null None"#;
 
 crate::test_cases! {
     /// This repository's own panel: two lenses, the adversary, the adjudicator.
@@ -28831,6 +28845,7 @@ crate::test_cases! {
             VERIFIED_STAMP,
             ROUND_START_STAMP,
             REVIEWED_STAMP,
+            ENDED_UNMERGED_STAMP,
         ],
     );
     /// A lenses-only panel: no roster and no `reviewed` stamp.
@@ -28847,6 +28862,7 @@ crate::test_cases! {
             CHECKS_START_STAMP,
             VERIFIED_STAMP,
             ROUND_START_STAMP,
+            ENDED_UNMERGED_STAMP,
         ],
     );
     /// The DROPPED adversary: the adjudicator's roster names the lenses alone.
@@ -28864,6 +28880,7 @@ crate::test_cases! {
             VERIFIED_STAMP,
             ROUND_START_STAMP,
             REVIEWED_STAMP,
+            ENDED_UNMERGED_STAMP,
         ],
     );
     /// A `tiers` panel routed LIGHT: one grounded file under the threshold.
@@ -28878,6 +28895,7 @@ crate::test_cases! {
             LIGHT_TIER_STAMP,
             ROUND_START_STAMP,
             REVIEWED_STAMP,
+            ENDED_UNMERGED_STAMP,
         ],
     );
     /// A `tiers` panel routed FULL: its one grounded file is a high-risk path.
@@ -28894,6 +28912,7 @@ crate::test_cases! {
             FULL_TIER_STAMP,
             ROUND_START_STAMP,
             REVIEWED_STAMP,
+            ENDED_UNMERGED_STAMP,
         ],
     );
 }
