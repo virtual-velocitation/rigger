@@ -886,24 +886,33 @@ impl EventStore for FailAppendContaining<'_> {
 }
 
 /// A store that runs `land` once, against `inner`, right behind the first append of a batch
-/// holding an event of type `after` - the seam a test needs for a write landing between two
+/// holding an event `after` picks - the seam a test needs for a write landing between two
 /// appends of one call, where [`ReadCountingStore::after_call`] sees reads alone.
 pub struct LandsBehind<'a> {
     pub inner: &'a dyn EventStore,
-    pub after: &'static str,
+    after: Box<dyn Fn(&Event) -> bool + Send + Sync + 'a>,
     land: std::sync::Mutex<Option<AfterCall<'a>>>,
 }
 
 impl<'a> LandsBehind<'a> {
-    /// [`LandsBehind`] over `inner`, running `land` behind the first `after` append.
+    /// [`LandsBehind`] over `inner`, running `land` behind the first append of type `after`.
     pub fn new(
         inner: &'a dyn EventStore,
         after: &'static str,
         land: impl FnOnce(&dyn EventStore) + Send + 'a,
     ) -> Self {
+        Self::behind(inner, move |event| event.type_ == after, land)
+    }
+
+    /// [`LandsBehind`] over `inner`, running `land` behind the first event `after` picks.
+    pub fn behind(
+        inner: &'a dyn EventStore,
+        after: impl Fn(&Event) -> bool + Send + Sync + 'a,
+        land: impl FnOnce(&dyn EventStore) + Send + 'a,
+    ) -> Self {
         LandsBehind {
             inner,
-            after,
+            after: Box::new(after),
             land: std::sync::Mutex::new(Some(Box::new(land))),
         }
     }
@@ -917,7 +926,7 @@ impl EventStore for LandsBehind<'_> {
         events: &[Event],
     ) -> Result<Appended, Error> {
         let appended = self.inner.append(stream, expected, events)?;
-        if events.iter().any(|e| e.type_ == self.after) {
+        if events.iter().any(|e| (self.after)(e)) {
             let land = self.land.lock().unwrap().take();
             if let Some(land) = land {
                 land(self.inner);

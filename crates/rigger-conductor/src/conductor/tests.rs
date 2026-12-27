@@ -36,6 +36,7 @@ use crate::test_support::strand_worktree_at;
 use crate::test_support::temp_git_project_with_commit;
 use crate::test_support::test_spawn_host;
 use crate::test_support::trimmed_stdout;
+use crate::test_support::LandsBehind;
 use crate::test_support::RecordsRead;
 use crate::test_support::DECLARED_BJL;
 use crate::test_support::DOC_ONLY_ROUND_RULE;
@@ -19105,18 +19106,11 @@ fn each_adjudicator_is_shown_the_claims_that_wait_for_its_verdict() {
 /// (`reviews`), the request whose review's final verdict decides the claim.
 fn claims_its_piece(id: &str, reviews: bool) -> (String, Vec<(String, Value)>) {
     use crate::test_support::{a_harm, a_question, claiming, raising, CLAIM_ID, QUESTION_ID};
-    let request = spawn::SpawnRequest {
-        id: id.to_string(),
-        verdict_follows: true,
-        ..Default::default()
-    };
-    let request = (spawn::TYPE_SPAWN_REQUESTED, serde_json::to_value(request));
     let asks = [
         raising(QUESTION_ID, "wait?", &a_question()),
         claiming(CLAIM_ID, QUESTION_ID, a_harm()),
     ];
-    let emits = (reviews.then_some(request).into_iter())
-        .map(|(type_, value)| (type_.to_string(), value.unwrap()))
+    let emits = (reviews.then(|| spawn_requested(id, true)).into_iter())
         .chain(asks.map(|asked| (contextgraph::TYPE_DECISION_MADE.to_string(), asked)))
         .collect();
     (id.to_string(), emits)
@@ -20055,6 +20049,413 @@ fn a_claim_recorded_while_a_pieces_last_checks_run_stops_its_landing() {
             "work.rs",
             "{name}: the work is on {kept}"
         );
+    }
+}
+
+/// The request a host records before it launches the spawn `id`, which the stub driver does not;
+/// `verdict_follows` as its request says.
+fn spawn_requested(id: &str, verdict_follows: bool) -> (String, Value) {
+    let request = spawn::SpawnRequest {
+        id: id.to_string(),
+        verdict_follows,
+        ..Default::default()
+    };
+    (
+        spawn::TYPE_SPAWN_REQUESTED.to_string(),
+        serde_json::to_value(request).unwrap(),
+    )
+}
+
+/// What a test acts behind: the event the run records under one replay key, or the request of one
+/// spawn.
+#[derive(Clone, Copy, Debug)]
+enum Behind {
+    Key(&'static str),
+    Requested(&'static str),
+}
+impl Behind {
+    fn picks(self, event: &Event) -> bool {
+        match self {
+            Behind::Key(key) => event.meta.get(META_REPLAY_KEY).is_some_and(|k| k == key),
+            Behind::Requested(id) => {
+                event.type_ == spawn::TYPE_SPAWN_REQUESTED
+                    && serde_json::from_slice::<Value>(&event.data).unwrap()["id"] == id
+            }
+        }
+    }
+}
+
+/// The orchestrator claims, on `store`, that `QUESTION_ID` holds the piece `s`. Returns what it is
+/// told at once.
+fn claim_s(store: &dyn EventStore) -> String {
+    let claim = orchestrators_claim_on("s");
+    store.append(STREAM, ExpectedRevision::Any, &claim).unwrap();
+    let read = || Ok(store.read_stream(STREAM, 0, Direction::Forward).unwrap());
+    rigger_domain::questions::told_of_claim(&claim[1], read).expect("it claims")
+}
+
+/// `files`, each a path and its content, committed on the run branch `repo` has checked out, as
+/// another piece's landing commits them.
+fn commit_on_the_run_branch(repo: &str, files: &[(&str, &str)]) {
+    for (path, content) in files {
+        std::fs::write(Path::new(repo).join(path), content).unwrap();
+    }
+    run_git(repo, &["add", "-A"]);
+    run_git(repo, &["commit", "-q", "-m", "another piece lands"]);
+}
+
+/// The [`reviewed_merge_cfg`] piece `s`, whose one check fails on a tree holding `broken.rs` and
+/// whose `gen.txt` a registered command regenerates.
+fn landing_cfg() -> Config {
+    let mut cfg = reviewed_merge_cfg(false);
+    let gates = &mut cfg.workflow.gates;
+    gates.insert("ok".into(), gate_def("test ! -e broken.rs"));
+    cfg.workflow.regenerate = vec![crate::config::RegenerateRule {
+        paths: vec!["gen.txt".into()],
+        run: "printf 'REGENERATED\\n' > gen.txt".into(),
+    }];
+    cfg
+}
+
+/// The first agent that resolves a conflict a landing of the piece `s` met.
+const FIRST_RESOLVER: &str = "s/implementer#0~retry1";
+
+/// The [`landing_cfg`] piece's agents: a builder that writes `feature.rs` and `gen.txt`, a panel
+/// that approves, and a conflict resolver that settles `feature.rs` and commits the merge.
+fn landing_driver() -> Stub {
+    let builder = spawn_id("s", ROLE_IMPLEMENTER, 0);
+    let commits = [vec!["add", "-A"], vec!["commit", "-q", "-m", "resolve"]];
+    let commits = commits.map(|args| args.into_iter().map(String::from).collect());
+    Stub {
+        write_files_by_spawn_id: HashMap::from([
+            (builder, vec!["feature.rs".into(), "gen.txt".into()]),
+            (FIRST_RESOLVER.into(), vec!["feature.rs".into()]),
+        ]),
+        git_by_spawn_id: HashMap::from([(FIRST_RESOLVER.into(), commits.to_vec())]),
+        ..approving_panel_stub(&["lens"])
+    }
+}
+
+/// The spawns of `driver` that resolve a conflict a landing met, in order.
+fn resolvers_of(driver: &Stub) -> Vec<String> {
+    let mut spawned = driver.spawn_ids();
+    spawned.retain(|id| spawn::resolves_conflict(id));
+    spawned
+}
+
+/// How each landing of `events` that landed nothing ended: the body of its mark but for its id,
+/// status and attempt.
+fn landings_over(events: &[Event]) -> Vec<Value> {
+    let mut over: Vec<Value> = payloads_of_type(events, ledger::TYPE_UNIT_STATUS)
+        .into_iter()
+        .filter(|mark| mark["status"] == "landing-over")
+        .collect();
+    for mark in &mut over {
+        let mark = mark.as_object_mut().unwrap();
+        for field in ["id", "status", "attempt"] {
+            mark.remove(field);
+        }
+    }
+    over
+}
+
+/// What the file `path` of `repo` holds at `revision`, `None` where that revision or file is not.
+fn file_at(repo: &str, revision: &str, path: &str) -> Option<String> {
+    worktree::blob_at(repo, revision, path).map(|blob| String::from_utf8(blob).unwrap())
+}
+
+/// The name of each ref a unit's work is kept aside on in `repo`.
+fn kept_refs(repo: &str) -> Vec<String> {
+    (worktree::held_refs(repo).unwrap().into_iter())
+        .map(|(reference, _)| reference)
+        .collect()
+}
+
+/// A CLAIM MADE WHILE A PIECE LANDS (spec 202): a landing under way with no agent at work goes on,
+/// a conflict it regenerates its way out of included, until it lands the piece, which the claim
+/// then does not hold, or ends without landing it, on red checks of the merged tree, which count as
+/// they do today, or on a conflict that needs an agent, for which none is started. A claim made while
+/// an agent resolves such a conflict, that agent's own included, stops the landing as its turn ends,
+/// and no other is started, a rerun of it after a refused record included. Whoever claims is told at
+/// once which it is. A piece the landing leaves is handed back waiting, its approved work, or the
+/// resolution its agent finished, on its branch, and an unfinished one kept aside.
+#[test]
+fn a_claim_made_while_a_piece_lands_holds_it_only_if_it_does_not_land() {
+    use rigger_domain::questions;
+    let started = Some(Behind::Key("s/landing-start#0"));
+    let (ours, theirs) = (Some("work\n"), Some("theirs\n"));
+    let regenerated = Some("REGENERATED\n");
+    let undecided = "the claim on q-x: whether it holds s is not yet decided; s is landing, and \
+                     the claim holds it only if it does not land";
+    let holds = "the claim on q-x: it holds s";
+    /// What the piece is left as.
+    struct Left {
+        /// The agents that resolved a conflict.
+        resolvers: &'static [&'static str],
+        status: (ledger::Status, u32),
+        waits: bool,
+        /// `feature.rs` and `gen.txt` on the run branch, and on the piece's own.
+        run: [Option<&'static str>; 2],
+        branch: [Option<&'static str>; 2],
+        /// Whether what an agent left unfinished is kept aside, off the piece's branch.
+        kept: bool,
+    }
+    struct Row {
+        name: &'static str,
+        /// What the run branch gains before the landing.
+        gains: &'static [(&'static str, &'static str)],
+        /// What the orchestrator claims behind, and what it is told.
+        claims: Option<Behind>,
+        told: Option<&'static str>,
+        /// What the resolver records, and whether it resolves the conflict.
+        records: Vec<(String, Value)>,
+        resolves: bool,
+        left: Left,
+    }
+    let requested = || vec![spawn_requested(FIRST_RESOLVER, false)];
+    let resolver_claims = || [requested(), claims_its_piece(FIRST_RESOLVER, false).1].concat();
+    let landed = |run| Left {
+        resolvers: &[],
+        status: (ledger::Status::Integrated, 0),
+        waits: false,
+        run,
+        branch: [None, None],
+        kept: false,
+    };
+    let handed_back = |resolvers, run, branch| Left {
+        resolvers,
+        status: (ledger::Status::Escalated, 0),
+        waits: true,
+        run,
+        branch,
+        kept: false,
+    };
+    let one: &[&str] = &[FIRST_RESOLVER];
+    let conflict: &[(&str, &str)] = &[("feature.rs", "theirs\n")];
+    let rows = [
+        Row {
+            name: "it lands with nothing to merge",
+            gains: &[],
+            claims: started,
+            told: Some(undecided),
+            records: vec![],
+            resolves: true,
+            left: landed([ours, ours]),
+        },
+        Row {
+            name: "it lands past another piece's work",
+            gains: &[("other.rs", "other\n")],
+            claims: started,
+            told: Some(undecided),
+            records: vec![],
+            resolves: true,
+            left: landed([ours, ours]),
+        },
+        Row {
+            name: "it lands past a conflict no agent is needed for",
+            gains: &[("gen.txt", "theirs\n")],
+            claims: started,
+            told: Some(undecided),
+            records: vec![],
+            resolves: true,
+            left: landed([ours, regenerated]),
+        },
+        Row {
+            name: "the checks of the merged tree go red",
+            gains: &[("broken.rs", "broken\n")],
+            claims: started,
+            told: Some(undecided),
+            records: vec![],
+            resolves: true,
+            left: Left {
+                status: (ledger::Status::Escalated, 1),
+                ..handed_back(&[], [None, None], [ours, ours])
+            },
+        },
+        Row {
+            name: "it meets a conflict that needs an agent: none is started",
+            gains: conflict,
+            claims: started,
+            told: Some(undecided),
+            records: vec![],
+            resolves: true,
+            left: handed_back(&[], [theirs, None], [ours, ours]),
+        },
+        Row {
+            name: "it is claimed as it meets that conflict: no agent is started",
+            gains: conflict,
+            claims: Some(Behind::Key("s/merge-outcome#0~1")),
+            told: Some(undecided),
+            records: vec![],
+            resolves: true,
+            left: handed_back(&[], [theirs, None], [ours, ours]),
+        },
+        Row {
+            name: "nobody claims: an agent resolves the conflict and it lands",
+            gains: conflict,
+            claims: None,
+            told: None,
+            records: vec![],
+            resolves: true,
+            left: Left {
+                resolvers: one,
+                ..landed([ours, ours])
+            },
+        },
+        Row {
+            name: "the agent resolving a conflict claims: it stops as that turn ends",
+            gains: conflict,
+            claims: None,
+            told: None,
+            records: resolver_claims(),
+            resolves: true,
+            left: handed_back(one, [theirs, None], [ours, ours]),
+        },
+        Row {
+            name: "it is claimed while an agent resolves a conflict: it stops as that turn ends",
+            gains: conflict,
+            claims: Some(Behind::Requested(FIRST_RESOLVER)),
+            told: Some(holds),
+            records: requested(),
+            resolves: true,
+            left: handed_back(one, [theirs, None], [ours, ours]),
+        },
+        Row {
+            name: "that agent's resolution owes a regeneration, which is made",
+            gains: &[("feature.rs", "theirs\n"), ("gen.txt", "theirs\n")],
+            claims: None,
+            told: None,
+            records: resolver_claims(),
+            resolves: true,
+            left: handed_back(one, [theirs, theirs], [ours, regenerated]),
+        },
+        Row {
+            name: "that agent leaves the conflict: what it leaves is kept aside",
+            gains: conflict,
+            claims: None,
+            told: None,
+            records: resolver_claims(),
+            resolves: false,
+            left: Left {
+                kept: true,
+                ..handed_back(one, [theirs, None], [ours, ours])
+            },
+        },
+        Row {
+            name: "it is claimed once an agent left the conflict: no second is started",
+            gains: conflict,
+            claims: Some(Behind::Key("s/merge-outcome#0~2")),
+            told: Some(undecided),
+            records: vec![],
+            resolves: false,
+            left: Left {
+                kept: true,
+                ..handed_back(one, [theirs, None], [ours, ours])
+            },
+        },
+        Row {
+            name: "that agent's record is refused as it claims: it is not run again",
+            gains: conflict,
+            claims: None,
+            told: None,
+            records: [resolver_claims(), refused_decision()].concat(),
+            resolves: true,
+            left: handed_back(one, [theirs, None], [ours, ours]),
+        },
+    ];
+    for row in rows {
+        let (name, left) = (row.name, row.left);
+        let repo = temp_git_project_with_commit();
+        let repo_path = repo.path().to_str().unwrap().to_string();
+        let inner = Store::open(":memory:").unwrap();
+        let gaining = LandsBehind::behind(
+            &inner,
+            |event| Behind::Key("s/door-checks-start#0").picks(event),
+            |_| {
+                if !row.gains.is_empty() {
+                    commit_on_the_run_branch(&repo_path, row.gains);
+                }
+            },
+        );
+        let told = Mutex::new(None);
+        let store = LandsBehind::behind(
+            &gaining,
+            |event| row.claims.is_some_and(|behind| behind.picks(event)),
+            |store| *told.lock().unwrap() = Some(claim_s(store)),
+        );
+        let mut driver = landing_driver();
+        driver
+            .emits_by_spawn_id
+            .insert(FIRST_RESOLVER.into(), row.records);
+        if !row.resolves {
+            driver.write_files_by_spawn_id.remove(FIRST_RESOLVER);
+            driver.git_by_spawn_id.remove(FIRST_RESOLVER);
+        }
+        let run_branch = branch_of(&repo_path).expect("the run lands on a branch");
+        let deps = Deps {
+            run_branch: Some(run_branch.clone()),
+            repo: repo_path.clone(),
+            ..stub_deps(&store, &driver, Vec::new())
+        };
+        let rs = run_isolated(&landing_cfg(), &deps).unwrap();
+        assert_eq!(
+            told.lock().unwrap().as_deref(),
+            row.told,
+            "{name}: what the claimant is told"
+        );
+        assert_eq!(
+            resolvers_of(&driver),
+            left.resolvers,
+            "{name}: the resolvers started"
+        );
+        let piece = &rs.units["s"];
+        assert_eq!((piece.status, piece.attempts), left.status, "{name}");
+        let events = run_log(&inner);
+        assert_eq!(
+            questions::waiting(&events),
+            waiting_on_the_question("s", left.waits),
+            "{name}: what waits"
+        );
+        assert_eq!(
+            count_of_type(&events, ledger::TYPE_UNIT_ESCALATED),
+            usize::from(left.waits),
+            "{name}: times handed back"
+        );
+        assert_eq!(
+            payloads_of_type(&events, contextgraph::TYPE_LESSON_LEARNED),
+            Vec::<Value>::new(),
+            "{name}: no lesson reads the piece as out of attempts"
+        );
+        // A landing that landed nothing says how it ended: what blocked it, or nothing when it
+        // stopped for the claim.
+        let failed = payloads_of_type(&events, ledger::TYPE_UNIT_FAILED);
+        let over = match (left.waits, failed.first()) {
+            (false, _) => Vec::new(),
+            (true, Some(failed)) => vec![json!({"blocked": failed["gate_evidence"]})],
+            (true, None) => vec![json!({})],
+        };
+        assert_eq!(
+            landings_over(&events),
+            over,
+            "{name}: how the landing ended"
+        );
+        for (branch, held) in [(run_branch, left.run), (unit_branch("s"), left.branch)] {
+            let files = ["feature.rs", "gen.txt"].map(|path| file_at(&repo_path, &branch, path));
+            assert_eq!(
+                files.each_ref().map(Option::as_deref),
+                held,
+                "{name}: feature.rs and gen.txt on {branch}"
+            );
+        }
+        let kept = match left.kept {
+            true => vec![worktree::kept_ref(&unit_branch("s"))],
+            false => Vec::new(),
+        };
+        assert_eq!(kept_refs(&repo_path), kept, "{name}: what is kept aside");
+        let recorded: Vec<String> = (piece.keeps.iter())
+            .map(|keep| keep.reference.clone())
+            .collect();
+        assert_eq!(recorded, kept, "{name}: the hand-back names what is kept");
     }
 }
 
