@@ -8223,6 +8223,27 @@ fn add_beside_solo(root: &Path, unit: &str, needs: &str) {
     commit_definitions(root);
 }
 
+/// Make the stage of `solo` in the workflow of [`reviewed_solo_project`] at `root` one that does not
+/// merge.
+#[cfg(unix)]
+fn keep_solo_unmerged(root: &Path) {
+    let workflow = root.join(".rigger/workflow.yml");
+    let merges = std::fs::read_to_string(&workflow).unwrap();
+    let kept = merges.replacen("on_pass: merge", "on_pass: none", 1);
+    std::fs::write(&workflow, kept).unwrap();
+    commit_definitions(root);
+}
+
+/// Whether `root`'s run is done with a piece it did not land: one was handed back, or one's stage ended
+/// with its work unmerged.
+#[cfg(unix)]
+fn solo_is_over(root: &Path) -> bool {
+    use rigger::ledger::{TYPE_UNIT_ESCALATED, TYPE_UNIT_STATUS};
+    let marks = common::cli::run_payloads(root, TYPE_UNIT_STATUS);
+    !common::cli::run_payloads(root, TYPE_UNIT_ESCALATED).is_empty()
+        || marks.iter().any(|mark| mark["status"] == "ended-unmerged")
+}
+
 /// The fake host's arms of [`drive_a_reviewed_solo_unit`], `arms` before those it answers itself.
 #[cfg(unix)]
 fn solo_arms(arms: &str) -> String {
@@ -10327,7 +10348,7 @@ fn an_answer_sets_a_piece_going_that_was_resumed_by_hand_or_does_not_merge_while
 {
     use common::cli::{emit_decision, release_the_unit, run_payloads};
     use common::fixtures::{a_harm, answering, claiming, on_piece, ANSWER_ID, QUESTION_ID};
-    use rigger::ledger::{TYPE_UNIT_ESCALATED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_RESUMED};
+    use rigger::ledger::{TYPE_UNIT_INTEGRATED, TYPE_UNIT_RESUMED};
     let approve = r#"{"verdict":"approve"}"#;
     // (the case, whether its stage merges, its first verdict, whether the operator resumes it, the
     // attempt the answer gives it, how the run ends, the pieces that land)
@@ -10354,11 +10375,7 @@ fn an_answer_sets_a_piece_going_that_was_resumed_by_hand_or_does_not_merge_while
     for (case, merges, first, resumes, given, ends, lands) in rows {
         let project = reviewed_solo_project_beside("other", "needs: []");
         if !merges {
-            let workflow = project.path().join(".rigger/workflow.yml");
-            let kept = std::fs::read_to_string(&workflow).unwrap();
-            let kept = kept.replacen("on_pass: merge", "on_pass: none", 1);
-            std::fs::write(&workflow, kept).unwrap();
-            commit_definitions(project.path());
+            keep_solo_unmerged(project.path());
         }
         let goes_on = format!("solo/implementer#{given}");
         let arms = [
@@ -10370,12 +10387,7 @@ fn an_answer_sets_a_piece_going_that_was_resumed_by_hand_or_does_not_merge_while
         .concat();
         let mut told = None;
         let run = drive_solo_in(project, &arms, |root, fake| {
-            let over = || {
-                !run_payloads(root, TYPE_UNIT_ESCALATED).is_empty()
-                    || (run_payloads(root, rigger::ledger::TYPE_UNIT_STATUS).iter())
-                        .any(|mark| mark["id"] == "solo" && mark["status"] == "ended-unmerged")
-            };
-            if told.is_none() && over() {
+            if told.is_none() && solo_is_over(root) {
                 if resumes {
                     run_rigger_ok(root, &["resume-unit", "solo"]);
                 }
@@ -11192,9 +11204,10 @@ fn an_answer_brings_back_the_lanes_still_in_the_running_each_from_its_own_work()
 /// then the same `rigger run` starts again each lane still in the running, or both when none is, in
 /// the order they had. Each builder finds its own lane's work and is told how that alone stood. So it
 /// goes when the claim comes only once the unit is out of attempts, but each lane then starts on a
-/// fresh tree, its work gone before the unit waited. The
-/// first lane to pass lands. Whatever they lose, the unit is charged nothing for it, and once both
-/// are lost it reads as out of attempts. No lane's branch is left.
+/// fresh tree, its work gone before the unit waited, and when it comes only once a lane was approved
+/// on a stage that does not merge, where the lane that won goes on from its work and the one lost
+/// before it stays out. The first lane to pass lands, where its stage merges. Whatever they lose, the unit is charged nothing for it, and once both
+/// are lost it reads as out of attempts. No lane's branch is left but that of one never merged.
 #[cfg(unix)]
 #[test]
 fn a_group_an_answer_sets_going_is_judged_as_before_and_costs_nothing_whatever_it_loses() {
@@ -11239,6 +11252,9 @@ fn a_group_an_answer_sets_going_is_judged_as_before_and_costs_nothing_whatever_i
     let unjudged = [1, 0, 1, 1, 0, 0];
     let red = [1, 0, 1, 0, 1, 0];
     let rejected = [1, 0, 1, 0, 0, 1];
+    let never_started = [0; 6];
+    // How the unit reads as the run ends where its stage does not merge.
+    let went_on = "answered by no name given (q-x)";
     // (case, the arms, the spawns in order, the lanes each hand-back names as still in the running,
     // the attempt the answer gave, what its two builders find in `work.rs` and are told, each failure's count, how the
     // piece reads as the run ends, the work that landed)
@@ -11338,7 +11354,7 @@ fn a_group_an_answer_sets_going_is_judged_as_before_and_costs_nothing_whatever_i
             "it was out of attempts before the claim, its lanes' work gone",
             [
                 lane_0("echo broken > broken.txt"),
-                lane_1,
+                lane_1.clone(),
                 reviewed_arms(1, REQUIRED_REJECT),
                 comes_back(3, &format!("echo \"{WORK}\" > work.rs")),
                 comes_back(4, "true"),
@@ -11364,17 +11380,49 @@ fn a_group_an_answer_sets_going_is_judged_as_before_and_costs_nothing_whatever_i
             "integrated",
             Some(WORK),
         ),
+        (
+            "its second lane was approved on a stage that does not merge, the first lost before it",
+            [
+                lane_0("echo broken > broken.txt"),
+                lane_1,
+                reviewed_arms(1, approve),
+                comes_back(3, "true"),
+                reviewed_arms(3, approve),
+                other_waits_arm(),
+            ]
+            .concat(),
+            spawned(&[
+                "implementer#0",
+                "implementer#1",
+                "lens:lens#1",
+                "adjudicator#1",
+                "implementer#3",
+                "lens:lens#3",
+                "adjudicator#3",
+            ]),
+            vec![],
+            2,
+            [String::new(), format!("{LANE_1}\n")],
+            [never_started, approved],
+            vec![],
+            went_on,
+            None,
+        ),
     ];
     for (case, arms, spawns, running, given, finds, told, charged, reads, lands) in cases {
         let project = reviewed_solo_project_under("speculation_width: 2", "test ! -e broken.txt");
-        // Where no agent of the unit claims, the operator does once it is handed back, `other` at work.
+        let unmerged = reads == went_on;
+        if unmerged {
+            keep_solo_unmerged(project.path());
+        }
+        // Where no agent of the unit claims, the operator does once it is over, `other` at work.
         let after = arms.contains(&other_waits_arm());
         if after {
             add_beside_solo(project.path(), "other", "needs: []");
         }
         let mut claimed = false;
         let run = drive_solo_in(project, &arms, |root, fake| {
-            if after && !claimed && !run_payloads(root, TYPE_UNIT_ESCALATED).is_empty() {
+            if after && !claimed && solo_is_over(root) {
                 let claim = claiming("c-up", QUESTION_ID, on_piece(a_harm(), "solo"));
                 emit_decision(root, &claim);
                 emit_decision(root, &answering(ANSWER_ID, QUESTION_ID, "keep the rows"));
@@ -11401,7 +11449,13 @@ fn a_group_an_answer_sets_going_is_judged_as_before_and_costs_nothing_whatever_i
             "{output}"
         );
         for (lane, (work, told)) in finds.into_iter().zip(told).enumerate() {
-            let left = |name: &str| run.left(&format!("{name}{}", given + lane));
+            let at = given + lane;
+            // A lane that stays out starts no builder, so it leaves nothing.
+            let started = made.contains(&format!("solo/implementer#{at}"));
+            let left = |name: &str| match started {
+                true => run.left(&format!("{name}{at}")),
+                false => String::new(),
+            };
             assert_eq!(left("found"), work, "lane {lane}: {output}");
             let shown = left("told");
             assert_eq!(
@@ -11425,7 +11479,12 @@ fn a_group_an_answer_sets_going_is_judged_as_before_and_costs_nothing_whatever_i
             .map(|work| Some(work.to_string()))
             .collect();
         assert_eq!(landed, lands, "{output}");
-        assert_eq!(unit_branches(root), "", "{output}");
+        let kept = if unmerged {
+            "refs/heads/rigger/u/solo-spec1"
+        } else {
+            ""
+        };
+        assert_eq!(unit_branches(root), kept, "{output}");
     }
 }
 
