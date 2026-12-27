@@ -8856,6 +8856,32 @@ fn a_piece_answered_after_its_run_ended_goes_on_once_the_run_does() {
     );
 }
 
+/// Assert that a `rigger run` in `root`, read as (whether it ended well, how it ended, its stderr),
+/// ended well with a unit not integrated and `holds` all the holds its run ever took, its driver
+/// saying once that the run is held for `whom` for the reason `shown` and that `rigger release`
+/// relaunches it. Returns the record that driver left.
+#[cfg(unix)]
+fn ends_held_for(
+    root: &Path,
+    (ok, ended, err): (bool, String, String),
+    whom: &str,
+    shown: &str,
+    holds: &[rigger::run::RunHeld],
+) -> String {
+    let run = common::cli::current_run_id_of(root).unwrap();
+    let said = format!(
+        "rigger run: run {run} is held for {whom} ({shown}), so this driver ended; `rigger release` \
+         relaunches it"
+    );
+    assert_eq!(
+        (ok, ended.as_str(), run_holds(root).as_slice()),
+        (true, "incomplete: not every unit integrated", holds),
+        "{err}"
+    );
+    assert_eq!(err.matches(&said).count(), 1, "{said}\nin:\n{err}");
+    common::cli::driver_record(root)
+}
+
 /// A RUN WITH NOTHING LEFT BUT WAITING ENDS HELD FOR THE ORCHESTRATOR (spec 202): given a run whose
 /// `solo` waits for the question q-x and whose `other` is out of attempts, when nothing else is left
 /// to do, then its driver says who the run is held for and for which question and piece, and ends;
@@ -8866,7 +8892,7 @@ fn a_piece_answered_after_its_run_ended_goes_on_once_the_run_does() {
 #[cfg(unix)]
 #[test]
 fn a_run_with_nothing_left_but_waiting_ends_held_for_the_orchestrator_until_its_release() {
-    use common::cli::{current_run_id_of, driver_record, run_payloads};
+    use common::cli::{current_run_id_of, run_payloads};
     use common::fixtures::{a_harm, claiming, waiting_hold, QUESTION_ID};
     use rigger::ledger::TYPE_UNIT_INTEGRATED;
     let project = reviewed_solo_project(1, "test ! -e broken.txt");
@@ -8894,20 +8920,9 @@ fn a_run_with_nothing_left_but_waiting_ends_held_for_the_orchestrator_until_its_
     // The first hold names `other`, handed back for no question, and the second no longer does.
     let holds = ["; handed back for another reason: other", ""]
         .map(|others| waiting_hold("q-x (holds solo)", others));
-    let ends_held = |(ok, ended, err): (bool, String, String), held: &[rigger::run::RunHeld]| {
-        let run = current_run_id_of(root).unwrap();
-        let action = &held.last().unwrap().action;
-        let said = format!(
-            "rigger run: run {run} is held for the orchestrator (waiting-for-answers - {action}), \
-             so this driver ended; `rigger release` relaunches it"
-        );
-        assert_eq!(
-            (ok, ended.as_str(), run_holds(root).as_slice()),
-            (true, "incomplete: not every unit integrated", held),
-            "{err}"
-        );
-        assert_eq!(err.matches(&said).count(), 1, "{said}\nin:\n{err}");
-        driver_record(root)
+    let ends_held = |ran, held: &[rigger::run::RunHeld]| {
+        let shown = format!("waiting-for-answers - {}", held.last().unwrap().action);
+        ends_held_for(root, ran, "the orchestrator", &shown, held)
     };
 
     // How the two places a person looks show the run while `hold` stands on it.
@@ -8960,6 +8975,114 @@ fn a_run_with_nothing_left_but_waiting_ends_held_for_the_orchestrator_until_its_
     let landed: Vec<&serde_json::Value> = landed.iter().map(|body| &body["id"]).collect();
     assert_eq!(landed, ["other"], "the resumed piece goes on first");
     assert_eq!(run_releases(root), [rigger::run::HOLD_BY_OPERATOR]);
+}
+
+/// A RUN LEFT WAITING UNDER ITS OPERATOR'S HOLD, AND HELD AGAIN FOR ONE QUESTION (spec 202): given a
+/// run its operator held as `solo` was built and came to wait for the question q-x, then its driver
+/// ends well under that hold alone, naming it for a person. Each `rigger release` relaunches the
+/// run, which starts no agent and holds itself for the question: with nothing answered between two
+/// releases it takes the very same hold, for the orchestrator still, which no list of what needs a
+/// person names. Answered and then started by hand, the run ends its own hold, builds the piece once
+/// more and lands it.
+#[cfg(unix)]
+#[test]
+fn a_run_left_waiting_holds_itself_after_its_operators_release_and_the_same_way_each_time() {
+    use common::cli::{current_run_id_of, driver_record, run_payloads};
+    use common::fixtures::{
+        a_harm, answering, claiming, hold_naming, waiting_hold, ANSWER_ID, QUESTION_ID,
+    };
+    use rigger::ledger::{TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
+    use rigger::run::{HOLD_BY_CONDUCTOR, HOLD_BY_OPERATOR};
+    const REASON: &str = "the operator stops the run";
+    let project = reviewed_solo_project(1, "true");
+    let root = project.path();
+    let claim = [claiming("c-up", QUESTION_ID, a_harm())];
+    let held_as_it_works = format!(
+        "env -u RIGGER_SPAWN '{}' hold --reason '{REASON}' >&2; {}",
+        common::rigger_bin().display(),
+        writes_work()
+    );
+    let arms = solo_arms(
+        &[
+            claiming_arm("solo/implementer#0", &claim, &held_as_it_works),
+            builder_arm("solo/implementer#1", ":"),
+            reviewed_arms(1, r#"{"verdict":"approve"}"#),
+        ]
+        .concat(),
+    );
+    // `rigger run <args>`: how it ended ([`ends_held_for`]), and the spawns it launched.
+    let runs = |args: &[&str]| {
+        let scratch = tempfile::tempdir().unwrap();
+        let (out, err, ok, fake) = run_on_arms(root, args, scratch.path(), &arms);
+        let spawns = std::fs::read_to_string(fake.path().join("bin").join("spawns"));
+        let ended = how_the_run_ended(&out).join("\n");
+        ((ok, ended, err), spawns.unwrap_or_default())
+    };
+
+    let mut holds = vec![rigger::run::RunHeld {
+        needs_person: true,
+        ..hold_naming("operator", REASON, HOLD_BY_OPERATOR)
+    }];
+    let (ran, spawns) = runs(&["run"]);
+    assert_eq!(spawns, "solo/implementer#0\n", "{}", ran.2);
+    let shown = format!("operator - {REASON}");
+    let mut record = ends_held_for(root, ran, "a person", &shown, &holds);
+
+    let run = current_run_id_of(root).unwrap();
+    let waiting = waiting_hold("q-x (holds solo)", "");
+    let shown = format!("waiting-for-answers - {}", waiting.action);
+    for release in ["the operator's hold", "its own hold"] {
+        let released = invoke_over_record(root, &record, &["release"], &[]);
+        assert_eq!(
+            released.relaunches,
+            [relaunch_line(&record)],
+            "{release}: {}",
+            released.err
+        );
+        holds.push(waiting.clone());
+        let (ran, spawns) = runs(&["run", "--adopt", &run]);
+        assert_eq!(spawns, "", "{release} released starts no agent: {}", ran.2);
+        record = ends_held_for(root, ran, "the orchestrator", &shown, &holds);
+        let status = run_rigger_ok(root, &["status"]);
+        let needs_you = status.split_once("needs you:\n").map(|(_, after)| after);
+        assert_eq!(
+            needs_you.map(|after| after.contains("held - ")),
+            Some(false),
+            "{release}: {status}"
+        );
+    }
+
+    let answer = answering(ANSWER_ID, QUESTION_ID, "keep the rows").to_string();
+    run_rigger_ok(root, &["emit", "DecisionMade", &answer]);
+    let ((ok, ended, err), spawns) = runs(&["run"]);
+    assert_eq!(
+        (ok, ended.as_str(), spawns.lines().collect::<Vec<_>>()),
+        (
+            true,
+            "done: every unit integrated",
+            vec![
+                "solo/implementer#1",
+                "solo/lens:lens#1",
+                "solo/adjudicator#1"
+            ]
+        ),
+        "{err}"
+    );
+    assert_eq!(run_holds(root), holds, "it takes no further hold; {err}");
+    assert_eq!(
+        run_releases(root),
+        [HOLD_BY_OPERATOR, HOLD_BY_OPERATOR, HOLD_BY_CONDUCTOR],
+        "the run ends its last hold itself; {err}"
+    );
+    assert_eq!(
+        (
+            run_payloads(root, TYPE_UNIT_INTEGRATED).len(),
+            run_payloads(root, TYPE_UNIT_FAILED),
+            driver_record(root),
+        ),
+        (1, vec![], String::new()),
+        "{err}"
+    );
 }
 
 /// The marks `root`'s run holds of a piece that went on with its answer, oldest first.
