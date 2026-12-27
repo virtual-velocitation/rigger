@@ -8073,6 +8073,102 @@ fn a_session_dying_with_no_result_relaunches_only_on_a_held_run() {
     }
 }
 
+/// AN OUTAGE LEAVES NO CLAIM UNDECIDED FOR GOOD (spec 202): given a unit whose lens claims that a
+/// question holds it, when each session of the adjudicator that would give the final verdict dies,
+/// so that the review is run again, and the rerun's rejects the work, then the lens was told that
+/// the final verdict decides its claim, and once the run ends the question says the claim holds the
+/// unit.
+#[cfg(unix)]
+#[test]
+fn a_reviewers_claim_holds_once_the_rerun_of_its_review_after_an_outage_gives_the_verdict() {
+    use common::cli::{claimed_text, emit_decision, handed_over, question_line, write_scaffold};
+    use common::fixtures::{a_harm, a_question, claiming, raising, CLAIM_ID, QUESTION_ID};
+    let workflow = r#"defaults:
+  grounder: nop
+  max_retries: 1
+gates:
+  ok: { run: "true", kind: core }
+stages:
+  solo:
+    agent: worker
+    gates: [ok]
+    on_pass: merge
+    review:
+      lenses: [lens]
+      adjudicator: judge
+"#;
+    let arms = format!(
+        r#"  *)
+    printf '%s\n' "$RIGGER_SPAWN" >> "$here/spawns"
+    case "$RIGGER_SPAWN" in
+    solo/implementer#0) echo "pub fn work() {{}}" > work.rs; echo '{done}' ;;
+    solo/lens:lens#0)
+        '{bin}' emit --spawn "$RIGGER_SPAWN" DecisionMade '{claim}' > "$here/told" 2>&1
+        echo reviewed ;;
+    solo/lens:lens#0~retry3) echo reviewed ;;
+    solo/adjudicator#0~retry3) echo '{REQUIRED_REJECT}' ;;
+    *) exit 1 ;;
+    esac
+    ;;
+"#,
+        done = handed_over("done"),
+        bin = common::rigger_bin().display(),
+        claim = claiming(CLAIM_ID, QUESTION_ID, a_harm()),
+    );
+    let dir = temp_git_project_with_commit();
+    let root = dir.path();
+    let [lens, judge] = ["lens", "judge"].map(|id| persona_stating(id, "model: sonnet\n"));
+    let agents = [
+        ("worker", ISOLATED_WORKER),
+        ("lens", &lens),
+        ("judge", &judge),
+    ];
+    write_scaffold(root, &agents, workflow);
+    commit_definitions(root);
+    common::cli::init_event_log(root);
+    emit_decision(root, &raising(QUESTION_ID, "wait?", &a_question()));
+    let scratch = tempfile::tempdir().unwrap();
+    let release = releasing_holds(root, 1, |_| true);
+    let (out, err, _, fake) = run_on_arms_beside(root, &["run"], scratch.path(), &arms, release);
+    let left = |name: &str| std::fs::read_to_string(fake.path().join("bin").join(name)).unwrap();
+    let output = format!("stderr:\n{err}\nstdout:\n{out}");
+    let mut spawns: Vec<String> = left("spawns").lines().map(str::to_string).collect();
+    spawns.dedup();
+    assert_eq!(
+        spawns,
+        [
+            "solo/implementer#0",
+            "solo/lens:lens#0",
+            "solo/adjudicator#0",
+            "solo/adjudicator#0~retry1",
+            "solo/adjudicator#0~retry2",
+            "solo/lens:lens#0~retry3",
+            "solo/adjudicator#0~retry3",
+        ],
+        "the review is run again, and its rerun gives the one verdict; {output}"
+    );
+    assert_eq!(
+        left("told").lines().nth(1),
+        Some(
+            "the claim on q-x: whether it holds solo is not yet decided; the final verdict of the \
+             review decides it"
+        ),
+        "{output}"
+    );
+    let line = question_line(root, QUESTION_ID, "no name given", "holds no work")
+        + &claimed_text(
+            root,
+            CLAIM_ID,
+            "for solo by lens:lens",
+            "it holds solo (harm that cannot be undone: every stored row is dropped)",
+        );
+    let owed = run_rigger_ok(root, &["owed"]);
+    let shown = owed
+        .lines()
+        .filter(|owed| owed.ends_with(&format!("s {line}")));
+    assert_eq!(shown.count(), 1, "{line}\nin:\n{owed}\n{output}");
+}
+
 /// Spec 105: given a run that halted past the relaunch bound and left its hold standing, when `rigger
 /// run` starts again, then it launches nothing until the hold it finds is released, and the
 /// conductor's rerun of the spawn relaunches up to the bound on an id of its own.

@@ -15,7 +15,8 @@
 //! its question or on one already asked, what each writer is told at once, what a show, `rigger owed`,
 //! `rigger watch` and the page say of it, in its run and in the next, the refusals of a claim on one
 //! already asked, the same decision lists, and what each agent of a run `rigger run` drives is told
-//! of its own claim: the agents that plan, that review a piece and that check the run in.
+//! of its own claim: the agents that plan, that review a piece and that check the run in; and when a
+//! reviewer's claim stops being undecided, whose driven outage is `tests/cli.rs`'s.
 //!
 //! NOT OWNED HERE: the guard's step, the fold and the line over hand-built events
 //! (`rigger-domain`'s `questions.rs` tests, which share [`question_rows`], [`answer_rows`],
@@ -1261,6 +1262,53 @@ fn each_agent_of_a_driven_run_is_told_what_its_claim_holds_by_the_work_it_does()
                 "{case}: the operator names {stage}"
             );
         }
+    }
+}
+
+/// Given a lens's claim made in the first rerun of its review, which a final verdict ends, when
+/// the question is shown after each thing that may follow, then the claim is not yet decided after
+/// an earlier rerun's verdict or an earlier attempt's failure, and holds its piece once its own
+/// rerun or a later one gives the verdict, or once its attempt fails with none.
+#[test]
+fn a_reviewers_claim_shows_as_holding_once_its_review_gives_a_verdict_or_its_attempt_fails() {
+    let lens = "u1/lens:sdet#1~retry3";
+    let undecided =
+        "whether it holds u1 is not yet decided; the final verdict of the review decides it";
+    let verdict = |id: &str| {
+        let result = json!({"id": id, "output": "{\"verdict\":\"reject\"}"});
+        ("SpawnResult", result.to_string())
+    };
+    let failed = |attempts: u32| {
+        let failure = json!({"id": "u1", "attempts": attempts});
+        ("UnitFailed", failure.to_string())
+    };
+    // (the record after the claim, what the question then says of it)
+    let rows = [
+        (verdict("u1/adjudicator#1~retry2"), undecided),
+        (verdict("u1/adjudicator#1~retry3"), "it holds u1"),
+        (verdict("u1/adjudicator#1~retry6"), "it holds u1"),
+        (failed(1), undecided),
+        (failed(2), "it holds u1"),
+    ];
+    let reviewer = json!({"id": lens, "unit": "u1", "stage": "u1", "prompt": "p",
+                          "verdict_follows": true});
+    for ((type_, body), holds) in rows {
+        let dir = temp_store_project();
+        let root = dir.path();
+        start_run(root, "r1", SPEC);
+        seed_run_events(root, &[("SpawnRequested", &reviewer.to_string())]);
+        emit_decision(root, &raising(QUESTION_ID, "wait?", &a_question()));
+        let claimed = claiming(CLAIM_ID, QUESTION_ID, a_harm()).to_string();
+        let argv = ["emit", "DecisionMade", &claimed];
+        run_rigger_envs_ok(root, &argv, &[("RIGGER_SPAWN", lens)]);
+        let shows = |holds: &str| {
+            let said = format!("{holds}{HARM}");
+            question_line(root, QUESTION_ID, "no name given", "holds no work")
+                + &claimed_text(root, CLAIM_ID, "for u1 by lens:sdet", &said)
+        };
+        assert_eq!(owed_questions(root), [shows(undecided)], "before {body}");
+        seed_run_events(root, &[(type_, &body)]);
+        assert_eq!(owed_questions(root), [shows(holds)], "after {body}");
     }
 }
 
