@@ -745,7 +745,7 @@ fn question_signal(id: &str, line: &str) -> String {
     format!(
         "open question: {id} - {line} (respond: read what each choice leads to, then emit a \
          `DecisionMade` whose `answer` gives its id as `question` and a choice or your own words \
-         as `says`; it holds no work back)"
+         as `says`; it holds a piece only where its line says so)"
     )
 }
 

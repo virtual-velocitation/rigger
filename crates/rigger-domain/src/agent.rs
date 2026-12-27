@@ -1169,6 +1169,7 @@ mod tests {
             ],
             build_cache: "/work/review-target-u".into(),
             reviews: vec!["lens:sdet".into()],
+            verdict_follows: true,
             settings_json: "{}".into(),
             ..SpawnOpts::new(test_spawn_host())
         };
@@ -1190,6 +1191,7 @@ mod tests {
                 max_wall_clock: Some(900),
                 title: "the criterion".into(),
                 reviews: vec!["lens:sdet".into()],
+                verdict_follows: true,
                 cargo_target_dir: "/work/review-target-u".into(),
             }
         );

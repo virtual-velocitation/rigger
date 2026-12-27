@@ -2769,7 +2769,7 @@ mod tests {
                  spec, whatever run asked it, again when it is restated or an \"I don't know\" is \
                  said to it, and its response: read what each choice leads to, \
                  then emit a `DecisionMade` whose `answer` gives its id as `question` and a choice \
-                 or your own words as `says`; it holds no work back."
+                 or your own words as `says`; it holds a piece only where its line says so."
             ),
             "the FIRST instruction names the open-question signal and its response"
         );

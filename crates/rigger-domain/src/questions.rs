@@ -545,12 +545,17 @@ fn said(object: &Value, key: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::contextgraph::TYPE_LESSON_LEARNED;
+    use crate::ledger::{
+        TYPE_DAG_RECORDED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_STARTED,
+    };
+    use crate::prompt_surface::{CLAIM_LACKS_GROUND, CLAIM_LACKS_HARM};
     use crate::run::TYPE_RUN_STARTED;
+    use crate::spawn::{SpawnEvent, SpawnRequest, SpawnResult};
     use crate::test_support::{
-        a_question, already_asked, an_owed, answer_held_id_rows, answer_rows, answering,
-        asking_about, at, broken_answer, claiming_an_answer, ev_at, ev_value, held_id_rows, named,
-        not_knowing, obligation, question_rows, raising, told_line, ANSWER_ID, AS_SPACES,
-        BREAKS_AND_CONTROLS, QUESTION_ID,
+        a_harm, a_question, already_asked, an_owed, an_unclear, answer_held_id_rows, answer_rows,
+        answering, asking_about, at, broken_answer, claiming, claiming_an_answer, ev_at, ev_value,
+        ground_rows, held_id_rows, named, not_knowing, obligation, on_piece, question_rows,
+        raising, told_line, ANSWER_ID, AS_SPACES, BREAKS_AND_CONTROLS, CLAIM_ID, QUESTION_ID,
     };
     use serde_json::json;
     use std::time::Duration;
@@ -858,6 +863,7 @@ mod tests {
                     at: at(7),
                     restated: 0,
                     answers: vec![],
+                    claims: vec![],
                 }],
                 "stamped {stamp:?}, by {by}"
             );
@@ -898,6 +904,7 @@ mod tests {
                     at: at(secs),
                     restated,
                     answers: vec![],
+                    claims: vec![],
                 }
             };
         assert_eq!(
@@ -1087,14 +1094,14 @@ mod tests {
             let id = debug_escaped(payload["id"].as_str().unwrap());
             let event = recorded(payload.clone(), 9, None);
             assert_eq!(judged_over(&event, None, &log), answer, "{case}");
-            assert!(answer.is_err() || asks_or_answers(&event), "{case}");
+            assert!(answer.is_err() || concerns_a_question(&event), "{case}");
             let stamped = recorded(named(payload, "byran"), 9, Some("u1/implementer#0"));
             assert_eq!(
                 judged_over(&stamped, Some(&log), &log),
                 Err(fill(ANSWER_REFUSED_SPAWN, &[("id", &id)])),
                 "{case}, by a spawn"
             );
-            assert!(!asks_or_answers(&stamped), "{case}, by a spawn");
+            assert!(!concerns_a_question(&stamped), "{case}, by a spawn");
         }
     }
 
@@ -1546,6 +1553,626 @@ mod tests {
                      (2) go on, leading to: the piece lands; recommends: go on)"
                 )
             );
+        }
+    }
+
+    /// A `DecisionMade` for a [`run_of`], stamped by the spawn beside it when one is given.
+    fn decided(data: Value, spawn: Option<&str>) -> Event {
+        recorded(data, 0, spawn)
+    }
+
+    /// The claim `ground` on the question already asked, by `spawn` or at the terminal.
+    fn claimed(ground: Value, spawn: Option<&str>) -> Event {
+        decided(claiming(CLAIM_ID, QUESTION_ID, ground), spawn)
+    }
+
+    /// A log of the question [`QUESTION_ID`], asked before any run, then a run owing the pieces
+    /// `u1` and `u2`, then `later`, a second apart from second 4.
+    fn run_of(later: Vec<Event>) -> Vec<Event> {
+        let head = [
+            decided(raising(QUESTION_ID, "wait?", &a_question()), None),
+            ev_value(TYPE_RUN_STARTED, json!({"run": "r1"})),
+            ev_value(TYPE_DAG_RECORDED, json!({"units": ["u1", "u2"]})),
+        ];
+        let dated = |(mut event, secs): (Event, u64)| {
+            event.position = secs;
+            event.recorded_at = at(secs);
+            event
+        };
+        head.into_iter().chain(later).zip(1..).map(dated).collect()
+    }
+
+    /// Each claim on the one question of `log`: the piece it is for and what it holds.
+    fn claims_of(log: &[Event]) -> Vec<(Option<String>, ClaimState)> {
+        let [question] = &asked(log)[..] else {
+            panic!("one question");
+        };
+        (question.claims.iter())
+            .map(|claim| (claim.piece.clone(), claim.state))
+            .collect()
+    }
+
+    /// WHAT A CLAIM HOLDS, at the moment it is made and after: it holds its piece, an agent's the
+    /// one its spawn is of and the orchestrator's the one it names, but for a claim that shows no
+    /// ground, on a question already answered, for a piece that has landed or is none of the run's,
+    /// or of unclear words by any but the piece's builders.
+    #[test]
+    fn a_claim_holds_its_piece_but_where_the_record_says_it_holds_none() {
+        use ClaimState::{Holds, HoldsNone};
+        let harm = |spawn| claimed(a_harm(), Some(spawn));
+        let unclear = |spawn| claimed(an_unclear(), spawn);
+        let named = |piece: &str| claimed(on_piece(a_harm(), piece), None);
+        let landed = |piece: &str| ev_value(TYPE_UNIT_INTEGRATED, json!({"id": piece}));
+        let taken_back = || ev_value(TYPE_UNIT_FAILED, json!({"id": "u1"}));
+        let says = || decided(answering(ANSWER_ID, QUESTION_ID, "wait"), None);
+        let unknown = || decided(not_knowing(ANSWER_ID, QUESTION_ID), None);
+        let builder = "u1/implementer#0";
+        let not_a_builder = || HoldsNone(Unheld::NotBuilder);
+        // (the case, the records after the run's start, the piece the claim is for, what it holds)
+        type Row<'a> = (&'a str, Vec<Event>, Option<&'a str>, ClaimState);
+        let rows: Vec<Row> = vec![
+            ("a builder's", vec![harm(builder)], Some("u1"), Holds),
+            (
+                "an agent's that names another piece",
+                vec![claimed(on_piece(a_harm(), "u2"), Some(builder))],
+                Some("u1"),
+                Holds,
+            ),
+            (
+                "a planner's",
+                vec![harm("plan/planner#0")],
+                Some("plan"),
+                Holds,
+            ),
+            (
+                "a conflict resolver's of harm",
+                vec![harm("u1/implementer#0~retry1")],
+                Some("u1"),
+                Holds,
+            ),
+            (
+                "a stamp that is of no piece",
+                vec![harm("s-1")],
+                None,
+                HoldsNone(Unheld::NoPiece),
+            ),
+            (
+                "the orchestrator's, naming one",
+                vec![named("u2")],
+                Some("u2"),
+                Holds,
+            ),
+            (
+                "the orchestrator's, naming one started and not in the plan",
+                vec![
+                    ev_value(TYPE_UNIT_STARTED, json!({"id": "u3"})),
+                    named("u3"),
+                ],
+                Some("u3"),
+                Holds,
+            ),
+            (
+                "the orchestrator's, naming one of no unit",
+                vec![named("u3")],
+                Some("u3"),
+                HoldsNone(Unheld::NoPiece),
+            ),
+            (
+                "the orchestrator's, naming a blank",
+                vec![named(" ")],
+                None,
+                HoldsNone(Unheld::NoPiece),
+            ),
+            (
+                "the orchestrator's, naming none",
+                vec![claimed(a_harm(), None)],
+                None,
+                HoldsNone(Unheld::NoPiece),
+            ),
+            (
+                "one that shows no ground",
+                vec![claimed(json!({"ground": "harm"}), Some(builder))],
+                Some("u1"),
+                HoldsNone(Unheld::NoGround(CLAIM_LACKS_HARM)),
+            ),
+            (
+                "unclear words, by the implementer",
+                vec![unclear(Some("u1/implementer#2"))],
+                Some("u1"),
+                Holds,
+            ),
+            (
+                "unclear words, by the test author",
+                vec![unclear(Some("u1/sdet-author#0"))],
+                Some("u1"),
+                Holds,
+            ),
+            (
+                "unclear words, by a conflict resolver",
+                vec![unclear(Some("u1/implementer#0~retry3"))],
+                Some("u1"),
+                not_a_builder(),
+            ),
+            (
+                "unclear words, by a lens",
+                vec![unclear(Some("u1/lens:sdet#0"))],
+                Some("u1"),
+                not_a_builder(),
+            ),
+            (
+                "unclear words, by the orchestrator",
+                vec![claimed(on_piece(an_unclear(), "u1"), None)],
+                Some("u1"),
+                not_a_builder(),
+            ),
+            (
+                "answered before it",
+                vec![says(), harm(builder)],
+                Some("u1"),
+                HoldsNone(Unheld::Answered),
+            ),
+            (
+                "answered with an I don't know before it",
+                vec![unknown(), harm(builder)],
+                Some("u1"),
+                Holds,
+            ),
+            (
+                "answered after it",
+                vec![harm(builder), says()],
+                Some("u1"),
+                Holds,
+            ),
+            (
+                "landed before it",
+                vec![landed("u1"), harm(builder)],
+                Some("u1"),
+                HoldsNone(Unheld::Landed),
+            ),
+            (
+                "landed after it",
+                vec![harm(builder), landed("u1")],
+                Some("u1"),
+                HoldsNone(Unheld::Landed),
+            ),
+            (
+                "landed, then taken back",
+                vec![landed("u1"), taken_back(), harm(builder)],
+                Some("u1"),
+                Holds,
+            ),
+            (
+                "another piece landed",
+                vec![harm(builder), landed("u2")],
+                Some("u1"),
+                Holds,
+            ),
+            (
+                "a run record that cannot be read",
+                vec![ev_value(TYPE_UNIT_STARTED, json!(7)), harm(builder)],
+                Some("u1"),
+                Holds,
+            ),
+        ];
+        for (case, later, piece, state) in rows {
+            assert_eq!(
+                claims_of(&run_of(later)),
+                [(piece.map(str::to_string), state)],
+                "{case}"
+            );
+        }
+    }
+
+    /// A HOLD LASTS FOR THE RUN IT WAS CLAIMED IN: a claim made before the latest run started
+    /// holds none, and one made again in that run holds.
+    #[test]
+    fn a_claim_holds_only_in_the_run_it_is_made_in() {
+        let builder = Some("u1/implementer#0");
+        let u1 = || Some("u1".to_string());
+        let earlier = ClaimState::HoldsNone(Unheld::EarlierRun);
+        let mut log = run_of(vec![
+            claimed(a_harm(), builder),
+            ev_value(TYPE_RUN_STARTED, json!({"run": "r2"})),
+        ]);
+        assert_eq!(claims_of(&log), [(u1(), earlier)]);
+        log.push(claimed(a_harm(), builder));
+        assert_eq!(
+            claims_of(&log),
+            [(u1(), earlier), (u1(), ClaimState::Holds)]
+        );
+    }
+
+    /// A REVIEWER'S CLAIM IS UNDECIDED UNTIL THE FINAL VERDICT of the review it is in, where its
+    /// spawn's request says one follows: the verdict of the same piece, attempt and rerun, however
+    /// each of the two was respawned, and no result that gives none. Where none follows, and for
+    /// the agent that gives the verdict, it holds at once; one that holds none is never undecided.
+    #[test]
+    fn a_reviewers_claim_is_undecided_until_the_final_verdict_of_its_review() {
+        use ClaimState::{AwaitsVerdict, Holds, HoldsNone};
+        let request = |id: &str, verdict_follows| {
+            let request = SpawnRequest {
+                id: id.to_string(),
+                verdict_follows,
+                ..SpawnRequest::default()
+            };
+            request.to_event().expect("a request encodes")
+        };
+        let result = |result: SpawnResult| result.to_event().expect("a result encodes");
+        let approve = "{\"verdict\":\"approve\"}";
+        let gave = |id: &str| result(SpawnResult::ok(id, approve));
+        let lens = "u1/lens:sdet#1";
+        let reviewed = |id: &str, ground: Value, last: Vec<Event>| {
+            [vec![request(id, true), claimed(ground, Some(id))], last].concat()
+        };
+        let harm = |id: &str, last| reviewed(id, a_harm(), last);
+        // (the case, the records after the run's start, what the claim holds)
+        let rows = [
+            (
+                "a lens's, no verdict yet",
+                harm(lens, vec![]),
+                AwaitsVerdict,
+            ),
+            (
+                "an adversary's, no verdict yet",
+                harm("u1/adversary#0", vec![]),
+                AwaitsVerdict,
+            ),
+            (
+                "the verdict approves",
+                harm(lens, vec![gave("u1/adjudicator#1")]),
+                Holds,
+            ),
+            (
+                "the verdict rejects",
+                harm(
+                    lens,
+                    vec![result(SpawnResult::ok(
+                        "u1/adjudicator#1",
+                        "words\n{\"verdict\":\"reject\"}",
+                    ))],
+                ),
+                Holds,
+            ),
+            (
+                "another piece's verdict",
+                harm(lens, vec![gave("u2/adjudicator#1")]),
+                AwaitsVerdict,
+            ),
+            (
+                "another attempt's verdict",
+                harm(
+                    lens,
+                    vec![gave("u1/adjudicator#0"), gave("u1/adjudicator#2")],
+                ),
+                AwaitsVerdict,
+            ),
+            (
+                "the verdict of a respawned adjudicator",
+                harm(lens, vec![gave("u1/adjudicator#1~retry2")]),
+                Holds,
+            ),
+            (
+                "the verdict of the rerun after it",
+                harm(lens, vec![gave("u1/adjudicator#1~retry3")]),
+                AwaitsVerdict,
+            ),
+            (
+                "a respawned lens's, of a rerun",
+                harm(
+                    "u1/lens:sdet#1~retry5",
+                    vec![gave("u1/adjudicator#1~retry3")],
+                ),
+                Holds,
+            ),
+            (
+                "a lens's of a rerun, the verdict before it",
+                harm(
+                    "u1/lens:sdet#1~retry3",
+                    vec![gave("u1/adjudicator#1~retry2")],
+                ),
+                AwaitsVerdict,
+            ),
+            (
+                "a result with no verdict",
+                harm(
+                    lens,
+                    vec![result(SpawnResult::ok("u1/adjudicator#1", "words"))],
+                ),
+                AwaitsVerdict,
+            ),
+            (
+                "a result that failed",
+                harm(
+                    lens,
+                    vec![result(SpawnResult {
+                        output: approve.to_string(),
+                        ..SpawnResult::failed("u1/adjudicator#1", "stopped")
+                    })],
+                ),
+                AwaitsVerdict,
+            ),
+            (
+                "a reviewer's own words",
+                harm(lens, vec![gave(lens)]),
+                AwaitsVerdict,
+            ),
+            (
+                "no verdict follows",
+                vec![request(lens, false), claimed(a_harm(), Some(lens))],
+                Holds,
+            ),
+            ("no request", vec![claimed(a_harm(), Some(lens))], Holds),
+            (
+                "a reviewer's of unclear words",
+                reviewed(lens, an_unclear(), vec![]),
+                HoldsNone(Unheld::NotBuilder),
+            ),
+            (
+                "a reviewer's of a piece that landed",
+                harm(
+                    lens,
+                    vec![ev_value(TYPE_UNIT_INTEGRATED, json!({"id": "u1"}))],
+                ),
+                HoldsNone(Unheld::Landed),
+            ),
+        ];
+        for (case, later, state) in rows {
+            assert_eq!(
+                claims_of(&run_of(later)),
+                [(Some("u1".to_string()), state)],
+                "{case}"
+            );
+        }
+    }
+
+    /// THE THREE GROUNDS: each claim that shows its ground holds, and prints with it; each that
+    /// does not lands, holds none, and says what it lacks. A claim made beside its question is
+    /// read with that question's id, asker and time.
+    #[test]
+    fn a_claim_shows_its_ground_or_says_what_it_lacks() {
+        for (case, claim, shown) in ground_rows() {
+            let mut payload = raising("q-1", "wait?", &a_question());
+            payload["claim"] = claim;
+            let event = recorded(payload, 5, Some("u1/implementer#0"));
+            assert_eq!(judged(&event, None), Ok(()), "{case}: it lands");
+            let read = asked(&[event]);
+            let [question] = &read[..] else {
+                panic!("{case}: one question");
+            };
+            let (state, words) = match shown {
+                Ok(ground) => (ClaimState::Holds, format!("it holds u1{ground}")),
+                Err(lacks) => (
+                    ClaimState::HoldsNone(Unheld::NoGround(lacks)),
+                    format!("it holds no piece, since it does not show its ground: {lacks}"),
+                ),
+            };
+            let [claim] = &question.claims[..] else {
+                panic!("{case}: one claim");
+            };
+            assert_eq!(claim.state, state, "{case}");
+            let unclaimed = line(&Asked {
+                claims: vec![],
+                ..question.clone()
+            });
+            assert_eq!(
+                line(question),
+                format!(
+                    "{unclaimed}; q-1 claimed for u1 by implementer at 1970-01-01T00:00:05Z: \
+                     {words}"
+                ),
+                "{case}"
+            );
+        }
+    }
+
+    /// WHEREVER A QUESTION SHOWS, each claim on it says one thing after the answers: the piece it
+    /// holds, that it holds none and why, or that it is not yet decided and what decides it; and
+    /// who made it, for which piece when it has one, and when. In a list it is all on one line.
+    #[test]
+    fn a_question_renders_what_each_claim_on_it_holds() {
+        let ground = " (harm that cannot be undone: every\nrow)";
+        let harm = Ground::Harm("every\nrow".to_string());
+        let claim = |piece: Option<&str>, state| Claim {
+            id: "c-1".to_string(),
+            by: "sam".to_string(),
+            piece: piece.map(str::to_string),
+            ground: Some(harm.clone()),
+            at: at(2),
+            state,
+        };
+        // (the piece, the state, the words after when it was made, before its ground)
+        let rows = [
+            (Some("u1"), ClaimState::Holds, "it holds u1".to_string()),
+            (
+                Some("u1"),
+                ClaimState::AwaitsVerdict,
+                "whether it holds u1 is not yet decided; the final verdict of the review decides \
+                 it"
+                .to_string(),
+            ),
+            (
+                Some("u1"),
+                ClaimState::HoldsNone(Unheld::EarlierRun),
+                "it holds no piece, since it was made in an earlier run, and a claim holds only \
+                 in the run it is made in"
+                    .to_string(),
+            ),
+            (
+                Some("u1"),
+                ClaimState::HoldsNone(Unheld::Answered),
+                "it holds no piece, since its question already had an answer when it was made"
+                    .to_string(),
+            ),
+            (
+                Some("u1"),
+                ClaimState::HoldsNone(Unheld::NotBuilder),
+                "it holds no piece, since only the agents that write a piece's code and tests \
+                 claim unclear words on it"
+                    .to_string(),
+            ),
+            (
+                None,
+                ClaimState::HoldsNone(Unheld::NoPiece),
+                "it holds no piece, since it names no piece of this run in `piece`".to_string(),
+            ),
+            (
+                Some("u1"),
+                ClaimState::HoldsNone(Unheld::Landed),
+                "it holds no piece, since u1 has landed".to_string(),
+            ),
+        ];
+        let answered = answered_log(&[(answering("a-1", QUESTION_ID, "wait"), None)]);
+        let answered = &asked(&answered)[0];
+        for (piece, state, words) in rows {
+            let on = piece.map_or_else(String::new, |piece| format!(" for {piece}"));
+            let question = Asked {
+                claims: vec![claim(piece, state), claim(Some("u2"), ClaimState::Holds)],
+                ..answered.clone()
+            };
+            let shown = format!(
+                "{}; c-1 claimed{on} by sam at 1970-01-01T00:00:02Z: {words}{ground}; c-1 claimed \
+                 for u2 by sam at 1970-01-01T00:00:02Z: it holds u2{ground}",
+                line(answered)
+            );
+            assert_eq!(line(&question), shown);
+            assert_eq!(one_line(&question), shown.replace('\n', " "));
+        }
+    }
+
+    /// THE GUARD ON A CLAIM: one on a question already asked has an id of its own no record holds,
+    /// names a question the log holds and carries no ruling; one beside a question or alone lands
+    /// whatever its ground, and an answer carries none. Each it passes is left out where records
+    /// that concern a question are.
+    #[test]
+    fn the_guard_takes_a_claim_on_a_question_the_log_holds() {
+        let refusal =
+            |id: &str, rest: &str| Err(format!("refusing to emit DecisionMade \"{id}\": {rest}"));
+        let lacks = |id: &str, part: &str| {
+            refusal(
+                id,
+                &format!(
+                    "its claim lacks {part}. A claim on a question already asked is a record with \
+                     an `id` of its own and a `claim` object of `question`, the id of that \
+                     question, beside the claim's ground."
+                ),
+            )
+        };
+        let mut ruling = claiming(CLAIM_ID, QUESTION_ID, a_harm());
+        ruling["governs"] = json!(["a.rs"]);
+        let mut answer = answering(ANSWER_ID, QUESTION_ID, "wait");
+        answer["claim"] = a_harm();
+        // (the case, the payload, the guard's answer)
+        let rows = [
+            ("whole", claiming(CLAIM_ID, QUESTION_ID, a_harm()), Ok(())),
+            (
+                "one that shows no ground",
+                claiming(CLAIM_ID, QUESTION_ID, json!({})),
+                Ok(()),
+            ),
+            (
+                "no id",
+                json!({"claim": {"question": QUESTION_ID}}),
+                lacks("", "an `id` of its own"),
+            ),
+            (
+                "no question",
+                json!({"id": CLAIM_ID, "claim": a_harm()}),
+                lacks(CLAIM_ID, "`question`"),
+            ),
+            (
+                "a ruling",
+                ruling,
+                refusal(
+                    CLAIM_ID,
+                    "it carries both `claim` and `governs`, and a claim decides nothing. Claim \
+                     without `governs`, and record a decision under an id of its own.",
+                ),
+            ),
+            (
+                "the question's own id",
+                claiming(QUESTION_ID, QUESTION_ID, a_harm()),
+                refusal(
+                    QUESTION_ID,
+                    "a DecisionMade holds that id, and a claim on a question already asked has \
+                     an id of its own. Pick a new id.",
+                ),
+            ),
+            (
+                "a question no record asks",
+                claiming(CLAIM_ID, "q\"2", a_harm()),
+                refusal(
+                    CLAIM_ID,
+                    "it claims on \"q\\\"2\", and no question on the log has that id. `rigger \
+                     owed` lists each open question with its id.",
+                ),
+            ),
+            (
+                "an answer that claims",
+                answer,
+                refusal(
+                    ANSWER_ID,
+                    "it carries both `answer` and `claim`, and an answer settles the question it \
+                     names and nothing else. Answer without `claim`, and record a decision under \
+                     an id of its own.",
+                ),
+            ),
+        ];
+        let log = answered_log(&[]);
+        for (case, payload, answer) in rows {
+            let event = recorded(payload, 9, None);
+            assert_eq!(judged_over(&event, None, &log), answer, "{case}");
+            if answer.is_ok() {
+                assert!(concerns_a_question(&event), "{case}");
+                assert!(!is_question(&event), "{case}");
+            }
+        }
+        let plain = recorded(json!({"id": "d-1", "claim": Value::Null}), 9, None);
+        assert_eq!(judged_over(&plain, None, &log), Ok(()), "a null claim");
+        assert!(!concerns_a_question(&plain), "a null claim");
+    }
+
+    /// THE CLAIMANT IS TOLD what its own claim, the latest under its id, holds now, on one line,
+    /// or what decides it; a record that claims nothing is told nothing, and one whose log cannot
+    /// be read is told its claim is recorded and why its hold is not known.
+    #[test]
+    fn a_claimant_is_told_what_its_claim_holds() {
+        let builder = Some("u1/implementer#0");
+        let earlier = claimed(json!({"ground": "harm"}), builder);
+        let told = |event: &Event, log: Vec<Event>| told_of_claim(event, || Ok(log));
+        let harm = claimed(a_harm(), builder);
+        assert_eq!(
+            told(&harm, run_of(vec![earlier, harm.clone()])).as_deref(),
+            Some("the claim on q-x: it holds u1")
+        );
+        let ungrounded = claimed(json!({}), builder);
+        assert_eq!(
+            told(&ungrounded, run_of(vec![ungrounded.clone()])),
+            Some(format!(
+                "the claim on q-x: it holds no piece, since it does not show its ground: \
+                 {CLAIM_LACKS_GROUND}"
+            ))
+        );
+        let mut beside = raising("q\n2", "wait?", &a_question());
+        beside["claim"] = a_harm();
+        let beside = decided(beside, builder);
+        assert_eq!(
+            told(&beside, run_of(vec![beside.clone()])).as_deref(),
+            Some("the claim on q 2: it holds u1")
+        );
+        let failed = || Err("the read failed".to_string());
+        assert_eq!(
+            told_of_claim(&harm, failed).as_deref(),
+            Some(
+                "the claim on q-x is recorded, and what it holds could not be read: the read \
+                 failed"
+            )
+        );
+        for quiet in [
+            json!({"id": "d-1"}),
+            raising("q-1", "s", &a_question()),
+            answering("a-1", "q-1", "wait"),
+        ] {
+            assert_eq!(told_of_claim(&decided(quiet, None), failed), None);
         }
     }
 }

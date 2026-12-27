@@ -1101,6 +1101,59 @@ mod tests {
         }
     }
 
+    /// A QUESTION IS SHOWN WITH WHAT EACH CLAIM ON IT HOLDS (spec 202): the logged site of a
+    /// question, and of a claim made on it under an id of its own, holds the question's line as the
+    /// run's own read says it, its piece landed or the run it was claimed in over included, which
+    /// the decisions alone do not tell.
+    #[test]
+    fn a_logged_question_or_claim_is_read_with_what_the_run_says_it_holds() {
+        use crate::test_support::{a_harm, a_question, claiming, raising, run_started};
+        use serde_json::json;
+        let decided = |payload, meta: &[(&str, &str)]| {
+            stamped(contextgraph::TYPE_DECISION_MADE, payload, meta)
+        };
+        let store = Store::open(":memory:").unwrap();
+        let append = |events: &[Event]| {
+            store.append("run", ExpectedRevision::Any, events).unwrap();
+        };
+        append(&[
+            run_started("r1", &[]),
+            decided(raising("q-1", "wait?", &a_question()), &[]),
+            decided(
+                claiming("c-1", "q-1", a_harm()),
+                &[(META_SPAWN, "u1/implementer#0")],
+            ),
+        ]);
+        // (what is recorded before the read, what each site's line says the claim does)
+        for (next, holds) in [
+            (None, "it holds u1"),
+            (
+                Some(stamped("UnitIntegrated", json!({"id": "u1"}), &[])),
+                "it holds no piece, since u1 has landed",
+            ),
+            (
+                Some(run_started("r2", &[])),
+                "it holds no piece, since it was made in an earlier run, and a claim holds only \
+                 in the run it is made in",
+            ),
+        ] {
+            append(&next.into_iter().collect::<Vec<_>>());
+            let read = questions::asked(&run::read::read_run(&store, "run").unwrap());
+            let line = questions::line(&read[0]);
+            let ending =
+                format!(": {holds} (harm that cannot be undone: every stored row is dropped)");
+            assert!(line.ends_with(&ending), "{line}");
+            for id in ["q-1", "c-1"] {
+                let site = Sidecar::logged_site(&store, "run", id).unwrap().unwrap();
+                assert_eq!(
+                    site.attrs.get(contextgraph::ATTR_QUESTION),
+                    Some(&line),
+                    "{id}"
+                );
+            }
+        }
+    }
+
     /// `n` decisions, lessons and findings, each under its own id, as a run carries over.
     fn seed_carry_over(n: usize) -> Vec<Event> {
         let kinds = [

@@ -1645,6 +1645,13 @@ pub fn unsure_text(root: &Path, id: &str, who: &str) -> String {
     format!("; {id} \"I don't know\" said by {who} at {at}, which settles nothing")
 }
 
+/// What a question's line says of the claim `id` on `root`'s log, made by `who`, who a claim for a
+/// piece names it after, in the words `says`: what it holds and its ground.
+pub fn claimed_text(root: &Path, id: &str, who: &str, says: &str) -> String {
+    let at = recorded_at(root, id);
+    format!("; {id} claimed {who} at {at}: {says}")
+}
+
 /// When the first record of the id `id` on `root`'s log was written, in UTC.
 fn recorded_at(root: &Path, id: &str) -> String {
     let event = (read_run_events(root).into_iter())

@@ -2080,6 +2080,63 @@ mod tests {
         );
     }
 
+    /// WHO BUILDS A PIECE (spec 202): the implementer, at its first run and at every infra rerun of
+    /// it, and the test author at any retry; never the merge-conflict resolver, which runs under
+    /// the implementer's role at the retries between, nor any agent that writes no code of it.
+    #[test]
+    fn a_pieces_builders_are_its_implementer_and_test_author_and_never_its_conflict_resolver() {
+        let first = implementer_retry(1);
+        // (the role, the retry, whether that spawn builds the piece)
+        let rows = [
+            (ROLE_IMPLEMENTER, 0, true),
+            (ROLE_IMPLEMENTER, 1, false),
+            (ROLE_IMPLEMENTER, CONFLICT_RESOLVE_BOUND, false),
+            (ROLE_IMPLEMENTER, first, true),
+            (ROLE_IMPLEMENTER, first + 1, false),
+            (ROLE_IMPLEMENTER, implementer_retry(2), true),
+            (ROLE_SDET_AUTHOR, 0, true),
+            (ROLE_SDET_AUTHOR, 1, true),
+            (ROLE_ADVERSARY, 0, false),
+            (ROLE_ADJUDICATOR, 0, false),
+            ("lens:implementer", 0, false),
+            ("planner", 0, false),
+        ];
+        for (role, retry, builds) in rows {
+            let id = spawn_retry_id("u1", role, 2, retry);
+            assert_eq!(is_builder(&id), builds, "{id}");
+        }
+        assert_eq!((CONFLICT_RESOLVE_BOUND, first), (3, 4));
+    }
+
+    /// The infra rerun a review spawn's retry id is of: each owns the ids of one
+    /// [`review_retry_window`], both its ends included.
+    #[test]
+    fn a_review_spawns_retry_names_the_rerun_whose_window_holds_it() {
+        for (retry, ordinal) in [(0, 0), (2, 0), (3, 1), (5, 1), (6, 2)] {
+            let id = spawn_retry_id("u1", ROLE_ADVERSARY, 0, retry);
+            assert_eq!(review_ordinal_of(&id), ordinal, "{id}");
+            assert!(review_retry_window(ordinal).contains(&retry), "{id}");
+        }
+    }
+
+    /// A review spawn's request says that a final verdict ends its review, and says nothing on the
+    /// wire when none does, as a request an older binary recorded.
+    #[test]
+    fn a_request_says_on_the_wire_that_a_final_verdict_follows_and_nothing_when_none_does() {
+        for (verdict_follows, wire) in [(true, Some(&Value::Bool(true))), (false, None)] {
+            let request = SpawnRequest {
+                verdict_follows,
+                ..test_request("u", "u", ROLE_ADVERSARY, 1, "task")
+            };
+            let json = serde_json::to_value(&request).unwrap();
+            assert_eq!(json.get("verdict_follows"), wire);
+            assert_eq!(
+                serde_json::from_value::<SpawnRequest>(json).unwrap(),
+                request
+            );
+        }
+    }
+
     #[test]
     fn the_frontier_keeps_every_unanswered_spawn_so_a_dead_driver_orphans_nothing() {
         // A driver that died after parking a spawn must not orphan it: the frontier folded

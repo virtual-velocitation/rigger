@@ -71,16 +71,17 @@ mod tests {
         store_fault, AgentDriver, AgentResult, Error, RunSpec, SpawnHost, SpawnOpts,
     };
     use rigger_domain::questions;
-    use serde_json::Value;
+    use rigger_domain::spawn::META_SPAWN;
+    use serde_json::{json, Value};
 
     use super::AskedDriver;
     use crate::config::AgentDef;
     use crate::eventstore::sqlite::Store;
-    use crate::eventstore::{Direction, EventStore};
+    use crate::eventstore::{Direction, Event, EventStore, ExpectedRevision};
     use crate::run::STREAM;
     use crate::test_support::{
-        agent, already_asked, answering, append_decisions, asking_about, implementer_opts, no_emit,
-        not_knowing, test_spawn_host, told_line, ReadsFailWhenArmed,
+        a_harm, agent, already_asked, answering, append_decisions, asking_about, claiming,
+        implementer_opts, no_emit, not_knowing, test_spawn_host, told_line, ReadsFailWhenArmed,
     };
 
     /// What one launch was handed: its prompt, then its options' `questions`, `resumed_from`,
@@ -137,6 +138,62 @@ mod tests {
     /// Record the question `id` about `spec` in `store`.
     fn ask(store: &Store, id: &str, spec: &str) {
         append_decisions(store, STREAM, [asking_about(id, spec)]);
+    }
+
+    /// EACH LAUNCH IS TOLD WHAT A CLAIM ON A QUESTION HOLDS AT THAT START (spec 202): the piece of
+    /// the agent that made it, and in a later run none, since it was made in an earlier one.
+    #[test]
+    fn each_launch_is_told_what_a_claim_on_a_question_then_holds() {
+        let store = Store::open(":memory:").unwrap();
+        let start = |run: &str| {
+            append(
+                &store,
+                crate::run::TYPE_RUN_STARTED,
+                json!({"run": run}),
+                None,
+            );
+        };
+        start("r1");
+        ask(&store, "q-0", "specs/run.md");
+        append(
+            &store,
+            crate::contextgraph::TYPE_DECISION_MADE,
+            claiming("c-1", "q-0", a_harm()),
+            Some("u1/implementer#0"),
+        );
+        let host = Host::default();
+        let driver = AskedDriver::new(&host, &store);
+        let mut told = || {
+            let opts = continuing(Some("specs/run.md"));
+            driver
+                .spawn(&agent("worker"), "the prompt\n", &opts, &no_emit)
+                .unwrap();
+            let handed = host.0.lock().unwrap().pop().unwrap();
+            let (_, holds) = handed.0.rsplit_once("Z: ").expect("a claim reads last");
+            holds.to_string()
+        };
+        let harm = " (harm that cannot be undone: every stored row is dropped)";
+        assert_eq!(told(), format!("it holds u1{harm}"));
+        start("r2");
+        assert_eq!(
+            told(),
+            format!(
+                "it holds no piece, since it was made in an earlier run, and a claim holds only \
+                 in the run it is made in{harm}"
+            )
+        );
+    }
+
+    /// Append one `type_` record of `data` to `store`'s run stream, stamped by `spawn` when given.
+    fn append(store: &Store, type_: &str, data: Value, spawn: Option<&str>) {
+        let event = Event::new(type_, serde_json::to_vec(&data).unwrap());
+        let event = match spawn {
+            Some(spawn) => event.with_meta(META_SPAWN, spawn),
+            None => event,
+        };
+        store
+            .append(STREAM, ExpectedRevision::Any, &[event])
+            .unwrap();
     }
 
     /// EACH LAUNCH IS TOLD EVERY QUESTION ALREADY ASKED ABOUT ITS RUN'S SPEC (spec 201), each on a

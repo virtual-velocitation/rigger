@@ -7433,7 +7433,7 @@ mod tests {
                 name: "open question".to_string(),
                 response: "read what each choice leads to, then emit a `DecisionMade` whose \
                            `answer` gives its id as `question` and a choice or your own words as \
-                           `says`; it holds no work back"
+                           `says`; it holds a piece only where its line says so"
                     .to_string(),
             }
         );

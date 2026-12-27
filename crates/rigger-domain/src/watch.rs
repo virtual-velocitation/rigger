@@ -2203,13 +2203,13 @@ mod tests {
     // --- Signal 9 (beyond the skill's five): an open question about the run's spec ---
 
     /// WHAT CHANGES ON A QUESTION IS NEWS (spec 201): a streaming watch prints an open question
-    /// once, again for each "I don't know" said to it, that line naming who said it, and again when
-    /// it is restated, with its new words.
+    /// once, again for each "I don't know" said to it, that line naming who said it, again when it
+    /// is restated, with its new words, and again for each claim made on it (spec 202).
     #[test]
-    fn a_streaming_watch_prints_an_open_question_again_for_each_i_dont_know_and_restatement() {
+    fn a_streaming_watch_prints_an_open_question_again_for_each_thing_recorded_to_it() {
         use crate::contextgraph::TYPE_DECISION_MADE;
         use crate::questions::{one_line, open};
-        use crate::test_support::{asking_about, ev_value, not_knowing};
+        use crate::test_support::{a_harm, asking_about, claiming, ev_value, not_knowing};
         let mut log = vec![ev_value(
             TYPE_DECISION_MADE,
             asking_about("q-1", "specs/x.md"),
@@ -2228,6 +2228,8 @@ mod tests {
             (Some(restated), true),
             (None, false),
             (unsure("a-2"), true),
+            (Some(claiming("c-1", "q-1", a_harm())), true),
+            (None, false),
         ];
         for (n, (recorded, prints)) in polls.into_iter().enumerate() {
             log.extend(recorded.map(|payload| ev_value(TYPE_DECISION_MADE, payload)));
@@ -2243,8 +2245,8 @@ mod tests {
     }
 
     /// WATCH RAISES EVERY OPEN QUESTION (spec 201): each question given raises one `QuestionOpen`,
-    /// its id the subject, its magnitude how often it was restated or answered "I don't know", 0
-    /// here, and the question on one line the detail, whatever its age, the age bound declared or not and the run finished or not, after every other signal and by
+    /// its id the subject, its magnitude how often it was restated, answered "I don't know" or
+    /// claimed on, 0 here, and the question on one line the detail, whatever its age, the age bound declared or not and the run finished or not, after every other signal and by
     /// id.
     #[test]
     fn each_open_question_raises_one_line_after_every_overdue_obligation_and_never_overdue() {
@@ -2295,7 +2297,7 @@ mod tests {
             format!(
                 "open question: q-1 - {} (respond: read what each choice leads to, then emit a \
                  `DecisionMade` whose `answer` gives its id as `question` and a choice or your own \
-                 words as `says`; it holds no work back)",
+                 words as `says`; it holds a piece only where its line says so)",
                 one_line(&questions[1])
             )
         );

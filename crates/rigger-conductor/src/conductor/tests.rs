@@ -2060,6 +2060,9 @@ struct Stub {
     /// carries the unit's ACTUALLY-routed lens roster (plus the adversary, for the
     /// adjudicator), never a guessed or stale one.
     reviews_by_agent: Mutex<HashMap<String, Vec<String>>>,
+    /// Whether the conductor told each agent's spawn that a final verdict ends its review
+    /// (spec 202).
+    verdict_follows_by_agent: Mutex<HashMap<String, bool>>,
     /// The routed review roster of each spawn, by id, so two steps of one agent read apart.
     reviews_by_spawn_id: Mutex<HashMap<String, Vec<String>>>,
     /// What the agent each spawn was handed launches as, by spawn id: the model its attempt
@@ -2189,6 +2192,7 @@ impl Stub {
             system_prompt_by_agent: Mutex::new(HashMap::new()),
             titles_by_agent: Mutex::new(HashMap::new()),
             reviews_by_agent: Mutex::new(HashMap::new()),
+            verdict_follows_by_agent: Mutex::new(HashMap::new()),
             reviews_by_spawn_id: Mutex::new(HashMap::new()),
             launched: Mutex::new(BTreeMap::new()),
             prompts_by_agent: Mutex::new(HashMap::new()),
@@ -2270,6 +2274,12 @@ impl Stub {
         cached(&self.reviews_by_agent, agent_id)
     }
 
+    /// Whether the named agent's spawn says a final verdict ends its review (spec 202), or None
+    /// if it was never spawned.
+    fn verdict_follows_for(&self, agent_id: &str) -> Option<bool> {
+        cached(&self.verdict_follows_by_agent, agent_id)
+    }
+
     /// Every spawn's deterministic id, in spawn order (Gap-18 tests assert the exact
     /// `~retry{n}` respawn ids the conductor minted for a degenerate reviewer).
     fn spawn_ids(&self) -> Vec<String> {
@@ -2336,6 +2346,10 @@ impl AgentDriver for Stub {
             .lock()
             .unwrap()
             .insert(a.id.clone(), opts.reviews.clone());
+        self.verdict_follows_by_agent
+            .lock()
+            .unwrap()
+            .insert(a.id.clone(), opts.verdict_follows);
         self.reviews_by_spawn_id
             .lock()
             .unwrap()
@@ -21981,24 +21995,14 @@ fn a_panel_with_no_adversary_never_fabricates_one_in_the_adjudicators_roster() {
     );
 }
 
-/// The roster reflects the panel the conductor ACTUALLY routed to (spec 03 / spec 13
-/// unit 4 risk-tiered depth), not a static declaration of the full panel: a unit
-/// routed to the reduced LIGHT tier must stamp the light panel's own (smaller) lens
-/// roster - never the full panel's wider one, and never the adversary the light tier
-/// does not name. This is the exact defect class the Design calls out: "a driver
-/// guess would miss a replayed lens".
-#[test]
-fn the_roster_reflects_the_actually_routed_light_panel_not_the_full_one() {
+/// A per-unit stage `s` whose full panel is `lensA`, `lensB`, `adversary` and `judge`, run on a
+/// unit its risk routes to `light`.
+fn light_panel_run(light: crate::config::ReviewPanel) -> Stub {
     let store = Store::open(":memory:").unwrap();
     let mut cfg = Config::default();
     for a in ["worker", "lensA", "lensB", "adversary", "judge"] {
         cfg.agents.insert(a.into(), agent(a));
     }
-    let light = crate::config::ReviewPanel {
-        lenses: vec!["lensA".into()],
-        adjudicator: "judge".into(),
-        ..Default::default()
-    };
     cfg.workflow.stages.insert(
         "s".into(),
         Stage {
@@ -22049,6 +22053,23 @@ fn the_roster_reflects_the_actually_routed_light_panel_not_the_full_one() {
         context: None,
     };
     run_isolated(&cfg, &deps).unwrap();
+    drop(deps);
+    driver
+}
+
+/// The roster reflects the panel the conductor ACTUALLY routed to (spec 03 / spec 13
+/// unit 4 risk-tiered depth), not a static declaration of the full panel: a unit
+/// routed to the reduced LIGHT tier must stamp the light panel's own (smaller) lens
+/// roster - never the full panel's wider one, and never the adversary the light tier
+/// does not name. This is the exact defect class the Design calls out: "a driver
+/// guess would miss a replayed lens".
+#[test]
+fn the_roster_reflects_the_actually_routed_light_panel_not_the_full_one() {
+    let driver = light_panel_run(crate::config::ReviewPanel {
+        lenses: vec!["lensA".into()],
+        adjudicator: "judge".into(),
+        ..Default::default()
+    });
     assert!(
         !driver.spawned("lensB") && !driver.spawned("adversary"),
         "a light-routed unit must spawn neither the full-only lens nor the adversary"
@@ -22059,6 +22080,88 @@ fn the_roster_reflects_the_actually_routed_light_panel_not_the_full_one() {
         "the stamped roster must match the ACTUALLY-routed light panel, never the \
          full panel's wider lens set or its adversary"
     );
+}
+
+/// A FINAL VERDICT ENDS A REVIEW, OR NONE DOES (spec 202): each reviewer's spawn says which, from
+/// the panel the conductor routed its review to, on a unit's own review, on the light panel its
+/// risk routed it to and on a standalone review stage. The agent that gives the verdict and the
+/// one that writes the unit say that none follows.
+#[test]
+fn each_reviewers_spawn_says_whether_a_final_verdict_ends_its_review() {
+    let panel = |lenses: &[&str], adversary: &str, adjudicator: &str| crate::config::ReviewPanel {
+        lenses: lenses.iter().map(|lens| lens.to_string()).collect(),
+        adversary: adversary.into(),
+        adjudicator: adjudicator.into(),
+        ..Default::default()
+    };
+    let unit = |adjudicator: &str| {
+        let stage = Stage {
+            name: "s".into(),
+            agent: "worker".into(),
+            review: panel(&["lensA"], "adversary", adjudicator),
+            ..Default::default()
+        };
+        roster_run(stage, &["lensA"], "adversary")
+    };
+    let standalone = |adjudicator: &str| {
+        let stage = Stage {
+            name: "review".into(),
+            agents: vec!["lensA".into()],
+            adversary: "adversary".into(),
+            adjudicator: adjudicator.into(),
+            ..Default::default()
+        };
+        roster_run(stage, &["lensA"], "adversary")
+    };
+    let says = |follows: &[(&str, bool)]| -> Vec<(String, Option<bool>)> {
+        (follows.iter())
+            .map(|(agent, follows)| (agent.to_string(), Some(*follows)))
+            .collect()
+    };
+    // (the case, the run, each agent it spawned and whether a verdict follows it)
+    let rows = [
+        (
+            "a unit's panel with an adjudicator",
+            unit("judge"),
+            says(&[
+                ("worker", false),
+                ("lensA", true),
+                ("adversary", true),
+                ("judge", false),
+            ]),
+        ),
+        (
+            "a unit's panel with none",
+            unit(""),
+            says(&[("worker", false), ("lensA", false), ("adversary", false)]),
+        ),
+        (
+            "a light panel with an adjudicator",
+            light_panel_run(panel(&["lensA"], "", "judge")),
+            says(&[("lensA", true), ("judge", false)]),
+        ),
+        (
+            "a light panel with none, of a full one that has it",
+            light_panel_run(panel(&["lensA"], "", "")),
+            says(&[("lensA", false)]),
+        ),
+        (
+            "a standalone review with an adjudicator",
+            standalone("judge"),
+            says(&[("lensA", true), ("adversary", true), ("judge", false)]),
+        ),
+        (
+            "a standalone review with none",
+            standalone(""),
+            says(&[("lensA", false), ("adversary", false)]),
+        ),
+    ];
+    for (case, driver, expected) in rows {
+        let found: Vec<(String, Option<bool>)> = (expected.iter())
+            .map(|(agent, _)| (agent.clone(), driver.verdict_follows_for(agent)))
+            .collect();
+        assert_eq!(found, expected, "{case}");
+    }
 }
 
 /// sdet-u67c4-fanout-and-plancritique-roster-untested (round 2 fix): the FOUR tests
@@ -42780,6 +42883,11 @@ fn the_plan_critique_gates_adversary_and_adjudicator_spawns_are_stamped_correctl
         Some(vec!["adversary".to_string()]),
         "the plan-critique gate's adjudicator roster is adjudicator_roster(&[], adversary) \
          - the bare adversary token, since the DAG-level critique names no lenses"
+    );
+    assert_eq!(
+        ["adversary", "judge"].map(|agent| driver.verdict_follows_for(agent)),
+        [Some(true), Some(false)],
+        "the gate's adversary is judged by a final verdict, and its adjudicator gives it"
     );
 }
 

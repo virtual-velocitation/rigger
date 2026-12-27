@@ -11,11 +11,13 @@
 //! `rigger_peers` and `rigger prime`; and for an answer, who may give one, what it leaves on disk,
 //! what a show of its question or of itself prints, the same lists, and every list of open
 //! questions (`rigger owed`, `rigger prime`, `rigger watch`, `rigger status`, the page `rigger dash
-//! --export` writes) once it stands.
+//! --export` writes) once it stands; and for a claim that a question holds a piece (spec 202), beside
+//! its question or on one already asked, what each writer is told at once, what a show, `rigger owed`,
+//! `rigger watch` and the page say of it, in its run and in the next, and the same decision lists.
 //!
 //! NOT OWNED HERE: the guard's step, the fold and the line over hand-built events
 //! (`rigger-domain`'s `questions.rs` tests, which share [`question_rows`], [`answer_rows`],
-//! [`held_id_rows`] and [`answer_held_id_rows`] with this suite), and the stamps of the conductor's in-process emits
+//! [`held_id_rows`], [`answer_held_id_rows`] and the claims' grounds with this suite), and the stamps of the conductor's in-process emits
 //! (`rigger-conductor`'s tests).
 
 use crate::common;
@@ -23,15 +25,16 @@ use crate::common;
 use std::path::Path;
 
 use common::cli::{
-    answered_text, emit, emit_decision, emit_folded_line, exported_state, graph_ok, open_graph,
-    printed_of_questions, question_line, question_lines, read_run_events, run_rigger_envs,
-    run_rigger_envs_ok, run_rigger_ok, seed_run_events, start_run, state_of_questions,
-    temp_store_project, unsure_text,
+    answered_text, claimed_text, emit, emit_decision, emit_folded_line, exported_state, graph_ok,
+    open_graph, printed_of_questions, question_line, question_lines, read_run_events,
+    run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, seed_run_events, start_run,
+    state_of_questions, temp_store_project, unsure_text,
 };
 use common::fixtures::{
-    a_question, answer_held_id_rows, answer_rows, answering, asking_about, folds, held_id_rows,
-    named, not_an_object, not_knowing, question_rows, raising, ANSWER_ID, AS_SPACES,
-    BREAKS_AND_CONTROLS, NOT_OBJECTS, QUESTION_ID,
+    a_harm, a_question, an_unclear, answer_held_id_rows, answer_rows, answering, asking_about,
+    claiming, folds, ground_rows, held_id_rows, named, not_an_object, not_knowing, on_piece,
+    question_rows, raising, ANSWER_ID, AS_SPACES, BREAKS_AND_CONTROLS, CLAIM_ID, NOT_OBJECTS,
+    QUESTION_ID,
 };
 use common::mcp::{peer_listing, peer_surfaces, McpSession};
 use rigger_domain::prompt_surface::{fill, ANSWER_REFUSED_SPAWN, QUESTION_REFUSED_ANSWERED};
@@ -807,16 +810,228 @@ fn a_later_record_under_a_questions_or_an_answers_id_leaves_the_question_as_it_w
     }
 }
 
-/// NOT A PEER DECISION: given a decision, and a question and an answer to it recorded after it,
+/// What a line says of [`a_harm`], after what the claim holds.
+const HARM: &str = " (harm that cannot be undone: every stored row is dropped)";
+
+/// THE CLAIMANT IS TOLD AT ONCE: given a run owing the pieces `u1` and `u2` and an open question,
+/// when the operator or a run's spawn claims on it through `rigger emit`, or a spawn's agent through
+/// its server's `rigger_emit`, then the claim lands and the reply says what it holds, that it holds
+/// none and why, or what decides it: a builder's holds the piece it works on, whatever piece it
+/// names; the operator's the piece it names; one with no ground, of unclear words from none of the
+/// piece's builders, or for no piece of the run holds none; and a reviewer's whose review ends in a
+/// final verdict is not yet decided. The question then shows each claim with those words.
+#[test]
+fn whoever_claims_is_told_at_once_what_the_claim_holds() {
+    let lens = "u1/lens:sdet#0";
+    let no_ground = "it holds no piece, since it does not show its ground: harm that cannot be \
+                     undone is named in `harm`";
+    // (the case, the claim, the spawn that makes it, who a line says made it, what it says)
+    type Row<'a> = (&'a str, Value, Option<&'a str>, &'a str, &'a str, &'a str);
+    let rows: [Row; 7] = [
+        (
+            "a builder's",
+            a_harm(),
+            Some(SPAWN),
+            "for u1 by implementer",
+            "it holds u1",
+            HARM,
+        ),
+        (
+            "a builder's that names another piece",
+            on_piece(a_harm(), "u2"),
+            Some(SPAWN),
+            "for u1 by implementer",
+            "it holds u1",
+            HARM,
+        ),
+        (
+            "the operator's",
+            on_piece(a_harm(), "u2"),
+            None,
+            "for u2 by no name given",
+            "it holds u2",
+            HARM,
+        ),
+        (
+            "the operator's that names no piece",
+            a_harm(),
+            None,
+            "by no name given",
+            "it holds no piece, since it names no piece of this run in `piece`",
+            HARM,
+        ),
+        (
+            "one that shows no ground",
+            json!({"ground": "harm"}),
+            Some(SPAWN),
+            "for u1 by implementer",
+            no_ground,
+            "",
+        ),
+        (
+            "a reviewer's of unclear words",
+            an_unclear(),
+            Some(lens),
+            "for u1 by lens:sdet",
+            "it holds no piece, since only the agents that write a piece's code and tests claim \
+             unclear words on it",
+            " (unclear words: \"at once\", read as (1) before it lands; (2) in one second)",
+        ),
+        (
+            "a reviewer's whose review ends in a verdict",
+            a_harm(),
+            Some(lens),
+            "for u1 by lens:sdet",
+            "whether it holds u1 is not yet decided; the final verdict of the review decides it",
+            HARM,
+        ),
+    ];
+    let reviewer = json!({"id": lens, "unit": "u1", "stage": "u1", "prompt": "p",
+                          "verdict_follows": true});
+    for (case, claim, spawn, who, holds, ground) in rows {
+        let dir = temp_store_project();
+        let root = dir.path();
+        start_run(root, "r1", SPEC);
+        seed_run_events(
+            root,
+            &[
+                ("DagRecorded", r#"{"units":["u1","u2"]}"#),
+                ("SpawnRequested", &reviewer.to_string()),
+            ],
+        );
+        emit_decision(root, &raising(QUESTION_ID, "wait?", &a_question()));
+        let claimed = claiming(CLAIM_ID, QUESTION_ID, claim.clone());
+        let envs: Vec<(&str, &str)> = spawn.map(|id| ("RIGGER_SPAWN", id)).into_iter().collect();
+        let argv = ["emit", "DecisionMade", &claimed.to_string()];
+        let observed = run_rigger_envs(root, &argv, &envs);
+        let landed = logged_decisions(root).pop().expect("the claim landed");
+        assert_eq!(
+            (&landed.1, landed.2.as_deref()),
+            (&claimed, spawn),
+            "{case}"
+        );
+        let told = format!("the claim on {QUESTION_ID}: {holds}{ground}");
+        let printed = emit_folded_line("DecisionMade", landed.0) + &told + "\n";
+        assert_eq!(observed, (printed, String::new(), true), "{case}");
+        let line = question_line(root, QUESTION_ID, "no name given", "holds no work")
+            + &claimed_text(root, CLAIM_ID, who, &format!("{holds}{ground}"));
+        let show = expected_show(QUESTION_ID, &line, None);
+        assert_eq!(shown(root, QUESTION_ID), show, "{case}");
+        assert_eq!(owed_questions(root), [line], "{case}");
+
+        if spawn == Some(SPAWN) {
+            let (reply, error) = raise_by_tool(root, &claiming("c-tool", QUESTION_ID, claim));
+            assert_eq!(error, Value::Null, "{case}, by the tool");
+            assert_eq!(reply["claim"], json!(told), "{case}, by the tool");
+        }
+    }
+}
+
+/// Given a question raised with a claim beside it, for each way of showing a ground and of leaving
+/// one out, when a run's spawn runs `rigger emit`, then the question lands whatever the claim shows,
+/// and its agent is told that it holds the piece, or that it holds none and what the claim lacks.
+#[test]
+fn a_question_raised_with_a_claim_lands_whether_or_not_the_claim_shows_its_ground() {
+    let dir = temp_store_project();
+    let root = dir.path();
+    start_run(root, "r1", SPEC);
+    for (n, (case, claim, shows)) in ground_rows().into_iter().enumerate() {
+        let id = format!("q-{n}");
+        let mut raised = raising(&id, "wait?", &a_question());
+        raised["claim"] = claim;
+        let argv = ["emit", "DecisionMade", &raised.to_string()];
+        let (printed, _, landed) = run_rigger_envs(root, &argv, &[("RIGGER_SPAWN", SPAWN)]);
+        assert!(landed, "{case}");
+        let holds = match shows {
+            Ok(ground) => format!("it holds u1{ground}"),
+            Err(lacks) => {
+                format!("it holds no piece, since it does not show its ground: {lacks}")
+            }
+        };
+        assert_eq!(
+            printed.lines().nth(1),
+            Some(&format!("the claim on {id}: {holds}")[..]),
+            "{case}"
+        );
+    }
+}
+
+/// A HOLD LASTS FOR THE RUN IT WAS CLAIMED IN: given a question about a run's spec and a claim that
+/// holds a piece, when the claim is read by its own id or the question by its, or in `rigger owed`,
+/// `rigger watch --once`, `rigger status` of a run ready to merge and the exported page, then each
+/// says what it holds. Once the piece lands each says so, once a new run starts each says it holds
+/// none there, and made again in that run it holds again.
+#[test]
+fn every_place_a_question_shows_says_what_a_claim_on_it_holds_in_that_run() {
+    let dir = temp_store_project();
+    let root = dir.path();
+    let claim = |id: &str| emit_decision(root, &claiming(id, "q-1", on_piece(a_harm(), "u1")));
+    let owing = [("DagRecorded", r#"{"units":["u1"]}"#)];
+    start_run(root, "r1", SPEC);
+    seed_run_events(root, &owing);
+    emit_decision(root, &asking_about("q-1", SPEC));
+    claim("c-1");
+    let reads = |claims: &[(&str, &str)], case: &str| {
+        let said: String = (claims.iter())
+            .map(|(id, holds)| {
+                claimed_text(
+                    root,
+                    id,
+                    "for u1 by no name given",
+                    &format!("{holds}{HARM}"),
+                )
+            })
+            .collect();
+        let line = question_line(root, "q-1", "no name given", "holds no work") + &said;
+        for (id, summary) in [("q-1", Some("wait?")), ("c-1", None)] {
+            let site = expected_site(id, summary, &line, None);
+            assert_eq!(shown(root, id), site, "{case}: a show of {id}");
+        }
+        assert_eq!(owed_questions(root), [&line[..]], "{case}: owed");
+        let watched = run_rigger_ok(root, &["watch", "--once"]);
+        let printed = format!("open question: q-1 - {line} (respond: ");
+        let found = watched.lines().filter(|line| line.starts_with(&printed));
+        assert_eq!(found.count(), 1, "{case}: watch");
+        line
+    };
+    reads(&[("c-1", "it holds u1")], "claimed");
+    seed_run_events(
+        root,
+        &[
+            ("UnitStarted", r#"{"id":"u1","agent":"worker"}"#),
+            ("UnitIntegrated", r#"{"id":"u1","commit":"abc"}"#),
+        ],
+    );
+    let line = reads(
+        &[("c-1", "it holds no piece, since u1 has landed")],
+        "landed",
+    );
+    let named = Some(Some(vec![line]));
+    let status = printed_of_questions(&run_rigger_ok(root, &["status"]));
+    assert_eq!(status, named, "status");
+    let page = state_of_questions(&exported_state(root));
+    assert_eq!(page, named, "the exported page");
+
+    start_run(root, "r2", SPEC);
+    seed_run_events(root, &owing);
+    let earlier = "it holds no piece, since it was made in an earlier run, and a claim holds only \
+                   in the run it is made in";
+    reads(&[("c-1", earlier)], "a new run");
+    claim("c-2");
+    reads(&[("c-1", earlier), ("c-2", "it holds u1")], "claimed again");
+}
+
+/// NOT A PEER DECISION: given a decision, and a question, a claim on it and an answer to it recorded after it,
 /// when an agent or the operator lists the decisions, through `rigger peers`, `rigger_peers` and
 /// `rigger prime`, then each lists the decision alone, since a question's recommendation is no
-/// ruling and an answer reads with its question.
+/// ruling and a claim and an answer read with their question.
 #[test]
-fn a_question_and_its_answer_are_left_out_of_every_list_of_decisions() {
+fn a_question_and_what_is_recorded_to_it_are_left_out_of_every_list_of_decisions() {
     let dir = temp_store_project();
     let root = dir.path();
     emit(root, "DecisionMade", r#"{"id":"d-1","summary":"chose"}"#);
     emit_decision(root, &raising("q-1", "wait?", &a_question()));
+    emit_decision(root, &claiming("c-1", "q-1", a_harm()));
     emit_decision(root, &answering("a-1", "q-1", "go on"));
     assert_eq!(
         peer_surfaces(root, &[]),
