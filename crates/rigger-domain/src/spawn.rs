@@ -481,6 +481,12 @@ pub fn is_builder(id: &str) -> bool {
     }
 }
 
+/// Whether the spawn `id` resolves a conflict its piece's landing met (spec 202): the implementer
+/// at a retry that builds nothing ([`is_builder`]).
+pub fn resolves_conflict(id: &str) -> bool {
+    spawn_role(id) == ROLE_IMPLEMENTER && !is_builder(id)
+}
+
 /// The number of times a reviewer whose result is DEGENERATE (empty or whitespace-only)
 /// is respawned before the run halts (Gap 18, spec 07). A degenerate reviewer result is
 /// an INFRASTRUCTURE fault, not a verdict, so the conductor respawns the SAME reviewer
@@ -2255,24 +2261,26 @@ mod tests {
     #[test]
     fn a_pieces_builders_are_its_implementer_and_test_author_and_never_its_conflict_resolver() {
         let first = implementer_retry(1);
-        // (the role, the retry, whether that spawn builds the piece)
+        // (the role, the retry, whether that spawn builds the piece, whether it resolves a conflict)
         let rows = [
-            (ROLE_IMPLEMENTER, 0, true),
-            (ROLE_IMPLEMENTER, 1, false),
-            (ROLE_IMPLEMENTER, CONFLICT_RESOLVE_BOUND, false),
-            (ROLE_IMPLEMENTER, first, true),
-            (ROLE_IMPLEMENTER, first + 1, false),
-            (ROLE_IMPLEMENTER, implementer_retry(2), true),
-            (ROLE_SDET_AUTHOR, 0, true),
-            (ROLE_SDET_AUTHOR, 1, true),
-            (ROLE_ADVERSARY, 0, false),
-            (ROLE_ADJUDICATOR, 0, false),
-            ("lens:implementer", 0, false),
-            ("planner", 0, false),
+            (ROLE_IMPLEMENTER, 0, true, false),
+            (ROLE_IMPLEMENTER, 1, false, true),
+            (ROLE_IMPLEMENTER, CONFLICT_RESOLVE_BOUND, false, true),
+            (ROLE_IMPLEMENTER, first, true, false),
+            (ROLE_IMPLEMENTER, first + 1, false, true),
+            (ROLE_IMPLEMENTER, implementer_retry(2), true, false),
+            (ROLE_SDET_AUTHOR, 0, true, false),
+            (ROLE_SDET_AUTHOR, 1, true, false),
+            (ROLE_ADVERSARY, 0, false, false),
+            (ROLE_ADVERSARY, 1, false, false),
+            (ROLE_ADJUDICATOR, 0, false, false),
+            ("lens:implementer", 0, false, false),
+            ("planner", 0, false, false),
         ];
-        for (role, retry, builds) in rows {
+        for (role, retry, builds, resolves) in rows {
             let id = spawn_retry_id("u1", role, 2, retry);
             assert_eq!(is_builder(&id), builds, "{id}");
+            assert_eq!(resolves_conflict(&id), resolves, "{id}");
         }
         assert_eq!((CONFLICT_RESOLVE_BOUND, first), (3, 4));
     }

@@ -34,17 +34,20 @@ use crate::contextgraph::{superseded, TYPE_DECISION_MADE};
 use crate::eventstore::{age_at, utc, Event};
 #[cfg(any(feature = "store", not(feature = "core")))]
 use crate::eventstore::{Error as StoreError, EventStore};
-use crate::ledger::{RunState, Status, Unit, TYPE_UNIT_FAILED};
+use crate::ledger::{
+    RunState, Status, Unit, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
+    TYPE_UNIT_STATUS,
+};
 use crate::prompt_surface::{
     debug_escaped, fill, ANSWER_LINE, ANSWER_PART_FORM, ANSWER_PART_ID, ANSWER_PART_QUESTION,
     ANSWER_REFUSED_HELD, ANSWER_REFUSED_LACKS, ANSWER_REFUSED_NO_QUESTION, ANSWER_REFUSED_RULES,
     ANSWER_REFUSED_SPAWN, ANSWER_REPLACED, ANSWER_UNKNOWN_LINE, CLAIMS_TO_DECIDE,
-    CLAIMS_TO_DECIDE_ROW, CLAIM_AWAITS_VERDICT, CLAIM_CONTRADICTION, CLAIM_FORCES, CLAIM_HARM,
-    CLAIM_HOLDS, CLAIM_HOLDS_NONE, CLAIM_LACKS_CONTRADICTION, CLAIM_LACKS_GROUND, CLAIM_LACKS_HARM,
-    CLAIM_LACKS_UNCLEAR, CLAIM_LINE, CLAIM_NONE_ANSWERED, CLAIM_NONE_EARLIER_RUN,
-    CLAIM_NONE_LANDED, CLAIM_NONE_NOT_BUILDER, CLAIM_NONE_NO_GROUND, CLAIM_NONE_NO_PIECE,
-    CLAIM_NONE_ON_NO_PIECE, CLAIM_NONE_TURNED_DOWN, CLAIM_NOT_MENTIONED, CLAIM_PIECE,
-    CLAIM_READING, CLAIM_REFUSED_HELD, CLAIM_REFUSED_LACKS, CLAIM_REFUSED_NO_QUESTION,
+    CLAIMS_TO_DECIDE_ROW, CLAIM_AWAITS_LANDING, CLAIM_AWAITS_VERDICT, CLAIM_CONTRADICTION,
+    CLAIM_FORCES, CLAIM_HARM, CLAIM_HOLDS, CLAIM_HOLDS_NONE, CLAIM_LACKS_CONTRADICTION,
+    CLAIM_LACKS_GROUND, CLAIM_LACKS_HARM, CLAIM_LACKS_UNCLEAR, CLAIM_LINE, CLAIM_NONE_ANSWERED,
+    CLAIM_NONE_EARLIER_RUN, CLAIM_NONE_LANDED, CLAIM_NONE_NOT_BUILDER, CLAIM_NONE_NO_GROUND,
+    CLAIM_NONE_NO_PIECE, CLAIM_NONE_ON_NO_PIECE, CLAIM_NONE_TURNED_DOWN, CLAIM_NOT_MENTIONED,
+    CLAIM_PIECE, CLAIM_READING, CLAIM_REFUSED_HELD, CLAIM_REFUSED_LACKS, CLAIM_REFUSED_NO_QUESTION,
     CLAIM_REFUSED_RULES, CLAIM_TEXT, CLAIM_TOLD, CLAIM_UNCLEAR, CLAIM_UNREAD, CLAIM_UPHELD,
     QUESTIONS_ASKED, QUESTIONS_ASKED_OPEN, QUESTIONS_ASKED_ROW, QUESTIONS_ASKED_STANDS,
     QUESTION_CHOICE, QUESTION_LINE, QUESTION_NO_NAME, QUESTION_OWED_LINE, QUESTION_PIECE,
@@ -56,8 +59,8 @@ use crate::review::spec_name;
 use crate::run::{current_run, current_run_start, graph_node_id};
 use crate::spawn::{
     attempt_of, decides_review, has_verdict_line, is_builder, latest_results_lenient,
-    recorded_lenient, recorded_request_lenient, respawns, spawn_role, unit_of, verdict_approves,
-    SpawnEvent, SpawnResult, META_SPAWN, TYPE_SPAWN_RESULT,
+    recorded_lenient, recorded_request_lenient, resolves_conflict, respawns, spawn_role, unit_of,
+    verdict_approves, SpawnEvent, SpawnResult, META_SPAWN, TYPE_SPAWN_RESULT,
 };
 
 /// What a question asks: the path of the spec it is about, the words of it the question quotes,
@@ -157,14 +160,27 @@ pub struct Cited {
     pub at: String,
 }
 
-/// WHAT A CLAIM HOLDS, now: its piece, no piece and why, or not yet decided, which the final verdict
-/// of the review its spawn is in decides, or the end of its attempt with none.
+/// WHAT A CLAIM HOLDS, now: its piece, no piece and why, or not yet decided.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClaimState {
     Holds,
     HoldsNone(Unheld),
+    /// The final verdict of the review its spawn is in decides it, or the end of its attempt with
+    /// none.
     AwaitsVerdict,
+    /// It was made while its piece was landing with no agent at work: it holds the piece only if
+    /// that landing ends without landing it.
+    AwaitsLanding,
 }
+
+/// The `UnitStatus.status` token of the mark a landing of a piece records as it starts: the merge
+/// of its approved work into the run's branch, with the checks of the merged tree. Not a
+/// [`Status`], so no fold of the piece's status reads it.
+pub const STATUS_LANDING_START: &str = "landing-start";
+
+/// [`STATUS_LANDING_START`]'s twin for a landing that ended without landing the piece. One that
+/// lands it is ended by its `UnitIntegrated`.
+pub const STATUS_LANDING_OVER: &str = "landing-over";
 
 /// Why a claim holds no piece. Such a claim leaves its question standing as any other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -351,6 +367,9 @@ impl<'a> CurrentRun<'a> {
             Review::Over(Some(Judged::TurnedDown)) => ClaimState::HoldsNone(Unheld::TurnedDown),
             _ if landed => ClaimState::HoldsNone(Unheld::Landed),
             Review::Awaited => ClaimState::AwaitsVerdict,
+            Review::Over(_) if self.awaits_landing(spawn, piece, made.1) => {
+                ClaimState::AwaitsLanding
+            }
             Review::Over(_) => ClaimState::Holds,
         };
         let judged = match review {
@@ -423,6 +442,53 @@ impl<'a> CurrentRun<'a> {
             }
         }
         Review::Awaited
+    }
+
+    /// Whether the claim recorded at the index `made` of [`Self::events`] on the piece `piece`, by
+    /// the spawn `by` or the orchestrator, waits for a landing of that piece to end: the landing
+    /// had started with no agent resolving a conflict in it ([`resolves_conflict`]), and since then
+    /// it neither ended nor started one.
+    fn awaits_landing(&self, by: Option<&str>, piece: &str, made: usize) -> bool {
+        let (before, since) = self.events.split_at(made);
+        let mark = |event: &Event| landing_mark(event, piece);
+        let under_way = before.iter().rev().find_map(mark) == Some(LandingMark::Start);
+        if !under_way
+            || by.is_some_and(resolves_conflict)
+            || since.iter().any(|e| mark(e).is_some())
+        {
+            return false;
+        }
+        let results = latest_results_lenient(before);
+        let of_the_piece = |id: &&String| unit_of(id) == Some(piece) && resolves_conflict(id);
+        let at_work = (recorded_lenient(before).keys())
+            .filter(of_the_piece)
+            .any(|id| !results.contains_key(id));
+        !at_work && !recorded_lenient(since).keys().any(|id| of_the_piece(&id))
+    }
+}
+
+/// What an event says of a piece's landing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LandingMark {
+    Start,
+    End,
+}
+
+/// What `event` says of a landing of the piece `piece`: it started ([`STATUS_LANDING_START`]), or
+/// ended, by [`STATUS_LANDING_OVER`] or by a record that ends whatever is under way on the piece,
+/// its landing, its attempt's failure or its hand-back. `None` for any other event.
+fn landing_mark(event: &Event, piece: &str) -> Option<LandingMark> {
+    let of = |event: &Event| event.decode::<Value>().filter(|said| said["id"] == piece);
+    match event.type_.as_str() {
+        TYPE_UNIT_STATUS => match of(event)?["status"].as_str()? {
+            STATUS_LANDING_START => Some(LandingMark::Start),
+            STATUS_LANDING_OVER => Some(LandingMark::End),
+            _ => None,
+        },
+        TYPE_UNIT_INTEGRATED | TYPE_UNIT_FAILED | TYPE_UNIT_ESCALATED => {
+            of(event).map(|_| LandingMark::End)
+        }
+        _ => None,
     }
 }
 
@@ -691,7 +757,8 @@ fn claim_line(claim: &Claim) -> String {
 }
 
 /// THE THREE THINGS a claim is said to do: hold its piece ([`CLAIM_HOLDS`]), hold none and why
-/// ([`CLAIM_HOLDS_NONE`]), or be not yet decided and what decides it ([`CLAIM_AWAITS_VERDICT`]);
+/// ([`CLAIM_HOLDS_NONE`]), or be not yet decided and what decides it ([`CLAIM_AWAITS_VERDICT`],
+/// [`CLAIM_AWAITS_LANDING`]);
 /// then, once a final verdict decided it, that it was upheld ([`CLAIM_UPHELD`]) or not mentioned
 /// ([`CLAIM_NOT_MENTIONED`]). One it turned down says so as why it holds none.
 fn claim_state(claim: &Claim) -> String {
@@ -709,6 +776,7 @@ fn claim_holds(claim: &Claim) -> String {
     let unheld = match claim.state {
         ClaimState::Holds => return fill(CLAIM_HOLDS, &piece),
         ClaimState::AwaitsVerdict => return fill(CLAIM_AWAITS_VERDICT, &piece),
+        ClaimState::AwaitsLanding => return fill(CLAIM_AWAITS_LANDING, &piece),
         ClaimState::HoldsNone(unheld) => unheld,
     };
     let why = match unheld {

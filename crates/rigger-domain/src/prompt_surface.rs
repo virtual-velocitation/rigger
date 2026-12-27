@@ -294,10 +294,10 @@ pub const ANSWER_UNKNOWN_LINE: &str =
 
 /// FRAMING: one claim on a question's line (spec 202): its id in `{id}`, who made it in `{by}`,
 /// [`CLAIM_PIECE`] or nothing in `{piece}`, when in `{at}`, what it holds in `{state}`, one of
-/// [`CLAIM_HOLDS`], [`CLAIM_HOLDS_NONE`] and [`CLAIM_AWAITS_VERDICT`], with [`CLAIM_UPHELD`] or
-/// [`CLAIM_NOT_MENTIONED`] after it once a final verdict left it holding, and the ground it shows in
-/// `{ground}`, one of [`CLAIM_CONTRADICTION`], [`CLAIM_FORCES`], [`CLAIM_HARM`] and
-/// [`CLAIM_UNCLEAR`], or nothing.
+/// [`CLAIM_HOLDS`], [`CLAIM_HOLDS_NONE`], [`CLAIM_AWAITS_VERDICT`] and [`CLAIM_AWAITS_LANDING`], with
+/// [`CLAIM_UPHELD`] or [`CLAIM_NOT_MENTIONED`] after it once a final verdict was given and did not
+/// turn it down, and the ground it shows in `{ground}`, one of [`CLAIM_CONTRADICTION`],
+/// [`CLAIM_FORCES`], [`CLAIM_HARM`] and [`CLAIM_UNCLEAR`], or nothing.
 pub const CLAIM_LINE: &str = "; {id} claimed{piece} by {by} at {at}: {state}{ground}";
 
 /// FRAMING: the piece a claim is for, in [`CLAIM_LINE`]'s `{piece}` (spec 202).
@@ -314,6 +314,11 @@ pub const CLAIM_HOLDS_NONE: &str = "it holds no piece, since {why}";
 /// in is not given (spec 202).
 pub const CLAIM_AWAITS_VERDICT: &str = "whether it holds {piece} is not yet decided; the final \
      verdict of the review decides it";
+
+/// FRAMING: what a claim made while the piece in `{piece}` is landing does until that landing ends
+/// (spec 202).
+pub const CLAIM_AWAITS_LANDING: &str = "whether it holds {piece} is not yet decided; {piece} is \
+     landing, and the claim holds it only if it does not land";
 
 /// FRAMING: why a claim that shows no ground holds none, what it lacks in `{lacks}`, one of the
 /// `CLAIM_LACKS_` texts (spec 202).
@@ -521,6 +526,7 @@ pub fn prompt_groups() -> &'static [Group] {
             CLAIM_HOLDS,
             CLAIM_HOLDS_NONE,
             CLAIM_AWAITS_VERDICT,
+            CLAIM_AWAITS_LANDING,
             CLAIM_NONE_NO_GROUND,
             CLAIM_NONE_EARLIER_RUN,
             CLAIM_NONE_ANSWERED,
@@ -577,6 +583,7 @@ mod tests {
         ("ANSWER_UNKNOWN_LINE", "FRAMING"),
         ("CLAIMS_TO_DECIDE", "CONTRACT"),
         ("CLAIMS_TO_DECIDE_ROW", "FRAMING"),
+        ("CLAIM_AWAITS_LANDING", "FRAMING"),
         ("CLAIM_AWAITS_VERDICT", "FRAMING"),
         ("CLAIM_CONTRADICTION", "FRAMING"),
         ("CLAIM_FORCES", "FRAMING"),
