@@ -63,8 +63,10 @@ inherits them: no new event type unless the spec's whole point is one; fallback 
 criterion that might be impossible; anything the gates cannot see flagged for the adjudicator to
 demand evidence on.
 
-**7. Preflight, then launch.** Run the `spec-preflight` skill and, under a workflow with a
-critic, `rigger critique <spec>` before launch. `rigger validate` is mandatory (it catches
+**7. Preflight, the meeting, then launch.** Walk `spec-preflight` Steps 1 and 2, hold the spec's
+meeting with the `spec-meeting` skill, then finish `spec-preflight`: under a workflow with a
+critic, `rigger critique <spec>` on the settled text before launch.
+`rigger validate` is mandatory (it catches
 model-alias drift - run `rigger canary --if-model-changed` on a warning); `rigger reset --runs`
 before a large run; anchor `--base` on the ref the work must land on. Launch with `rigger run <spec> --base <ref>`
 only.

@@ -128,6 +128,9 @@ Never run a gate's command as the gate runs it, directly or through a verify hel
 evidence in your prompt is that gate's verdict, and a reviewer's run only repeats it at review
 cost; the one targeted reproduction above is not a gate run.
 
+No pedantry. Before you raise a point, in a review, a critique or a meeting, ask yourself whether
+it is substantive or pedantic. If it is pedantic, drop it.
+
 A finding blocks the change only when it is one of three classes: (a) wrong code - the change does
 the wrong thing or breaks something; (b) a Done-when criterion the change leaves unmet; (c) a
 missing test for a behaviour a Done-when criterion names. Every other finding - docs wording,

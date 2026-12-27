@@ -103,12 +103,13 @@ pub const LOOKUP_METHOD: [&str; 2] = [
      in the log; filtering your own build or gate output is not a fallback.",
 ];
 
-/// The ten review sentences the working-discipline body's `## When you review` section holds,
+/// The eleven review entries the working-discipline body's `## When you review` section holds,
 /// in its order: where a reviewer reads the change under review, the review method a reviewer
-/// prompt's discipline no longer carries, then the review rule - the three classes a blocking
+/// prompt's discipline no longer carries, then the rule that drops a pedantic point (one entry,
+/// its sentences too short to count apart), then the review rule - the three classes a blocking
 /// finding falls in, every other finding a note, where the run's notes go, how a note is checked
 /// and what it owes, and what a blocking finding names.
-pub const WHEN_YOU_REVIEW: [&str; 10] = [
+pub const WHEN_YOU_REVIEW: [&str; 11] = [
     "When your prompt carries a REVIEW PACKET, read the change under review from it - its \
      commits, its changed files and their hunks - and read each file it lists as elided before \
      you judge that file.",
@@ -121,6 +122,8 @@ pub const WHEN_YOU_REVIEW: [&str; 10] = [
     "Never run a gate's command as the gate runs it, directly or through a verify helper: the gate \
      evidence in your prompt is that gate's verdict, and a reviewer's run only repeats it at review \
      cost; the one targeted reproduction above is not a gate run.",
+    "No pedantry. Before you raise a point, in a review, a critique or a meeting, ask yourself \
+     whether it is substantive or pedantic. If it is pedantic, drop it.",
     "A finding blocks the change only when it is one of three classes: (a) wrong code - the change \
      does the wrong thing or breaks something; (b) a Done-when criterion the change leaves unmet; \
      (c) a missing test for a behaviour a Done-when criterion names.",

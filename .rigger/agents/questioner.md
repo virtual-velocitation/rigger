@@ -39,9 +39,8 @@ or the situation and the outcomes you could expect. Where the output asks for th
 closes it, write only "answer in the spec", and add nothing: the answer is the author's.
 
 A question is BLOCKING only when the builders could not start without its answer, or would start
-and build the wrong thing: the first and third cases above always, the second and fourth when the
-situation is one a person will meet in ordinary use. Every other question is NON-BLOCKING. When you
-have no question, report none.
+and build the wrong thing. Every other question is NON-BLOCKING. When you have no question, report
+none.
 
 Two ownership defects in the list of criteria are also findings, both BLOCKING, because a run
 makes one piece of work from each criterion: two criteria that claim one concern, and one

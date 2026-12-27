@@ -509,8 +509,10 @@ demand evidence on.
 
 /// The `planning-a-spec` skill from step 7 to its end, the text [`render_planning_a_spec_skill`]
 /// sets after the project's constraint list.
-const PLANNING_A_SPEC_FROM_STEP_7: &str = r#"**7. Preflight, then launch.** Run the `spec-preflight` skill and, under a workflow with a
-critic, `rigger critique <spec>` before launch. `rigger validate` is mandatory (it catches
+const PLANNING_A_SPEC_FROM_STEP_7: &str = r#"**7. Preflight, the meeting, then launch.** Walk `spec-preflight` Steps 1 and 2, hold the spec's
+meeting with the `spec-meeting` skill, then finish `spec-preflight`: under a workflow with a
+critic, `rigger critique <spec>` on the settled text before launch.
+`rigger validate` is mandatory (it catches
 model-alias drift - run `rigger canary --if-model-changed` on a warning); `rigger reset --runs`
 before a large run; anchor `--base` on the ref the work must land on. Launch with `rigger run <spec> --base <ref>`
 only.
@@ -540,13 +542,13 @@ escalates? Restart fresh: durable branches carry the work.
 "#;
 
 /// The `spec-preflight` skill's body (spec 112, criterion 4): the pre-launch procedure that runs
-/// after `planning-a-spec` - the landing-order simulation, the per-criterion corner walk and the
-/// `rigger critique` adversary pass, then resolving and recording every BLOCKING finding. Spec
-/// 112 ships it byte for byte as the fenced block closing its Notes section. It carries no
+/// after `planning-a-spec` - the landing-order simulation and the per-criterion corner walk before
+/// the spec's meeting, then the `rigger critique` adversary pass on the settled text, whose lines
+/// are tabled in that meeting and settled and recorded there. Spec 112 ships it byte for byte as the fenced block closing its Notes section. It carries no
 /// code-derived facts, so it is a plain constant.
 const SPEC_PREFLIGHT_BODY: &str = r#"---
 name: spec-preflight
-description: Use before launching any rigger spec, after planning-a-spec - simulate landing order and walk every criterion's corners, then run rigger critique on the spec and close every BLOCKING finding before launch.
+description: Use before launching any rigger spec, after planning-a-spec - simulate landing order and walk every criterion's corners before the spec's meeting, then after it run rigger critique on the settled text and take every line it prints to that meeting.
 ---
 
 # Spec preflight
@@ -568,8 +570,10 @@ repeat planning-a-spec (`../planning-a-spec/SKILL.md`); run that recipe first, t
 
 ## When
 
-- After the draft passes planning-a-spec.
-- Before `rigger validate`.
+- Steps 1 and 2 after the draft passes planning-a-spec and before its meeting (the `spec-meeting`
+  skill), and again over what the meeting changed before it ends. A "no" found once the meeting has
+  begun is tabled there, not fixed alone.
+- Steps 3 and 4 after the meeting, before `rigger validate`.
 - Before any launch or relaunch.
 - Again after any mid-run Design amendment.
 - Never skipped for a small spec.
@@ -640,15 +644,18 @@ gated, so skip Steps 3 and 4.2. Each finding is one line:
 
     <id> | BLOCKING or NON-BLOCKING | <criterion or Design block> | <exact reading that breaks> | <smallest Design change that closes it>
 
-## Step 4: resolve, record, re-run
+## Step 4: table, settle, record
 
-1. Close every BLOCKING finding in Design or Global constraints. Once a run has built code, never
-   edit a criterion. Before any run, a criterion rewrite is allowed, and Steps 1-3 then run again
-   from the top.
-2. Run `rigger critique <spec>` on the amended text until it returns no BLOCKING finding. Close or
-   record each NON-BLOCKING one.
-3. Close a BLOCKING finding you judge wrong, or already decided, with a recorded resolution
-   instead of a text change (`<ids>` are the quoted finding ids):
+1. Table every line the critique printed in the spec's meeting (the `spec-meeting` skill), as
+   printed. Do not answer one in the text yourself. Once a run has built code, never edit a
+   criterion. Before any run the meeting may settle a criterion rewrite, and Steps 1 and 2 are then
+   walked again over what changed.
+2. When the meeting has changed the text, run `rigger critique <spec>` on the settled text. Never
+   run it on a text the meeting has not settled.
+3. Close a finding with a recorded resolution instead of a text change in three cases only: the
+   seats of the meeting call it pedantic; the meeting settles that the text stands as it is; or a
+   decision recorded before it already answers it and the seats agree that it does (`<ids>` are the
+   quoted finding ids):
 
        rigger emit DecisionMade '{"id":"preflight-<short>","governs":["<spec>"],"resolves":[<ids>],"summary":"closed <ids>: <one line each>"}'
 
@@ -661,13 +668,182 @@ Refusal rule: do not launch, relaunch, or amend-and-continue with an open BLOCKI
 
 When a review or plan-critique reject names a defect in the spec itself:
 
-1. Amend Design and Global constraints only; a criterion edit orphans the live run, and a
+1. Take the defect to the spec's meeting (the `spec-meeting` skill) and amend Design and Global
+   constraints only, to what it settles; a criterion edit orphans the live run, and a
    plan-critique stop is closed by critiquing the amended spec (`rigger critique <spec>`), then
    relaunching on it, which begins a new run.
 2. Land the amendment between steps, never while a step is mid-flight.
 3. `rigger emit DecisionMade` with the spec path in `governs`, so in-flight agents see it through
    the graph.
 4. Run Steps 1-3 on the amended spec before the next step spawns.
+"#;
+
+/// The `spec-meeting` skill's body (spec 205): the meeting in which a spec is settled. Its words
+/// are that spec's "The skill's text", byte for byte, and they carry no code-derived facts, so
+/// it is a plain constant its registry entry holds as a [`DocBody::Static`].
+const SPEC_MEETING_BODY: &str = r#"---
+name: spec-meeting
+description: Use when a spec draft exists and its landing order and corners are walked, and whenever `rigger critique`, a plan-critique stop or a review raises a point about a spec's words - hold one meeting in which the agents who would build, test, review and run the work ask and answer each other until no seat has anything to add, instead of answering the points yourself. No pedantry.
+---
+
+# Spec meeting
+
+## Why
+
+A spec refined by its author alone grows. A critic reads it, the author answers each finding in the
+text, each answer adds a case, and the next reading finds a case the answers left out. The count
+does not fall, and every pass costs as much as the last.
+
+The agents who would build, test, review and run the work settle it in one conversation: each hears
+what the others need and says where two of them would do different things. The author puts
+questions to them and writes down what they settle. Nothing the author thought of alone goes into
+the text.
+
+## When
+
+- After `planning-a-spec` has a draft and `spec-preflight` Steps 1 and 2 are walked on it.
+- When `rigger critique` prints a line. Its lines are points for the meeting.
+- When a run stops on a defect in the spec.
+- Never for reviewing code.
+
+## The rules of a meeting
+
+1. One meeting settles one text. It ends when every seat has nothing to add.
+2. **No pedantry.** Before raising a point, a seat asks itself whether it is substantive or
+   pedantic, and drops it if it is pedantic. A pedantic point never blocks and never holds a spec,
+   a meeting or a run: the builder settles it and names it in the hand-back. The author may not
+   call a seat's point pedantic alone. Another seat has to agree.
+3. You are the chair. The author owns the text. You may be both.
+4. Seat every view that matters before the first turn: one seat each for who builds the work, who
+   tests it, who reviews it and who runs it, and one for anyone else the text touches. Each seat is
+   a fresh agent session on the model the project's workflow gives its reviewers. A person may take
+   a seat.
+5. One seat speaks at a time and reads everything said since it last spoke. Never start two seats
+   at once. Never tell a seat anything the record does not hold.
+6. The chair tables questions, never an answer of its own. When a seat asks the author what the
+   text means to say, the author answers in the record. After a round the chair gathers what the
+   seats said, each point with the names of who said it. A gathering is addressed to every seat it
+   names, so each of them owes a turn.
+7. A seat says what it needs and what it would get wrong, and asks and answers the others by name.
+   It gives no verdict, no severity and no rewrite. The author writes the sentences.
+8. The author settles each point, and only between things seats have said, never a third thing of
+   its own. A settlement goes into the record with which seat said what was chosen, the strongest
+   objection in its speaker's own words, the reason it lost, and who still disagrees. The objector
+   has the next turn. An objection the record already answers, raised again with nothing new, does
+   not keep the meeting open.
+9. Someone new tests the text: a fresh session given the text and nothing said before. Seat a new
+   one after every change to the text. It speaks first in the next round and keeps its seat.
+10. "Nothing to add." stands until a remark is addressed to that seat or the text changes. Then that
+    seat owes a turn again. It records that the seat had nothing to add, not that it agreed, and a
+    seat that has not spoken has not agreed.
+11. The chair may go on without a seat by saying so in the record. That seat reads as not heard,
+    never as agreeing. A session that is lost is replaced by a fresh one given the same name and
+    the first-turn words.
+12. Everything that changes the text happens inside the meeting. Before the end the author walks
+    `spec-preflight` Steps 1 and 2 again over what changed and tables each "no". After the meeting
+    ends the text is not edited.
+
+## How to hold one
+
+Keep two files beside the draft and outside the committed specs: `<spec>-meeting.md`, the record,
+and `<spec>-roster.md`. The seat texts below are fixed. Fill in only the names and paths in angle
+brackets.
+
+**The roster.** One line per seat: a name, the seat, and what that seat cares about. Add a line when
+someone joins.
+
+    - **<name> (<seat>):** <what this seat needs from the text, in one sentence>
+
+**The opening.** The chair writes the first entry of the record: what the text is for in two
+sentences, then the points on the table, numbered, each in the words of whoever raised it. Every
+line `rigger critique` printed is copied as printed. The chair adds no answer, and may add a
+question of its own only when it does not know the answer. A new draft may have no points yet: the
+opening then ends after the two sentences, and the first round is each seat saying what it needs.
+
+**A seat's first turn.** Start the session with exactly this.
+
+    You are taking a seat in a meeting about a draft spec. You are <name>, <seat>.
+
+    Read, in this order:
+    1. <roster path>: who is in the room.
+    2. <record path>, whole: what has been said.
+    3. <text path>: the text on the table.
+
+    How to take your turn:
+    - Speak from your seat only. You are a participant, not a reviewer: no verdict, no severity, no
+      rewrite of the text, no design of the mechanism.
+    - Say what you need that the text does not give you, or what you would get wrong from it.
+      Answer anyone who asked you something. Ask others by name. Agree, or disagree and say why.
+    - No pedantry. Before you raise a point, ask yourself whether it is substantive or pedantic.
+      If it is pedantic, drop it.
+    - Under 250 words. There will be more turns.
+    - If you have nothing to add, say exactly "Nothing to add." That is a complete turn.
+    - What you say is kept and is read by every seat.
+    - When a fact about today's code matters, read the code and say that you did.
+
+    Add your turn to the end of <record path> in one append, starting with a blank line and
+    `**<name> (<seat>):**`. Read the file again just before you append, and answer anyone who spoke
+    meanwhile. That append is the only change you make to any file. Your final message is the same
+    words.
+
+**Every later turn.** Continue the same session with exactly this.
+
+    <name>, your turn. Read <record path> from your last turn to the end, and <text path> where it
+    changed. Answer whoever asked you something, say if anything settled or gathered is wrong from
+    your seat, whoever said it, or say exactly "Nothing to add." No pedantry: if a point is
+    pedantic, drop it. Append your turn as before and hand back the same words.
+
+**Someone seated to test the text.** Add them to the roster as a new reader, then start the session
+with exactly this.
+
+    You are taking a seat in a meeting about a draft spec. You are <name>, a new reader.
+
+    Read <roster path>, then <text path>, whole. Do not read <record path> before you speak: you
+    are here to read the text as someone who was not in the room.
+
+    Speak first in this round, from the text alone. Say where someone building this and someone
+    testing it would do two different things, under 250 words. No pedantry: before you raise a
+    point, ask yourself whether it is substantive or pedantic, and drop it if it is pedantic. Ask
+    the seats on the roster by name. Give no verdict, no severity and no rewrite. If the text
+    leaves you with nothing to raise, say exactly "Nothing to add." That is a complete turn.
+
+    Add your turn to the end of <record path> in one append, starting with a blank line and
+    `**<name> (new reader):**`, without reading what is above it. That append is the only change
+    you make to any file. Your final message is the same words.
+
+Their second turn is the later-turn text with one change: "Read <record path>, whole, this once".
+After that they are a seat like any other.
+
+**A round.** Give a turn to each seat that owes one, a new reader first and the rest in roster
+order, waiting for each to finish before the next starts. Then write the gathering. Go round again
+while any seat owes a turn.
+
+**The end.** The meeting has ended when the last round is every seat saying "Nothing to add." to the
+text as it stands, the newest seat included, apart from any seat the chair went on without.
+
+## After the meeting
+
+Finish `spec-preflight`: `rigger critique` on the settled text. Table every line it prints in the
+same record, as printed, and give the seats a round. They say which lines are pedantic. A line that
+is not goes on like any other point, and the text changes only by a settlement. A pedantic line,
+and a line the meeting settles by leaving the text as it stands, is closed with the recorded
+decision `spec-preflight` Step 4 gives, naming its id and what was settled, and the text does not
+change for it.
+
+## Tells
+
+| You notice | Do |
+|---|---|
+| Two readings in a row each found a case the text never named | The text is a list of cases. Table it: which sentence is the promise, and what are its only exceptions? |
+| You are about to write into the text an answer no seat gave | Table it as a question |
+| You are about to tell one seat something the others have not read | Put it in the record |
+| A seat answers only the chair, round after round | Ask it who it is answering |
+| Each new reader finds less, and narrower | Ask the seats whether what is left is pedantry |
+
+## Anti-move
+
+Do not answer a critic's findings in the text and run the critic again. That is the loop this skill
+replaces: it reads as progress and each pass finds a new case.
 "#;
 
 /// The planning field guide's body, committed as-is at
@@ -876,7 +1052,7 @@ this guide as a procedure.
 pub enum DocBody {
     /// Rendered from the docs context.
     Rendered(fn(&DocsContext) -> String),
-    /// Committed as-is (`spec-preflight`, the planning field guide).
+    /// Committed as-is (`spec-preflight`, `spec-meeting`, the planning field guide).
     Static(&'static str),
 }
 
@@ -1190,9 +1366,10 @@ fn render_resume_a_run_skill(_ctx: &DocsContext) -> String {
              UNCHANGED. It is a one-shot new-run boundary, never the default way to continue \
              interrupted work.\n",
             "A run its plan-critique gate stopped on a spec defect (its halt opens `amend the \
-             spec and relaunch`) is never adopted by a command naming its spec: amend the spec, \
-             critique it with `rigger critique <spec>`, then relaunch on it, which begins a new \
-             run with no `--fresh`.\n",
+             spec and relaunch`) is never adopted by a command naming its spec: take the \
+             defect to the spec's meeting (the `spec-meeting` skill), amend the spec to what it \
+             settles, critique it with `rigger critique <spec>`, then relaunch on it, which \
+             begins a new run with no `--fresh`.\n",
             "A run that is HELD, not dead, launches nothing until the hold ends, and its driver \
              decides what ends it. A `rigger run` driver stays alive through the hold, and a \
              passing probe ends an outage hold by itself, save a `model_not_found` hold, which \
@@ -1520,7 +1697,7 @@ pub const OPERATOR_BINARY_PROHIBITION: &str = "\n## Operator binary boundary\n\n
 /// One skill this binary owns end-to-end (spec 68, criterion 1: the skill registry): a
 /// name and its [`DocBody`] (before the operator-binary prohibition is stamped on), rendered
 /// from the code-derived [`DocsContext`]. An entry whose content carries no drift-prone facts
-/// (`spec-preflight`) is a static body that ignores `ctx`.
+/// (`spec-preflight`, `spec-meeting`) is a static body that ignores `ctx`.
 ///
 /// [`skill_registry`] is the ONE enumeration every surface walks - `rigger docs` (renders
 /// each entry to its committed source), `rigger setup` (installs each entry, overlay
@@ -1545,9 +1722,10 @@ impl SkillEntry {
 
 /// The skill registry (spec 68, criterion 1): `using-rigger` (the driving discipline),
 /// `planning-a-spec` (the authoring discipline), the four-member per-operation family
-/// (spec 68, criterion 2), the three watch-discipline skills (spec 69, criterion 1) and
-/// `spec-preflight` (spec 112, criterion 4) - one skill per operation, joining this same list
-/// by appending entries, never by adding a second, independently-walked enumeration.
+/// (spec 68, criterion 2), the three watch-discipline skills (spec 69, criterion 1),
+/// `spec-preflight` (spec 112, criterion 4) and `spec-meeting` (spec 205) - one skill per
+/// operation, joining this same list by appending entries, never by adding a second,
+/// independently-walked enumeration.
 pub fn skill_registry() -> Vec<SkillEntry> {
     vec![
         SkillEntry {
@@ -1589,6 +1767,10 @@ pub fn skill_registry() -> Vec<SkillEntry> {
         SkillEntry {
             name: "spec-preflight",
             body: DocBody::Static(SPEC_PREFLIGHT_BODY),
+        },
+        SkillEntry {
+            name: "spec-meeting",
+            body: DocBody::Static(SPEC_MEETING_BODY),
         },
     ]
 }
@@ -2181,17 +2363,17 @@ mod tests {
         );
         for step in [
             "**1. Ground the Goal in evidence.**",
-            "**7. Preflight, then launch.**",
+            "**7. Preflight, the meeting, then launch.**",
         ] {
             assert!(out.contains(step), "recipe must carry {step:?}");
         }
     }
 
     /// Spec 68, criterion 2 (extended by spec 69, criterion 1 with the three watch-discipline
-    /// skills, and by spec 112, criterion 4 with `spec-preflight`): the four-member
-    /// per-operation family, the three watch skills AND the preflight skill are IN the
-    /// registry, each name present exactly once, alongside (not instead of) `using-rigger`
-    /// and `planning-a-spec`.
+    /// skills, by spec 112, criterion 4 with `spec-preflight` and by spec 205 with
+    /// `spec-meeting`): the four-member per-operation family, the three watch skills, the
+    /// preflight skill AND the meeting skill are IN the registry, each name present exactly
+    /// once, alongside (not instead of) `using-rigger` and `planning-a-spec`.
     #[test]
     fn registry_names_all_four_per_operation_skills_exactly_once_each() {
         let names: Vec<&str> = skill_registry().iter().map(|e| e.name).collect();
@@ -2206,6 +2388,7 @@ mod tests {
             "rigger-restore-the-dash",
             "rigger-diagnose-churn",
             "spec-preflight",
+            "spec-meeting",
         ] {
             assert_eq!(
                 names.iter().filter(|n| **n == expected).count(),
@@ -2215,8 +2398,8 @@ mod tests {
         }
         assert_eq!(
             names.len(),
-            10,
-            "the registry must have exactly 10 entries; got {names:?}"
+            11,
+            "the registry must have exactly 11 entries; got {names:?}"
         );
     }
 
@@ -2344,10 +2527,11 @@ mod tests {
         }
     }
 
-    /// Spec 112 (*Relaunch*): the skills route a run stopped on a spec defect through critique,
-    /// then relaunch - `rigger-resume-a-run` says such a run is never adopted by a command naming
-    /// its spec and keeps `--fresh` for a wedged run on an unchanged spec, and the preflight's
-    /// amend step names the critique before the relaunch.
+    /// Spec 112 (*Relaunch*) and spec 205: the skills route a run stopped on a spec defect through
+    /// the spec's meeting and critique, then relaunch - `rigger-resume-a-run` says such a run is
+    /// never adopted by a command naming its spec and keeps `--fresh` for a wedged run on an
+    /// unchanged spec, and the preflight's amend step takes the defect to the meeting and names the
+    /// critique before the relaunch.
     #[test]
     fn the_skills_route_a_run_stopped_on_a_spec_defect_through_critique_then_relaunch() {
         let ctx = sentinel_ctx();
@@ -2355,9 +2539,10 @@ mod tests {
             (
                 "rigger-resume-a-run",
                 "A run its plan-critique gate stopped on a spec defect (its halt opens `amend the \
-                 spec and relaunch`) is never adopted by a command naming its spec: amend the \
-                 spec, critique it with `rigger critique <spec>`, then relaunch on it, which \
-                 begins a new run with no `--fresh`.",
+                 spec and relaunch`) is never adopted by a command naming its spec: take the \
+                 defect to the spec's meeting (the `spec-meeting` skill), amend the spec to what \
+                 it settles, critique it with `rigger critique <spec>`, then relaunch on it, \
+                 which begins a new run with no `--fresh`.",
             ),
             (
                 "rigger-resume-a-run",
@@ -2366,9 +2551,10 @@ mod tests {
             ),
             (
                 "spec-preflight",
-                "1. Amend Design and Global constraints only; a criterion edit orphans the live \
-                 run, and a plan-critique stop is closed by critiquing the amended spec (`rigger \
-                 critique <spec>`), then relaunching on it, which begins a new run.",
+                "1. Take the defect to the spec's meeting (the `spec-meeting` skill) and amend \
+                 Design and Global constraints only, to what it settles; a criterion edit orphans \
+                 the live run, and a plan-critique stop is closed by critiquing the amended spec \
+                 (`rigger critique <spec>`), then relaunching on it, which begins a new run.",
             ),
         ] {
             let wanted = crate::wave::normalize_ws(wanted);
@@ -2844,7 +3030,7 @@ mod tests {
             "\n## Step 1: landing-order simulation\n",
             "\n## Step 2: per-criterion corner walk\n",
             "\n## Step 3: the adversary pass\n",
-            "\n## Step 4: resolve, record, re-run\n",
+            "\n## Step 4: table, settle, record\n",
             "\n## Mid-run amendment\n",
         ] {
             let at = body[from..]
@@ -2994,22 +3180,24 @@ mod tests {
         }
     }
 
-    /// Spec 112, criterion 4: `planning-a-spec`'s step 7 names the `spec-preflight` skill and,
-    /// under a workflow with a critic, `rigger critique <spec>` before launch.
+    /// Spec 112, criterion 4, and spec 205: `planning-a-spec`'s step 7 walks `spec-preflight`,
+    /// holds the spec's meeting with `spec-meeting`, then finishes the preflight with, under a
+    /// workflow with a critic, `rigger critique <spec>` on the settled text before launch.
     #[test]
-    fn planning_a_spec_step_7_runs_spec_preflight_and_the_critique_before_launch() {
+    fn planning_a_spec_step_7_runs_preflight_the_meeting_and_the_critique_before_launch() {
         let skill = skill_body("planning-a-spec", &sentinel_ctx());
         let step = section(
             &skill,
-            "**7. Preflight, then launch.**",
+            "**7. Preflight, the meeting, then launch.**",
             "## Amending mid-run",
         );
         assert!(
             crate::wave::normalize_ws(step).contains(
-                "Run the `spec-preflight` skill and, under a workflow with a critic, `rigger \
-                 critique <spec>` before launch."
+                "Walk `spec-preflight` Steps 1 and 2, hold the spec's meeting with the \
+                 `spec-meeting` skill, then finish `spec-preflight`: under a workflow with a \
+                 critic, `rigger critique <spec>` on the settled text before launch."
             ),
-            "step 7 must name spec-preflight and the critique before launch; got:\n{step}"
+            "step 7 must order preflight, the meeting and the critique before launch; got:\n{step}"
         );
     }
 

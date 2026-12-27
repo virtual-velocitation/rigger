@@ -6082,8 +6082,8 @@ mod tests {
     /// Spec 120's THE REVIEWER PROMPT CARRIES ONLY THE CONTRACT, with the review rule: the
     /// working-discipline body, read through the shipped-text helper, holds the sentence sending a
     /// reviewer to the REVIEW PACKET, the three review sentences the reviewer discipline no longer
-    /// carries and the six sentences of the review rule, the two the run notes no longer carry
-    /// among them, in order, as the whole of its `## When you review` section, which sits after
+    /// carries, the rule that drops a pedantic point and the six sentences of the review rule, the
+    /// two the run notes no longer carry among them, in order, as the whole of its `## When you review` section, which sits after
     /// the hand-over section and before the fan-out one, and the fan-out section's `verify`
     /// bullet no longer restates the battery rule.
     #[test]
