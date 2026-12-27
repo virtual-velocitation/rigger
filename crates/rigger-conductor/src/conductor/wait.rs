@@ -102,7 +102,8 @@ pub(super) fn handed_back(unit: &str, kept: &[ledger::Kept]) -> Value {
 /// How a piece stood as it began to wait (spec 202).
 #[derive(Default)]
 pub(super) struct Stood {
-    /// Whether review had approved its work.
+    /// Whether review had approved its work, as its latest verdict says, and nothing proved it
+    /// wrong since.
     pub(super) approved: bool,
     /// What it had still to repair.
     pub(super) left: PriorFailure,
@@ -147,6 +148,7 @@ pub(super) fn stood(run: &[Event], unit: &str) -> Result<Option<Stood>, Error> {
                 stood.left = PriorFailure::logged(&state.units[unit]);
                 stood.left.contradiction =
                     (event.meta.get(META_CONTRADICTION).cloned()).unwrap_or_default();
+                stood.approved &= stood.left.contradiction.is_empty();
                 stood.kept = state.units[unit].keeps.last().cloned();
                 on_merged = state.units[unit].cause == CAUSE_INTEGRATE_CONFLICT;
                 conflict.clear();
@@ -172,12 +174,7 @@ pub(super) fn stood(run: &[Event], unit: &str) -> Result<Option<Stood>, Error> {
                     }
                     // The checks an approve leads to start on one alone, and a review that renders
                     // no verdict records no other sign of it.
-                    "reviewed" | STATUS_DOOR_CHECKS_START => {
-                        stood.approved = true;
-                        stood.left.review_reason.clear();
-                        stood.left.required.clear();
-                        stood.left.contradiction.clear();
-                    }
+                    "reviewed" | STATUS_DOOR_CHECKS_START => stood.judge(true),
                     STATUS_INTEGRATE_MERGE_OUTCOME => {
                         let paths = mark["evidence"]["paths"].as_str();
                         conflict = paths.unwrap_or_default().to_string();
@@ -193,9 +190,14 @@ pub(super) fn stood(run: &[Event], unit: &str) -> Result<Option<Stood>, Error> {
                 }
             }
             spawn::TYPE_SPAWN_RESULT => {
-                let id = event.decode::<Value>().unwrap_or_default()["id"].clone();
-                let id = id.as_str().unwrap_or_default();
-                worked_on |= spawn::unit_of(id) == Some(unit) && spawn::resolves_conflict(id);
+                let result = event.decode::<spawn::SpawnResult>();
+                let Some(result) = result.filter(|of| spawn::unit_of(&of.id) == Some(unit)) else {
+                    continue;
+                };
+                worked_on |= spawn::resolves_conflict(&result.id);
+                if result.is_adjudicator() {
+                    stood.judge(verdict_approves(&result.output));
+                }
             }
             _ => {}
         }
@@ -236,6 +238,18 @@ fn waited_block(questions: &str, stood: &Stood, says_left: bool) -> String {
         }
     };
     fill(WAITED, &[("questions", questions)]) + approved + &left + "\n"
+}
+
+impl Stood {
+    /// Take in a review's verdict on the work: an approve leaves nothing a review found to repair.
+    fn judge(&mut self, approves: bool) {
+        self.approved = approves;
+        if approves {
+            self.left.review_reason.clear();
+            self.left.required.clear();
+            self.left.contradiction.clear();
+        }
+    }
 }
 
 impl RunCtx<'_> {
