@@ -52,7 +52,7 @@ use rigger_domain::review::{path_is_high_risk, TIER_FULL, TIER_LIGHT};
 use rigger_domain::wave::{
     baseline_units, coverage_gap, criterion_remainder, criterion_stable_id, critique_gate_name,
     fan_out_lenses, first_stage_named, inherited_shape, is_check_in, is_fan_out,
-    is_fan_out_template, is_producer, planning_stages, wave_ready,
+    is_fan_out_template, is_producer, planning_stages, units_needed, wave_ready,
 };
 pub use rigger_domain::wave::{blast_radius_conflicts, normalize_ws, ungated_fan_out_templates};
 // The agent-host interface, moved inward to `rigger-domain` (workspace split) so the driver adapters

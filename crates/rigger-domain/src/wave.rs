@@ -1,7 +1,7 @@
 //! The wave logic: which stages a wave may run, the fan-out shape predicates, the
 //! deterministic decomposition baseline and the coverage gate over the stage graph.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::blocker::{stage_max_retries, RetriesSource};
 use crate::config::{ReviewStep, Stage, Workflow};
@@ -533,6 +533,30 @@ fn need_satisfied(
         }),
         None => integrated.contains(need),
     }
+}
+
+/// The units each stage of `stages` needs landed before it starts, for each that needs any, in name
+/// order: a need that names `template`, the fan-out template the run expanded and took out of
+/// `stages`, is every stage that serves a criterion now, as [`need_satisfied`] reads it, and any
+/// other is the unit it names.
+pub fn units_needed(
+    stages: &BTreeMap<String, Stage>,
+    template: Option<&str>,
+) -> BTreeMap<String, Vec<String>> {
+    let needed = |need: &String| -> Vec<String> {
+        if template != Some(need) || stages.contains_key(need) {
+            return vec![need.clone()];
+        }
+        let serving = (stages.iter()).filter(|(_, st)| !st.criterion_id.is_empty());
+        serving.map(|(name, _)| name.clone()).collect()
+    };
+    (stages.iter())
+        .map(|(name, st)| {
+            let units: BTreeSet<String> = st.needs.iter().flat_map(needed).collect();
+            (name.clone(), units.into_iter().collect::<Vec<_>>())
+        })
+        .filter(|(_, units)| !units.is_empty())
+        .collect()
 }
 
 /// `fanout_criteria` maps a fan-out implement TEMPLATE's name to the stable criterion

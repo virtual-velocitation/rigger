@@ -871,8 +871,9 @@ struct UnitIntegrated {
     commit: String,
 }
 /// The body of a [`TYPE_DAG_RECORDED`] event: every unit id the conductor's DAG holds, sorted
-/// ascending, and those of them that plan ([`crate::wave::planning_stages`]), absent when none
-/// does. The one shape the conductor writes and every fold reads.
+/// ascending, those of them that plan ([`crate::wave::planning_stages`]), absent when none
+/// does, and what each needs landed first ([`crate::wave::units_needed`]), absent when none needs
+/// any. The one shape the conductor writes and every fold reads.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DagRecorded {
     pub units: Vec<String>,
@@ -884,7 +885,8 @@ pub struct DagRecorded {
 }
 
 impl DagRecorded {
-    /// The record naming `units`, in ascending order, `planning` those of them that plan.
+    /// The record naming `units`, in ascending order, `planning` those of them that plan, and none
+    /// that needs another.
     pub fn of<'a>(units: impl IntoIterator<Item = &'a String>, planning: Vec<String>) -> Self {
         let set: BTreeSet<&String> = units.into_iter().collect();
         DagRecorded {
@@ -1028,6 +1030,7 @@ impl RunState {
                 let p: DagRecorded = serde_json::from_slice(&e.data)?;
                 self.owed = p.units.into_iter().collect();
                 self.planning = p.planning.into_iter().collect();
+                self.needs = p.needs;
             }
             _ => {}
         }

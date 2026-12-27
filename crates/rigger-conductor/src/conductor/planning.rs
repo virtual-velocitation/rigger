@@ -980,14 +980,19 @@ impl RunCtx<'_> {
         // THE DAG IS RECORDED: this is the one place the DAG's membership
         // changes once the run built it (the template's removal and the baselines come before the
         // first call; the supersede removal and every added proposal happen above), so the units
-        // it now holds, and those of them that plan ([`planning_stages`]), are recorded here
+        // it now holds, those of them that plan ([`planning_stages`]) and what each needs landed
+        // first ([`units_needed`]), are recorded here
         // whenever they differ from the latest record in the slice read at the start. Every key of `stages` is a stage the conductor starts as a unit, so
         // the record is what the run owes ([`ledger::RunState::owed`]). Comparing with the log
         // keeps a repeated harvest, a replay and a resume over an unchanged DAG from appending,
         // and lets a process that died before the emit leave its record to the next one's
         // catch-up harvest; an empty DAG equals the empty record no record means.
         let recorded = ledger::recorded_dag(&events).map_err(|e| Error(e.to_string()))?;
-        let held = ledger::DagRecorded::of(stages.keys(), planning_stages(stages));
+        let template = first_stage_named(&self.cfg.workflow.stages, is_fan_out_template);
+        let held = ledger::DagRecorded {
+            needs: units_needed(stages, template.as_deref()),
+            ..ledger::DagRecorded::of(stages.keys(), planning_stages(stages))
+        };
         if held != recorded {
             let body = serde_json::to_value(held).map_err(|e| Error(e.to_string()))?;
             self.emit(ledger::TYPE_DAG_RECORDED, body)?;
