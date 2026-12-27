@@ -746,9 +746,9 @@ pub const TYPE_BUDGET_EXHAUSTED: &str = "BudgetExhausted";
 /// `done` so the run never reports finished with a red phase-boundary gate.
 pub const TYPE_DEFERRED_GATE_FAILED: &str = "DeferredGateFailed";
 /// The conductor's DagRecorded event: the units the conductor's DAG
-/// holds, recorded before the run's first unit starts and again whenever that set changes (a plan, a
-/// re-plan, a split, a unit added mid-run). Body: [`DagRecorded`]. Folded into [`RunState::planning`]
-/// and [`RunState::owed`], so a run is done only when every unit it owes has landed, never merely every unit it started.
+/// holds, recorded before the run's first unit starts and again whenever that set, or what a unit of
+/// it needs landed first, changes (a plan, a re-plan, a split, a unit added mid-run). Body:
+/// [`DagRecorded`]. Folded into [`RunState::planning`], [`RunState::needs`] and [`RunState::owed`], so a run is done only when every unit it owes has landed, never merely every unit it started.
 pub const TYPE_DAG_RECORDED: &str = "DagRecorded";
 /// The conductor's ManualReview event (the conductor re-exports this as
 /// `conductor::TYPE_MANUAL_REVIEW`, the single source of the string): a Manual-autonomy
