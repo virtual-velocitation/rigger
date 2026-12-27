@@ -1410,48 +1410,79 @@ mod tests {
         assert_eq!(unstamped.units["u"].max_retries, 0);
     }
 
-    /// A UNIT'S KEEPS ACCUMULATE: each `UnitFailed`'s kept trees fold onto the unit after the
-    /// ones before, a repeat once, and a later failure never clears them; a record that predates
-    /// the field folds none.
+    /// A UNIT'S KEEPS ACCUMULATE: each `UnitFailed`'s kept trees, then its `UnitEscalated`'s, fold
+    /// onto the unit after the ones before, a repeat once, and a later record never clears them; a
+    /// record that predates the field folds none.
     #[test]
-    fn a_unit_failed_kept_trees_accumulate_on_the_unit() {
+    fn a_units_kept_trees_accumulate_on_the_unit() {
         const ONE: &str = r#"{"reference":"rigger/kept/u","commit":"aaa"}"#;
         const TWO: &str = r#"{"reference":"rigger/kept/u","commit":"bbb"}"#;
         let kept = |commit: &str| Kept {
             reference: "rigger/kept/u".to_string(),
             commit: commit.to_string(),
         };
-        // Each row: the `kept` field of each `UnitFailed` in turn (`None` leaves it out), and the
-        // keeps folded.
-        type Row = (&'static str, &'static [Option<&'static str>], Vec<Kept>);
-        let cases: [Row; 5] = [
-            ("a keep recorded", &[Some(ONE)], vec![kept("aaa")]),
+        // Each row: the `kept` field of each `UnitFailed` in turn, then of the `UnitEscalated`
+        // after them (`None` leaves it out), and the keeps folded.
+        type Row = (
+            &'static str,
+            &'static [Option<&'static str>],
+            Option<&'static str>,
+            Vec<Kept>,
+        );
+        let cases: [Row; 8] = [
+            ("a keep recorded", &[Some(ONE)], None, vec![kept("aaa")]),
+            (
+                "a keep the escalation records",
+                &[None],
+                Some(ONE),
+                vec![kept("aaa")],
+            ),
+            (
+                "a keep the escalation records after a failure's",
+                &[Some(ONE)],
+                Some(TWO),
+                vec![kept("aaa"), kept("bbb")],
+            ),
+            (
+                "a keep the escalation repeats",
+                &[Some(ONE)],
+                Some(ONE),
+                vec![kept("aaa")],
+            ),
             (
                 "a later keep after it",
                 &[Some(ONE), Some(TWO)],
+                None,
                 vec![kept("aaa"), kept("bbb")],
             ),
             (
                 "a later failure keeping nothing",
                 &[Some(ONE), Some(""), None],
+                None,
                 vec![kept("aaa")],
             ),
-            ("a repeat", &[Some(ONE), Some(ONE)], vec![kept("aaa")]),
-            ("a record that predates the field", &[None], vec![]),
+            ("a repeat", &[Some(ONE), Some(ONE)], None, vec![kept("aaa")]),
+            ("a record that predates the field", &[None], None, vec![]),
         ];
-        for (row, failures, keeps) in cases {
+        for (row, failures, escalated, keeps) in cases {
+            let field = |kept: &Option<&str>| {
+                kept.map(|k| format!(r#","kept":[{k}]"#))
+                    .unwrap_or_default()
+            };
+            let escalated = ev(
+                TYPE_UNIT_ESCALATED,
+                &format!(r#"{{"id":"u"{}}}"#, field(&escalated)),
+            );
             let events: Vec<_> = failures
                 .iter()
                 .enumerate()
                 .map(|(n, kept)| {
-                    let kept = kept
-                        .map(|k| format!(r#","kept":[{k}]"#))
-                        .unwrap_or_default();
                     ev(
                         TYPE_UNIT_FAILED,
-                        &format!(r#"{{"id":"u","attempts":{}{kept}}}"#, n + 1),
+                        &format!(r#"{{"id":"u","attempts":{}{}}}"#, n + 1, field(kept)),
                     )
                 })
+                .chain([escalated])
                 .collect();
             assert_eq!(project(&events).unwrap().units["u"].keeps, keeps, "{row}");
         }
