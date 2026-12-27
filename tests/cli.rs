@@ -8377,13 +8377,14 @@ fn a_claim_the_final_verdict_turns_down_holds_nothing_and_its_piece_lands() {
 /// on its last, then once what is under way finishes nothing more is started on it and nothing
 /// lands, its work stays on its branch, the run's end and `rigger status` read it as handed back for
 /// its question with the questions left and never as out of attempts, the claim charges no
-/// attempt, resuming it by hand is refused naming the questions left and grants nothing, and a
-/// second start takes up the same run, starts nothing and leaves it waiting.
+/// attempt, resuming it by hand is refused naming the questions left and grants nothing, a
+/// second start takes up the same run, starts nothing and leaves it waiting, and once q-x is
+/// answered resuming it by hand is still refused, naming none left, and grants nothing.
 #[cfg(unix)]
 #[test]
 fn a_piece_a_question_holds_is_handed_back_for_it_and_waits_with_its_work_kept() {
-    use common::cli::{run_payloads, run_rigger};
-    use common::fixtures::{a_harm, claiming, QUESTION_ID};
+    use common::cli::{emit_decision, run_payloads, run_rigger};
+    use common::fixtures::{a_harm, answering, claiming, ANSWER_ID, QUESTION_ID};
     use rigger::contextgraph::TYPE_LESSON_LEARNED;
     use rigger::ledger::{TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
     let claim = [claiming("c-up", QUESTION_ID, a_harm())];
@@ -8492,24 +8493,26 @@ fn a_piece_a_question_holds_is_handed_back_for_it_and_waits_with_its_work_kept()
             "{case}: {status}"
         );
 
-        let (out, err, ok) = run_rigger(root, &["resume-unit", "solo"]);
-        assert_eq!(
-            (ok, err.lines().last()),
-            (
-                false,
-                Some(
-                    "rigger: resume-unit: unit \"solo\" is handed back for question q-x (left: \
-                     q-x) - a piece is not resumed by hand while a question it waits on is left, \
-                     so nothing was granted"
-                )
-            ),
-            "{case}: {out}"
-        );
-        assert_eq!(
-            run_payloads(root, rigger::ledger::TYPE_UNIT_RESUMED),
-            Vec::<serde_json::Value>::new(),
-            "{case}: the refusal grants nothing"
-        );
+        // Resuming it by hand `when` is refused, naming the questions `left`, and grants nothing.
+        let refused = |left: &str, when: &str| {
+            let (out, err, ok) = run_rigger(root, &["resume-unit", "solo"]);
+            let refusal = format!(
+                "rigger: resume-unit: unit \"solo\" is handed back for question q-x (left: \
+                 {left}) - a piece handed back for a question is not resumed by hand, so nothing \
+                 was granted"
+            );
+            assert_eq!(
+                (ok, err.lines().last()),
+                (false, Some(refusal.as_str())),
+                "{case}, {when}: {out}"
+            );
+            assert_eq!(
+                run_payloads(root, rigger::ledger::TYPE_UNIT_RESUMED),
+                Vec::<serde_json::Value>::new(),
+                "{case}, {when}: the refusal grants nothing"
+            );
+        };
+        refused("q-x", "its question open");
 
         let run_ids = || -> Vec<serde_json::Value> {
             let started = run_payloads(root, rigger::run::TYPE_RUN_STARTED);
@@ -8538,6 +8541,9 @@ fn a_piece_a_question_holds_is_handed_back_for_it_and_waits_with_its_work_kept()
             [waits.as_str(); 2],
             "{again}\n{status}"
         );
+
+        emit_decision(root, &answering(ANSWER_ID, QUESTION_ID, "go on"));
+        refused("none", "its question answered");
     }
 }
 
