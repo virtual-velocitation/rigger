@@ -17,7 +17,8 @@
 //! ([`read_log`]), the one read of every question asked about a spec ([`read_about`]), the one renderer of a question with its answers ([`line`]), whose texts
 //! are the registry's `questions::line` group, with its forms for a list ([`one_line`]) and for the
 //! list of what is owed ([`owed_line`]), and what an agent started on a spec is told of the
-//! questions asked about it ([`told`]). It reads no clock, and is pure and compiles in the `core`
+//! questions asked about it ([`told`]), and an adjudicator of the claims its verdict decides
+//! ([`to_decide`]). It reads no clock, and is pure and compiles in the `core`
 //! lane but for those that read a store or a spec's path, as [`crate::review`] does.
 
 use std::cell::OnceCell;
@@ -31,27 +32,29 @@ use crate::contextgraph::{superseded, TYPE_DECISION_MADE};
 use crate::eventstore::{age_at, utc, Event};
 #[cfg(any(feature = "store", not(feature = "core")))]
 use crate::eventstore::{Error as StoreError, EventStore};
-use crate::ledger::{RunState, Status, Unit};
+use crate::ledger::{RunState, Status, Unit, TYPE_UNIT_FAILED};
 use crate::prompt_surface::{
     debug_escaped, fill, ANSWER_LINE, ANSWER_PART_FORM, ANSWER_PART_ID, ANSWER_PART_QUESTION,
     ANSWER_REFUSED_HELD, ANSWER_REFUSED_LACKS, ANSWER_REFUSED_NO_QUESTION, ANSWER_REFUSED_RULES,
-    ANSWER_REFUSED_SPAWN, ANSWER_REPLACED, ANSWER_UNKNOWN_LINE, CLAIM_AWAITS_VERDICT,
-    CLAIM_CONTRADICTION, CLAIM_FORCES, CLAIM_HARM, CLAIM_HOLDS, CLAIM_HOLDS_NONE,
-    CLAIM_LACKS_CONTRADICTION, CLAIM_LACKS_GROUND, CLAIM_LACKS_HARM, CLAIM_LACKS_UNCLEAR,
-    CLAIM_LINE, CLAIM_NONE_ANSWERED, CLAIM_NONE_EARLIER_RUN, CLAIM_NONE_LANDED,
-    CLAIM_NONE_NOT_BUILDER, CLAIM_NONE_NO_GROUND, CLAIM_NONE_NO_PIECE, CLAIM_NONE_ON_NO_PIECE,
-    CLAIM_PIECE, CLAIM_READING, CLAIM_REFUSED_HELD, CLAIM_REFUSED_LACKS, CLAIM_REFUSED_NO_QUESTION,
-    CLAIM_REFUSED_RULES, CLAIM_TEXT, CLAIM_TOLD, CLAIM_UNCLEAR, CLAIM_UNREAD, QUESTIONS_ASKED,
-    QUESTIONS_ASKED_OPEN, QUESTIONS_ASKED_ROW, QUESTIONS_ASKED_STANDS, QUESTION_CHOICE,
-    QUESTION_LINE, QUESTION_NO_NAME, QUESTION_OWED_LINE, QUESTION_PIECE, QUESTION_REFUSED_ANSWERED,
-    QUESTION_REFUSED_HELD, QUESTION_REFUSED_LACKS, QUESTION_REFUSED_REPLACES,
-    QUESTION_REFUSED_RULES,
+    ANSWER_REFUSED_SPAWN, ANSWER_REPLACED, ANSWER_UNKNOWN_LINE, CLAIMS_TO_DECIDE,
+    CLAIMS_TO_DECIDE_ROW, CLAIM_AWAITS_VERDICT, CLAIM_CONTRADICTION, CLAIM_FORCES, CLAIM_HARM,
+    CLAIM_HOLDS, CLAIM_HOLDS_NONE, CLAIM_LACKS_CONTRADICTION, CLAIM_LACKS_GROUND, CLAIM_LACKS_HARM,
+    CLAIM_LACKS_UNCLEAR, CLAIM_LINE, CLAIM_NONE_ANSWERED, CLAIM_NONE_EARLIER_RUN,
+    CLAIM_NONE_LANDED, CLAIM_NONE_NOT_BUILDER, CLAIM_NONE_NO_GROUND, CLAIM_NONE_NO_PIECE,
+    CLAIM_NONE_ON_NO_PIECE, CLAIM_NONE_TURNED_DOWN, CLAIM_NOT_MENTIONED, CLAIM_PIECE,
+    CLAIM_READING, CLAIM_REFUSED_HELD, CLAIM_REFUSED_LACKS, CLAIM_REFUSED_NO_QUESTION,
+    CLAIM_REFUSED_RULES, CLAIM_TEXT, CLAIM_TOLD, CLAIM_UNCLEAR, CLAIM_UNREAD, CLAIM_UPHELD,
+    QUESTIONS_ASKED, QUESTIONS_ASKED_OPEN, QUESTIONS_ASKED_ROW, QUESTIONS_ASKED_STANDS,
+    QUESTION_CHOICE, QUESTION_LINE, QUESTION_NO_NAME, QUESTION_OWED_LINE, QUESTION_PIECE,
+    QUESTION_REFUSED_ANSWERED, QUESTION_REFUSED_HELD, QUESTION_REFUSED_LACKS,
+    QUESTION_REFUSED_REPLACES, QUESTION_REFUSED_RULES,
 };
 #[cfg(any(feature = "store", not(feature = "core")))]
 use crate::review::spec_name;
 use crate::run::{current_run, current_run_start, graph_node_id};
 use crate::spawn::{
-    attempt_of, decides_review, is_builder, recorded_request_lenient, spawn_role, unit_of,
+    attempt_of, decides_review, has_verdict_line, is_builder, latest_results_lenient,
+    recorded_lenient, recorded_request_lenient, respawns, spawn_role, unit_of, verdict_approves,
     SpawnEvent, SpawnResult, META_SPAWN, TYPE_SPAWN_RESULT,
 };
 
@@ -106,7 +109,8 @@ pub struct Answer {
 /// question's own when it is made beside it; who made it, read as who asked is; the piece it is
 /// for, whichever pieces its words are about: an agent's the one its spawn works on, whatever it
 /// names, and none for one that plans, the orchestrator's the one it names; the ground it shows, `None` for one that shows none;
-/// when it was made; and what it holds.
+/// when it was made; what it holds; and what the final verdict of its review said of it, `None`
+/// where none decided it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Claim {
     pub id: String,
@@ -115,6 +119,16 @@ pub struct Claim {
     pub ground: Option<Ground>,
     pub at: SystemTime,
     pub state: ClaimState,
+    pub judged: Option<Judged>,
+}
+
+/// WHAT A FINAL VERDICT SAID OF A CLAIM made in its review: one it turned down holds nothing, and
+/// one it upheld or did not mention holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Judged {
+    Upheld,
+    TurnedDown,
+    NotMentioned,
 }
 
 /// THE GROUNDS a claim holds a piece by, each with what it must show, taken as given and compared
@@ -167,6 +181,8 @@ pub enum Unheld {
     OnNoPiece,
     /// Its piece has landed.
     Landed,
+    /// The final verdict of the review it was made in turned it down ([`Judged::TurnedDown`]).
+    TurnedDown,
 }
 
 impl Asked {
@@ -270,44 +286,61 @@ impl<'a> CurrentRun<'a> {
             Some(spawn) => unit_of(spawn).filter(|unit| !self.plans(unit)),
             None => named.as_deref(),
         };
+        let id = said(payload, "id").unwrap_or_default();
         let ground = parse_ground(claim);
-        let state = match &ground {
-            _ if spawn.is_some() && piece.is_none() => ClaimState::HoldsNone(Unheld::OnNoPiece),
-            Err(lacks) => ClaimState::HoldsNone(Unheld::NoGround(lacks)),
-            Ok(_) if index < self.from => ClaimState::HoldsNone(Unheld::EarlierRun),
-            Ok(_) if answered => ClaimState::HoldsNone(Unheld::Answered),
-            Ok(ground) => self.state_of(ground, spawn, piece),
+        let none = |why| (ClaimState::HoldsNone(why), None);
+        let (state, judged) = match &ground {
+            _ if spawn.is_some() && piece.is_none() => none(Unheld::OnNoPiece),
+            Err(lacks) => none(Unheld::NoGround(lacks)),
+            Ok(_) if index < self.from => none(Unheld::EarlierRun),
+            Ok(_) if answered => none(Unheld::Answered),
+            Ok(ground) => self.state_of(ground, spawn, piece, (&id, index - self.from)),
         };
         Claim {
-            id: said(payload, "id").unwrap_or_default(),
+            id,
             by: by(event, payload),
             piece: piece.map(str::to_string),
             ground: ground.ok(),
             at: event.recorded_at,
             state,
+            judged,
         }
     }
 
-    /// What a claim this run made on an open question holds, given the ground it shows, the spawn
-    /// that made it, `None` for the orchestrator, and the piece it is for.
-    fn state_of(&self, ground: &Ground, spawn: Option<&str>, piece: Option<&str>) -> ClaimState {
+    /// What a claim this run made on an open question holds, and what the final verdict of its
+    /// review said of it, given the ground it shows, the spawn that made it, `None` for the
+    /// orchestrator, the piece it is for, and its id with the index of its record in
+    /// [`Self::events`].
+    fn state_of(
+        &self,
+        ground: &Ground,
+        spawn: Option<&str>,
+        piece: Option<&str>,
+        made: (&str, usize),
+    ) -> (ClaimState, Option<Judged>) {
         if matches!(ground, Ground::Unclear { .. }) && !spawn.is_some_and(is_builder) {
-            return ClaimState::HoldsNone(Unheld::NotBuilder);
+            return (ClaimState::HoldsNone(Unheld::NotBuilder), None);
         }
         let has = |piece: &&str| {
             let recorded = self.state().owed.contains(*piece) || self.unit(piece).is_some();
             spawn.is_some() || (recorded && !self.plans(piece))
         };
         let Some(piece) = piece.filter(has) else {
-            return ClaimState::HoldsNone(Unheld::NoPiece);
+            return (ClaimState::HoldsNone(Unheld::NoPiece), None);
         };
-        if (self.unit(piece)).is_some_and(|unit| unit.status == Status::Integrated) {
-            return ClaimState::HoldsNone(Unheld::Landed);
-        }
-        if spawn.is_some_and(|spawn| self.awaits_verdict(spawn, piece)) {
-            return ClaimState::AwaitsVerdict;
-        }
-        ClaimState::Holds
+        let landed = (self.unit(piece)).is_some_and(|unit| unit.status == Status::Integrated);
+        let review = spawn.map_or(Review::Over(None), |spawn| self.review(spawn, piece, made));
+        let state = match review {
+            Review::Over(Some(Judged::TurnedDown)) => ClaimState::HoldsNone(Unheld::TurnedDown),
+            _ if landed => ClaimState::HoldsNone(Unheld::Landed),
+            Review::Awaited => ClaimState::AwaitsVerdict,
+            Review::Over(_) => ClaimState::Holds,
+        };
+        let judged = match review {
+            Review::Over(judged) => judged,
+            Review::Awaited => None,
+        };
+        (state, judged)
     }
 
     /// Whether the run plans in the unit `unit`, which is then no piece.
@@ -320,25 +353,76 @@ impl<'a> CurrentRun<'a> {
         self.state().units.get(piece)
     }
 
-    /// Whether a final verdict is still to decide a claim by the spawn `spawn`, at work on `piece`:
-    /// its request says its review ends in one, no adjudicator has given one that decides that
-    /// review ([`decides_review`]), and its attempt has not failed, which ends the review with
-    /// none.
-    fn awaits_verdict(&self, spawn: &str, piece: &str) -> bool {
+    /// Where the review the spawn `spawn` is in, at work on `piece`, stands for the claim `made`,
+    /// its id and the index of its record: over at once where the spawn's request says no final
+    /// verdict ends it, over with what the FIRST final verdict that decides it ([`decides_review`])
+    /// said of the claim, and over with none when the spawn's attempt fails before any. A verdict
+    /// after which the review asks its adjudicator again ([`respawns`]) is none, and one that
+    /// blames infrastructure, whose review is run again, is the final one only when the attempt
+    /// then fails with no other. A result recorded again under its id replaces the one before it.
+    fn review(&self, spawn: &str, piece: &str, (id, made): (&str, usize)) -> Review {
         let follows = recorded_request_lenient(self.events, spawn)
             .is_some_and(|request| request.verdict_follows);
-        let failed = (self.unit(piece)).is_some_and(|unit| unit.attempts > attempt_of(spawn));
-        let gives_it = |result: SpawnResult| {
-            let verdict = (result.adjudication()).and_then(|adjudication| adjudication.verdict);
-            !result.is_error() && verdict.is_some() && decides_review(&result.id, spawn)
-        };
-        let results = self.events.iter().filter(|e| e.type_ == TYPE_SPAWN_RESULT);
-        follows
-            && !failed
-            && !results
-                .filter_map(|e| SpawnResult::from_event(e).ok())
-                .any(gives_it)
+        if !follows {
+            return Review::Over(None);
+        }
+        let latest = latest_results_lenient(self.events);
+        let mut set_aside = None;
+        for (at, event) in self.events.iter().enumerate() {
+            if fails_after(event, piece, attempt_of(spawn)) {
+                return Review::Over(set_aside);
+            }
+            if event.type_ != TYPE_SPAWN_RESULT {
+                continue;
+            }
+            let Some(result) = SpawnResult::from_event(event).ok().filter(|result| {
+                (latest.get(&result.id)).is_some_and(|last| std::ptr::eq(*last, event))
+                    && !result.is_error()
+                    && has_verdict_line(&result.output)
+                    && decides_review(&result.id, spawn)
+            }) else {
+                continue;
+            };
+            let asked_again = |request: &String| respawns(request, &result.id);
+            let Some(verdict) = (result.adjudication())
+                .filter(|_| !recorded_lenient(&self.events[at..]).keys().any(asked_again))
+            else {
+                continue;
+            };
+            let lists = |claims: &[String]| at > made && claims.iter().any(|claim| claim == id);
+            let judged = if lists(&verdict.claims_upheld) {
+                Judged::Upheld
+            } else if lists(&verdict.claims_turned_down) {
+                Judged::TurnedDown
+            } else {
+                Judged::NotMentioned
+            };
+            if verdict.is_infra_fault() && !verdict_approves(&result.output) {
+                set_aside = Some(judged);
+            } else {
+                return Review::Over(Some(judged));
+            }
+        }
+        Review::Awaited
     }
+}
+
+/// Where a review stands for a claim made in it: its final verdict still to come, or over, with
+/// what that verdict said of the claim, `None` when it ended in none.
+#[derive(Clone, Copy)]
+enum Review {
+    Awaited,
+    Over(Option<Judged>),
+}
+
+/// Whether `event` records the piece `piece` as failed past its attempt `attempt`, which ends that
+/// attempt's review.
+fn fails_after(event: &Event, piece: &str, attempt: u32) -> bool {
+    event.type_ == TYPE_UNIT_FAILED
+        && event.decode::<Value>().is_some_and(|failed| {
+            let attempts = failed["attempts"].as_u64().unwrap_or_default();
+            failed["id"] == piece && attempts > u64::from(attempt)
+        })
 }
 
 /// The questions `events` leave open, as [`asked`] folds them: each with no answer that stands
@@ -495,7 +579,7 @@ fn answer_line(answer: &Answer, stands: Option<&Answer>) -> String {
 }
 
 /// `claim` on its question's [`line`], through [`CLAIM_LINE`]: who made it, for which piece when it
-/// is for one, when, and [`claim_holds`].
+/// is for one, when, its [`claim_state`] and its ground ([`ground_shown`]).
 fn claim_line(claim: &Claim) -> String {
     let piece = (claim.piece.as_deref())
         .map_or_else(String::new, |piece| fill(CLAIM_PIECE, &[("piece", piece)]));
@@ -513,8 +597,20 @@ fn claim_line(claim: &Claim) -> String {
 }
 
 /// THE THREE THINGS a claim is said to do: hold its piece ([`CLAIM_HOLDS`]), hold none and why
-/// ([`CLAIM_HOLDS_NONE`]), or be not yet decided and what decides it ([`CLAIM_AWAITS_VERDICT`]).
+/// ([`CLAIM_HOLDS_NONE`]), or be not yet decided and what decides it ([`CLAIM_AWAITS_VERDICT`]);
+/// then, once a final verdict decided it, that it was upheld ([`CLAIM_UPHELD`]) or not mentioned
+/// ([`CLAIM_NOT_MENTIONED`]). One it turned down says so as why it holds none.
 fn claim_state(claim: &Claim) -> String {
+    let said = match claim.judged {
+        Some(Judged::Upheld) => CLAIM_UPHELD,
+        Some(Judged::NotMentioned) => CLAIM_NOT_MENTIONED,
+        Some(Judged::TurnedDown) | None => "",
+    };
+    claim_holds(claim) + said
+}
+
+/// What `claim` holds now, the first part of its [`claim_state`].
+fn claim_holds(claim: &Claim) -> String {
     let piece = [("piece", claim.piece.as_deref().unwrap_or_default())];
     let unheld = match claim.state {
         ClaimState::Holds => return fill(CLAIM_HOLDS, &piece),
@@ -529,6 +625,7 @@ fn claim_state(claim: &Claim) -> String {
         Unheld::NoPiece => CLAIM_NONE_NO_PIECE.to_string(),
         Unheld::OnNoPiece => CLAIM_NONE_ON_NO_PIECE.to_string(),
         Unheld::Landed => fill(CLAIM_NONE_LANDED, &piece),
+        Unheld::TurnedDown => CLAIM_NONE_TURNED_DOWN.to_string(),
     };
     fill(CLAIM_HOLDS_NONE, &[("why", &why)])
 }
@@ -618,6 +715,31 @@ pub fn told(asked: &[Asked]) -> String {
         )
     });
     QUESTIONS_ASKED.to_string() + &rows.collect::<String>()
+}
+
+/// What an adjudicator is told of the claims on `piece` its verdict decides, those of `asked` that
+/// wait for it ([`ClaimState::AwaitsVerdict`]), and how its verdict line decides each, through
+/// [`CLAIMS_TO_DECIDE`]: a [`CLAIMS_TO_DECIDE_ROW`] for each question with one, in the order they
+/// were asked, the claims' ids ahead of its [`one_line`]. Empty for none.
+pub fn to_decide(asked: &[Asked], piece: &str) -> String {
+    let waits = |claim: &&Claim| {
+        claim.state == ClaimState::AwaitsVerdict && claim.piece.as_deref() == Some(piece)
+    };
+    let rows: String = (asked.iter())
+        .filter_map(|question| {
+            let waiting = question.claims.iter().filter(waits);
+            let ids: Vec<String> = waiting.map(|claim| unbroken(&claim.id)).collect();
+            let slots = [
+                ("claims", &*ids.join(", ")),
+                ("question", &one_line(question)),
+            ];
+            (!ids.is_empty()).then(|| fill(CLAIMS_TO_DECIDE_ROW, &slots))
+        })
+        .collect();
+    if rows.is_empty() {
+        return rows;
+    }
+    fill(CLAIMS_TO_DECIDE, &[("piece", piece)]) + &rows
 }
 
 /// The line of an open question where what is owed is listed, through [`QUESTION_OWED_LINE`]: its

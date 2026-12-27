@@ -294,7 +294,8 @@ pub const ANSWER_UNKNOWN_LINE: &str =
 
 /// FRAMING: one claim on a question's line (spec 202): its id in `{id}`, who made it in `{by}`,
 /// [`CLAIM_PIECE`] or nothing in `{piece}`, when in `{at}`, what it holds in `{state}`, one of
-/// [`CLAIM_HOLDS`], [`CLAIM_HOLDS_NONE`] and [`CLAIM_AWAITS_VERDICT`], and the ground it shows in
+/// [`CLAIM_HOLDS`], [`CLAIM_HOLDS_NONE`] and [`CLAIM_AWAITS_VERDICT`], with [`CLAIM_UPHELD`] or
+/// [`CLAIM_NOT_MENTIONED`] after it once a final verdict left it holding, and the ground it shows in
 /// `{ground}`, one of [`CLAIM_CONTRADICTION`], [`CLAIM_FORCES`], [`CLAIM_HARM`] and
 /// [`CLAIM_UNCLEAR`], or nothing.
 pub const CLAIM_LINE: &str = "; {id} claimed{piece} by {by} at {at}: {state}{ground}";
@@ -340,6 +341,18 @@ pub const CLAIM_NONE_ON_NO_PIECE: &str =
 
 /// FRAMING: why a claim on a piece that has landed, in `{piece}`, holds none (spec 202).
 pub const CLAIM_NONE_LANDED: &str = "{piece} has landed";
+
+/// FRAMING: why a claim the final verdict of its review turned down holds none (spec 202).
+pub const CLAIM_NONE_TURNED_DOWN: &str = "the final verdict of the review turned the claim down";
+
+/// FRAMING: what follows what a claim holds once the final verdict of its review upheld it (spec
+/// 202).
+pub const CLAIM_UPHELD: &str = ", and the final verdict of the review upheld the claim";
+
+/// FRAMING: what follows what a claim holds once the final verdict of its review was given without
+/// a word of it (spec 202).
+pub const CLAIM_NOT_MENTIONED: &str =
+    ", and the final verdict of the review did not mention the claim";
 
 /// FRAMING: what a claim whose ground is none of the three lacks (spec 202).
 pub const CLAIM_LACKS_GROUND: &str =
@@ -420,6 +433,21 @@ pub const QUESTIONS_ASKED_STANDS: &str = "The answer that stands: \"{says}\".";
 /// FRAMING: the opening of a [`QUESTIONS_ASKED_ROW`] whose question no answer stands for (spec 201).
 pub const QUESTIONS_ASKED_OPEN: &str = "No answer stands.";
 
+/// CONTRACT: the lead-in to the claims a final verdict decides (spec 202), the piece they are for in
+/// `{piece}`, a [`CLAIMS_TO_DECIDE_ROW`] for each question after it: the lists of claim ids the
+/// verdict line carries, apart from the findings and the work, and what each does.
+pub const CLAIMS_TO_DECIDE: &str = "\n\nCLAIMS YOUR VERDICT DECIDES. Each question below carries \
+     a claim that {piece} must not land until the question is answered, the claim's id first. Say \
+     what you make of each on your verdict line, by id and apart from the findings: in \
+     \"claims_upheld\":[\"<claim id>\"] when what it shows is so, in \
+     \"claims_turned_down\":[\"<claim id>\"] when it is not. A claim you uphold holds {piece}, \
+     and so does one you leave out; one you turn down holds nothing. A claim has no part in \
+     whether you approve or reject the work: judge that as if nobody had claimed.\n";
+
+/// FRAMING: one question after [`CLAIMS_TO_DECIDE`]: the ids of its claims that the verdict decides
+/// in `{claims}`, and its [`QUESTION_LINE`], which holds what each claims, in `{question}`.
+pub const CLAIMS_TO_DECIDE_ROW: &str = "- {claims}: {question}\n";
+
 /// FRAMING: the signal `rigger watch` names a question open about its run's spec by (spec 201),
 /// which the watch skill names too.
 pub const QUESTION_OPEN_SIGNAL: &str = "open question";
@@ -439,7 +467,7 @@ pub const QUESTION_OPEN_RESPONSE: &str =
 /// refusals with the parts one of those names and four claim refusals, then a question's line and
 /// what fills it, its answers and its claims included, then what a claimant is told, then a
 /// question's line where what is owed is listed, then what an agent is told of the questions
-/// already asked about its spec.
+/// already asked about its spec, then what an adjudicator is told of the claims its verdict decides.
 pub fn prompt_groups() -> &'static [Group] {
     crate::prompt_groups![
         "instructions::compose" => [INSTRUCTIONS_HEADING],
@@ -500,6 +528,9 @@ pub fn prompt_groups() -> &'static [Group] {
             CLAIM_NONE_NO_PIECE,
             CLAIM_NONE_ON_NO_PIECE,
             CLAIM_NONE_LANDED,
+            CLAIM_NONE_TURNED_DOWN,
+            CLAIM_UPHELD,
+            CLAIM_NOT_MENTIONED,
             CLAIM_LACKS_GROUND,
             CLAIM_LACKS_CONTRADICTION,
             CLAIM_LACKS_HARM,
@@ -519,6 +550,7 @@ pub fn prompt_groups() -> &'static [Group] {
             QUESTIONS_ASKED_STANDS,
             QUESTIONS_ASKED_OPEN,
         ],
+        "questions::to_decide" => [CLAIMS_TO_DECIDE, CLAIMS_TO_DECIDE_ROW],
     ]
 }
 

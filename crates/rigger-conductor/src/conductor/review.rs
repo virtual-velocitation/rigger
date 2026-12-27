@@ -1,3 +1,5 @@
+use rigger_domain::questions;
+
 use super::*;
 
 /// The fault [`run_reviewer`](RunCtx::run_reviewer) says through [`Deps::log`] when the
@@ -1354,7 +1356,8 @@ impl RunCtx<'_> {
     /// [`reviewer_result_is_degenerate`](RunCtx::reviewer_result_is_degenerate)); `prompt`
     /// is the tier's already-grounded prompt. Every spawn's task, `prompt` or the
     /// `resume_task`, closes on the [`round_findings_block`] of the findings its round already
-    /// recorded: every one when `whole_round` is set (a unit's adjudicator), else the role's own. `reviews` is the routed review roster
+    /// recorded: every one when `whole_round` is set (a unit's adjudicator), else the role's own,
+    /// and an adjudicator's then on the claims its verdict decides ([`questions::to_decide`]). `reviews` is the routed review roster
     /// (spec 67, criterion 4) this spawn's `SpawnOpts` carries verbatim - empty for a lens,
     /// the tokens of every earlier step's spawns for an adversary or the adjudicator - always
     /// the CALLER's already-computed value, never re-derived here. So is `verdict_follows`, the
@@ -1374,8 +1377,8 @@ impl RunCtx<'_> {
         ordinal: u32,
         parallel: bool,
         output: ReviewerOutput,
-        // Whether this spawn's task lists every finding its round recorded (a unit's
-        // adjudicator) rather than the ones its own role recorded.
+        // Whether this spawn's task lists every finding its round recorded and the claims its
+        // verdict decides (a unit's adjudicator) rather than the findings its own role recorded.
         whole_round: bool,
         prompt: &str,
         // What a later review round sends this role's resumed session in place of `prompt`
@@ -1421,7 +1424,13 @@ impl RunCtx<'_> {
             let run = self.read_current_run()?;
             let found = round_findings(&run, &st.name, attempt);
             let unstamped = unstamped_round_authors(&run, &st.name, attempt);
-            let block = round_findings_block(&found, role, whole_round, reviews, &unstamped);
+            let mut block = round_findings_block(&found, role, whole_round, reviews, &unstamped);
+            if whole_round {
+                // The claims its verdict decides, read as afresh: an earlier run may have asked the
+                // question one is made on, so the read is the log's, not the run's.
+                let log = questions::read_log(self.deps.store, STREAM).map_err(infra_fault)?;
+                block.push_str(&questions::to_decide(&questions::asked(&log), &st.name));
+            }
             let held = found.iter().any(|f| f.role == role);
             // A later round's first spawn of this role continues the session the role's last
             // round ran as; a respawn within the round (a degenerate or verdict-less result)
@@ -1745,7 +1754,8 @@ impl RunCtx<'_> {
     /// so the lenses' and the adversary's ReviewFindings are already in the graph and
     /// its grounded prompt (via `graph_context`) surfaces the ones about its seed, and its
     /// task closes on every finding its round recorded, by id, whatever file each names
-    /// ([`round_findings_block`]). The reviewer produces no code to integrate. The returned output is the
+    /// ([`round_findings_block`]), then on the claims made in its review, which its verdict line
+    /// decides apart from the work ([`questions::to_decide`]). The reviewer produces no code to integrate. The returned output is the
     /// verdict reason: it is folded into the unit's `reviewed` evidence on approval
     /// (item 4) and into the next attempt's prompt on a reject (item 5). `roster` is the
     /// step's routed review roster (spec 67, criterion 4) - the CALLER's already-computed value

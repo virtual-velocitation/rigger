@@ -1,5 +1,6 @@
-//! The pure half of spawn requests: the deterministic spawn-id scheme, the role tokens, and the
-//! request/result/wave-item value types.
+//! The pure half of spawn requests: the deterministic spawn-id scheme, the role tokens, the
+//! request/result/wave-item value types, and the one reading of the verdict line an adjudicator's
+//! result ends with.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -516,8 +517,16 @@ pub fn decides_review(verdict: &str, reviewer: &str) -> bool {
     unit_of(verdict) == unit_of(reviewer) && round(verdict) >= round(reviewer)
 }
 
+/// Whether the review spawn `later` is a respawn of `earlier` within one review: a later retry of
+/// the same seat and attempt, in the same [`review_retry_window`].
+pub fn respawns(later: &str, earlier: &str) -> bool {
+    let round = |id| (unit_role_of(id), attempt_of(id), review_ordinal_of(id));
+    round(later) == round(earlier) && retry_of(later) > retry_of(earlier)
+}
+
 /// An adjudicator's DISPOSITION, parsed from its recorded verdict line (spec 11): the
-/// finding ids it UPHELD and the rejection `cause`. The single source both the
+/// finding ids it UPHELD and the rejection `cause`, and apart from those what it says of the claims
+/// made in its review (spec 202). The single source both the
 /// review-quality metric ([`crate::metrics`] finding-survival) and the context-graph
 /// finding-expiry ([`crate::contextgraph`], spec 25) read, so the two never diverge on
 /// what a review resolved.
@@ -552,6 +561,12 @@ pub struct Adjudication {
     /// object, read by [`RunAt::read_map`] with this role as the chooser). Empty when the line
     /// states none, or states nothing that reader keeps.
     pub run_at: RunAtMap,
+    /// The ids of the claims that a question holds the piece it upheld (its `claims_upheld`
+    /// array, spec 202), never among the findings of [`upheld`](Self::upheld).
+    pub claims_upheld: Vec<String>,
+    /// The ids of the claims it turned down (its `claims_turned_down` array). A claim in neither
+    /// list is one the verdict does not mention.
+    pub claims_turned_down: Vec<String>,
 }
 
 /// The adjudicator's reject `cause` blaming a gate, tool or harness failure rather than the
@@ -583,8 +598,8 @@ impl Adjudication {
             {
                 continue;
             }
-            // One string-array reader for both id lists, so `upheld` and `discarded` can
-            // never drift on how a verdict array is decoded.
+            // One string-array reader for every id list, so no two can drift on how a verdict
+            // array is decoded.
             let str_array = |key: &str| -> Vec<String> {
                 v.get(key)
                     .and_then(Value::as_array)
@@ -612,6 +627,8 @@ impl Adjudication {
                 verdict,
                 required,
                 run_at: RunAt::read_map(&v["run_at"], ROLE_ADJUDICATOR),
+                claims_upheld: str_array("claims_upheld"),
+                claims_turned_down: str_array("claims_turned_down"),
             });
         }
         None
@@ -635,6 +652,54 @@ impl Adjudication {
     fn has_cause(&self, cause: &str) -> bool {
         self.cause.as_deref() == Some(cause)
     }
+}
+
+/// An adjudicator's verdict gates the stage, FAIL-CLOSED: ONLY an explicit
+/// `{"verdict":"approve"}` (the verdict field, case-insensitively "approve", on a
+/// JSON line in the output) approves and lets integration proceed. Anything else -
+/// no JSON, no `verdict` field, prose, `reject`, or any unrecognized value - does
+/// NOT approve and routes the unit to remediation. A missing or unparseable verdict
+/// is treated as a non-approval, never a silent pass.
+///
+/// `pub(crate)` so the canary runner (spec 13, unit 5) judges its adjudicator's verdict
+/// through the SAME single fail-closed authority the live review path uses - the canary
+/// measures the real gate, not a second parallel verdict parser that could disagree.
+pub fn verdict_approves(output: &str) -> bool {
+    last_verdict(output).is_some_and(|v| v.eq_ignore_ascii_case(VERDICT_APPROVE))
+}
+
+/// The verdict value (case-insensitive) that APPROVES a unit on the result channel: the
+/// single literal [`verdict_approves`] recognizes. Exposed as a `pub const` so any facing
+/// surface that must name the verdict line - the generated `using-rigger` discipline (spec
+/// 20) - reads the SAME definition the gate reads, instead of hand-copying the word and
+/// letting it silently drift from the gate.
+pub const VERDICT_APPROVE: &str = "approve";
+
+/// The verdict value on the LAST JSON line of `output` that carries a top-level
+/// `verdict` string field, or `None` when `output` has NO parseable verdict line (no
+/// JSON, or JSON without a `verdict` string). This is the SINGLE place a verdict line is
+/// recognized on the result channel: [`verdict_approves`] reads its VALUE for the
+/// fail-closed approval, and the runtime verdict-channel-mismatch backstop (spec 18,
+/// unit 3, [`has_verdict_line`]) reads its PRESENCE to tell a gating spawn that DECIDED a
+/// verdict on the result channel (approve or reject) from one that returned none at all.
+pub(crate) fn last_verdict(output: &str) -> Option<String> {
+    for line in output.lines().rev() {
+        if let Ok(v) = serde_json::from_str::<Value>(line.trim()) {
+            if let Some(verdict) = v.get("verdict").and_then(|x| x.as_str()) {
+                return Some(verdict.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Whether `output` carries ANY parseable verdict line - a JSON line with a top-level
+/// `verdict` string field - regardless of its value (spec 18, unit 3). A gating spawn
+/// with one DECIDED (approve or reject) on the result channel the integration gate reads;
+/// a gating spawn with none returned NO verdict at all, the trigger the runtime
+/// verdict-channel-mismatch backstop pairs with an emit-only approve.
+pub fn has_verdict_line(output: &str) -> bool {
+    last_verdict(output).is_some()
 }
 
 /// A single spawn request: one agent to run, plus the deterministic id that names it
