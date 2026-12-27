@@ -473,6 +473,21 @@ pub const UNDER_WAY_STEP: &str = "the step it is at";
 /// 202): its id in `{claim}`, and what it holds, as its [`CLAIM_LINE`] says it, in `{state}`.
 pub const ANSWER_CLAIM: &str = "claim {claim}: {state}";
 
+/// FRAMING: what the hold of a run with nothing left but waiting asks for (spec 202): a
+/// [`WAITING_QUESTION`] for each question it takes the hold for in `{questions}`, and
+/// [`WAITING_OTHERS`] or nothing in `{others}`. It reads true once some of them are answered, since
+/// the hold stands as it was written.
+pub const WAITING_HOLD: &str =
+    "answer each question still open of {questions}, then run rigger release{others}";
+
+/// FRAMING: one question of a [`WAITING_HOLD`]: its id in `{question}` and the pieces it holds in
+/// `{pieces}`.
+pub const WAITING_QUESTION: &str = "{question} (holds {pieces})";
+
+/// FRAMING: the pieces of a run a [`WAITING_HOLD`] names that no question holds, each handed back
+/// for a reason of its own (spec 202), in `{pieces}`.
+pub const WAITING_OTHERS: &str = "; handed back for another reason: {pieces}";
+
 /// FRAMING: who asked, answered or claimed, for a record made at the terminal with no name (spec
 /// 201).
 pub const QUESTION_NO_NAME: &str = "no name given";
@@ -632,6 +647,7 @@ pub fn prompt_groups() -> &'static [Group] {
             ANSWER_WAITS_LAND,
             ANSWER_CLAIM,
         ],
+        "questions::left_to_answer" => [WAITING_HOLD, WAITING_QUESTION, WAITING_OTHERS],
         "questions::owed_line" => [QUESTION_OWED_LINE],
         "questions::told" => [
             QUESTIONS_ASKED,
@@ -742,6 +758,9 @@ mod tests {
         ("UNDER_WAY_LAST_CHECKS", "FRAMING"),
         ("UNDER_WAY_REVIEW", "FRAMING"),
         ("UNDER_WAY_STEP", "FRAMING"),
+        ("WAITING_HOLD", "FRAMING"),
+        ("WAITING_OTHERS", "FRAMING"),
+        ("WAITING_QUESTION", "FRAMING"),
     ];
 
     registry_test!(

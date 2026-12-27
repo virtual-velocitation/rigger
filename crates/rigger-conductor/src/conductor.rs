@@ -3480,7 +3480,8 @@ fn drive(
         ctx.check_coverage_or_flag(&stages, &deps.criteria)?;
 
         // The run goes round again when a piece was set going by an answer that came while it made
-        // the checks at its end (spec 202): it was still going then.
+        // the checks at its end (spec 202): it was still going then. With nothing left but waiting
+        // it holds itself, and ends.
         loop {
             // The wave loop runs only once the plan-critique gate released the fan-out (or the
             // workflow wires no gate, so it stayed released). A held gate leaves the frontier
@@ -3571,10 +3572,15 @@ fn drive(
             let converged =
                 !ctx.parked.load(Ordering::SeqCst) && !ctx.manual_review.load(Ordering::SeqCst);
             ctx.run_deferred_gates(&stages, converged)?;
-            if ctx
-                .set_going(&stages, &integrated, &mut terminal)?
-                .is_empty()
-            {
+            if !(ctx.set_going(&stages, &integrated, &mut terminal)?).is_empty() {
+                continue;
+            }
+            if converged {
+                ctx.hold_for_answers()?;
+            }
+            // Once more: an answer recorded before the hold landed is seen here and ends it, and one
+            // recorded after finds the run held on the log.
+            if (ctx.set_going(&stages, &integrated, &mut terminal)?).is_empty() {
                 break;
             }
         }

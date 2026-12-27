@@ -544,8 +544,9 @@ impl DispositionRow {
     }
 
     /// Whether a hold of this row is for the orchestrator first (spec 105): it holds, needs no
-    /// person and no probe ends it, so the orchestrator's fix and its `rigger release` do, and
-    /// the same fault again after a release goes to a person ([`FAULT_RECURRED`]).
+    /// person and no probe ends it, so what the orchestrator does and its `rigger release` do. The
+    /// same fault again after a release goes to a person ([`FAULT_RECURRED`]);
+    /// [`WAITING_FOR_ANSWERS`] is no fault, and stays the orchestrator's.
     pub fn for_orchestrator(&self) -> bool {
         self.disposition == Disposition::Hold && !self.needs_person && !self.probed
     }
@@ -570,6 +571,11 @@ pub const OPERATOR: &str = "operator";
 /// at its root and releases the run; [`FAULT_RECURRED`] and [`FAULT_ON_A_PERSONS_HOLD`] hold it
 /// for a person instead.
 pub const CONDUCTOR_FAULT: &str = "conductor-fault";
+
+/// The cause of the hold a run takes once nothing is left of it but waiting (spec 202). Its row
+/// holds it for the orchestrator and is never moved to a person, taken again after a release or
+/// not: nothing failed.
+pub const WAITING_FOR_ANSWERS: &str = "waiting-for-answers";
 
 /// A hold for the orchestrator ([`DispositionRow::for_orchestrator`]) held for a person instead:
 /// a hold its run released held it on the same fault, so the orchestrator's fix did not hold.
@@ -651,10 +657,11 @@ const fn holds(action: &'static str) -> DispositionRow {
 }
 
 /// The disposition table's row for a hold's `cause`: `api-unstable`'s, `operator`'s,
-/// `conductor-fault`'s, or the category's. The `operator` row needs a person, names no action and
-/// is never probed: no row can hold a per-hold reason, so `rigger hold`'s append puts its reason
-/// in the action over the row's. The `conductor-fault` row is held for the orchestrator, the fault
-/// its detail.
+/// `conductor-fault`'s, `waiting-for-answers`', or the category's. The `operator` row needs a
+/// person, names no action and is never probed: no row can hold a per-hold reason, so `rigger
+/// hold`'s append puts its reason in the action over the row's. The `conductor-fault` row is held
+/// for the orchestrator, the fault its detail; so is the `waiting-for-answers` row, which names no
+/// action either, the append putting the questions the run waits for in it.
 pub fn cause_row(cause: &str) -> DispositionRow {
     match cause {
         API_UNSTABLE => DispositionRow {
@@ -666,6 +673,7 @@ pub fn cause_row(cause: &str) -> DispositionRow {
             ..holds("")
         },
         CONDUCTOR_FAULT => CONDUCTOR_FAULT_ROW,
+        WAITING_FOR_ANSWERS => for_the_orchestrator(""),
         category => AgentFailure::from_category(category).row(),
     }
 }

@@ -5,7 +5,8 @@
 //! [`RunCtx::hand_back_group`]) instead of one being started. Its landing ([`RunCtx::land`]) goes
 //! on once started, as far as it can with no agent. Once each question that holds it has an answer,
 //! the run that is going gives it one more attempt ([`RunCtx::set_going`]), whose agents are told
-//! what it waited for and how it stood ([`RunCtx::waited`]).
+//! what it waited for and how it stood ([`RunCtx::waited`]). A run with nothing left but waiting
+//! holds itself ([`RunCtx::hold_for_answers`]), and ends that hold once a piece goes on.
 //! A review stage, which builds and lands nothing, asks before its review
 //! ([`RunCtx::starts_no_review`]) and before the checks its approve leads to.
 
@@ -345,11 +346,23 @@ impl RunCtx<'_> {
         Ok(!questions::holding(&questions::asked(&log), unit).is_empty())
     }
 
+    /// HOLD THE RUN FOR ITS QUESTIONS (spec 202), called once nothing in it can go on: where an open
+    /// question still holds a piece, the run holds itself for the orchestrator, naming what is left
+    /// to have answered ([`questions::left_to_answer`], [`crate::run_store::hold_for_answers`]).
+    /// Where none does, a run ends as it ends.
+    pub(super) fn hold_for_answers(&self) -> Result<(), Error> {
+        let log = crate::run::read::read_run(self.deps.store, STREAM).map_err(infra_fault)?;
+        questions::left_to_answer(&log).map_or(Ok(()), |left| {
+            crate::run_store::hold_for_answers(&self.deps.folding(), &left).map_err(infra_fault)
+        })
+    }
+
     /// SET THE ANSWERED PIECES GOING (spec 202): each stage of `stages` handed back for its
     /// questions, every one of which now has an answer that stands, enters its lifecycle again for
     /// one more attempt. It leaves `terminal`, so the frontier offers it as it offers any stage
     /// that is ready, and the mark it goes on by ([`ledger::STATUS_ANSWERED`]) records the attempt
-    /// it is given, which costs it nothing. Returns the stages set going.
+    /// it is given, which costs it nothing. The hold the run took for its questions, if one stands,
+    /// is ended first, so that what is set going may start. Returns the stages set going.
     ///
     /// That attempt is numbered past every one the piece is at or used, a group's lanes included,
     /// so nothing recorded of an earlier attempt answers for it. A group's lanes are numbered from it
@@ -376,6 +389,8 @@ impl RunCtx<'_> {
         if going.is_empty() {
             return Ok(going);
         }
+        let now = std::time::SystemTime::now();
+        crate::run_store::release_answers_hold(&self.deps.folding(), now).map_err(infra_fault)?;
         self.refold(&going)?;
         for piece in &going {
             let past = past_requested(&log, piece).max(self.effective_attempts(piece) + 1);

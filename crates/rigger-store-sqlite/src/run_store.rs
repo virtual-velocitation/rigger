@@ -15,7 +15,7 @@ use std::time::SystemTime;
 
 use rigger_domain::agent::{
     cause_row, DispositionRow, CONDUCTOR_FAULT, FAULT_ON_A_PERSONS_HOLD, FAULT_RECURRED, OPERATOR,
-    UNIT_WORK_REFUSED,
+    UNIT_WORK_REFUSED, WAITING_FOR_ANSWERS,
 };
 use rigger_domain::ledger::{holds, item_branch, project, spec_stem, Hold, RunState};
 
@@ -396,6 +396,32 @@ fn hold_on_a_fault_of(
     .map(drop)
 }
 
+/// Hold the current run, of which nothing is left but waiting, for the orchestrator (spec 202): one
+/// `RunHeld {by: conductor}` of cause `waiting-for-answers`, its action `left`, what is left to have
+/// answered ([`rigger_domain::questions::left_to_answer`]), carrying the open hold's latest model
+/// forward. No hold the run released makes it a person's ([`escalated`] is for faults): a run that
+/// waits again has failed at nothing. It takes over a hold a probe ends, since no driver is left to
+/// probe it, and one for what was left before; the same hold open already takes nothing, and nor
+/// does a manual hold of another cause, whose release brings the run back to hold itself then.
+pub fn hold_for_answers(store: &dyn EventStore, left: &str) -> Result<(), Error> {
+    append_on_hold(store, TYPE_RUN_HELD, |read| {
+        let open = read.open.as_ref();
+        if open.is_some_and(|hold| hold.manual && hold.latest.cause != WAITING_FOR_ANSWERS) {
+            return Ok(None);
+        }
+        let model = open.map_or("", |hold| hold.latest.model.as_str());
+        let body = RunHeld {
+            action: left.to_string(),
+            ..held_by(WAITING_FOR_ANSWERS, "", HOLD_BY_CONDUCTOR, model)
+        };
+        if open.is_some_and(|hold| hold.latest == body) {
+            return Ok(None);
+        }
+        serialized(TYPE_RUN_HELD, body.to_event()).map(Some)
+    })
+    .map(drop)
+}
+
 /// The row a hold of `row`'s cause stands on (spec 105): `row` itself, save that a hold for the
 /// orchestrator ([`DispositionRow::for_orchestrator`]) is held for a person where `recurred`, a
 /// hold the current run released holding it on the same fault, says the orchestrator's fix did
@@ -509,12 +535,7 @@ pub fn hold_by_operator(
 /// host, `rigger release`'s by the operator (spec 105). With no hold open it appends nothing.
 /// Answers whether it appended.
 pub fn release_hold(store: &dyn EventStore, by: &str, now: SystemTime) -> Result<bool, Error> {
-    append_on_hold(store, TYPE_RUN_RELEASED, |read| {
-        read.open
-            .as_ref()
-            .map(|hold| released_by(by, hold, now))
-            .transpose()
-    })
+    release_if(store, by, now, |_| true)
 }
 
 /// Release the hold a passing probe read, as `RunReleased {by: probe}` carrying how long it stood
@@ -526,23 +547,35 @@ pub fn release_probed_hold(
     probed: Revision,
     now: SystemTime,
 ) -> Result<(), Error> {
-    append_on_hold(store, TYPE_RUN_RELEASED, |read| {
-        read.open
-            .as_ref()
-            .filter(|hold| hold.revision == probed)
-            .map(|hold| released_by(HOLD_BY_PROBE, hold, now))
-            .transpose()
-    })
-    .map(drop)
+    release_if(store, HOLD_BY_PROBE, now, |hold| hold.revision == probed).map(drop)
 }
 
-/// The `RunReleased` by `by` of `hold`, carrying how long it stood at `now`.
-fn released_by(by: &str, hold: &Hold, now: SystemTime) -> Result<Event, Error> {
-    let body = RunReleased {
-        by: by.to_string(),
-        held_for_s: held_for_s(hold.since, now),
-    };
-    serialized(TYPE_RUN_RELEASED, body.to_event())
+/// Release the hold the current run took for its questions ([`hold_for_answers`]) as `RunReleased
+/// {by: conductor}`, carrying how long it stood at `now`, since the run goes on (spec 202): an
+/// unheld run and a hold whose latest `RunHeld` is of another cause take nothing.
+pub fn release_answers_hold(store: &dyn EventStore, now: SystemTime) -> Result<(), Error> {
+    let ours = |hold: &Hold| hold.latest.cause == WAITING_FOR_ANSWERS;
+    release_if(store, HOLD_BY_CONDUCTOR, now, ours).map(drop)
+}
+
+/// Release the current run's open hold where it is one `ends` says to end: one `RunReleased` by
+/// `by`, carrying how long the hold stood at `now`. Answers whether it appended.
+fn release_if(
+    store: &dyn EventStore,
+    by: &str,
+    now: SystemTime,
+    ends: impl Fn(&Hold) -> bool,
+) -> Result<bool, Error> {
+    append_on_hold(store, TYPE_RUN_RELEASED, |read| {
+        let Some(hold) = read.open.as_ref().filter(|hold| ends(hold)) else {
+            return Ok(None);
+        };
+        let body = RunReleased {
+            by: by.to_string(),
+            held_for_s: held_for_s(hold.since, now),
+        };
+        serialized(TYPE_RUN_RELEASED, body.to_event()).map(Some)
+    })
 }
 
 /// The revision a launch close stamps: the newest of the current run's slice, the head a hold

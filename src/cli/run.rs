@@ -1513,7 +1513,9 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
     // release while it still runs relaunches nothing; it ends only while the hold stands. A drive
     // that failed under such a hold, the conductor's own fault hold included, leaves its record
     // for `rigger release` the same way, and so does a drive whose spawn the API refused, which
-    // the decorator parked on the hold it put on the run: that driver fails, naming the fault.
+    // the decorator parked on the hold it put on the run: that driver fails, naming the fault. A
+    // drive that ended its run waiting for answers under such a hold, the one it took for them or
+    // the operator's, leaves its record too, and nothing failed.
     // Each drive holds a verdict key of its own, as a relaunched driver would.
     let rs = loop {
         let verdict_key = rigger::verdict_mac::VerdictKey::generate()?;
@@ -1541,7 +1543,14 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
             }
         };
         let refused = held.take_rejected_spawn();
-        if !held.take_parked() {
+        let parked = held.take_parked();
+        // A log that cannot be read is read as waiting, as a hold below is read as standing.
+        let waits = || {
+            runscope::read::read_run(&folding, conductor::STREAM).map_or(true, |log| {
+                rigger::questions::left_to_answer(&log).is_some()
+            })
+        };
+        if !parked && !(rs.hold.as_ref().is_some_and(|hold| hold.manual) && waits()) {
             break rs;
         }
         // A hold read that fails is read as standing: a run not proved free of one launches
@@ -1555,8 +1564,11 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
             stderr_line(&ended_held(command, &run, hold.as_ref(), "ended"));
             return Err(fault.into());
         }
-        let parked = "parked its next launch and ended";
-        stderr_line(&ended_held(command, &run, hold.as_ref(), parked));
+        let ended = match parked {
+            true => "parked its next launch and ended",
+            false => "ended",
+        };
+        stderr_line(&ended_held(command, &run, hold.as_ref(), ended));
         break rs;
     };
     // A done run releases its open hold, an operator hold included (spec 105); any other exit

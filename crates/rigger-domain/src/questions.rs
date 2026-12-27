@@ -13,7 +13,8 @@
 //! with what it holds, a [`ClaimState`], and [`asked_once_requested`], the same fold as it reads
 //! once a spawn about to be requested is), what whoever makes a claim is told of it
 //! ([`told_of_claim`]) and whoever answers of the pieces that waited for it ([`told_of_answer`]),
-//! what a piece handed back for its questions waits on or went on with ([`waiting`]), which answer stands ([`Asked::standing`]), which
+//! what a piece handed back for its questions waits on or went on with ([`waiting`]), what a run with
+//! nothing left but waiting is left to have answered ([`left_to_answer`]), which answer stands ([`Asked::standing`]), which
 //! questions are open ([`open`]), the one test of whether one is about a spec ([`is_about`]) and
 //! what is open about a run's ([`open_about_run`]), the one read of the log the fold needs
 //! ([`read_log`]), the one read of every question asked about a spec ([`read_about`]), the one renderer of a question with its answers ([`line`]), whose texts
@@ -58,7 +59,7 @@ use crate::prompt_surface::{
     QUESTION_LINE, QUESTION_NO_NAME, QUESTION_OWED_LINE, QUESTION_PIECE, QUESTION_REFUSED_ANSWERED,
     QUESTION_REFUSED_HELD, QUESTION_REFUSED_LACKS, QUESTION_REFUSED_REPLACES,
     QUESTION_REFUSED_RULES, UNDER_WAY_CHECKS, UNDER_WAY_LAST_CHECKS, UNDER_WAY_REVIEW,
-    UNDER_WAY_STEP,
+    UNDER_WAY_STEP, WAITING_HOLD, WAITING_OTHERS, WAITING_QUESTION,
 };
 #[cfg(any(feature = "store", not(feature = "core")))]
 use crate::review::spec_name;
@@ -733,6 +734,41 @@ pub fn waiting(read: &[Event]) -> BTreeMap<String, Waiting> {
         (!waits.questions.is_empty()).then(|| (piece.to_string(), waits))
     };
     pieces.into_iter().filter_map(waits).collect()
+}
+
+/// What `read`'s current run, once nothing is left of it but waiting, is left to have answered, as
+/// the hold it takes asks for it on one line ([`WAITING_HOLD`], [`unbroken`]): each question no
+/// answer stands for that holds a piece, in the order they were asked, with the pieces it holds, and
+/// then each piece handed back that no question holds. `None` when no open question holds a piece.
+/// `read` is any [`waiting`] reads.
+pub fn left_to_answer(read: &[Event]) -> Option<String> {
+    let asked = asked(read);
+    let questions: Vec<String> = (asked.iter())
+        .filter(|question| question.standing().is_none())
+        .filter_map(|question| {
+            let held: BTreeSet<&str> = (question.claims.iter())
+                .filter(|claim| claim.state == ClaimState::Holds)
+                .filter_map(|claim| claim.piece.as_deref())
+                .collect();
+            let pieces = held.into_iter().collect::<Vec<_>>().join(", ");
+            let shown = [("question", &*question.id), ("pieces", &pieces)];
+            (!pieces.is_empty()).then(|| fill(WAITING_QUESTION, &shown))
+        })
+        .collect();
+    if questions.is_empty() {
+        return None;
+    }
+    let run = CurrentRun::of(read, None);
+    let others: Vec<&str> = (run.state().units.values())
+        .filter(|unit| unit.status == Status::Escalated && holding(&asked, &unit.id).is_empty())
+        .map(|unit| unit.id.as_str())
+        .collect();
+    let others = match others.is_empty() {
+        true => String::new(),
+        false => fill(WAITING_OTHERS, &[("pieces", &others.join(", "))]),
+    };
+    let asks = [("questions", &*questions.join(", ")), ("others", &others)];
+    Some(unbroken(&fill(WAITING_HOLD, &asks)))
 }
 
 /// The records of `read` from before its current run ([`crate::run::current_run`]) that concern a
