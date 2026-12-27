@@ -9090,6 +9090,41 @@ fn a_run_left_waiting_holds_itself_after_its_operators_release_and_the_same_way_
     );
 }
 
+/// A RUN LEFT WAITING BESIDE A PAUSED PIECE HOLDS ITSELF (spec 202): given a run whose `solo` waits for
+/// the question q-x and whose `other` its workflow pauses for manual review, then its driver ends well
+/// with the run held for the question; and since no act lifts that pause, the run its `rigger release`
+/// relaunches starts no agent and holds itself the same way.
+#[cfg(unix)]
+#[test]
+fn a_run_left_waiting_beside_a_piece_paused_for_review_ends_held_at_every_drive() {
+    use common::fixtures::{a_harm, claiming, waiting_hold, QUESTION_ID};
+    let project = reviewed_solo_project(1, "true");
+    let root = project.path();
+    add_beside_solo(root, "other", "autonomy: manual");
+    let claim = [claiming("c-up", QUESTION_ID, a_harm())];
+    let arms = solo_arms(&claiming_arm("solo/implementer#0", &claim, &writes_work()));
+    let hold = waiting_hold("q-x (holds solo)", "");
+    let shown = format!("waiting-for-answers - {}", hold.action);
+    // (the holds taken once the drive ends, the spawns it launches)
+    for (taken, launched) in [(1, "solo/implementer#0\n"), (2, "")] {
+        let scratch = tempfile::tempdir().unwrap();
+        let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
+        let spawns = std::fs::read_to_string(fake.path().join("bin").join("spawns"));
+        assert_eq!(spawns.unwrap_or_default(), launched, "drive {taken}: {err}");
+        assert_eq!(folded_run(root).manual_review, ["other"], "drive {taken}");
+        let ran = (ok, how_the_run_ended(&out).join("\n"), err);
+        let holds = vec![hold.clone(); taken];
+        let record = ends_held_for(root, ran, "the orchestrator", &shown, &holds);
+        let released = invoke_over_record(root, &record, &["release"], &[]);
+        assert_eq!(
+            released.relaunches,
+            [relaunch_line(&record)],
+            "drive {taken}: {}",
+            released.err
+        );
+    }
+}
+
 /// The project and the fake host's arms of a run whose `solo` fails its one attempt while the operator
 /// claims that the question q-x holds `after`, which needs `solo` and so never starts: resumed,
 /// `solo` lands, and `after` builds once it may.
