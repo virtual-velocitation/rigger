@@ -6271,9 +6271,10 @@ fn a_units_blocker_line_names_the_bound_it_escalates_at(
                 && serde_json::from_slice::<Value>(&e.data).unwrap()["id"] == unit
         })
         .expect("the unit's first failure");
-    let blockers =
-        crate::blocker::from_events(&events[..=first_failure], cfg.workflow.defaults.max_retries)
-            .unwrap();
+    let read = &events[..=first_failure];
+    let run = ledger::project(read).unwrap();
+    let max = cfg.workflow.defaults.max_retries;
+    let blockers = crate::blocker::from_state(&run, max, &rigger_domain::questions::waiting(read));
     let prefix = format!("{unit}: ");
     assert_eq!(
         crate::blocker::lines(&blockers)

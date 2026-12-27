@@ -9,7 +9,7 @@
 //!
 //! [`fold`] delegates to the SAME authorities `rigger status` and the
 //! dashboard already share for two of its five facts - [`ledger::project`]
-//! for unit statuses, [`blocker::from_events`]/[`blocker::lines`] for the
+//! for unit statuses, [`blocker::from_state`]/[`blocker::lines`] for the
 //! current-blocker lines (already the one classifier both surfaces render,
 //! spec 19a) - reads the run's open hold (spec 105) from that same projection,
 //! and adds the two new ones this criterion introduces: [`dock`] (the
@@ -210,22 +210,17 @@ pub struct ConsoleState {
 /// what a piece handed back for its questions waits on, or went on with
 /// ([`questions::waiting`]), folds the whole of it, since a question may have been asked before the run started
 /// (`rigger status` passes `read_run`'s read; the page, its run's feed read after
-/// the records of questions from before the run). Calls
-/// [`blocker::from_events`] (rather
-/// than [`blocker::from_state`] over the `run` this function projects anyway)
-/// so this stays the module's own production consumer of that entry point -
-/// blocker.rs's own doc names it "the SINGLE authority both operator surfaces
-/// render", and a status/console read is not the hot, incremental per-event
-/// path (that is the member crate's `fold_push` ABI op, spec 93 criterion 2's
-/// own budget) where a second projection would matter.
+/// the records of questions from before the run). The run is projected and what waits is folded
+/// once each, for the blockers ([`blocker::from_state`]) and the dock alike.
 pub fn fold(
     read: &[Event],
     configured_max_retries: u32,
 ) -> Result<ConsoleState, serde_json::Error> {
     let events = run::current_run(read);
     let run = ledger::project(events)?;
-    let blockers = blocker::from_events(read, configured_max_retries)?;
-    let dock = dock(&run, events, &questions::waiting(read));
+    let waiting = questions::waiting(read);
+    let blockers = blocker::from_state(&run, configured_max_retries, &waiting);
+    let dock = dock(&run, events, &waiting);
     let statusline = statusline(&run, &blockers, &dock);
     let units = run
         .units
@@ -551,11 +546,11 @@ mod tests {
     }
 
     /// ONE FOLD, blockers: `console::fold`'s `blockers` are exactly
-    /// `blocker::from_events`'s own lines - the SAME shared classifier
+    /// `blocker::from_state`'s own lines - the SAME shared classifier
     /// `rigger status` and the dashboard already render (spec 19a), routed
     /// through the fold rather than duplicated.
     #[test]
-    fn fold_blockers_agree_with_blocker_from_events() {
+    fn fold_blockers_agree_with_blocker_from_state() {
         let events = vec![
             ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"u-build"}"#),
             ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"u-fail"}"#),
@@ -564,7 +559,8 @@ mod tests {
                 r#"{"id":"u-fail","attempts":2,"cause":"reject"}"#,
             ),
         ];
-        let want = blocker::lines(&blocker::from_events(&events, 3).unwrap());
+        let run = ledger::project(&events).unwrap();
+        let want = blocker::lines(&blocker::from_state(&run, 3, &questions::waiting(&events)));
         let state = fold(&events, 3).unwrap();
         assert_eq!(state.blockers, want);
         assert!(!want.is_empty(), "fixture must actually exercise a blocker");

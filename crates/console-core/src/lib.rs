@@ -34,7 +34,7 @@ use rigger_domain::spawn::META_SPAWN;
 /// append without a caller resending history every call), the configured remediation bound
 /// AS THE CALLER GAVE IT (the bound a failure carrying no stamped bound reads; `0` means
 /// "never set" - the exact sentinel `console::fold` ->
-/// `blocker::from_events` -> `blocker::effective_max_retries` already resolves to
+/// `blocker::from_state` -> `blocker::effective_max_retries` already resolves to
 /// `safety::MAX_RETRIES` internally), the last computed fold (what `view`/`statusline` answer
 /// from), and an optional loaded graph (`graph_query`'s subject). `thread_local` per THE
 /// MEMBER CRATE's own design note - "a page's module is single-threaded" - so this needs no
@@ -114,7 +114,7 @@ thread_local! {
 }
 
 /// The wire shape for one event a page sends into `fold_reset`/`fold_push`: `type_`, `data`
-/// and `position`, which `console::fold` (`ledger::project` / `blocker::from_events`) reads,
+/// and `position`, which `console::fold` (`ledger::project` / `blocker::from_state`) reads,
 /// `recorded_at` for `console::scrub_track`'s ticks, and `spawn`, the spawn a record was stamped
 /// by, which `questions::waiting` reads to tell which piece a claim holds (spec 202) - never the
 /// other store-stamped fields (`id`/`stream`/the rest of `meta`/`valid_from`/`revision`) a
@@ -344,7 +344,7 @@ struct PaletteCommandsInput {
 /// head (the same "no explicit position" default `{}` already uses, so passing garbage is
 /// never worse than passing nothing), and a `console::fold` failure over `events` (in
 /// practice unreachable here - `console::palette_commands`'s own doc already establishes
-/// neither `ledger::project` nor `blocker::from_events` reads a `SpawnRequested` payload, so
+/// neither `ledger::project` nor `blocker::from_state` reads a `SpawnRequested` payload, so
 /// a malformed recorded spawn folds cleanly) falls back to `session.current.units` rather
 /// than surfacing an `{"error": ...}` reply.
 fn op_palette_commands(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
@@ -1003,7 +1003,7 @@ mod dispatch_tests {
     /// A `fold_reset` that never sends `max_retries` (the field omitted entirely, `None`
     /// after parsing), over a failure carrying no stamped bound, resolves through the ONE
     /// remaining authority - `console::fold` ->
-    /// `blocker::from_events` -> `blocker::effective_max_retries` mapping the unset `0` this
+    /// `blocker::from_state` -> `blocker::effective_max_retries` mapping the unset `0` this
     /// crate threads through to `safety::MAX_RETRIES` - never a second, locally-minted
     /// fallback constant. Proven by a `Failed` unit's rendered blocker line naming the SAME
     /// bound `safety::MAX_RETRIES` carries today (3), so a drift in that one authority is

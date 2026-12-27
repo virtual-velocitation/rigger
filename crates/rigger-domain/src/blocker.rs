@@ -5,7 +5,7 @@
 //!
 //! This is the SINGLE authority both operator surfaces render: `rigger status`
 //! (`cmd_status` in the binary) and the dashboard ([`crate::dash`]) each call
-//! [`from_events`] and print the SAME [`Blocker::full_line`], so the two surfaces
+//! [`from_state`] and print the SAME [`Blocker::full_line`], so the two surfaces
 //! cannot drift. It reads only existing run state (the [`ledger`] projection) - no new event
 //! type, no control flow.
 //!
@@ -29,9 +29,8 @@
 use std::collections::BTreeMap;
 
 use crate::config::{Defaults, Stage};
-use crate::eventstore::Event;
 use crate::ledger::{self, RunState, Status};
-use crate::questions::{self, Waiting};
+use crate::questions::Waiting;
 use crate::safety;
 
 /// The reject-recurrence diagnose threshold (spec 69 Design: "reject-recurrence at the diagnose
@@ -76,7 +75,7 @@ pub enum Kind {
     Escalated,
     /// Spec 202: the unit was handed back while a claim holds it, and waits on the questions
     /// the claims name, some of them perhaps answered, or it went on with their answers
-    /// ([`Waiting::going`]) and is at the attempt they gave it ([`questions::waiting`]).
+    /// ([`Waiting::going`]) and is at the attempt they gave it ([`crate::questions::waiting`]).
     Waiting(Waiting),
     /// Spec 88, criterion 3 (ESCALATION RESUMES): an operator ran `rigger resume-unit`
     /// on this unit and its grant is still in effect (no fresh escalation has retired
@@ -195,7 +194,7 @@ pub fn stage_max_retries(stage: Option<&Stage>, defaults: &Defaults) -> (u32, Re
 ///
 /// One [`Blocker`] per unit that has NOT integrated (an integrated unit is done, not a
 /// blocker): [`Kind::Resumed`] while an operator's grant is in effect, [`Kind::Waiting`] for one
-/// `waiting` names ([`questions::waiting`]), and any other keyed by its [`Status`]:
+/// `waiting` names ([`crate::questions::waiting`]), and any other keyed by its [`Status`]:
 /// - `Pending`/`Grounding`/`Red`/`Green` -> [`Kind::Building`] on attempt `attempts + 1`;
 /// - `Verified` -> [`Kind::Reviewing`];
 /// - `Reviewed` -> [`Kind::ApprovedNotIntegrated`];
@@ -264,27 +263,11 @@ pub fn classify(
     out
 }
 
-/// Project the current run of the run-stream read `events` ([`crate::run::current_run`]) and
-/// [`classify`] it, with the units the whole read says wait on questions
-/// ([`questions::waiting`]), a question asked before the run started included; the console's
-/// fold is its one production caller. `configured_max_retries` is `defaults.max_retries`
+/// [`classify`] the projected `run`, with the units `waiting` on questions as the whole log tells them
+/// ([`crate::questions::waiting`]), a question asked before the run started included: the one entry of the
+/// console's fold and the dashboard. `configured_max_retries` is `defaults.max_retries`
 /// (unresolved); [`effective_max_retries`] applies the `0 -> MAX_RETRIES` fallback, and a failed
-/// unit's stamped bound takes precedence over it ([`classify`]).
-pub fn from_events(
-    events: &[Event],
-    configured_max_retries: u32,
-) -> Result<Vec<Blocker>, serde_json::Error> {
-    let run = ledger::project(crate::run::current_run(events))?;
-    Ok(from_state(
-        &run,
-        configured_max_retries,
-        &questions::waiting(events),
-    ))
-}
-
-/// The entry for callers that already hold a projected [`RunState`] and the units waiting on
-/// questions (the dashboard, which reads them from the whole log): classify from that state
-/// without re-projecting.
+/// unit's stamped bound takes precedence over it.
 pub fn from_state(
     run: &RunState,
     configured_max_retries: u32,
@@ -301,9 +284,17 @@ pub fn lines(blockers: &[Blocker]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::eventstore::Event;
+    use crate::questions;
 
     use crate::test_support::ev;
     use crate::test_support::positioned;
+
+    /// [`from_state`] over what the read `events` projects and says waits.
+    fn from_events(events: &[Event], max: u32) -> Result<Vec<Blocker>, serde_json::Error> {
+        let run = ledger::project(crate::run::current_run(events))?;
+        Ok(from_state(&run, max, &questions::waiting(events)))
+    }
 
     #[test]
     fn effective_max_retries_falls_back_when_unset() {
