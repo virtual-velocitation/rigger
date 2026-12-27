@@ -458,7 +458,7 @@ pub struct WatchInputs<'a> {
     /// The open questions about the run's spec ([`questions::open_about_run`]), none for a run
     /// with no spec.
     pub questions: &'a [questions::Asked],
-    /// The pieces handed back for a question that holds them, or going on with its answer
+    /// The pieces waiting for a question that holds them, or going on with its answer
     /// ([`questions::waiting`], spec 202), folded over the same read of the run stream:
     /// [`Signal::Escalated`] names what each handed back waits on instead of a human.
     pub waiting: &'a BTreeMap<String, questions::Waiting>,
@@ -1199,7 +1199,7 @@ mod tests {
         assert!(line.contains("rigger-handle-an-escalation"));
     }
 
-    /// Spec 202: a piece handed back for a question is reported under the escalated blockers with the
+    /// Spec 202: a piece waiting for a question is reported under the escalated blockers with the
     /// questions it waits on, and those left, as its detail, one that ended with its work kept
     /// unmerged included; an escalated one no question holds, as awaiting a human; and one that went
     /// on with its answers, not at all.

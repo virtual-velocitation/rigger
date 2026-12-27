@@ -381,7 +381,7 @@ fn status_over(
     }
 
     // ONE FOLD (spec 93, criterion 4): the console's own fold over the run-stream read (its
-    // current run, and every run's decisions for what a piece handed back for its questions
+    // current run, and every run's decisions for what a piece waiting for its questions
     // waits on, spec 202) - unit statuses, the current-blocker lines (the SAME shared
     // classifier the dashboard also renders, spec 19a), the needs-you dock, the statusline and
     // the run's open hold (spec 105) -

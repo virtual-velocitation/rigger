@@ -88,8 +88,8 @@ pub struct Unit {
     /// The number of the attempt this unit's most recent answer gave it ([`STATUS_ANSWERED`]),
     /// which is never counted against it. `None` for a unit no answer set going.
     pub free_attempt: Option<u32>,
-    /// Whether the attempt this unit is at ended approved, its work kept unmerged
-    /// ([`STATUS_ENDED_UNMERGED`]).
+    /// Whether a drive was done with this unit, its work unmerged ([`STATUS_ENDED_UNMERGED`]), and no
+    /// answer set it going since. A later start may have.
     pub ended_unmerged: bool,
     pub commit: String,
     /// The most recent `UnitFailed`'s `cause` (spec 69, criterion 3: the cause wire) -
@@ -721,13 +721,15 @@ pub const TYPE_UNIT_STARTED: &str = "UnitStarted";
 pub const TYPE_UNIT_STATUS: &str = "UnitStatus";
 pub const TYPE_UNIT_FAILED: &str = "UnitFailed";
 pub const TYPE_UNIT_ESCALATED: &str = "UnitEscalated";
-/// The `UnitStatus.status` token of the mark a piece handed back for its questions goes on by once
+/// The `UnitStatus.status` token of the mark a piece waiting for its questions goes on by once
 /// each has an answer (spec 202), `attempt` the number of the attempt it is given for it. Not a
 /// [`Status`]: it leaves the unit under way again at that attempt, whatever it had reached.
 pub const STATUS_ANSWERED: &str = "answered";
-/// The `UnitStatus.status` token of the mark a piece whose stage does not merge ends an approved
-/// attempt by (spec 202): nothing more is done on it, whatever [`Status`] it last recorded, though it
-/// never lands. Not a [`Status`]: it leaves the unit's as it was.
+/// The `UnitStatus.status` token of the mark a drive leaves on a piece it is done with though the
+/// piece neither landed nor was handed back (spec 202): approved on a stage that does not merge, or
+/// approved in a drive before and failed since, its next attempt left to the next start. Nothing more
+/// is done on it by itself until then, whatever [`Status`] it last recorded. Not a [`Status`]: it
+/// leaves the unit's as it was.
 pub const STATUS_ENDED_UNMERGED: &str = "ended-unmerged";
 /// Spec 88, criterion 3 (ESCALATION RESUMES): `rigger resume-unit <unit> [--attempts
 /// N]` (default 1) appends this - the one new event type the criterion introduces -

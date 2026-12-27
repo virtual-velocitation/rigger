@@ -1607,7 +1607,7 @@ fn run_cli(
     // and `rigger dash` all name the ONE base the run anchored on. A run started before base
     // persistence existed (or without a repo) carries none, so fall back to the base this
     // start resolved. The same read answers the open questions about the run's spec, from any run
-    // (spec 201), and what each unit handed back for its questions waits on (spec 202); one that
+    // (spec 201), and what each unit waiting for its questions waits on (spec 202); one that
     // fails says so, since the handoff below then names none.
     let read = read_back(
         runscope::read::read_run(&store, conductor::STREAM),
@@ -2566,7 +2566,7 @@ fn read_back(
     })
 }
 
-/// Print the run as it ended: each unit's status, a unit handed back for its questions, or at the
+/// Print the run as it ended: each unit's status, a unit waiting for its questions, or at the
 /// attempt their answers gave it, reading as `waiting` says it is (spec 202), whether every unit integrated, and on a done run the
 /// ready-to-release handoff.
 fn print_run_state(

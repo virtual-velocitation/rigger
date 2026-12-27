@@ -872,7 +872,7 @@ pub type DashInputs = (Vec<Event>, Vec<Event>, HashMap<String, u64>, Questions);
 pub type OpenQuestions = Box<dyn FnOnce() -> Option<Vec<questions::Asked>>>;
 
 /// What the log of questions, read beside the run's own events, says of the run: the questions
-/// open about its spec ([`OpenQuestions`]) and each piece handed back for a question that holds it,
+/// open about its spec ([`OpenQuestions`]) and each piece waiting for a question that holds it,
 /// or going on with its answer ([`questions::waiting`], spec 202). Both read every run's decisions, a question asked before the
 /// run started included, which the run's own events do not hold; `asked_before` holds those records
 /// ([`questions::before_the_run`]), which the console page's own fold reads before the run's.
@@ -1066,7 +1066,7 @@ pub struct UnitView {
     /// The spec-defect stop this unit carries ([`ledger::Unit::spec_defect_reason`], spec 112
     /// criterion 5), empty for every other unit: the reason the page's spec-defect block prints.
     pub spec_defect_reason: String,
-    /// What a unit handed back for a question waits on, or who answered one that went on
+    /// What a unit waiting for a question waits on, or who answered one that went on
     /// ([`questions::Waiting::line`], spec 202), empty for every other unit: the line the page's
     /// inbox prints for a unit handed back.
     pub waiting: String,
@@ -1285,7 +1285,7 @@ pub struct TreeNode {
     pub auto_expand: bool,
     /// The live courier "doing" line for a RUNNING agent (spec 14's `latest_activity`),
     /// folded onto its tree node so the spine subsumes the old live-agent-activity panel
-    /// without losing it. A unit handed back for a question carries the questions it waits on
+    /// without losing it. A unit waiting for a question carries the questions it waits on
     /// here instead, and one that went on who answered them (spec 202). Absent on every other node and on agents with nothing reported
     /// yet.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1378,7 +1378,7 @@ pub struct ConsoleSnapshotView {
 /// carries no stamped bound (one an older binary wrote); every failure the conductor records
 /// carries the bound it escalates that unit at, which the line names. `release` is what the
 /// ready-to-release handoff names (spec 38, criterion 3), threaded from the serving command, with
-/// the pieces handed back for a question, which read as waiting on it, and those that went on with
+/// the pieces waiting for a question, which read as waiting on it, and those that went on with
 /// its answer, which read as answered (spec 202).
 #[allow(clippy::too_many_arguments)]
 pub fn build_state(
@@ -2315,7 +2315,7 @@ pub fn build_run_tree(
         // A terminal FAILURE must surface at the spec root, never be masked as "building" or
         // hidden behind a running sibling: a dead unit (escalated, or a lingering failed) rolls
         // its status up here so the operator sees the failure at the spec level instead of a
-        // spec that renders "building" forever. A piece handed back for a question rolls up
+        // spec that renders "building" forever. A piece waiting for a question rolls up
         // the same way, as waiting.
         let status = if unit_nodes.iter().any(|n| n.status == "escalated") {
             "escalated"
@@ -2420,7 +2420,7 @@ fn unit_node(
     }
 
     let auto_expand = stages.iter().any(|s| s.auto_expand);
-    // A unit handed back for a question shows the questions it waits on beside its status, and one
+    // A unit waiting for a question shows the questions it waits on beside its status, and one
     // that went on who answered them.
     let waiting = blocker.and_then(|b| match &b.kind {
         blocker::Kind::Waiting(waits) => Some(waits.line()),
@@ -2635,7 +2635,7 @@ fn advanced_past_gates(s: ledger::Status) -> bool {
 }
 
 /// The live status a unit node carries: terminal units read their ledger status, save a unit
-/// handed back for a question that holds it, which reads `waiting` (spec 202); in-flight units
+/// waiting for a question that holds it, which reads `waiting` (spec 202); in-flight units
 /// read the SHARED blocker classification (`building` / `reviewing` / `reject-recurrence` /
 /// `answered` / ...)
 /// so the tree and `rigger status` cannot drift.
@@ -10524,7 +10524,7 @@ mod tests {
         );
     }
 
-    /// Spec 202: a piece handed back for a question reads as waiting on it wherever the dash shows
+    /// Spec 202: a piece waiting for a question reads as waiting on it wherever the dash shows
     /// it, the questions it waits on and those left beside it: its unit view, its blocker line, its
     /// run-tree node and its spec's root, and the page's inbox prints that line in place of the
     /// escalation, whatever status it was left in; a piece handed back with no question holding it

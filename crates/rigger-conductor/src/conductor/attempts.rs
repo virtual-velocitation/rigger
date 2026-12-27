@@ -129,7 +129,8 @@ impl RunCtx<'_> {
     /// attempt that spends its bound - rather than wedging on a resumed merge it can never safely
     /// land; a unit a question holds is handed back for it instead ([`Self::hand_back`]). Its
     /// evidence rides along (gap 61), so the later process that re-enters the unit prompts it from
-    /// the log. Returns `false`: nothing landed.
+    /// the log, and the unit is recorded as ended for this drive ([`Self::end_unmerged`]). Returns
+    /// `false`: nothing landed.
     pub(super) fn charge_resumed_approve(
         &self,
         st: &Stage,
@@ -144,10 +145,13 @@ impl RunCtx<'_> {
         };
         let run_at = RunAtMap::default();
         let decision = self.charge_failed_attempt(st, wt, attempt, &failure, cause, run_at)?;
-        if decision != safety::Decision::Escalate && self.held(&st.name)? {
+        if decision == safety::Decision::Escalate {
+            return Ok(false);
+        }
+        if self.held(&st.name)? {
             return self.hand_back(st, wt, attempt + 1);
         }
-        Ok(false)
+        self.end_unmerged(&st.name, attempt)
     }
 
     /// THE UNIT'S REMEDIATION CHARGE: unit `st`'s attempt numbered `attempt` failed on `failure` of

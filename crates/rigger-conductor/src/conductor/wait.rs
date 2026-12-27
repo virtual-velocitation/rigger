@@ -381,8 +381,9 @@ impl RunCtx<'_> {
         crate::run_store::release_answers_hold(&self.deps.folding(), by, now).map_err(infra_fault)
     }
 
-    /// END `unit`'s approved attempt numbered `attempt` with its work kept unmerged, as its stage's
-    /// `on_pass` says, and record that nothing more is done on it
+    /// END `unit`'s stage at its attempt numbered `attempt` with its work unmerged and the unit not
+    /// handed back, since its `on_pass` does not merge or its next attempt waits for the next start,
+    /// and record that this drive does nothing more on it
     /// ([`ledger::STATUS_ENDED_UNMERGED`]): a claim made since then holds a piece that is over, which
     /// waits as one handed back does ([`questions::waiting`]). Returns `false`: nothing landed.
     pub(super) fn end_unmerged(&self, unit: &str, attempt: u32) -> Result<bool, Error> {

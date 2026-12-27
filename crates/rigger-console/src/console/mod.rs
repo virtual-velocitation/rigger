@@ -208,7 +208,7 @@ pub struct ConsoleState {
 /// and the console page render (spec 93 Design, "ONE FOLD" - "so the terminal
 /// and the page are one authority"). `read` is a run-stream read: the units, the
 /// dock's holds and the statusline fold its current run ([`run::current_run`]), and
-/// what a piece handed back for its questions waits on, or went on with
+/// what a piece waiting for its questions waits on, or went on with
 /// ([`questions::waiting`]), folds the whole of it, since a question may have been asked before the run started
 /// (`rigger status` passes `read_run`'s read; the page, its run's feed read after
 /// the records of questions from before the run). The run is projected and what waits is folded
@@ -657,7 +657,7 @@ mod tests {
     /// ONE FOLD over a run-stream read (spec 202): the units and the dock fold the current run
     /// alone, so an earlier run's escalated unit is neither a unit nor a needs-you entry, while
     /// what a piece waits on folds the whole read, the question asked before the run included;
-    /// the blocker line and the dock both read the piece as handed back for its question.
+    /// the blocker line and the dock both read the piece as waiting for its question.
     #[test]
     fn fold_reads_a_waiting_piece_from_the_whole_read_and_the_units_from_its_current_run() {
         let earlier = [

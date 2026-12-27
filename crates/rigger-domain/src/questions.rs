@@ -15,7 +15,7 @@
 //! ([`told_of_claim`]) and whoever answers of the pieces that waited for it ([`told_of_answer`]), what
 //! that answer met and the run it frees, to be brought back ([`met_by_answer`]), whether the answers a piece waits
 //! for have come ([`answered`]),
-//! what a piece handed back for its questions waits on or went on with ([`waiting`]), what a run with
+//! what a piece waits on for its questions or went on with ([`waiting`]), what a run with
 //! nothing left but waiting is left to have answered ([`left_to_answer`]), which answer stands ([`Asked::standing`]), which
 //! questions are open ([`open`]), the one test of whether one is about a spec ([`is_about`]) and
 //! what is open about a run's ([`open_about_run`]), the one read of the log the fold needs
@@ -39,8 +39,9 @@ use crate::eventstore::{age_at, utc, Event, Position};
 #[cfg(any(feature = "store", not(feature = "core")))]
 use crate::eventstore::{Error as StoreError, EventStore};
 use crate::ledger::{
-    RunState, Status, Unit, UnitFailed, STATUS_ANSWERED, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED,
-    TYPE_UNIT_INTEGRATED, TYPE_UNIT_RESUMED, TYPE_UNIT_STATUS,
+    RunState, Status, Unit, UnitFailed, STATUS_ANSWERED, STATUS_ENDED_UNMERGED,
+    TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_RESUMED,
+    TYPE_UNIT_STATUS,
 };
 use crate::metrics::STATUS_SPECULATION_REJECTED;
 use crate::prompt_surface::{
@@ -481,25 +482,28 @@ impl<'a> CurrentRun<'a> {
 
     /// WHETHER THE PIECE `piece` IS OVER, though it has not landed: nothing is under way on it, and a
     /// run that is going does nothing more on it by itself. It was handed back
-    /// ([`Status::Escalated`]), it ended with its work kept unmerged ([`Unit::ended_unmerged`]), or it
-    /// awaits a start ([`Self::awaits_a_start`]). While a claim holds one, it waits for its answers.
+    /// ([`Status::Escalated`]), or a drive was done with it unmerged ([`Unit::ended_unmerged`]) or it
+    /// was resumed by hand ([`Unit::resumed`]), and since then no agent started on it and no answer
+    /// gave it an attempt. While a claim holds one, it waits for its answers.
     fn is_over(&self, piece: &str) -> bool {
-        self.unit(piece)
-            .is_some_and(|unit| unit.status == Status::Escalated || unit.ended_unmerged)
-            || self.awaits_a_start(piece)
-    }
-
-    /// Whether the piece `piece` stands as a resume by hand left it ([`Unit::resumed`]), no agent
-    /// started on it since and no answer given it an attempt: a run takes it up only as it next
-    /// starts, or with an answer.
-    fn awaits_a_start(&self, piece: &str) -> bool {
-        let resumes = |event: &Event| {
-            event.type_ == TYPE_UNIT_RESUMED
-                && (event.decode::<Value>()).is_some_and(|said| said["unit"] == piece)
+        let Some(unit) = self.unit(piece) else {
+            return false;
         };
-        self.unit(piece)
-            .is_some_and(|unit| unit.resumed.is_some() && unit.status == Status::Failed)
-            && self.events.iter().rposition(resumes).is_some_and(|at| {
+        if unit.status == Status::Escalated {
+            return true;
+        }
+        let resumed = unit.resumed.is_some() && unit.status == Status::Failed;
+        let left = |event: &Event| match event.type_.as_str() {
+            TYPE_UNIT_RESUMED => {
+                (event.decode::<Value>()).is_some_and(|said| said["unit"] == piece)
+            }
+            TYPE_UNIT_STATUS => {
+                said_of(event, piece).is_some_and(|mark| mark["status"] == STATUS_ENDED_UNMERGED)
+            }
+            _ => false,
+        };
+        (unit.ended_unmerged || resumed)
+            && self.events.iter().rposition(left).is_some_and(|at| {
                 let since = recorded_lenient(&self.events[at..]);
                 !since.keys().any(|id| unit_of(id) == Some(piece))
             })
