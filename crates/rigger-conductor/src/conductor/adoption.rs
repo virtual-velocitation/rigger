@@ -240,6 +240,11 @@ impl RunCtx<'_> {
     /// fallback, but its existing branch passes the same foreign-owner check and quarantine
     /// below: a branch [`branch_owner`] shows last started under another spec is that run's
     /// work, and the stage starts off HEAD rather than have its gates judge a stale tree.
+    ///
+    /// A GROUP'S LANES GO THE SAME WAY: a group left waiting on a question, or cut off, leaves a
+    /// branch for each lane past its first, which no start records. Where the earlier unit of this
+    /// name is foreign its lanes are set aside ([`worktree::set_lanes_aside`]), its own branch
+    /// still there or not, so no lane of this unit starts on one.
     pub(super) fn adopt_prior_criterion_branch(
         &self,
         st: &Stage,
@@ -248,14 +253,18 @@ impl RunCtx<'_> {
             return Ok(None);
         }
         let branch = unit_branch(&st.name);
+        let lanes = git_step(worktree::lane_branches(&self.deps.repo, &branch))?;
         let serves_criterion = !st.criterion_id.is_empty();
         // A stage that serves no criterion has only the foreign-owner check below, which
-        // reads an existing branch alone; with none there is nothing to read the log for
+        // reads an existing branch or lane's alone; with none there is nothing to read the log for
         // (and `prior_criterion_unit` names no candidate for an empty criterion id). A kept
         // ref of this name with no branch beside it is no lineage this unit continues: it is
         // set aside first ([`worktree::set_kept_aside`]), so this unit's keep and its
         // integration's reap never touch it.
-        if !serves_criterion && !git_step(worktree::branch_present(&self.deps.repo, &branch))? {
+        if !serves_criterion
+            && lanes.is_empty()
+            && !git_step(worktree::branch_present(&self.deps.repo, &branch))?
+        {
             git_step(worktree::set_kept_aside(&self.deps.repo, &branch))?;
             return Ok(None);
         }
@@ -264,6 +273,11 @@ impl RunCtx<'_> {
         // the only ones its rules consult - and never a prior run's other events (spec 101).
         let events = self.read_lifecycle()?;
         let spec = current_run_spec(&events);
+        let owner = branch_owner(&events, &st.name);
+        let foreign = branch_is_foreign(&owner, &st.criterion_id, &spec);
+        if foreign {
+            git_step(worktree::set_lanes_aside(&self.deps.repo, &lanes))?;
+        }
         if serves_criterion {
             if let Some((prior, tip, prior_spec)) =
                 recorded_adoption(&events, &st.name, &st.criterion_id, &spec)
@@ -282,8 +296,7 @@ impl RunCtx<'_> {
             // name collision with an unrelated (criterion, spec) must never let
             // that unrelated content ride into THIS unit's tree (the primary blocker
             // fix above).
-            let owner = branch_owner(&events, &st.name);
-            if branch_is_foreign(&owner, &st.criterion_id, &spec) {
+            if foreign {
                 // `branch_is_foreign` returns `false` for `None` (see its own doc
                 // comment), so a foreign verdict proves `owner` is `Some` - this is the
                 // (criterion_id, spec) the QUARANTINED content actually belongs to,

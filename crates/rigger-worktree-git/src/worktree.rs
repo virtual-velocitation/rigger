@@ -1888,9 +1888,13 @@ pub fn orphaned_ref(unit: &str, tip: &str) -> String {
     format!("{ORPHANED_REFS}{unit}-{}", &tip[..tip.len().min(12)])
 }
 
-/// The unit a held ref names: `<unit>` of `rigger/kept/<unit>`.
+/// The unit a held ref or a unit branch names: `<unit>` of `rigger/kept/<unit>` and of
+/// `rigger/u/<unit>`.
 fn held_unit(reference: &str) -> &str {
-    reference.strip_prefix(KEPT_REFS).unwrap_or(reference)
+    [KEPT_REFS, UNIT_BRANCHES]
+        .iter()
+        .find_map(|namespace| reference.strip_prefix(namespace))
+        .unwrap_or(reference)
 }
 
 /// Whether `commit` is a keep of `tree` on `parents`: it holds that tree, and its parents are
@@ -1923,7 +1927,22 @@ pub fn set_kept_aside(repo: &str, branch: &str) -> Result<Option<String>, Error>
     set_held_aside(repo, &kept_ref(branch))
 }
 
-/// [`set_kept_aside`] for the kept ref `kept`, short form.
+/// The branches the speculation lanes past 0 of the unit whose branch is `branch` left in `repo`
+/// ([`lane_name`]).
+pub fn lane_branches(repo: &str, branch: &str) -> Result<Vec<String>, Error> {
+    let mut lanes = branch_names_under(repo, UNIT_BRANCHES)?;
+    lanes.retain(|name| lane_unit(name) == Some(branch));
+    Ok(lanes)
+}
+
+/// Set aside each of `lanes` ([`lane_branches`]), as [`set_kept_aside`] sets a kept ref aside.
+pub fn set_lanes_aside(repo: &str, lanes: &[String]) -> Result<(), Error> {
+    lanes
+        .iter()
+        .try_for_each(|lane| set_held_aside(repo, lane).map(drop))
+}
+
+/// [`set_kept_aside`] for the kept ref or the lane's branch `kept`, short form.
 fn set_held_aside(repo: &str, kept: &str) -> Result<Option<String>, Error> {
     let full = format!("refs/heads/{kept}");
     let Some(tip) = ref_commit(repo, &full)? else {
