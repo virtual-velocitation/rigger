@@ -8739,6 +8739,54 @@ fn an_answer_given_while_the_run_goes_sets_its_piece_going_with_no_second_act() 
     }
 }
 
+/// A PIECE ANSWERED WHILE NO DRIVER IS AT WORK GOES ON ONCE THE RUN DOES (spec 202): given a run that
+/// ended with `solo` waiting for the question q-x, when the operator answers it, is told that the
+/// piece goes on once the run does, and then starts the run, then that start builds the piece once
+/// more and it lands, charged nothing.
+#[cfg(unix)]
+#[test]
+fn a_piece_answered_after_its_run_ended_goes_on_once_the_run_does() {
+    use common::cli::{handed_over, run_payloads};
+    use common::fixtures::{a_harm, answering, claiming, ANSWER_ID, QUESTION_ID};
+    use rigger::ledger::{TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
+    let claim = [claiming("c-up", QUESTION_ID, a_harm())];
+    let claims = claiming_arm("solo/implementer#0", &claim, &writes_work());
+    let run = drive_a_reviewed_solo_unit(1, &claims);
+    let root = run.project.path();
+    let answer = answering(ANSWER_ID, QUESTION_ID, "keep the rows").to_string();
+    let replied = run_rigger_ok(root, &["emit", "DecisionMade", &answer]);
+    assert_eq!(
+        replied.lines().last(),
+        Some("the answer to q-x is taken: solo goes on once the run does"),
+        "{replied}"
+    );
+    let after = [
+        format!(
+            "    solo/implementer#1) echo '{}' ;;\n",
+            handed_over("nothing to change")
+        ),
+        "    solo/lens:lens#1) echo reviewed ;;\n".to_string(),
+        shown_arm("solo/adjudicator#1", r#"{"verdict":"approve"}"#),
+    ];
+    let scratch = tempfile::tempdir().unwrap();
+    let arms = solo_arms(&after.concat());
+    let (out, err, _, _fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
+    let output = format!("stderr:\n{err}\nstdout:\n{out}");
+    assert_eq!(
+        how_the_run_ended(&out),
+        ["done: every unit integrated"],
+        "{output}"
+    );
+    assert_eq!(
+        (
+            run_payloads(root, TYPE_UNIT_INTEGRATED).len(),
+            run_payloads(root, TYPE_UNIT_FAILED),
+        ),
+        (1, vec![]),
+        "{output}"
+    );
+}
+
 /// The marks `root`'s run holds of a piece that went on with its answer, oldest first.
 #[cfg(unix)]
 fn answered_marks(root: &Path) -> Vec<serde_json::Value> {
