@@ -988,9 +988,17 @@ impl RunCtx<'_> {
         // and lets a process that died before the emit leave its record to the next one's
         // catch-up harvest; an empty DAG equals the empty record no record means.
         let recorded = ledger::recorded_dag(&events).map_err(|e| Error(e.to_string()))?;
-        let template = first_stage_named(&self.cfg.workflow.stages, is_fan_out_template);
+        // The template the run expanded is out of `stages`, and every criterion a stage serves is its.
+        let template = first_stage_named(&self.cfg.workflow.stages, is_fan_out_template)
+            .filter(|template| !stages.contains_key(template));
+        let criteria = stages.values().map(|st| st.criterion_id.clone());
+        let served: HashSet<String> = criteria.filter(|id| !id.is_empty()).collect();
+        let fanout_criteria = template
+            .map(|template| (template, served))
+            .into_iter()
+            .collect();
         let held = ledger::DagRecorded {
-            needs: units_needed(stages, template.as_deref()),
+            needs: units_needed(stages, &fanout_criteria),
             ..ledger::DagRecorded::of(stages.keys(), planning_stages(stages))
         };
         if held != recorded {

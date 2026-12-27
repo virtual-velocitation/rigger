@@ -524,36 +524,38 @@ fn need_satisfied(
     integrated: &HashSet<String>,
     fanout_criteria: &HashMap<String, HashSet<String>>,
 ) -> bool {
-    match fanout_criteria.get(need) {
-        Some(criteria) => criteria.iter().all(|criterion_id| {
-            stages
-                .iter()
-                .filter(|(_, st)| st.criterion_id == *criterion_id)
-                .all(|(name, _)| integrated.contains(name))
-        }),
-        None => integrated.contains(need),
-    }
+    (units_of_need(need, stages, fanout_criteria).iter()).all(|unit| integrated.contains(*unit))
+}
+
+/// The units a stage's `needs` entry `need` names now, the one reading [`need_satisfied`] and
+/// [`units_needed`] share: every stage of `stages` that serves a criterion `fanout_criteria` records
+/// for the template `need` names, or, where it names no template, `need` itself.
+fn units_of_need<'a>(
+    need: &'a str,
+    stages: &'a BTreeMap<String, Stage>,
+    fanout_criteria: &HashMap<String, HashSet<String>>,
+) -> Vec<&'a str> {
+    let Some(criteria) = fanout_criteria.get(need) else {
+        return vec![need];
+    };
+    (stages.iter())
+        .filter(|(_, st)| criteria.contains(&st.criterion_id))
+        .map(|(name, _)| name.as_str())
+        .collect()
 }
 
 /// The units each stage of `stages` needs landed before it starts, for each that needs any, in name
-/// order: a need that names `template`, the fan-out template the run expanded and took out of
-/// `stages`, is every stage that serves a criterion now, as [`need_satisfied`] reads it, and any
-/// other is the unit it names.
+/// order, each need read as the scheduler reads it ([`units_of_need`]).
 pub fn units_needed(
     stages: &BTreeMap<String, Stage>,
-    template: Option<&str>,
+    fanout_criteria: &HashMap<String, HashSet<String>>,
 ) -> BTreeMap<String, Vec<String>> {
-    let needed = |need: &String| -> Vec<String> {
-        if template != Some(need) || stages.contains_key(need) {
-            return vec![need.clone()];
-        }
-        let serving = (stages.iter()).filter(|(_, st)| !st.criterion_id.is_empty());
-        serving.map(|(name, _)| name.clone()).collect()
-    };
+    let needed = |need| units_of_need(need, stages, fanout_criteria);
     (stages.iter())
         .map(|(name, st)| {
-            let units: BTreeSet<String> = st.needs.iter().flat_map(needed).collect();
-            (name.clone(), units.into_iter().collect::<Vec<_>>())
+            let units: BTreeSet<&str> = st.needs.iter().flat_map(|need| needed(need)).collect();
+            let units: Vec<String> = units.into_iter().map(str::to_string).collect();
+            (name.clone(), units)
         })
         .filter(|(_, units)| !units.is_empty())
         .collect()
