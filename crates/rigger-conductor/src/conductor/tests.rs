@@ -20999,6 +20999,126 @@ fn the_attempt_after_an_answer_tells_each_of_its_agents_what_the_piece_waited_fo
     }
 }
 
+/// THE CHECK-IN'S AGENTS AND A REVIEW STAGE'S ARE TOLD WHAT THEIR PIECE WAITED FOR (spec 202) as any
+/// piece's are, in the attempt after the answer alone: the question and its answer first, whether
+/// the work had been approved, and what was still to repair.
+#[test]
+fn the_check_in_and_a_review_stage_tell_their_agents_what_they_waited_for() {
+    use crate::test_support::{answering, told_line, QUESTION_ID};
+    use rigger_domain::questions;
+    let approve = r#"{"verdict":"approve"}"#;
+    let nothing = "No check or review had left anything to repair when it began to wait.\n";
+    let mut checks_in = fan_out_checkin_cfg("ok", "ok");
+    for id in ["lens", "judge"] {
+        checks_in.agents.insert(id.into(), agent(id));
+    }
+    checks_in.workflow.defaults.review = config::ReviewPanel {
+        lenses: vec!["lens".into()],
+        adjudicator: "judge".into(),
+        ..Default::default()
+    };
+    let mut reviews = landing_cfg();
+    let stage = reviews.workflow.stages.get_mut("s").unwrap();
+    *stage = Stage {
+        name: "s".into(),
+        agents: vec!["lens".into()],
+        adjudicator: "judge".into(),
+        max_retries: 1,
+        on_pass: "merge".into(),
+        ..Default::default()
+    };
+    let checkin = |role: &str| spawn_id("checkin", role, 0);
+    let lens = spawn_id("s", &lens_role("lens"), 0);
+    let judge = |piece: &str| spawn_id(piece, ROLE_ADJUDICATOR, 0);
+    // (the piece, its workflow, the run's criteria, the spawn that claims, the verdict given before
+    // the piece waits, on its own work or on another piece's, whether its work had been approved,
+    // what was left to repair, and the agents its attempt after the answer starts)
+    let rows = [
+        (
+            "checkin",
+            &checks_in,
+            &SWEEP_CRITERIA[..1],
+            claims_its_piece(&checkin(ROLE_IMPLEMENTER), false),
+            (judge(&sweep_unit(1)), approve),
+            "Its work was not approved when it began to wait.\n",
+            nothing.to_string(),
+            &["worker", "lens", "judge"][..],
+        ),
+        (
+            "s",
+            &reviews,
+            &[],
+            claims_its_piece(&lens, true),
+            (judge("s"), approve),
+            "Review had approved its work when it began to wait.\n",
+            nothing.to_string(),
+            &["lens", "judge"],
+        ),
+        (
+            "s",
+            &reviews,
+            &[],
+            claims_its_piece(&lens, true),
+            (judge("s"), REJECT_FEATURE),
+            "Its work was not approved when it began to wait.\n",
+            format!(
+                "Still to repair when it began to wait:\n- review rejected: {REJECT_FEATURE}\n"
+            ),
+            &["lens", "judge"],
+        ),
+    ];
+    for (piece, cfg, criteria, claims, verdict, approved, left, agents) in rows {
+        let name = format!("{piece}, {verdict:?}");
+        let repo = temp_git_project_with_commit();
+        let repo_path = repo.path().to_str().unwrap().to_string();
+        let mut driver = approving_panel_stub(&["lens"]);
+        driver.emits_by_spawn_id = verdicts_recorded(std::slice::from_ref(&verdict));
+        driver.emits_by_spawn_id.extend([claims]);
+        let (judged, says) = verdict;
+        (driver.output_by_spawn_id).insert(judged, says.to_string());
+        let answer = vec![answering("a-1", QUESTION_ID, "wait")];
+        let store = Store::open(":memory:").unwrap();
+        acting(
+            &store,
+            &[(Behind::HandedBack(piece), answer)],
+            &mut |store| {
+                let criteria = criteria.iter().map(|text| text.to_string()).collect();
+                let deps = Deps {
+                    run_branch: branch_of(&repo_path),
+                    repo: repo_path.clone(),
+                    ..stub_deps(store, &driver, criteria)
+                };
+                let status = run_isolated(cfg, &deps).unwrap().units[piece].status;
+                assert_eq!(status, ledger::Status::Integrated, "{name}");
+            },
+        );
+        // The question as it read while that attempt ran, before the piece, the run's last, ended.
+        let events = run_log(&store);
+        let ended = |event: &Event| event.type_ == ledger::TYPE_UNIT_INTEGRATED;
+        let ran = &events[..events.iter().rposition(ended).unwrap()];
+        let question = questions::one_line(&questions::asked(ran)[0]);
+        let told = format!(
+            "This piece of work waited for an answer and goes on with it. Each question that held \
+             it, opening with the answer that stands:\n- {}\n{approved}{left}\n",
+            told_line(&question, Some("wait")),
+        );
+        for agent in agents {
+            let prompts = driver.prompts_for(agent);
+            let (last, before) = prompts.split_last().expect(&name);
+            assert_eq!(
+                last.get(..told.len()),
+                Some(told.as_str()),
+                "{name}: what {agent} is told first"
+            );
+            assert_eq!(
+                (before.iter()).position(|prompt| prompt.contains("waited for an answer")),
+                None,
+                "{name}: no attempt before it tells {agent} so"
+            );
+        }
+    }
+}
+
 /// The agent that resolves a merge conflict in the attempt after an answer is told what the piece
 /// waited for too (spec 202), and its builder what its landing stopped at: a conflict nobody had
 /// worked on.
