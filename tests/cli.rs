@@ -10316,6 +10316,113 @@ fn an_answer_sets_a_handed_back_piece_going_while_another_is_built_and_an_i_dont
     assert_eq!(counts, [1, 2, 0], "{output}");
 }
 
+/// AN ANSWER SETS A PIECE GOING THAT IS OVER THOUGH NOT HANDED BACK (spec 202): given `solo` out of
+/// attempts and resumed by hand while the run goes on, or approved on a stage that does not merge,
+/// while the builder of `other` is at work, when the operator claims that the question q-x holds
+/// `solo` and answers it, then the operator is told that `solo` is going, and it is given its one
+/// attempt, through its final verdict, before `other`'s builder is done and with no second act.
+#[cfg(unix)]
+#[test]
+fn an_answer_sets_a_piece_going_that_was_resumed_by_hand_or_does_not_merge_while_another_is_built()
+{
+    use common::cli::{emit_decision, release_the_unit, run_payloads};
+    use common::fixtures::{a_harm, answering, claiming, on_piece, ANSWER_ID, QUESTION_ID};
+    use rigger::ledger::{TYPE_UNIT_ESCALATED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_RESUMED};
+    let approve = r#"{"verdict":"approve"}"#;
+    // (the case, whether its stage merges, its first verdict, whether the operator resumes it, the
+    // attempt the answer gives it, how the run ends, the pieces that land)
+    let rows = [
+        (
+            "resumed by hand",
+            true,
+            REQUIRED_REJECT,
+            true,
+            2,
+            "done: every unit integrated",
+            vec!["other", "solo"],
+        ),
+        (
+            "approved on a stage that does not merge",
+            false,
+            approve,
+            false,
+            1,
+            "incomplete: not every unit integrated",
+            vec!["other"],
+        ),
+    ];
+    for (case, merges, first, resumes, given, ends, lands) in rows {
+        let project = reviewed_solo_project_beside("other", "needs: []");
+        if !merges {
+            let workflow = project.path().join(".rigger/workflow.yml");
+            let kept = std::fs::read_to_string(&workflow).unwrap();
+            let kept = kept.replacen("on_pass: merge", "on_pass: none", 1);
+            std::fs::write(&workflow, kept).unwrap();
+            commit_definitions(project.path());
+        }
+        let goes_on = format!("solo/implementer#{given}");
+        let arms = [
+            reviewed_arms(0, first),
+            builder_arm(&goes_on, ":"),
+            reviewed_arms(given, approve),
+            other_waits_arm(),
+        ]
+        .concat();
+        let mut told = None;
+        let run = drive_solo_in(project, &arms, |root, fake| {
+            let over = || {
+                !run_payloads(root, TYPE_UNIT_ESCALATED).is_empty()
+                    || (run_payloads(root, rigger::ledger::TYPE_UNIT_STATUS).iter())
+                        .any(|mark| mark["id"] == "solo" && mark["status"] == "ended-unmerged")
+            };
+            if told.is_none() && over() {
+                if resumes {
+                    run_rigger_ok(root, &["resume-unit", "solo"]);
+                }
+                let claim = claiming("c-up", QUESTION_ID, on_piece(a_harm(), "solo"));
+                emit_decision(root, &claim);
+                let answer = answering(ANSWER_ID, QUESTION_ID, "keep the rows").to_string();
+                let printed = run_rigger_ok(root, &["emit", "DecisionMade", &answer]);
+                told = printed.lines().last().map(str::to_string);
+            }
+            // Until then `other`'s builder is held, so a piece that waited for it never goes on.
+            let spawns = std::fs::read_to_string(fake.join("bin/spawns")).unwrap_or_default();
+            if spawns.lines().any(|spawn| spawn == goes_on) {
+                release_the_unit(fake);
+            }
+        });
+        let (root, output) = (run.project.path(), &run.output);
+        assert_eq!(
+            told.as_deref(),
+            Some("the answer to q-x is taken: solo is going"),
+            "{case}: {output}"
+        );
+        let mut spawns = run.spawns();
+        spawns.retain(|spawn| spawn.starts_with("solo/"));
+        let whole = |attempt: u32| {
+            ["implementer", "lens:lens", "adjudicator"].map(|role| format!("solo/{role}#{attempt}"))
+        };
+        assert_eq!(
+            spawns,
+            [whole(0), whole(given)].concat(),
+            "{case}: {output}"
+        );
+        assert_eq!(
+            answered_marks(root),
+            [serde_json::json!({"id": "solo", "status": "answered", "attempt": given})],
+            "{case}: {output}"
+        );
+        assert_eq!(how_the_run_ended(&run.out), [ends], "{case}: {output}");
+        let mut landed: Vec<_> = (run_payloads(root, TYPE_UNIT_INTEGRATED).iter())
+            .map(|landed| landed["id"].as_str().unwrap().to_string())
+            .collect();
+        landed.sort();
+        assert_eq!(landed, lands, "{case}: {output}");
+        let grants = run_payloads(root, TYPE_UNIT_RESUMED).len();
+        assert_eq!(grants, usize::from(resumes), "{case}: {output}");
+    }
+}
+
 /// WHOEVER ANSWERS FOR A PIECE THAT HAS NOT STARTED IS TOLD WHICH PIECE IT NEEDS (spec 202): given a
 /// run building `solo`, which `after` needs, when the operator claims that the question q-x holds
 /// `after` and answers it, then the operator is told that `after` still waits for `solo` to land, and
