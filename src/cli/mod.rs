@@ -3739,12 +3739,12 @@ fn parse_watch_args(args: &[String]) -> Result<WatchArgs, Box<dyn std::error::Er
 /// [`refuse_derived_reset_if_live`]'s same shape): the composition root
 /// (`cmd_watch`) resolves them via [`require_store_dir`], so this function - and the
 /// test that seeds a [`StoreLocation`] pointing at a tempdir - never depends on the
-/// process's actual cwd. `ci` is the run tip's CI reading ([`run_tip_ci`]), injected the same
-/// way so a test never reaches the network.
+/// process's actual cwd. `ci` reads the run tip's CI ([`run_tip_ci`]) and is injected the same
+/// way, so a test never reaches the network; [`watch_poll_over`] says what it is handed and when.
 fn watch_poll(
     loc: &StoreLocation,
     selection: &StoreSelection,
-    ci: watch::CiProbe,
+    ci: impl FnOnce(&[Event]) -> watch::CiProbe,
 ) -> Result<Vec<watch::Anomaly>, Box<dyn std::error::Error>> {
     over_the_run_store_at(loc, selection, |run_store| {
         watch_poll_over(loc, run_store, ci)
@@ -3856,10 +3856,12 @@ fn ci_probe_from_check_runs(sha: &str, body: &str) -> watch::CiProbe {
 /// question ([`rigger::questions::waiting`]).
 /// Its one take of the step lock reads the driver's record left in the lock and stats the
 /// relaunched driver's output file ([`relaunch::relaunched_driver_output`]) before it drops.
+/// `ci` is called once, with the current run's slice, outside that take: it may reach the network,
+/// and a held step lock refuses a starting driver.
 fn watch_poll_over(
     loc: &StoreLocation,
     run_store: &dyn EventStore,
-    ci: watch::CiProbe,
+    ci: impl FnOnce(&[Event]) -> watch::CiProbe,
 ) -> Result<Vec<watch::Anomaly>, Box<dyn std::error::Error>> {
     let now = std::time::SystemTime::now();
 
@@ -4070,7 +4072,7 @@ fn watch_poll_over(
         run_started_at,
         dash_breadcrumb_written_at,
         dash_attempted_this_run,
-        ci,
+        ci: ci(&run_events),
         obligations: &obligations,
         obligation_age_bound,
         questions: &questions,
