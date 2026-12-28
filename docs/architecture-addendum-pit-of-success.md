@@ -254,7 +254,7 @@ a run anchored on the wrong ref produces doomed units instead of a refusal.
    `rigger step --base` (the native workflow already threads a `{base}` arg). The
    default is unchanged.
 2. Before a run parks its first unit, the conductor extracts the files the spec names
-   anywhere in its text (e.g. `crates/foo/src/bar.rs`, `src/x.rs:12`, `Cargo.toml`) and
+   anywhere in its text (e.g. `crates/foo/src/bar.rs`, the same with a `:12` line anchor, `Cargo.toml`) and
    checks them against the base ref. If the spec names paths and **none** of its named files
    resolve in the base, it **refuses**, naming a missing path and suggesting `--base`:
 
