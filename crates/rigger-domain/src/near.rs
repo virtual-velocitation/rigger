@@ -1249,15 +1249,19 @@ impl CodeHalf for Near<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::code_facts::{FileFacts, ModuleDecl};
+    use crate::code_facts::{Def, DocLink, FileFacts, Mention, ModuleDecl};
     use crate::code_view::{Compared, DefRef, FactsView, MentionRef, Proofs, Settled, SettledHalf};
-    use crate::composed::{Composed, Honesty, Whole};
+    use crate::composed::{Composed, Honesty, Whole, WholeMemo};
     use crate::contextgraph::query::node_name;
-    use crate::contextgraph::{ContextGraph, Direction, TIER_AMBIGUOUS};
+    use crate::contextgraph::{
+        ContextGraph, Direction, KIND_DECISION, KIND_FINDING, KIND_LESSON, REL_ABOUT, REL_GOVERNS,
+        REL_SPECIFIES, REL_SUPERSEDES, TIER_AMBIGUOUS, TIER_EXTRACTED,
+    };
     use crate::resolve::tests::{fixture, narrowing_fixture, settled_rows, stamp};
     use crate::resolve::ProofCall;
-    use crate::test_support::matching_honesty;
+    use crate::test_support::{edge, matching_honesty, plain};
     use std::borrow::Cow;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// Asserts two answers are the same, by their debug text: nodes and edges are compared
     /// field by field.
@@ -1349,6 +1353,9 @@ mod tests {
         test_files: Vec<String>,
         proofs: Vec<ProofCall>,
         half: Option<Indexed>,
+        /// How many ids it was asked for, and definitions, mentions, nodes and edges it handed
+        /// out, since last [`Settles::taken`].
+        read: AtomicUsize,
     }
 
     impl Settles {
@@ -1360,7 +1367,19 @@ mod tests {
                 test_files,
                 proofs,
                 half: None,
+                read: AtomicUsize::new(0),
             }
+        }
+
+        /// How much was read since last asked.
+        fn taken(&self) -> usize {
+            self.read.swap(0, Ordering::Relaxed)
+        }
+
+        /// `rows`, read for one id asked.
+        fn rows<T>(&self, rows: Vec<T>) -> Vec<T> {
+            self.read.fetch_add(1 + rows.len(), Ordering::Relaxed);
+            rows
         }
 
         /// These rows, offering `half` as the code half settled whole.
@@ -1397,13 +1416,25 @@ mod tests {
             self.view.files()
         }
         fn file(&self, path: &str) -> Option<Cow<'_, FileFacts>> {
-            self.view.file(path)
+            let facts = self.view.file(path)?;
+            let read = 1 + facts.defs.len() + facts.mentions.len();
+            self.read.fetch_add(read, Ordering::Relaxed);
+            Some(facts)
+        }
+        /// The modules alone, as a store decodes them.
+        fn modules(&self, path: &str) -> Option<Cow<'_, [ModuleDecl]>> {
+            let modules = self.view.modules(path)?;
+            self.read.fetch_add(1 + modules.len(), Ordering::Relaxed);
+            Some(modules)
         }
         fn defs_named(&self, leaf: &str) -> Box<dyn Iterator<Item = DefRef<'_>> + '_> {
-            self.view.defs_named(leaf)
+            Box::new(self.rows(self.view.defs_named(leaf).collect()).into_iter())
         }
         fn mentions_named(&self, leaf: &str) -> Box<dyn Iterator<Item = MentionRef<'_>> + '_> {
-            self.view.mentions_named(leaf)
+            Box::new(
+                self.rows(self.view.mentions_named(leaf).collect())
+                    .into_iter(),
+            )
         }
         fn groupings(&self) -> &Groupings {
             self.view.groupings()
@@ -1434,19 +1465,20 @@ mod tests {
 
     impl SettledHalf for Settles {
         fn node(&self, id: &str) -> Option<Node> {
-            self.offered().node(id).unwrap()
+            let node = self.offered().node(id).unwrap();
+            self.rows(node.into_iter().collect()).pop()
         }
         fn out(&self, id: &str) -> Vec<Edge> {
-            self.offered().out(id).unwrap()
+            self.rows(self.offered().out(id).unwrap())
         }
         fn incoming(&self, id: &str) -> Vec<Edge> {
-            self.offered().incoming(id).unwrap()
+            self.rows(self.offered().incoming(id).unwrap())
         }
         fn members(&self, file: &str) -> Vec<Node> {
-            self.offered().members(file).unwrap()
+            self.rows(self.offered().members(file).unwrap())
         }
         fn leaf_nodes(&self, leaf: &str) -> Vec<Node> {
-            self.offered().leaf_nodes(leaf).unwrap()
+            self.rows(self.offered().leaf_nodes(leaf).unwrap())
         }
     }
 
@@ -2510,5 +2542,214 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// [`view`] with `docs/e.md`, whose links govern a member of a concept, name a finding by
+    /// its id and name `src/a.rs`, and with `src/a.rs` holding `more` further definitions, each
+    /// calling `helper` there and naming `compute` of `src/b.rs`, as `run` and the file do already.
+    fn grown(more: usize) -> FactsView {
+        let base = view();
+        let mut files: Vec<FileFacts> = (base.files())
+            .map(|f| base.file(f.path).expect("listed").into_owned())
+            .collect();
+        let a = files.iter_mut().find(|f| f.path == "src/a.rs").unwrap();
+        let mention = |leaf: &str, kind, at| Mention {
+            enclosing: Some(at),
+            name: leaf.into(),
+            leaf: leaf.into(),
+            kind,
+            line: 100,
+            test: false,
+        };
+        for n in 0..more {
+            let at = a.defs.len() as u32;
+            let name = format!("more_{n}");
+            a.defs.push(Def {
+                local: name.clone(),
+                leaf: name,
+                ..a.defs[0].clone()
+            });
+            a.mentions.push(mention("helper", MentionKind::Call, at));
+            let tag = MentionKind::Tagged("use".into());
+            a.mentions.push(mention("compute", tag, at));
+        }
+        let link = |rel: &str, to: &str| DocLink {
+            from: "docs/e.md".into(),
+            rel: rel.into(),
+            to: to.into(),
+        };
+        files.push(FileFacts {
+            path: "docs/e.md".into(),
+            lang: "markdown".into(),
+            half: Half::Design,
+            doc_links: vec![
+                link(REL_GOVERNS, "docs/d.md"),
+                link(REL_SPECIFIES, "find src/sub.rs"),
+                link(REL_SPECIFIES, "src/a.rs"),
+            ],
+            ..Default::default()
+        });
+        FactsView::new(stamp(), files).with_groupings(base.groupings().clone())
+    }
+
+    /// The records about each of `ids`: `dec <id>` governs it, `find <id>` is about that
+    /// decision, and `old <id>` is the decision `dec <id>` replaced; a decision governing each
+    /// alias, `the-doc` for `docs/d.md` and `the-file` for `src/a.rs`; and a lesson two findings
+    /// are about.
+    fn records_of(ids: &BTreeSet<String>) -> Indexed {
+        let mut rows = Graph::default();
+        let mut hold = |id: &str, kind: &str, rel: &str, to: &str| {
+            rows.nodes.push(plain(id, kind));
+            if !to.is_empty() {
+                rows.edges.push(edge(id, to, rel, TIER_EXTRACTED));
+            }
+        };
+        for id in ids
+            .iter()
+            .map(String::as_str)
+            .chain(["the-doc", "the-file"])
+        {
+            let (dec, old) = (format!("dec {id}"), format!("old {id}"));
+            hold(&dec, KIND_DECISION, REL_GOVERNS, id);
+            hold(&dec, KIND_DECISION, REL_SUPERSEDES, &old);
+            hold(&old, KIND_DECISION, "", "");
+            hold(&format!("find {id}"), KIND_FINDING, REL_ABOUT, &dec);
+        }
+        hold("lesson", KIND_LESSON, "", "");
+        hold("f-1", KIND_FINDING, REL_ABOUT, "lesson");
+        hold("f-2", KIND_FINDING, REL_ABOUT, "lesson");
+        let aliases = [("the-doc", "docs/d.md"), ("the-file", "src/a.rs")]
+            .map(|(alias, id)| (alias.to_string(), id.to_string()));
+        Indexed::new(rows, aliases.into())
+    }
+
+    /// What a state request draws of `graph`: its decisions and findings, and the edges saying
+    /// one of them replaces another.
+    fn drawn(graph: Graph) -> (Vec<Node>, Vec<(String, String)>) {
+        let kinds = [KIND_DECISION, KIND_FINDING];
+        let nodes: Vec<Node> = (graph.nodes.into_iter())
+            .filter(|n| kinds.contains(&n.kind.as_str()))
+            .collect();
+        let holds = |id: &String| nodes.iter().any(|n| n.id == *id);
+        let edges = (graph.edges.into_iter())
+            .filter(|e| e.rel == REL_SUPERSEDES && holds(&e.from) && holds(&e.to))
+            .map(|e| (e.from, e.to))
+            .collect();
+        (nodes, edges)
+    }
+
+    /// THE RECORDS AROUND A RUN ARE THOSE TWO HOPS REACH: GIVEN a decision governing every id the
+    /// code half holds, each replacing another and with a finding about it, WHEN the records
+    /// around each id, each pair of them, each alias and a record are read, THEN they are the
+    /// decisions, the findings and the replacements the walk two hops over the whole graph
+    /// answers: over the settled half, over a view that settles none, and over one whose half is
+    /// held, for a worktree that matches, differs or cannot be compared.
+    #[test]
+    fn the_records_around_seeds_are_those_two_hops_reach() {
+        for (tree, view) in [("rules", grown(1)), ("qualified", narrowing_fixture())] {
+            let ids = ids(&view);
+            let records = records_of(&ids);
+            let mut seeds: Vec<Vec<String>> = ids.iter().map(|id| vec![id.clone()]).collect();
+            let every: Vec<String> = ids.iter().cloned().collect();
+            seeds.extend(every.windows(2).map(<[String]>::to_vec));
+            for id in ["the-doc", "the-file", "dec src/a.rs", "old src/a.rs", "f-1"] {
+                seeds.push(vec![id.to_string()]);
+            }
+            seeds.push(Vec::new());
+            let memo = WholeMemo::new(WholeMemo::BOUND);
+            let halved = halved(
+                self::FactsView::new(
+                    stamp(),
+                    (view.files())
+                        .map(|f| view.file(f.path).expect("listed").into_owned())
+                        .collect(),
+                )
+                .with_groupings(view.groupings().clone()),
+            );
+            for compared in [
+                Compared::Overlaid(0),
+                Compared::Overlaid(1),
+                Compared::Uncomparable,
+            ] {
+                let filter = ViewFilter::default();
+                let whole = Composed::new(&records, &view, filter, honesty(compared)).unwrap();
+                for seeds in &seeds {
+                    let want = drawn(whole.subgraph(seeds, 2).unwrap());
+                    let reads = [
+                        ("settled half", &halved as &dyn CodeView, None),
+                        ("facts", &view, None),
+                        ("held", &view, Some(&memo)),
+                    ];
+                    for (held, read, memo) in reads {
+                        let honesty = honesty(compared);
+                        let (got, _) =
+                            Composed::records_around(&records, read, honesty, seeds, memo).unwrap();
+                        same!(drawn(got), want, "{tree} {compared:?} {held} {seeds:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Each way a record is reached two hops from a seed, one row a seed: the ids whose governing
+    /// decision is answered are the seed and what one hop from it reaches, and nothing further.
+    #[test]
+    fn a_record_is_answered_for_each_way_two_hops_reach_it() {
+        let view = grown(0);
+        let records = records_of(&ids(&view));
+        // (the way, the seed, the ids whose governing decision is answered)
+        let cases: [(&str, &str, &[&str]); 11] = [
+            ("a file's members, the placeholders its calls land on and a doc naming it", "src/a.rs", &["docs/e.md", "src/a.rs", "src/a.rs::%compute", "src/a.rs::%draw", "src/a.rs::%vanish", "src/a.rs::Shape", "src/a.rs::helper", "src/a.rs::run", "src/a.rs::sub", "the-file"]),
+            ("another file's entity a file names, a doc naming it, and its concept's governed members", "src/b.rs", &["community/1/0", "concept/1/0", "docs/d.md", "src/a.rs::Shape", "src/a.rs::run", "src/b.rs", "src/b.rs::Config", "src/b.rs::Config::draw", "src/b.rs::compute", "src/b.rs::draw", "stage/plan", "the-doc"]),
+            ("an entity's file", "src/b.rs::draw", &["community/1/1", "src/b.rs", "src/b.rs::draw"]),
+            ("a module declaration's file", "src/a.rs::sub", &["src/a.rs", "src/a.rs::sub", "src/sub.rs", "the-file"]),
+            ("a file's module declaration", "src/sub.rs", &["src/a.rs::sub", "src/sub.rs", "src/sub.rs::Widget", "src/sub.rs::sub_fn"]),
+            ("a doc's links both ways", "docs/d.md", &["concept/1/0", "docs/d.md", "docs/e.md", "src/a.rs::run", "src/b.rs", "stage/plan", "the-doc"]),
+            ("a doc governing a concept's member", "docs/e.md", &["concept/1/0", "docs/d.md", "docs/e.md", "find src/sub.rs", "src/a.rs", "src/a.rs::run", "src/b.rs", "src/sub.rs", "stage/plan", "the-doc", "the-file"]),
+            ("a decision's file and concept, never its concept's links", "dec docs/d.md", &["concept/1/0", "docs/d.md", "src/a.rs::run", "src/b.rs", "stage/plan", "the-doc"]),
+            ("a concept", "concept/1/0", &["concept/1/0", "docs/d.md", "docs/e.md", "src/a.rs::run", "src/b.rs", "stage/plan", "the-doc"]),
+            ("an alias, which names no node", "the-file", &[]),
+            ("a record a doc names", "find src/sub.rs", &["docs/e.md", "find src/sub.rs", "src/sub.rs"]),
+        ];
+        for (way, seed, want) in cases {
+            let seeds = [seed.to_string()];
+            let (graph, _) =
+                Composed::records_around(&records, &view, matching_honesty(), &seeds, None)
+                    .unwrap();
+            let governed: Vec<&str> = (graph.nodes.iter())
+                .filter_map(|n| n.id.strip_prefix("dec "))
+                .collect();
+            assert_eq!(governed, want, "{way}: {seed}");
+        }
+    }
+
+    /// What a state request reads does not grow with the entities of the files its run names:
+    /// GIVEN a run whose records name `src/a.rs`, and records of earlier runs about entities it
+    /// holds and calls, WHEN the file gains 40 definitions, each calling and naming others, THEN
+    /// the read asks for as many ids and is handed as many rows as before and answers the same
+    /// records. Over a view that settles no half, a read after the first is handed none.
+    #[test]
+    fn the_records_around_a_file_are_read_without_the_files_entities() {
+        let records = records_of(&ids(&grown(0)));
+        let seeds = ["dec src/a.rs", "src/a.rs"].map(String::from);
+        let read = |view: &Settles, memo: Option<&WholeMemo>| {
+            view.taken();
+            let honesty = matching_honesty();
+            let (graph, _) =
+                Composed::records_around(&records, view, honesty, &seeds, memo).unwrap();
+            (view.taken(), drawn(graph))
+        };
+        let (few, many) = (halved(grown(0)), halved(grown(40)));
+        let ((few_read, few_drawn), (many_read, many_drawn)) =
+            (read(&few, None), read(&many, None));
+        assert!(!few_drawn.0.is_empty(), "the read answers records");
+        same!(many_drawn, few_drawn);
+        assert_eq!(many_read, few_read, "rows read with 40 more definitions");
+
+        let (memo, facts) = (WholeMemo::new(WholeMemo::BOUND), Settles::of(grown(40)));
+        same!(read(&facts, Some(&memo)).1, few_drawn);
+        let (again, drawn) = read(&facts, Some(&memo));
+        same!(drawn, few_drawn);
+        assert_eq!(again, 0, "rows a held half's read takes from the view");
     }
 }

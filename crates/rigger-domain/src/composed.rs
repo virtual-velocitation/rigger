@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use crate::code_facts::{Recorded, Tip};
 use crate::code_graph::{CodeGraph, DOC_ATTR};
 use crate::code_view::{
-    CodeView, Compared, Extract, Groupings, Head, SourceLines, Tests, ViewFilter,
+    CodeView, Compared, Extract, Groupings, Head, SourceLines, Tests, ViewFilter, SETTLED_FILTER,
 };
 use crate::community::DEFAULT_RESOLUTION;
 use crate::contextgraph::query::{
@@ -1146,6 +1146,20 @@ impl<'r> Composed<'r> {
     ) -> Result<WholeOpen<'r>, Error> {
         let code = memo.whole(view, filter, resolution);
         Composed::over(records, code, &view.stamp().tip, honesty, filter.tests).map(WholeOpen)
+    }
+
+    /// The decisions and findings within two hops of `seeds`, with the `SUPERSEDES` edges among
+    /// them, under the default filter, and the label of the read.
+    pub fn records_around(
+        records: &'r dyn Neighbors,
+        view: &'r dyn CodeView,
+        honesty: Honesty,
+        seeds: &[String],
+        _held: Option<&WholeMemo>,
+    ) -> Result<(Graph, Label), Error> {
+        let composed = Self::new(records, view, SETTLED_FILTER, honesty)?;
+        let graph = composed.subgraph(seeds, 2)?;
+        Ok((graph, composed.stamp_label()))
     }
 }
 
