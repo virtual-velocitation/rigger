@@ -859,11 +859,20 @@ pub fn should_reap_singleton(
 }
 
 /// What the dash's data provider yields per request: the run's events, this run's progress
-/// reports (spec 14), each in-flight spawn's liveness-marker age, and what the log of questions
-/// says of the run ([`Questions`]). The run's context subgraph is no part of it: only `/api/state`
+/// reports (spec 14), each in-flight spawn's liveness-marker age, what the log of questions
+/// says of the run ([`Questions`]), and the repository root they were read at: the dash's own
+/// project's, the attached instance's, or `None` for a selector that names no instance. A route
+/// that reads the run branch reads it at that root over those run events ([`serve_on`]), never at
+/// the root of a second resolve. The run's context subgraph is no part of it: only `/api/state`
 /// draws one, through its own provider. Factored into a `type` so the provider signature stays
 /// readable across the server, its callers, and the tests.
-pub type DashInputs = (Vec<Event>, Vec<Event>, HashMap<String, u64>, Questions);
+pub type DashInputs = (
+    Vec<Event>,
+    Vec<Event>,
+    HashMap<String, u64>,
+    Questions,
+    Option<String>,
+);
 
 /// The questions open about the run's spec, whichever run asked them, `None` for a run with no
 /// spec (spec 201). They fold over every run's decisions, which no other view of the dash reads,
@@ -3749,8 +3758,8 @@ fn report_error(
 ///
 /// The graph is read by need (spec 45, criterion 1): `provider` yields the cheap run-scoped
 /// inputs (events, progress, liveness) every `/api/*` request rides - including the 1.5s state
-/// poll and every console stream poll - and what the log of questions says of the run,
-/// while `state_graph_provider` draws the run-seeded graph
+/// poll and every console stream poll - what the log of questions says of the run, and the
+/// repository root they were read at, while `state_graph_provider` draws the run-seeded graph
 /// from those events for `/api/state` alone, and `graph_provider` opens the projection and reads
 /// the whole graph LAZILY, consulted ONLY on a `/api/graph` request. So no poll but the state
 /// poll reads a graph, and none reads the whole one.
@@ -3766,8 +3775,14 @@ fn report_error(
 /// providers open them read-only per request); an absent selector keeps serving the dash's own
 /// local project (backward compatible). The `instances_provider` reads the machine-global
 /// registry for the `/api/instances` landing list.
+///
+/// `run_branch` answers a run's branch from the repository root its inputs were read at
+/// ([`DashInputs`]' last element) and its events (the first). A route that reads the branch -
+/// `/api/state`, and any later one acting on it - calls it over the root and the run events of its
+/// own one `provider` call, never a second resolve of the attach, which could answer another root
+/// or none. No route that reads the branch is handed `""` for it.
 #[allow(clippy::too_many_arguments)]
-pub fn serve_on<F, S, G, R, H, I, C>(
+pub fn serve_on<F, S, G, R, H, I, C, B>(
     listener: TcpListener,
     provider: F,
     state_graph_provider: S,
@@ -3775,7 +3790,7 @@ pub fn serve_on<F, S, G, R, H, I, C>(
     calls_provider: I,
     instances_provider: H,
     configured_max_retries: u32,
-    run_branch: &str,
+    run_branch: B,
     base: &str,
 ) -> io::Result<()>
 where
@@ -3786,6 +3801,7 @@ where
     H: Fn() -> Vec<InstanceView>,
     I: Fn(Option<&str>, &[String], Direction, i64, &str, Tests) -> C,
     C: Into<CallsRead>,
+    B: Fn(Option<&str>, &[Event]) -> String,
 {
     announce_serving(&mut io::stderr().lock(), listener.local_addr()?)?;
     // Shared so THE STREAM (spec 94 c2) can clone a handle onto its own thread per open
@@ -3803,7 +3819,7 @@ where
                     &calls_provider,
                     &instances_provider,
                     configured_max_retries,
-                    run_branch,
+                    &run_branch,
                     base,
                 ) {
                     whole_line::on_stderr(|err| report_error(err, "connection", &e));
@@ -3846,8 +3862,13 @@ fn is_loopback_host(value: &str) -> bool {
 /// selector (spec 50, criterion 3): present, they open that registered instance's stores;
 /// absent, the dash's own local project. `/api/instances` is served from the separate
 /// `instances_provider` (the registry landing) and needs no store read at all.
+///
+/// `run_branch` is called once, for `/api/state`, over the root and the run events the one
+/// `provider` call answered ([`serve_on`]). That route, and any later one acting on the branch,
+/// never resolves the attach again for it and is never handed `""`, which the other arms that
+/// hand a branch hand, to routes that read none.
 #[allow(clippy::too_many_arguments)]
-fn handle_conn<F, S, G, R, H, I, C>(
+fn handle_conn<F, S, G, R, H, I, C, B>(
     stream: TcpStream,
     provider: &Arc<F>,
     state_graph_provider: &S,
@@ -3855,7 +3876,7 @@ fn handle_conn<F, S, G, R, H, I, C>(
     calls_provider: &I,
     instances_provider: &H,
     configured_max_retries: u32,
-    run_branch: &str,
+    run_branch: B,
     base: &str,
 ) -> io::Result<()>
 where
@@ -3866,6 +3887,7 @@ where
     H: Fn() -> Vec<InstanceView>,
     I: Fn(Option<&str>, &[String], Direction, i64, &str, Tests) -> C,
     C: Into<CallsRead>,
+    B: Fn(Option<&str>, &[Event]) -> String,
 {
     // Bound how long a slow or broken client can hold the single serving slot.
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
@@ -3988,7 +4010,7 @@ where
                     &[],
                     &HashMap::new(),
                     configured_max_retries,
-                    run_branch,
+                    "",
                     base,
                     &instances,
                 )
@@ -4036,14 +4058,18 @@ where
                     answer
                 } else {
                     match provider(instance) {
-                        Ok((events, progress, liveness, questions)) => {
+                        Ok((events, progress, liveness, questions, root)) => {
                             // Only the run snapshot draws the run-seeded graph, and states what
-                            // that read describes in its body, beside the decisions it draws;
-                            // every other `/api/*` path answers from the run inputs alone.
-                            let read = if path == "/api/state" {
-                                state_graph_provider(instance, &events)
+                            // that read describes in its body, beside the decisions it draws, and
+                            // only it names the run branch; every other `/api/*` path answers
+                            // from the run inputs alone.
+                            let (read, run_branch) = if path == "/api/state" {
+                                (
+                                    state_graph_provider(instance, &events),
+                                    run_branch(root.as_deref(), &events),
+                                )
                             } else {
-                                GraphRead::default()
+                                (GraphRead::default(), String::new())
                             };
                             let answer = route_hiding(
                                 &method,
@@ -4057,7 +4083,7 @@ where
                                 &liveness,
                                 configured_max_retries,
                                 Release {
-                                    run_branch,
+                                    run_branch: &run_branch,
                                     base,
                                     questions,
                                 },
@@ -4081,7 +4107,7 @@ where
                     &[],
                     &HashMap::new(),
                     configured_max_retries,
-                    run_branch,
+                    "",
                     base,
                     &[],
                 )
@@ -4251,7 +4277,7 @@ fn serve_console_stream<F>(
     let mut last_heartbeat = Instant::now();
 
     loop {
-        if let Ok((events, progress_events, liveness_ages, _)) = provider(instance) {
+        if let Ok((events, progress_events, liveness_ages, ..)) = provider(instance) {
             let mut new_events: Vec<&Event> = events
                 .iter()
                 .filter(|e| is_console_event(e) && e.position > last_event)
