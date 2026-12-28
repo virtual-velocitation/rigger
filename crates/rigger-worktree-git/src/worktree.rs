@@ -10513,6 +10513,12 @@ mod tests {
         let late = commit(&first, "late", "more.txt", Some("more\n"));
         let late_base = commit(&first_squash, "late-base", "more.txt", Some("altered\n"));
         let unlate = commit(&late, "late", "more.txt", None);
+        // And a second run that undoes part of the landed run, then a third that undoes the rest,
+        // which its base has held since before either.
+        let part = commit(&first, "part", "old.txt", Some(&lines("three")));
+        let part_base = squash(&first_squash, "part-base", &part);
+        let rest = commit(&part, "part", "drop.txt", None);
+        let rest_base = squash(&part_base, "part-base", &rest);
         let missing = "0123456789abcdef0123456789abcdef01234567";
         let lacks = || {
             Err(git_failed(
@@ -10524,7 +10530,7 @@ mod tests {
         // Each row: the item, the commit its run started at, its tip, the base, and what
         // `on_the_base` and `landed_since` answer.
         type Answer = Result<bool, String>;
-        let rows: [(&str, &str, &str, &str, Answer, Answer); 38] = [
+        let rows: [(&str, &str, &str, &str, Answer, Answer); 40] = [
             (
                 "a zero-commit item",
                 &base,
@@ -10812,6 +10818,22 @@ mod tests {
                 &late_base,
                 Ok(true),
                 Ok(false),
+            ),
+            (
+                "a third run that undoes the rest of the landed run",
+                &part,
+                &rest,
+                &part_base,
+                Ok(true),
+                Ok(false),
+            ),
+            (
+                "that rest undone once squashed",
+                &part,
+                &rest,
+                &rest_base,
+                Ok(true),
+                Ok(true),
             ),
             (
                 "an unlanded commit that changes nothing",
