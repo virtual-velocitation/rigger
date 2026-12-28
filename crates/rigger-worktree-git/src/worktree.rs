@@ -10503,6 +10503,14 @@ mod tests {
         let merged_base = git(&["rev-parse", "HEAD"]);
         let merged_restored = squash(&merged_base, "restored-base", &unlined);
         let merged_changed = commit(&merged_restored, "restored-base", "old.txt", Some(&relined));
+        // A second run that takes in a file its base added and adds one of its own, the base taking
+        // both runs in one squash, then changing its file.
+        let ahead = commit(&named, "ahead-base", "far.txt", Some("far\n"));
+        git(&["checkout", "-q", "-B", "caught-up", &first]);
+        git(&["merge", "-q", "--no-ff", "-m", "caught up", &ahead]);
+        let caught_up = commit("HEAD", "caught-up", "more.txt", Some("more\n"));
+        let caught_up_landed = squash(&ahead, "ahead-base", &caught_up);
+        let caught_up_base = commit(&caught_up_landed, "ahead-base", "far.txt", Some("on\n"));
         git(&["checkout", "-q", "-B", "empty", &base]);
         git(&["commit", "-q", "--allow-empty", "-m", "empty"]);
         let empty = git(&["rev-parse", "HEAD"]);
@@ -10535,7 +10543,7 @@ mod tests {
         // Each row: the item, the commit its run started at, its tip, the base, and what
         // `on_the_base` and `landed_since` answer.
         type Answer = Result<bool, String>;
-        let rows: [(&str, &str, &str, &str, Answer, Answer); 40] = [
+        let rows: [(&str, &str, &str, &str, Answer, Answer); 41] = [
             (
                 "a zero-commit item",
                 &base,
@@ -10774,6 +10782,14 @@ mod tests {
                 &filed,
                 &added_base,
                 Ok(false),
+                Ok(true),
+            ),
+            (
+                "two runs, the second taking its base in, landed in one squash on it",
+                &first,
+                &caught_up,
+                &caught_up_base,
+                Ok(true),
                 Ok(true),
             ),
             (
