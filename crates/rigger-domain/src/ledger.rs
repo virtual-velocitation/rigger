@@ -950,7 +950,8 @@ pub fn deferred_gate_verdict_key(gate: &str) -> String {
 
 /// The gate whose verdict at the run's end `key` records: the inverse of
 /// [`deferred_gate_verdict_key`], re-verified or not, and `None` for a settle record's key and a
-/// unit's. A key of a unit named `deferred` keeps its attempt, so it names no gate.
+/// unit's. For a unit named `deferred` the answer keeps the key's attempt (`late#0`), which is no
+/// gate's id.
 fn deferred_gate_of(key: &str) -> Option<&str> {
     let gate = key.strip_prefix(DEFERRED_GATE_PREFIX)?;
     match gate.rsplit_once(REVERIFY_INFIX) {
