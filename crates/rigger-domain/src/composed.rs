@@ -1468,7 +1468,8 @@ impl<'r, C: CodeHalf> Composed<'r, C> {
     /// [`Self::records_around`] over this graph. A record is reached when it is a seed, when a
     /// seed is one hop from it, or when an id one hop from it is one hop from a seed
     /// ([`Self::one_hop_from`]): the two hops of the walk met in the middle, at the ids the
-    /// records name.
+    /// records name. An end that is itself an alias leads nowhere, as [`Self::edges`] reads none
+    /// at it.
     fn records_near(&self, seeds: &[String]) -> Result<(Graph, Label), Error> {
         let seeds: BTreeSet<String> = seeds.iter().cloned().collect();
         let mut records = self.records.of_kind(KIND_DECISION)?;
@@ -1480,7 +1481,9 @@ impl<'r, C: CodeHalf> Composed<'r, C> {
         for id in records {
             let out = self.out(&id)?;
             let into = self.incoming(&id)?.into_iter().map(|e| e.from);
-            let ends = out.iter().map(|e| e.to.clone()).chain(into).collect();
+            let ends = (out.iter().map(|e| e.to.clone()).chain(into))
+                .filter(|end| !self.canonical.contains_key(end))
+                .collect();
             replaces.extend(out.into_iter().filter(|e| e.rel == REL_SUPERSEDES));
             hop.insert(id, ends);
         }
@@ -1537,7 +1540,13 @@ impl<'r, C: CodeHalf> Composed<'r, C> {
     ) -> Result<BTreeSet<String>, Error> {
         self.read_ahead(&seeds.union(ends).cloned().collect::<Vec<_>>())?;
         let mut found = BTreeSet::new();
-        let to_seeds = Within::read(self, seeds);
+        // No edge is read at a seed that is an alias, so none to it leads back from it.
+        let edged = (seeds
+            .iter()
+            .filter(|s| !self.canonical.contains_key(*s))
+            .cloned())
+        .collect();
+        let to_seeds = Within::read(self, &edged);
         for end in ends {
             let edges = self.edges(end, Way::Out, Some(&to_seeds))?;
             if !edges.is_empty() || self.file_among(end, seeds)?.is_some() {
