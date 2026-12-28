@@ -10489,6 +10489,8 @@ mod tests {
         // A base that took the first two runs in one squash, then rewrote a line of them.
         let added_both = squash(&named, "added-base", &filed);
         let added_base = commit(&added_both, "added-base", "old.txt", Some(&lines("drei")));
+        // A base that took the second run's file alone, not the first run's work.
+        let file_only = commit(&named, "file-only", "more.txt", Some("more\n"));
         // A base that merged the first two runs, squashed the third, then changed its line again.
         git(&["checkout", "-q", "-B", "merged-base", &named]);
         git(&["merge", "-q", "--no-ff", "-m", "one", &first]);
@@ -10522,7 +10524,7 @@ mod tests {
         // Each row: the item, the commit its run started at, its tip, the base, and what
         // `on_the_base` and `landed_since` answer.
         type Answer = Result<bool, String>;
-        let rows: [(&str, &str, &str, &str, Answer, Answer); 36] = [
+        let rows: [(&str, &str, &str, &str, Answer, Answer); 38] = [
             (
                 "a zero-commit item",
                 &base,
@@ -10716,6 +10718,14 @@ mod tests {
                 Ok(true),
             ),
             (
+                "that later deletion once squashed, its file then added again",
+                &first,
+                &synced_drop,
+                &drop_readded,
+                Ok(false),
+                Ok(true),
+            ),
+            (
                 "a third run that only deletes a file the second landed run added",
                 &filed,
                 &unfiled,
@@ -10754,6 +10764,14 @@ mod tests {
                 &added_base,
                 Ok(false),
                 Ok(true),
+            ),
+            (
+                "a second run whose file the base took without the first run's work",
+                &first,
+                &filed,
+                &file_only,
+                Ok(false),
+                Ok(false),
             ),
             (
                 "a third run that only restores a line the second merged run changed",
