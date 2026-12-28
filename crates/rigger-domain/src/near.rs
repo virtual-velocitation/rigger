@@ -2675,13 +2675,17 @@ mod tests {
     /// THEN they are the decisions, the findings and the replacements the walk two hops over the
     /// whole graph answers: over the settled half, over a view that settles none, and over one
     /// whose half is held, for a worktree that matches, differs or cannot be compared, and with
-    /// an alias whose old path, a concept's member, is still a file of the tree.
+    /// an alias whose old path, a concept's member, is still a file of the tree or is the id
+    /// another alias names, as a file renamed twice leaves.
     #[test]
     fn the_records_around_seeds_are_those_two_hops_reach() {
         let live = [("src/b.rs", "src/sub.rs")];
+        // `the-file` names `src/a.rs`.
+        let twice = [("src/a.rs", "src/b.rs")];
         for (tree, view, aliases) in [
             ("rules", grown(1), &[][..]),
             ("a live file's alias", grown(1), &live),
+            ("an alias's alias", grown(1), &twice),
             ("qualified", narrowing_fixture(), &[]),
         ] {
             let ids = ids(&view);
