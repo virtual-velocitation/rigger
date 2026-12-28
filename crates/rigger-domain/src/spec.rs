@@ -55,67 +55,111 @@ fn checkbox_opening_lines(text: &str) -> Vec<&str> {
     text.lines().filter_map(checkbox_text).collect()
 }
 
-/// The repo-relative, path-like tokens a spec's `criteria` reference (e.g. `src/main.rs`,
-/// `crates/foo/src/bar.rs`) - so a run entry can check them against its base ref and refuse
-/// an obviously-wrong base before it parks its first unit (spec 18). Deliberately
-/// conservative: a token qualifies ONLY when it looks unmistakably like a relative file
-/// path (see [`looks_like_repo_path`]), so ordinary prose ("and/or"), option flags
-/// (`--base`), type names (`Type::Name`), version numbers (`0.1.0`), and URLs are never
-/// mistaken for a path. This asymmetry is intentional - a missed path (false negative) only
-/// weakens the wrong-base signal, but a spurious token (false positive) could refuse a run
-/// on a CORRECT base, which the spec forbids. Markdown backticks and surrounding
-/// punctuation are trimmed. The result preserves first-seen order and is de-duplicated
-/// (an ordered `Vec`, no `HashSet`, so it stays deterministic).
-pub fn path_tokens(criteria: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for criterion in criteria {
-        for raw in criterion.split_whitespace() {
-            // Trim the markdown/sentence punctuation that commonly wraps an inline path.
-            // Leading and trailing sets differ so a hidden-directory dot (`.github/...`) is
-            // preserved while a trailing sentence period (`... src/main.rs.`) is dropped.
-            let tok = raw
-                .trim_start_matches(['`', '\'', '"', '(', '[', '{', '<'])
-                .trim_end_matches(['`', '\'', '"', ')', ']', '}', '>', ',', ';', ':', '.']);
-            if looks_like_repo_path(tok) && !out.iter().any(|p| p == tok) {
-                out.push(tok.to_string());
+/// The files a spec's `text` names, as `(paths, present_only)`: the repo-relative, path-like
+/// tokens (e.g. `src/main.rs`, `crates/foo/src/bar.rs`), and the weaker names a caller counts
+/// only where its base holds them - a bare file name with an extension (`Cargo.toml`, which can
+/// only be a file at the repository root) and a link target relative to the spec's own folder
+/// (`../docs/a.md`, listed without its leading `../`). A run entry checks
+/// them against its base ref and refuses an obviously-wrong base before it parks its first unit
+/// (spec 18, spec 209). A citation's anchor (`src/x.rs:12`, `src/x.rs:10-20`, `src/x.rs::item`)
+/// is dropped, so the citation names its file. Deliberately conservative: a token is a path ONLY
+/// when it looks unmistakably like a relative file path (see [`looks_like_repo_path`]), so
+/// ordinary prose ("and/or"), option flags (`--base`), type names (`Type::Name`), version numbers
+/// (`0.1.0`), and URLs are never mistaken for one. This asymmetry is intentional - a missed path
+/// only weakens the wrong-base signal, but a spurious one could refuse a run on a CORRECT base,
+/// which the spec forbids. The weaker names are never counted absent, since prose is full of
+/// bare names (`events.db`) and a relative target's folder is not read. A file is
+/// found wherever it stands inside a word, since Markdown joins it to other text (bold, a link's
+/// target, a code span's possessive): a word is cut at every character no name holds (see
+/// [`in_a_name_run`]), and from its `://` on it is a URL, read for nothing. The text joined after
+/// a glob, a placeholder or a brace list opened inside a path (`crates/<x>-git/src/a.rs`) is the
+/// tail of a template and no path (see [`opens_a_template`]). Each list preserves first-seen order
+/// and is de-duplicated (an ordered `Vec`, no `HashSet`, so it stays deterministic).
+pub fn path_tokens(text: &str) -> (Vec<String>, Vec<String>) {
+    let (mut paths, mut present_only) = (Vec::new(), Vec::new());
+    for word in text.split_whitespace() {
+        let before_url = word.split("://").next().unwrap_or_default();
+        let mut in_template = false;
+        for piece in before_url.split_inclusive(|c| !in_a_name_run(c)) {
+            let run = piece.trim_end_matches(|c| !in_a_name_run(c));
+            let is_tail = in_template;
+            in_template = opens_a_template(run, piece)
+                || (in_template && piece.ends_with(['*', '<', '>', '{', '}', ',']));
+            if is_tail {
+                continue;
+            }
+            // A citation's anchor is whatever follows the first `:`, looser than the graph's
+            // line-span and node-id cuts, so a malformed anchor still leaves its file. A trailing sentence period and Markdown's `_` emphasis are dropped;
+            // a leading `_` goes only with a trailing one, so `_periphery.rs` keeps its own.
+            let cited = run.split(':').next().unwrap_or_default();
+            let mut tok = cited.trim_end_matches(['.', '_']);
+            if cited.trim_end_matches('.').ends_with('_') {
+                tok = tok.trim_start_matches('_');
+            }
+            let tok = tok.trim_start_matches("./");
+            let target = tok.trim_start_matches("../");
+            let is_path = looks_like_repo_path(target);
+            let list = if is_path && target == tok {
+                &mut paths
+            } else if is_path || looks_like_file_name(target) {
+                &mut present_only
+            } else {
+                continue;
+            };
+            if !list.iter().any(|p| p == target) {
+                list.push(target.to_string());
             }
         }
     }
-    out
+    (paths, present_only)
 }
 
-/// Whether `tok` looks unmistakably like a repo-relative file path. Requires: a path
-/// separator (`/`); only path-safe characters (`[A-Za-z0-9._/-]`); no scheme (`://`), so a
-/// URL is excluded; no empty, `.`, or `..` path segment; and a final segment carrying a
-/// plausible file extension (`name.ext`, where `ext` is 1-10 characters, alphanumeric, and
-/// begins with a letter - so a numeric tail like `1.2.3` is not read as an extension). This
-/// is the conservative predicate that keeps [`path_tokens`] free of false positives.
+/// Whether `c` stays inside the run of text [`path_tokens`] reads as one name: a letter or digit,
+/// a path's own punctuation, an anchor's `:`, and the marks of a variable, a package scope, an
+/// escape or an encoding (`$@+\%`), kept so that such a run is refused whole instead of read in
+/// part.
+fn in_a_name_run(c: char) -> bool {
+    c.is_alphanumeric() || "._-/:$@+\\%".contains(c)
+}
+
+/// Whether `piece`, a name `run` and the mark that ends it, opens a glob, a placeholder or a brace
+/// list inside a path: the run holds a folder and stops where more of a name must follow
+/// (`crates/rigger-*`, `crates/<`, `src/{`). A mark after a whole name is Markdown's emphasis.
+fn opens_a_template(run: &str, piece: &str) -> bool {
+    run.trim_start_matches('/').contains('/')
+        && run.ends_with(['/', '-', '_'])
+        && piece.ends_with(['*', '<', '{'])
+}
+
+/// Whether `tok` looks unmistakably like a repo-relative file path: a path separator (`/`),
+/// no empty, `.`, or `..` segment (so not a rooted path), only path-safe segments, and a final
+/// segment that [`looks_like_file_name`]. This is the conservative predicate that keeps
+/// [`path_tokens`]' paths free of false positives.
 fn looks_like_repo_path(tok: &str) -> bool {
-    if tok.is_empty() || tok.starts_with('/') || !tok.contains('/') || tok.contains("://") {
-        return false;
-    }
-    if !tok
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-'))
-    {
-        return false;
-    }
-    let mut last = "";
-    for seg in tok.split('/') {
-        if seg.is_empty() || seg == "." || seg == ".." {
-            return false;
-        }
-        last = seg;
-    }
-    match last.rsplit_once('.') {
-        Some((stem, ext)) => {
+    tok.contains('/')
+        && tok
+            .split('/')
+            .all(|seg| !matches!(seg, "" | "." | "..") && path_safe(seg))
+        && tok.rsplit('/').next().is_some_and(looks_like_file_name)
+}
+
+/// Whether `name` is a path-safe file name carrying a plausible extension (`name.ext`, where
+/// `ext` is 1-10 characters, alphanumeric, and begins with a letter - so a numeric tail like
+/// `1.2.3` is not read as an extension).
+fn looks_like_file_name(name: &str) -> bool {
+    path_safe(name)
+        && name.rsplit_once('.').is_some_and(|(stem, ext)| {
             !stem.is_empty()
                 && (1..=10).contains(&ext.len())
                 && ext.starts_with(|c: char| c.is_ascii_alphabetic())
                 && ext.chars().all(|c| c.is_ascii_alphanumeric())
-        }
-        None => false,
-    }
+        })
+}
+
+/// Whether `seg` holds only path-safe characters (`[A-Za-z0-9._-]`).
+fn path_safe(seg: &str) -> bool {
+    seg.chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
 fn checkbox_text(line: &str) -> Option<&str> {
@@ -1243,10 +1287,9 @@ mod tests {
             );
         }
 
-        /// `path_tokens` over `criteria` yields exactly `expected`, in order.
-        pub(super) fn assert_path_tokens(criteria: &[&str], expected: &[&str]) {
-            let criteria: Vec<String> = criteria.iter().map(|c| c.to_string()).collect();
-            assert_eq!(path_tokens(&criteria), expected);
+        /// `path_tokens` over `lines` yields exactly `expected` paths, in order.
+        pub(super) fn assert_path_tokens(lines: &[&str], expected: &[&str]) {
+            assert_eq!(path_tokens(&lines.join("\n")).0, expected);
         }
 
         /// `predicate` classifies each `(line, expected, why)` case as `expected`.
@@ -1563,11 +1606,19 @@ mod tests {
 
     crate::test_cases! {
         path_tokens_ignores_prose_flags_versions_types_and_urls: assert_silent(
-            path_tokens(&[
-                "refuse and/or warn, pass --base <ref>, see https://example.com/x.html".to_string(),
-                "a bare word config, a Type::Name, rigger_emit, and version 0.1.0".to_string(),
-            ]),
+            path_tokens(
+                "refuse and/or warn, pass --base <ref>, see https://example.com/x.html\n\
+                 a bare word config, a Type::Name, rigger_emit, and version 0.1.0"
+            )
+            .0,
             "no non-path token may be read as a path; got ",
+        );
+    }
+
+    crate::test_cases! {
+        path_tokens_reads_the_path_before_a_citations_anchor: assert_path_tokens(
+            &["`src/a.rs:2611`, (src/b.rs:10-20) and `src/c.rs::item`, src/a.rs. src/d.rs:12:5"],
+            &["src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs"],
         );
     }
 
@@ -1580,18 +1631,98 @@ mod tests {
 
     #[test]
     fn path_tokens_drops_trailing_period_but_keeps_a_hidden_directory() {
-        let criteria = vec!["adds .github/workflows/ci.yml.".to_string()];
-        assert_eq!(path_tokens(&criteria), [".github/workflows/ci.yml"]);
+        assert_path_tokens(
+            &["adds .github/workflows/ci.yml."],
+            &[".github/workflows/ci.yml"],
+        );
     }
 
     crate::test_cases! {
         // No separator, or a directory-only / numeric-tail token, never qualifies.
         path_tokens_requires_an_alphabetic_extension_and_a_separator: assert_silent(
-            path_tokens(&[
-                "main.rs Cargo.toml".to_string(), // no slash
-                "crates/foo/ and foo/1.2.3".to_string(),
-            ]),
+            path_tokens(
+                "main.rs Cargo.toml\n\
+                 crates/foo/ and foo/1.2.3"
+            )
+            .0,
             "got ",
+        );
+    }
+
+    crate::test_cases! {
+        path_tokens_finds_the_paths_inside_a_markdown_or_joined_token: assert_path_tokens(
+            &[
+                "**`src/a.rs`**, **New `src/b.rs`**, [the lib](src/c.rs) and ![](docs/d.png)",
+                "`src/e.rs`'s `src/f.rs`/`src/g.rs`, __src/h.rs__, _the src/i.rs_ file",
+                "|src/j.rs|src/k.rs| a=src/l.rs src/m.rs#L3 ./src/n.rs src/o.rs\u{2019}s",
+                "[src/p.rs](https://example.com/x/q.rs) ~~src/r.rs~~",
+            ],
+            &[
+                "src/a.rs", "src/b.rs", "src/c.rs", "docs/d.png", "src/e.rs", "src/f.rs",
+                "src/g.rs", "src/h.rs", "src/i.rs", "src/j.rs", "src/k.rs", "src/l.rs",
+                "src/m.rs", "src/n.rs", "src/o.rs", "src/p.rs", "src/r.rs",
+            ],
+        );
+        path_tokens_reads_no_path_in_a_url_variable_or_template: assert_silent(
+            path_tokens(
+                "[the docs](https://example.com/a/x.html) <https://example.com/b/y.rs> \
+                 https://example.com/?f=src/z.rs https://example.com/w_(v)/u.rs \
+                 git@github.com:org/repo.git $HOME/a/b.rs @scope/c.ts src/*.rs \
+                 crates/<name>/src/lib.rs ../src/d.rs a+b/e.rs dir\\f/g.rs src/h%20i.rs \
+                 crates/rigger-*-git/src/j.rs crates/rigger_*_git/src/k.rs \
+                 crates/<x>-git/src/l.rs src/{a/m.rs,b/n.rs} \
+                 crates/**-x/o.rs crates/<a><b>-x/p.rs src/{a,{b/q.rs,c/r.rs}}-x/s.rs"
+            )
+            .0,
+            "got ",
+        );
+    }
+
+    crate::test_cases! {
+        path_tokens_reads_on_after_a_template_or_emphasis_ends: assert_path_tokens(
+            &[
+                "`src/*.rs`/`src/a.rs` [**crates/foo/**](src/b.rs) **src/c.rs**/**src/d.rs**",
+                "the driver--**src/e.rs** _**src/f.rs**_ <src/g.rs>,<src/h.rs>",
+            ],
+            &[
+                "src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs", "src/e.rs", "src/f.rs",
+                "src/g.rs", "src/h.rs",
+            ],
+        );
+    }
+
+    crate::test_cases! {
+        path_tokens_keeps_a_leading_underscore_no_emphasis_closes: assert_path_tokens(
+            &["src/_a.rs and _b/c.rs."],
+            &["src/_a.rs", "_b/c.rs"],
+        );
+    }
+
+    #[test]
+    fn path_tokens_lists_a_spec_relative_target_apart_from_paths() {
+        assert_eq!(
+            path_tokens("[a](../docs/a.md) and [b](../../src/b.rs), ../Cargo.toml."),
+            (
+                vec![],
+                vec![
+                    "docs/a.md".to_string(),
+                    "src/b.rs".to_string(),
+                    "Cargo.toml".to_string()
+                ]
+            )
+        );
+    }
+
+    #[test]
+    fn path_tokens_lists_bare_file_names_apart_from_paths() {
+        let text = "`Cargo.toml:3` (README.md), Cargo.toml and src/a.rs; docs, .gitignore, 0.1.0, \
+                    https://example.com/x.html and Type::Name.";
+        assert_eq!(
+            path_tokens(text),
+            (
+                vec!["src/a.rs".to_string()],
+                vec!["Cargo.toml".to_string(), "README.md".to_string()]
+            )
         );
     }
 

@@ -176,7 +176,8 @@ pub fn file_of(id: &str) -> Option<&str> {
 /// `path` without one trailing `:line` or `:line-line` suffix: a line, or a `from-to` span of
 /// lines, each a non-empty run of ASCII digits. A suffix of any other shape (`x.rs:`, `x.rs:-20`,
 /// `x.rs:12-`, `x.rs:1-2-3`, `x.rs:1a`) is part of the path as written. The one read of a line
-/// citation: [`referenced_id`] and the grounder's path a design-doc mention names both read it.
+/// citation in the graph: [`referenced_id`] and the grounder's path a design-doc mention names both
+/// read it. A run's base check cuts looser, at the first `:` ([`crate::spec::path_tokens`]).
 pub fn sans_line_span(path: &str) -> &str {
     let is_line_span = |s: &str| {
         let (from, to) = s.split_once('-').unwrap_or((s, s));

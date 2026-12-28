@@ -1307,7 +1307,7 @@ fn run_cli(
             // unresolvable base AND no HEAD to fall back to) loudly rather than minting an item
             // that branches from nowhere.
             refuse_when_base_unreachable(&repo, item, command, &base, planned)?;
-            refuse_when_base_lacks_spec_paths(&repo, item, command, &base, planned, &criteria)?;
+            refuse_when_base_lacks_spec_paths(&repo, item, command, &base, planned, &text)?;
             // Last, on every plan: a definition edit the main checkout holds uncommitted, which
             // the commit the item starts from lacks, would reach no run of the item (spec 171).
             refuse_an_uncommitted_definition(&repo, item, own, command, &base, planned)?;

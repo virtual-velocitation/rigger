@@ -96,7 +96,7 @@ steers the operator away) instead of hanging:
 
 - a gating persona whose only verdict path is `rigger_emit` -> `rigger validate` and run
   start HARD-error naming the fix (spec 18);
-- a base ref missing every file the spec's criteria name -> refusal suggesting `--base`
+- a base ref missing every file the spec names -> refusal suggesting `--base`
   (spec 18);
 - a multi-behavior criterion -> a named advisory at `rigger validate` time (spec 18);
 - a paraphrased planner proposal -> matched by id or run-and-flagged, never a silent
