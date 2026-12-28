@@ -9,7 +9,7 @@ description: Get the run dashboard serving again when its URL does not answer, `
 
 The dash is a SINGLETON per project: at most one `rigger dash` serves a given project's fixed address at a time. A second `rigger dash` against an address a real rigger dash already answers on reports that address and exits 0 rather than binding a second one - so a not-serving dash is never "already running somewhere else", it is genuinely down.
 
-`rigger status`'s dashboard line probes the recorded dash URL's own port and says `not serving` when nothing answers there. `rigger watch --once` verifies the recorded marker by actually probing its port, and prints a `dash liveness` line naming the dead PID when nothing answers there. With no marker recorded, `rigger watch` probes the recorded dash URL's OWN port directly, and its `dash liveness` line still fires, just without a pid to name.
+`rigger status`'s dashboard line probes the recorded dash URL's own port and says `not serving` when nothing answers there. `rigger watch --once` verifies the recorded marker by actually probing its port, and prints a `dash liveness` line naming the dead PID when nothing answers there. With no marker recorded, `rigger watch` probes the recorded dash URL's OWN port directly, and its `dash liveness` line names no pid. Once the run is done `rigger watch` prints no `dash liveness` line at all, so read `rigger status` then.
 
 Restart with a plain `rigger dash` (no flags needed for the default address). The singleton bind then does the right thing either way: if the address is genuinely free it binds and serves; if a live rigger dash is already there after all, it reports that address and exits cleanly instead of fighting it.
 

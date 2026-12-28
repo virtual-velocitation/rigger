@@ -12,8 +12,8 @@
 //!
 //!   1. The tree DTO crosses the real `/api/state` socket via the public `serve` entrypoint - the
 //!      whole projection + `TreeNode` serialization end-to-end, not just the in-process builder.
-//!   2. The `doing` field of a RUNNING agent: its live line once it has one, `starting` until
-//!      then. (A finished agent omits the key, which 1 pins.)
+//!   2. The `doing` field of a RUNNING agent with no recorded result: its live line once it has
+//!      one, `starting` until then. (A finished agent omits the key, which 1 pins.)
 //!   3. A FAILED agent leaf reads `failed` and rolls that failure up its role and stage.
 //!   4. Units group by their id's spec prefix ACROSS specs, with the no-spec-number generic
 //!      bucket, in the deterministic sorted order the client renders.
@@ -291,11 +291,11 @@ fn run_tree_spine_crosses_the_http_state_boundary() {
 }
 
 // ---------------------------------------------------------------------------
-// 2. Contract: every running agent says what it is doing.
+// 2. Contract: a running agent with no recorded result says what it is doing.
 // ---------------------------------------------------------------------------
 
-/// The wire JSON of a running agent's tree node: one WITH a live line carries it as `doing`; one
-/// with NO reported line reads as `starting`.
+/// The wire JSON of the tree node of a running agent with no recorded result: one WITH a live
+/// line carries it as `doing`; one with NO reported line reads as `starting`.
 #[test]
 fn a_running_agents_node_carries_its_live_line_and_starting_until_it_has_one() {
     let loud = common::spawn_request("u30-c1", "implement", ROLE_IMPLEMENTER, 0, "loud");

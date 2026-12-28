@@ -1281,9 +1281,10 @@ pub struct TreeNode {
     /// True when this node lies on the path to a RUNNING leaf (a spawn parked without a
     /// result), so the client auto-expands it and the operator lands on the live work.
     pub auto_expand: bool,
-    /// The live courier "doing" line for a RUNNING agent (spec 14's `latest_activity`),
-    /// folded onto its tree node so the spine subsumes the old live-agent-activity panel
-    /// without losing it; [`progress::STARTING`] while the agent has no such line. A unit
+    /// The live courier "doing" line for a RUNNING agent with no recorded result (spec 14's
+    /// `latest_activity`), folded onto its tree node so the spine subsumes the old
+    /// live-agent-activity panel without losing it; [`progress::STARTING`] while the agent has
+    /// no such line. An agent whose latest result is a liveness fault runs without one. A unit
     /// waiting for a question carries the questions it waits on here instead, and one that went
     /// on who answered them (spec 202). Absent on every other node.
     #[serde(skip_serializing_if = "Option::is_none")]

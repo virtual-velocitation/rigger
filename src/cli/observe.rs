@@ -428,10 +428,10 @@ fn status_over(
     // What a session's keeper left running comes next (spec 151), first where no hold stands.
     relaunch::print_left_running(left_running);
 
-    // The auto-started dash's URL for this run (spec 19b, unit 1 discoverability): shown
-    // whenever a driver recorded one, even for an otherwise-quiet run, so an operator can
-    // always find the live observability page. Printed before the run summary so it appears
-    // in the "no agents in flight" case too.
+    // The recorded dash's line (spec 19b, unit 1 discoverability): its URL, or that it is not
+    // serving when the probe above found nothing answering there. Printed before the run
+    // summary, even for an otherwise-quiet run, so it appears in the "no agents in flight" case
+    // too.
     if let Some(line) = dash_status_line(&dash_status) {
         println!("{line}");
     }
