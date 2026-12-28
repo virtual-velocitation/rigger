@@ -357,12 +357,9 @@ fn status_over(
     // Spec 69, criterion 4: never printed (or, under `--json`, ever wired) on trust alone.
     // [`dash::dash_status`] probes with [`dash::dash_answer_on`] directly - the SAME probe
     // `rigger watch` consumes, so the two surfaces can never disagree about whether a recorded
-    // dash is alive. A marker-less recorded URL (what a run leaves once it reaps its dash and
-    // removes the marker) is unverifiable, not dead, and stays trusted; a marker naming a DIFFERENT dash than the
-    // recorded URL (round 3, adv-u69c4r2-mismatched-marker-still-trusts-a-dead-url) is NOT
-    // "nothing to check" either -
-    // `dash_status` probes the URL's own port directly in that case, never the marker's
-    // unrelated one. Computed HERE, before the `--json` early return below, so `--json`
+    // dash is alive. It probes the recorded URL's own port, whether no marker is left (what a
+    // run leaves once it reaps its dash) or the marker names a DIFFERENT dash, never the
+    // marker's unrelated one. Computed HERE, before the `--json` early return below, so `--json`
     // carries the same truth as the human table (round 2: the prior placement after the
     // `--json` return left `--json` structurally unable to compute it at all).
     let dash_marker = dash::DashMarker::read(Path::new(&loc.file(DASH_MARKER_FILE)));

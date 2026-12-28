@@ -3971,11 +3971,9 @@ fn watch_poll_over(
         // sibling criterion u69c4 hardened: the probe targets the URL'S OWN port, and a
         // marker's pid is named ONLY when its port matches the url's - a mismatched
         // marker's pid belongs to some other dash and is never printed as this url's.
-        // Deliberately NOT a bare call to `dash_status`: that surface PRESENTS (an
-        // absent marker leaves the url "unverifiable but trusted" - never falsely dead),
-        // while this probe DETECTS (it always probes, marker or not - the
-        // url-only-dead-dash contract pinned in tests/cli.rs). The mismatch RULE is
-        // shared; the trust-without-probing rule is dash_status's alone.
+        // Not a bare call to `dash_status`: this detector also reports a marker with no
+        // usable url, and needs the breadcrumb's mtime. The probe and the pid rule are
+        // shared.
         (Some(url), Some(m)) => match dash::url_port(&url) {
             Some(url_port) => {
                 // Round-9 escalation-remedy reject (adv-u69c1-mismatched-marker-suppression-
@@ -4027,9 +4025,9 @@ fn watch_poll_over(
                 )
             }
         },
-        // URL recorded, no marker at all: probe the url's own port (detection, not
-        // presentation - a dead url-only dash must still be reported; pinned by the
-        // url-breadcrumb-only test in tests/cli.rs). No marker, no pid to name.
+        // URL recorded, no marker at all: probe the url's own port (a dead url-only dash
+        // must still be reported; pinned by the url-breadcrumb-only test in tests/cli.rs).
+        // No marker, no pid to name.
         (Some(url), None) => match dash::url_port(&url) {
             Some(port) => (probe(port, None), mtime_of(&url_path)),
             None => (watch::DashProbe::NotRecorded, None),
