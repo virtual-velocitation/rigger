@@ -527,7 +527,8 @@ impl Worktree {
     /// that CONFLICTS is aborted so the run branch is left unchanged and the error surfaces -
     /// the compensation then fails loudly rather than landing a half-reverted tree. A revert
     /// that yields NO change (the commit's effect is already gone) commits nothing and
-    /// returns the current HEAD, so it is safely idempotent at the git layer too.
+    /// returns the current HEAD, whatever else the checkout holds, so it is safely idempotent
+    /// at the git layer too.
     pub fn revert_on_base(repo: &str, commit: &str, message: &str) -> Result<String, Error> {
         let merge = run_git(
             repo,
@@ -551,7 +552,7 @@ impl Worktree {
             Ok(_) => {}
             // The commit's effect was already absent, so there is nothing to revert: leave
             // HEAD where it is (idempotent), never an error.
-            Err(out) if out.contains("nothing to commit") => {}
+            Err(_) if nothing_to_commit(repo) => {}
             Err(out) => return Err(step_failed(format!("commit revert of {commit}"), out)),
         }
         Ok(git(repo, &["rev-parse", "HEAD"])?.trim().to_string())
@@ -830,7 +831,7 @@ impl Worktree {
         };
         match run_git_with_status(&self.dir, args) {
             Ok(_) => {}
-            Err((_, out)) if out.contains("nothing to commit") => return Ok(String::new()),
+            Err(_) if nothing_to_commit(&self.dir) => return Ok(String::new()),
             Err((status, out)) => {
                 return Err(content_failure(status, step_failed("commit", out).0))
             }
@@ -1281,7 +1282,7 @@ impl Worktree {
             // commit an agent or a person means to make.
             match run_git_with_status(&self.dir, &["commit", "--no-edit", "--no-verify"]) {
                 Ok(_) => {}
-                Err((_, out)) if out.contains("nothing to commit") => {}
+                Err(_) if nothing_to_commit(&self.dir) => {}
                 Err((status, out)) => {
                     return Err(content_failure(status, step_failed("commit merge", out).0))
                 }
@@ -1318,23 +1319,14 @@ impl Worktree {
         // (`MERGE_HEAD`, `UU` paths), which failed every later step (2026-09-15, spec 92).
         // `--ff-only` refuses before it touches the index, so the repo is never left dirty;
         // the caller redoes the worktree merge against the new tip and lands again.
-        match run_git(&self.repo, &["merge", "--ff-only", &self.branch]) {
-            Ok(_) => Ok(LandOutcome::Landed),
-            Err(out)
-                if out
-                    .to_ascii_lowercase()
-                    .contains("not possible to fast-forward") =>
-            {
-                Ok(LandOutcome::TipMoved)
-            }
-            // Git's two local-changes refusals ("The following untracked working tree files
-            // would be overwritten by merge" and "Your local changes to the following files
-            // would be overwritten by merge") share this one tail wording and the same
-            // tab-indented path-list shape that follows it - see `parse_blocking_paths`.
-            Err(out) if out.contains("would be overwritten by merge") => {
-                Ok(LandOutcome::Blocked(parse_blocking_paths(&out)))
-            }
-            Err(out) => Err(step_failed(
+        let Err(out) = run_git(&self.repo, &["merge", "--ff-only", &self.branch]) else {
+            return Ok(LandOutcome::Landed);
+        };
+        // A refusal the checkout's state does not explain, or a state git cannot read, is git's
+        // own error.
+        match refused_landing(&self.repo, &self.branch) {
+            Ok(Some(refused)) => Ok(refused),
+            _ => Err(step_failed(
                 format!("git merge --ff-only {}", self.branch),
                 out,
             )),
@@ -1502,7 +1494,7 @@ impl Worktree {
                                  conflicted: {detail}"
                             )));
                         }
-                        if !out.contains("previous cherry-pick is now empty") {
+                        if !pick_is_empty(&self.repo).unwrap_or(false) {
                             return Err(StepError::Refused(format!(
                                 "CHERRY_PICK_HEAD left in progress by an earlier attempt, and \
                                  it is neither a conflict nor a resolvable empty-commit pause: \
@@ -1517,34 +1509,13 @@ impl Worktree {
             }
         }
         let before = git(&self.repo, &["rev-parse", "HEAD"])?.trim().to_string();
-        // Unmerged files are the definitive conflict signal (git-version-independent),
-        // mirroring `integrate`'s own check; the phrasing checks are a belt-and-braces
-        // backup for a cherry-pick-specific message shape.
-        let is_conflicted = |out: &str| -> bool {
-            run_git(&self.repo, &["ls-files", "--unmerged"])
-                .map(|u| !u.trim().is_empty())
-                .unwrap_or(false)
-                || out.contains("CONFLICT")
-                || out.contains("could not apply")
-                || out.contains("after resolving the conflicts")
-        };
         let mut args: Vec<&str> = vec!["cherry-pick"];
         args.extend(shas.iter().map(String::as_str));
         let mut result = run_git(&self.repo, &args);
         // Bounded to `shas.len()` skips: the sequencer's own remaining-commit list
         // strictly shrinks by one each skip, so a correct git can never need more.
         let mut skips_left = shas.len();
-        loop {
-            let out = match &result {
-                Ok(_) => break,
-                Err(out) => out.clone(),
-            };
-            if skips_left == 0
-                || is_conflicted(&out)
-                || !out.contains("previous cherry-pick is now empty")
-            {
-                break;
-            }
+        while result.is_err() && skips_left > 0 && pick_is_empty(&self.repo).unwrap_or(false) {
             skips_left -= 1;
             result = run_git(&self.repo, &["cherry-pick", "--skip"]);
         }
@@ -1568,7 +1539,7 @@ impl Worktree {
                 Ok(CherryPickOutcome::Picked(landed))
             }
             Err(out) => {
-                let conflicted = is_conflicted(&out);
+                let conflicted = pick_in_conflict(&self.repo).unwrap_or(false);
                 let _ = run_git(&self.repo, &["cherry-pick", "--abort"]);
                 if conflicted {
                     Ok(CherryPickOutcome::Conflict(out))
@@ -1864,10 +1835,7 @@ pub fn ref_resolves(repo: &str, r: &str) -> bool {
 /// answer.
 pub fn branch_name_is_valid(repo: &str, name: &str) -> Result<bool, Error> {
     let full = format!("refs/heads/{name}");
-    let args = ["check-ref-format", full.as_str()];
-    finish_git_query(start_git(repo, &args))
-        .map(|answer| answer.is_some())
-        .map_err(|out| git_failed(&args, String::from_utf8_lossy(&out).trim()))
+    git_affirms(repo, &["check-ref-format", &full])
 }
 
 /// Whether `r` resolves to a commit in `repo`, read fail-closed ([`ref_commit`]).
@@ -2121,32 +2089,129 @@ pub fn path_in_ref(repo: &str, base_ref: &str, path: &str) -> bool {
     run_git(repo, &["cat-file", "-e", &format!("{base_ref}:{path}")]).is_ok()
 }
 
-/// Parse the blocking-path list out of git's own local-changes refusal text (see
-/// [`Worktree::land`]'s [`LandOutcome::Blocked`]). Both refusal wordings share the same
-/// shape: one header line ending "would be overwritten by merge:", followed by one
-/// tab-indented path per line, up to the first line that is not tab-indented (git's
-/// "Please ..." follow-up). Sorted and deduplicated so a caller's report is deterministic
-/// regardless of git's own listing order; text carrying no such header names nothing.
-pub fn parse_blocking_paths(out: &str) -> Vec<String> {
-    let mut in_list = false;
-    let mut paths: Vec<String> = Vec::new();
-    for line in out.lines() {
-        if in_list {
-            match line.strip_prefix('\t') {
-                Some(path) => {
-                    paths.push(path.trim().to_string());
-                    continue;
+/// Whether the commit git just failed to make in `dir` would have recorded no change: the index
+/// holds what HEAD does ([`index_is_head`]) and no merge is in progress, since a commit that
+/// concludes a merge records the merge whatever its tree. A state git cannot read answers no, so
+/// the commit's own failure stands.
+fn nothing_to_commit(dir: &str) -> bool {
+    matches!(ref_present(dir, "MERGE_HEAD"), Ok(false)) && index_is_head(dir).unwrap_or(false)
+}
+
+/// Whether the index of the tree at `dir` holds what HEAD does, whatever the tree holds beside
+/// it: an untracked file and an edit not staged are no part of the index, and a file only marked
+/// to be added (`git add -N`) reads as absent from it, as a commit takes it. A submodule's change
+/// counts though its configuration hides it from a diff.
+fn index_is_head(dir: &str) -> Result<bool, Error> {
+    git_affirms(
+        dir,
+        &[
+            "diff-index",
+            "--cached",
+            "--quiet",
+            "--ignore-submodules=none",
+            "--ita-invisible-in-index",
+            "HEAD",
+        ],
+    )
+}
+
+/// Why git refused to fast-forward the checkout at `repo` to `branch`, read from the state it left
+/// as it was: the tip moved when `branch`'s history does not hold HEAD, else the paths in the way
+/// ([`paths_in_the_way`]). `None` when neither explains it, or when a merge or a cherry-pick is
+/// not concluded there, which git refuses to merge over wherever the tip stands.
+fn refused_landing(repo: &str, branch: &str) -> Result<Option<LandOutcome>, Error> {
+    if !unmerged_paths(repo)?.is_empty()
+        || ref_present(repo, "MERGE_HEAD")?
+        || ref_present(repo, "CHERRY_PICK_HEAD")?
+    {
+        return Ok(None);
+    }
+    if !in_history(repo, "HEAD", branch)? {
+        return Ok(Some(LandOutcome::TipMoved));
+    }
+    let paths = paths_in_the_way(repo, branch)?;
+    Ok((!paths.is_empty()).then_some(LandOutcome::Blocked(paths)))
+}
+
+/// The local files a fast-forward of the checkout at `repo` to `branch` would overwrite, sorted,
+/// each once. Of the paths at which `branch` differs from both HEAD and the index, a tracked one
+/// is in the way when its file holds an edit no commit records, a file only gone from the
+/// checkout aside; and where the index holds none, the file standing there or in place of one of
+/// its directories is, unless git ignores it or `branch` itself removes it. That file is looked
+/// for on disk: `git status` lists neither a FIFO nor a file inside a nested repository.
+fn paths_in_the_way(repo: &str, branch: &str) -> Result<Vec<String>, Error> {
+    let top = std::path::Path::new(repo);
+    let changed = changed_between(repo, "HEAD", branch)?;
+    let read = status_read(repo, &["--no-renames", "--untracked-files=no"], &[])?;
+    let edits: std::collections::HashMap<&str, &str> = status_records(&read.records)
+        .into_iter()
+        .map(|(status, path)| (path, status))
+        .collect();
+    let args = ["diff-index", "--cached", "--name-status", "-z", branch];
+    let unheld = name_status_entries(&git(repo, &args)?)
+        .ok_or_else(|| git_failed(&args, "its listing ends inside an entry"))?;
+    let mut in_the_way = std::collections::BTreeSet::new();
+    for (status, _, path) in unheld {
+        if !changed.contains(&path) {
+            continue;
+        }
+        if let Some(edit) = edits.get(path.as_str()) {
+            if *edit != " D" || !is_gone(&top.join(&path)) {
+                in_the_way.insert(path);
+            }
+        } else if status == 'D' {
+            // In the branch and not in the index.
+            if let Some(file) = file_standing_at(top, &path) {
+                let removed = file != path && changed.contains(file);
+                if !removed && !is_ignored(repo, file)? {
+                    in_the_way.insert(file.to_string());
                 }
-                None => in_list = false,
             }
         }
-        if line.trim_end().ends_with("would be overwritten by merge:") {
-            in_list = true;
-        }
     }
-    paths.sort();
-    paths.dedup();
-    paths
+    Ok(in_the_way.into_iter().collect())
+}
+
+/// Whether nothing stands at `path`, its directory there or not. A file in place of one of its
+/// directories is something standing in its way, as git reads it.
+fn is_gone(path: &std::path::Path) -> bool {
+    path.symlink_metadata()
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// The file, of any kind but a directory, standing under `top` at `path` or in place of one of
+/// its directories.
+fn file_standing_at<'a>(top: &std::path::Path, path: &'a str) -> Option<&'a str> {
+    path.match_indices('/')
+        .map(|(at, _)| &path[..at])
+        .chain([path])
+        .find(|p| {
+            top.join(p)
+                .symlink_metadata()
+                .is_ok_and(|file| !file.is_dir())
+        })
+}
+
+/// Whether git ignores the untracked `path` of the checkout at `repo`. The leading `./` keeps git
+/// from reading a path that starts with `:` as pathspec magic.
+fn is_ignored(repo: &str, path: &str) -> Result<bool, Error> {
+    git_affirms(repo, &["check-ignore", "-q", "--", &format!("./{path}")])
+}
+
+/// Whether the cherry-pick git stopped in `repo` stopped on a conflict: a path is unmerged, or the
+/// pick in progress records a resolution `rerere` staged by itself. A pick that starts clears the
+/// resolutions an earlier merge left recorded, so with one in progress they are its own.
+fn pick_in_conflict(repo: &str) -> Result<bool, Error> {
+    Ok(!unmerged_paths(repo)?.is_empty()
+        || (ref_present(repo, "CHERRY_PICK_HEAD")?
+            && !git(repo, &["ls-files", "--resolve-undo"])?.is_empty()))
+}
+
+/// Whether the cherry-pick git stopped in `repo` stopped on a commit that changes nothing there:
+/// one is in progress, not in conflict ([`pick_in_conflict`]), and the index holds what HEAD does
+/// ([`index_is_head`]).
+fn pick_is_empty(repo: &str) -> Result<bool, Error> {
+    Ok(ref_present(repo, "CHERRY_PICK_HEAD")? && !pick_in_conflict(repo)? && index_is_head(repo)?)
 }
 
 /// The raw bytes `path` holds in the tree of `git_ref` within `repo`, or `None` when
@@ -4483,6 +4548,14 @@ pub fn git(dir: &str, args: &[&str]) -> Result<String, Error> {
         .map_err(|out| git_failed(args, text(out)))
 }
 
+/// Whether git answers yes to the query `git <args>` in `dir` ([`finish_git_query`]): `false` only
+/// when it answers no, and an error naming the arguments when it cannot answer.
+fn git_affirms(dir: &str, args: &[&str]) -> Result<bool, Error> {
+    finish_git_query(start_git(dir, args))
+        .map(|answer| answer.is_some())
+        .map_err(|out| git_failed(args, String::from_utf8_lossy(&out).trim()))
+}
+
 /// The error of a `git <args>` run that failed: `git <args> failed`, then what git said
 /// ([`step_failed`]).
 fn git_failed(args: &[&str], out: impl std::fmt::Display) -> Error {
@@ -4732,10 +4805,7 @@ pub fn is_ancestor(dir: &str, ancestor: &str, descendant: &str) -> bool {
 /// caller that deletes a branch whose history the descendant holds never reads a failed read as
 /// an answer.
 pub fn in_history(dir: &str, ancestor: &str, descendant: &str) -> Result<bool, Error> {
-    let args = ["merge-base", "--is-ancestor", ancestor, descendant];
-    finish_git_query(start_git(dir, &args))
-        .map(|answer| answer.is_some())
-        .map_err(|out| git_failed(&args, String::from_utf8_lossy(&out).trim()))
+    git_affirms(dir, &["merge-base", "--is-ancestor", ancestor, descendant])
 }
 
 /// Whether the work of commit `tip` is on `base` in the repository at `dir`: `true` when `base`'s
