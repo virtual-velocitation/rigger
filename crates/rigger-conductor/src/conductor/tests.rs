@@ -35174,7 +35174,7 @@ fn every_reviewer_prompt_carries_only_the_contract_and_its_system_prompt_the_met
         (
             " Never write to this unit's own worktree - it is the tree being judged, not yours \
              to edit. Leave the unit's worktree exactly as you found it.",
-            " A reproduction builds into the build cache your spawn carries: the unit's review \
+            " A reproduction builds into the build cache your spawn carries: your own review \
              cache, never the cache the unit's gates use."
         ),
         "the reviewer discipline is the two worktree sentences, then the build-cache sentence"
