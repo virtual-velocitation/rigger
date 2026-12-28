@@ -2,8 +2,9 @@
 //! FROM THE BOUNDARY. `rigger status`, `rigger watch`, the dash snapshot, the side-car behind
 //! `rigger peers`, the MCP tools, the worker couriers (`result`, `hook stop-failure`,
 //! `resume-unit`) and `rigger run` read the run's own events from its boundary,
-//! with the perception types excluded and the carried-over knowledge (decisions, lessons, findings)
-//! read by type, and the run's progress from its own stream. These run OUTSIDE the crate and
+//! with the perception types excluded, the carried-over knowledge (decisions, lessons, findings)
+//! read by type only where a read folds what earlier runs carry over (spec 190), and the run's
+//! progress from its own stream. These run OUTSIDE the crate and
 //! guard what the inside-out tests are structurally blind to:
 //!
 //!  - the in-crate tests count the read over a bare `:memory:` store; nothing drives the product's
@@ -172,7 +173,8 @@ fn records(reply: &Value) -> Vec<String> {
 /// Given a spawn-bound MCP server over the 200,000-note log, when an agent calls
 /// `rigger_peers` scoped to a file, a peer then records a decision about that file, and the agent
 /// calls `rigger_peers` again and reports progress, then every call is exactly one read of the
-/// run from its boundary plus the typed carry-over - the second peers call sees the new decision
+/// run from its boundary - a peers call with the typed carry-over, a progress call the run alone -
+/// the second peers call sees the new decision
 /// LIVE at the cost of one more carried-over event, and `rigger_progress` stamps its report with
 /// the run the boundary read names.
 #[test]
@@ -233,9 +235,17 @@ fn every_mcp_peers_and_progress_call_reads_the_run_afresh_from_its_boundary() {
     assert_eq!(reported["result"]["structuredContent"], json!({}));
     assert_eq!(
         store.reads(),
-        [fixture.read(STREAM), after.read(STREAM), after.read(STREAM)].concat()
+        [
+            fixture.read(STREAM),
+            after.read(STREAM),
+            after.read_current(STREAM)
+        ]
+        .concat()
     );
-    assert_eq!(store.materialized(), fixture.cost() + 2 * after.cost());
+    assert_eq!(
+        store.materialized(),
+        fixture.cost() + after.cost() + after.run_events
+    );
     assert_eq!(progress.reads(), [], "recording progress reads nothing");
 
     let recorded = rigger::progress::read_run(&progress_inner, "run-c").unwrap();
@@ -761,12 +771,66 @@ fn a_refresh_to_per_run_progress_streams_drops_a_live_runs_earlier_reports_and_t
     );
 }
 
+/// The splitter the step tests count a command's reads with: a call sequence is some number of
+/// reads of the run with the carry-over and some number of reads of the current run alone, in any
+/// order and whatever they materialized, or it holds a call that fits neither.
+#[test]
+fn a_call_sequence_splits_into_reads_of_the_run_or_fits_none() {
+    let fixture = OneShotFixture {
+        boundary: 7,
+        run_events: 5,
+        carry_over: 3,
+    };
+    // The same calls with other counts, which the split does not read.
+    let other = OneShotFixture {
+        run_events: 1,
+        carry_over: 1,
+        ..fixture
+    };
+    let whole = fixture.read(STREAM);
+    let current = fixture.read_current(STREAM);
+    let moved = OneShotFixture {
+        boundary: 8,
+        ..fixture
+    };
+    for (row, calls, expected) in [
+        ("no call", vec![], Some((0, 0))),
+        ("one read", whole.clone(), Some((1, 0))),
+        ("one current-run read", current.clone(), Some((0, 1))),
+        (
+            "both, in any order, with other counts",
+            [
+                current.clone(),
+                other.read(STREAM),
+                other.read_current(STREAM),
+            ]
+            .concat(),
+            Some((1, 2)),
+        ),
+        ("a read cut short", whole[..2].to_vec(), None),
+        ("a lookup alone", current[..1].to_vec(), None),
+        (
+            "a slice from another boundary",
+            moved.read_current(STREAM),
+            None,
+        ),
+        ("another stream's read", fixture.read("other"), None),
+        (
+            "a call of no read after one",
+            [current.clone(), vec![CountedRead::LogHead]].concat(),
+            None,
+        ),
+    ] {
+        assert_eq!(fixture.reads_of_the_run(STREAM, &calls), expected, "{row}");
+    }
+}
+
 /// Given one `events.db` two projects share, where `beta` has started a run and `alpha` has not,
 /// when `alpha`'s current run is read through the product's composition (a project namespace over
 /// the file-backed store), then alpha names NO run (beta's `RunStarted` is never alpha's boundary)
 /// and its whole stream but the perception types is its run, in one boundary lookup and one typed
 /// read. Once alpha holds the one-shot fixture, the same read names alpha's run and hands back its
-/// slice alone, costing exactly the run's own events plus the typed carry-over.
+/// slice alone, costing exactly the run's own events (spec 190).
 #[test]
 fn a_current_run_read_through_a_shared_events_file_names_only_its_own_projects_run() {
     let dir = tempfile::tempdir().unwrap();
@@ -835,8 +899,8 @@ fn a_current_run_read_through_a_shared_events_file_names_only_its_own_projects_r
     );
     assert_eq!(payload_ids(&events), ["", "", "d-c", "f-c", ""]);
     assert_eq!(events[0].revision, fixture.boundary);
-    assert_eq!(counted.reads(), fixture.read(STREAM));
-    assert_eq!(counted.materialized(), fixture.cost());
+    assert_eq!(counted.reads(), fixture.read_current(STREAM));
+    assert_eq!(counted.materialized(), fixture.run_events);
 }
 
 /// Given the one-shot fixture under `alpha` in a shared `events.db`, when a concurrent writer
@@ -1192,13 +1256,6 @@ fn a_ledger_entry_in_the_run_stream_is_absent_from_the_current_run_read_through_
         counted.reads(),
         [
             boundary_lookup.clone(),
-            CountedRead::Typed {
-                stream: STREAM.to_string(),
-                from: 0,
-                only: true,
-                types: CARRY_OVER.map(String::from).to_vec(),
-                materialized: 2,
-            },
             CountedRead::Typed {
                 stream: STREAM.to_string(),
                 from: 2,

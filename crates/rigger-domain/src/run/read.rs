@@ -369,13 +369,6 @@ mod tests {
                 },
                 CountedRead::Typed {
                     stream: STREAM.to_string(),
-                    from: 0,
-                    only: true,
-                    types: CARRY_OVER_TYPES.map(String::from).to_vec(),
-                    materialized: 2,
-                },
-                CountedRead::Typed {
-                    stream: STREAM.to_string(),
                     from: 2,
                     only: false,
                     types: PERCEPTION_TYPES.map(String::from).to_vec(),

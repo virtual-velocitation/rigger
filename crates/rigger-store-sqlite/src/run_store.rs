@@ -1896,15 +1896,16 @@ mod tests {
     }
 
     /// THE CURRENT RUN IN ONE READ (spec 101): [`read_current_run`] hands back the current run's
-    /// slice and its id from exactly one read of the run - the boundary lookup, the carried-over
-    /// knowledge by type and the slice - never a prior run's carried-over events.
+    /// slice and its id from exactly one read of the current run (spec 190) - the boundary lookup
+    /// and the run's slice from it - materializing the run's own events and no earlier run's.
     #[test]
     fn read_current_run_is_the_current_run_and_its_id_from_one_read() {
         let inner = Store::open(":memory:").unwrap();
         let fixture = seed_one_shot_fixture(&inner, STREAM, &[]);
         let store = ReadCountingStore::new(&inner);
         let (events, run_id) = crate::run::read::read_current_run(&store, STREAM).unwrap();
-        assert_eq!(store.reads(), fixture.read(STREAM));
+        assert_eq!(store.reads(), fixture.read_current(STREAM));
+        assert_eq!(store.materialized(), fixture.run_events);
         assert_eq!(run_id, "run-c");
         assert_eq!(
             events.iter().map(|e| e.type_.as_str()).collect::<Vec<_>>(),

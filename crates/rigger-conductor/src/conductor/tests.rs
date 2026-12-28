@@ -33230,12 +33230,13 @@ fn occupancy_survives_a_crash_resume_so_a_still_parked_unit_keeps_its_slot_over_
 
 /// A conductor pass THAT DOES NOT INGEST READS FROM THE BOUNDARY (spec 101): over a log
 /// holding 200,000 ledger entries and two superseded runs before the boundary, a step that
-/// adopts the current run and finds nothing to do costs exactly the run's own events plus the
-/// typed carry-over per read of the run, and never reads the stream any other way - asserted
-/// through the counting store double.
+/// adopts the current run and finds nothing to do reads the stream only by reading the run: a
+/// read with the typed carry-over costs the run's own events plus the carry-over, and a read of
+/// the current run alone costs the run's own events (spec 190) - asserted through the counting
+/// store double.
 #[test]
 fn a_step_that_does_not_ingest_costs_the_run_and_the_typed_carry_over_per_read() {
-    use crate::test_support::{seed_one_shot_fixture, CountedRead, ReadCountingStore};
+    use crate::test_support::{seed_one_shot_fixture, ReadCountingStore};
 
     let inner = Store::open(":memory:").unwrap();
     let fixture = seed_one_shot_fixture(&inner, STREAM, &[]);
@@ -33245,13 +33246,14 @@ fn a_step_that_does_not_ingest_costs_the_run_and_the_typed_carry_over_per_read()
         .expect("the step runs");
     assert!(rs.units.is_empty(), "the current run holds no unit");
     let reads = store.reads();
-    let times = reads
-        .iter()
-        .filter(|r| matches!(r, CountedRead::LastPosition { .. }))
-        .count();
-    assert!(times > 0, "the step reads the run");
-    assert_eq!(reads, fixture.reads(STREAM, times));
-    assert_eq!(store.materialized(), times * fixture.cost());
+    let (whole, current) = fixture
+        .reads_of_the_run(STREAM, &reads)
+        .unwrap_or_else(|| panic!("every read is a read of the run: {reads:?}"));
+    assert!(whole + current > 0, "the step reads the run");
+    assert_eq!(
+        store.materialized(),
+        whole * fixture.cost() + current * fixture.run_events
+    );
     assert_eq!(
         inner.last_position(STREAM, "RunStarted").unwrap(),
         Some(fixture.boundary),
@@ -33260,12 +33262,12 @@ fn a_step_that_does_not_ingest_costs_the_run_and_the_typed_carry_over_per_read()
 }
 
 /// The same step under the production replay driver while it parks a stage's spawn and then
-/// replays the recorded result: every read it makes is a read of the run from the boundary
-/// and of the carried-over knowledge by type - never the whole stream, never a derived event
-/// - however many events the step appends between its reads.
+/// replays the recorded result: every read it makes is a read of the run from the boundary,
+/// with the carried-over knowledge by type or without it (spec 190) - never the whole stream,
+/// never a derived event - however many events the step appends between its reads.
 #[test]
 fn a_step_that_parks_and_replays_reads_only_the_run_and_the_typed_carry_over() {
-    use crate::test_support::{seed_one_shot_fixture, CountedRead, ReadCountingStore};
+    use crate::test_support::{seed_one_shot_fixture, ReadCountingStore};
 
     let mut cfg = Config::default();
     cfg.agents.insert("worker".into(), agent("worker"));
@@ -33279,24 +33281,16 @@ fn a_step_that_parks_and_replays_reads_only_the_run_and_the_typed_carry_over() {
     );
     let inner = Store::open(":memory:").unwrap();
     let fixture = seed_one_shot_fixture(&inner, STREAM, &[]);
-    let one_read: Vec<CountedRead> = fixture
-        .read(STREAM)
-        .iter()
-        .map(CountedRead::uncounted)
-        .collect();
     let step = |why: &str| {
         let store = ReadCountingStore::new(&inner);
         let driver = crate::driver::replay::ReplayDriver::new(&store);
         let rs =
             run_isolated(&cfg, &stub_deps(&store, &driver, Vec::new())).expect("the step runs");
-        let reads: Vec<CountedRead> = store.reads().iter().map(CountedRead::uncounted).collect();
+        let reads = store.reads();
         assert!(!reads.is_empty(), "{why}: the step reads the run");
-        assert_eq!(
-            reads,
-            (0..reads.len() / one_read.len())
-                .flat_map(|_| one_read.clone())
-                .collect::<Vec<_>>(),
-            "{why}: every read is a read of the run from the boundary"
+        assert!(
+            fixture.reads_of_the_run(STREAM, &reads).is_some(),
+            "{why}: every read is a read of the run from the boundary: {reads:?}"
         );
         // The most any one read of the run can hand back: every event from the boundary that
         // is not perception, plus every carried-over event before it.
@@ -33323,8 +33317,8 @@ fn a_step_that_parks_and_replays_reads_only_the_run_and_the_typed_carry_over() {
 /// criterion adoption (spec 88) is decided across runs, so it reads every run's LIFECYCLE
 /// events by type - one `Only(ADOPTION_TYPES)` read from 0 materializing exactly the runs'
 /// boundaries and unit starts - and every other read the step makes is a read of the run
-/// from the boundary with the carried-over knowledge by type, over the 200,000-ledger-entry
-/// fixture; asserted through the counting store double.
+/// from the boundary, with the carried-over knowledge by type or without it (spec 190), over the
+/// 200,000-ledger-entry fixture; asserted through the counting store double.
 #[test]
 fn a_step_that_starts_a_criterion_unit_in_a_repo_reads_adoption_by_lifecycle_type() {
     use crate::test_support::{seed_one_shot_fixture, CountedRead, ReadCountingStore};
@@ -33370,23 +33364,11 @@ fn a_step_that_starts_a_criterion_unit_in_a_repo_reads_adoption_by_lifecycle_typ
         1,
         "one adoption read, by lifecycle type: {reads:?}"
     );
-    let one_read: Vec<CountedRead> = fixture
-        .read(STREAM)
-        .iter()
-        .map(CountedRead::uncounted)
-        .collect();
-    let rest: Vec<CountedRead> = reads
-        .iter()
-        .filter(|r| **r != adoption)
-        .map(CountedRead::uncounted)
-        .collect();
+    let rest: Vec<CountedRead> = reads.iter().filter(|r| **r != adoption).cloned().collect();
     assert!(!rest.is_empty(), "the step reads the run");
-    assert_eq!(
-        rest,
-        (0..rest.len() / one_read.len())
-            .flat_map(|_| one_read.clone())
-            .collect::<Vec<_>>(),
-        "every other read is a read of the run from the boundary"
+    assert!(
+        fixture.reads_of_the_run(STREAM, &rest).is_some(),
+        "every other read is a read of the run from the boundary: {rest:?}"
     );
 }
 

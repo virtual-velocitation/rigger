@@ -1400,13 +1400,15 @@ pub const ONE_SHOT_PERCEPTION_TYPES: [&str; 5] = [
     "GenerationIngested",
 ];
 
-/// What a one-shot command may cost over [`seed_one_shot_fixture`]'s log (spec 101): the current
-/// run's own non-perception events and the carried-over knowledge of every run, and nothing else.
+/// What a read of the run may cost over [`seed_one_shot_fixture`]'s log: a read of the current
+/// run alone costs the current run's own non-perception events (spec 190), and a read of the run
+/// with what earlier runs carry over costs the carried-over knowledge of every run as well (spec
+/// 101), and nothing else.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OneShotFixture {
     /// The per-stream revision of the current run's `RunStarted`.
     pub boundary: Revision,
-    /// The current run's own events a one-shot read hands back: its `RunStarted`, its decision,
+    /// The current run's own events a read of the run hands back: its `RunStarted`, its decision,
     /// its finding and its two notes.
     pub run_events: usize,
     /// The `DecisionMade`, `LessonLearned` and `ReviewFinding` events of every run.
@@ -1414,17 +1416,15 @@ pub struct OneShotFixture {
 }
 
 impl OneShotFixture {
-    /// The events one read of the run materializes: the run's own plus the carry-over.
+    /// The events one [`Self::read`] materializes: the run's own plus the carry-over.
     pub fn cost(&self) -> usize {
         self.run_events + self.carry_over
     }
 
-    /// The three calls ONE read of the run on `stream` makes, as the counting double records
-    /// them: the boundary lookup, the carried-over knowledge by type over the whole stream, and
-    /// the run slice from the boundary with the perception types refused.
-    pub fn read(&self, stream: &str) -> Vec<CountedRead> {
-        let carry = ["DecisionMade", "LessonLearned", "ReviewFinding"];
-        let names = |types: &[&str]| types.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+    /// The two calls ONE read of the current run on `stream` makes, as the counting double records
+    /// them: the boundary lookup, and the run slice from the boundary with the perception types
+    /// refused.
+    pub fn read_current(&self, stream: &str) -> Vec<CountedRead> {
         vec![
             CountedRead::LastPosition {
                 stream: stream.to_string(),
@@ -1432,24 +1432,55 @@ impl OneShotFixture {
             },
             CountedRead::Typed {
                 stream: stream.to_string(),
-                from: 0,
-                only: true,
-                types: names(&carry),
-                materialized: self.carry_over,
-            },
-            CountedRead::Typed {
-                stream: stream.to_string(),
                 from: self.boundary,
                 only: false,
-                types: names(&ONE_SHOT_PERCEPTION_TYPES),
+                types: ONE_SHOT_PERCEPTION_TYPES.map(String::from).to_vec(),
                 materialized: self.run_events,
             },
         ]
     }
 
-    /// `times` reads of the run on `stream`, back to back.
-    pub fn reads(&self, stream: &str, times: usize) -> Vec<CountedRead> {
-        (0..times).flat_map(|_| self.read(stream)).collect()
+    /// The three calls ONE read of the run with the carry-over makes on `stream`:
+    /// [`Self::read_current`]'s two, with the carried-over knowledge by type over the whole stream
+    /// between them.
+    pub fn read(&self, stream: &str) -> Vec<CountedRead> {
+        let carry = ["DecisionMade", "LessonLearned", "ReviewFinding"];
+        let mut calls = self.read_current(stream);
+        calls.insert(
+            1,
+            CountedRead::Typed {
+                stream: stream.to_string(),
+                from: 0,
+                only: true,
+                types: carry.map(String::from).to_vec(),
+                materialized: self.carry_over,
+            },
+        );
+        calls
+    }
+
+    /// `reads` split into reads of the run on `stream`, compared uncounted: how many are
+    /// [`Self::read`] and how many are [`Self::read_current`], in any order. `None` when a call
+    /// fits no read.
+    pub fn reads_of_the_run(&self, stream: &str, reads: &[CountedRead]) -> Option<(usize, usize)> {
+        let uncounted =
+            |calls: &[CountedRead]| calls.iter().map(CountedRead::uncounted).collect::<Vec<_>>();
+        let whole = uncounted(&self.read(stream));
+        let current = uncounted(&self.read_current(stream));
+        let mut rest = uncounted(reads);
+        let mut counts = (0, 0);
+        while !rest.is_empty() {
+            if rest.starts_with(&whole) {
+                rest.drain(..whole.len());
+                counts.0 += 1;
+            } else if rest.starts_with(&current) {
+                rest.drain(..current.len());
+                counts.1 += 1;
+            } else {
+                return None;
+            }
+        }
+        Some(counts)
     }
 }
 
