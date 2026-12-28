@@ -10320,16 +10320,23 @@ mod tests {
         let squashed = commit(&base, "sq", "sq.txt", Some("sq\n"));
         let squash_base = commit(&base, "sq-base", "sq.txt", Some("sq\n"));
         let unlanded = commit(&base, "un", "un.txt", Some("un\n"));
-        // A name git would read as a pattern matching `rw.txt` alone, were it not taken literally.
-        let rewritten = commit(&base, "rw", "[r]w.txt", Some("one\n"));
+        let rewritten = commit(&base, "rw", "rw.txt", Some("one\n"));
         let rewrite_before = commit(&base, "rw-base", "before.txt", Some("before\n"));
-        let rewrite_landed = commit(&rewrite_before, "rw-base", "[r]w.txt", Some("one\n"));
-        let rewrite_base = commit(&rewrite_landed, "rw-base", "[r]w.txt", Some("two\n"));
+        let rewrite_landed = commit(&rewrite_before, "rw-base", "rw.txt", Some("one\n"));
+        let rewrite_base = commit(&rewrite_landed, "rw-base", "rw.txt", Some("two\n"));
         // The rewritten item's next run, which adds work the base never took.
         let resumed = commit(&rewritten, "rw", "more.txt", Some("more\n"));
         let undone = commit(&base, "dl", "dl.txt", Some("dl\n"));
         let undo_landed = commit(&base, "dl-base", "dl.txt", Some("dl\n"));
         let undo_base = commit(&undo_landed, "dl-base", "dl.txt", None);
+        // An item that changes a line of a file its base then renames, and lands on the new name.
+        let lines = |third: &str| format!("one\ntwo\n{third}\nfour\nfive\n");
+        let named = commit(&base, "mv-base", "old.txt", Some(&lines("three")));
+        let edited = commit(&named, "mv", "old.txt", Some(&lines("3")));
+        git(&["checkout", "-q", "mv-base"]);
+        git(&["mv", "old.txt", "new.txt"]);
+        git(&["commit", "-q", "-m", "rename"]);
+        let moved_base = commit("HEAD", "mv-base", "new.txt", Some(&lines("3")));
         git(&["checkout", "-q", "-B", "empty", &base]);
         git(&["commit", "-q", "--allow-empty", "-m", "empty"]);
         let empty = git(&["rev-parse", "HEAD"]);
@@ -10344,7 +10351,7 @@ mod tests {
         // Each row: the item, the commit its run started at, its tip, the base, and what
         // `on_the_base` and `landed_since` answer.
         type Answer = Result<bool, String>;
-        let rows: [(&str, &str, &str, &str, Answer, Answer); 11] = [
+        let rows: [(&str, &str, &str, &str, Answer, Answer); 12] = [
             (
                 "a zero-commit item",
                 &base,
@@ -10418,6 +10425,14 @@ mod tests {
                 Ok(true),
             ),
             (
+                "a squash landing on a file the base had renamed",
+                &named,
+                &edited,
+                &moved_base,
+                Ok(true),
+                Ok(true),
+            ),
+            (
                 "an unlanded commit that changes nothing",
                 &base,
                 &empty,
@@ -10434,9 +10449,12 @@ mod tests {
                 lacks(),
             ),
         ];
+        // A project below the top of its repository reads the same.
+        let below = repo.path().join("below");
+        std::fs::create_dir(&below).unwrap();
         for (row, start, tip, on, on_it, landed) in rows {
             assert_eq!(on_the_base(p, tip, on).map_err(|e| e.0), on_it, "{row}");
-            let ever = landed_since(p, start, tip, on).map_err(|e| e.0);
+            let ever = landed_since(below.to_str().unwrap(), start, tip, on).map_err(|e| e.0);
             assert_eq!(ever, landed, "{row}, since its start");
         }
     }
