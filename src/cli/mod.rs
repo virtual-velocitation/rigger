@@ -3737,7 +3737,7 @@ fn parse_watch_args(args: &[String]) -> Result<WatchArgs, Box<dyn std::error::Er
 ///
 /// `loc`/`selection` are INJECTED rather than read ambiently in here (mirrors
 /// [`refuse_derived_reset_if_live`]'s same shape): the composition root
-/// (`cmd_watch`) resolves them via [`require_store_dir`], so this function - and the
+/// (`cmd_watch`) resolves them via [`store_to_report`], so this function - and the
 /// test that seeds a [`StoreLocation`] pointing at a tempdir - never depends on the
 /// process's actual cwd. `ci` reads the run tip's CI ([`run_tip_ci`]) and is injected the same
 /// way, so a test never reaches the network; [`watch_poll_over`] says what it is handed and when.
