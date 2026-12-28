@@ -10296,7 +10296,9 @@ mod tests {
     /// (a squash landing); a commit the base never took, and a squash landing the base then rewrote
     /// or undid, are not; an object the repository lacks is git's error. The item has landed since
     /// its start when the base's history ever held its work, a landing the base then rewrote or
-    /// undid included, and not when it holds no commit of its own or its commits change nothing.
+    /// undid included, and not when it holds no commit of its own or its commits change nothing. A
+    /// run on an item whose earlier work landed is judged by its own change, so one that only undoes
+    /// that work has landed once the base undid it too.
     #[test]
     fn on_the_base_reads_the_base_as_it_is_and_landed_since_all_it_was_since_the_item_left() {
         let repo = init_repo();
@@ -10337,6 +10339,38 @@ mod tests {
         git(&["mv", "old.txt", "new.txt"]);
         git(&["commit", "-q", "-m", "rename"]);
         let moved_base = commit("HEAD", "mv-base", "new.txt", Some(&lines("3")));
+        // A first run adds a file and changes a line, and its base takes both in one squash.
+        let squash = |onto: &str, branch: &str, tip: &str| {
+            git(&["checkout", "-q", "-B", branch, onto]);
+            git(&["rm", "-q", "-r", "."]);
+            git(&["checkout", "-q", tip, "--", "."]);
+            git(&["commit", "-q", "-m", branch]);
+            git(&["rev-parse", "HEAD"])
+        };
+        let added = commit(&named, "one", "drop.txt", Some("drop\n"));
+        let first = commit(&added, "one", "old.txt", Some(&lines("3")));
+        let first_squash = squash(&named, "one-base", &first);
+        let first_base = commit(&first_squash, "one-base", "far.txt", Some("far\n"));
+        // What a second run on that item leaves, and the base once it takes that too.
+        let dropped = commit(&first, "drop", "drop.txt", None);
+        let drop_base = squash(&first_squash, "drop-base", &dropped);
+        let drop_readded = commit(&drop_base, "drop-base", "drop.txt", Some("drop\n"));
+        let restored = commit(&first, "back", "old.txt", Some(&lines("three")));
+        let restore_base = squash(&first_squash, "back-base", &restored);
+        let all_undone = commit(&dropped, "none", "old.txt", Some(&lines("three")));
+        let all_undone_base = squash(&first_squash, "none-base", &all_undone);
+        // A base that took neither run, changing another line of the file both changed.
+        let ahead = lines("three").replace("one", "ONE");
+        let neither_base = commit(&named, "neither-base", "old.txt", Some(&ahead));
+        // A base that took both runs in one squash, then rewrote a line of them.
+        let both = squash(&named, "both-base", &dropped);
+        let both_base = commit(&both, "both-base", "old.txt", Some(&lines("drei")));
+        // The item once it took its landed squash back from the base, and a run's drop after that.
+        git(&["checkout", "-q", "-B", "synced", &first]);
+        git(&["merge", "-q", "--no-ff", "-m", "synced", &first_squash]);
+        let synced = git(&["rev-parse", "HEAD"]);
+        let synced_base = commit(&first_squash, "sync-base", "old.txt", Some(&lines("drei")));
+        let synced_drop = commit(&synced, "synced", "drop.txt", None);
         git(&["checkout", "-q", "-B", "empty", &base]);
         git(&["commit", "-q", "--allow-empty", "-m", "empty"]);
         let empty = git(&["rev-parse", "HEAD"]);
@@ -10351,7 +10385,7 @@ mod tests {
         // Each row: the item, the commit its run started at, its tip, the base, and what
         // `on_the_base` and `landed_since` answer.
         type Answer = Result<bool, String>;
-        let rows: [(&str, &str, &str, &str, Answer, Answer); 12] = [
+        let rows: [(&str, &str, &str, &str, Answer, Answer); 24] = [
             (
                 "a zero-commit item",
                 &base,
@@ -10429,6 +10463,102 @@ mod tests {
                 &named,
                 &edited,
                 &moved_base,
+                Ok(true),
+                Ok(true),
+            ),
+            (
+                "a second run that only deletes a file the landed run added",
+                &first,
+                &dropped,
+                &first_base,
+                Ok(true),
+                Ok(false),
+            ),
+            (
+                "that deletion once squashed",
+                &first,
+                &dropped,
+                &drop_base,
+                Ok(true),
+                Ok(true),
+            ),
+            (
+                "that deletion once squashed, its file then added again",
+                &first,
+                &dropped,
+                &drop_readded,
+                Ok(true),
+                Ok(true),
+            ),
+            (
+                "a second run that only restores a line the landed run changed",
+                &first,
+                &restored,
+                &first_base,
+                Ok(true),
+                Ok(false),
+            ),
+            (
+                "that restored line once squashed",
+                &first,
+                &restored,
+                &restore_base,
+                Ok(true),
+                Ok(true),
+            ),
+            (
+                "a second run that undoes all of the landed run",
+                &first,
+                &all_undone,
+                &first_base,
+                Ok(true),
+                Ok(false),
+            ),
+            (
+                "that undoing once squashed",
+                &first,
+                &all_undone,
+                &all_undone_base,
+                Ok(true),
+                Ok(true),
+            ),
+            (
+                "a second run that undoes all of a run the base never took",
+                &first,
+                &all_undone,
+                &neither_base,
+                Ok(true),
+                Ok(false),
+            ),
+            (
+                "two runs landed in one squash whose lines the base then rewrote",
+                &first,
+                &dropped,
+                &both_base,
+                Ok(false),
+                Ok(true),
+            ),
+            (
+                "an item that took its squash back from a base that then rewrote it",
+                &first,
+                &synced,
+                &synced_base,
+                Ok(true),
+                Ok(true),
+            ),
+            (
+                "a deletion made after the item took its squash back",
+                &first,
+                &synced_drop,
+                &first_base,
+                Ok(false),
+                Ok(false),
+            ),
+            (
+                "that later deletion once squashed",
+                &first,
+                &synced_drop,
+                &drop_base,
                 Ok(true),
                 Ok(true),
             ),
