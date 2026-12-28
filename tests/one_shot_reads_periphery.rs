@@ -413,6 +413,19 @@ fn seed_poisoned_project(
     )
 }
 
+/// The run each report on `run-c`'s progress stream in `root` is stamped with, in log order.
+fn report_stamps(root: &Path) -> Vec<Option<String>> {
+    let progress_db = Store::open(rigger_file(root, "progress.db").to_str().unwrap()).unwrap();
+    rigger::progress::read_run(
+        &Namespaced::new(&progress_db, &run_stream_identity(root)),
+        "run-c",
+    )
+    .unwrap()
+    .iter()
+    .map(|e| e.meta.get("run_id").cloned())
+    .collect()
+}
+
 /// Given a project whose `events.db` holds two superseded runs and 200,000 notes before
 /// the current run's boundary, with each perception event and every superseded run's own event made
 /// undecodable, when the operator runs the one-shot commands, then each answers from the current
@@ -493,19 +506,7 @@ fn the_one_shot_commands_answer_from_the_run_without_materializing_a_derived_or_
 
     // `rigger progress`: the report is stamped with the run the boundary read names.
     rigger_ok(root, &["progress", "u/implementer#0", "probing"]);
-    let progress_db = Store::open(rigger_file(root, "progress.db").to_str().unwrap()).unwrap();
-    let reports = rigger::progress::read_run(
-        &Namespaced::new(&progress_db, &run_stream_identity(root)),
-        "run-c",
-    )
-    .unwrap();
-    assert_eq!(
-        reports
-            .iter()
-            .map(|e| e.meta.get("run_id").map(String::as_str))
-            .collect::<Vec<_>>(),
-        [Some("run-c")]
-    );
+    assert_eq!(report_stamps(root), [Some("run-c".to_string())]);
 
     // Control: a poisoned carried-over event is read, so `rigger peers` fails on it ...
     assert_eq!(poison(root, "type = 'LessonLearned'"), 1);
@@ -517,6 +518,32 @@ fn the_one_shot_commands_answer_from_the_run_without_materializing_a_derived_or_
     assert!(
         !ok,
         "a command that materializes a poisoned run event fails"
+    );
+}
+
+/// Given the same poisoned project with an earlier run's lesson undecodable too, when an agent
+/// runs `rigger progress` and `rigger result`, which fold the current run alone (spec 190), then
+/// each records: a command that read what earlier runs carry over would have materialized the
+/// lesson and failed. The control is `rigger peers`, which folds the carry-over and fails on that
+/// lesson.
+#[test]
+fn the_commands_that_fold_the_current_run_alone_never_materialize_an_earlier_runs_lesson() {
+    let dir = temp_store_project();
+    let root = dir.path();
+    let spawn = "u/implementer#0";
+    seed_poisoned_project(root, &["the current campaign"], &CARRY_OVER, |_| {});
+    assert_eq!(poison(root, "type = 'LessonLearned'"), 1);
+
+    let (_out, _err, ok) = run_rigger(root, &["peers"]);
+    assert!(!ok, "a command that folds the carry-over reads the lesson");
+
+    rigger_ok(root, &["progress", spawn, "probing"]);
+    assert_eq!(report_stamps(root), [Some("run-c".to_string())]);
+
+    let recorded = rigger_ok(root, &["result", spawn, "done"]);
+    assert!(
+        recorded.starts_with("recorded result for u/implementer#0 (position "),
+        "{recorded}"
     );
 }
 
