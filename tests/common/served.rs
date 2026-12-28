@@ -79,7 +79,7 @@ pub fn get_raw(target: &str) -> Vec<u8> {
             calls_provider,
             instances_provider,
             3,
-            "rigger-run",
+            |_, _| "rigger-run".to_string(),
             "origin/main",
         );
     });
@@ -129,6 +129,7 @@ where
             Vec::new(),
             HashMap::new(),
             dash::Questions::none(),
+            None,
         ))
     };
     let state_graph_provider =
@@ -151,7 +152,7 @@ where
             calls_provider,
             instances_provider,
             3,
-            "rigger-run",
+            |_, _| "rigger-run".to_string(),
             "origin/main",
         );
     });

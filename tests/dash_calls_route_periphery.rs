@@ -141,6 +141,7 @@ where
             Vec::new(),
             HashMap::new(),
             dash::Questions::none(),
+            None,
         ))
     };
     // The whole-graph provider: records that it was consulted, so a `view=calls` request can be proven
@@ -191,7 +192,7 @@ where
             calls_provider,
             instances_provider,
             3,
-            "rigger-run",
+            |_, _| "rigger-run".to_string(),
             "origin/main",
         );
     });

@@ -403,7 +403,8 @@ fn status_over(
     // never only in the agents-in-flight path.
     let release_base = runscope::current_run_base(run_events)
         .unwrap_or_else(|| resolve_run_base(None, std::env::var("RIGGER_BASE").ok().as_deref()).0);
-    let release_lines = release_ready_lines(run_events, RUN_BRANCH, &release_base, || {
+    let run_branch = run_branch_at(Some(&loc.repo_root()), run_events);
+    let release_lines = release_ready_lines(run_events, &run_branch, &release_base, || {
         rigger::questions::open_about_run(&read, Path::new(&loc.repo_root()))
     });
 
@@ -548,8 +549,9 @@ fn release_ready_lines(
 /// [`watch::detect`] needs and prints one line per anomaly - naming signal, subject,
 /// and response - so an orchestrator armed on this command sees exactly what a
 /// manual `rigger-watch-a-run` look would, without polling anything by hand. Each poll also
-/// reads the run tip's CI ([`run_tip_ci`]); when `gh` cannot read it, why is printed on
-/// stderr once per distinct reason ([`unread_ci_note`]), never as an anomaly.
+/// reads CI ([`run_tip_ci`]) for the tip of the branch [`run_branch_at`] answers for the run the
+/// poll read; when `gh` cannot read it, why is printed on stderr once per distinct reason
+/// ([`unread_ci_note`]), never as an anomaly.
 ///
 /// `--once` prints the CURRENT standing anomalies and exits (the cron/CI shape): a poll
 /// failure here (no store, a genuinely unreadable one, a bad flag upstream) propagates and
@@ -588,11 +590,14 @@ pub(crate) fn cmd_watch(args: &[String]) -> Res {
                 }
                 return Ok(Vec::new());
             };
-            let ci = run_tip_ci(&loc.repo_root(), RUN_BRANCH);
-            if let Some(note) = unread_ci_note(&ci, &mut ci_unread) {
-                eprintln!("{note}");
-            }
-            watch_poll(&loc, &selection, ci)
+            watch_poll(&loc, &selection, |run_events| {
+                let repo = loc.repo_root();
+                let ci = run_tip_ci(&repo, &run_branch_at(Some(&repo), run_events));
+                if let Some(note) = unread_ci_note(&ci, &mut ci_unread) {
+                    eprintln!("{note}");
+                }
+                ci
+            })
         });
         let anomalies = match poll {
             Ok(anomalies) => anomalies,

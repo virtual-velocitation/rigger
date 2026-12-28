@@ -33142,7 +33142,13 @@ stages:
     let short = &run_id[..run_id.len().min(12)];
     let head = format!("pr/u82c1-wiring-check-{short}");
     assert!(
-        out.contains(&format!("git push origin rigger-run:{head}")),
+        out.contains(r#"release-ready: run branch "rigger/item/u82c1-wiring-check""#),
+        "the release-ready line names this run's item; got:\n{out}"
+    );
+    assert!(
+        out.contains(&format!(
+            "git push origin rigger/item/u82c1-wiring-check:{head}"
+        )),
         "the real spec argument's stem (u82c1-wiring-check) and this run's OWN minted id \
          must both reach the printed PR head; got:\n{out}"
     );
@@ -33440,7 +33446,7 @@ fn every_ready_to_merge_place_names_the_open_questions_about_the_runs_spec_or_no
         let from_below = printed_of_questions(&run_rigger_ok(&below, &["status"]));
         let exported = state_of_questions(&common::cli::exported_state(&below));
 
-        let [[own, attached]] = served_own_and_attached(root, ["/api/state"]);
+        let [[own, attached]] = served_own_and_attached(root, root, ["/api/state"]);
         let [own, attached] = [own, attached].map(|state| state_of_questions(&state));
 
         let expected = named.map(|named| named.map(|ids| common::cli::question_lines(root, ids)));
@@ -33465,21 +33471,26 @@ fn every_ready_to_merge_place_names_the_open_questions_about_the_runs_spec_or_no
     }
 }
 
-/// The JSON a `rigger dash` started in `root` serves at each of `views`: of its own project, then of
-/// that project attached as an instance of the registry.
+/// The JSON a `rigger dash` started in `own` serves at each of `views`: of its own project, then of
+/// the project at `attached` as an instance of the registry.
 fn served_own_and_attached<const N: usize>(
-    root: &Path,
+    own: &Path,
+    attached: &Path,
     views: [&str; N],
 ) -> [[serde_json::Value; 2]; N] {
     let state = tempfile::tempdir().unwrap();
     let regdir = rigger::registry::instances_dir(state.path());
-    write_live_instance(&regdir, &run_stream_identity(root), root.to_str().unwrap());
+    write_live_instance(
+        &regdir,
+        &run_stream_identity(attached),
+        attached.to_str().unwrap(),
+    );
     let (_, instance) = common::fixtures::registry_entries(state.path()).remove(0);
     let port = free_loopback_port();
     let _dash = rigger::dash::ReapedChild::new(
         common::rigger_courier()
             .args(["dash", "--port", &port.to_string()])
-            .current_dir(root)
+            .current_dir(own)
             .env("XDG_STATE_HOME", state.path())
             .env_remove("RIGGER_NO_DASH")
             .stdout(std::process::Stdio::null())
@@ -33491,6 +33502,55 @@ fn served_own_and_attached<const N: usize>(
         let attached = format!("{view}?instance={}", instance.id());
         [view.to_string(), attached].map(|view| served_ok_json(&view, http_get_path(port, &view)))
     })
+}
+
+/// THE DASHBOARD NAMES THE ITEM (spec 168): given two projects whose runs on one spec are done, one
+/// holding that run's item and one not, when a `rigger dash` started in the one without it serves
+/// both, then its own state names `rigger-run` and the attached instance's names the item; and the
+/// page `rigger dash --export` writes in the instance's root names the item too.
+#[test]
+fn the_dashboard_names_a_runs_item_where_the_project_it_reads_holds_it() {
+    use serde_json::json;
+    let done = || {
+        let dir = temp_git_project_with_commit();
+        common::cli::start_run(dir.path(), "r1", "specs/x.md");
+        seed_run_events(
+            dir.path(),
+            &[
+                ("UnitStarted", r#"{"id":"u1","agent":"worker"}"#),
+                ("UnitIntegrated", r#"{"id":"u1","commit":"abc"}"#),
+            ],
+        );
+        dir
+    };
+    let (own, instance) = (done(), done());
+    git_ok(instance.path(), &["branch", "rigger/item/x"]);
+
+    let [[served, attached]] = served_own_and_attached(own.path(), instance.path(), ["/api/state"]);
+    let exported = common::cli::exported_state(instance.path());
+
+    let named = |state: serde_json::Value| {
+        let ready = &state["release_ready"];
+        json!([ready["run_branch"], ready["pr_command"]])
+    };
+    let naming = |branch: &str| {
+        json!([
+            branch,
+            format!("git push origin {branch}:pr/x-r1\ngh pr create --base main --head pr/x-r1")
+        ])
+    };
+    assert_eq!(
+        [
+            ("the dash's own project", named(served)),
+            ("the attached instance", named(attached)),
+            ("the instance's exported page", named(exported)),
+        ],
+        [
+            ("the dash's own project", naming("rigger-run")),
+            ("the attached instance", naming("rigger/item/x")),
+            ("the instance's exported page", naming("rigger/item/x")),
+        ]
+    );
 }
 
 /// What a run snapshot says of its pieces: each one's waiting line, the blocker lines, and each one's
@@ -33619,7 +33679,7 @@ fn a_waiting_piece_shows_its_questions_everywhere(over: &[(&str, &str)]) {
         );
 
         let [[own, attached], snapshots] =
-            served_own_and_attached(root, ["/api/state", "/api/console/snapshot"]);
+            served_own_and_attached(root, root, ["/api/state", "/api/console/snapshot"]);
         for (place, state) in [
             ("the exported page", exported_state(root)),
             ("the served state", own),
@@ -33721,7 +33781,7 @@ fn every_place_a_piece_that_went_on_is_shown_reads_as_answered_and_by_whom() {
             .filter(|line| line.starts_with("escalated blockers: "));
         assert_eq!(handed_back.count(), 0, "{watched}");
 
-        let [[own, attached]] = served_own_and_attached(root, ["/api/state"]);
+        let [[own, attached]] = served_own_and_attached(root, root, ["/api/state"]);
         for (place, state) in [
             ("the exported page", exported_state(root)),
             ("the served state", own),
