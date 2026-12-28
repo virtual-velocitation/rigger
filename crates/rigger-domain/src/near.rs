@@ -2740,6 +2740,49 @@ mod tests {
         }
     }
 
+    /// The label of the records around a run counts the nodes its own two hops withheld: GIVEN a
+    /// worktree that cannot be compared and a decision governing every id the code half holds,
+    /// WHEN the records around each id and each decision are read, THEN the label counts no more
+    /// than the walk's, and a file no record near the seed names is never counted.
+    #[test]
+    fn the_records_around_a_seed_count_no_node_withheld_past_the_two_hops() {
+        let view = grown(0);
+        let every = ids(&view);
+        let records = records_of(&every);
+        let honesty = || honesty(Compared::Uncomparable);
+        let withheld = |seed: &str| {
+            let seeds = [seed.to_string()];
+            let (_, label) =
+                Composed::records_around(&records, &view, honesty(), &seeds, None).unwrap();
+            let walk = Composed::new(&records, &view, ViewFilter::default(), honesty()).unwrap();
+            walk.subgraph(&seeds, 2).unwrap();
+            (label.withheld, walk.stamp_label().withheld)
+        };
+        // (the seed, the nodes the read counts withheld, the nodes the walk does)
+        for (seed, read, walk) in [
+            // The file it governs.
+            ("dec src/a.rs", 1, 1),
+            // The doc it governs and the concept it realizes through it.
+            ("dec docs/d.md", 2, 2),
+            // A withheld seed, and of its members, which the walk counts, none.
+            ("src/a.rs", 1, 5),
+            // The records one hop from it, which name the file.
+            ("find src/a.rs", 1, 1),
+            ("f-1", 0, 0),
+        ] {
+            assert_eq!(withheld(seed), (read, walk), "{seed}: (the read, the walk)");
+        }
+        for id in &every {
+            for seed in [id.clone(), format!("dec {id}")] {
+                let (read, walk) = withheld(&seed);
+                assert!(
+                    read <= walk,
+                    "{seed}: the read counts {read}, the walk {walk}"
+                );
+            }
+        }
+    }
+
     /// What a state request reads does not grow with the entities of the files its run names:
     /// GIVEN a run whose records name `src/a.rs`, and records of earlier runs about entities it
     /// holds and calls, WHEN the file gains 40 definitions, each calling and naming others, THEN
