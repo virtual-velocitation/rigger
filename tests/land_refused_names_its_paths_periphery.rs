@@ -7,9 +7,9 @@
 //! path (and any unit branch whose tip already carries byte-identical content there, proof
 //! the blocked content is not lost work) and charges no remediation attempt.
 //!
-//! `src/worktree.rs`'s own `mod tests` proves `Worktree::land` itself recognizes both of
-//! git's local-changes refusal wordings and returns `LandOutcome::Blocked` with the parsed
-//! path list, and that `worktree::blob_at`/`worktree::unit_branches` read committed content
+//! `crates/rigger-worktree-git/src/worktree.rs`'s own `mod tests` proves `Worktree::land` itself
+//! reads from the checkout which files a refused landing would have overwritten and returns
+//! `LandOutcome::Blocked` with them, and that `worktree::blob_at`/`worktree::unit_branches` read committed content
 //! and the unit-branch list correctly - none of that is re-derived here. This file owns the
 //! CONDUCTOR-SIDE seam: `Worktree::land -> integrate_and_emit -> run_wave -> run()`, driven
 //! through a real `AgentDriver` and a real git repo, never hand-seeded events.

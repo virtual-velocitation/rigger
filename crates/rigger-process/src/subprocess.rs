@@ -224,9 +224,9 @@ const GIT_REPOSITORY_VARIABLES: [&str; 6] = [
 /// with none of [`GIT_REPOSITORY_VARIABLES`] passed on, so the repository git finds from `dir` is
 /// the one it operates on whatever repository this process's environment names (the convention
 /// git documents for a hook that operates on another repository). A caller may still set one of
-/// them on the command it is handed. Git speaks in the C locale (`LC_ALL=C`), so the English refusals a caller matches
-/// (a merge refused over local changes, a revert with nothing to commit) read the same on every
-/// host whatever language its user chose; a hook git runs inherits that locale.
+/// them on the command it is handed. Git speaks in the C locale (`LC_ALL=C`), so what it says, which
+/// a caller quotes to a person and never decides on, reads the same on every host whatever language
+/// its user chose; a hook git runs inherits that locale.
 ///
 /// The one place a production git command is built, so the one place an empty `dir` is refused:
 /// git reads `-C ""` as the process's own working directory, which for a caller holding no
