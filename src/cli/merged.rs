@@ -127,18 +127,20 @@ mod tests {
     /// Whether a run's work is merged where the log or the repository says less than all of it: a
     /// run that recorded no start and one that added nothing to an item earlier work moved are read
     /// off the item's own history; a deleted item is read as its last landed commit; and a base that
-    /// is the item itself or does not resolve, a commit git does not hold, and a directory holding no
-    /// repository each leave the run unmerged.
+    /// names an item, the run's own or another, or does not resolve, a commit git does not hold, and a
+    /// directory holding no repository each leave the run unmerged.
     #[test]
     fn a_run_is_merged_only_where_git_shows_its_own_work_on_the_base() {
         let (moved, start, tip) = fast_forwarded(true);
         let (still, cut, _) = fast_forwarded(false);
         let (gone, gone_start, gone_tip) = fast_forwarded(true);
         git_ok_with_identity(gone.path(), &["branch", "-q", "-D", ITEM]);
+        let other = "rigger/item/y";
+        git_ok_with_identity(moved.path(), &["branch", "-q", other, "main"]);
         let nowhere = tempfile::tempdir().unwrap();
         // (the case, the repository, the run, its base, whether its work is merged)
         type Case<'a> = (&'a str, &'a tempfile::TempDir, Vec<Event>, &'a str, bool);
-        let cases: [Case; 10] = [
+        let cases: [Case; 11] = [
             (
                 "an item its run moved",
                 &moved,
@@ -172,6 +174,13 @@ mod tests {
                 &moved,
                 landed_run(ITEM, &start, &tip),
                 ITEM,
+                false,
+            ),
+            (
+                "another item, which holds the work, as its base",
+                &moved,
+                landed_run(other, &start, &tip),
+                other,
                 false,
             ),
             (

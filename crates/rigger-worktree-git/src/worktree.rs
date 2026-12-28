@@ -10467,6 +10467,9 @@ mod tests {
         let restore_base = squash(&first_squash, "back-base", &restored);
         let all_undone = commit(&dropped, "none", "old.txt", Some(&lines("three")));
         let all_undone_base = squash(&first_squash, "none-base", &all_undone);
+        // A second run that deletes the file and adds one, and a base whose merge of it kept the file.
+        let swapped = commit(&dropped, "swapped", "more.txt", Some("more\n"));
+        let swapped_kept = commit(&first_squash, "kept-base", "more.txt", Some("more\n"));
         // A base that took neither run, changing another line of the file both changed.
         let ahead = lines("three").replace("one", "ONE");
         let neither_base = commit(&named, "neither-base", "old.txt", Some(&ahead));
@@ -10547,7 +10550,7 @@ mod tests {
         // Each row: the item, the commit its run started at, its tip, the base, and what
         // `on_the_base` and `landed_since` answer.
         type Answer = Result<bool, String>;
-        let rows: [(&str, &str, &str, &str, Answer, Answer); 42] = [
+        let rows: [(&str, &str, &str, &str, Answer, Answer); 43] = [
             (
                 "a zero-commit item",
                 &base,
@@ -10651,6 +10654,14 @@ mod tests {
                 &drop_readded,
                 Ok(true),
                 Ok(true),
+            ),
+            (
+                "a second run that deletes that file and adds one, squashed with the deletion lost",
+                &first,
+                &swapped,
+                &swapped_kept,
+                Ok(true),
+                Ok(false),
             ),
             (
                 "a second run that only restores a line the landed run changed",
