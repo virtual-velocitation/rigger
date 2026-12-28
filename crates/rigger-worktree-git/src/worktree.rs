@@ -4796,13 +4796,13 @@ fn changed_between(
 /// alone since, and a run that only undoes part of it leaves an item that is on `base` all the same.
 /// There the run's own change, `start` to `tip`, must have been on `base` too, merged over `start`.
 ///
-/// Work lands after it is made, on a `base` that holds what it was made on. So a commit of `base`
-/// dated before `start` is never the landing, nor is one before the first at which `base` held the
-/// commit the judged work was made on: `start` where the run's own change is judged, else the fork.
-/// That first commit may be the landing itself, of runs squashed as one. Where `base` never held
-/// `start` as it was (squashed with the later run that undid some of it, or altered on its way in),
-/// the date alone bounds the walk; and an item left with no change from the fork, which is on every
-/// base, did not land.
+/// Work lands after it is made, on a `base` that holds what it was made on. So the landing comes
+/// neither before the first commit of `base` dated as late as `start`, nor before the first at which
+/// `base` held the commit the judged work was made on: `start` where the run's own change is judged,
+/// else the fork. That commit may be the landing itself, of runs squashed as one. Where `base` never
+/// held `start` as it was (squashed with the later run that undid some of it, or altered on its way
+/// in), the date alone bounds the walk; and an item left with no change from the fork, which is on
+/// every base, did not land.
 ///
 /// A merge is made only at a commit by which `base` had changed every path the work still lacked:
 /// each path of it at first, then each the last merge left changed, since a path `base` has not
@@ -4812,6 +4812,7 @@ fn changed_between(
 /// landed work and added more, where git's merge kept the work undone; and one of an item that took
 /// `base` in during the run, once `base` changed a file that merge brought.
 pub fn landed_since(dir: &str, start: &str, tip: &str, base: &str) -> Result<bool, Error> {
+    use std::collections::HashSet;
     if in_history(dir, tip, base)? {
         return Ok(tip != start);
     }
@@ -4845,22 +4846,17 @@ pub fn landed_since(dir: &str, start: &str, tip: &str, base: &str) -> Result<boo
         }
         Ok::<_, Error>(None)
     };
-    let started = git(dir, &["rev-list", "--max-count=1", "--timestamp", start])?;
-    let not_before = format!(
-        "--max-age={}",
-        started.split(' ').next().unwrap_or_default()
-    );
     let since = format!("{fork}..{base}");
-    let mut args = vec!["rev-list", "--first-parent", "--reverse", &not_before];
+    let mut args = vec!["rev-list", "--timestamp", "--first-parent", "--reverse"];
     args.extend([&since, "--"]);
     let paths: Vec<String> = item.union(&run).map(|path| top_pathspec(path)).collect();
     args.extend(paths.iter().map(String::as_str));
     let touching = git(dir, &args)?;
-    let commits: Vec<&str> = touching.lines().collect();
+    let commits: Vec<(u64, &str)> = touching.lines().map(dated).collect();
     // The first of `commits` at which `base` held `work`, made on `from`.
-    let first = |commits: &[&str], from: &str, work: std::collections::HashSet<_>, merges: &[_]| {
+    let first = |commits: &[(_, &str)], from: &str, work: HashSet<_>, merges: &[_]| {
         let (mut seen, mut lacking) = (from.to_string(), work);
-        for (at, commit) in commits.iter().enumerate() {
+        for (at, (_, commit)) in commits.iter().enumerate() {
             if lacking.is_subset(&changed_between(dir, &seen, commit)?) {
                 match lacks(commit, merges)? {
                     None => return Ok(Some(at)),
@@ -4871,11 +4867,20 @@ pub fn landed_since(dir: &str, start: &str, tip: &str, base: &str) -> Result<boo
         Ok::<_, Error>(None)
     };
     let begun = changed_between(dir, &fork, from)?;
-    let after = match first(&commits, &fork, begun, &[(&[], from)])? {
-        None if item.is_empty() => return Ok(false),
-        held => &commits[held.unwrap_or(0)..],
-    };
+    let held = first(&commits, &fork, begun, &[(&[], from)])?;
+    if held.is_none() && item.is_empty() {
+        return Ok(false);
+    }
+    let started = git(dir, &["rev-list", "--timestamp", "--max-count=1", start])?;
+    let made = commits.iter().position(|at| at.0 >= dated(&started).0);
+    let after = &commits[made.unwrap_or(commits.len()).max(held.unwrap_or(0))..];
     Ok(first(after, from, work.clone(), merges)?.is_some() || lacks(base, merges)?.is_none())
+}
+
+/// A line of `git rev-list --timestamp`: a commit's committer time, in seconds, and its id.
+fn dated(line: &str) -> (u64, &str) {
+    let (seconds, commit) = line.split_once(' ').unwrap_or_default();
+    (seconds.parse().unwrap_or_default(), commit)
 }
 
 /// Git's id for the empty tree in SHA-1, its default object format: what [`empty_tree`] answers
