@@ -453,7 +453,7 @@ const ALLOW_LIST: &[Allowed] = &[
             "; its tip was {tip}: `git branch <name> {tip}` restores it u",
             "{command}: the shared run branch {RUN_BRANCH:?} still exists",
             "{cmd}: no reachable base for the run branch {run_branch:?}:",
-            "{cmd}: the spec's criteria reference {n} path(s) - e.g. {fir",
+            "{cmd}: the spec names {n} path(s) - e.g. {first:?} - but NON",
             "{cmd}: {n} spec-referenced path(s) are absent from the base",
             "{cmd}: could not read whether the main checkout holds an unc",
             "bring the change onto {item} or undo it at the main checkout",

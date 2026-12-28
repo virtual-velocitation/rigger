@@ -17941,9 +17941,9 @@ fn run_accepts_a_base_flag() {
     );
 }
 
-/// Spec 18, criterion 7: before a run launches its first unit, a run whose spec criteria
-/// reference ONLY paths ABSENT from the base ref is REFUSED - the error names a missing
-/// path and suggests `--base` - and a run whose referenced paths ARE present in the base
+/// Spec 18, criterion 7: before a run launches its first unit, a run whose spec names
+/// ONLY paths ABSENT from the base ref is REFUSED - the error names a missing
+/// path and suggests `--base` - and a run whose named paths ARE present in the base
 /// proceeds past the check. Driven through `rigger run <spec> --base HEAD`, which runs this
 /// check before it anchors the item or touches the store, in a FRESH repo so the anchor
 /// is `CreatedFromBase` - exactly "before a run launches its first unit".
@@ -18054,7 +18054,8 @@ fn run_reads_the_files_a_spec_names_anywhere_in_its_text() {
         ))
     };
     // (the criterion, the text of another section, what `rigger run` does)
-    let rows: [(&str, &str, Result<Vec<String>, String>); 8] = [
+    type Row = (&'static str, &'static str, Result<Vec<String>, String>);
+    let rows: [Row; 8] = [
         (
             "adds src/new.rs",
             "Read `src/lib.rs`.",

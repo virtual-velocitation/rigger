@@ -245,7 +245,7 @@ _Code:_ `harvest_proposed`, `normalize_ws`, `baseline_units`, `render_plan_proto
 **Problem.** The default base `origin/main` is correct (§2.1) but unreachable-to-override
 on the commands an operator naturally uses: `rigger workflow <spec> --base <ref>` errors
 "expected at most one spec path", and `rigger run --base <ref>` errors "unknown flag".
-And nothing checks that the base actually contains the files a spec's criteria name, so
+And nothing checks that the base actually contains the files a spec names, so
 a run anchored on the wrong ref produces doomed units instead of a refusal.
 
 **Fix.**
@@ -253,17 +253,20 @@ a run anchored on the wrong ref produces doomed units instead of a refusal.
 1. `rigger workflow` and `rigger run` accept `--base <ref>` and thread it to
    `rigger step --base` (the native workflow already threads a `{base}` arg). The
    default is unchanged.
-2. Before a run parks its first unit, the conductor extracts path-like tokens from the
-   spec's criteria (e.g. `crates/foo/src/bar.rs`, `src/…`) and checks them against the
-   base ref. If **none** of the referenced paths resolve in the base, it **refuses**
-   with a message naming a missing path and suggesting `--base`:
+2. Before a run parks its first unit, the conductor extracts the files the spec names
+   anywhere in its text (e.g. `crates/foo/src/bar.rs`, `src/x.rs:12`, `Cargo.toml`) and
+   checks them against the base ref. If the spec names paths and **none** of its named files
+   resolve in the base, it **refuses**, naming a missing path and suggesting `--base`:
 
-   > `base origin/main does not contain crates/foo/src/bar.rs referenced by the spec's
-   > criteria; pass --base <your-branch> to anchor the run on a ref that has it.`
+   > `rigger run: the spec names 1 path(s) - e.g. "crates/foo/src/bar.rs" - but NONE of
+   > them exist in the base ref "origin/main". This usually means the base is wrong (the
+   > files live on another branch). No run branch was created, so just re-run with --base
+   > <your-branch> pointing where these paths exist to anchor the run there. A spec that
+   > names only files it creates is let through by naming one file that exists.`
 
    The refusal fires only on *total* absence (a strong signal of the wrong base) to
    avoid false positives on partial or paraphrased path references; a partial match
-   warns.
+   warns. A bare file name counts when the base holds it and is never counted absent.
 
 _Code:_ `cmd_workflow`, `parse_run_args`, `load_criteria` (`src/cli/run.rs`, `src/cli/mod.rs`);
 `Worktree::planned_run_branch_setup` / `ref_resolves` (`crates/rigger-worktree-git/src/worktree.rs`).
@@ -569,7 +572,7 @@ message that names the fix** — never a silent loop:
 
 - a gating persona with no result-channel verdict → hard error at `rigger validate` and
   at run start, naming the fix (§3.1);
-- a base ref missing every file the spec's criteria name → refusal suggesting `--base`
+- a base ref missing every file the spec names → refusal suggesting `--base`
   (§3.4);
 - a multi-behavior criterion → an advisory lint at author time (§3.2);
 - a paraphrased planner proposal → matched by id, or run-and-flagged, never a silent

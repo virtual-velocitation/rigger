@@ -2585,13 +2585,14 @@ fn refuse_when_base_unreachable(
 }
 
 /// Before a run parks its first unit, guard against an operator anchoring the run on the
-/// WRONG base: extract the path-like tokens the spec's `criteria` reference and check them
-/// against `base`. When the criteria name paths but NONE of them resolve in `base`, that is
-/// a strong wrong-base signal - the files the units must edit live on another branch - so
+/// WRONG base: extract the files the spec's `text` names anywhere ([`spec::path_tokens`]) and
+/// check them against `base`. When it names paths but NONE of its named files resolve in `base`,
+/// that is a strong wrong-base signal - the files the units must edit live on another branch - so
 /// REFUSE with an error naming a missing path and the `--base` fix, rather than driving a
 /// doomed run whose unit worktrees branch off a tree that lacks those very files. A PARTIAL
 /// match only WARNS and proceeds: a spec legitimately names to-be-created files, so the
-/// absence of SOME paths is not a wrong-base signal. No path tokens means nothing to check.
+/// absence of SOME paths is not a wrong-base signal. A bare file name counts when `base` holds it
+/// and is never counted absent, so a spec with no absent path has nothing to check.
 ///
 /// This runs BEFORE the run branch is anchored, gated on the PLANNED anchor
 /// ([`Worktree::planned_run_branch_setup`], a side-effect-free peek) rather than an
@@ -2614,42 +2615,39 @@ fn refuse_when_base_lacks_spec_paths(
     cmd: &str,
     base: &str,
     setup: RunBranchSetup,
-    criteria: &[String],
+    text: &str,
 ) -> Res {
     if !matches!(setup, RunBranchSetup::CreatedFromBase) {
         return Ok(());
     }
-    let tokens = spec::path_tokens(criteria);
-    if tokens.is_empty() {
+    let (paths, root_names) = spec::path_tokens(text);
+    let in_base = |t: &String| rigger::worktree::path_in_ref(repo, base, t);
+    // Filtering preserves token order, so `absent[0]` (the path named in either message) is
+    // deterministic - the first absent path the spec names, in order.
+    let absent: Vec<&String> = paths.iter().filter(|t| !in_base(t)).collect();
+    if absent.is_empty() {
         return Ok(());
     }
-    // `partition` preserves token order, so `absent[0]` (the path named in either message)
-    // is deterministic - the first path-like token the criteria reference, in order.
-    let (present, absent): (Vec<&String>, Vec<&String>) = tokens
-        .iter()
-        .partition(|t| rigger::worktree::path_in_ref(repo, base, t));
-    if present.is_empty() {
-        // Total absence: the strong wrong-base signal (`absent` is non-empty here because
-        // `tokens` was non-empty and none of them are present).
+    if absent.len() == paths.len() && !root_names.iter().any(in_base) {
+        // Total absence: the strong wrong-base signal.
         return Err(format!(
-            "{cmd}: the spec's criteria reference {n} path(s) - e.g. {first:?} - but NONE of them \
-             exist in the base ref {base:?}. This usually means the base is wrong (the files live \
-             on another branch). No run branch was created, so just re-run with --base <your-branch> \
-             pointing where these paths exist to anchor the run there.",
+            "{cmd}: the spec names {n} path(s) - e.g. {first:?} - but NONE of them exist in the \
+             base ref {base:?}. This usually means the base is wrong (the files live on another \
+             branch). No run branch was created, so just re-run with --base <your-branch> pointing \
+             where these paths exist to anchor the run there. A spec that names only files it \
+             creates is let through by naming one file that exists.",
             n = absent.len(),
             first = absent[0],
         )
         .into());
     }
-    if !absent.is_empty() {
-        rigger::whole_line::say(format_args!(
-            "{cmd}: {n} spec-referenced path(s) are absent from the base ref {base:?} (e.g. \
-             {first:?}); proceeding because others are present. If the base is wrong, delete the \
-             {run_branch} branch and re-run with --base <your-branch>.",
-            n = absent.len(),
-            first = absent[0],
-        ));
-    }
+    rigger::whole_line::say(format_args!(
+        "{cmd}: {n} spec-referenced path(s) are absent from the base ref {base:?} (e.g. \
+         {first:?}); proceeding because others are present. If the base is wrong, delete the \
+         {run_branch} branch and re-run with --base <your-branch>.",
+        n = absent.len(),
+        first = absent[0],
+    ));
     Ok(())
 }
 
@@ -8031,14 +8029,13 @@ mod tests {
         init_committed_repo(root, "src/main.rs", "fn main() {}\n");
         let repo = root.to_str().unwrap();
         // The spec's only path token is absent from HEAD => refuse, naming it AND --base.
-        let criteria = vec!["the file crates/foo/src/bar.rs exports Zed".to_string()];
         let err = refuse_when_base_lacks_spec_paths(
             repo,
             RUN_BRANCH,
             "rigger run",
             "HEAD",
             RunBranchSetup::CreatedFromBase,
-            &criteria,
+            "the file crates/foo/src/bar.rs exports Zed",
         )
         .expect_err("a spec referencing only-absent paths must refuse");
         let msg = err.to_string();
@@ -8052,14 +8049,14 @@ mod tests {
         );
     }
 
-    /// Over a repo whose base commits only `src/main.rs`, each `(setup, criterion, why)` case
+    /// Over a repo whose base commits only `src/main.rs`, each `(setup, text, why)` case
     /// proceeds: the missing-paths base refusal never fires.
     fn assert_base_path_check_proceeds(cases: &[(RunBranchSetup, &str, &str)]) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         init_committed_repo(root, "src/main.rs", "fn main() {}\n");
         let repo = root.to_str().unwrap();
-        for (setup, criterion, why) in cases {
+        for (setup, text, why) in cases {
             assert!(
                 refuse_when_base_lacks_spec_paths(
                     repo,
@@ -8067,7 +8064,7 @@ mod tests {
                     "rigger run",
                     "HEAD",
                     *setup,
-                    &[criterion.to_string()],
+                    text,
                 )
                 .is_ok(),
                 "{why}"

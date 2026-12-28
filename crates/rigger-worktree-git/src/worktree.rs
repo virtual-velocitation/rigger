@@ -2078,9 +2078,9 @@ fn remove_if_present(path: &std::path::Path) -> Result<(), Error> {
 /// as either a blob (file) or a sub-tree (directory). Implemented with
 /// `git cat-file -e <base_ref>:<path>`, which exits 0 when the object is present and
 /// non-zero (with a captured, non-leaking diagnostic) when it is absent or `base_ref`
-/// does not resolve. A run entry uses this to check the path-like tokens a spec's criteria
-/// reference against the base the run is anchored on, so an obviously-wrong base (none of
-/// the spec's paths present) is refused before the run parks its first unit (spec 18).
+/// does not resolve. A run entry uses this to check the files a spec names against the base
+/// the run is anchored on, so an obviously-wrong base (none of them present) is refused before
+/// the run parks its first unit (spec 18).
 /// Callers must have already confirmed `base_ref` resolves (see [`ref_resolves`]); against
 /// an unresolvable ref every path reads as absent.
 pub fn path_in_ref(repo: &str, base_ref: &str, path: &str) -> bool {
