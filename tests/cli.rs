@@ -17975,6 +17975,12 @@ fn run_refuses_a_base_lacking_every_spec_path_and_proceeds_when_present() {
         err.contains("NONE of them exist in the base ref"),
         "the refusal must explain the wrong-base signal; got: {err:?}"
     );
+    assert!(
+        err.contains(
+            "A spec that names only files it creates is let through by naming one file that exists."
+        ),
+        "the refusal must say how a spec of only new files is let through; got: {err:?}"
+    );
     // The refusal fires BEFORE the item is anchored, so a refused run leaves NO item behind -
     // otherwise the corrected --base retry would reuse the wrong-base item and self-disarm the
     // check (spec 18, criterion 7).
@@ -18026,6 +18032,111 @@ fn run_refuses_a_base_lacking_every_spec_path_and_proceeds_when_present() {
         "the run must proceed PAST the base check and anchor its item; stderr: {err2}\n\
          stdout: {out2}"
     );
+}
+
+/// Spec 209: the base check reads every file the spec names anywhere in its text, not only in its
+/// criteria. Over a base holding `src/lib.rs` and `README.md`, a spec naming one of them anywhere
+/// launches, warning of the absent paths; one naming only absent paths is refused. A bare file name
+/// the base lacks is never counted as absent.
+#[test]
+fn run_reads_the_files_a_spec_names_anywhere_in_its_text() {
+    let warned = |n: usize, first: &str| {
+        Ok(vec![format!(
+            "rigger run: {n} spec-referenced path(s) are absent from the base ref \"HEAD\" (e.g. \
+             {first:?}); proceeding because others are present. If the base is wrong, delete the \
+             rigger/item/spec branch and re-run with --base <your-branch>."
+        )])
+    };
+    let refused = |n: usize, first: &str| {
+        Err(format!(
+            "rigger run: the spec names {n} path(s) - e.g. {first:?} - but NONE of them exist in \
+             the base ref \"HEAD\"."
+        ))
+    };
+    // (the criterion, the text of another section, what `rigger run` does)
+    let rows: [(&str, &str, Result<Vec<String>, String>); 8] = [
+        (
+            "adds src/new.rs",
+            "Read `src/lib.rs`.",
+            warned(1, "src/new.rs"),
+        ),
+        (
+            "adds src/new.rs",
+            "Read `src/lib.rs:1`.",
+            warned(1, "src/new.rs"),
+        ),
+        (
+            "adds src/new.rs",
+            "Read (src/lib.rs:1-3).",
+            warned(1, "src/new.rs"),
+        ),
+        (
+            "adds src/new.rs",
+            "Read `src/lib.rs::f`.",
+            warned(1, "src/new.rs"),
+        ),
+        (
+            "adds src/new.rs",
+            "Read README.md.",
+            warned(1, "src/new.rs"),
+        ),
+        (
+            "adds a thing",
+            "Fills events.db, see gone.rs.",
+            Ok(Vec::new()),
+        ),
+        (
+            "adds a thing",
+            "Read src/gone.rs.",
+            refused(1, "src/gone.rs"),
+        ),
+        (
+            "adds src/new.rs",
+            "Read conductor.rs.",
+            refused(1, "src/new.rs"),
+        ),
+    ];
+    for (criterion, section, expected) in rows {
+        let dir = temp_git_project_with_commit();
+        let root = dir.path();
+        write_workflow_fixture(root, &TWO_STAGE_WORKFLOW);
+        write_file(&root.join("src/lib.rs"), b"pub fn f() {}\n");
+        write_file(&root.join("README.md"), b"# P\n");
+        git_ok(root, &["add", "src/lib.rs", "README.md"]);
+        git_ok(root, &["commit", "-q", "-m", "add files"]);
+        std::fs::write(
+            root.join("spec.md"),
+            format!(
+                "# S\n\n## What exists today\n\n{section}\n\n## Done when\n\n- [ ] {criterion}\n"
+            ),
+        )
+        .unwrap();
+        commit_definitions(root);
+        let (_out, err, _ok) = run_reporting(root, &["run", "spec.md", "--base", "HEAD"]);
+        let anchored = git_answer(
+            root,
+            &["rev-parse", "--verify", "-q", "refs/heads/rigger/item/spec"],
+        )
+        .is_some();
+        match expected {
+            Ok(warnings) => {
+                let said: Vec<&str> = err
+                    .lines()
+                    .filter(|l| l.contains("spec-referenced path(s)"))
+                    .collect();
+                assert_eq!(
+                    (anchored, said),
+                    (true, warnings.iter().map(String::as_str).collect()),
+                    "{section:?}: the run launches; stderr: {err}"
+                );
+            }
+            Err(opening) => assert_eq!(
+                (anchored, err.contains(&opening)),
+                (false, true),
+                "{section:?}: the run is refused; stderr: {err}"
+            ),
+        }
+    }
 }
 
 /// Spec 18, criterion 7 - the INSTRUCTED recovery actually re-anchors. The refusal tells the

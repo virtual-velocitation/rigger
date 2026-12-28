@@ -1572,6 +1572,13 @@ mod tests {
     }
 
     crate::test_cases! {
+        path_tokens_reads_the_path_before_a_citations_anchor: assert_path_tokens(
+            &["`src/a.rs:2611`, (src/b.rs:10-20) and `src/c.rs::item`, src/a.rs."],
+            &["src/a.rs", "src/b.rs", "src/c.rs"],
+        );
+    }
+
+    crate::test_cases! {
         path_tokens_dedupes_and_preserves_first_seen_order: assert_path_tokens(
             &["b/two.rs then a/one.rs", "again a/one.rs and b/two.rs"],
             &["b/two.rs", "a/one.rs"],
