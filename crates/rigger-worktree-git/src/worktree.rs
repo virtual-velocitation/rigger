@@ -10374,12 +10374,22 @@ mod tests {
     /// its start when the base's history ever held its work, a landing the base then rewrote or
     /// undid included, and not when it holds no commit of its own or its commits change nothing. A
     /// run on an item whose earlier work landed is judged by its own change, so one that only undoes
-    /// that work has landed once the base undid it too.
+    /// that work has landed once the base undid it too; and what the base held before it took that
+    /// work, or before the run started, is no landing of the run's, however like its item it was.
     #[test]
     fn on_the_base_reads_the_base_as_it_is_and_landed_since_all_it_was_since_the_item_left() {
         let repo = init_repo();
         let p = repo.path().to_str().unwrap();
-        let git = |args: &[&str]| run_git(p, args).unwrap().trim().to_string();
+        // The second every commit below is made in, so none is dated apart from another by chance.
+        let made = run_git(p, &["log", "-1", "--format=%ct"]).unwrap();
+        let now = std::cell::Cell::new(made.trim().parse::<u64>().unwrap());
+        let git = |args: &[&str]| {
+            let mut command = crate::subprocess::git_in(p).unwrap();
+            command.env("GIT_COMMITTER_DATE", format!("@{} +0000", now.get()));
+            let answer = finish_git(start_command(command, args), GitOutput::StdoutAndStderr);
+            let text = |bytes| String::from_utf8(bytes).unwrap().trim().to_string();
+            answer.map(text).map_err(text).unwrap()
+        };
         let base = git(&["rev-parse", "HEAD"]);
         // A commit on `branch`, cut at `from`, writing `file` (or deleting it on `None`).
         let commit = |from: &str, branch: &str, file: &str, body: Option<&str>| {
@@ -10452,9 +10462,42 @@ mod tests {
         let synced = git(&["rev-parse", "HEAD"]);
         let synced_base = commit(&first_squash, "sync-base", "old.txt", Some(&lines("drei")));
         let synced_drop = commit(&synced, "synced", "drop.txt", None);
+        // A second run that adds a file, or changes another line, squashed after the first; and a
+        // third that only undoes it, before and after that is squashed too.
+        let filed = commit(&first, "filed", "more.txt", Some("more\n"));
+        let filed_base = squash(&first_squash, "filed-base", &filed);
+        let unfiled = commit(&filed, "filed", "more.txt", None);
+        let unfiled_base = squash(&filed_base, "unfiled-base", &unfiled);
+        let relined = lines("3").replace("five", "5");
+        let lined = commit(&first, "lined", "old.txt", Some(&relined));
+        let lined_base = squash(&first_squash, "lined-base", &lined);
+        let unlined = commit(&lined, "lined", "old.txt", Some(&lines("3")));
+        let unlined_base = squash(&lined_base, "unlined-base", &unlined);
+        // A base that took the first two runs in one squash, then rewrote a line of them.
+        let added_both = squash(&named, "added-base", &filed);
+        let added_base = commit(&added_both, "added-base", "old.txt", Some(&lines("drei")));
+        // A base that merged the first two runs, squashed the third, then changed its line again.
+        git(&["checkout", "-q", "-B", "merged-base", &named]);
+        git(&["merge", "-q", "--no-ff", "-m", "one", &first]);
+        git(&["merge", "-q", "--no-ff", "-m", "two", &lined]);
+        let merged_base = git(&["rev-parse", "HEAD"]);
+        let merged_restored = squash(&merged_base, "restored-base", &unlined);
+        let merged_changed = commit(&merged_restored, "restored-base", "old.txt", Some(&relined));
         git(&["checkout", "-q", "-B", "empty", &base]);
         git(&["commit", "-q", "--allow-empty", "-m", "empty"]);
         let empty = git(&["rev-parse", "HEAD"]);
+        // A second later: a run deletes the file a landed run added, its base takes that, and a
+        // third run adds the file again, which the base takes, then deletes.
+        now.set(now.get() + 1);
+        let retracted = commit(&undone, "again", "dl.txt", None);
+        let retract_base = commit(&undo_landed, "again-base", "dl.txt", None);
+        let readded = commit(&retracted, "again", "dl.txt", Some("dl\n"));
+        let readd_landed = commit(&retract_base, "again-base", "dl.txt", Some("dl\n"));
+        let readd_base = commit(&readd_landed, "again-base", "dl.txt", None);
+        // And a second run whose file its squash altered, which a third run deletes.
+        let late = commit(&first, "late", "more.txt", Some("more\n"));
+        let late_base = commit(&first_squash, "late-base", "more.txt", Some("altered\n"));
+        let unlate = commit(&late, "late", "more.txt", None);
         let missing = "0123456789abcdef0123456789abcdef01234567";
         let lacks = || {
             Err(git_failed(
@@ -10466,7 +10509,7 @@ mod tests {
         // Each row: the item, the commit its run started at, its tip, the base, and what
         // `on_the_base` and `landed_since` answer.
         type Answer = Result<bool, String>;
-        let rows: [(&str, &str, &str, &str, Answer, Answer); 26] = [
+        let rows: [(&str, &str, &str, &str, Answer, Answer); 36] = [
             (
                 "a zero-commit item",
                 &base,
@@ -10658,6 +10701,86 @@ mod tests {
                 &drop_base,
                 Ok(true),
                 Ok(true),
+            ),
+            (
+                "a third run that only deletes a file the second landed run added",
+                &filed,
+                &unfiled,
+                &filed_base,
+                Ok(true),
+                Ok(false),
+            ),
+            (
+                "that second run's file deleted by the third once squashed",
+                &filed,
+                &unfiled,
+                &unfiled_base,
+                Ok(true),
+                Ok(true),
+            ),
+            (
+                "a third run that only restores a line the second landed run changed",
+                &lined,
+                &unlined,
+                &lined_base,
+                Ok(true),
+                Ok(false),
+            ),
+            (
+                "that second run's line restored by the third once squashed",
+                &lined,
+                &unlined,
+                &unlined_base,
+                Ok(true),
+                Ok(true),
+            ),
+            (
+                "two runs that each added work landed in one squash whose lines the base then rewrote",
+                &first,
+                &filed,
+                &added_base,
+                Ok(false),
+                Ok(true),
+            ),
+            (
+                "a third run that only restores a line the second merged run changed",
+                &lined,
+                &unlined,
+                &merged_base,
+                Ok(false),
+                Ok(false),
+            ),
+            (
+                "that merged run's line restored by the third once squashed, then changed again",
+                &lined,
+                &unlined,
+                &merged_changed,
+                Ok(false),
+                Ok(true),
+            ),
+            (
+                "a third run that adds again the file the second landed run deleted",
+                &retracted,
+                &readded,
+                &retract_base,
+                Ok(false),
+                Ok(false),
+            ),
+            (
+                "that file added again once squashed, then deleted",
+                &retracted,
+                &readded,
+                &readd_base,
+                Ok(false),
+                Ok(true),
+            ),
+            (
+                "a third run that only deletes a file the second run's squash altered",
+                &late,
+                &unlate,
+                &late_base,
+                Ok(true),
+                Ok(false),
             ),
             (
                 "an unlanded commit that changes nothing",
