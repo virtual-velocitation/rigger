@@ -22,6 +22,7 @@
 //! declared age bound, over an obligation older than the current run, and its absence with no
 //! bound. So is spec 201's: every open question about the run's spec, from any run, never overdue,
 //! printed again by a streaming watch once it is restated, claimed on or an "I don't know" is said to it.
+//! So is spec 168's CI reading: the red check of the current run's item, read through a stand-in `gh`.
 //!
 //! NOT OWNED here: `watch::detect`/`Signal`/`Anomaly`/`WatchInputs`/`Dedup`/the threshold
 //! constants (`src/watch.rs`) - the pure domain core, exhaustively covered by the implementer's
@@ -41,11 +42,15 @@ use std::time::Duration;
 use common::assert_names;
 use common::cli::now_nanos;
 use common::cli::run_rigger;
+use common::cli::run_rigger_envs;
 use common::cli::run_stream_identity;
 use common::cli::seed_order_signature;
 use common::cli::seed_run_events;
+use common::cli::start_run;
 use common::cli::temp_project;
 use common::cli::temp_store_project;
+use common::fixtures::{git_ok, git_ok_with_identity, git_out};
+use common::repo::stub_path;
 use rigger::child_tree::line_channel;
 use rigger::eventstore::namespace::Namespaced;
 use rigger::eventstore::sqlite::Store;
@@ -142,6 +147,44 @@ fn watch_once_on_a_freshly_initialized_store_reports_nothing_and_exits_cleanly()
         out.trim().is_empty(),
         "a clean store must print nothing: {out:?}"
     );
+}
+
+/// WATCH READS THE ITEM'S CI (spec 168): over a run started from `specs/x.md`, the compiled
+/// `rigger watch --once` names the failed check on the tip of `rigger/item/x` where the
+/// repository holds it, on `rigger-run`'s where it holds that alone, and nothing where it holds
+/// neither. Each branch has a commit of its own, and `gh` is a stand-in that fails every commit's
+/// check, so the commit the line names is the one the watch chose.
+#[test]
+fn watch_once_reads_ci_at_the_tip_of_the_current_runs_item() {
+    for (held, read) in [
+        (&["rigger-run", "rigger/item/x"][..], Some("rigger/item/x")),
+        (&["rigger/item/x", "rigger/item/y"], Some("rigger/item/x")),
+        (&["rigger-run", "rigger/item/y"], Some("rigger-run")),
+        (&["rigger/item/y"], None),
+    ] {
+        let proj = temp_store_project();
+        let root = proj.path();
+        for branch in held {
+            git_ok_with_identity(root, &["commit", "-q", "--allow-empty", "-m", branch]);
+            git_ok(root, &["branch", branch]);
+        }
+        start_run(root, "r", "specs/x.md");
+        let bin = tempfile::tempdir().unwrap();
+        let path = stub_path(bin.path(), "gh", Some("gh-failed-check.sh"));
+
+        let (out, err, ok) = run_rigger_envs(root, &["watch", "--once"], &[("PATH", &path)]);
+
+        assert!(ok, "{held:?}: {err}");
+        let expected = read.map_or(String::new(), |branch| {
+            format!(
+                "ci checks: {} - 1 check(s) failed on the run tip: build-test (respond: read the \
+                 failed logs with gh run view --log-failed and fix at root before the next \
+                 landing)\n",
+                git_out(root, &["rev-parse", branch])
+            )
+        });
+        assert_eq!(out, expected, "{held:?}: {err}");
+    }
 }
 
 /// Seed an out-of-order TAIL on the run stream - spec 71's own corruption signature, the shape
