@@ -302,9 +302,9 @@ mod tests {
     use crate::ingest::DERIVED_INDEX_TYPES;
     use crate::retention::{GenerationIngested, TYPE_GENERATION_INGESTED};
     use crate::test_support::{
-        a_harm, a_question, answering, asking_about, claiming, ev, ev_at, on_piece, positions_of,
-        raising, run_started, types_of, CountedRead, HandBuiltLog, ReadCountingStore,
-        ReadsFailWhenArmed, SilentStore, ONE_SHOT_PERCEPTION_TYPES,
+        a_harm, a_question, answering, asking_about, claiming, ev, ev_at, on_piece, plain_records,
+        positions_of, raising, run_started, types_of, CountedRead, HandBuiltLog, OneShotFixture,
+        ReadCountingStore, ReadsFailWhenArmed, SilentStore, ONE_SHOT_PERCEPTION_TYPES,
     };
     use std::sync::atomic::AtomicBool;
 
@@ -440,12 +440,6 @@ mod tests {
         );
     }
 
-    /// `plain` decisions, lessons and findings that concern no question, one of each a time.
-    fn plain_records(plain: usize) -> Vec<Event> {
-        let one = |_| CARRY_OVER_TYPES.map(|t| ev(t, r#"{"id":"plain","summary":"go on"}"#));
-        (0..plain).flat_map(one).collect()
-    }
-
     /// THE COST OF WHAT STATUS AND THE DASHBOARD READ (spec 206): over logs that differ only in how
     /// many decisions, lessons and findings that are not questions the runs before the current one
     /// hold, `read_run_with_questions` makes the same calls, each handing back as many events - the
@@ -481,25 +475,14 @@ mod tests {
                 [2, 3 + after, 4 + after, 5 + after, 6 + after],
                 "{plain}"
             );
+            let cost = OneShotFixture {
+                boundary: 3 + after as i64,
+                run_events: 3,
+                carry_over: 4 + 3 * plain,
+            };
             assert_eq!(
                 store.reads(),
-                [
-                    CountedRead::LastPosition {
-                        stream: STREAM.to_string(),
-                        event_type: "RunStarted".to_string(),
-                    },
-                    CountedRead::QuestionRecords {
-                        stream: STREAM.to_string(),
-                        materialized: 3,
-                    },
-                    CountedRead::Typed {
-                        stream: STREAM.to_string(),
-                        from: 3 + after as i64,
-                        only: false,
-                        types: PERCEPTION_TYPES.map(String::from).to_vec(),
-                        materialized: 3,
-                    },
-                ],
+                cost.read_with_questions(STREAM, 3),
                 "{plain}"
             );
             let whole = ReadCountingStore::new(&log);

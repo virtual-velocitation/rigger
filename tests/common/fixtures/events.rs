@@ -1494,6 +1494,21 @@ impl OneShotFixture {
         calls
     }
 
+    /// The three calls ONE read of the run with every run's questions makes on `stream` (spec 206):
+    /// [`Self::read_current`]'s two, with the read of the records of questions between them,
+    /// handing back `questions` of them.
+    pub fn read_with_questions(&self, stream: &str, questions: usize) -> Vec<CountedRead> {
+        let mut calls = self.read_current(stream);
+        calls.insert(
+            1,
+            CountedRead::QuestionRecords {
+                stream: stream.to_string(),
+                materialized: questions,
+            },
+        );
+        calls
+    }
+
     /// `reads` split into reads of the run on `stream`, compared uncounted: how many are
     /// [`Self::read`] and how many are [`Self::read_current`], in any order. `None` when a call
     /// fits no read.
@@ -1548,6 +1563,15 @@ pub fn entry_of_a_batch(
         excluded,
     }
     .event(n)
+}
+
+/// `plain` decisions, lessons and findings that concern no question, one of each a time.
+pub fn plain_records(plain: usize) -> Vec<Event> {
+    let one = |_| {
+        ["DecisionMade", "LessonLearned", "ReviewFinding"]
+            .map(|t| ev(t, r#"{"id":"plain","summary":"go on"}"#))
+    };
+    (0..plain).flat_map(one).collect()
 }
 
 /// `n` notes of a superseded run, the bulk of a long-lived log that no one-shot read carries.

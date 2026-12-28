@@ -33471,7 +33471,8 @@ fn every_ready_to_merge_place_names_the_open_questions_about_the_runs_spec_or_no
 /// dash --export` writes and the state a `rigger dash` serves of its own project and of an attached
 /// one answer what they answered before, the questions an earlier run left open about the run's
 /// spec among it, but for when each state was made and which tree its graph describes, the exported
-/// page being a file of it: a read of one such record would have failed. The control then makes an
+/// page being a file of it: a read of one such record would have failed. They answer the same once
+/// the log lacks the index of its questions, as an older one does. The control then makes an
 /// earlier run's question undecodable, and status fails on it.
 #[test]
 fn status_and_the_dash_materialize_of_an_earlier_run_only_its_questions() {
@@ -33531,6 +33532,15 @@ fn status_and_the_dash_materialize_of_an_earlier_run_only_its_questions() {
     let of_ids = format!("json_extract(CAST(data AS TEXT), '$.id') IN ({ids})");
     assert_eq!(poison(root, &of_ids), 4);
     assert_eq!(shown(), before);
+
+    // The log of an older binary holds no question index, and neither command gives it one.
+    let log = common::cli::rigger_db(root, "events.db");
+    let index = "SELECT COUNT(*) FROM sqlite_master WHERE name = 'idx_events_question'";
+    let indexes = || -> i64 { log.query_row(index, [], |row| row.get(0)).unwrap() };
+    assert_eq!(indexes(), 1);
+    log.execute_batch("DROP INDEX idx_events_question").unwrap();
+    assert_eq!(shown(), before, "a log from before the question index");
+    assert_eq!(indexes(), 0);
 
     let question = "json_extract(CAST(data AS TEXT), '$.id') = 'q-2'";
     assert_eq!(poison(root, question), 1);
