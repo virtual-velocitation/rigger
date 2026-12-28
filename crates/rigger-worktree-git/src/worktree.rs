@@ -4805,14 +4805,16 @@ fn changed_between(
 /// changed reads as landed where the rest of its item has; and an item left with no change from the
 /// fork, which is on every base, did not land.
 ///
-/// A merge is made only at a commit by which `base` had changed every path the work still lacked:
-/// each path of it at first, then each the last merge left changed, since a path `base` has not
-/// touched since merges as it did. Any read git cannot answer is an error in git's words. Four
-/// squash landings are not seen once made: one that also changed, on its way in, the item's own
-/// lines or a file the item added (a fix made on the pull request alone); one of a run that undid
-/// landed work and added more, where git's merge kept the work undone; one of an item that took
-/// `base` in during the run, where `base` changed a file that merge brought before it landed; and
-/// one of several runs, once `base` by a change of its own came to hold what the last began with.
+/// A merge is made only at a commit by which `base` had changed every path the last merge left
+/// changed (before the work's first, each path of it), since a path `base` has not touched since
+/// merges as it did. Any read git cannot answer is an error in git's words.
+///
+/// Four squash landings are not seen once made: one that also changed, on its way in, the item's
+/// own lines or a file the item added (a fix made on the pull request alone); one of a run that
+/// undid landed work and added more, where git's merge kept the work undone; one of an item that
+/// took `base` in during the run, where `base` changed a file that merge brought before it landed;
+/// and one of several runs, once `base` by a change of its own came to hold what the last began
+/// with.
 pub fn landed_since(dir: &str, start: &str, tip: &str, base: &str) -> Result<bool, Error> {
     use std::collections::HashSet;
     if in_history(dir, tip, base)? {
@@ -4823,22 +4825,22 @@ pub fn landed_since(dir: &str, start: &str, tip: &str, base: &str) -> Result<boo
     };
     let fork = merge_base(tip)?;
     let item = changed_between(dir, &fork, tip)?;
-    // What the fork lacks of the item as it was at `start`, and the paths its run changed since.
-    let (unheld, run) = match merged_over(dir, &[], start, &fork)? {
-        None if item.is_empty() => {
+    let run = if on_the_base(dir, start, &fork)? {
+        if item.is_empty() {
             // The fork holds all the item does: work it took back from `base`, if it ever had any.
             return Ok(!changed_between(dir, &merge_base(start)?, tip)?.is_empty());
         }
-        None => Default::default(),
-        Some(unheld) => (unheld, changed_between(dir, start, tip)?),
+        HashSet::new()
+    } else {
+        changed_between(dir, start, tip)?
     };
     let over_start = format!("--merge-base={start}");
-    // The commit the judged work was made on, what the fork lacks of it, the paths of that work, and
-    // the merges a base holding it takes unchanged.
-    let (from, unheld, work, merges): (_, _, _, &[(&[&str], &str)]) = if run.is_empty() {
-        (&*fork, HashSet::new(), &item, &[(&[], tip)])
+    // The commit the judged work was made on, its paths, and the merges a base holding it takes
+    // unchanged.
+    let (from, work, merges): (_, _, &[(&[&str], &str)]) = if run.is_empty() {
+        (&*fork, &item, &[(&[], tip)])
     } else {
-        (start, unheld, &run, &[(&[], tip), (&[&over_start], tip)])
+        (start, &run, &[(&[], tip), (&[&over_start], tip)])
     };
     let lacks = |commit: &str, merges: &[(&[&str], &str)]| {
         for (over, tip) in merges {
@@ -4868,7 +4870,8 @@ pub fn landed_since(dir: &str, start: &str, tip: &str, base: &str) -> Result<boo
         }
         Ok::<_, Error>(None)
     };
-    let held = first(&commits, &fork, unheld, &[(&[], from)])?;
+    // Where `base` first held what the work was made on, and where it was first as late as the run.
+    let held = first(&commits, &fork, HashSet::new(), &[(&[], from)])?;
     if held.is_none() && item.is_empty() {
         return Ok(false);
     }
@@ -10544,7 +10547,7 @@ mod tests {
         // Each row: the item, the commit its run started at, its tip, the base, and what
         // `on_the_base` and `landed_since` answer.
         type Answer = Result<bool, String>;
-        let rows: [(&str, &str, &str, &str, Answer, Answer); 41] = [
+        let rows: [(&str, &str, &str, &str, Answer, Answer); 42] = [
             (
                 "a zero-commit item",
                 &base,
@@ -10822,6 +10825,14 @@ mod tests {
                 &retracted,
                 &readded,
                 &retract_base,
+                Ok(false),
+                Ok(false),
+            ),
+            (
+                "a third run that adds again a file its base deleted before the run began",
+                &retracted,
+                &readded,
+                &undo_base,
                 Ok(false),
                 Ok(false),
             ),
