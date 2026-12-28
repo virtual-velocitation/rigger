@@ -1384,6 +1384,7 @@ fn the_served_graph_route_reads_the_lazy_provider_only_and_never_on_the_state_po
                 listener,
                 provider,
                 state_graph_provider,
+                common::served::unmerged,
                 graph_provider,
                 calls_provider,
                 instances_provider,

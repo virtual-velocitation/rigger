@@ -187,6 +187,7 @@ where
             listener,
             state_provider,
             common::served::no_state_graph,
+            common::served::unmerged,
             graph_provider,
             calls_provider,
             instances_provider,

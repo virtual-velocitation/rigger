@@ -1879,7 +1879,7 @@ fn ref_present(repo: &str, r: &str) -> Result<bool, Error> {
 /// when git answers that it resolves to none, and an error when git cannot answer (it cannot
 /// start, `repo` cannot be entered or holds no repository, or git ends any other way), so a caller
 /// about to clear what sits at a path never reads a failed read as absence.
-fn ref_commit(repo: &str, r: &str) -> Result<Option<String>, Error> {
+pub fn ref_commit(repo: &str, r: &str) -> Result<Option<String>, Error> {
     object_id(repo, &format!("{r}^{{commit}}"))
 }
 
@@ -4675,6 +4675,12 @@ fn literal_pathspec(path: &str) -> String {
     format!(":(literal){path}")
 }
 
+/// [`literal_pathspec`] for a `path` relative to the top of the tree, as git's tree diffs spell one,
+/// wherever in the tree git runs.
+fn top_pathspec(path: &str) -> String {
+    format!(":(top,literal){path}")
+}
+
 /// [`STATUS_Z`] in `dir` with the `options` after it, which git reads over its own
 /// (`--untracked-files=all` lists each untracked file), limited to the `pathspecs` (git's pathspec
 /// magic, relative to `dir`; none reads the whole tree): the one status read [`path_is_dirty`],
@@ -4750,6 +4756,44 @@ pub fn on_the_base(dir: &str, tip: &str, base: &str) -> Result<bool, Error> {
     };
     let base_tree = object_id(dir, &format!("{base}^{{tree}}"))?;
     Ok(String::from_utf8_lossy(&merged).lines().next() == base_tree.as_deref())
+}
+
+/// Whether the work an item holds at commit `tip`, whose run started with it at commit `start`, was
+/// ever on `base` in the repository at `dir`, whatever `base` did to it since. When `base`'s history
+/// holds `tip` ([`in_history`]: a merge commit, a fast-forward landing), it was when `tip` is not
+/// `start`: an item at its start holds no commit of its run's to have landed. Otherwise it was when
+/// it was on `base` ([`on_the_base`]) at a first-parent commit made since the item left it (the
+/// merge base of `start` and `base`) - a squash landing, later rewritten or undone included - or is
+/// on it now. Only the commits that touch a path the item changed, by which `base` had changed every
+/// such path, are asked, since a base holding the work has; that keeps the walk off the merges it
+/// need not try. An item that changed no path landed nothing. Any read git cannot answer is an
+/// error in git's words. A squash that also changed the item's own lines on its way in (a fix made
+/// on the pull request alone) is not seen.
+pub fn landed_since(dir: &str, start: &str, tip: &str, base: &str) -> Result<bool, Error> {
+    if in_history(dir, tip, base)? {
+        return Ok(tip != start);
+    }
+    let left = git(dir, &["merge-base", start, base])?;
+    let left = left.trim();
+    let changed_by = |commit: &str| -> Result<std::collections::HashSet<String>, Error> {
+        let args = ["diff-tree", "-r", "--name-only", "--no-renames", "-z"];
+        let paths = nul_paths(&git(dir, &[&args[..], &[left, commit]].concat())?);
+        Ok(paths.into_iter().collect())
+    };
+    let work = changed_by(tip)?;
+    if work.is_empty() {
+        return Ok(false);
+    }
+    let paths: Vec<String> = work.iter().map(|path| top_pathspec(path)).collect();
+    let since = format!("{left}..{base}");
+    let mut args = vec!["rev-list", "--first-parent", "--reverse", &since, "--"];
+    args.extend(paths.iter().map(String::as_str));
+    for commit in git(dir, &args)?.lines() {
+        if work.is_subset(&changed_by(commit)?) && on_the_base(dir, tip, commit)? {
+            return Ok(true);
+        }
+    }
+    on_the_base(dir, tip, base)
 }
 
 /// Git's id for the empty tree in SHA-1, its default object format: what [`empty_tree`] answers

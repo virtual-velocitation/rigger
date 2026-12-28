@@ -26,7 +26,7 @@
   header .meta { color: var(--muted); font-size: 12px; }
   header .live { color: var(--accent); }
   header .stale { color: var(--warn); }
-  /* The ready-to-release handoff banner (spec 38 c3): shown only on a done run. */
+  /* The ready-to-release handoff banner (spec 38 c3): shown only on a done run not merged yet. */
   .release { margin: 0 16px 12px; padding: 10px 14px; border: 1px solid var(--ok);
     border-radius: 8px; background: rgba(74, 222, 128, 0.08); color: var(--ink);
     font-size: 13px; line-height: 1.5; }
@@ -776,8 +776,8 @@ function render(state) {
   // RELEASE-READY handoff (spec 38 c3): present ONLY on a done run. The server ships
   // state.release_ready from the SAME authority `rigger status` prints (run branch, base,
   // integrated-unit count, PR command, and the open questions about the run's spec, which a run
-  // with no spec names none of); it is absent (undefined) for a run that is not done,
-  // so the banner stays hidden - the loop stops at "ready to open a PR", it never merges.
+  // with no spec names none of); it is absent (undefined) for a run that is not done, and for one
+  // whose work is merged into its base, so the banner stays hidden - the loop stops at "ready to open a PR", it never merges.
   const rr = state.release_ready;
   const relEl = el("release");
   if (rr) {

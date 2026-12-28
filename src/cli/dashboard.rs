@@ -238,6 +238,21 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
         }
     };
 
+    // Whether a done run's work is merged into its base (spec 206), judged in the selected
+    // instance's own repository, never the dash's; asked only of a run ready to merge.
+    let merged_provider = {
+        let registry_dir = registry_dir.clone();
+        let root = loc.repo_root();
+        let landings = Landings::default();
+        move |instance: Option<&str>, events: &[Event], base: &str| -> bool {
+            match dash_resolve_attach(instance, registry_dir.as_deref()) {
+                DashAttach::Local => landings.merged(&root, events, base),
+                DashAttach::Instance(inst) => landings.merged(&inst.root, events, base),
+                DashAttach::Empty => false,
+            }
+        }
+    };
+
     // Fresh projection inputs on every request. Reading (not holding an open handle) is
     // what lets the dash start before the store exists and pick the run up once it does. The
     // selected instance (spec 50, criterion 3) chooses WHICH store is opened per request: the
@@ -307,6 +322,7 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
                     run_branch: RUN_BRANCH,
                     base: &release_base,
                     questions,
+                    merged: &|events, base| merged_provider(None, events, base),
                 },
             )?;
             std::fs::write(&path, html)?;
@@ -385,6 +401,7 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
                         listener,
                         provider,
                         state_graph_provider,
+                        merged_provider,
                         graph_provider,
                         calls_provider,
                         instances_provider,

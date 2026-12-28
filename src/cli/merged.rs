@@ -1,3 +1,102 @@
+//! Whether the current run's work is merged into its base (spec 206): the one judgement `rigger
+//! status` and the dashboard take the release-ready handoff back on.
+
+use crate::cli::*;
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+/// What decides whether a run's work is merged into its base: the run's item, the commit it was at
+/// when the run started, its tip, and the commit its base is at.
+#[derive(Debug, PartialEq, Eq)]
+struct ItemAt {
+    item: String,
+    start: String,
+    tip: String,
+    base: String,
+}
+
+impl ItemAt {
+    /// Where the item of the run whose events are `run` stands in the repository at `repo`, and
+    /// where `base` does as last fetched: at the item's branch, or, once that is deleted, at the
+    /// last commit the run landed ([`conductor::last_landed_commit`]). A run that recorded no start
+    /// reads as started at its tip. `None` when `base` names the item itself, which merges nothing,
+    /// or when the repository does not hold the base or the tip.
+    fn of(
+        repo: &str,
+        run: &[Event],
+        base: &str,
+    ) -> Result<Option<ItemAt>, rigger::worktree::Error> {
+        let commit = |rev: &str| rigger::worktree::ref_commit(repo, rev);
+        let item = ledger::item_branch(&conductor::current_run_spec(run));
+        if base.ends_with(&item) {
+            return Ok(None);
+        }
+        let tip = match commit(&format!("refs/heads/{item}"))? {
+            Some(tip) => Some(tip),
+            None => match conductor::last_landed_commit(run) {
+                Some(landed) => commit(&landed)?,
+                None => None,
+            },
+        };
+        let (Some(tip), Some(base)) = (tip, commit(base)?) else {
+            return Ok(None);
+        };
+        let start = runscope::current_run_base_tip(run).unwrap_or_else(|| tip.clone());
+        Ok(Some(ItemAt {
+            item,
+            start,
+            tip,
+            base,
+        }))
+    }
+
+    /// Whether the item's work was ever on its base in the repository at `repo`: its run's own
+    /// ([`rigger::worktree::landed_since`]), or, for a run that added nothing to an item already
+    /// moved or recorded no start, whatever moved the item
+    /// ([`rigger::worktree::landed_branch_tip`]).
+    fn merged(&self, repo: &str) -> Result<bool, rigger::worktree::Error> {
+        Ok(
+            rigger::worktree::landed_since(repo, &self.start, &self.tip, &self.base)?
+                || rigger::worktree::landed_branch_tip(repo, &self.item, &self.base).is_some(),
+        )
+    }
+}
+
+/// The last answer for each repository and where the item and the base stood when it was given, so
+/// a dashboard polled every 1.5 s walks a base's history again only once one of them moved.
+#[derive(Default)]
+pub(crate) struct Landings(RefCell<HashMap<String, (ItemAt, bool)>>);
+
+impl Landings {
+    /// Whether the work of the run whose events are `run` is merged into `base` in the repository
+    /// at `repo`. A question git cannot answer is a no, so the run is offered as it always was.
+    pub(crate) fn merged(&self, repo: &str, run: &[Event], base: &str) -> bool {
+        match ItemAt::of(repo, run, base) {
+            Ok(Some(at)) => self.judged(repo, at, |at| at.merged(repo)),
+            Ok(None) | Err(_) => false,
+        }
+    }
+
+    /// The answer held for `repo` while its item stands `at` where it stood, else `judge`'s, held
+    /// from then on unless git could not give one.
+    fn judged(
+        &self,
+        repo: &str,
+        at: ItemAt,
+        judge: impl FnOnce(&ItemAt) -> Result<bool, rigger::worktree::Error>,
+    ) -> bool {
+        let mut held = self.0.borrow_mut();
+        if let Some((_, merged)) = held.get(repo).filter(|(stood, _)| *stood == at) {
+            return *merged;
+        }
+        let Ok(merged) = judge(&at) else {
+            return false;
+        };
+        held.insert(repo.to_string(), (at, merged));
+        merged
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

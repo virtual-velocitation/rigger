@@ -895,21 +895,25 @@ impl Questions {
 
 /// What the dash says of a run beyond the run's own events: the ready-to-release handoff of a done
 /// run (spec 38, criterion 3), from the run branch and the serving command's fallback
-/// release-target base, and what the log of questions says of the run ([`Questions`]).
+/// release-target base, what the log of questions says of the run ([`Questions`]), and whether the
+/// run's work is merged into a base, which takes the handoff back (spec 206).
 pub struct Release<'a> {
     pub run_branch: &'a str,
     pub base: &'a str,
     pub questions: Questions,
+    /// Whether the run of these events is merged into this base, asked only of a done run.
+    pub merged: &'a dyn Fn(&[Event], &str) -> bool,
 }
 
 impl<'a> Release<'a> {
     /// A release over a run read with no log of the questions beside it, which says nothing of
-    /// them.
+    /// them, and with no repository to find it merged in.
     pub fn unasked(run_branch: &'a str, base: &'a str) -> Release<'a> {
         Release {
             run_branch,
             base,
             questions: Questions::none(),
+            merged: &|_, _| false,
         }
     }
 }
@@ -1019,7 +1023,8 @@ pub struct StateView {
     /// release-target base, the integrated-unit count, the PR command, and the open questions about
     /// the run's spec - so the dash and `rigger status` surface the SAME handoff from the SAME
     /// authority ([`ledger::RunState::release_ready`]). Absent (`None`) for a run that is not done, so an
-    /// unfinished run surfaces no release-ready signal here either.
+    /// unfinished run surfaces no release-ready signal here either, and for one whose work is
+    /// merged into its base ([`Release::merged`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub release_ready: Option<ledger::ReleaseReady>,
 }
@@ -1392,8 +1397,9 @@ pub fn build_state(
     release: Release<'_>,
 ) -> Result<StateView, serde_json::Error> {
     let run = ledger::project(events)?;
-    // The ready-to-release handoff (spec 38, criterion 3): `Some` only on a done run, from the
-    // SAME authority `rigger status` reads, so the two surfaces cannot drift. The release-target
+    // The ready-to-release handoff (spec 38, criterion 3): `Some` only on a done run whose work is
+    // not merged (spec 206), from the SAME authority `rigger status` reads, so the two surfaces
+    // cannot drift. The release-target
     // base is the one PERSISTED on this run's RunStarted (read from the same `events`), so the
     // dash names the base the run actually anchored on - the auto-started dash inherits only the
     // environment and so cannot see the run's `--base` flag. `release.base` (the serving command's
@@ -1401,7 +1407,9 @@ pub fn build_state(
     let effective_base =
         crate::run::current_run_base(events).unwrap_or_else(|| release.base.to_string());
     let Questions { open, waiting, .. } = release.questions;
-    let release_ready = run.release_ready(release.run_branch, &effective_base, open);
+    let release_ready = run
+        .release_ready(release.run_branch, &effective_base, open)
+        .filter(|_| !(release.merged)(events, &effective_base));
     let m = metrics::project(events);
     let step = spawn::step_result(events)?;
     // The live per-agent view, folded from the frontier + this run's progress + the marker
@@ -3751,7 +3759,8 @@ fn report_error(
 /// inputs (events, progress, liveness) every `/api/*` request rides - including the 1.5s state
 /// poll and every console stream poll - and what the log of questions says of the run,
 /// while `state_graph_provider` draws the run-seeded graph
-/// from those events for `/api/state` alone, and `graph_provider` opens the projection and reads
+/// from those events for `/api/state` alone, `merged_provider` says for `/api/state` whether a done
+/// run's work is merged into its base, and `graph_provider` opens the projection and reads
 /// the whole graph LAZILY, consulted ONLY on a `/api/graph` request. So no poll but the state
 /// poll reads a graph, and none reads the whole one.
 ///
@@ -3767,10 +3776,11 @@ fn report_error(
 /// local project (backward compatible). The `instances_provider` reads the machine-global
 /// registry for the `/api/instances` landing list.
 #[allow(clippy::too_many_arguments)]
-pub fn serve_on<F, S, G, R, H, I, C>(
+pub fn serve_on<F, S, M, G, R, H, I, C>(
     listener: TcpListener,
     provider: F,
     state_graph_provider: S,
+    merged_provider: M,
     graph_provider: G,
     calls_provider: I,
     instances_provider: H,
@@ -3781,6 +3791,7 @@ pub fn serve_on<F, S, G, R, H, I, C>(
 where
     F: Fn(Option<&str>) -> Result<DashInputs, String> + Send + Sync + 'static,
     S: Fn(Option<&str>, &[Event]) -> GraphRead,
+    M: Fn(Option<&str>, &[Event], &str) -> bool,
     G: Fn(Option<&str>, Tests, f64) -> R,
     R: Into<GraphRead>,
     H: Fn() -> Vec<InstanceView>,
@@ -3799,6 +3810,7 @@ where
                     s,
                     &provider,
                     &state_graph_provider,
+                    &merged_provider,
                     &graph_provider,
                     &calls_provider,
                     &instances_provider,
@@ -3838,7 +3850,8 @@ fn is_loopback_host(value: &str) -> bool {
 ///
 /// The graph is sourced by need (spec 45, criterion 1): every other `/api/*` path reads the
 /// run-scoped inputs from `provider`, and of those only `/api/state` draws the run-seeded graph
-/// through `state_graph_provider`; a `/api/graph` request opens the whole-graph projection
+/// through `state_graph_provider`, and asks `merged_provider` whether a done run's work is merged;
+/// a `/api/graph` request opens the whole-graph projection
 /// through `graph_provider` (consulted HERE and nowhere else), so the state poll never rides a
 /// whole-graph read, and reads `provider` only for a unit seed it re-points.
 ///
@@ -3847,10 +3860,11 @@ fn is_loopback_host(value: &str) -> bool {
 /// absent, the dash's own local project. `/api/instances` is served from the separate
 /// `instances_provider` (the registry landing) and needs no store read at all.
 #[allow(clippy::too_many_arguments)]
-fn handle_conn<F, S, G, R, H, I, C>(
+fn handle_conn<F, S, M, G, R, H, I, C>(
     stream: TcpStream,
     provider: &Arc<F>,
     state_graph_provider: &S,
+    merged_provider: &M,
     graph_provider: &G,
     calls_provider: &I,
     instances_provider: &H,
@@ -3861,6 +3875,7 @@ fn handle_conn<F, S, G, R, H, I, C>(
 where
     F: Fn(Option<&str>) -> Result<DashInputs, String> + Send + Sync + 'static,
     S: Fn(Option<&str>, &[Event]) -> GraphRead,
+    M: Fn(Option<&str>, &[Event], &str) -> bool,
     G: Fn(Option<&str>, Tests, f64) -> R,
     R: Into<GraphRead>,
     H: Fn() -> Vec<InstanceView>,
@@ -4060,6 +4075,7 @@ where
                                     run_branch,
                                     base,
                                     questions,
+                                    merged: &|events, base| merged_provider(instance, events, base),
                                 },
                                 &[],
                             );
@@ -4974,6 +4990,7 @@ mod tests {
                 listener,
                 provider,
                 no_state_graph,
+                unmerged,
                 graph_provider,
                 calls_provider,
                 instances_provider,
@@ -10983,6 +11000,7 @@ mod tests {
                 conn,
                 &provider,
                 &no_state_graph,
+                &unmerged,
                 &graph_provider,
                 &calls_provider,
                 &instances_provider,
@@ -11018,6 +11036,11 @@ mod tests {
         GraphRead::default()
     }
 
+    /// A merged provider for which no run is merged into its base.
+    fn unmerged(_: Option<&str>, _: &[Event], _: &str) -> bool {
+        false
+    }
+
     /// The status a dash whose run read fails answers to the request head `head`, sent whole.
     fn status_answering(head: &[u8]) -> Option<u16> {
         use std::io::{Read, Write};
@@ -11041,6 +11064,7 @@ mod tests {
                 conn,
                 &provider,
                 &no_state_graph,
+                &unmerged,
                 &graph_provider,
                 &calls_provider,
                 &instances_provider,
@@ -11131,6 +11155,7 @@ mod tests {
                     conn,
                     &provider,
                     &no_state_graph,
+                    &unmerged,
                     &graph_provider,
                     &calls_provider,
                     &instances_provider,
@@ -11264,6 +11289,7 @@ mod tests {
                     conn,
                     &provider,
                     &no_state_graph,
+                    &unmerged,
                     &graph_provider,
                     &calls_provider,
                     &Vec::new,
@@ -11363,6 +11389,7 @@ mod tests {
                     conn,
                     &provider,
                     &state_graph,
+                    &unmerged,
                     &graph_provider,
                     &calls_provider,
                     &Vec::new,
@@ -11453,6 +11480,7 @@ mod tests {
                     conn,
                     &provider,
                     &no_state_graph,
+                    &unmerged,
                     &graph_provider,
                     &calls_provider,
                     &Vec::new,
@@ -11543,6 +11571,7 @@ mod tests {
                 conn,
                 &provider,
                 &no_state_graph,
+                &unmerged,
                 &graph_provider,
                 &calls_provider,
                 &instances_provider,
@@ -11624,6 +11653,7 @@ mod tests {
                     conn,
                     &provider,
                     &no_state_graph,
+                    &unmerged,
                     &graph_provider,
                     &calls_provider,
                     &instances_provider,
@@ -11754,6 +11784,7 @@ mod tests {
                         conn,
                         &provider,
                         &state_graph,
+                        &unmerged,
                         &graph_provider,
                         &calls_provider,
                         &instances_provider,
@@ -11821,6 +11852,7 @@ mod tests {
             conn,
             &provider,
             &state_graph,
+            &unmerged,
             &graph_provider,
             &calls_provider,
             &Vec::new,

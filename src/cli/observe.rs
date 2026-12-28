@@ -395,7 +395,9 @@ fn status_over(
     // when the run is DONE (every unit integrated, no failed deferred gate), naming the run
     // branch, the release-target base, the integrated-unit count, the PR command, and the open
     // questions about the run's spec. Empty for a run that is not done, so an unfinished run
-    // surfaces NO release-ready signal. The base is the one PERSISTED on this run's RunStarted, so
+    // surfaces NO release-ready signal, and for one whose item is merged into its base (spec 206,
+    // [`Landings::merged`], asked of git for a done run alone).
+    // The base is the one PERSISTED on this run's RunStarted, so
     // status names the SAME base the run anchored on - `rigger status` runs without the run's
     // `--base` flag on its argv and so cannot re-resolve it. A run predating base persistence (or
     // with no repo) carries none, so fall back to the `RIGGER_BASE` env / load-bearing default. A
@@ -403,9 +405,14 @@ fn status_over(
     // never only in the agents-in-flight path.
     let release_base = runscope::current_run_base(run_events)
         .unwrap_or_else(|| resolve_run_base(None, std::env::var("RIGGER_BASE").ok().as_deref()).0);
-    let release_lines = release_ready_lines(run_events, RUN_BRANCH, &release_base, || {
-        rigger::questions::open_about_run(&read, Path::new(&loc.repo_root()))
-    });
+    let root = loc.repo_root();
+    let release_lines = release_ready_lines(
+        run_events,
+        RUN_BRANCH,
+        &release_base,
+        || Landings::default().merged(&root, run_events, &release_base),
+        || rigger::questions::open_about_run(&read, Path::new(&root)),
+    );
 
     // WHAT A PERSON SEES (spec 105): a held run's status opens with its HELD line, ahead of
     // every other line, so the hold is the first thing an operator reads.
@@ -490,7 +497,7 @@ fn status_over(
             println!("  {line}");
         }
     }
-    // Non-empty only when the run is done.
+    // Non-empty only when the run is done and its work not merged.
     for line in &release_lines {
         println!("{line}");
     }
@@ -524,7 +531,8 @@ pub(crate) fn held_line(
 }
 
 /// The ready-to-release handoff lines `rigger status` prints (spec 38, criterion 3): empty
-/// for any run that is NOT done, else the summary naming the run branch, the release-target
+/// for any run that is NOT done, and for a done one whose work is `merged` into its base (spec 206),
+/// which is asked of no other run; else the summary naming the run branch, the release-target
 /// base, the integrated-unit count, the exact PR command, and the open `questions` about the run's
 /// spec. Pure over the run's event slice plus the resolved run branch/base, so it is unit-testable
 /// without a store and renders identically wherever it is surfaced - the single authority is
@@ -534,11 +542,13 @@ fn release_ready_lines(
     run_events: &[Event],
     run_branch: &str,
     base: &str,
+    merged: impl FnOnce() -> bool,
     questions: impl FnOnce() -> Option<Vec<rigger::questions::Asked>>,
 ) -> Vec<String> {
     ledger::project(run_events)
         .ok()
         .and_then(|rs| rs.release_ready(run_branch, base, questions))
+        .filter(|_| !merged())
         .map(|rr| rr.lines())
         .unwrap_or_default()
 }
