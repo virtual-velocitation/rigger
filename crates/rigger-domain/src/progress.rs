@@ -91,6 +91,15 @@ pub const TYPE_AGENT_PROGRESS: &str = "AgentProgress";
 /// (the metric).
 pub const GREP_FALLBACK_PREFIX: &str = "grep-fallback:";
 
+/// The prefix of the line the host records when a session starts, naming the helper servers the
+/// session connected to. It is the run's record of them, never what the agent is doing:
+/// [`consolidate`] passes over every line that begins with it. Shared by that reader and the
+/// writer (the host's `system/init` arm).
+pub const MCP_SERVERS_PREFIX: &str = "mcp servers:";
+
+/// What [`consolidate`] says an agent is doing while no line says otherwise.
+pub const STARTING: &str = "starting";
+
 /// One fine-grained progress report: the spawn it belongs to and a short human line of what
 /// that agent just did (a grep, a build, a commit, a decision). The event's recorded
 /// position and `recorded_at` order a spawn's reports and give each an age, so no explicit
@@ -592,9 +601,9 @@ impl RunStamped for SupervisorBeat {
 }
 
 /// A live per-agent view (spec 14, unit 2): for one in-flight spawn, what stage it is at,
-/// what it is currently doing (the latest progress report), how long since it last reported
-/// activity and last touched its liveness marker, and its last run-stream milestone with its
-/// age. The blackout this feature closes is exactly `milestone_age_s` >> `activity_age_s`:
+/// what it is currently doing (the latest progress line that says so, else [`STARTING`]), how
+/// long since that line and last touched its liveness marker, and its last run-stream milestone
+/// with its age. The blackout this feature closes is exactly `milestone_age_s` >> `activity_age_s`:
 /// the run store went quiet while the agent kept working.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentActivity {
@@ -604,10 +613,10 @@ pub struct AgentActivity {
     pub unit: String,
     /// The lifecycle stage the spawn is (implementer, adversary, adjudicator, ...).
     pub stage: String,
-    /// The agent's latest reported activity, or `None` if it has reported none yet.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub latest_activity: Option<String>,
-    /// Whole seconds since that latest activity was reported.
+    /// What the agent is doing: its latest progress line other than the host's
+    /// [`MCP_SERVERS_PREFIX`] one, or [`STARTING`] while it has no such line.
+    pub latest_activity: String,
+    /// Whole seconds since that line was recorded, `None` for an agent still starting.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub activity_age_s: Option<u64>,
     /// Whole seconds the spawn's spec-10 liveness marker has stayed untouched (rigger reads
@@ -638,10 +647,13 @@ pub fn consolidate(
     let frontier = spawn::step_result(run_events)?.wave;
 
     // Latest progress per spawn id: the store appends in order, so a later event for the same
-    // id overwrites the earlier one, leaving the most recent activity + when it was reported.
+    // id overwrites the earlier one, leaving the most recent activity + when it was reported. The
+    // helper-servers line, which every relaunch writes again, is no activity and overwrites none.
     let mut latest_prog: HashMap<String, (String, SystemTime)> = HashMap::new();
     for (e, ap) in decoded_progress(progress_events) {
-        latest_prog.insert(ap.id, (ap.activity, e.recorded_at));
+        if !ap.activity.starts_with(MCP_SERVERS_PREFIX) {
+            latest_prog.insert(ap.id, (ap.activity, e.recorded_at));
+        }
     }
 
     // Latest run-stream milestone per unit: the most recent event whose data `id` is the unit
@@ -658,8 +670,8 @@ pub fn consolidate(
         .into_iter()
         .map(|w: WaveItem| {
             let (latest_activity, activity_age_s) = match latest_prog.get(&w.id) {
-                Some((a, t)) => (Some(a.clone()), age(*t)),
-                None => (None, None),
+                Some((a, t)) => (a.clone(), age(*t)),
+                None => (STARTING.to_string(), None),
             };
             let (last_milestone, milestone_age_s) = match latest_ms.get(&w.unit) {
                 Some((ty, t)) => (Some(ty.clone()), age(*t)),
@@ -749,8 +761,7 @@ mod tests {
         assert_eq!(a.unit, "u");
         assert_eq!(a.stage, "u");
         assert_eq!(
-            a.latest_activity.as_deref(),
-            Some("grep #12: conductor.rs"),
+            a.latest_activity, "grep #12: conductor.rs",
             "the LATEST report wins"
         );
         assert_eq!(a.activity_age_s, Some(20));

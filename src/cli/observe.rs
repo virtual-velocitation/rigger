@@ -459,9 +459,9 @@ fn status_over(
     // all, so the line is always there to anchor the table under it.
     println!("{}", console_state.statusline);
 
-    // The per-agent "doing" detail, unchanged from before this criterion: one block per
-    // in-flight spawn. The blackout is visible as `last store event` age >> activity age. The
-    // heartbeat age is the marker's silence counted outside the run's holds (spec 105
+    // The per-agent "doing" detail: one block per in-flight spawn, an agent with nothing reported
+    // yet reading as starting. The blackout is visible as `last store event` age >> activity age.
+    // The heartbeat age is the marker's silence counted outside the run's holds (spec 105
     // LIVENESS), so the line says so rather than reading as wall-clock time.
     if !view.is_empty() {
         let age = |s: Option<u64>| s.map(|s| format!("{s}s ago")).unwrap_or_else(|| "-".into());
@@ -469,9 +469,7 @@ fn status_over(
             println!("  {} [{}]", a.id, a.stage);
             println!(
                 "      doing: {} ({}) | heartbeat {} | last store event: {} ({})",
-                a.latest_activity
-                    .as_deref()
-                    .unwrap_or("(none reported yet)"),
+                a.latest_activity,
                 age(a.activity_age_s),
                 a.liveness_age_s
                     .map(|s| format!("{s}s ago outside holds"))

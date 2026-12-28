@@ -1299,9 +1299,9 @@ pub struct TreeNode {
     pub auto_expand: bool,
     /// The live courier "doing" line for a RUNNING agent (spec 14's `latest_activity`),
     /// folded onto its tree node so the spine subsumes the old live-agent-activity panel
-    /// without losing it. A unit waiting for a question carries the questions it waits on
-    /// here instead, and one that went on who answered them (spec 202). Absent on every other node and on agents with nothing reported
-    /// yet.
+    /// without losing it; [`progress::STARTING`] while the agent has no such line. A unit
+    /// waiting for a question carries the questions it waits on here instead, and one that went
+    /// on who answered them (spec 202). Absent on every other node.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doing: Option<String>,
     pub children: Vec<TreeNode>,
@@ -2262,7 +2262,7 @@ pub fn build_run_tree(
     // tree subsumes the old live-agent-activity panel without losing its signal.
     let doing_by_id: HashMap<&str, &str> = activity
         .iter()
-        .filter_map(|a| a.latest_activity.as_deref().map(|d| (a.id.as_str(), d)))
+        .map(|a| (a.id.as_str(), a.latest_activity.as_str()))
         .collect();
 
     // Which recorded spawns have finished (ended by a real result), and which finished with an
@@ -7579,7 +7579,7 @@ mod tests {
         let a = &state.activity[0];
         assert_eq!(a.id, req.id);
         assert_eq!(a.stage, "u");
-        assert_eq!(a.latest_activity.as_deref(), Some("grep #12: conductor.rs"));
+        assert_eq!(a.latest_activity, "grep #12: conductor.rs");
         assert_eq!(a.liveness_age_s, Some(15));
         assert_eq!(a.last_milestone.as_deref(), Some("UnitStarted"));
 

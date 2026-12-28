@@ -918,7 +918,10 @@ impl Driver<'_> {
                         .unwrap_or_default()
                         .to_string();
                     if let Some(servers) = v.get("mcp_servers").and_then(Value::as_array) {
-                        self.record_progress(opts, &format!("mcp servers: {servers:?}"));
+                        self.record_progress(
+                            opts,
+                            &format!("{} {servers:?}", progress::MCP_SERVERS_PREFIX),
+                        );
                     }
                     // A LAUNCH FAULT, not a note (spec 104 THE STREAM: "a `rigger` server
                     // that did not connect fails the launch as a fault"). 2026-09-28 probe
