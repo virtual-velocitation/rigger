@@ -1617,8 +1617,8 @@ mod tests {
 
     crate::test_cases! {
         path_tokens_reads_the_path_before_a_citations_anchor: assert_path_tokens(
-            &["`src/a.rs:2611`, (src/b.rs:10-20) and `src/c.rs::item`, src/a.rs."],
-            &["src/a.rs", "src/b.rs", "src/c.rs"],
+            &["`src/a.rs:2611`, (src/b.rs:10-20) and `src/c.rs::item`, src/a.rs. src/d.rs:12:5"],
+            &["src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs"],
         );
     }
 
