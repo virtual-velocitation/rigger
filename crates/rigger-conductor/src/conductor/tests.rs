@@ -44096,6 +44096,7 @@ fn an_isolation_refusal_settles_its_stage_as_a_halt_with_no_lesson() {
                     false,
                     &stage,
                     &[],
+                    None,
                 ) else {
                     panic!("the guard refuses the reviewer");
                 };

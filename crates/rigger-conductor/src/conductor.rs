@@ -5141,6 +5141,9 @@ impl RunCtx<'_> {
                 // The sdet-author writes periphery tests - it is not a review tier judging
                 // another agent's output, so it carries no roster (spec 67, criterion 4).
                 &[],
+                // It builds the unit's own tree, so it keeps the unit's cache, warm for the
+                // gates that run right after it.
+                crate::worktree::unit_cache_sibling(dir),
             ) {
                 // A log that cannot be read is a fault, propagated - never a cold start. A
                 // re-run after a refusal starts fresh rather than continuing the session that
