@@ -33142,7 +33142,13 @@ stages:
     let short = &run_id[..run_id.len().min(12)];
     let head = format!("pr/u82c1-wiring-check-{short}");
     assert!(
-        out.contains(&format!("git push origin rigger-run:{head}")),
+        out.contains(r#"release-ready: run branch "rigger/item/u82c1-wiring-check""#),
+        "the release-ready line names this run's item; got:\n{out}"
+    );
+    assert!(
+        out.contains(&format!(
+            "git push origin rigger/item/u82c1-wiring-check:{head}"
+        )),
         "the real spec argument's stem (u82c1-wiring-check) and this run's OWN minted id \
          must both reach the printed PR head; got:\n{out}"
     );

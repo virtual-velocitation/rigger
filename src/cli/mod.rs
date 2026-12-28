@@ -14093,6 +14093,106 @@ mod tests {
         }
     }
 
+    /// The branch a reporting surface names, over a store whose last `RunStarted` names a spec:
+    /// the run's item where the repository holds it, else [`RUN_BRANCH`].
+    #[test]
+    fn a_reporting_surface_names_the_runs_item_only_where_the_repository_holds_it() {
+        use crate::test_support::{git_ok, physical, run_started, run_started_with_spec};
+
+        enum Dir {
+            /// No path at all.
+            Absent,
+            /// A plain directory inside a repository holding `rigger/item/x`, which
+            /// `GIT_CEILING_DIRECTORIES` keeps git from reaching: it holds no repository.
+            NoRepository,
+            /// A repository with no commit.
+            Unborn,
+            /// A repository with a commit and these branches.
+            Holding(&'static [&'static str]),
+        }
+        let named = || run_started_with_spec("specs/x.md");
+        let cases = [
+            (
+                "the item is held, beside the shared branch",
+                named(),
+                Dir::Holding(&["rigger-run", "rigger/item/x"]),
+                "rigger/item/x",
+            ),
+            (
+                "the shared branch alone",
+                named(),
+                Dir::Holding(&["rigger-run"]),
+                "rigger-run",
+            ),
+            (
+                "a repository with no commits",
+                named(),
+                Dir::Unborn,
+                "rigger-run",
+            ),
+            ("no repository", named(), Dir::NoRepository, "rigger-run"),
+            ("no path", named(), Dir::Absent, "rigger-run"),
+            (
+                "a run with no spec",
+                run_started("r", &[]),
+                Dir::Holding(&["rigger/item/-no-spec"]),
+                "rigger/item/-no-spec",
+            ),
+        ];
+        for (case, last_start, dir, expected) in cases {
+            let store = Store::open(":memory:").unwrap();
+            let starts = [run_started_with_spec("specs/earlier.md"), last_start];
+            store
+                .append(conductor::STREAM, ExpectedRevision::Any, &starts)
+                .unwrap();
+            let events = store
+                .read_stream(conductor::STREAM, 0, Direction::Forward)
+                .unwrap();
+
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path();
+            let holding = |branches: &[&str]| {
+                crate::test_support::init_repo(root);
+                for branch in branches {
+                    git_ok(root, &["branch", branch]);
+                }
+            };
+            let mut ceiling = None;
+            let repo = match dir {
+                Dir::Absent => None,
+                Dir::Unborn => {
+                    git_init_quiet(root);
+                    Some(root.to_path_buf())
+                }
+                Dir::Holding(branches) => {
+                    holding(branches);
+                    Some(root.to_path_buf())
+                }
+                Dir::NoRepository => {
+                    holding(&["rigger/item/x"]);
+                    let plain = root.join("plain");
+                    std::fs::create_dir(&plain).unwrap();
+                    ceiling = Some(PathBuf::from(physical(root)));
+                    Some(plain)
+                }
+            };
+            // Added to what is already there, so no sibling test's walk goes further, and put
+            // back before the assertion.
+            let before = std::env::var_os("GIT_CEILING_DIRECTORIES");
+            if let Some(ceiling) = ceiling {
+                let entries = before.iter().flat_map(std::env::split_paths);
+                let fenced = std::env::join_paths(entries.chain([ceiling])).unwrap();
+                std::env::set_var("GIT_CEILING_DIRECTORIES", fenced);
+            }
+            let got = run_branch_at(repo.as_deref().and_then(Path::to_str), &events);
+            match &before {
+                Some(before) => std::env::set_var("GIT_CEILING_DIRECTORIES", before),
+                None => std::env::remove_var("GIT_CEILING_DIRECTORIES"),
+            }
+            assert_eq!(got, expected, "{case}");
+        }
+    }
+
     /// `rigger watch`: one poll over the same log reads the run once from its boundary with the
     /// carried-over knowledge by type - no whole-log read for store integrity or anything else -
     /// and a healthy run reports nothing.
