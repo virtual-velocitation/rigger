@@ -357,12 +357,9 @@ fn status_over(
     // Spec 69, criterion 4: never printed (or, under `--json`, ever wired) on trust alone.
     // [`dash::dash_status`] probes with [`dash::dash_answer_on`] directly - the SAME probe
     // `rigger watch` consumes, so the two surfaces can never disagree about whether a recorded
-    // dash is alive. A marker-less recorded URL (what a run leaves once it reaps its dash and
-    // removes the marker) is unverifiable, not dead, and stays trusted; a marker naming a DIFFERENT dash than the
-    // recorded URL (round 3, adv-u69c4r2-mismatched-marker-still-trusts-a-dead-url) is NOT
-    // "nothing to check" either -
-    // `dash_status` probes the URL's own port directly in that case, never the marker's
-    // unrelated one. Computed HERE, before the `--json` early return below, so `--json`
+    // dash is alive. It probes the recorded URL's own port, whether no marker is left (what a
+    // run leaves once it reaps its dash) or the marker names a DIFFERENT dash, never the
+    // marker's unrelated one. Computed HERE, before the `--json` early return below, so `--json`
     // carries the same truth as the human table (round 2: the prior placement after the
     // `--json` return left `--json` structurally unable to compute it at all).
     let dash_marker = dash::DashMarker::read(Path::new(&loc.file(DASH_MARKER_FILE)));
@@ -431,10 +428,10 @@ fn status_over(
     // What a session's keeper left running comes next (spec 151), first where no hold stands.
     relaunch::print_left_running(left_running);
 
-    // The auto-started dash's URL for this run (spec 19b, unit 1 discoverability): shown
-    // whenever a driver recorded one, even for an otherwise-quiet run, so an operator can
-    // always find the live observability page. Printed before the run summary so it appears
-    // in the "no agents in flight" case too.
+    // The recorded dash's line (spec 19b, unit 1 discoverability): its URL, or that it is not
+    // serving when the probe above found nothing answering there. Printed before the run
+    // summary, even for an otherwise-quiet run, so it appears in the "no agents in flight" case
+    // too.
     if let Some(line) = dash_status_line(&dash_status) {
         println!("{line}");
     }
@@ -459,9 +456,9 @@ fn status_over(
     // all, so the line is always there to anchor the table under it.
     println!("{}", console_state.statusline);
 
-    // The per-agent "doing" detail, unchanged from before this criterion: one block per
-    // in-flight spawn. The blackout is visible as `last store event` age >> activity age. The
-    // heartbeat age is the marker's silence counted outside the run's holds (spec 105
+    // The per-agent "doing" detail: one block per in-flight spawn, an agent with nothing reported
+    // yet reading as starting. The blackout is visible as `last store event` age >> activity age.
+    // The heartbeat age is the marker's silence counted outside the run's holds (spec 105
     // LIVENESS), so the line says so rather than reading as wall-clock time.
     if !view.is_empty() {
         let age = |s: Option<u64>| s.map(|s| format!("{s}s ago")).unwrap_or_else(|| "-".into());
@@ -469,9 +466,7 @@ fn status_over(
             println!("  {} [{}]", a.id, a.stage);
             println!(
                 "      doing: {} ({}) | heartbeat {} | last store event: {} ({})",
-                a.latest_activity
-                    .as_deref()
-                    .unwrap_or("(none reported yet)"),
+                a.latest_activity,
                 age(a.activity_age_s),
                 a.liveness_age_s
                     .map(|s| format!("{s}s ago outside holds"))

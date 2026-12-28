@@ -28541,12 +28541,13 @@ impl StatusReads {
     }
 }
 
-/// A not-serving marker (naming `pid`) beside a `dash.url` nothing answers: `rigger status`
+/// A `dash.url` nothing answers, beside a marker naming `marker_pid` for its port, or with no
+/// marker at all (what a run leaves once it reaps its dash): `rigger status`
 /// withholds the stale URL, prints every line in `says`, prints none of `never`, and `--json`
 /// carries the SAME truth - `"not_serving"` with `json_pid` - appended to the (here empty)
 /// in-flight-agent array.
 fn assert_status_withholds_a_dead_dash_url(
-    pid: u32,
+    marker_pid: Option<u32>,
     says: &[&str],
     never: &[&str],
     json_pid: serde_json::Value,
@@ -28555,12 +28556,15 @@ fn assert_status_withholds_a_dead_dash_url(
     let root = dir.path();
     let port = free_loopback_port();
     let url = format!("http://127.0.0.1:{port}/");
-    write_dash_breadcrumbs(root, &url, port, pid);
+    match marker_pid {
+        Some(pid) => write_dash_breadcrumbs(root, &url, port, pid),
+        None => std::fs::write(root.join(".rigger/dash.url"), &url).unwrap(),
+    }
 
     let (out, json) = StatusReads::of(root).checked();
     assert!(
         !out.contains(&url),
-        "a dead marker must withhold the stale URL, never print it; stdout:\n{out}"
+        "a dead dash must withhold the stale URL, never print it; stdout:\n{out}"
     );
     for line in says {
         assert!(
@@ -28590,7 +28594,7 @@ rigger::test_cases! {
     /// `free_loopback_port` reserved-then-released, so it is genuinely unbound at status-read time.
     status_reports_not_serving_when_the_recorded_marker_names_a_dead_dash:
         assert_status_withholds_a_dead_dash_url(
-            4242,
+            Some(4242),
             &[
                 "dashboard: not serving (marker names dead pid 4242)",
                 // Both self-heal paths are named.
@@ -28616,34 +28620,54 @@ rigger::test_cases! {
     /// `null`, never the sentinel `0`.
     status_never_names_the_unattributed_pid_sentinel_as_a_dead_process:
         assert_status_withholds_a_dead_dash_url(
-            0,
+            Some(0),
             &["dashboard: not serving (recorded url is unreachable)"],
+            &["marker names dead pid"],
+            serde_json::Value::Null,
+        );
+    /// Spec 207: a run that ended removed its marker and left its URL behind, and nothing
+    /// answers there.
+    status_reports_not_serving_when_a_url_with_no_marker_answers_nothing:
+        assert_status_withholds_a_dead_dash_url(
+            None,
+            &["dashboard: not serving (recorded url is unreachable) - run 'rigger dash' or the \
+               next 'rigger run' restarts it"],
             &["marker names dead pid"],
             serde_json::Value::Null,
         );
 }
 
-/// A `dash.url` a genuinely serving dash answers on, beside a marker naming that dash's own
-/// port and pid - or, with `mismatched_marker`, a stale breadcrumb from the OTHER dash-starting
-/// path (a different, unbound port and a placeholder pid, never consulted: only the url's own
-/// port is probed). Either way `rigger status` keeps the recorded URL trusted and shown, never
+/// What stands beside the recorded `dash.url` of a serving dash.
+enum BesideUrl {
+    /// A marker naming that dash's own port and pid.
+    MatchingMarker,
+    /// A stale breadcrumb from the OTHER dash-starting path: a different, unbound port and a
+    /// placeholder pid, never consulted, since only the url's own port is probed.
+    MismatchedMarker,
+    /// No marker at all.
+    Nothing,
+}
+
+/// A `dash.url` a genuinely serving dash answers on, with `beside` it. In every case `rigger status` keeps the recorded URL trusted and shown, never
 /// reads it as dead, and `--json` - read before the dash is torn down, since the JSON path
 /// probes the real port just as the text path does - carries the SAME serving truth.
-fn assert_status_trusts_a_serving_dash_url(mismatched_marker: bool) {
+fn assert_status_trusts_a_serving_dash_url(beside: BesideUrl) {
     let dir = temp_store_project();
     let root = dir.path();
     let port = free_loopback_port();
     let dash = serving_dash(root, port);
     let url = format!("http://127.0.0.1:{port}/");
-    if mismatched_marker {
-        let marker_port = free_loopback_port();
-        assert_ne!(
-            port, marker_port,
-            "the shared free_loopback_port ledger guarantees distinct ports"
-        );
-        write_dash_breadcrumbs(root, &url, marker_port, 4242);
-    } else {
-        write_dash_breadcrumbs(root, &url, port, dash.id());
+    match beside {
+        BesideUrl::MatchingMarker => write_dash_breadcrumbs(root, &url, port, dash.id()),
+        BesideUrl::MismatchedMarker => {
+            let marker_port = free_loopback_port();
+            assert_ne!(
+                port, marker_port,
+                "the shared free_loopback_port ledger guarantees distinct ports"
+            );
+            write_dash_breadcrumbs(root, &url, marker_port, 4242);
+        }
+        BesideUrl::Nothing => std::fs::write(root.join(".rigger/dash.url"), &url).unwrap(),
     }
 
     let reads = StatusReads::of(root);
@@ -28676,7 +28700,7 @@ rigger::test_cases! {
     /// process) must keep trusting and printing the URL exactly as it did before this criterion,
     /// never confusing a live marker for a dead one.
     status_shows_the_url_when_the_recorded_marker_names_a_genuinely_serving_dash:
-        assert_status_trusts_a_serving_dash_url(false);
+        assert_status_trusts_a_serving_dash_url(BesideUrl::MatchingMarker);
     /// Spec 69, criterion 4, round 2 (adv-u69c4-dash-status-verifies-wrong-port): a marker naming
     /// a DIFFERENT port than the recorded url describes some OTHER dash - two independent
     /// dash-starting paths write `dash.url` and `dash.marker` separately (one records a URL alone
@@ -28689,12 +28713,16 @@ rigger::test_cases! {
     /// round-1 harmful direction stays closed: a mismatched marker must never suppress a
     /// genuinely-alive url just because the marker itself points elsewhere.
     status_trusts_a_genuinely_alive_url_even_with_a_mismatched_marker:
-        assert_status_trusts_a_serving_dash_url(true);
+        assert_status_trusts_a_serving_dash_url(BesideUrl::MismatchedMarker);
+    /// Spec 207: with a dash answering on the recorded URL and no marker beside it, both reads
+    /// keep printing the URL as serving.
+    status_shows_the_url_when_a_dash_answers_a_url_with_no_marker:
+        assert_status_trusts_a_serving_dash_url(BesideUrl::Nothing);
 }
 
 /// Spec 69, criterion 4, round 3 (adv-u69c4r2-mismatched-marker-still-trusts-a-dead-url): the
 /// round-2 fix filtered a mismatched marker to "no marker" and fell into the SAME
-/// unconditional-trust branch a genuinely absent marker uses, so a genuinely DEAD recorded url
+/// unconditional-trust branch a genuinely absent marker then used, so a genuinely DEAD recorded url
 /// paired with a mismatched-but-otherwise-live marker sailed straight through as trusted -
 /// EMPIRICALLY REPRODUCED against the built binary by the round-2 adversary. This proves the
 /// WIRING of the fix: `dash.url` names a port NOTHING serves (genuinely dead - no real dash
@@ -28816,9 +28844,8 @@ fn status_json_appends_no_dashboard_entry_when_none_was_ever_recorded() {
 /// while appending (or appended before rather than after, or let the dashboard entry's lack
 /// of an `id` key collide with a real spawn id) would have passed every existing assertion
 /// here. This seeds one real in-flight spawn (a `SpawnRequested` with no matching result, the
-/// exact frontier shape `progress::consolidate` reads) alongside a trusted recorded dash URL
-/// (no marker - the unverified-but-trusted path, so no real dash process is needed to prove
-/// this particular seam), and proves: the array keeps EXACTLY the agent entry's fields
+/// exact frontier shape `progress::consolidate` reads) alongside a recorded dash URL a real
+/// `rigger dash` answers on, and proves: the array keeps EXACTLY the agent entry's fields
 /// untouched, the dashboard object is the one APPENDED entry, and a lookup by id finds the
 /// agent - never the dashboard object, which
 /// carries no `id` at all.
@@ -28840,9 +28867,11 @@ fn status_json_appends_the_dashboard_entry_after_a_real_in_flight_agent() {
 
     let port = free_loopback_port();
     let url = format!("http://127.0.0.1:{port}/");
+    let dash = serving_dash(root, port);
     std::fs::write(root.join(".rigger").join("dash.url"), &url).unwrap();
 
     let (json_out, err, ok) = run_rigger(root, &["status", "--json"]);
+    drop(dash);
     assert!(ok, "rigger status --json must succeed; stderr:\n{err}");
     let json_value: serde_json::Value = serde_json::from_str(&json_out)
         .unwrap_or_else(|e| panic!("`--json` must print valid JSON: {e}; stdout:\n{json_out}"));
@@ -28882,7 +28911,7 @@ fn status_json_appends_the_dashboard_entry_after_a_real_in_flight_agent() {
         "the real agent entry must never carry a `dashboard` key; stdout:\n{json_out}"
     );
 
-    // The dashboard entry itself: present, carries the trusted url, and is the one OTHER
+    // The dashboard entry itself: present, carries the serving url, and is the one OTHER
     // array element (never confusable with the agent entry above - neither key overlaps).
     let dashboard = arr
         .iter()
@@ -28893,13 +28922,85 @@ fn status_json_appends_the_dashboard_entry_after_a_real_in_flight_agent() {
     assert_eq!(
         dashboard,
         &serde_json::json!({"dashboard": {"status": "serving", "url": url}}),
-        "the appended dashboard entry must carry the trusted url, coexisting with the real \
+        "the appended dashboard entry must carry the serving url, coexisting with the real \
          agent entry; stdout:\n{json_out}"
     );
     assert!(
         dashboard.get("id").is_none(),
         "the dashboard entry must carry no `id` field, so it can never be mistaken for an \
          agent by the courier's id lookup; stdout:\n{json_out}"
+    );
+}
+
+/// AN AGENT THAT HAS REPORTED NOTHING READS AS STARTING (spec 207): given two agents in flight
+/// whose sessions each connected to a helper server, one of which has reported since and was then
+/// launched again, when the operator reads `rigger status`, `rigger status --json` or the
+/// dashboard, then the first is starting, the second is doing what it reported, and no surface
+/// shows the `mcp servers:` line; and the run's progress record still names the servers.
+#[test]
+fn an_agent_that_has_reported_nothing_reads_as_starting_on_every_surface() {
+    use serde_json::json;
+    let dir = temp_store_project();
+    let root = dir.path();
+    let (new, busy) = ("a/implementer#0", "b/implementer#0");
+    let asked = |unit: &str| {
+        json!({"id": format!("{unit}/implementer#0"), "unit": unit, "stage": "build", "prompt": "p"})
+            .to_string()
+    };
+    seed_run_events(
+        root,
+        &[
+            ("RunStarted", r#"{"run":"r1","criteria":["c"]}"#),
+            ("UnitStarted", r#"{"id":"a"}"#),
+            ("SpawnRequested", &asked("a")),
+            ("UnitStarted", r#"{"id":"b"}"#),
+            ("SpawnRequested", &asked("b")),
+        ],
+    );
+    let servers =
+        r#"mcp servers: [Object {"name": String("rigger"), "status": String("connected")}]"#;
+    let recorded = [
+        (new, servers),
+        (busy, servers),
+        (busy, "reading conductor.rs"),
+        (busy, servers),
+    ];
+    for (id, line) in recorded {
+        run_rigger_ok(root, &["progress", id, line]);
+    }
+
+    let (text, json) = StatusReads::of(root).checked();
+    let state = common::cli::exported_state(root);
+
+    let doing: Vec<&str> = (text.lines())
+        .filter_map(|line| line.strip_prefix("      doing: "))
+        .map(|line| line.split_once(" (").unwrap().0)
+        .collect();
+    assert_eq!(doing, ["starting", "reading conductor.rs"], "{text}");
+    assert!(text.contains("      doing: starting (-) | "), "{text}");
+    let activity = |agents: &serde_json::Value| -> serde_json::Value {
+        (agents.as_array().unwrap().iter())
+            .map(|agent| json!([agent["id"], agent["latest_activity"]]))
+            .collect()
+    };
+    let want = json!([[new, "starting"], [busy, "reading conductor.rs"]]);
+    assert_eq!(activity(&json), want, "rigger status --json");
+    assert_eq!(activity(&state["activity"]), want, "the dash's activity");
+    let tree: Vec<&serde_json::Value> = (state["tree"].as_array().unwrap().iter())
+        .flat_map(|spec| spec["children"].as_array().unwrap())
+        .map(|unit| &unit["children"][0]["children"][0]["children"][0]["doing"])
+        .collect();
+    assert_eq!(tree, ["starting", "reading conductor.rs"], "the run tree");
+
+    let kept: Vec<(String, String)> =
+        common::cli::recorded_progress::<rigger::progress::AgentProgress>(root)
+            .into_iter()
+            .map(|line| (line.id, line.activity))
+            .collect();
+    assert_eq!(
+        kept,
+        recorded.map(|(id, line)| (id.to_string(), line.to_string())),
+        "the run's record keeps every line"
     );
 }
 
@@ -30919,14 +31020,7 @@ fn setup_overwrites_a_hand_authored_project_preflight_copy_and_never_one_outside
 /// hardcoded expectation: this test's job is proving the shipped PROSE never outruns the
 /// shipped CODE, not prescribing which of the two a future round corrects to close the gap -
 /// so a round that instead rewrites the claim to describe different real behavior leaves this
-/// test nothing to check, and it passes cleanly, exactly as it should. This is the corrected
-/// successor of an earlier version of this same test that pinned the identical promise
-/// against `rigger status` instead: `cmd_status` (src/main.rs) has no liveness check at all
-/// (that is sibling criterion u69c4's territory, not yet integrated here), so the skill text
-/// was rewritten to point operators at the check that is ALREADY true today - `rigger watch
-/// --once`, confirmed live above `cmd_watch`'s own marker-read-and-probe (src/main.rs, near
-/// `dash::DashMarker::read`/`dash::dash_serving_on`) - and this test now pins THAT claim
-/// instead of the one that no longer ships.
+/// test nothing to check, and it passes cleanly, exactly as it should.
 /// `docs_renders_every_watching_discipline_skill_through_the_compiled_binary` above only
 /// proves the skill's rendered TEXT is stable and structurally complete; it cannot catch text
 /// describing a command behavior the command does not actually have, which is a boundary bug

@@ -1630,13 +1630,13 @@ fn render_restore_the_dash_skill(_ctx: &DocsContext) -> String {
              rigger dash already answers on reports that address and exits 0 rather than binding \
              a second one - so a not-serving dash is never \"already running somewhere else\", it \
              is genuinely down.\n",
-            "`rigger status`'s dashboard line is NOT yet a liveness check - it always prints \
-             whatever URL was last recorded, even when nothing answers there, so do not trust \
-             that line alone. `rigger watch --once` IS the accurate check: it verifies the \
+            "`rigger status`'s dashboard line probes the recorded dash URL's own port and says \
+             `not serving` when nothing answers there. `rigger watch --once` verifies the \
              recorded marker by actually probing its port, and prints a `dash liveness` line \
-             naming the dead PID when nothing answers there - trust that over a bare status \
-             line. With no marker recorded, `rigger watch` probes the recorded dash URL's OWN port \
-             directly, and its `dash liveness` line still fires, just without a pid to name.\n",
+             naming the dead PID when nothing answers there. With no marker recorded, \
+             `rigger watch` probes the recorded dash URL's OWN port directly, and its \
+             `dash liveness` line names no pid. Once the run is done `rigger watch` prints no \
+             `dash liveness` line at all, so read `rigger status` then.\n",
             "Restart with a plain `rigger dash` (no flags needed for the default address). The \
              singleton bind then does the right thing either way: if the address is genuinely \
              free it binds and serves; if a live rigger dash is already there after all, it \
