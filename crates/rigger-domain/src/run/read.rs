@@ -1,5 +1,6 @@
-//! THE ONE READ A ONE-SHOT COMMAND FOLDS (spec 101): the current run's own events and the
-//! knowledge a fold carries over from earlier runs, read through the [`EventStore`] interface so the
+//! THE RUN READS A ONE-SHOT COMMAND FOLDS (spec 101): the current run's own events, with the
+//! knowledge a fold carries over from earlier runs only where the command folds it (spec 190),
+//! read through the [`EventStore`] interface so the
 //! store - never the caller - refuses what a command must not materialize. [`crate::run`] folds
 //! the slice this hands back ([`crate::run::current_run`] and friends); this module decides which
 //! events reach it. A use case over the interface only: it names no adapter and touches no file.
@@ -118,13 +119,15 @@ pub fn read_run_at_head(
     Ok((run, head))
 }
 
-/// THE CURRENT RUN, READ ONCE: [`current_of`] over [`read_run`] - the one composition every
-/// one-shot command, the MCP tools and a step's run-scoped folds share.
+/// THE CURRENT RUN, READ ONCE: [`current_of`] over the run from its boundary with the perception
+/// types refused (`read_from_boundary`, spec 190) - the one composition every command, tool and
+/// step that folds the current run alone shares, materializing no earlier run's events.
 pub fn read_current_run(
     store: &dyn EventStore,
     stream: &str,
 ) -> Result<(Vec<Event>, String), Error> {
-    Ok(current_of(&read_run(store, stream)?))
+    let run = read_from_boundary(store, stream, TypeSelection::Except(&PERCEPTION_TYPES))?;
+    Ok(current_of(&run))
 }
 
 /// A run-stream read's slice of the current run ([`crate::run::current_run`]) and the run's id
@@ -141,21 +144,21 @@ pub fn current_of(read: &[Event]) -> (Vec<Event>, String) {
 /// supervisor beat stamps its run by every interval, which wants one id and never the runs
 /// before it or the run's other events.
 pub fn read_current_run_id(store: &dyn EventStore, stream: &str) -> Result<Option<String>, Error> {
-    let boundary = read_from_boundary(store, stream, &[TYPE_RUN_STARTED])?;
+    let boundary = read_from_boundary(store, stream, TypeSelection::Only(&[TYPE_RUN_STARTED]))?;
     Ok(super::current_run_id(&boundary))
 }
 
-/// THE ONE NARROW RUN READ: the events of `types` from the current run's boundary
+/// THE ONE NARROW RUN READ: the events `selection` picks from the current run's boundary
 /// ([`EventStore::last_position`]'s answer for the run's `RunStarted`; the whole stream with no
-/// run started), which the hold read and the run-id read both take, so a read made every
-/// interval never materializes the runs before the current one or the types it does not fold.
+/// run started), which the current-run read, the hold read and the run-id read take, so none of
+/// them materializes the runs before the current one or the types it does not fold.
 fn read_from_boundary(
     store: &dyn EventStore,
     stream: &str,
-    types: &[&str],
+    selection: TypeSelection<'_>,
 ) -> Result<Vec<Event>, Error> {
     let boundary = store.last_position(stream, TYPE_RUN_STARTED)?.unwrap_or(0);
-    store.read_stream_typed(stream, boundary, TypeSelection::Only(types))
+    store.read_stream_typed(stream, boundary, selection)
 }
 
 /// THE RUN'S HOLD, READ ONCE (spec 105): the hold the current run leaves open, the read every
@@ -197,7 +200,7 @@ pub fn read_current_run_typed(
     stream: &str,
     types: &[&str],
 ) -> Result<Vec<Event>, Error> {
-    let events = read_from_boundary(store, stream, types)?;
+    let events = read_from_boundary(store, stream, TypeSelection::Only(types))?;
     Ok(super::current_run(&events).to_vec())
 }
 
@@ -366,13 +369,6 @@ mod tests {
                 CountedRead::LastPosition {
                     stream: STREAM.to_string(),
                     event_type: "RunStarted".to_string(),
-                },
-                CountedRead::Typed {
-                    stream: STREAM.to_string(),
-                    from: 0,
-                    only: true,
-                    types: CARRY_OVER_TYPES.map(String::from).to_vec(),
-                    materialized: 2,
                 },
                 CountedRead::Typed {
                     stream: STREAM.to_string(),

@@ -19,9 +19,9 @@ use serde::{Deserialize, Serialize};
 use crate::contextgraph::{TYPE_DECISION_MADE, TYPE_LESSON_LEARNED, TYPE_REVIEW_FINDING};
 use crate::eventstore::{Event, Position};
 
-/// The one read a one-shot command folds (spec 101): the run from its boundary and the
-/// carried-over knowledge by type, through the store interface. Gated with [`crate::retention`],
-/// whose perception types it refuses.
+/// The run reads a one-shot command folds (spec 101): the run from its boundary, with the
+/// carried-over knowledge by type for a fold that takes it (spec 190), through the store
+/// interface. Gated with [`crate::retention`], whose perception types they refuse.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod read;
 

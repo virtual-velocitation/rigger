@@ -13951,21 +13951,21 @@ mod tests {
 
     // --- Spec 101, criterion 2: ONE-SHOT COMMANDS READ FROM THE BOUNDARY ---
 
-    /// `rigger status`, `rigger progress` and the dash snapshot (its local and attached arms
-    /// alike) fold exactly one read of the run - [`runscope::read::read_current_run`] - and over a log holding
-    /// 200,000 ledger entries and two superseded runs before the boundary it costs exactly the
-    /// run's own events plus the typed carry-over, asserted through the counting store double,
-    /// and hands back the current run's slice and id.
+    /// The read of the current run alone, which `rigger progress` folds
+    /// ([`runscope::read::read_current_run`], spec 190): over a log holding 200,000 ledger entries
+    /// and two superseded runs before the boundary it is one read costing exactly the run's own
+    /// events, asserted through the counting store double, and hands back the current run's slice
+    /// and id.
     #[test]
-    fn status_progress_and_the_dash_snapshot_read_the_run_from_its_boundary() {
+    fn the_current_run_read_reads_the_run_from_its_boundary_alone() {
         use crate::test_support::{seed_one_shot_fixture, ReadCountingStore};
 
         let inner = Store::open(":memory:").unwrap();
         let fixture = seed_one_shot_fixture(&inner, conductor::STREAM, &[]);
         let store = ReadCountingStore::new(&inner);
         let (run, run_id) = runscope::read::read_current_run(&store, conductor::STREAM).unwrap();
-        assert_eq!(store.reads(), fixture.read(conductor::STREAM));
-        assert_eq!(store.materialized(), fixture.cost());
+        assert_eq!(store.reads(), fixture.read_current(conductor::STREAM));
+        assert_eq!(store.materialized(), fixture.run_events);
         assert_eq!(run_id, "run-c");
         let types: Vec<&str> = run.iter().map(|e| e.type_.as_str()).collect();
         assert_eq!(

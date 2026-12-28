@@ -435,9 +435,8 @@ impl<'a> Server<'a> {
         )
     }
 
-    /// The current run a tool folds and its id, read fresh from its boundary with the
-    /// carried-over knowledge by type ([`crate::run::read::read_current_run`], spec 101) - never
-    /// the whole log.
+    /// The current run a tool folds and its id, read fresh from its boundary
+    /// ([`crate::run::read::read_current_run`], specs 101 and 190) - never the whole log.
     fn read_current_run(&self) -> Result<(Vec<Event>, String), ToolError> {
         crate::run::read::read_current_run(self.store, &self.stream)
             .map_err(|e| ToolError::new(INTERNAL_ERROR, e.to_string()))
@@ -1303,10 +1302,10 @@ mod tests {
     }
 
     /// THE MCP TOOLS READ FROM THE BOUNDARY (spec 101): over a log holding 200,000 ledger
-    /// entries and two superseded runs before the boundary, every tool that reads the run -
-    /// `rigger_peers` and the spawn-bound `rigger_scratch` - costs exactly one
-    /// read of the run's own events plus the typed carry-over per call, asserted through the
-    /// counting store double, and still answers from the whole carry-over.
+    /// entries and two superseded runs before the boundary, every tool that reads the run costs
+    /// exactly one read per call, asserted through the counting store double: `rigger_peers` the
+    /// run's own events plus the typed carry-over, still answering from the whole carry-over, and
+    /// the spawn-bound `rigger_scratch` the run alone (spec 190).
     #[test]
     fn the_mcp_tools_read_the_run_from_its_boundary_and_the_carry_over_by_type() {
         use crate::test_support::{seed_one_shot_fixture, ReadCountingStore};
@@ -1330,7 +1329,7 @@ mod tests {
                 "finding f-b | HISTORICAL: recorded before this run | by lens | found b",
             ])
         );
-        assert_eq!(store.reads(), fixture.reads("run", 1));
+        assert_eq!(store.reads(), fixture.read("run"));
 
         let scratch = tempfile::tempdir().unwrap();
         let progress = Store::open(":memory:").unwrap();
@@ -1342,8 +1341,11 @@ mod tests {
             resp.get("result").is_some(),
             "rigger_scratch answers: {resp}"
         );
-        assert_eq!(store.reads(), fixture.reads("run", 2));
-        assert_eq!(store.materialized(), 2 * fixture.cost());
+        assert_eq!(
+            store.reads(),
+            [fixture.read("run"), fixture.read_current("run")].concat()
+        );
+        assert_eq!(store.materialized(), fixture.cost() + fixture.run_events);
     }
 
     /// The `rigger_peers` call scoped to `a.rs`.

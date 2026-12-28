@@ -4,7 +4,10 @@
 the machinery it bounds for perception: the per-file latest-generation group lookup,
 `project_scoped_latest_generations`, the index-lag sample and the pending-proof reconcile, because
 the log keeps no entry per file generation and graph.db holds records only. The bound on every
-one-shot read to the run it serves stands.
+one-shot read to the run it serves stands. Spec 190 narrows the one-shot cost below:
+`read_current_run` reads the boundary and the run's events from it, so a read of the current run
+alone costs the run's own events; `read_run` and `read_run_at_head` keep the run's events plus the
+typed carry-over.
 
 **Goal:** every `rigger` invocation that serves one run reads that run, not the whole
 history of the project. Measured on the 2026-09-15 store (2,075,706 events, 1.24 GB):
@@ -45,10 +48,10 @@ in the domain (no second spelling anywhere), read as `Only(list)`, never `Except
 never a whole-stream read; each is bounded by its own count (the knowledge types about 22,000
 events today), never by the derived types, and neither ever materializes a derived event. "The
 typed carry-over" in criterion 2's cost bound means both parts: a repo step that does not ingest
-costs exactly the run's events plus the knowledge types plus the adoption lifecycle types, and
-nothing else. So the counting-double step test covers a stage with a repo and a criterion id and
-asserts the adoption read through the double, and the binary poisoned-log step test runs a REPO
-step against a log whose superseded runs' events outside both parts and every derived event are
+costs exactly the run's events per read, plus the knowledge types per `read_run` read, plus the
+adoption lifecycle types, and nothing else. So the counting-double step test covers a stage with
+a repo and a criterion id and asserts the adoption read through the double, and the binary
+poisoned-log step test runs a REPO step against a log whose superseded runs' events outside both parts and every derived event are
 undecodable, so a step that materializes one fails while the adoption read of the superseded
 runs' lifecycle events passes. (iii) The derived ingest types (`ingest::DERIVED_INDEX_TYPES`, `crates/rigger-domain/src/ingest.rs:36`) are NEVER materialized
 by a one-shot command: `graph.db` is their fold, and the only question a command asks of
@@ -445,7 +448,8 @@ reads.
 The cost is asserted at the store seam, not by measuring resident memory in a test: a
 counting store double records how many events each read materializes, and a fixture stream
 holding 200,000 synthetic derived events and two superseded runs before the boundary must
-cost a one-shot command exactly the run's own events plus the carried-over typed events.
+cost a one-shot command exactly the run's own events, plus the carried-over typed events for a
+`read_run` read.
 
 ## Global constraints
 
