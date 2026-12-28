@@ -10596,16 +10596,22 @@ struct StartedCriterionProbe {
 /// [`prior_criterion_unit`]'s match use the exact SAME derivation - never two parallel
 /// ones that could drift apart): the LAST `RunStarted` in the whole stream, stemmed
 /// through [`ledger::spec_stem`] (the same authority [`pr_head_branch`] uses). Both conductor
-/// callers run live within the current, still-open run; the run-start orphan sweep reads it
-/// over every run's lifecycle after the start that run minted or adopted, so the last
-/// `RunStarted` is still the current run's, and maps it to the current run's item
-/// ([`ledger::item_branch`]), as `rigger status` and the dash do to judge whether the run's work is
-/// merged (spec 206). Empty (never
+/// callers run live within the current, still-open run. [`current_run_item`] maps it to that
+/// run's item, for the run-start orphan sweep (which reads it over every run's lifecycle after
+/// the start that run minted or adopted, so the last `RunStarted` is still the current run's),
+/// for `rigger reset --runs`' close of that run's hand-landed units, and for a reporting
+/// surface, which reads it whether or not that run is done, to name the run's branch and to judge
+/// whether its work is merged (spec 206). Empty (never
 /// `None`) on a store with no `RunStarted` at all (a legacy pre-spec-82 log, or a bare
 /// unit test), so every comparison against it degrades to "always equal" there rather
 /// than refusing every match.
 pub fn current_run_spec(events: &[Event]) -> String {
     ledger::spec_stem(&crate::run::current_run_spec_path(events))
+}
+
+/// The current run's item branch: [`ledger::item_branch`] of its [`current_run_spec`].
+pub fn current_run_item(events: &[Event]) -> String {
+    ledger::item_branch(&current_run_spec(events))
 }
 
 /// The MOST RECENT prior unit, OF THE SAME SPEC, that served `criterion_id` and either

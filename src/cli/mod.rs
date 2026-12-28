@@ -123,10 +123,21 @@ const PROJECT_ID_FILE: &str = "project.id";
 
 /// The shared branch every run drove in the operator's checkout before a run drove its spec's
 /// own item ([`ledger::item_branch`]) in a tree of its own. No start drives it, and a start
-/// refuses while it exists ([`refuse_while_the_shared_run_branch_exists`]). It is still the
-/// branch `rigger status` and the dashboard name in their release-ready lines, and `rigger watch`
-/// reads the CI of.
+/// refuses while it exists ([`refuse_while_the_shared_run_branch_exists`]). A reporting surface
+/// that asks [`run_branch_at`] is answered it where the repository does not hold the current
+/// run's item.
 const RUN_BRANCH: &str = "rigger-run";
+
+/// The branch a reporting surface names for the current run of `events`: that run's item
+/// ([`conductor::current_run_item`]) where `repo` holds it, else [`RUN_BRANCH`] - with no path,
+/// no repository there, a read git cannot answer, or no such branch.
+fn run_branch_at(repo: Option<&str>, events: &[Event]) -> String {
+    let item = conductor::current_run_item(events);
+    match repo {
+        Some(repo) if rigger::worktree::branch_exists(repo, &item) => item,
+        _ => RUN_BRANCH.to_string(),
+    }
+}
 
 /// The default ref a run's item is cut from when `rigger run` is not given `--base`, and ONLY
 /// when the item does not exist yet - once the item exists it is reused as the run's anchor and
@@ -3728,14 +3739,14 @@ fn parse_watch_args(args: &[String]) -> Result<WatchArgs, Box<dyn std::error::Er
 ///
 /// `loc`/`selection` are INJECTED rather than read ambiently in here (mirrors
 /// [`refuse_derived_reset_if_live`]'s same shape): the composition root
-/// (`cmd_watch`) resolves them via [`require_store_dir`], so this function - and the
+/// (`cmd_watch`) resolves them via [`store_to_report`], so this function - and the
 /// test that seeds a [`StoreLocation`] pointing at a tempdir - never depends on the
-/// process's actual cwd. `ci` is the run tip's CI reading ([`run_tip_ci`]), injected the same
-/// way so a test never reaches the network.
+/// process's actual cwd. `ci` reads the run tip's CI ([`run_tip_ci`]) and is injected the same
+/// way, so a test never reaches the network; [`watch_poll_over`] says what it is handed and when.
 fn watch_poll(
     loc: &StoreLocation,
     selection: &StoreSelection,
-    ci: watch::CiProbe,
+    ci: impl FnOnce(&[Event]) -> watch::CiProbe,
 ) -> Result<Vec<watch::Anomaly>, Box<dyn std::error::Error>> {
     over_the_run_store_at(loc, selection, |run_store| {
         watch_poll_over(loc, run_store, ci)
@@ -3847,10 +3858,12 @@ fn ci_probe_from_check_runs(sha: &str, body: &str) -> watch::CiProbe {
 /// question ([`rigger::questions::waiting`]).
 /// Its one take of the step lock reads the driver's record left in the lock and stats the
 /// relaunched driver's output file ([`relaunch::relaunched_driver_output`]) before it drops.
+/// `ci` is called once, with the current run's slice, outside that take: it may reach the network,
+/// and a held step lock refuses a starting driver.
 fn watch_poll_over(
     loc: &StoreLocation,
     run_store: &dyn EventStore,
-    ci: watch::CiProbe,
+    ci: impl FnOnce(&[Event]) -> watch::CiProbe,
 ) -> Result<Vec<watch::Anomaly>, Box<dyn std::error::Error>> {
     let now = std::time::SystemTime::now();
 
@@ -4061,7 +4074,7 @@ fn watch_poll_over(
         run_started_at,
         dash_breadcrumb_written_at,
         dash_attempted_this_run,
-        ci,
+        ci: ci(&run_events),
         obligations: &obligations,
         obligation_age_bound,
         questions: &questions,
@@ -4428,7 +4441,7 @@ fn reclaim_orphan_scratch(
 /// 1. Whether the item exists cannot be read: kept.
 /// 2. The item exists: a failed read of whether it holds `tip` keeps the branch, and an item
 ///    holding `tip` deletes it, under any spec.
-/// 3. The item is the current run's ([`conductor::current_run_spec`]) and lacks `tip`: kept,
+/// 3. The item is the current run's ([`conductor::current_run_item`]) and lacks `tip`: kept,
 ///    whatever that item's last run reads.
 /// 4. Any other item is judged over `history`, every run's events but perception with the
 ///    episodes `rigger reset --runs` moved beside the log merged back, which the sweep reads only
@@ -4497,7 +4510,7 @@ fn reap_dead_run_branch(
             "earlier",
             format!(", whose tip {tip} its item {item} holds"),
         )
-    } else if item == ledger::item_branch(&conductor::current_run_spec(events)) {
+    } else if item == conductor::current_run_item(events) {
         return kept(format!(
             "its item {item} is this run's and lacks its tip {tip}"
         ));
@@ -13945,7 +13958,7 @@ mod tests {
                 .set_modified(std::time::SystemTime::now() - marker_age)
                 .unwrap();
             let anomalies =
-                watch_poll(&loc, &StoreSelection::Sqlite, watch::CiProbe::NoRunTip).unwrap();
+                watch_poll(&loc, &StoreSelection::Sqlite, |_| watch::CiProbe::NoRunTip).unwrap();
             let signals: Vec<watch::Signal> = anomalies.iter().map(|a| a.signal).collect();
             assert_eq!(signals, expected, "at {marker_age:?}: {anomalies:?}");
         }
@@ -14077,6 +14090,8 @@ mod tests {
     /// branch has no tip to read CI for, and a tip whose CI `gh` cannot read (here the checkout
     /// has no GitHub remote at all) reads as unknown with a reason - never as pending or green.
     /// `item-x` is read after `rigger-run` exists, so a reading of the run branch by name fails.
+    /// In a repository holding the current run's item and no `rigger-run`, the branch
+    /// [`run_branch_at`] answers is read, where [`RUN_BRANCH`] has no tip.
     #[test]
     fn the_run_tip_ci_needs_a_run_branch_and_reads_unknown_when_gh_cannot_read_it() {
         let dir = crate::test_support::temp_git_project_with_commit();
@@ -14093,11 +14108,123 @@ mod tests {
                 "{run_branch}: a CI gh cannot read is unknown, with its reason"
             );
         }
+
+        let dir = crate::test_support::temp_git_project_with_commit();
+        let repo = dir.path().to_str().unwrap();
+        crate::test_support::git_ok(dir.path(), &["branch", "rigger/item/x"]);
+        let events = [crate::test_support::run_started_with_spec("specs/x.md")];
+        let ci = run_tip_ci(repo, &run_branch_at(Some(repo), &events));
+        assert!(
+            matches!(&ci, watch::CiProbe::Unknown(reason) if !reason.is_empty()),
+            "the item's tip is read: {ci:?}"
+        );
+        assert_eq!(run_tip_ci(repo, RUN_BRANCH), watch::CiProbe::NoRunTip);
+    }
+
+    /// The branch a reporting surface names, over a store whose last `RunStarted` names a spec:
+    /// the run's item where the repository holds it, else [`RUN_BRANCH`].
+    #[test]
+    fn a_reporting_surface_names_the_runs_item_only_where_the_repository_holds_it() {
+        use crate::test_support::{git_ok, physical, run_started, run_started_with_spec};
+
+        enum Dir {
+            /// No path at all.
+            Absent,
+            /// A plain directory inside a repository holding `rigger/item/x`, which
+            /// `GIT_CEILING_DIRECTORIES` keeps git from reaching: it holds no repository.
+            NoRepository,
+            /// A repository with no commit.
+            Unborn,
+            /// A repository with a commit and these branches.
+            Holding(&'static [&'static str]),
+        }
+        let named = || run_started_with_spec("specs/x.md");
+        let cases = [
+            (
+                "the item is held, beside the shared branch",
+                named(),
+                Dir::Holding(&["rigger-run", "rigger/item/x"]),
+                "rigger/item/x",
+            ),
+            (
+                "the shared branch alone",
+                named(),
+                Dir::Holding(&["rigger-run"]),
+                "rigger-run",
+            ),
+            (
+                "a repository with no commits",
+                named(),
+                Dir::Unborn,
+                "rigger-run",
+            ),
+            ("no repository", named(), Dir::NoRepository, "rigger-run"),
+            ("no path", named(), Dir::Absent, "rigger-run"),
+            (
+                "a run with no spec",
+                run_started("r", &[]),
+                Dir::Holding(&["rigger/item/-no-spec"]),
+                "rigger/item/-no-spec",
+            ),
+        ];
+        for (case, last_start, dir, expected) in cases {
+            let store = Store::open(":memory:").unwrap();
+            let starts = [run_started_with_spec("specs/earlier.md"), last_start];
+            store
+                .append(conductor::STREAM, ExpectedRevision::Any, &starts)
+                .unwrap();
+            let events = store
+                .read_stream(conductor::STREAM, 0, Direction::Forward)
+                .unwrap();
+
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path();
+            let holding = |branches: &[&str]| {
+                crate::test_support::init_repo(root);
+                for branch in branches {
+                    git_ok(root, &["branch", branch]);
+                }
+            };
+            let mut ceiling = None;
+            let repo = match dir {
+                Dir::Absent => None,
+                Dir::Unborn => {
+                    git_init_quiet(root);
+                    Some(root.to_path_buf())
+                }
+                Dir::Holding(branches) => {
+                    holding(branches);
+                    Some(root.to_path_buf())
+                }
+                Dir::NoRepository => {
+                    holding(&["rigger/item/x"]);
+                    let plain = root.join("plain");
+                    std::fs::create_dir(&plain).unwrap();
+                    ceiling = Some(PathBuf::from(physical(root)));
+                    Some(plain)
+                }
+            };
+            // Added to what is already there, so no sibling test's walk goes further, and put
+            // back before the assertion.
+            let before = std::env::var_os("GIT_CEILING_DIRECTORIES");
+            if let Some(ceiling) = ceiling {
+                let entries = before.iter().flat_map(std::env::split_paths);
+                let fenced = std::env::join_paths(entries.chain([ceiling])).unwrap();
+                std::env::set_var("GIT_CEILING_DIRECTORIES", fenced);
+            }
+            let got = run_branch_at(repo.as_deref().and_then(Path::to_str), &events);
+            match &before {
+                Some(before) => std::env::set_var("GIT_CEILING_DIRECTORIES", before),
+                None => std::env::remove_var("GIT_CEILING_DIRECTORIES"),
+            }
+            assert_eq!(got, expected, "{case}");
+        }
     }
 
     /// `rigger watch`: one poll over the same log reads the run once from its boundary with the
     /// carried-over knowledge by type - no whole-log read for store integrity or anything else -
-    /// and a healthy run reports nothing.
+    /// and a healthy run reports nothing. `ci` is asked once, with the current run's events and
+    /// none of the carried-over ones.
     #[test]
     fn a_watch_poll_reads_the_run_from_its_boundary_and_nothing_else() {
         use crate::test_support::{seed_one_shot_fixture, ReadCountingStore};
@@ -14106,7 +14233,17 @@ mod tests {
         let inner = Store::open(":memory:").unwrap();
         let fixture = seed_one_shot_fixture(&inner, conductor::STREAM, &[]);
         let store = ReadCountingStore::new(&inner);
-        let anomalies = watch_poll_over(&loc, &store, watch::CiProbe::NoRunTip).unwrap();
+        let mut ci_calls = Vec::new();
+        let anomalies = watch_poll_over(&loc, &store, |events| {
+            ci_calls.push(events.to_vec());
+            watch::CiProbe::NoRunTip
+        })
+        .unwrap();
+        let current_run = inner
+            .read_stream(conductor::STREAM, fixture.boundary, Direction::Forward)
+            .unwrap();
+        assert_eq!(current_run.len(), fixture.run_events);
+        assert_eq!(ci_calls, [current_run]);
         assert_eq!(store.reads(), fixture.read(conductor::STREAM));
         assert_eq!(store.materialized(), fixture.cost());
         let signals: Vec<watch::Signal> = anomalies.iter().map(|a| a.signal).collect();
@@ -14303,7 +14440,7 @@ mod tests {
                 .unwrap();
         }
         let anomalies =
-            watch_poll(&loc, &StoreSelection::Sqlite, watch::CiProbe::NoRunTip).unwrap();
+            watch_poll(&loc, &StoreSelection::Sqlite, |_| watch::CiProbe::NoRunTip).unwrap();
         assert!(
             anomalies.is_empty(),
             "a clean store must report no anomalies: {anomalies:?}"
@@ -14462,7 +14599,7 @@ mod tests {
         }
 
         let anomalies =
-            watch_poll(&loc, &StoreSelection::Sqlite, watch::CiProbe::NoRunTip).unwrap();
+            watch_poll(&loc, &StoreSelection::Sqlite, |_| watch::CiProbe::NoRunTip).unwrap();
         let signals: Vec<watch::Signal> = anomalies.iter().map(|a| a.signal).collect();
         assert_eq!(
             signals,
@@ -14545,7 +14682,7 @@ mod tests {
         .unwrap();
 
         let anomalies =
-            watch_poll(&loc, &StoreSelection::Sqlite, watch::CiProbe::NoRunTip).unwrap();
+            watch_poll(&loc, &StoreSelection::Sqlite, |_| watch::CiProbe::NoRunTip).unwrap();
         assert_eq!(anomalies.len(), 1, "got: {anomalies:?}");
         let a = &anomalies[0];
         assert_eq!(a.signal, watch::Signal::DashNotServing);
@@ -14589,7 +14726,7 @@ mod tests {
         .unwrap();
 
         let anomalies =
-            watch_poll(&loc, &StoreSelection::Sqlite, watch::CiProbe::NoRunTip).unwrap();
+            watch_poll(&loc, &StoreSelection::Sqlite, |_| watch::CiProbe::NoRunTip).unwrap();
         assert!(
             anomalies.is_empty(),
             "a marker naming a real serving dash must report no anomaly: {anomalies:?}"

@@ -141,7 +141,7 @@ where
             calls_provider,
             instances_provider,
             3,
-            "rigger-run",
+            |_, _| "rigger-run".to_string(),
             "origin/main",
         );
     });
@@ -157,6 +157,7 @@ fn serve_test_dash(store: FakeStore) -> std::net::SocketAddr {
                 store.progress.lock().unwrap().clone(),
                 store.liveness.lock().unwrap().clone(),
                 dash::Questions::none(),
+                None,
             ))
         },
     )
@@ -189,6 +190,7 @@ fn serve_multi_instance_dash(
                 store.progress.lock().unwrap().clone(),
                 store.liveness.lock().unwrap().clone(),
                 dash::Questions::none(),
+                None,
             ))
         },
     )
@@ -980,7 +982,7 @@ fn the_snapshot_carries_the_records_of_questions_from_before_the_run_in_the_feed
                 asked_before: asked_before.clone(),
                 ..dash::Questions::none()
             };
-            Ok((Vec::new(), Vec::new(), HashMap::new(), questions))
+            Ok((Vec::new(), Vec::new(), HashMap::new(), questions, None))
         });
         let (status, _, v) = get_json(addr, "/api/console/snapshot");
         assert_eq!((status, &v["asked_before"]), (200, &want), "{case}: {v}");
@@ -1091,6 +1093,7 @@ fn serve_test_dash_over_fixed_events(events: Vec<Event>) -> std::net::SocketAddr
                 Vec::new(),
                 HashMap::new(),
                 dash::Questions::none(),
+                None,
             ))
         },
     )

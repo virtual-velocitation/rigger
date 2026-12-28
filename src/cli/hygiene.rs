@@ -1116,8 +1116,8 @@ pub(crate) fn pruned_line(stats: &PruneStats) -> String {
 /// ([`LiveWriterFacts::driver_dead`]) and every spawn of the run has ended on a real result
 /// ([`rigger::liveness::unended_spawns`], the one authority the run teardown reads too), record
 /// the `UnitIntegrated` the conductor never minted for every unit whose branch work is landed on
-/// its run's item ([`ledger::item_branch`], read by [`rigger::worktree::landed_branch_tip`]); an
-/// item that does not exist has nothing landed on it. A run the operator finished by hand
+/// its run's item ([`conductor::current_run_item`], read by
+/// [`rigger::worktree::landed_branch_tip`]); an item that does not exist has nothing landed on it. A run the operator finished by hand
 /// otherwise stays "working" forever, because only the conductor mints that event and `rigger
 /// emit` refuses it. Appends only - no event is deleted or rewritten - and a live run is never
 /// touched. The reap [`reset_runs`] runs next re-reads the stream, so a unit this closes counts
@@ -1149,7 +1149,7 @@ fn close_landed_units(
     }
     let run = ledger::project(current)?;
     let repo = loc.repo_root();
-    let item = ledger::item_branch(&ledger::spec_stem(&run.spec_path));
+    let item = conductor::current_run_item(current);
     let item_ref = format!("refs/heads/{item}");
     let landed = landed_units(&run, |branch| {
         rigger::worktree::landed_branch_tip(&repo, branch, &item_ref)
@@ -2637,8 +2637,8 @@ mod tests {
     #[test]
     fn reap_items_deletes_a_landed_item_with_its_tree_and_keeps_every_other_saying_why() {
         use crate::test_support::{
-            git_answer, git_ok, item_deleted_line, item_kept_line, item_run, sleeper_in,
-            unnamed_dir_removed_line, wait_until, OwnedChild,
+            git_answer, git_ok, item_deleted_line, item_kept_line, item_run,
+            unnamed_dir_removed_line, waiting_shell, OwnedChild,
         };
         #[derive(Clone, Copy, PartialEq)]
         enum Case {
@@ -2726,12 +2726,11 @@ mod tests {
             match case {
                 Case::TreeDirty => std::fs::write(format!("{tree}/wip.txt"), "wip\n").unwrap(),
                 Case::TreeHeld => {
-                    let held = OwnedChild::new(sleeper_in(Path::new(&tree)));
-                    let id = held.id();
+                    // Its exec is done once it is returned, so its command reads the same from
+                    // here on.
+                    let held = OwnedChild::new(waiting_shell("true", Path::new(&tree)));
                     assert!(
-                        wait_until(
-                            || rigger::holders::processes_holding(Path::new(&tree)).contains(&id)
-                        ),
+                        rigger::holders::processes_holding(Path::new(&tree)).contains(&held.id()),
                         "{row}: the child holds the tree"
                     );
                     child = Some(held);

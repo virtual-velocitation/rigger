@@ -32,6 +32,7 @@ use crate::test_support::run_at;
 use crate::test_support::run_at_map;
 use crate::test_support::run_git;
 use crate::test_support::run_isolated;
+use crate::test_support::run_started_with_spec;
 use crate::test_support::strand_worktree_at;
 use crate::test_support::temp_git_project_with_commit;
 use crate::test_support::test_spawn_host;
@@ -613,18 +614,6 @@ fn prior_criterion_unit_ignores_a_different_criterion_and_an_empty_one() {
     ];
     assert_eq!(prior_criterion_unit(&events, "c1-aaa", "new-slug"), None);
     assert_eq!(prior_criterion_unit(&events, "", "new-slug"), None);
-}
-
-/// A minimal `RunStarted` event carrying only the one field
-/// [`prior_criterion_unit`]'s spec-scoping needs (spec 88 round 3) - mirroring
-/// [`started_with_criterion`]'s own minimal-shape convention rather than routing
-/// through [`crate::run::RunStarted::to_event`] (which also stamps metadata this
-/// unit test has no need of).
-fn run_started_with_spec(spec: &str) -> Event {
-    Event::new(
-        crate::run::TYPE_RUN_STARTED,
-        serde_json::to_vec(&json!({"run": "r", "spec": spec})).unwrap(),
-    )
 }
 
 /// A compensation revert's `UnitFailed` (spec 12, unit 4): the exact shape

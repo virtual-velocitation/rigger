@@ -1351,6 +1351,7 @@ fn the_served_graph_route_reads_the_lazy_provider_only_and_never_on_the_state_po
                 Vec::new(),
                 HashMap::new(),
                 dash::Questions::none(),
+                None,
             ))
         };
         let polled_graph = build("polled-neighbor");
@@ -1389,7 +1390,7 @@ fn the_served_graph_route_reads_the_lazy_provider_only_and_never_on_the_state_po
                 calls_provider,
                 instances_provider,
                 3,
-                "rigger-run",
+                |_, _| "rigger-run".to_string(),
                 "origin/main",
             );
         });

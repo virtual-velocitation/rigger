@@ -3,11 +3,11 @@
 //! socket, from the SAME authority (`ledger::RunState::release_ready`) `rigger status`
 //! prints, present ONLY on a done run and OMITTED entirely otherwise.
 //!
-//! This runs OUTSIDE the crate over the library's public `serve` entrypoint, so it guards
+//! This runs OUTSIDE the crate over the library's public `serve_on` entrypoint, so it guards
 //! the boundary the inside-out `dash.rs` unit test is structurally blind to. That unit test
 //! drives `build_state` / `state_json` IN-PROCESS and greps the emitted JSON string; it
-//! never crosses the `serve` -> `handle_conn` -> `route` -> `build_state` socket path that
-//! threads the newly-added `run_branch`/`base` parameters, and it never proves the
+//! never crosses the `serve_on` -> `handle_conn` -> `build_state` socket path that reads the
+//! run branch and carries it beside the base, and it never proves the
 //! `#[serde(skip_serializing_if = "Option::is_none")]` omission survives the wire. This file
 //! adds exactly that layer, over the same public surface on BOTH the default and the
 //! `--no-default-features` lane (none of it is feature-gated).
@@ -28,6 +28,9 @@
 //!
 //! Spec 201's open questions are read off the same banner, as `render()` prints them; that the
 //! state names them is `tests/cli.rs`'s, over the built binary.
+//!
+//! Spec 168's run branch is read for `/api/state` alone, once a request, at the root and over the
+//! run events its provider answered; that the binary reads it as the run's item is `tests/cli.rs`'s.
 
 use crate::common;
 use crate::vm_harness::{vm_harness, DomShim, Fetch, Fields};
@@ -36,9 +39,10 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 
 use common::fixtures::tool_available;
-use common::served::{connect_with_retry, node_harness_claims, page_script};
+use common::served::{body_of, connect_with_retry, node_harness_claims, page_script};
 use rigger::contextgraph::Graph;
 use rigger::dash::{self, DashInputs};
 use rigger::eventstore::Event;
@@ -59,8 +63,8 @@ fn positioned(pairs: &[(&str, &str)]) -> Vec<Event> {
         .collect()
 }
 
-/// Serve the seeded run over a real loopback socket, drive one `GET /api/state`, and return
-/// the parsed JSON body - the exact path the operator's browser hits.
+/// Serve the seeded run over a real loopback socket, its run branch `rigger-run`, drive one
+/// `GET /api/state`, and return the parsed JSON body - the exact path the operator's browser hits.
 fn served_state(events: Vec<Event>) -> Value {
     let provider = move |_instance: Option<&str>| -> Result<DashInputs, String> {
         Ok((
@@ -68,8 +72,20 @@ fn served_state(events: Vec<Event>) -> Value {
             Vec::new(),
             HashMap::new(),
             dash::Questions::none(),
+            None,
         ))
     };
+    let body = served_body("/api/state", provider, |_, _| "rigger-run".to_string());
+    serde_json::from_str(&body).expect("the /api/state body parses as JSON")
+}
+
+/// The body `GET target` is answered with, `200`, over a real loopback socket by a dash reading its
+/// run inputs from `provider` and its run branch from `run_branch`.
+fn served_body<F, B>(target: &str, provider: F, run_branch: B) -> String
+where
+    F: Fn(Option<&str>) -> Result<DashInputs, String> + Send + Sync + 'static,
+    B: Fn(Option<&str>, &[Event]) -> String + Send + 'static,
+{
     // A free loopback port this harness OWNS from `bind` through `serve_on`: the listener is handed
     // to the server, never dropped and re-bound. Releasing it first would leave the port free for
     // the whole handoff window, so a sibling test's `bind(0)` in this same binary could be handed
@@ -77,8 +93,8 @@ fn served_state(events: Vec<Event>) -> Value {
     // reads the OTHER test's fixture - a content failure no connect-error retry can see.
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let addr = listener.local_addr().unwrap();
-    // The lazy `/api/graph` provider (spec 45, criterion 1): this test drives the state poll, which
-    // never consults it, so an empty graph provider satisfies `serve`'s `Fn() -> Graph` bound.
+    // The lazy `/api/graph` provider (spec 45, criterion 1): no test here reads what it draws, so an
+    // empty graph serves.
     let graph_provider =
         |_instance: Option<&str>, _tests: rigger::code_view::Tests, _: f64| Graph::default();
     let calls_provider =
@@ -90,7 +106,7 @@ fn served_state(events: Vec<Event>) -> Value {
          _tests: rigger::code_view::Tests| { rigger::contextgraph::CallGraph::default() };
     let instances_provider = Vec::new;
     // A detached server thread: `serve_on` loops until the process ends; we drive one request.
-    // `run_branch`/`base` are the same values `cmd_dash` threads from `resolve_run_base`.
+    // `base` is the one `cmd_dash` threads from `resolve_run_base` with nothing configured.
     std::thread::spawn(move || {
         let _ = dash::serve_on(
             listener,
@@ -101,23 +117,22 @@ fn served_state(events: Vec<Event>) -> Value {
             calls_provider,
             instances_provider,
             3,
-            "rigger-run",
+            run_branch,
             "origin/main",
         );
     });
 
     let mut client = connect_with_retry(addr);
     client
-        .write_all(b"GET /api/state HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .write_all(format!("GET {target} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes())
         .unwrap();
     let mut resp = String::new();
     client.read_to_string(&mut resp).unwrap();
     assert!(
         resp.starts_with("HTTP/1.1 200 OK"),
-        "the state endpoint returns 200:\n{resp}"
+        "GET {target} returns 200:\n{resp}"
     );
-    let body = resp.split("\r\n\r\n").nth(1).expect("a response body");
-    serde_json::from_str(body).expect("the /api/state body parses as JSON")
+    body_of(&resp).to_string()
 }
 
 /// Spec 38, criterion 3: the ready-to-release handoff crosses the real `/api/state` socket
@@ -155,6 +170,76 @@ fn release_ready_crosses_the_api_state_socket_on_a_done_run() {
         rr["pr_command"],
         format!("git push origin rigger-run:{head}\ngh pr create --base main --head {head}")
     );
+}
+
+/// THE DASHBOARD NAMES THE ITEM (spec 168): `/api/state` reads the run branch once, at the root and
+/// over the run events its provider answered for the instance the request selects, and names the
+/// answer in the handoff; no other route reads it.
+#[test]
+fn the_state_alone_reads_the_run_branch_once_at_the_root_its_provider_answered() {
+    let done = |run: &str| {
+        let started = format!(r#"{{"run":"{run}","spec":"specs/x.md"}}"#);
+        positioned(&[
+            ("RunStarted", &started),
+            ("UnitStarted", r#"{"id":"u1"}"#),
+            ("UnitIntegrated", r#"{"id":"u1","commit":"abc"}"#),
+        ])
+    };
+    let (own, attached) = (done("own"), done("attached"));
+    // (the request, the root and the run the branch is read at with that run's id, None when it is
+    // not read)
+    let rows = [
+        ("/api/state", Some(("/r", &own, "own"))),
+        ("/api/state?instance=a", Some(("/a", &attached, "attached"))),
+        ("/api/console/snapshot", None),
+        ("/api/events", None),
+        ("/api/instances", None),
+        ("/api/graph", None),
+        ("/api/graph?seed=u1", None),
+        ("/", None),
+    ];
+    for (target, read) in rows {
+        let (own, attached) = (own.clone(), attached.clone());
+        let provider = move |instance: Option<&str>| -> Result<DashInputs, String> {
+            let (events, root) = match instance {
+                None => (&own, "/r"),
+                Some("a") => (&attached, "/a"),
+                Some(other) => return Err(format!("no instance {other}")),
+            };
+            Ok((
+                events.clone(),
+                Vec::new(),
+                HashMap::new(),
+                dash::Questions::none(),
+                Some(root.to_string()),
+            ))
+        };
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&calls);
+        let body = served_body(target, provider, move |root, events| {
+            let call = (root.map(str::to_string), events.to_vec());
+            recorded.lock().unwrap().push(call);
+            "rigger/item/x".to_string()
+        });
+
+        let expected: Vec<_> = (read.iter())
+            .map(|(root, events, _)| (Some(root.to_string()), events.to_vec()))
+            .collect();
+        assert_eq!(*calls.lock().unwrap(), expected, "{target}: the reads");
+        if let Some((_, _, run)) = read {
+            let state: Value = serde_json::from_str(&body).unwrap();
+            let ready = &state["release_ready"];
+            let pushed = format!(
+                "git push origin rigger/item/x:pr/x-{run}\n\
+                 gh pr create --base main --head pr/x-{run}"
+            );
+            assert_eq!(
+                (&ready["run_branch"], &ready["pr_command"]),
+                (&Value::from("rigger/item/x"), &Value::from(pushed)),
+                "{target}: the handoff"
+            );
+        }
+    }
 }
 
 /// The `Option::is_none` skip contract survives the socket: an unfinished run ships NO

@@ -181,6 +181,7 @@ fn run_tree_spine_crosses_the_http_state_boundary() {
             progress.clone(),
             liveness.clone(),
             dash::Questions::none(),
+            None,
         ))
     };
 
@@ -219,7 +220,7 @@ fn run_tree_spine_crosses_the_http_state_boundary() {
             calls_provider,
             instances_provider,
             3,
-            "rigger-run",
+            |_, _| "rigger-run".to_string(),
             "origin/main",
         );
     });

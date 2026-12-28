@@ -33142,7 +33142,13 @@ stages:
     let short = &run_id[..run_id.len().min(12)];
     let head = format!("pr/u82c1-wiring-check-{short}");
     assert!(
-        out.contains(&format!("git push origin rigger-run:{head}")),
+        out.contains(r#"release-ready: run branch "rigger/item/u82c1-wiring-check""#),
+        "the release-ready line names this run's item; got:\n{out}"
+    );
+    assert!(
+        out.contains(&format!(
+            "git push origin rigger/item/u82c1-wiring-check:{head}"
+        )),
         "the real spec argument's stem (u82c1-wiring-check) and this run's OWN minted id \
          must both reach the printed PR head; got:\n{out}"
     );
@@ -33625,20 +33631,23 @@ fn served_own_and_attached<const N: usize>(
 }
 
 /// How a done run of one unit, its base `main` and no question open about its spec, is offered for a
-/// pull request from `head`: the lines `rigger status` ends with, and what the dash's state holds.
-fn offered_to_main(head: &str) -> ([String; 4], serde_json::Value) {
-    let push = format!("git push origin rigger-run:{head}");
+/// pull request of `branch` from `head`: the lines `rigger status` ends with, and what the dash's
+/// state holds.
+fn offered_to_main(branch: &str, head: &str) -> ([String; 4], serde_json::Value) {
+    let push = format!("git push origin {branch}:{head}");
     let create = format!("gh pr create --base main --head {head}");
     let state = serde_json::json!({
-        "run_branch": "rigger-run",
+        "run_branch": branch,
         "base": "main",
         "integrated_units": 1,
         "pr_command": format!("{push}\n{create}"),
         "open_questions": [],
     });
-    let ready = "release-ready: run branch \"rigger-run\" is ready to open a PR to \"main\" (1 unit integrated)";
+    let ready = format!(
+        "release-ready: run branch {branch:?} is ready to open a PR to \"main\" (1 unit integrated)"
+    );
     let lines = [
-        ready.to_string(),
+        ready,
         format!("  {push}"),
         format!("  {create}"),
         "  open questions about its spec: none".to_string(),
@@ -33650,9 +33659,9 @@ fn offered_to_main(head: &str) -> ([String; 4], serde_json::Value) {
 /// binary: `rigger status`, the page `rigger dash --export` writes, and the state a serving dash
 /// answers for its own project and for another attached as an instance, each judged in its own
 /// repository. Given a finished run, each offers it while its item is not merged into its base,
-/// the item deleted or holding no commit of its own included, and none does once the item is
-/// merged: by a merge commit, a fast-forward or a squash, whatever the base did to the merged lines
-/// since, and with the item deleted since.
+/// an item holding no commit of its own included, and a deleted one, for which `rigger-run` is
+/// named; and none does once the item is merged: by a merge commit, a fast-forward or a squash,
+/// whatever the base did to the merged lines since, and with the item deleted since.
 #[test]
 fn a_run_whose_item_is_merged_is_offered_for_a_pull_request_nowhere() {
     use common::fixtures::{git_ok_with_identity, landed_run};
@@ -33664,37 +33673,42 @@ fn a_run_whose_item_is_merged_is_offered_for_a_pull_request_nowhere() {
     const REWRITE: &[&str] = &["checkout", "-q", "later", "--", "work.txt"];
     const DELETE: &[&str] = &["branch", "-q", "-D", ITEM];
     // (the case, whether the run committed anything to its item, what git then did with the base
-    // checked out, whether the run is offered)
-    type Case<'a> = (&'a str, bool, &'a [&'a [&'a str]], bool);
+    // checked out, the branch the run is offered from, or `None` where it is not offered)
+    type Case<'a> = (&'a str, bool, &'a [&'a [&'a str]], Option<&'a str>);
     let cases: [Case; 9] = [
-        ("not merged", true, &[MOVED], true),
-        ("merged by a merge commit", true, &[MOVED, MERGE], false),
-        ("not merged and deleted", true, &[MOVED, DELETE], true),
+        ("not merged", true, &[MOVED], Some(ITEM)),
+        ("merged by a merge commit", true, &[MOVED, MERGE], None),
+        (
+            "not merged and deleted",
+            true,
+            &[MOVED, DELETE],
+            Some("rigger-run"),
+        ),
         (
             "fast-forwarded to",
             true,
             &[&["merge", "-q", "--ff-only", ITEM], MOVED],
-            false,
+            None,
         ),
-        ("no commit of its own", false, &[MOVED], true),
-        ("squashed", true, &[MOVED, SQUASH, COMMIT], false),
+        ("no commit of its own", false, &[MOVED], Some(ITEM)),
+        ("squashed", true, &[MOVED, SQUASH, COMMIT], None),
         (
             "squashed and rewritten since",
             true,
             &[MOVED, SQUASH, COMMIT, REWRITE, COMMIT],
-            false,
+            None,
         ),
         (
             "squashed, rewritten and deleted since",
             true,
             &[MOVED, SQUASH, COMMIT, REWRITE, COMMIT, DELETE],
-            false,
+            None,
         ),
         (
             "merged by a merge commit and deleted since",
             true,
             &[MOVED, MERGE, DELETE],
-            false,
+            None,
         ),
     ];
     let projects = cases.map(|(_, commits, since, _)| {
@@ -33732,7 +33746,7 @@ fn a_run_whose_item_is_merged_is_offered_for_a_pull_request_nowhere() {
         dir
     });
 
-    let (lines, state) = offered_to_main("pr/x-r1");
+    let offered_from = |branch: Option<&str>| branch.map(|b| offered_to_main(b, "pr/x-r1"));
     let offer = |state: &serde_json::Value| state.get("release_ready").cloned();
     for (at, (case, _, _, offered)) in cases.iter().enumerate() {
         let root = projects[at].path();
@@ -33740,15 +33754,15 @@ fn a_run_whose_item_is_merged_is_offered_for_a_pull_request_nowhere() {
         let printed: Vec<&str> = (status.lines())
             .skip_while(|line| !line.starts_with("release-ready:"))
             .collect();
-        let expected: &[String] = if *offered { &lines } else { &[] };
-        assert_eq!(printed, expected, "{case}: {status}");
+        let lines = offered_from(*offered).map_or(Vec::new(), |(lines, _)| lines.to_vec());
+        assert_eq!(printed, lines, "{case}: {status}");
 
         // The next case's project is the attached one, so each case is also judged attached, by a
         // dash whose own project is another.
         let next = (at + 1) % cases.len();
         let [[own, attached]] =
             served_own_and_attached(root, projects[next].path(), ["/api/state"]);
-        let expected = |offered: bool| offered.then(|| state.clone());
+        let expected = |offered: Option<&str>| offered_from(offered).map(|(_, state)| state);
         assert_eq!(
             [
                 offer(&common::cli::exported_state(root)),
@@ -33847,7 +33861,8 @@ fn each_run_merged_at_its_remote_is_offered_until_fetched_by_status_and_a_dash_a
                 "work.rs",
             ]);
             assert_eq!(held.lines().collect::<Vec<_>>(), holds, "{case}: its item");
-            let (lines, state) = offered_to_main(&format!("pr/foo-{}", &desk.run()[..12]));
+            let (lines, state) =
+                offered_to_main(FOO_ITEM, &format!("pr/foo-{}", &desk.run()[..12]));
             let offered = (lines.to_vec(), Some(state));
             assert_eq!(said(), offered, "{case}: not merged");
 
@@ -33864,6 +33879,55 @@ fn each_run_merged_at_its_remote_is_offered_until_fetched_by_status_and_a_dash_a
             assert_eq!(said(), (Vec::new(), None), "{case}: merged and fetched");
         }
     }
+}
+
+/// THE DASHBOARD NAMES THE ITEM (spec 168): given two projects whose runs on one spec are done, one
+/// holding that run's item and one not, when a `rigger dash` started in the one without it serves
+/// both, then its own state names `rigger-run` and the attached instance's names the item; and the
+/// page `rigger dash --export` writes in the instance's root names the item too.
+#[test]
+fn the_dashboard_names_a_runs_item_where_the_project_it_reads_holds_it() {
+    use serde_json::json;
+    let done = || {
+        let dir = temp_git_project_with_commit();
+        common::cli::start_run(dir.path(), "r1", "specs/x.md");
+        seed_run_events(
+            dir.path(),
+            &[
+                ("UnitStarted", r#"{"id":"u1","agent":"worker"}"#),
+                ("UnitIntegrated", r#"{"id":"u1","commit":"abc"}"#),
+            ],
+        );
+        dir
+    };
+    let (own, instance) = (done(), done());
+    git_ok(instance.path(), &["branch", "rigger/item/x"]);
+
+    let [[served, attached]] = served_own_and_attached(own.path(), instance.path(), ["/api/state"]);
+    let exported = common::cli::exported_state(instance.path());
+
+    let named = |state: serde_json::Value| {
+        let ready = &state["release_ready"];
+        json!([ready["run_branch"], ready["pr_command"]])
+    };
+    let naming = |branch: &str| {
+        json!([
+            branch,
+            format!("git push origin {branch}:pr/x-r1\ngh pr create --base main --head pr/x-r1")
+        ])
+    };
+    assert_eq!(
+        [
+            ("the dash's own project", named(served)),
+            ("the attached instance", named(attached)),
+            ("the instance's exported page", named(exported)),
+        ],
+        [
+            ("the dash's own project", naming("rigger-run")),
+            ("the attached instance", naming("rigger/item/x")),
+            ("the instance's exported page", naming("rigger/item/x")),
+        ]
+    );
 }
 
 /// What a run snapshot says of its pieces: each one's waiting line, the blocker lines, and each one's

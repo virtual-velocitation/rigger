@@ -1543,6 +1543,15 @@ pub fn run_started(run: &str, criteria: &[&str]) -> Event {
     .with_meta("run_id", run)
 }
 
+/// A `RunStarted` carrying only its run id and the spec it names: what a reader of the current
+/// run's spec reads, with no criteria and no metadata.
+pub fn run_started_with_spec(spec: &str) -> Event {
+    Event::new(
+        "RunStarted",
+        serde_json::to_vec(&serde_json::json!({"run": "r", "spec": spec})).unwrap(),
+    )
+}
+
 /// THE ONE BUILDER of a ledger entry for the tests that include this file: the entry of
 /// `<prefix>/<file>` at `generation`, its batch of `n` events extracted from `blob` under the
 /// walk's flag `excluded`, as the entry's one constructor builds its event.

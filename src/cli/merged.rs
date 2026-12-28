@@ -27,7 +27,7 @@ impl ItemAt {
         base: &str,
     ) -> Result<Option<ItemAt>, rigger::worktree::Error> {
         let commit = |rev: &str| rigger::worktree::ref_commit(repo, rev);
-        let item = ledger::item_branch(&conductor::current_run_spec(run));
+        let item = conductor::current_run_item(run);
         if ledger::names_an_item(base) {
             return Ok(None);
         }
