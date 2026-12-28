@@ -4745,10 +4745,13 @@ pub fn in_history(dir: &str, ancestor: &str, descendant: &str) -> Result<bool, E
 /// base commit rewrote or undid is not on it. Any other answer of git (an object the repository
 /// lacks, unrelated histories, a git too old for `--write-tree`) is an error in git's words.
 pub fn on_the_base(dir: &str, tip: &str, base: &str) -> Result<bool, Error> {
-    if in_history(dir, tip, base)? {
-        return Ok(true);
-    }
-    let args = ["merge-tree", "--write-tree", base, tip];
+    Ok(in_history(dir, tip, base)? || adds_nothing(dir, &[], tip, base)?)
+}
+
+/// Whether `git merge-tree --write-tree <over> <base> <tip>` merges cleanly to `base`'s own tree,
+/// `over` naming the merge base to take in place of git's own, or nothing.
+fn adds_nothing(dir: &str, over: &[&str], tip: &str, base: &str) -> Result<bool, Error> {
+    let args = [&["merge-tree", "--write-tree"], over, &[base, tip]].concat();
     let merged = match finish_git_query(start_git(dir, &args)) {
         Ok(Some(merged)) => merged,
         Ok(None) => return Ok(false),
@@ -4759,41 +4762,76 @@ pub fn on_the_base(dir: &str, tip: &str, base: &str) -> Result<bool, Error> {
 }
 
 /// Whether the work an item holds at commit `tip`, whose run started with it at commit `start`, was
-/// ever on `base` in the repository at `dir`, whatever `base` did to it since. When `base`'s history
-/// holds `tip` ([`in_history`]: a merge commit, a fast-forward landing), it was when `tip` is not
-/// `start`: an item at its start holds no commit of its run's to have landed. Otherwise it was when
-/// it was on `base` ([`on_the_base`]) at a first-parent commit made since the item left it (the
-/// merge base of `start` and `base`) - a squash landing, later rewritten or undone included - or is
-/// on it now. Only the commits that touch a path the item changed, by which `base` had changed every
-/// such path, are asked, since a base holding the work has; that keeps the walk off the merges it
-/// need not try. An item that changed no path landed nothing. Any read git cannot answer is an
-/// error in git's words. A squash that also changed the item's own lines on its way in (a fix made
-/// on the pull request alone) is not seen.
+/// ever on `base` in the repository at `dir`, whatever `base` did to it since.
+///
+/// When `base`'s history holds `tip` ([`in_history`]: a merge commit, a fast-forward landing), it
+/// was when `tip` is not `start`: an item at its start holds no commit of its run's to have landed.
+/// Otherwise it was when it was on `base` ([`on_the_base`]) at a first-parent commit made since the
+/// item last took `base` in (their merge base, the fork) - a squash landing, later rewritten or
+/// undone included - or is on it now. An item that changed no path landed nothing.
+///
+/// Where the fork lacks what the item held at `start`, earlier work of the item's may have landed
+/// alone since, and a run that only undoes part of it leaves an item that is on `base` all the same.
+/// There the run's own change, `start` to `tip`, must have been on `base` too, merged over `start`;
+/// and an item the undoing left with no change from the fork, which is on every base, landed only
+/// after `base` took the work it undid.
+///
+/// Only commits that touch a path of that work are asked, and only once `base` had changed every
+/// path of it, since a base holding the work has; that keeps the walk off the merges it need not
+/// try. Any read git cannot answer is an error in git's words. A squash that also changed, on its
+/// way in, the item's own lines or a file the item added (a fix made on the pull request alone) is
+/// not seen.
 pub fn landed_since(dir: &str, start: &str, tip: &str, base: &str) -> Result<bool, Error> {
     if in_history(dir, tip, base)? {
         return Ok(tip != start);
     }
-    let left = git(dir, &["merge-base", start, base])?;
-    let left = left.trim();
-    let changed_by = |commit: &str| -> Result<std::collections::HashSet<String>, Error> {
+    let merge_base = |commit: &str| -> Result<String, Error> {
+        Ok(git(dir, &["merge-base", commit, base])?.trim().to_string())
+    };
+    let changed = |from: &str, to: &str| -> Result<std::collections::HashSet<String>, Error> {
         let args = ["diff-tree", "-r", "--name-only", "--no-renames", "-z"];
-        let paths = nul_paths(&git(dir, &[&args[..], &[left, commit]].concat())?);
+        let paths = nul_paths(&git(dir, &[&args[..], &[from, to]].concat())?);
         Ok(paths.into_iter().collect())
     };
-    let work = changed_by(tip)?;
+    let fork = merge_base(tip)?;
+    let item = changed(&fork, tip)?;
+    let run = if on_the_base(dir, start, &fork)? {
+        if item.is_empty() {
+            // The fork holds all the item does: work it took back from `base`, if it ever had any.
+            return Ok(!changed(&merge_base(start)?, tip)?.is_empty());
+        }
+        Default::default()
+    } else {
+        changed(start, tip)?
+    };
+    let alone = !run.is_empty();
+    let (from, work) = if alone {
+        (start, &run)
+    } else {
+        (&*fork, &item)
+    };
     if work.is_empty() {
         return Ok(false);
     }
-    let paths: Vec<String> = work.iter().map(|path| top_pathspec(path)).collect();
-    let since = format!("{left}..{base}");
+    let over_start = format!("--merge-base={start}");
+    let landed = |commit: &str| -> Result<bool, Error> {
+        Ok(on_the_base(dir, tip, commit)?
+            && (!alone || adds_nothing(dir, &[&over_start], tip, commit)?))
+    };
+    let paths: Vec<String> = item.union(&run).map(|path| top_pathspec(path)).collect();
+    let since = format!("{fork}..{base}");
     let mut args = vec!["rev-list", "--first-parent", "--reverse", &since, "--"];
     args.extend(paths.iter().map(String::as_str));
+    // Whether an item with no change of its own still waits for the work it undid to land.
+    let mut waits = item.is_empty();
     for commit in git(dir, &args)?.lines() {
-        if work.is_subset(&changed_by(commit)?) && on_the_base(dir, tip, commit)? {
+        if waits {
+            waits = !on_the_base(dir, start, commit)?;
+        } else if work.is_subset(&changed(from, commit)?) && landed(commit)? {
             return Ok(true);
         }
     }
-    on_the_base(dir, tip, base)
+    Ok(!waits && landed(base)?)
 }
 
 /// Git's id for the empty tree in SHA-1, its default object format: what [`empty_tree`] answers
