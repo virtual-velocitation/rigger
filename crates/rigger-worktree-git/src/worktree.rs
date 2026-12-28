@@ -7166,7 +7166,78 @@ mod tests {
                 |c| at(c, &["rm", "-q", "--cached", "a.txt"]),
                 Error,
             ),
+            (
+                "a file replaced by a directory, where the unit has a directory",
+                |u| {
+                    remove(u, "a.txt");
+                    write(u, "a.txt/f.txt");
+                },
+                |c| {
+                    remove(c, "a.txt");
+                    write(c, "a.txt/g.txt");
+                },
+                Blocked(&["a.txt"]),
+            ),
+            (
+                "a file replaced by a directory, where the unit deletes it",
+                |u| remove(u, "a.txt"),
+                |c| {
+                    remove(c, "a.txt");
+                    write(c, "a.txt/g.txt");
+                },
+                Blocked(&["a.txt"]),
+            ),
+            // What git status does not list, by a flag set on the index entry.
+            (
+                "an edited file marked assume-unchanged",
+                |u| write(u, "a.txt"),
+                |c| {
+                    at(c, &["update-index", "--assume-unchanged", "a.txt"]);
+                    write(c, "a.txt");
+                },
+                Blocked(&["a.txt"]),
+            ),
+            (
+                "an edited file marked skip-worktree, beside an edited one",
+                |u| {
+                    write(u, "a.txt");
+                    write(u, "b.txt");
+                },
+                |c| {
+                    at(c, &["update-index", "--skip-worktree", "a.txt"]);
+                    write(c, "a.txt");
+                    write(c, "b.txt");
+                },
+                Blocked(&["a.txt", "b.txt"]),
+            ),
+            (
+                "a file marked assume-unchanged and replaced by a directory",
+                |u| write(u, "a.txt"),
+                |c| {
+                    at(c, &["update-index", "--assume-unchanged", "a.txt"]);
+                    remove(c, "a.txt");
+                    write(c, "a.txt/f.txt");
+                },
+                Blocked(&["a.txt"]),
+            ),
             // The checkout holds b.txt in the way, and beside it what git does not refuse.
+            (
+                "beside a clean file marked assume-unchanged, and a marked one gone",
+                |u| {
+                    write(u, "a.txt");
+                    write(u, "b.txt");
+                    write(u, "k/x.txt");
+                },
+                |c| {
+                    at(
+                        c,
+                        &["update-index", "--assume-unchanged", "a.txt", "k/x.txt"],
+                    );
+                    remove(c, "k/x.txt");
+                    write(c, "b.txt");
+                },
+                Blocked(&["b.txt"]),
+            ),
             (
                 "beside a file gone from the checkout alone",
                 |u| {
