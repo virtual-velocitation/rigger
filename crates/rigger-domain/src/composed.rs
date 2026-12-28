@@ -1541,11 +1541,11 @@ impl<'r, C: CodeHalf> Composed<'r, C> {
         self.read_ahead(&seeds.union(ends).cloned().collect::<Vec<_>>())?;
         let mut found = BTreeSet::new();
         // No edge is read at a seed that is an alias, so none to it leads back from it.
-        let edged = (seeds
+        let edged = seeds
             .iter()
             .filter(|s| !self.canonical.contains_key(*s))
-            .cloned())
-        .collect();
+            .cloned()
+            .collect();
         let to_seeds = Within::read(self, &edged);
         for end in ends {
             let edges = self.edges(end, Way::Out, Some(&to_seeds))?;
@@ -1598,7 +1598,7 @@ impl<'r, C: CodeHalf> Composed<'r, C> {
     /// `within`, none whose other end is outside its ids, which is never asked whether it is
     /// withheld. An attachment comes of a GOVERNS edge in either half, as the whole graph's do:
     /// out of its source, one per concept of the node it governs; into a concept, one per GOVERNS
-    /// into a member, but none for a member that is an alias, whose edges are its canonical id's.
+    /// into a member, its end canonical.
     fn edges(&self, id: &str, way: Way, within: Option<&Within>) -> Result<Vec<Edge>, Error> {
         if self.canonical.contains_key(id) || !self.answers_end(id)? {
             return Ok(Vec::new());
@@ -1619,11 +1619,10 @@ impl<'r, C: CodeHalf> Composed<'r, C> {
                 }
             }
             Way::In => {
-                let members = self.code.concept_members(id).into_iter();
-                for m in members.filter(|m| !self.canonical.contains_key(m)) {
+                for m in self.code.concept_members(id) {
                     for spelling in self.spellings(&m) {
                         for e in self.halves_at(spelling, Way::In, None)? {
-                            if e.rel == REL_GOVERNS {
+                            if e.rel == REL_GOVERNS && e.to == m {
                                 attached.push(attachment(&e, id));
                             }
                         }
