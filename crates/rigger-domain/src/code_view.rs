@@ -9,6 +9,7 @@ use crate::contextgraph::{Edge, Node};
 use crate::resolve::ProofCall;
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
+use std::ops::{Bound, Range};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -280,12 +281,53 @@ pub trait SettledHalf: Sync {
     fn node(&self, id: &str) -> Option<Node>;
     /// The edges from `id`, in edge order.
     fn out(&self, id: &str) -> Vec<Edge>;
+    /// The edges from `id` to an id of `within`, in edge order: read at those ends
+    /// ([`places_to`]), so the rest of `id`'s edges are never handed out.
+    fn out_within(&self, id: &str, within: &BTreeSet<String>) -> Vec<Edge>;
     /// The edges into `id`, in edge order.
     fn incoming(&self, id: &str) -> Vec<Edge>;
     /// The named code entities of the file `file`.
     fn members(&self, file: &str) -> Vec<Node>;
     /// The nodes `leaf` binds.
     fn leaf_nodes(&self, leaf: &str) -> Vec<Node>;
+}
+
+/// The first place of `rows` whose `key` is not less than `want`, the keys ascending; the end of
+/// `rows` when every key is less.
+pub fn lower_bound<'s>(rows: Range<usize>, want: &str, key: impl Fn(usize) -> &'s str) -> usize {
+    let (mut lo, mut hi) = (rows.start, rows.end);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if key(mid) < want {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+/// The places of `run`, one id's edges ordered by the end `to` gives, that lead to an id of
+/// `within`, in order. The run and the ids are stepped through together, each skipping to the
+/// other's next, so a long run asked for few ids, or a short one for many, reads few ends.
+pub fn places_to<'s>(
+    run: Range<usize>,
+    within: &BTreeSet<String>,
+    to: impl Fn(usize) -> &'s str,
+) -> Vec<usize> {
+    let (mut at, mut found) = (run.start, Vec::new());
+    while at < run.end {
+        let end = to(at);
+        match (within.range::<str, _>((Bound::Included(end), Bound::Unbounded))).next() {
+            None => break,
+            Some(id) if id == end => {
+                found.push(at);
+                at += 1;
+            }
+            Some(id) => at = lower_bound(at..run.end, id, &to),
+        }
+    }
+    found
 }
 
 /// Where a tree is read from: a git repository, or a directory with no git.
@@ -565,6 +607,74 @@ mod tests {
             ),
         ] {
             assert_eq!(tests_hidden_line(n).as_deref(), line, "{n} hidden");
+        }
+    }
+
+    /// The first key not less than the one asked for, from inside the rows given: before the
+    /// first, on one, between two, on the first of equal ones and past the last.
+    #[test]
+    fn lower_bound_is_the_first_place_not_less() {
+        let keys = ["a", "c", "c", "e", "g"];
+        // (the rows, the key asked for, the place)
+        for (rows, want, at) in [
+            (0..5, "", 0),
+            (0..5, "a", 0),
+            (0..5, "b", 1),
+            (0..5, "c", 1),
+            (0..5, "d", 3),
+            (0..5, "g", 4),
+            (0..5, "h", 5),
+            (2..4, "a", 2),
+            (2..4, "g", 4),
+            (3..3, "a", 3),
+        ] {
+            assert_eq!(
+                lower_bound(rows.clone(), want, |i| keys[i]),
+                at,
+                "{want:?} in {rows:?}"
+            );
+        }
+    }
+
+    /// The edges to the ids asked for, every one of several to one id, inside the run alone; and
+    /// one id asked of a run of 1024 reads a search's worth of its ends, as does a run of one
+    /// asked for 1024 ids.
+    #[test]
+    fn places_to_reads_the_run_at_the_ids_asked_for() {
+        let ends = ["a", "b", "b", "d", "f", "f"];
+        // (the run, the ids asked for, the places)
+        let cases: [(Range<usize>, &[&str], &[usize]); 9] = [
+            (0..6, &[], &[]),
+            (0..6, &["a"], &[0]),
+            (0..6, &["b"], &[1, 2]),
+            (0..6, &["f"], &[4, 5]),
+            (0..6, &["0", "c", "g"], &[]),
+            (0..6, &["a", "b", "c", "f"], &[0, 1, 2, 4, 5]),
+            (
+                0..6,
+                &["a", "b", "c", "d", "e", "f", "g"],
+                &[0, 1, 2, 3, 4, 5],
+            ),
+            (2..5, &["a", "b", "f"], &[2, 4]),
+            (3..3, &["d"], &[]),
+        ];
+        let set = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<BTreeSet<_>>();
+        for (run, within, want) in cases {
+            let got = places_to(run.clone(), &set(within), |i| ends[i]);
+            assert_eq!(got, want, "{within:?} in {run:?}");
+        }
+        let ids: Vec<String> = (0..1024).map(|n| format!("{n:04}")).collect();
+        // (the run, the ids asked for, the places, the ends read)
+        let one = BTreeSet::from(["0700".to_string()]);
+        let every: BTreeSet<String> = ids.iter().cloned().collect();
+        for (run, within, want, most) in [(0..1024, &one, 700, 16), (700..701, &every, 700, 1)] {
+            let read = std::cell::Cell::new(0);
+            let got = places_to(run.clone(), within, |i| {
+                read.set(read.get() + 1);
+                &ids[i]
+            });
+            assert_eq!(got, [want], "{run:?}");
+            assert!(read.get() <= most, "{run:?} read {} ends", read.get());
         }
     }
 

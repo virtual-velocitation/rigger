@@ -2666,16 +2666,16 @@ fn spec_of(unit_id: &str) -> String {
     }
 }
 
-/// The node ids to seed the RUN-SCOPED context subgraph the dash pre-fetches on open: every decision
+/// The node ids the state request reads the decisions and findings two hops around: every decision
 /// and finding the run produced, plus the files those decisions GOVERN and those findings are ABOUT.
 /// De-noise (spec 43): the graph no longer carries a KIND_UNIT node, so a unit-id seed would land
-/// nowhere; this pre-fetch therefore enumerates the content and file nodes the run actually produced
+/// nowhere; the seeds are therefore the content and file nodes the run actually produced
 /// (which remain in the graph). Seeding by the ids the run actually produced (rather than a
-/// blast-radius file walk) lets the subgraph return their authoritative nodes and the valid
+/// blast-radius file walk) lets the read return their authoritative nodes and the valid
 /// SUPERSEDES edges among them at a shallow depth, independent of whether the run emitted the file
 /// edges that connect them. The per-UNIT click re-point (a run-tree unit click lands on that unit's
-/// content) is the route's job, via [`repoint_seed`] / [`unit_seeds`] over this same pre-fetched
-/// graph, so both seed views share ONE derivation ([`event_seed_ids`]) and never drift.
+/// content) is the route's job, via [`repoint_seed`] / [`unit_seeds`] over the graph a graph request
+/// reads, so both seed views share ONE derivation ([`event_seed_ids`]) and never drift.
 pub fn graph_seeds(events: &[Event]) -> Vec<String> {
     let mut seeds: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for e in events {
@@ -2689,7 +2689,7 @@ pub fn graph_seeds(events: &[Event]) -> Vec<String> {
 /// The seed ids a single content event contributes to a context subgraph: the content node's own
 /// id (a decision / finding) plus the files it GOVERNS / is ABOUT. De-noise (spec 43): a unit is no
 /// longer a graph node, so a content event contributes its content id and the files it concerns,
-/// never a unit id. The ONE derivation both the run-scoped [`graph_seeds`] pre-fetch and the
+/// never a unit id. The ONE derivation both the run-scoped [`graph_seeds`] and the
 /// unit-scoped [`unit_seeds`] click re-point share, so the two seed views never drift.
 fn event_seed_ids(e: &Event) -> Vec<String> {
     use crate::contextgraph::{TYPE_DECISION_MADE, TYPE_REVIEW_FINDING};
@@ -2708,7 +2708,7 @@ fn event_seed_ids(e: &Event) -> Vec<String> {
     // The files it concerns - the code the unit produced - each read as the node id it names
     // ([`referenced_id`]), so a `path:line` citation seeds its file: the citation names no node,
     // and a seed naming none is dropped where a consumer keeps real nodes (the unit click's
-    // re-point) and leaves the file one hop further from the walk (the run's depth-2 pre-fetch).
+    // re-point) and leaves the file one hop further from the seeds (the run's two-hop read).
     // A spelling the fold canonicalizes to another id seeds nothing either; its file is still
     // reached through the content node's GOVERNS / ABOUT edge.
     for f in field_str_array(e, files_key) {
@@ -10329,8 +10329,8 @@ mod tests {
             .with_meta(crate::conductor::META_SPAWN, "u1/lens:sdet#0"),
         ]);
 
-        // Fold the run and pre-fetch its subgraph EXACTLY as the dash does (graph_seeds -> subgraph
-        // depth 2), so the route sees the same in-memory graph production serves.
+        // Fold the run and hand the route the graph two hops around its seeds, which holds every
+        // node the click re-points to.
         let p = Projector::open(":memory:", "test").unwrap();
         crate::test_support::folds_each(&p, &run);
         let graph = p.subgraph(&graph_seeds(&run), 2).unwrap();

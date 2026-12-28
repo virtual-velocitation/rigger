@@ -469,7 +469,7 @@ a (u32 offset, u32 length) pair into one pool, and each distinct string is store
   under the default filter, the filter a read takes unless it asks for tests, with its groupings
   joined on. A neighbourhood read under that filter takes a node, its edges either way, a
   file's members and a leaf's nodes from them by binary search, and resolves nothing (section
-  6.3). A read under another filter, and a worktree overlay that differs from its snapshot,
+  6.3); the state request takes only a node's edges to the ids it names (section 6.4). A read under another filter, and a worktree overlay that differs from its snapshot,
   resolve near the ids asked.
 - **Size.** Measured on this repository's tree when the code half was settled: 22,802
   definitions, 254,630 mentions, and a settled half of 19,394 nodes and 73,020 edges.
@@ -1031,6 +1031,13 @@ The one exception is the overlay's facts memo (section 13), which keeps the fact
 worktree file by the file's content. It cannot be stale, because its key is the content: an
 entry answers only for the bytes it was extracted from. It is bounded at 64 MiB of entries, none
 unread for more than three days, and reaped with the store (section 5.1).
+
+The dash's state request (`/api/state`) reads the decisions and findings two hops around a run's
+own from the record side (`Composed::records_around`): the records and their edges, then, of the
+code half, only the edges between the ids the records name and the run's seeds. So what it reads
+does not grow with the code entities of the files the run names. Over a worktree that differs from
+its snapshot it takes the code half the dash holds resolved whole in the process (`WholeMemo`),
+which the first request after an edit resolves.
 
 The budgets assume the stamp is current and the worktree matches its snapshot. If HEAD moved
 without the conductor, the first reader afterwards pays one advance first (<= 3 s for a small

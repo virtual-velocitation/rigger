@@ -55,14 +55,14 @@ use rigger_domain::code_facts::{
 };
 use rigger_domain::code_graph::CodeGraph;
 use rigger_domain::code_view::{
-    Cluster, CodeView, DefRef, FileRef, Groupings, MentionRef, Proofs, Settled, SettledHalf,
-    SETTLED_FILTER,
+    lower_bound, places_to, Cluster, CodeView, DefRef, FileRef, Groupings, MentionRef, Proofs,
+    Settled, SettledHalf, SETTLED_FILTER,
 };
 use rigger_domain::composed::{HalfRows, Indexed};
 use rigger_domain::contextgraph::{Edge, Graph, Node};
 use rigger_domain::resolve::ProofCall;
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::sync::OnceLock;
 
@@ -1164,6 +1164,14 @@ impl Snapshot {
         }
     }
 
+    /// The ROW_EDGES rows of the edges from `id`: up to the first row of the next id there can be.
+    fn run_from(&self, id: &str) -> Range<usize> {
+        let edges = self.table(ROW_EDGES);
+        let from = |i| self.text(self.row(edges, i), 0);
+        let start = lower_bound(0..edges.rows, id, from);
+        start..lower_bound(start..edges.rows, &format!("{id}\0"), from)
+    }
+
     /// The settled edge at ROW_EDGES row `i`: a live one, as the half holds no other.
     fn settled_edge(&self, i: usize) -> Edge {
         let row = self.row(self.table(ROW_EDGES), i);
@@ -1176,20 +1184,6 @@ impl Snapshot {
             source: le64(row, E_SOURCE),
             tier: self.text(row, 3 * STR).to_owned().into(),
         }
-    }
-
-    /// The first of `rows` rows whose `key` is not less than `want`, the keys ascending.
-    fn lower_bound<'s>(rows: usize, want: &str, key: impl Fn(usize) -> &'s str) -> usize {
-        let (mut lo, mut hi) = (0, rows);
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            if key(mid) < want {
-                lo = mid + 1;
-            } else {
-                hi = mid;
-            }
-        }
-        lo
     }
 }
 
@@ -1211,7 +1205,7 @@ impl Settled for Snapshot {
                 .collect(),
             Proofs::Of(id) => {
                 let target = |i| self.text(self.row(proofs, i), 0);
-                (Self::lower_bound(proofs.rows, id, target)..proofs.rows)
+                (lower_bound(0..proofs.rows, id, target)..proofs.rows)
                     .map(|i| self.row(proofs, i))
                     .take_while(|row| self.text(row, 0) == id)
                     .map(|row| self.proof(row))
@@ -1220,7 +1214,7 @@ impl Settled for Snapshot {
             Proofs::In(path) => {
                 let rows = self.table(IDX_PROOF_FILE).rows;
                 let file = |i| self.proof_file(i);
-                (Self::lower_bound(rows, path, file)..rows)
+                (lower_bound(0..rows, path, file)..rows)
                     .map(|i| self.proof_at(i))
                     .take_while(|row| self.text(row, P_FILE) == path)
                     .map(|row| self.proof(row))
@@ -1240,17 +1234,19 @@ impl SettledHalf for Snapshot {
     fn node(&self, id: &str) -> Option<Node> {
         let nodes = self.table(ROW_NODES);
         let key = |i| self.text(self.row(nodes, i), 0);
-        let at = Self::lower_bound(nodes.rows, id, key);
+        let at = lower_bound(0..nodes.rows, id, key);
         (at < nodes.rows && key(at) == id).then(|| self.settled_node(at))
     }
 
     fn out(&self, id: &str) -> Vec<Edge> {
+        self.run_from(id).map(|i| self.settled_edge(i)).collect()
+    }
+
+    fn out_within(&self, id: &str, within: &BTreeSet<String>) -> Vec<Edge> {
         let edges = self.table(ROW_EDGES);
-        let from = |i| self.text(self.row(edges, i), 0);
-        (Self::lower_bound(edges.rows, id, from)..edges.rows)
-            .take_while(|&i| from(i) == id)
-            .map(|i| self.settled_edge(i))
-            .collect()
+        let to = |i| self.text(self.row(edges, i), STR);
+        let places = places_to(self.run_from(id), within, to).into_iter();
+        places.map(|i| self.settled_edge(i)).collect()
     }
 
     fn incoming(&self, id: &str) -> Vec<Edge> {
@@ -1940,8 +1936,9 @@ pub(crate) mod tests {
     }
 
     /// The code half `snap` settles reads as `view` resolved whole under the default filter with
-    /// `groupings` joined on: each node and its edges both ways, asked of every id the whole graph
-    /// holds or an edge of it names, each file's members and the nodes of every leaf a node can
+    /// `groupings` joined on: each node, its edges both ways and those out to every other id,
+    /// asked of every id the whole graph holds or an edge of it names, each file's members and the
+    /// nodes of every leaf a node can
     /// be bound by, and each of them asked of one the graph does not hold.
     fn assert_settles_the_half(
         name: &str,
@@ -1967,7 +1964,11 @@ pub(crate) mod tests {
                 .iter()
                 .flat_map(|e| [e.from.as_str(), e.to.as_str()]),
         );
+        let others: BTreeSet<String> = ids.iter().step_by(2).map(|id| id.to_string()).collect();
         for id in ids.into_iter().chain(["absent"]) {
+            let mut among = half.out(id);
+            among.retain(|e| others.contains(&e.to));
+            same("out within", id, &half.out_within(id, &others), &among);
             same("node", id, &half.node(id), &want.node(id).unwrap());
             same("out", id, &half.out(id), &want.out(id).unwrap());
             same(

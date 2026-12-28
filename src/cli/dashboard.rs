@@ -1,6 +1,7 @@
 use super::*;
 use rigger_domain::code_view::{Tests, ViewFilter};
 use rigger_domain::composed::{Label, WholeMemo};
+use std::sync::Arc;
 
 /// Env override (milliseconds) for the self-reap watcher's poll interval (spec 39, criterion 3),
 /// and its production default. The crate's own integration test sets the env small so the
@@ -145,7 +146,7 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
     // The SEPARATE, lazy graph provider for `/api/graph` (spec 45, criteria 1+2). It opens the
     // projection and reads the graph ONLY when a graph request arrives - never on the 1.5s state
     // poll - so a whole-graph read never rides the poll. It reads the WHOLE projection DIRECTLY
-    // (`dash_read_whole_graph`), NOT the run-seeded `subgraph(graph_seeds(events), 2)` the state
+    // (`dash_read_whole_graph`), NOT the records around `graph_seeds(events)` the state
     // graph provider draws, so the overview and the seeded neighborhood reach any node the
     // projection holds - fixing the never-built-repo dead-end where an empty run-seed set collapsed
     // the graph to `Graph::default()`. Read-only and per-request-open like the polled provider: the
@@ -157,17 +158,20 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
     // `?instance=` selector can resolve, but the dash still serves its own local project.
     let registry_dir = rigger::registry::default_dir();
 
+    // The code halves the dash's own project resolved whole, held for the life of the dash
+    // beside the worktree facts its head reads keep ([`WholeMemo`]): a request of a tree,
+    // worktree files, filter and grain the memo holds resolves no code again, and merges the
+    // log as it stands. A read of another tree drops every held whole; of one tree it holds
+    // [`WholeMemo::BOUND`], dropping the least recently read. An attached instance's read is
+    // never held: its stamps are another store's. The graph view and the state request share it,
+    // the state request taking from it only over a worktree that differs from its snapshot.
+    let held = Arc::new(WholeMemo::new(WholeMemo::BOUND));
+
     let graph_provider = {
         let graph_db = graph_db.clone();
         let identity = identity.clone();
         let registry_dir = registry_dir.clone();
-        // The code halves the dash's own project resolved whole, held for the life of the dash
-        // beside the worktree facts its head reads keep ([`WholeMemo`]): a request of a tree,
-        // worktree files, filter and grain the memo holds resolves no code again, and merges the
-        // log as it stands. A read of another tree drops every held whole; of one tree it holds
-        // [`WholeMemo::BOUND`], dropping the least recently read. An attached instance's read is
-        // never held: its stamps are another store's.
-        let held = WholeMemo::new(WholeMemo::BOUND);
+        let held = Arc::clone(&held);
         // The selected instance (spec 50, criterion 3) chooses WHICH store's whole graph is read:
         // the dash's own project by default, an attached instance's LOCAL graph projection when
         // one is selected, or an empty graph for a since-gone selector - never an error.
@@ -218,17 +222,17 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
         }
     };
 
-    // The run-seeded context subgraph `/api/state` (and the export) draws from the run's events,
-    // from the selected instance's store; no other path or poll reads it.
+    // The decisions and findings around the run's own that `/api/state` (and the export) draws,
+    // from the selected instance's store; no other path or poll reads them.
     let state_graph_provider = {
         let identity = identity.clone();
         let registry_dir = registry_dir.clone();
         move |instance: Option<&str>, events: &[Event]| -> dash::GraphRead {
             match dash_resolve_attach(instance, registry_dir.as_deref()) {
-                DashAttach::Local => dash_read_graph(&graph_db, &identity, events),
+                DashAttach::Local => dash_read_graph(&graph_db, &identity, events, Some(&held)),
                 DashAttach::Instance(inst) => {
                     let graph_db = instance_rigger_dir(&inst).join("graph.db");
-                    dash_read_graph(&graph_db.to_string_lossy(), &inst.project, events)
+                    dash_read_graph(&graph_db.to_string_lossy(), &inst.project, events, None)
                 }
                 DashAttach::Empty => dash::GraphRead {
                     label: Some(unattached(instance)),
@@ -598,18 +602,27 @@ fn dash_read_run(
     .unwrap_or_default())
 }
 
-/// Build the context subgraph around the run's own units/decisions/findings from
-/// `graph_db` (seeds via [`dash::graph_seeds`]), with what that read describes (spec 6.1).
+/// The decisions and findings within two hops of the run's own and of the files they name (seeds
+/// via [`dash::graph_seeds`]), those of earlier runs included, and which replaces which, from
+/// `graph_db`, with what that read describes (spec 6.1): no code node, and no entity of those
+/// files read but one a record names ([`ReadGraph::records_around`], which `held` is handed to).
 /// Best-effort: an absent graph (a grep-only run never builds one) or any query error yields an
 /// empty graph with the reason it read none, so the rest of the dash still serves. A run with no
 /// seeds opens no store, so its read describes nothing.
-fn dash_read_graph(graph_db: &str, identity: &str, events: &[Event]) -> dash::GraphRead {
+fn dash_read_graph(
+    graph_db: &str,
+    identity: &str,
+    events: &[Event],
+    held: Option<&WholeMemo>,
+) -> dash::GraphRead {
     let seeds = dash::graph_seeds(events);
     if seeds.is_empty() {
         return dash::GraphRead::default();
     }
-    let (graph, label) = described(dash_read(graph_db, identity, Tests::default(), |g| {
-        g.subgraph(&seeds, 2)
+    let (graph, label) = described(dash_open(graph_db, identity, |reader| {
+        let head = (reader.head()).map_err(|e| format!("the graph cannot be opened: {e}"))?;
+        (reader.records_around(&head, &seeds, held))
+            .map_err(|e| format!("the graph cannot be read: {}", e.0))
     }));
     dash::GraphRead {
         graph,
@@ -1059,7 +1072,7 @@ mod tests {
     use super::*;
 
     /// Spec 45, criterion 2 (DIRECT-PROJECTION REACH): the `/api/graph` provider reads the WHOLE
-    /// projection directly, not the run-seeded `subgraph(graph_seeds(events), 2)`. So on an
+    /// projection directly, not the records around `graph_seeds(events)`. So on an
     /// indexed-but-never-built repo - a graph populated by code ingest with NO run
     /// decisions/findings, hence an EMPTY `graph_seeds` - a seed naming a real node still returns
     /// its neighborhood and the whole-graph overview still returns its clusters, instead of the
@@ -1096,7 +1109,7 @@ mod tests {
             dash::graph_seeds(&no_run_events).is_empty(),
             "the never-built repo has no run seeds"
         );
-        let run_seeded = dash_read_graph(graph_path, identity, &no_run_events).graph;
+        let run_seeded = dash_read_graph(graph_path, identity, &no_run_events, None).graph;
         assert!(
             run_seeded.nodes.is_empty(),
             "the run-seeded read is the empty dead-end this criterion removes, got {run_seeded:?}"
@@ -1189,7 +1202,7 @@ mod tests {
             br#"{"id":"d-1","summary":"s","governs":["a.txt"]}"#.to_vec(),
         )];
 
-        let read = dash_read_graph(graph_db, identity, &decided);
+        let read = dash_read_graph(graph_db, identity, &decided, None);
         assert_eq!(
             read.label,
             Some(dash::GraphLabel::Unread(format!(
@@ -1199,7 +1212,7 @@ mod tests {
         );
 
         Projector::open(graph_db, identity).unwrap();
-        let read = dash_read_graph(graph_db, identity, &decided);
+        let read = dash_read_graph(graph_db, identity, &decided, None);
         match read.label {
             Some(dash::GraphLabel::Read(label)) => assert_eq!(
                 label.worktree,
@@ -1209,14 +1222,14 @@ mod tests {
             other => panic!("a built graph's read states its label, got {other:?}"),
         }
 
-        let read = dash_read_graph(graph_db, identity, &[]);
+        let read = dash_read_graph(graph_db, identity, &[], None);
         assert_eq!(read.label, None, "a run with no seeds opens no store");
 
         // A checkout whose git administrative directory is gone: git refuses inside it.
         std::fs::rename(root.join(".git"), root.join(".git-moved")).unwrap();
         let gone = root.join(".git-gone");
         std::fs::write(root.join(".git"), format!("gitdir: {}\n", gone.display())).unwrap();
-        let read = dash_read_graph(graph_db, identity, &decided);
+        let read = dash_read_graph(graph_db, identity, &decided, None);
         let want = format!("the worktree of {graph_db} cannot be read: ");
         match read.label {
             Some(dash::GraphLabel::Unread(reason)) => assert!(
@@ -1224,6 +1237,98 @@ mod tests {
                 "a worktree git refuses is stated as unread, got {reason:?}"
             ),
             other => panic!("a worktree git refuses reads no graph, got {other:?}"),
+        }
+    }
+
+    /// The state request answers the records of earlier runs about the files its run names and the
+    /// code in and around them, and no code: GIVEN a run whose decision governs `src/a.rs`, and
+    /// earlier runs' records about an entity of it, an entity its code calls, a name it does not
+    /// hold and a file it never touches, WHEN the state is read over the worktree as committed and
+    /// with a file edited, holding the code half it resolves and not, THEN the first two are
+    /// answered and the others are not.
+    #[cfg(feature = "symbols")]
+    #[test]
+    fn the_state_read_answers_earlier_runs_records_through_the_code_it_leaves_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        crate::test_support::git_ok_with_identity(root, &["init", "-q"]);
+        for made in [".rigger", "src"] {
+            std::fs::create_dir_all(root.join(made)).unwrap();
+        }
+        let write = |file: &str, text: &str| std::fs::write(root.join(file), text).unwrap();
+        write("src/a.rs", "pub fn run() { Tool::make(); }\n");
+        write(
+            "src/b.rs",
+            "pub struct Tool;\nimpl Tool {\n    pub fn make() {}\n}\n",
+        );
+        write("src/c.rs", "pub fn apart() {}\n");
+        crate::test_support::commit_tree(root);
+        let graph_path = root.join(".rigger").join("graph.db");
+        let (graph_db, identity) = (graph_path.to_str().unwrap(), "statetest");
+        let decision = |position: u64, id: &str, governs: &str, supersedes: &str| {
+            let data = serde_json::json!({
+                "id": id, "summary": id, "governs": [governs], "supersedes": supersedes,
+            });
+            let mut e = Event::new(
+                contextgraph::TYPE_DECISION_MADE,
+                serde_json::to_vec(&data).unwrap(),
+            );
+            e.position = position;
+            e
+        };
+        let earlier = [
+            decision(1, "d-member", "src/a.rs::run", ""),
+            decision(2, "d-called", "src/b.rs::Tool::make", ""),
+            decision(3, "d-no-such-entity", "src/a.rs::gone", ""),
+            decision(4, "d-apart", "src/c.rs", ""),
+            decision(5, "d-replaced", "src/a.rs", ""),
+        ];
+        let run = [decision(6, "d-now", "src/a.rs", "d-replaced")];
+        let records = Projector::open(graph_db, identity).unwrap();
+        crate::test_support::folds_each(&records, &earlier);
+        crate::test_support::folds_each(&records, &run);
+        let drawn = |graph: &contextgraph::Graph| {
+            let ages = std::collections::HashMap::new();
+            let state = dash::route(
+                "GET",
+                "/api/state",
+                &run,
+                graph,
+                &[],
+                &ages,
+                3,
+                "rigger-run",
+                "main",
+                &[],
+            );
+            let state: serde_json::Value = serde_json::from_slice(&state.body).unwrap();
+            assert_eq!(
+                state["graph"]["decisions"].as_array().map(Vec::len),
+                Some(4)
+            );
+            state["graph"].clone()
+        };
+        let held = WholeMemo::new(WholeMemo::BOUND);
+        for (tree, edit) in [
+            ("as committed", ""),
+            ("with a file edited", "pub fn more() {}\n"),
+        ] {
+            write("src/c.rs", &format!("pub fn apart() {{}}\n{edit}"));
+            for held in [None, Some(&held)] {
+                let graph = dash_read_graph(graph_db, identity, &run, held).graph;
+                let ids: Vec<&str> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
+                let want = ["d-called", "d-member", "d-now", "d-replaced"];
+                assert_eq!(ids, want, "{tree}, held {}", held.is_some());
+                let replaces: Vec<(&str, &str)> = (graph.edges.iter())
+                    .map(|e| (e.from.as_str(), e.to.as_str()))
+                    .collect();
+                assert_eq!(replaces, [("d-now", "d-replaced")], "{tree}");
+                // The page draws from it what it draws from the whole walk.
+                let walk = dash_read(graph_db, identity, Tests::default(), |g| {
+                    g.subgraph(&dash::graph_seeds(&run), 2)
+                });
+                assert_eq!(drawn(&graph), drawn(&walk.unwrap().0), "{tree}");
+            }
         }
     }
 

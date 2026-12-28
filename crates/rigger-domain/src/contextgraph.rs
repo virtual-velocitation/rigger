@@ -1407,9 +1407,7 @@ pub trait Neighbors: Send + Sync {
     /// past it the walk never reaches, so a graph that withholds asks of no other end whether it
     /// withholds it.
     fn out_within(&self, id: &str, within: &BTreeSet<String>) -> Result<Vec<Edge>, Error> {
-        let mut out = self.out(id)?;
-        out.retain(|e| within.contains(&e.to));
-        Ok(out)
+        Ok(edges_to(self.out(id)?, within))
     }
     /// The nodes whose [`query::member_file`] is `file` (THE MEMBER RULE).
     fn members(&self, file: &str) -> Result<Vec<Node>, Error>;
@@ -1447,6 +1445,12 @@ pub trait Neighbors: Send + Sync {
     fn read_ahead(&self, _ids: &[String]) -> Result<(), Error> {
         Ok(())
     }
+}
+
+/// The edges of `out` that lead to an id of `within`.
+pub(crate) fn edges_to(mut out: Vec<Edge>, within: &BTreeSet<String>) -> Vec<Edge> {
+    out.retain(|e| within.contains(&e.to));
+    out
 }
 
 /// One id's rows in a half ([`Neighbors::rows`]): its node and its live edges each way.

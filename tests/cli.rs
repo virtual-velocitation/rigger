@@ -33689,6 +33689,17 @@ fn served_own_and_attached<const N: usize>(
     attached: &Path,
     views: [&str; N],
 ) -> [[serde_json::Value; 2]; N] {
+    while_serving_own_and_attached(own, attached, |served| views.map(served))
+}
+
+/// What `reads` makes of one `rigger dash` started in `own`, which serves for as long as it runs.
+/// `reads` is handed the read of a view: the JSON served of the dash's own project, then of the
+/// project at `attached` as an instance of the registry.
+fn while_serving_own_and_attached<T>(
+    own: &Path,
+    attached: &Path,
+    reads: impl FnOnce(&dyn Fn(&str) -> [serde_json::Value; 2]) -> T,
+) -> T {
     let state = tempfile::tempdir().unwrap();
     let regdir = rigger::registry::instances_dir(state.path());
     write_live_instance(
@@ -33709,10 +33720,125 @@ fn served_own_and_attached<const N: usize>(
             .spawn()
             .expect("failed to spawn `rigger dash`"),
     );
-    views.map(|view| {
+    reads(&|view| {
         let attached = format!("{view}?instance={}", instance.id());
         [view.to_string(), attached].map(|view| served_ok_json(&view, http_get_path(port, &view)))
     })
+}
+
+/// THE STATE ANSWERS EARLIER RUNS' RECORDS ABOUT THE CODE ITS RUN TOUCHES (spec 191), driven through
+/// the built binary: given a built project whose current run governs `src/a.rs`, and an earlier
+/// run's records about that file, a function of it, a function it calls and one it does not, when
+/// one `rigger dash` serves the state of its own project and of that project attached as an
+/// instance, and `rigger dash --export` writes it, then each answers the first three and not the
+/// fourth, and marks the decision the run replaced; and once an uncommitted edit makes the file
+/// call the other function instead, the same dash answers that one's records in their place. The
+/// run's own decision that names no file is answered throughout, an earlier run's never.
+#[cfg(feature = "symbols")]
+#[test]
+fn the_dash_state_answers_earlier_runs_records_about_the_code_its_run_touches() {
+    use common::cli::{emit, emit_decision, exported_state, start_run};
+    use common::fixtures::{git_commit_all, write_files, write_text};
+    use serde_json::json;
+    let dir = temp_store_project();
+    let root = dir.path();
+    write_files(
+        root,
+        &[
+            ("src/a.rs", "pub fn run() { Near::make(); }\n"),
+            (
+                "src/b.rs",
+                "pub struct Near;\nimpl Near {\n    pub fn make() {}\n}\n",
+            ),
+            (
+                "src/c.rs",
+                "pub struct Apart;\nimpl Apart {\n    pub fn make() {}\n}\n",
+            ),
+        ],
+    );
+    git_commit_all(root, "source");
+    run_rigger_ok(root, &["graph", "build"]);
+    let decide = |id: &str, governs: &[&str], supersedes: &str| {
+        let decision =
+            json!({"id": id, "summary": id, "governs": governs, "supersedes": supersedes});
+        emit_decision(root, &decision);
+    };
+    let find = |id: &str, about: &str| {
+        let finding = json!({"id": id, "by": "lens", "summary": id, "about": [about]});
+        emit(root, "ReviewFinding", &finding.to_string());
+    };
+    start_run(root, "r1", "specs/x.md");
+    decide("d-replaced", &["src/a.rs"], "");
+    find("f-file", "src/a.rs");
+    decide("d-member", &["src/a.rs::run"], "");
+    decide("d-earlier-lone", &[], "");
+    for (called, function) in [
+        ("near", "src/b.rs::Near::make"),
+        ("apart", "src/c.rs::Apart::make"),
+    ] {
+        decide(&format!("d-{called}"), &[function], "");
+        find(&format!("f-{called}"), function);
+    }
+    start_run(root, "r2", "specs/x.md");
+    decide("d-now", &["src/a.rs"], "d-replaced");
+    decide("d-now-lone", &[], "");
+
+    // Each decision's id and whether it was replaced, then each finding's id.
+    let drawn = |state: &serde_json::Value| {
+        let each = |list: &str| state["graph"][list].as_array().unwrap().clone();
+        let decisions = each("decisions").into_iter();
+        let findings = each("findings").into_iter();
+        json!([
+            decisions
+                .map(|d| json!([d["id"], d["superseded"]]))
+                .collect::<Vec<_>>(),
+            findings.map(|f| f["id"].clone()).collect::<Vec<_>>(),
+        ])
+    };
+    let committed = json!([
+        [
+            ["d-member", false],
+            ["d-near", false],
+            ["d-now", false],
+            ["d-now-lone", false],
+            ["d-replaced", true]
+        ],
+        ["f-file", "f-near"],
+    ]);
+    let edited = json!([
+        [
+            ["d-apart", false],
+            ["d-member", false],
+            ["d-now", false],
+            ["d-now-lone", false],
+            ["d-replaced", true]
+        ],
+        ["f-apart", "f-file"],
+    ]);
+    while_serving_own_and_attached(root, root, |served| {
+        for (tree, text, want) in [
+            (
+                "as committed",
+                "pub fn run() { Near::make(); }\n",
+                committed,
+            ),
+            (
+                "edited while served",
+                "pub fn run() { Apart::make(); }\n",
+                edited,
+            ),
+        ] {
+            write_text(root, "src/a.rs", text);
+            // The second read of a tree may take what the first left held.
+            for read in ["first", "second"] {
+                let [own, attached] = served("/api/state");
+                assert_eq!(drawn(&own), want, "{tree}, {read} read: its own project");
+                assert_eq!(drawn(&attached), want, "{tree}, {read} read: attached");
+            }
+            let exported = drawn(&exported_state(root));
+            assert_eq!(exported, want, "{tree}: the exported page");
+        }
+    });
 }
 
 /// How a done run of one unit, its base `main` and no question open about its spec, is offered for a
