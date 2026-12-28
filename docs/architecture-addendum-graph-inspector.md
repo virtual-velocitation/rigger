@@ -165,7 +165,7 @@ The whole inspector is one route whose parameters are the two axes plus drill an
 
 `view` and `lens` absent reproduce the existing seeded-neighborhood and directory-overview behaviours
 exactly, so the extension never regresses what exists. Crucially, the graph views **must not** ride the
-dash's polled per-request provider, which pre-fetches a small run-seeded subgraph on every 1.5-second
+dash's polled per-request provider, which reads the decisions and findings around the run's own on every 1.5-second
 state poll: reading the whole projection (or running a directed traversal) on that cadence would be a
 quarter-million-edge read per poll on a large repo. Instead, `/api/graph` gets its **own lazy provider**
 - a projection query handle opened only when a graph request arrives (panel load, a drill, a lens flip,

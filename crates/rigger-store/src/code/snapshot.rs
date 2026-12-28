@@ -1936,8 +1936,9 @@ pub(crate) mod tests {
     }
 
     /// The code half `snap` settles reads as `view` resolved whole under the default filter with
-    /// `groupings` joined on: each node and its edges both ways, asked of every id the whole graph
-    /// holds or an edge of it names, each file's members and the nodes of every leaf a node can
+    /// `groupings` joined on: each node, its edges both ways and those out to every other id,
+    /// asked of every id the whole graph holds or an edge of it names, each file's members and the
+    /// nodes of every leaf a node can
     /// be bound by, and each of them asked of one the graph does not hold.
     fn assert_settles_the_half(
         name: &str,
@@ -1963,7 +1964,11 @@ pub(crate) mod tests {
                 .iter()
                 .flat_map(|e| [e.from.as_str(), e.to.as_str()]),
         );
+        let others: BTreeSet<String> = ids.iter().step_by(2).map(|id| id.to_string()).collect();
         for id in ids.into_iter().chain(["absent"]) {
+            let mut among = half.out(id);
+            among.retain(|e| others.contains(&e.to));
+            same("out within", id, &half.out_within(id, &others), &among);
             same("node", id, &half.node(id), &want.node(id).unwrap());
             same("out", id, &half.out(id), &want.out(id).unwrap());
             same(

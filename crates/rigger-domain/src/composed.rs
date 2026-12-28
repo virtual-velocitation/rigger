@@ -904,7 +904,8 @@ impl CodeHalf for Arc<Whole> {
     }
 }
 
-/// The code halves a process resolved whole for its whole reads ([`Composed::whole_held_at`]),
+/// The code halves a process resolved whole for its whole reads ([`Composed::whole_held_at`]) and
+/// for its reads of a run's records over a view that settles none ([`Composed::records_around`]),
 /// each held by what names it: the view's stamp and the files it takes from the worktree
 /// ([`CodeView::overlaid`]), with the read's filter and resolution. A read whose key one holds
 /// takes it rather than resolving the view again; the record half is never held, so every read

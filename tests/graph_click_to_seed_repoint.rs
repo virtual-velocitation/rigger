@@ -8,7 +8,7 @@
 //!
 //! These drive the crate's PUBLIC surface as the dash inspector's HTTP client does: `rigger::dash`'s
 //! `route` (the actual `/api/graph` endpoint the click crosses), `repoint_seed`, and `unit_seeds`,
-//! folded over `rigger::contextgraph`'s `Projector`/`subgraph` exactly as production warms the graph.
+//! folded over `rigger::contextgraph`'s `Projector`/`subgraph`.
 //! The implementer's inside-out tests exercise the same logic through in-crate helpers; this layer
 //! pins the observable contract at the module boundary a downstream consumer actually crosses, and
 //! adds the cross-unit isolation boundary a single-unit unit test cannot reach. It intentionally does
@@ -26,9 +26,9 @@ use rigger::contextgraph::{Graph, KIND_UNIT};
 use rigger::dash::{graph_seeds, repoint_seed, route, unit_seeds};
 use rigger::eventstore::Event;
 
-/// Fold a run into a real projection and pre-fetch its subgraph EXACTLY as the dash does on open
-/// (`graph_seeds` -> `subgraph` at depth 2), so the route below sees the same in-memory graph
-/// production serves. Returns both so a test can drive `repoint_seed`/`route` over it.
+/// Fold a run into a real projection and read the graph two hops around its seeds
+/// (`graph_seeds` -> `subgraph` at depth 2), which holds every node a unit's click re-points to,
+/// so a test can drive `repoint_seed`/`route` over it.
 fn fold_and_prefetch(run: &[Event]) -> Graph {
     let p = Projector::open(":memory:", "test").unwrap();
     common::fixtures::folds_each(&p, run);

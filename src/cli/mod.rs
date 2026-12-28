@@ -2165,6 +2165,20 @@ impl ReadGraph<'_> {
         }
     }
 
+    /// The decisions and findings two hops from `seeds` over `head` and the label of the read
+    /// ([`rigger_domain::composed::Composed::records_around`]), or why they cannot be read: the
+    /// read of the dash's state request, a code half it resolves whole held in `held` when that is
+    /// given.
+    pub(crate) fn records_around(
+        &self,
+        head: &rigger_domain::code_view::Head,
+        seeds: &[String],
+        held: Option<&rigger_domain::composed::WholeMemo>,
+    ) -> Result<(contextgraph::Graph, rigger_domain::composed::Label), contextgraph::Error> {
+        use rigger_domain::composed::{Composed, Honesty};
+        Composed::records_around(self.records, &*head.view, Honesty::of(head), seeds, held)
+    }
+
     /// The graph composed over `head` under `filter`, the groupings at `resolution` beside the
     /// stored ones.
     fn composed_at(
