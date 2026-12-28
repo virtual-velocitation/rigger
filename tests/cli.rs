@@ -33643,9 +33643,9 @@ fn a_run_whose_item_is_merged_is_offered_for_a_pull_request_nowhere() {
 /// Given a run `rigger run` drove to its end on the default base `origin/main`, and a dash serving
 /// since before its work was merged, when its item is merged at `origin`, by a squash or a merge
 /// commit, then `rigger status` and that same dash offer the run until the project fetches the merge
-/// and not from then on; and given a second run on that item, which only undoes part of the work
-/// merged, and a third, which undoes the rest, then both offer each the same way until its own merge
-/// is fetched (spec 206).
+/// and not from then on; and given later runs on that item, one adding to the work merged, one
+/// undoing part of it and one undoing the rest, then both offer each the same way until its own
+/// merge is fetched (spec 206).
 #[cfg(unix)]
 #[test]
 fn each_run_merged_at_its_remote_is_offered_until_fetched_by_status_and_a_dash_already_serving() {
@@ -33668,14 +33668,23 @@ fn each_run_merged_at_its_remote_is_offered_until_fetched_by_status_and_a_dash_a
         ),
     ];
     // (the run, what its worker does, the files of the work its item then holds)
-    let runs: [(&str, &str, &[&str]); 3] = [
+    let runs: [(&str, &str, &[&str]); 4] = [
         (
             "the first run",
             "echo 'pub fn work() {}' | tee work.rs > more.rs",
             &["more.rs", "work.rs"],
         ),
-        ("a run undoing part of it", "rm work.rs", &["more.rs"]),
-        ("a run undoing the rest", "rm more.rs", &[]),
+        (
+            "a run adding to it",
+            "echo 'pub fn next() {}' > next.rs",
+            &["more.rs", "next.rs", "work.rs"],
+        ),
+        (
+            "a run undoing part of it",
+            "rm work.rs",
+            &["more.rs", "next.rs"],
+        ),
+        ("a run undoing the rest", "rm more.rs next.rs", &[]),
     ];
     for (how, merge) in merges {
         let desk = ItemDesk::new(true);
@@ -33703,7 +33712,14 @@ fn each_run_merged_at_its_remote_is_offered_until_fetched_by_status_and_a_dash_a
             let arm = format!("  *\"Do the unit.\"*)\n    {does}\n    ;;\n");
             let (out, err, ok, _fake) = run_on_arms(root, &args, desk.scratch.path(), &arm);
             assert!(ok, "{case}: it succeeds; stderr: {err}\nstdout: {out}");
-            let held = desk.git(&["ls-tree", "--name-only", FOO_ITEM, "more.rs", "work.rs"]);
+            let held = desk.git(&[
+                "ls-tree",
+                "--name-only",
+                FOO_ITEM,
+                "more.rs",
+                "next.rs",
+                "work.rs",
+            ]);
             assert_eq!(held.lines().collect::<Vec<_>>(), holds, "{case}: its item");
             let (lines, state) = offered_to_main(&format!("pr/foo-{}", &desk.run()[..12]));
             let offered = (lines.to_vec(), Some(state));
