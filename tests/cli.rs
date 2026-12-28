@@ -33440,7 +33440,7 @@ fn every_ready_to_merge_place_names_the_open_questions_about_the_runs_spec_or_no
         let from_below = printed_of_questions(&run_rigger_ok(&below, &["status"]));
         let exported = state_of_questions(&common::cli::exported_state(&below));
 
-        let [[own, attached]] = served_own_and_attached(root, ["/api/state"]);
+        let [[own, attached]] = served_own_and_attached(root, root, ["/api/state"]);
         let [own, attached] = [own, attached].map(|state| state_of_questions(&state));
 
         let expected = named.map(|named| named.map(|ids| common::cli::question_lines(root, ids)));
@@ -33465,21 +33465,26 @@ fn every_ready_to_merge_place_names_the_open_questions_about_the_runs_spec_or_no
     }
 }
 
-/// The JSON a `rigger dash` started in `root` serves at each of `views`: of its own project, then of
-/// that project attached as an instance of the registry.
+/// The JSON a `rigger dash` started in `own` serves at each of `views`: of its own project, then of
+/// the project at `attached` as an instance of the registry.
 fn served_own_and_attached<const N: usize>(
-    root: &Path,
+    own: &Path,
+    attached: &Path,
     views: [&str; N],
 ) -> [[serde_json::Value; 2]; N] {
     let state = tempfile::tempdir().unwrap();
     let regdir = rigger::registry::instances_dir(state.path());
-    write_live_instance(&regdir, &run_stream_identity(root), root.to_str().unwrap());
+    write_live_instance(
+        &regdir,
+        &run_stream_identity(attached),
+        attached.to_str().unwrap(),
+    );
     let (_, instance) = common::fixtures::registry_entries(state.path()).remove(0);
     let port = free_loopback_port();
     let _dash = rigger::dash::ReapedChild::new(
         common::rigger_courier()
             .args(["dash", "--port", &port.to_string()])
-            .current_dir(root)
+            .current_dir(own)
             .env("XDG_STATE_HOME", state.path())
             .env_remove("RIGGER_NO_DASH")
             .stdout(std::process::Stdio::null())
@@ -33491,6 +33496,139 @@ fn served_own_and_attached<const N: usize>(
         let attached = format!("{view}?instance={}", instance.id());
         [view.to_string(), attached].map(|view| served_ok_json(&view, http_get_path(port, &view)))
     })
+}
+
+/// A RUN WHOSE WORK IS MERGED IS NOT OFFERED FOR A PULL REQUEST (spec 206), driven through the built
+/// binary: `rigger status`, the page `rigger dash --export` writes, and the state a serving dash
+/// answers for its own project and for another attached as an instance, each judged in its own
+/// repository. Given a finished run, each offers it while its item is not merged into its base,
+/// the item deleted or holding no commit of its own included, and none does once the item is
+/// merged: by a merge commit, a fast-forward or a squash, whatever the base did to the merged lines
+/// since, and with the item deleted since.
+#[test]
+fn a_run_whose_item_is_merged_is_offered_for_a_pull_request_nowhere() {
+    use common::fixtures::{git_ok_with_identity, landed_run};
+    const ITEM: &str = "rigger/item/x";
+    const MOVED: &[&str] = &["commit", "-q", "--allow-empty", "-m", "the base moves on"];
+    const MERGE: &[&str] = &["merge", "-q", "--no-ff", "-m", "merge", ITEM];
+    const SQUASH: &[&str] = &["merge", "-q", "--squash", ITEM];
+    const COMMIT: &[&str] = &["commit", "-q", "-m", "land"];
+    const REWRITE: &[&str] = &["checkout", "-q", "later", "--", "work.txt"];
+    const DELETE: &[&str] = &["branch", "-q", "-D", ITEM];
+    // (the case, whether the run committed anything to its item, what git then did with the base
+    // checked out, whether the run is offered)
+    type Case<'a> = (&'a str, bool, &'a [&'a [&'a str]], bool);
+    let cases: [Case; 9] = [
+        ("not merged", true, &[MOVED], true),
+        ("merged by a merge commit", true, &[MOVED, MERGE], false),
+        ("not merged and deleted", true, &[MOVED, DELETE], true),
+        (
+            "fast-forwarded to",
+            true,
+            &[&["merge", "-q", "--ff-only", ITEM], MOVED],
+            false,
+        ),
+        ("no commit of its own", false, &[MOVED], true),
+        ("squashed", true, &[MOVED, SQUASH, COMMIT], false),
+        (
+            "squashed and rewritten since",
+            true,
+            &[MOVED, SQUASH, COMMIT, REWRITE, COMMIT],
+            false,
+        ),
+        (
+            "squashed, rewritten and deleted since",
+            true,
+            &[MOVED, SQUASH, COMMIT, REWRITE, COMMIT, DELETE],
+            false,
+        ),
+        (
+            "merged by a merge commit and deleted since",
+            true,
+            &[MOVED, MERGE, DELETE],
+            false,
+        ),
+    ];
+    let projects = cases.map(|(_, commits, since, _)| {
+        let dir = temp_git_project_with_commit();
+        let root = dir.path();
+        let git = |args: &[&str]| git_ok_with_identity(root, args);
+        let commit_work = |text: &str| {
+            write_file(&root.join("work.txt"), text.as_bytes());
+            git(&["add", "work.txt"]);
+            git(COMMIT);
+        };
+        git(&["branch", "-M", "main"]);
+        let start = git_out(root, &["rev-parse", "HEAD"]);
+        git(&["checkout", "-q", "-b", "later"]);
+        commit_work("later\n");
+        git(&["checkout", "-q", "-b", ITEM, "main"]);
+        if commits {
+            commit_work("work\n");
+        }
+        let landed = git_out(root, &["rev-parse", "HEAD"]);
+        git(&["checkout", "-q", "main"]);
+        for args in since {
+            git(args);
+        }
+        seed_store(root);
+        common::cli::with_run_store(root, |store| {
+            store
+                .append(
+                    rigger::conductor::STREAM,
+                    rigger::eventstore::ExpectedRevision::Any,
+                    &landed_run("main", &start, &landed),
+                )
+                .unwrap();
+        });
+        dir
+    });
+
+    let commands = "git push origin rigger-run:pr/x-r1\ngh pr create --base main --head pr/x-r1";
+    let lines = [
+        "release-ready: run branch \"rigger-run\" is ready to open a PR to \"main\" (1 unit integrated)",
+        "  git push origin rigger-run:pr/x-r1",
+        "  gh pr create --base main --head pr/x-r1",
+        "  open questions about its spec: none",
+    ];
+    let state = serde_json::json!({
+        "run_branch": "rigger-run",
+        "base": "main",
+        "integrated_units": 1,
+        "pr_command": commands,
+        "open_questions": [],
+    });
+    let offer = |state: &serde_json::Value| state.get("release_ready").cloned();
+    for (at, (case, _, _, offered)) in cases.iter().enumerate() {
+        let root = projects[at].path();
+        let status = run_rigger_ok(root, &["status"]);
+        let printed: Vec<&str> = (status.lines())
+            .skip_while(|line| !line.starts_with("release-ready:"))
+            .collect();
+        let expected: &[&str] = if *offered { &lines } else { &[] };
+        assert_eq!(printed, expected, "{case}: {status}");
+
+        // The next case's project is the attached one, so each case is also judged attached, by a
+        // dash whose own project is another.
+        let next = (at + 1) % cases.len();
+        let [[own, attached]] =
+            served_own_and_attached(root, projects[next].path(), ["/api/state"]);
+        let expected = |offered: bool| offered.then(|| state.clone());
+        assert_eq!(
+            [
+                offer(&common::cli::exported_state(root)),
+                offer(&own),
+                offer(&attached),
+            ],
+            [
+                expected(*offered),
+                expected(*offered),
+                expected(cases[next].3)
+            ],
+            "{case}: the exported page, the served state, and the attached state of the item {}",
+            cases[next].0
+        );
+    }
 }
 
 /// What a run snapshot says of its pieces: each one's waiting line, the blocker lines, and each one's
@@ -33619,7 +33757,7 @@ fn a_waiting_piece_shows_its_questions_everywhere(over: &[(&str, &str)]) {
         );
 
         let [[own, attached], snapshots] =
-            served_own_and_attached(root, ["/api/state", "/api/console/snapshot"]);
+            served_own_and_attached(root, root, ["/api/state", "/api/console/snapshot"]);
         for (place, state) in [
             ("the exported page", exported_state(root)),
             ("the served state", own),
@@ -33721,7 +33859,7 @@ fn every_place_a_piece_that_went_on_is_shown_reads_as_answered_and_by_whom() {
             .filter(|line| line.starts_with("escalated blockers: "));
         assert_eq!(handed_back.count(), 0, "{watched}");
 
-        let [[own, attached]] = served_own_and_attached(root, ["/api/state"]);
+        let [[own, attached]] = served_own_and_attached(root, root, ["/api/state"]);
         for (place, state) in [
             ("the exported page", exported_state(root)),
             ("the served state", own),

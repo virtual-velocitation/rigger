@@ -10247,12 +10247,14 @@ mod tests {
         );
     }
 
-    /// ON THE BASE: an item's tip is on a base whose history holds it (a zero-commit item, a
-    /// fast-forward landing) or whose merge with it writes the base's own tree (a squash landing);
-    /// a commit the base never took, and a squash landing the base then rewrote or undid, are not;
-    /// an object the repository lacks is git's error.
+    /// ON THE BASE, AND EVER LANDED ON IT: an item's tip is on a base whose history holds it (a
+    /// zero-commit item, a fast-forward landing) or whose merge with it writes the base's own tree
+    /// (a squash landing); a commit the base never took, and a squash landing the base then rewrote
+    /// or undid, are not; an object the repository lacks is git's error. The item has landed since
+    /// its start when the base's history ever held its work, a landing the base then rewrote or
+    /// undid included, and not when it holds no commit of its own or its commits change nothing.
     #[test]
-    fn on_the_base_reads_ancestry_then_a_merge_that_changes_nothing() {
+    fn on_the_base_reads_the_base_as_it_is_and_landed_since_all_it_was_since_the_item_left() {
         let repo = init_repo();
         let p = repo.path().to_str().unwrap();
         let git = |args: &[&str]| run_git(p, args).unwrap().trim().to_string();
@@ -10274,44 +10276,124 @@ mod tests {
         let squashed = commit(&base, "sq", "sq.txt", Some("sq\n"));
         let squash_base = commit(&base, "sq-base", "sq.txt", Some("sq\n"));
         let unlanded = commit(&base, "un", "un.txt", Some("un\n"));
-        let rewritten = commit(&base, "rw", "rw.txt", Some("one\n"));
-        let rewrite_landed = commit(&base, "rw-base", "rw.txt", Some("one\n"));
-        let rewrite_base = commit(&rewrite_landed, "rw-base", "rw.txt", Some("two\n"));
+        // A name git would read as a pattern matching `rw.txt` alone, were it not taken literally.
+        let rewritten = commit(&base, "rw", "[r]w.txt", Some("one\n"));
+        let rewrite_before = commit(&base, "rw-base", "before.txt", Some("before\n"));
+        let rewrite_landed = commit(&rewrite_before, "rw-base", "[r]w.txt", Some("one\n"));
+        let rewrite_base = commit(&rewrite_landed, "rw-base", "[r]w.txt", Some("two\n"));
+        // The rewritten item's next run, which adds work the base never took.
+        let resumed = commit(&rewritten, "rw", "more.txt", Some("more\n"));
         let undone = commit(&base, "dl", "dl.txt", Some("dl\n"));
         let undo_landed = commit(&base, "dl-base", "dl.txt", Some("dl\n"));
         let undo_base = commit(&undo_landed, "dl-base", "dl.txt", None);
+        git(&["checkout", "-q", "-B", "empty", &base]);
+        git(&["commit", "-q", "--allow-empty", "-m", "empty"]);
+        let empty = git(&["rev-parse", "HEAD"]);
         let missing = "0123456789abcdef0123456789abcdef01234567";
-        // Each row: the item, its tip, the base, and what `on_the_base` answers.
-        let rows: [(&str, &str, &str, Result<bool, String>); 7] = [
-            ("a zero-commit item", &base, &base, Ok(true)),
-            ("a fast-forward landing", &ff, &ff_base, Ok(true)),
-            ("a squash landing", &squashed, &squash_base, Ok(true)),
-            ("an unlanded commit", &unlanded, &base, Ok(false)),
+        let lacks = || {
+            Err(git_failed(
+                &["merge-base", "--is-ancestor", missing, &base],
+                format!("fatal: Not a valid commit name {missing}"),
+            )
+            .0)
+        };
+        // Each row: the item, the commit its run started at, its tip, the base, and what
+        // `on_the_base` and `landed_since` answer.
+        type Answer = Result<bool, String>;
+        let rows: [(&str, &str, &str, &str, Answer, Answer); 11] = [
+            (
+                "a zero-commit item",
+                &base,
+                &base,
+                &base,
+                Ok(true),
+                Ok(false),
+            ),
+            (
+                "a zero-commit item whose base moved on",
+                &base,
+                &base,
+                &squash_base,
+                Ok(true),
+                Ok(false),
+            ),
+            (
+                "a fast-forward landing",
+                &base,
+                &ff,
+                &ff_base,
+                Ok(true),
+                Ok(true),
+            ),
+            (
+                "a squash landing",
+                &base,
+                &squashed,
+                &squash_base,
+                Ok(true),
+                Ok(true),
+            ),
+            (
+                "an unlanded commit",
+                &base,
+                &unlanded,
+                &squash_base,
+                Ok(false),
+                Ok(false),
+            ),
             (
                 "a squash landing whose lines the base then rewrote",
+                &base,
                 &rewritten,
                 &rewrite_base,
+                Ok(false),
+                Ok(true),
+            ),
+            (
+                "that landing, judged by a run that started at the landed tip and added nothing",
+                &rewritten,
+                &rewritten,
+                &rewrite_base,
+                Ok(false),
+                Ok(true),
+            ),
+            (
+                "work added since to an item landed before",
+                &rewritten,
+                &resumed,
+                &rewrite_base,
+                Ok(false),
                 Ok(false),
             ),
             (
                 "a squash landing whose added file the base then deleted",
+                &base,
                 &undone,
                 &undo_base,
+                Ok(false),
+                Ok(true),
+            ),
+            (
+                "an unlanded commit that changes nothing",
+                &base,
+                &empty,
+                &squash_base,
+                Ok(true),
                 Ok(false),
             ),
             (
                 "an object the repository lacks",
+                &base,
                 missing,
                 &base,
-                Err(git_failed(
-                    &["merge-base", "--is-ancestor", missing, &base],
-                    format!("fatal: Not a valid commit name {missing}"),
-                )
-                .0),
+                lacks(),
+                lacks(),
             ),
         ];
-        for (row, tip, on, expected) in rows {
-            assert_eq!(on_the_base(p, tip, on).map_err(|e| e.0), expected, "{row}");
+        for (row, start, tip, on, on_it, landed) in rows {
+            assert_eq!(on_the_base(p, tip, on).map_err(|e| e.0), on_it, "{row}");
+            let ever = landed_since(p, start, tip, on).map_err(|e| e.0);
+            assert_eq!(ever, landed, "{row}, since its start");
         }
     }
 

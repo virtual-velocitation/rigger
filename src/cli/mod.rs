@@ -53,6 +53,7 @@ mod graph;
 mod guard;
 mod hold;
 mod hygiene;
+mod merged;
 mod observe;
 mod prime;
 mod relaunch;

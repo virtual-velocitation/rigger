@@ -971,7 +971,8 @@ mod tests {
     /// Spec 38, criterion 3 (the ready-to-release handoff): the exact lines the `rigger
     /// status` surface prints are non-empty and name the run branch, the release-target base,
     /// the integrated-unit count, and the PR command ONLY when the run is done; a run that is
-    /// NOT done surfaces no release-ready signal. Proven over the production render seam
+    /// NOT done, and a done one whose work is merged (spec 206), surfaces no release-ready signal,
+    /// and only of a done one is it asked whether it is merged. Proven over the production render seam
     /// (`release_ready_lines`) `cmd_status` prints, so the surface cannot silently drift from
     /// the one authority.
     ///
@@ -993,7 +994,7 @@ mod tests {
                 br#"{"id":"u1","commit":"abc"}"#.to_vec(),
             ),
         ];
-        let lines = release_ready_lines(&done, RUN_BRANCH, DEFAULT_BASE_REF, || None);
+        let lines = release_ready_lines(&done, RUN_BRANCH, DEFAULT_BASE_REF, || false, || None);
         assert!(
             !lines.is_empty(),
             "a done run surfaces the release-ready handoff"
@@ -1030,10 +1031,15 @@ mod tests {
             ),
             Event::new(ledger::TYPE_UNIT_STARTED, br#"{"id":"u2"}"#.to_vec()),
         ];
+        let unasked = || panic!("git is asked of no unfinished run");
         assert!(
-            release_ready_lines(&running, RUN_BRANCH, DEFAULT_BASE_REF, || None).is_empty(),
+            release_ready_lines(&running, RUN_BRANCH, DEFAULT_BASE_REF, unasked, || None)
+                .is_empty(),
             "an unfinished run surfaces no release-ready signal"
         );
+        // Nor does a done one whose work is merged.
+        let merged = release_ready_lines(&done, RUN_BRANCH, DEFAULT_BASE_REF, || true, || None);
+        assert_eq!(merged, Vec::<String>::new());
     }
 
     #[test]
@@ -1089,7 +1095,8 @@ mod tests {
         // actual base - not `main` - while the head (unaffected by base) is this run's
         // per-run-unique `pr/<run-short-id>` branch (no spec was seeded, so the head degrades
         // to the run-short-id alone).
-        let text = release_ready_lines(&events, RUN_BRANCH, &status_base, || None).join("\n");
+        let text =
+            release_ready_lines(&events, RUN_BRANCH, &status_base, || false, || None).join("\n");
         assert!(
             text.contains("gh pr create --base release/2.0 --head pr/r1"),
             "the PR command targets the run's persisted base: {text}"

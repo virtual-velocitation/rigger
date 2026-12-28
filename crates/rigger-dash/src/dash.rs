@@ -10761,6 +10761,75 @@ mod tests {
         assert!(!body.contains("release_ready"), "{body}");
     }
 
+    /// Spec 206: the dash offers a done run for a pull request only while its work is not merged,
+    /// and asks whether it is of a done run alone, over that run's events and the base it recorded,
+    /// or the serving command's where it recorded none.
+    #[test]
+    fn a_merged_run_is_not_offered_and_only_a_done_run_is_asked_about() {
+        let run = |base: Option<&str>, done: bool| {
+            let mut start = ev("RunStarted", r#"{"run":"r1"}"#);
+            if let Some(base) = base {
+                start = start.with_meta(crate::run::META_BASE, base);
+            }
+            let mut events = vec![start, ev("UnitStarted", r#"{"id":"u1"}"#)];
+            events.extend(done.then(|| ev("UnitIntegrated", r#"{"id":"u1","commit":"abc"}"#)));
+            positioned(events)
+        };
+        // (the run's recorded base, whether it is done, whether it is merged, the base asked about,
+        // the base it is offered to)
+        type Case<'a> = (
+            Option<&'a str>,
+            bool,
+            bool,
+            Option<&'a str>,
+            Option<&'a str>,
+        );
+        let cases: [Case; 4] = [
+            (
+                Some("origin/v2"),
+                true,
+                false,
+                Some("origin/v2"),
+                Some("v2"),
+            ),
+            (Some("origin/v2"), true, true, Some("origin/v2"), None),
+            (None, true, false, Some("origin/main"), Some("main")),
+            (Some("origin/v2"), false, true, None, None),
+        ];
+        for (recorded, done, merged, asked_of, offered_to) in cases {
+            let events = run(recorded, done);
+            let asked = std::cell::RefCell::new(Vec::new());
+            let judge = |of: &[Event], base: &str| {
+                asked.borrow_mut().push((of.len(), base.to_string()));
+                merged
+            };
+            let state = build_state(
+                &events,
+                &Graph::default(),
+                None,
+                false,
+                &[],
+                &HashMap::new(),
+                3,
+                Release {
+                    merged: &judge,
+                    ..Release::unasked("rigger-run", "origin/main")
+                },
+            )
+            .unwrap();
+            let case = format!("{recorded:?}, done {done}, merged {merged}");
+            assert_eq!(
+                state.release_ready.map(|ready| ready.base).as_deref(),
+                offered_to,
+                "{case}"
+            );
+            let expected: Vec<(usize, String)> = (asked_of.iter())
+                .map(|base| (events.len(), base.to_string()))
+                .collect();
+            assert_eq!(asked.into_inner(), expected, "{case}");
+        }
+    }
+
     /// Spec 82, criterion 2 (DASH HANDOFF MATCHES): the two-command PR handoff renders as a
     /// REAL line break on the dash, not a run-on single line. `ledger::RunState::pr_command`
     /// joins the two commands with an actual `\n` byte (proven below via the SAME authority
