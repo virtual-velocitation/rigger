@@ -1,5 +1,5 @@
-//! The review-verdict logic: the fail-closed verdict-line reading on the result channel, the
-//! risk-tiered review-depth routing, the review rosters, and the spec critique (spec 112): its
+//! The review logic: the fail-closed verdict-line reading on the result channel (re-exported from
+//! [`crate::spawn`], where every lane reads it), the risk-tiered review-depth routing, the review rosters, and the spec critique (spec 112): its
 //! prompt, its finding lines and the record keyed on a spec's content hash, the union of every
 //! pass recorded for the hash (spec 123).
 
@@ -21,10 +21,11 @@ use crate::prompt_surface::{
 };
 use crate::questions::{self, Asked};
 use crate::spawn::{
-    attempt_of, latest_results_lenient, requests, result_of, review_step_role, spawn_id,
-    Adjudication, ReviewKind, SpawnEvent, SpawnResult, ROLE_ADVERSARY, TYPE_SPAWN_REQUESTED,
-    TYPE_SPAWN_RESULT,
+    attempt_of, last_verdict, latest_results_lenient, requests, result_of, review_step_role,
+    spawn_id, Adjudication, ReviewKind, SpawnEvent, SpawnResult, ROLE_ADVERSARY,
+    TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT,
 };
+pub use crate::spawn::{has_verdict_line, verdict_approves, VERDICT_APPROVE};
 
 /// The two review-depth tiers a unit routes to: `TIER_LIGHT` runs the reduced roster,
 /// `TIER_FULL` the whole panel (spec 03 / spec 13 unit 4).
@@ -180,58 +181,10 @@ pub fn route_review_tier<'a>(
     }
 }
 
-/// An adjudicator's verdict gates the stage, FAIL-CLOSED: ONLY an explicit
-/// `{"verdict":"approve"}` (the verdict field, case-insensitively "approve", on a
-/// JSON line in the output) approves and lets integration proceed. Anything else -
-/// no JSON, no `verdict` field, prose, `reject`, or any unrecognized value - does
-/// NOT approve and routes the unit to remediation. A missing or unparseable verdict
-/// is treated as a non-approval, never a silent pass.
-///
-/// `pub(crate)` so the canary runner (spec 13, unit 5) judges its adjudicator's verdict
-/// through the SAME single fail-closed authority the live review path uses - the canary
-/// measures the real gate, not a second parallel verdict parser that could disagree.
-pub fn verdict_approves(output: &str) -> bool {
-    last_verdict(output).is_some_and(|v| v.eq_ignore_ascii_case(VERDICT_APPROVE))
-}
-
-/// The verdict value (case-insensitive) that APPROVES a unit on the result channel: the
-/// single literal [`verdict_approves`] recognizes. Exposed as a `pub const` so any facing
-/// surface that must name the verdict line - the generated `using-rigger` discipline (spec
-/// 20) - reads the SAME definition the gate reads, instead of hand-copying the word and
-/// letting it silently drift from the gate.
-pub const VERDICT_APPROVE: &str = "approve";
-
 /// The verdict value that rejects: the one a spec critique derives when its union holds a
 /// BLOCKING finding ([`Critique::verdict`]). Like [`VERDICT_APPROVE`], every surface that names
 /// the word reads this const instead of spelling it.
 pub const VERDICT_REJECT: &str = "reject";
-
-/// The verdict value on the LAST JSON line of `output` that carries a top-level
-/// `verdict` string field, or `None` when `output` has NO parseable verdict line (no
-/// JSON, or JSON without a `verdict` string). This is the SINGLE place a verdict line is
-/// recognized on the result channel: [`verdict_approves`] reads its VALUE for the
-/// fail-closed approval, and the runtime verdict-channel-mismatch backstop (spec 18,
-/// unit 3, [`has_verdict_line`]) reads its PRESENCE to tell a gating spawn that DECIDED a
-/// verdict on the result channel (approve or reject) from one that returned none at all.
-fn last_verdict(output: &str) -> Option<String> {
-    for line in output.lines().rev() {
-        if let Ok(v) = serde_json::from_str::<Value>(line.trim()) {
-            if let Some(verdict) = v.get("verdict").and_then(|x| x.as_str()) {
-                return Some(verdict.to_string());
-            }
-        }
-    }
-    None
-}
-
-/// Whether `output` carries ANY parseable verdict line - a JSON line with a top-level
-/// `verdict` string field - regardless of its value (spec 18, unit 3). A gating spawn
-/// with one DECIDED (approve or reject) on the result channel the integration gate reads;
-/// a gating spawn with none returned NO verdict at all, the trigger the runtime
-/// verdict-channel-mismatch backstop pairs with an emit-only approve.
-pub fn has_verdict_line(output: &str) -> bool {
-    last_verdict(output).is_some()
-}
 
 /// Whether an event VALUE emitted via `rigger_emit` carries an approve-shaped verdict
 /// (spec 18, unit 3). Serializes the value to its one-line JSON and runs it through

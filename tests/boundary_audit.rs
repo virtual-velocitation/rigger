@@ -514,8 +514,9 @@ const LEAF_REGIONS: &[(&str, &[&str])] = &[
     (
         "crates/rigger-conductor/src/conductor/attempts.rs",
         &[
+            "logged_unit",
+            "refold",
             "effective_attempts",
-            "counted_attempts",
             "logged_prior_failure",
             "recorded_keeps",
             "re_entry_failure",

@@ -174,8 +174,8 @@ pub enum Signal {
     SpecDefect,
     DeadDriver,
     /// An open hold no probe ends ([`hold_probe::is_probed`]) whose latest `RunHeld` needs no
-    /// person: the conductor's on a fault of its own or a `model_not_found` hold, held for the
-    /// orchestrator to resolve.
+    /// person: the conductor's on a fault of its own, that of a run left waiting for answers or a
+    /// `model_not_found` hold, held for the orchestrator to resolve.
     OrchestratorHold,
     /// An open hold no probe ends whose latest `RunHeld` needs a person: the operator's, or a hold
     /// for the orchestrator whose fault recurred after a release or that landed on a person's hold.
@@ -367,7 +367,8 @@ pub enum CiProbe {
 /// status`'s own scope), so a poll costs the run's own events and never the project's history
 /// (spec 101); those two read what the caller folded over the same read of the run stream, the
 /// open obligations (spec 138) and the open questions about the run's spec (spec 201), since each
-/// outlives the run that recorded it. Store integrity is
+/// outlives the run that recorded it, and so does [`Signal::Escalated`] for the pieces handed back
+/// for a question (spec 202), a question asked before the run started included. Store integrity is
 /// therefore judged over the run too: a row a stale writer reissued INTO the run is
 /// reported, while a disorder anywhere else in the log is `rigger validate`'s
 /// whole-store order-signature detector's to report (spec 71), not a poll's.
@@ -457,6 +458,10 @@ pub struct WatchInputs<'a> {
     /// The open questions about the run's spec ([`questions::open_about_run`]), none for a run
     /// with no spec.
     pub questions: &'a [questions::Asked],
+    /// The pieces waiting for a question that holds them, or going on with its answer
+    /// ([`questions::waiting`], spec 202), folded over the same read of the run stream:
+    /// [`Signal::Escalated`] names what each handed back waits on instead of a human.
+    pub waiting: &'a BTreeMap<String, questions::Waiting>,
 }
 
 #[derive(Deserialize)]
@@ -566,18 +571,23 @@ pub fn detect(inputs: &WatchInputs) -> Vec<Anomaly> {
     let mut out = Vec::new();
 
     // Signal 1: escalated blockers - a gate stopped on a spec defect under its own signal,
-    // its escalation's reason the detail (spec 112, criterion 5).
+    // its escalation's reason the detail (spec 112, criterion 5); a piece that waits for a
+    // question, whatever its status, names the questions it waits on (spec 202).
     for (id, u) in &run.units {
-        if u.status == ledger::Status::Escalated {
-            let (signal, detail) = match u.spec_defect_reason() {
-                Some(reason) => (Signal::SpecDefect, reason),
-                None => (Signal::Escalated, "escalated - awaiting a human"),
+        if u.status == ledger::Status::Escalated || questions::Waiting::waits(inputs.waiting, id) {
+            let (signal, detail) = match (u.spec_defect_reason(), inputs.waiting.get(id)) {
+                (Some(reason), _) => (Signal::SpecDefect, reason.to_string()),
+                (None, Some(waits)) => (Signal::Escalated, waits.line()),
+                (None, None) => (
+                    Signal::Escalated,
+                    "escalated - awaiting a human".to_string(),
+                ),
             };
             out.push(Anomaly {
                 signal,
                 subject: id.clone(),
                 magnitude: 0,
-                detail: detail.to_string(),
+                detail,
             });
         }
     }
@@ -749,11 +759,12 @@ pub fn detect(inputs: &WatchInputs) -> Vec<Anomaly> {
 
     // Signal 9 (beyond the skill's five): each open question about the run's spec, raised whether
     // or not a run is live and never as overdue (spec 201). An open question's answers are the "I
-    // don't know"s said to it, so each new one prints it again, and so does each restatement.
+    // don't know"s said to it, so each new one prints it again, and so does each restatement and each
+    // claim on it.
     out.extend(inputs.questions.iter().map(|q| Anomaly {
         signal: Signal::QuestionOpen,
         subject: q.id.clone(),
-        magnitude: q.restated + q.answers.len() as u32,
+        magnitude: q.restated + (q.answers.len() + q.claims.len()) as u32,
         detail: questions::one_line(q),
     }));
 
@@ -865,6 +876,7 @@ mod tests {
             obligations: &[],
             obligation_age_bound: None,
             questions: &[],
+            waiting: const { &BTreeMap::new() },
         }
     }
 
@@ -889,14 +901,16 @@ mod tests {
 
     /// EVERY OPEN HOLD NO PROBE ENDS IS PUSHED TO THE ORCHESTRATOR (spec 105): a conductor fault's
     /// and a `model_not_found` hold are reported for the orchestrator, naming the cause, the
-    /// detail's first line and the action, the response `rigger-resume-a-run`; a recurred fault's
-    /// and an operator's hold for a person; a hold a probe ends, a released hold and an unheld run
+    /// detail's first line and the action, the response `rigger-resume-a-run`, and so is
+    /// the hold of a run left waiting for answers (spec 202); a recurred fault's and an operator's
+    /// hold for a person; a hold a probe ends, a released hold and an unheld run
     /// report none. Each hold the run takes re-alerts, a release then a different fault
     /// included, while one standing hold alerts once.
     #[test]
     fn every_open_hold_no_probe_ends_is_reported_for_whoever_resolves_it() {
         use crate::agent::{cause_row, CONDUCTOR_FAULT, FAULT_RECURRED};
         use crate::run::{RunReleased, HOLD_BY_CONDUCTOR, HOLD_BY_HOST};
+        use crate::test_support::waiting_hold;
         const DETAIL: &str = "worktree: git worktree add failed\nfatal: locked";
         let row = cause_row(CONDUCTOR_FAULT);
         let fault = |detail| {
@@ -932,7 +946,17 @@ mod tests {
         let person_line = |told: &str| {
             format!("hold for a person: run - {told} (respond: a person decides, then runs rigger release)")
         };
-        let rows: [(&str, Vec<Event>, Vec<String>); 9] = [
+        let waiting = waiting_hold("q-x (holds u1)", "");
+        let rows: [(&str, Vec<Event>, Vec<String>); 10] = [
+            (
+                "a run left waiting for answers",
+                vec![waiting.to_event().unwrap()],
+                vec![format!(
+                    "hold for the orchestrator: run - waiting-for-answers - {} (respond: \
+                     rigger-resume-a-run)",
+                    waiting.action
+                )],
+            ),
             (
                 "a conductor fault",
                 vec![fault(DETAIL)],
@@ -1175,6 +1199,57 @@ mod tests {
         assert!(line.contains("rigger-handle-an-escalation"));
     }
 
+    /// Spec 202: a piece waiting for a question is reported under the escalated blockers with the
+    /// questions it waits on, and those left, as its detail, one that ended with its work kept
+    /// unmerged included; an escalated one no question holds, as awaiting a human; and one that went
+    /// on with its answers, not at all.
+    #[test]
+    fn an_escalated_piece_handed_back_for_a_question_names_the_questions_it_waits_on() {
+        let escalated = ev(ledger::TYPE_UNIT_ESCALATED, r#"{"id":"u-esc"}"#);
+        let reviewed = ev(
+            ledger::TYPE_UNIT_STATUS,
+            r#"{"id":"u-esc","status":"reviewed"}"#,
+        );
+        let waits = questions::Waiting {
+            questions: vec!["q-1".to_string(), "q-2".to_string()],
+            left: vec!["q-2".to_string()],
+            answered: vec![("q-1".to_string(), "sam".to_string())],
+            going: false,
+        };
+        let line = format!(
+            "handed back for questions q-1, q-2 (left: q-2), answered by sam (q-1){}",
+            crate::test_support::what_an_answer_does("it")
+        );
+        let went_on = questions::Waiting {
+            going: true,
+            ..waits.clone()
+        };
+        let waiting = |waits| BTreeMap::from([("u-esc".to_string(), waits)]);
+        let human = "escalated - awaiting a human";
+        // (the unit's latest record, what waits, the detail it is reported with, if it is)
+        let rows = [
+            (&escalated, BTreeMap::new(), Some(human)),
+            (&escalated, waiting(waits.clone()), Some(&*line)),
+            (&reviewed, waiting(waits), Some(&*line)),
+            (&reviewed, waiting(went_on), None),
+        ];
+        for (latest, waiting, detail) in rows {
+            let started = ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"u-esc"}"#);
+            let events = positioned(vec![started, latest.clone()]);
+            let anomalies = detect(&WatchInputs {
+                waiting: &waiting,
+                ..empty_inputs(&events, &BTreeMap::new())
+            });
+            let reported = detail.map(|detail| Anomaly {
+                signal: Signal::Escalated,
+                subject: "u-esc".to_string(),
+                magnitude: 0,
+                detail: detail.to_string(),
+            });
+            assert_eq!(anomalies, Vec::from_iter(reported), "{detail:?}");
+        }
+    }
+
     /// Spec 112, criterion 5: a gate stopped on a spec defect is reported under its own signal,
     /// its escalation's reason the detail and the Design's directive the response - never as an
     /// escalated blocker routed to the escalation skill.
@@ -1247,6 +1322,7 @@ mod tests {
             obligations: &[],
             obligation_age_bound: None,
             questions: &[],
+            waiting: &BTreeMap::new(),
         };
         let anomalies = detect(&inputs);
         assert_eq!(anomalies.len(), 1);
@@ -1438,6 +1514,7 @@ mod tests {
             obligations: &[],
             obligation_age_bound: None,
             questions: &[],
+            waiting: &BTreeMap::new(),
         };
         assert!(detect(&inputs).is_empty());
     }
@@ -1512,6 +1589,7 @@ mod tests {
             obligations: &[],
             obligation_age_bound: None,
             questions: &[],
+            waiting: &BTreeMap::new(),
         };
         assert!(detect(&inputs).is_empty());
     }
@@ -1519,7 +1597,7 @@ mod tests {
     /// A quiet run between one unit's landing and the next unit's start is
     /// not done while its recorded DAG owes a unit not yet started, so the dead-driver signal
     /// still fires there; once every owed unit has landed the run is done and it stays quiet.
-    /// An operator hold on such a run reads held, not dead, whether the driver is found dead by
+    /// An operator hold on such a run, or the one it took for its questions, reads held, not dead, whether the driver is found dead by
     /// the quiet store or by the record it left.
     #[test]
     fn a_dead_driver_is_reported_while_the_recorded_dag_owes_an_unstarted_unit() {
@@ -1534,6 +1612,8 @@ mod tests {
         ];
         let landed_all = [&landed_a[..], &landed_b[..]].concat();
         let held = |events: &[Event]| [events, &[operator_hold("moving quota")]].concat();
+        let waiting = crate::test_support::waiting_hold("q-x (holds b)", "");
+        let waiting = waiting.to_event().unwrap();
         // (case, the events, whether a driver record is left, the signals detected)
         let rows = [
             (
@@ -1559,6 +1639,12 @@ mod tests {
                 held(&landed_a),
                 true,
                 vec![Signal::PersonHold],
+            ),
+            (
+                "an owed unit not yet started, its driver record left, the run left waiting",
+                [&landed_a[..], &[waiting]].concat(),
+                true,
+                vec![Signal::OrchestratorHold],
             ),
             ("every owed unit landed", landed_all.clone(), false, vec![]),
             (
@@ -1619,6 +1705,7 @@ mod tests {
             obligations: &[],
             obligation_age_bound: None,
             questions: &[],
+            waiting: &BTreeMap::new(),
         };
         assert!(detect(&inputs).is_empty());
     }
@@ -1809,6 +1896,7 @@ mod tests {
             obligations: &[],
             obligation_age_bound: None,
             questions: &[],
+            waiting: &BTreeMap::new(),
         };
         assert!(detect(&inputs).is_empty());
     }
@@ -1849,6 +1937,7 @@ mod tests {
             obligations: &[],
             obligation_age_bound: None,
             questions: &[],
+            waiting: &BTreeMap::new(),
         };
         assert!(
             detect(&inputs).is_empty(),
@@ -1901,6 +1990,7 @@ mod tests {
                 obligations: &[],
                 obligation_age_bound: None,
                 questions: &[],
+                waiting: &BTreeMap::new(),
             };
             assert_eq!(detect(&inputs).len(), 1, "{case}");
         }
@@ -2001,6 +2091,7 @@ mod tests {
             obligations: &[],
             obligation_age_bound: None,
             questions: &[],
+            waiting: &BTreeMap::new(),
         };
         let anomalies = detect(&inputs);
         assert_eq!(anomalies.len(), 1);
@@ -2038,6 +2129,7 @@ mod tests {
             obligations: &[],
             obligation_age_bound: None,
             questions: &[],
+            waiting: &BTreeMap::new(),
         };
         assert!(detect(&inputs).is_empty());
     }
@@ -2203,13 +2295,13 @@ mod tests {
     // --- Signal 9 (beyond the skill's five): an open question about the run's spec ---
 
     /// WHAT CHANGES ON A QUESTION IS NEWS (spec 201): a streaming watch prints an open question
-    /// once, again for each "I don't know" said to it, that line naming who said it, and again when
-    /// it is restated, with its new words.
+    /// once, again for each "I don't know" said to it, that line naming who said it, again when it
+    /// is restated, with its new words, and again for each claim made on it (spec 202).
     #[test]
-    fn a_streaming_watch_prints_an_open_question_again_for_each_i_dont_know_and_restatement() {
+    fn a_streaming_watch_prints_an_open_question_again_for_each_thing_recorded_to_it() {
         use crate::contextgraph::TYPE_DECISION_MADE;
         use crate::questions::{one_line, open};
-        use crate::test_support::{asking_about, ev_value, not_knowing};
+        use crate::test_support::{a_harm, asking_about, claiming, ev_value, not_knowing};
         let mut log = vec![ev_value(
             TYPE_DECISION_MADE,
             asking_about("q-1", "specs/x.md"),
@@ -2228,6 +2320,8 @@ mod tests {
             (Some(restated), true),
             (None, false),
             (unsure("a-2"), true),
+            (Some(claiming("c-1", "q-1", a_harm())), true),
+            (None, false),
         ];
         for (n, (recorded, prints)) in polls.into_iter().enumerate() {
             log.extend(recorded.map(|payload| ev_value(TYPE_DECISION_MADE, payload)));
@@ -2243,8 +2337,8 @@ mod tests {
     }
 
     /// WATCH RAISES EVERY OPEN QUESTION (spec 201): each question given raises one `QuestionOpen`,
-    /// its id the subject, its magnitude how often it was restated or answered "I don't know", 0
-    /// here, and the question on one line the detail, whatever its age, the age bound declared or not and the run finished or not, after every other signal and by
+    /// its id the subject, its magnitude how often it was restated, answered "I don't know" or
+    /// claimed on, 0 here, and the question on one line the detail, whatever its age, the age bound declared or not and the run finished or not, after every other signal and by
     /// id.
     #[test]
     fn each_open_question_raises_one_line_after_every_overdue_obligation_and_never_overdue() {
@@ -2295,7 +2389,7 @@ mod tests {
             format!(
                 "open question: q-1 - {} (respond: read what each choice leads to, then emit a \
                  `DecisionMade` whose `answer` gives its id as `question` and a choice or your own \
-                 words as `says`; it holds no work back)",
+                 words as `says`; it holds a piece only where its line says so)",
                 one_line(&questions[1])
             )
         );
@@ -2365,6 +2459,7 @@ mod tests {
             obligations: &[],
             obligation_age_bound: None,
             questions: &[],
+            waiting: &BTreeMap::new(),
         };
         let anomalies = detect(&inputs);
         let signals: Vec<Signal> = anomalies.iter().map(|a| a.signal).collect();

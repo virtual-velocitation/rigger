@@ -252,7 +252,7 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
                     let (events, run_id) = runscope::read::current_of(&read);
                     let progress = dash_read_progress(&progress_db, &identity, &run_id);
                     let liveness = dash_read_liveness(&events, &scratch_root, &run_id);
-                    let questions = dash_open_questions(read, loc.repo_root());
+                    let questions = dash_questions(read, loc.repo_root());
                     Ok((events, progress, liveness, questions))
                 }
                 DashAttach::Instance(inst) => Ok(dash_attach_inputs(&inst)),
@@ -260,7 +260,7 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
                     Vec::new(),
                     Vec::new(),
                     std::collections::HashMap::new(),
-                    Box::new(|| None),
+                    dash::Questions::none(),
                 )),
             }
         }
@@ -545,11 +545,17 @@ fn exit_once_stdin_closes() {
     std::process::exit(0);
 }
 
-/// The open questions about the spec of `read`'s current run, for the dash's one place that says a
-/// run is ready to merge (spec 201): `read` is the whole one-shot read of a project's run stream,
-/// every run's decisions included, and `root` that project's root.
-fn dash_open_questions(read: Vec<Event>, root: String) -> dash::OpenQuestions {
-    Box::new(move || rigger::questions::open_about_run(&read, Path::new(&root)))
+/// What the log of questions says of `read`'s current run: the pieces waiting for a question
+/// that holds them or going on with its answer, and the records of questions from before the run (spec 202), and the open
+/// questions about its spec, for the dash's one place that says a run is ready to merge (spec 201).
+/// `read` is the whole one-shot read of a project's run stream, every run's decisions included, and
+/// `root` that project's root.
+fn dash_questions(read: Vec<Event>, root: String) -> dash::Questions {
+    dash::Questions {
+        waiting: rigger::questions::waiting(&read),
+        asked_before: rigger::questions::before_the_run(&read),
+        open: Box::new(move || rigger::questions::open_about_run(&read, Path::new(&root))),
+    }
 }
 
 /// Read this project's run from `events_db` under `identity` through the one-shot read of the run
@@ -889,7 +895,7 @@ fn dash_attach_run(inst: &rigger::registry::Instance) -> Vec<Event> {
 }
 
 /// The cheap per-request inputs for an ATTACHED instance (spec 50, criterion 3): its run events,
-/// this-run progress and the open questions about its run's spec, from that instance's stores, read
+/// this-run progress and what the log of questions says of its run, from that instance's stores, read
 /// read-only. Progress is ALWAYS the instance's LOCAL projection under its `.rigger`; only the
 /// event store may be remote. Liveness ages are the LOCAL run's scratch, which a possibly-remote
 /// instance has none of reachable here, so its per-agent ages are simply absent.
@@ -901,7 +907,7 @@ fn dash_attach_inputs(inst: &rigger::registry::Instance) -> dash::DashInputs {
         .to_string_lossy()
         .into_owned();
     let progress = dash_read_progress(&progress_db, &inst.project, &run_id);
-    let questions = dash_open_questions(read, inst.root.clone());
+    let questions = dash_questions(read, inst.root.clone());
     (
         events,
         progress,

@@ -258,8 +258,8 @@ impl RunCtx<'_> {
     }
 
     /// Build the prompt of a spawn that implements nothing, working in `dir`, whose text is led by
-    /// `lead` ([`Self::assemble_prompt`]): a review tier's, with none, and a re-plan's, with
-    /// [`re_plan_lead`].
+    /// `lead` ([`Self::assemble_prompt`]): a review tier's, with what its unit waited for
+    /// ([`Self::waited`]), if anything, and a re-plan's, with [`re_plan_lead`].
     pub(super) fn build_prompt(&self, st: &Stage, dir: &str, lead: &str) -> Result<String, Error> {
         // Every caller of `build_prompt` assembles a NON-implement prompt: the three review tiers
         // (via `build_review_prompt`) and the planner re-spawn (`re_plan`). Spec 36 trims ONLY the
@@ -315,12 +315,13 @@ impl RunCtx<'_> {
         &self,
         st: &Stage,
         dir: &str,
+        attempt: u32,
         actor: &str,
         round: Option<&ReviewRound>,
         packet: &str,
     ) -> Result<String, Error> {
         // The gate evidence and the packet each end their last line; the base with neither does not.
-        let base = self.review_base_prompt(st, dir, packet)?;
+        let base = self.review_base_prompt(st, dir, attempt, packet)?;
         let apart = if base.ends_with('\n') { "" } else { "\n\n" };
         Ok(format!(
             "{base}{apart}{}{}",
@@ -331,7 +332,8 @@ impl RunCtx<'_> {
 
     /// The base every review tier's prompt opens with - the lenses and the adversary through
     /// [`Self::build_review_prompt`], the adjudicator in [`Self::run_adjudicator`]: the grounded
-    /// [`Self::build_prompt`] followed by the [`gate_evidence_block`] of the commit the reviewer
+    /// [`Self::build_prompt`], led by what the unit waited for in the `attempt` that follows an answer
+    /// ([`Self::waited`]), followed by the [`gate_evidence_block`] of the commit the reviewer
     /// judges - the HEAD of `dir`, addressed by the same [`worktree::head_sha_of`] the gates'
     /// digests are ([`Self::run_gates_at`]) - read from this run's log, and the round's review
     /// `packet` ([`Self::review_packet`]): the change that commit makes.
@@ -339,11 +341,12 @@ impl RunCtx<'_> {
         &self,
         st: &Stage,
         dir: &str,
+        attempt: u32,
         packet: &str,
     ) -> Result<String, Error> {
         Ok(format!(
             "{}{}{packet}",
-            self.build_prompt(st, dir, "")?,
+            self.build_prompt(st, dir, &self.waited(&st.name, attempt, false)?)?,
             self.review_gate_evidence(st, dir)?
         ))
     }
@@ -363,6 +366,7 @@ impl RunCtx<'_> {
     }
 
     /// Build the prompt of a stage's spawn working in `dir` ([`Self::assemble_prompt`]), led by
+    /// what the unit waited for ([`Self::waited`]), in the attempt that follows an answer, then by
     /// the first-class prior-failure block (spec 02 / item 3 + 5; empty on the first attempt, and
     /// on a retry it names exactly the gates that failed with their compact evidence and the
     /// adjudicator's rejection reasoning, so the next attempt addresses the specific failure
@@ -377,7 +381,9 @@ impl RunCtx<'_> {
         slice: GroundingSlice,
         dir: &str,
     ) -> Result<String, Error> {
-        self.assemble_prompt(st, dir, &prior.block(&st.name, attempt), slice)
+        let waited = self.waited(&st.name, attempt, !prior.is_empty())?;
+        let lead = waited + &prior.block(&st.name, attempt);
+        self.assemble_prompt(st, dir, &lead, slice)
     }
 
     /// Assemble the prompt of a stage's spawn working in `dir`. Sections, in order: `lead`; the

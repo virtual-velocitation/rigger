@@ -306,7 +306,7 @@ fn status_over(
     let (run_slice, run_id) = runscope::read::current_of(&read);
     let run_events = run_slice.as_slice();
 
-    // Spec 94, criterion 5: `--line` needs only the run's event slice and the configured
+    // Spec 94, criterion 5: `--line` needs only the run-stream read and the configured
     // remediation bound - console::fold's own three inputs (unit statuses, current blockers,
     // the dock) - so it short-circuits HERE, before the progress-store read, the liveness
     // marker stat and the dash-server probe below, none of which the statusline text depends
@@ -315,7 +315,7 @@ fn status_over(
     // status`'s own statusline.
     if line {
         let (_, max_retries) = scratch_defaults(loc);
-        let console_state = console::fold(run_events, max_retries)?;
+        let console_state = console::fold(&read, max_retries)?;
         println!("{}", console_state.statusline);
         return Ok(());
     }
@@ -380,14 +380,16 @@ fn status_over(
         return Ok(());
     }
 
-    // ONE FOLD (spec 93, criterion 4): the console's own fold over the run's event slice -
-    // unit statuses, the current-blocker lines (the SAME shared classifier the dashboard also
-    // renders, spec 19a), the needs-you dock, the statusline and the run's open hold (spec 105) -
+    // ONE FOLD (spec 93, criterion 4): the console's own fold over the run-stream read (its
+    // current run, and every run's decisions for what a piece waiting for its questions
+    // waits on, spec 202) - unit statuses, the current-blocker lines (the SAME shared
+    // classifier the dashboard also renders, spec 19a), the needs-you dock, the statusline and
+    // the run's open hold (spec 105) -
     // so `rigger status` prints exactly what the future console page will render from the
     // identical stream, never a second, independently-composed copy of any of the five. Computed
     // even when no agent is parked, so an escalated unit (which has no live
     // spawn) is still surfaced.
-    let console_state = console::fold(run_events, max_retries)?;
+    let console_state = console::fold(&read, max_retries)?;
 
     // The ready-to-release handoff (spec 38, criterion 3): surfaced on this status surface
     // when the run is DONE (every unit integrated, no failed deferred gate), naming the run
@@ -425,9 +427,7 @@ fn status_over(
     if let Some(line) = dash_status_line(&dash_status) {
         println!("{line}");
     }
-    if let Some(line) =
-        relaunch::stopped_relaunch_line(&loc.dir, ledger::project(run_events)?.done())
-    {
+    if let Some(line) = relaunch::stopped_relaunch_line(&loc.dir, &ledger::project(run_events)?) {
         println!("{line}");
     }
 
@@ -647,7 +647,7 @@ pub(crate) fn cmd_peers(args: &[String]) -> Res {
 
     // The side-car reads the run from its boundary and the carried-over decisions, lessons and
     // findings by type (spec 101) - every record committed before this call but an obligation, a
-    // question about a spec and an answer to one, never the whole log.
+    // question about a spec, an answer to one and a claim on one, never the whole log.
     let peers = over_the_run_store(|_, _, store| Ok(Sidecar::read(store, conductor::STREAM)?))?;
 
     let result = mcpserver::peers_json(&peers, &files, None);
@@ -710,7 +710,7 @@ mod tests {
 
     /// WHAT A PERSON SEES: the HELD line names how long the run has been held, its cause and its
     /// action, and says the run resumes by itself only while the latest supervisor beat is no
-    /// older than 90 s and the hold is neither an operator hold nor a `model_not_found` hold;
+    /// older than 90 s and the hold is neither a manual hold nor a `model_not_found` hold;
     /// every other hold reads that `rigger release` ends it.
     #[test]
     fn held_line_says_the_run_resumes_by_itself_only_for_a_probed_hold_under_a_fresh_beat() {

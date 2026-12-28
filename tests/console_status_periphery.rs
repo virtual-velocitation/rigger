@@ -10,7 +10,7 @@
 //! spawning the compiled binary (mirrors `tests/cause_wire_periphery.rs`'s identical situation
 //! for the same command's blocker lines). `console.rs`'s own colocated `mod tests` already
 //! proves the fold itself (unit statuses agree with `ledger::project`, blockers with
-//! `blocker::from_events`, the dock's needs-you arms, the statusline's health words) against
+//! `blocker::from_state`, the dock's needs-you arms, the statusline's health words) against
 //! hand-built in-memory `Event`s; this file proves the OTHER half - that the real compiled
 //! `rigger status`, reading a real on-disk store, prints exactly what that fold computes,
 //! through a real `argv` -> `main()` -> `cmd_status` dispatch and a real SQLite round trip.
@@ -275,11 +275,11 @@ fn console_dock_and_statusline_are_reachable_directly_over_a_real_store_round_tr
 
     let events = read_run_events(root);
     let run = rigger::ledger::project(&events).expect("project a real read-back stream");
-    let blockers =
-        rigger::blocker::from_events(&events, 3).expect("classify blockers over the real stream");
+    let waiting = rigger::questions::waiting(&events);
+    let blockers = rigger::blocker::from_state(&run, 3, &waiting);
 
     // dock(): called directly, bypassing fold entirely.
-    let dock = rigger::console::dock(&run, &events);
+    let dock = rigger::console::dock(&run, &events, &waiting);
     assert_eq!(dock.needs_you.len(), 1, "{:?}", dock.needs_you);
     assert_eq!(dock.needs_you[0].unit, "u-esc");
     assert_eq!(

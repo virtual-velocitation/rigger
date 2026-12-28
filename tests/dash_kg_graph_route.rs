@@ -1346,7 +1346,12 @@ fn the_served_graph_route_reads_the_lazy_provider_only_and_never_on_the_state_po
         // state poll's run-seeded graph is a DECOY (`polled-neighbor`) the `/api/graph` route must
         // NOT read.
         let provider = |_instance: Option<&str>| -> Result<DashInputs, String> {
-            Ok((Vec::new(), Vec::new(), HashMap::new(), Box::new(|| None)))
+            Ok((
+                Vec::new(),
+                Vec::new(),
+                HashMap::new(),
+                dash::Questions::none(),
+            ))
         };
         let polled_graph = build("polled-neighbor");
         let state_graph_provider =

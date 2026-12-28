@@ -1645,6 +1645,13 @@ pub fn unsure_text(root: &Path, id: &str, who: &str) -> String {
     format!("; {id} \"I don't know\" said by {who} at {at}, which settles nothing")
 }
 
+/// What a question's line says of the claim `id` on `root`'s log, made by `who`, who a claim for a
+/// piece names it after, in the words `says`: what it holds and its ground.
+pub fn claimed_text(root: &Path, id: &str, who: &str, says: &str) -> String {
+    let at = recorded_at(root, id);
+    format!("; {id} claimed {who} at {at}: {says}")
+}
+
 /// When the first record of the id `id` on `root`'s log was written, in UTC.
 fn recorded_at(root: &Path, id: &str) -> String {
     let event = (read_run_events(root).into_iter())
@@ -1661,6 +1668,11 @@ pub fn told_lines(root: &Path, questions: &[(&str, Option<&str>)]) -> Vec<String
         super::fixtures::told_line(&question_lines(root, &[id])[0], *stands)
     };
     questions.iter().map(line).collect()
+}
+
+/// The line the end of `rigger run` prints for the piece `unit`, which reads as `reads`.
+pub fn run_state_line(unit: &str, reads: &str) -> String {
+    format!("  {unit:<20} {reads}")
 }
 
 /// What a place that says a run's work is ready to merge says of questions: `None` when it does not
@@ -3022,7 +3034,7 @@ stages:
 };
 
 /// The escalating twin of [`REVIEWLESS_GIT_UNIT_WORKFLOW`]: the same shape, but its one gate
-/// always fails and `defaults.max_retries: 1` means `safety::remediate(0, 1)` escalates on the
+/// always fails and `defaults.max_retries: 1` means `safety::remediate(1, 1)` escalates on the
 /// FIRST failed attempt (`bounded_then_escalates` in `src/safety.rs` pins that arithmetic), so a
 /// single implementer attempt whose gate goes red - never a crash, which is infrastructure and
 /// charges no attempt - is enough to drive the unit terminal without ever integrating.

@@ -228,6 +228,9 @@ pub struct SpawnOpts {
     /// [`SpawnRequest::reviews`](crate::spawn::SpawnRequest::reviews) for the thin
     /// driver to render inside the action phrase.
     pub reviews: Vec<String>,
+    /// Whether this spawn reviews in a round that ends in a final verdict, copied to
+    /// [`SpawnRequest::verdict_follows`](crate::spawn::SpawnRequest::verdict_follows).
+    pub verdict_follows: bool,
     /// The per-spawn settings JSON (spec 104 criterion 1): the stream-json host merges the
     /// hooks bound to the spawn and rigger's session hooks and status line onto it, the cli
     /// host the session ones alone, and each passes the result as `--settings`. Empty means no
@@ -322,6 +325,7 @@ impl SpawnOpts {
             env: Vec::new(),
             build_cache: String::new(),
             reviews: Vec::new(),
+            verdict_follows: false,
             settings_json: String::new(),
             host,
             resumed_from: String::new(),
@@ -378,6 +382,7 @@ pub fn spawn_request(agent: &AgentDef, prompt: &str, opts: &SpawnOpts) -> SpawnR
         // adversary/adjudicator roster onto the parked request, the same additive seam
         // `title` establishes, so the persisted request carries it for a reader to render.
         reviews: opts.reviews.clone(),
+        verdict_follows: opts.verdict_follows,
         // The build cache the conductor chose (`spawn_env`), recorded so every reader of the
         // spawn names the same directory.
         cargo_target_dir: opts.build_cache.clone(),
@@ -539,8 +544,9 @@ impl DispositionRow {
     }
 
     /// Whether a hold of this row is for the orchestrator first (spec 105): it holds, needs no
-    /// person and no probe ends it, so the orchestrator's fix and its `rigger release` do, and
-    /// the same fault again after a release goes to a person ([`FAULT_RECURRED`]).
+    /// person and no probe ends it, so what the orchestrator does and its `rigger release` do. The
+    /// same fault again after a release goes to a person ([`FAULT_RECURRED`]);
+    /// [`WAITING_FOR_ANSWERS`] is no fault, and stays the orchestrator's.
     pub fn for_orchestrator(&self) -> bool {
         self.disposition == Disposition::Hold && !self.needs_person && !self.probed
     }
@@ -565,6 +571,11 @@ pub const OPERATOR: &str = "operator";
 /// at its root and releases the run; [`FAULT_RECURRED`] and [`FAULT_ON_A_PERSONS_HOLD`] hold it
 /// for a person instead.
 pub const CONDUCTOR_FAULT: &str = "conductor-fault";
+
+/// The cause of the hold a run takes once nothing is left of it but waiting (spec 202). Its row
+/// holds it for the orchestrator and is never moved to a person, taken again after a release or
+/// not: nothing failed.
+pub const WAITING_FOR_ANSWERS: &str = "waiting-for-answers";
 
 /// A hold for the orchestrator ([`DispositionRow::for_orchestrator`]) held for a person instead:
 /// a hold its run released held it on the same fault, so the orchestrator's fix did not hold.
@@ -646,10 +657,11 @@ const fn holds(action: &'static str) -> DispositionRow {
 }
 
 /// The disposition table's row for a hold's `cause`: `api-unstable`'s, `operator`'s,
-/// `conductor-fault`'s, or the category's. The `operator` row needs a person, names no action and
-/// is never probed: no row can hold a per-hold reason, so `rigger hold`'s append puts its reason
-/// in the action over the row's. The `conductor-fault` row is held for the orchestrator, the fault
-/// its detail.
+/// `conductor-fault`'s, `waiting-for-answers`', or the category's. The `operator` row needs a
+/// person, names no action and is never probed: no row can hold a per-hold reason, so `rigger
+/// hold`'s append puts its reason in the action over the row's. The `conductor-fault` row is held
+/// for the orchestrator, the fault its detail; so is the `waiting-for-answers` row, which names no
+/// action either, the append putting the questions the run waits for in it.
 pub fn cause_row(cause: &str) -> DispositionRow {
     match cause {
         API_UNSTABLE => DispositionRow {
@@ -661,6 +673,7 @@ pub fn cause_row(cause: &str) -> DispositionRow {
             ..holds("")
         },
         CONDUCTOR_FAULT => CONDUCTOR_FAULT_ROW,
+        WAITING_FOR_ANSWERS => for_the_orchestrator(""),
         category => AgentFailure::from_category(category).row(),
     }
 }
@@ -1020,11 +1033,12 @@ mod tests {
         }
     }
 
-    /// A hold's `cause` reads its row from the one table, the three causes no category names
+    /// A hold's `cause` reads its row from the one table, the four causes no category names
     /// included: `api-unstable` needs no person and the run retries by itself; `operator` needs a
     /// person, names no action, `rigger hold`'s reason standing in for it, and no probe ends it;
     /// `conductor-fault` is held for the orchestrator, its action what the orchestrator does, and
-    /// its two rows for a person name why a person decides.
+    /// its two rows for a person name why a person decides; `waiting-for-answers` is held for the
+    /// orchestrator too and names no action, each hold naming its own questions.
     #[test]
     fn a_holds_cause_reads_the_table_api_unstable_and_operator_included() {
         let rows = [
@@ -1054,6 +1068,16 @@ mod tests {
                     disposition: Disposition::Hold,
                     action: "read the fault rigger status prints under this hold, fix its cause \
                              at the root, then run rigger release",
+                    needs_person: false,
+                    credential: false,
+                    probed: false,
+                },
+            ),
+            (
+                "waiting-for-answers",
+                DispositionRow {
+                    disposition: Disposition::Hold,
+                    action: "",
                     needs_person: false,
                     credential: false,
                     probed: false,
@@ -1105,13 +1129,14 @@ mod tests {
     }
 
     /// WHO A HOLD ASKS (spec 105): a cause is for the orchestrator first when it holds, needs no
-    /// person and no probe ends it, `conductor-fault` and `model_not_found`; it asks someone to act
-    /// when it needs a person or is for the orchestrator; an outage, `api-unstable` and a category
-    /// that never holds ask no one.
+    /// person and no probe ends it, `conductor-fault`, `waiting-for-answers` and `model_not_found`;
+    /// it asks someone to act when it needs a person or is for the orchestrator; an outage,
+    /// `api-unstable` and a category that never holds ask no one.
     #[test]
     fn a_hold_is_for_the_orchestrator_when_it_needs_no_person_and_no_probe_ends_it() {
-        let rows: [(&str, bool, bool); 9] = [
+        let rows: [(&str, bool, bool); 10] = [
             ("conductor-fault", true, true),
+            ("waiting-for-answers", true, true),
             ("model_not_found", true, true),
             ("operator", false, true),
             ("authentication_failed", false, true),
@@ -1169,6 +1194,7 @@ mod tests {
             ],
             build_cache: "/work/review-target-u".into(),
             reviews: vec!["lens:sdet".into()],
+            verdict_follows: true,
             settings_json: "{}".into(),
             ..SpawnOpts::new(test_spawn_host())
         };
@@ -1190,6 +1216,7 @@ mod tests {
                 max_wall_clock: Some(900),
                 title: "the criterion".into(),
                 reviews: vec!["lens:sdet".into()],
+                verdict_follows: true,
                 cargo_target_dir: "/work/review-target-u".into(),
             }
         );

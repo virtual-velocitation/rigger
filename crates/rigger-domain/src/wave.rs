@@ -1,7 +1,7 @@
 //! The wave logic: which stages a wave may run, the fan-out shape predicates, the
 //! deterministic decomposition baseline and the coverage gate over the stage graph.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::blocker::{stage_max_retries, RetriesSource};
 use crate::config::{ReviewStep, Stage, Workflow};
@@ -202,6 +202,17 @@ pub fn critique_gate_name(stages: &BTreeMap<String, Stage>) -> Option<String> {
             st.agent.is_empty() && !st.adjudicator.is_empty() && st.needs.contains(&producer)
         })
         .map(|(name, _)| name.clone())
+}
+
+/// The names of the stages of `stages` that plan the work and build none of it: each producer
+/// ([`is_producer`]) and the gate that critiques the plan ([`critique_gate_name`]), in name order.
+/// An agent of one is at work on no piece (spec 202).
+pub fn planning_stages(stages: &BTreeMap<String, Stage>) -> Vec<String> {
+    let gate = critique_gate_name(stages);
+    (stages.iter())
+        .filter(|(name, st)| is_producer(st) || gate.as_ref() == Some(*name))
+        .map(|(name, _)| name.clone())
+        .collect()
 }
 
 /// What a workflow with no critic names neither of (spec 112): the one clause every message
@@ -513,15 +524,41 @@ fn need_satisfied(
     integrated: &HashSet<String>,
     fanout_criteria: &HashMap<String, HashSet<String>>,
 ) -> bool {
-    match fanout_criteria.get(need) {
-        Some(criteria) => criteria.iter().all(|criterion_id| {
-            stages
-                .iter()
-                .filter(|(_, st)| st.criterion_id == *criterion_id)
-                .all(|(name, _)| integrated.contains(name))
-        }),
-        None => integrated.contains(need),
-    }
+    (units_of_need(need, stages, fanout_criteria).iter()).all(|unit| integrated.contains(*unit))
+}
+
+/// The units a stage's `needs` entry `need` names now, the one reading [`need_satisfied`] and
+/// [`units_needed`] share: every stage of `stages` that serves a criterion `fanout_criteria` records
+/// for the template `need` names, or, where it names no template, `need` itself.
+fn units_of_need<'a>(
+    need: &'a str,
+    stages: &'a BTreeMap<String, Stage>,
+    fanout_criteria: &HashMap<String, HashSet<String>>,
+) -> Vec<&'a str> {
+    let Some(criteria) = fanout_criteria.get(need) else {
+        return vec![need];
+    };
+    (stages.iter())
+        .filter(|(_, st)| criteria.contains(&st.criterion_id))
+        .map(|(name, _)| name.as_str())
+        .collect()
+}
+
+/// The units each stage of `stages` needs landed before it starts, for each that needs any, in name
+/// order, each need read as the scheduler reads it ([`units_of_need`]).
+pub fn units_needed(
+    stages: &BTreeMap<String, Stage>,
+    fanout_criteria: &HashMap<String, HashSet<String>>,
+) -> BTreeMap<String, Vec<String>> {
+    let needed = |need| units_of_need(need, stages, fanout_criteria);
+    (stages.iter())
+        .map(|(name, st)| {
+            let units: BTreeSet<&str> = st.needs.iter().flat_map(|need| needed(need)).collect();
+            let units: Vec<String> = units.into_iter().map(str::to_string).collect();
+            (name.clone(), units)
+        })
+        .filter(|(_, units)| !units.is_empty())
+        .collect()
 }
 
 /// `fanout_criteria` maps a fan-out implement TEMPLATE's name to the stable criterion
@@ -638,6 +675,35 @@ mod tests {
         ];
         for (why, name, want) in cases {
             assert_eq!(is_check_in(&flow.stages[name], &flow.stages), want, "{why}");
+        }
+    }
+
+    /// THE STAGES THAT PLAN are the producer and the plan-critique gate, each only where the workflow
+    /// has it: never the template a plan fans out to, a review of what was built, a check-in, nor a
+    /// review-only stage of a workflow that plans nothing.
+    #[test]
+    fn the_stages_that_plan_are_the_producer_and_the_gate_that_critiques_it() {
+        let build = "  implement:\n    agent: worker\n    strategy: fan-out\n    needs: [plan]\n  \
+                     checkin:\n    agent: worker\n    needs: [implement]\n  review:\n    \
+                     needs: [implement]\n    adversary: a\n    adjudicator: j\n";
+        let gate = "  plan-critique:\n    needs: [plan]\n    adversary: a\n    adjudicator: j\n";
+        // (the case, the stages, those that plan)
+        let rows: [(&str, String, &[&str]); 3] = [
+            (
+                "a plan and its critique",
+                format!("{PLAN}{gate}{build}"),
+                &["plan", "plan-critique"],
+            ),
+            (
+                "a plan no gate critiques",
+                format!("{PLAN}{build}"),
+                &["plan"],
+            ),
+            ("no plan", format!("{gate}{build}"), &[]),
+        ];
+        for (case, stages, planning) in rows {
+            let flow = workflow(&format!("stages:\n{stages}"));
+            assert_eq!(planning_stages(&flow.stages), planning, "{case}");
         }
     }
 

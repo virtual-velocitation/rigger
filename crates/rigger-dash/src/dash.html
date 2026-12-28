@@ -156,7 +156,7 @@
   .st-green, .st-verified, .st-reviewed { color: var(--accent); border-color: var(--accent); }
   /* Current-blocker rows, coloured by kind so attention-worthy states stand out. */
   .blk-escalated { color: var(--bad); }
-  .blk-reject-recurrence { color: var(--warn); }
+  .blk-reject-recurrence, .blk-waiting { color: var(--warn); }
   .swim { display: flex; gap: 3px; }
   .swim .cell {
     width: 12px; height: 14px; border-radius: 2px; background: var(--dim);
@@ -209,9 +209,9 @@
   /* Tree status pills, coloured by the node's rolled-up live status. */
   .tst-running { color: var(--accent); border-color: var(--accent); }
   .tst-done, .tst-passed, .tst-integrated { color: var(--ok); border-color: var(--ok); }
-  .tst-failed, .tst-reject-recurrence { color: var(--warn); border-color: var(--warn); }
+  .tst-failed, .tst-reject-recurrence, .tst-waiting { color: var(--warn); border-color: var(--warn); }
   .tst-escalated { color: var(--bad); border-color: var(--bad); }
-  .tst-building, .tst-reviewing, .tst-pending { color: var(--muted); }
+  .tst-building, .tst-answered, .tst-reviewing, .tst-pending { color: var(--muted); }
   /* The tree label is the select-to-seed handle (spec 30 c5): clicking a node drives the KG panel
      to that node's neighborhood. The pointer cursor signals it; the native <details> toggle on a
      branch node still works (both fire on one click - navigate AND seed). */
@@ -750,10 +750,13 @@ function render(state) {
 
   // PRESENT: action-needed inbox - escalations and units awaiting a human first,
   // then mid-remediation units.
-  const inbox = units.filter(u => u.status === "escalated")
-    .map(u => "ESCALATED: " + u.id + " (after " + (u.attempts || 0) + " attempts)")
+  // A piece waiting for its questions is one of the first, whatever its status.
+  const waits = new Set((state.blockers || []).filter(b => b.kind === "waiting").map(b => b.subject));
+  const inbox = units.filter(u => u.status === "escalated" || waits.has(u.id))
+    .map(u => u.waiting ? u.id + ": " + u.waiting
+      : "ESCALATED: " + u.id + " (after " + (u.attempts || 0) + " attempts)")
     .concat((run.manual_review || []).map(id => "MANUAL REVIEW: " + id + " awaits a human"))
-    .concat(units.filter(u => u.status === "failed")
+    .concat(units.filter(u => u.status === "failed" && !waits.has(u.id))
       .map(u => "remediating: " + u.id));
   el("inbox").innerHTML = inbox.length
     ? inbox.map(t => '<div class="row">' + esc(t) + '</div>').join("")

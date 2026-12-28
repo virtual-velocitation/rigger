@@ -246,9 +246,8 @@ fn print_around_subgraph(g: &contextgraph::Graph, around: &str, unresolved: &[St
 const SHOW_MAX_BODY_LINES: u32 = 60;
 
 /// The decision, lesson or finding `id` names, read from the run store's log by its id
-/// ([`Sidecar::logged_site`], which keeps an obligation, a question and an answer `rigger peers`
-/// leaves out),
-/// for an id the graph no longer holds: a `rigger reset --runs` prune drops a superseded run's
+/// ([`Sidecar::logged_site`], which keeps an obligation, a question, an answer and a claim `rigger
+/// peers` leaves out), for an id the graph no longer holds: a `rigger reset --runs` prune drops a superseded run's
 /// records from the graph, and the log keeps every decision, lesson and finding. A project with no
 /// store yet holds no such record.
 fn logged_site(
@@ -261,8 +260,8 @@ fn logged_site(
     Ok(logged.flatten())
 }
 
-/// `located`, a node the graph holds, with the question about a spec its id raised or answered,
-/// when it did either, whole with every answer, read from the run store's log
+/// `located`, a node the graph holds, with the question about a spec its id raised, answered or
+/// claimed on, when it did any, whole with every answer and claim, read from the run store's log
 /// ([`Sidecar::stated_question`]).
 fn with_its_question(
     site: &Site,
@@ -920,7 +919,10 @@ pub(crate) fn cmd_ground(args: &[String]) -> Res {
 /// per-project event store and the `graph.db` projector on the `conductor::STREAM`.
 /// A bad / non-object JSON payload, or a record the shared core's emit guard refuses before the
 /// append (`rigger::contextgraph::check_emit`, whose doc lists what it refuses), is a clear error
-/// to stderr with a non-zero exit.
+/// to stderr with a non-zero exit. After the emitted line, whoever claims that a question holds a
+/// piece, or answers one, is told what comes of it ([`rigger::questions::told_of_claim`],
+/// [`rigger::questions::told_of_answer`]), and an answer that leaves a piece no open question brings
+/// back a run that is not going ([`relaunch::bring_back`]).
 pub(crate) fn cmd_emit(args: &[String]) -> Res {
     // Optional `--spawn <id>`: stamp the emit with the EMITTING spawn's id
     // ([`META_SPAWN`](conductor::META_SPAWN)) at RECORD time. An agent's `rigger emit` is
@@ -1012,6 +1014,24 @@ pub(crate) fn cmd_emit(args: &[String]) -> Res {
             emitted.position,
             fold_clause(&emitted.fold)
         );
+        // Whoever claims that a question holds a piece is told at once what the claim holds.
+        if let Some(claim) = emitted.claim {
+            println!("{claim}");
+        }
+        // Whoever answers a question is told at once of each piece that waited for it, and the answer
+        // brings back a run that is not going.
+        let read =
+            || rigger::questions::read_log(store, conductor::STREAM).map_err(|e| e.to_string());
+        let driven = || relaunch::driver_at_work(&loc.dir);
+        let decision = *typ == rigger::contextgraph::TYPE_DECISION_MADE;
+        let met = decision
+            .then(|| rigger::questions::met_by_answer(&data, emitted.position, read, driven));
+        if let Some(met) = met.flatten() {
+            let back = met.frees.as_ref().map(|freed| {
+                relaunch::bring_back(&Site::here(), &loc.dir, &freed.run, freed.claimed_at)
+            });
+            println!("{}", rigger::questions::told_of_answer(&met, back));
+        }
         Ok(())
     })
 }

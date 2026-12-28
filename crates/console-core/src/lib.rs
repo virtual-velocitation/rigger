@@ -21,18 +21,20 @@
 //! pointer's low 32 bits alongside the reply length - see [`pack`]'s own doc for why only the
 //! LENGTH half of that packing is treated as meaningful on a native host.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 
 use rigger_console::console;
 use rigger_domain::contextgraph::query::{graph_load, graph_query};
 use rigger_domain::contextgraph::Graph;
 use rigger_domain::eventstore::Event;
+use rigger_domain::spawn::META_SPAWN;
 
 /// One page's whole console session: the accumulated event log (owned so `fold_push` can
 /// append without a caller resending history every call), the configured remediation bound
 /// AS THE CALLER GAVE IT (the bound a failure carrying no stamped bound reads; `0` means
 /// "never set" - the exact sentinel `console::fold` ->
-/// `blocker::from_events` -> `blocker::effective_max_retries` already resolves to
+/// `blocker::from_state` -> `blocker::effective_max_retries` already resolves to
 /// `safety::MAX_RETRIES` internally), the last computed fold (what `view`/`statusline` answer
 /// from), and an optional loaded graph (`graph_query`'s subject). `thread_local` per THE
 /// MEMBER CRATE's own design note - "a page's module is single-threaded" - so this needs no
@@ -56,6 +58,9 @@ use rigger_domain::eventstore::Event;
 /// push.
 struct ConsoleSession {
     events: Vec<Event>,
+    /// The records of questions from before the run the last `fold_reset` was given (spec 202):
+    /// every fold reads them before `events` ([`ConsoleSession::fold`]), and nothing else does.
+    asked_before: Vec<Event>,
     max_retries: u32,
     current: console::ConsoleState,
     graph: Option<Graph>,
@@ -74,6 +79,7 @@ impl ConsoleSession {
     fn new() -> Self {
         ConsoleSession {
             events: Vec::new(),
+            asked_before: Vec::new(),
             max_retries: 0,
             current: console::fold(&[], 0).unwrap_or_default(),
             graph: None,
@@ -81,6 +87,26 @@ impl ConsoleSession {
             map_viewport: (0.0, 0.0),
         }
     }
+
+    /// [`fold_after`] the session's `asked_before`, at its `max_retries`.
+    fn fold(&self, events: &[Event]) -> Result<console::ConsoleState, serde_json::Error> {
+        fold_after(&self.asked_before, events, self.max_retries)
+    }
+}
+
+/// `console::fold` of `events` read after `asked_before`, the records of questions from before the
+/// run, so a piece a claim of the run holds for a question asked before it reads as waiting (spec
+/// 202).
+fn fold_after(
+    asked_before: &[Event],
+    events: &[Event],
+    max_retries: u32,
+) -> Result<console::ConsoleState, serde_json::Error> {
+    let read: Cow<[Event]> = match asked_before.is_empty() {
+        true => Cow::Borrowed(events),
+        false => Cow::Owned([asked_before, events].concat()),
+    };
+    console::fold(&read, max_retries)
 }
 
 thread_local! {
@@ -88,9 +114,11 @@ thread_local! {
 }
 
 /// The wire shape for one event a page sends into `fold_reset`/`fold_push`: `type_`, `data`
-/// and `position`, which `console::fold` (`ledger::project` / `blocker::from_events`) reads,
-/// and `recorded_at` for `console::scrub_track`'s ticks - never the other store-stamped fields
-/// (`id`/`stream`/`meta`/`valid_from`/`revision`) a `core`-lane caller has no business minting.
+/// and `position`, which `console::fold` (`ledger::project` / `blocker::from_state`) reads,
+/// `recorded_at` for `console::scrub_track`'s ticks, and `spawn`, the spawn a record was stamped
+/// by, which `questions::waiting` reads to tell which piece a claim holds (spec 202) - never the
+/// other store-stamped fields (`id`/`stream`/the rest of `meta`/`valid_from`/`revision`) a
+/// `core`-lane caller has no business minting.
 /// `ledger::project` also reads `valid_from` and `revision` for a hold, which stay at the mint
 /// stub here, so a page-built hold's `since` and `revision` are stubs no page surface reads.
 #[derive(serde::Deserialize)]
@@ -115,6 +143,10 @@ struct WireEvent {
     // correctly; `scrub_track` degrades to no ticks rather than erroring on its absence.
     #[serde(default)]
     recorded_at: Option<u64>,
+    // The record's `META_SPAWN` stamp, absent on an unstamped one: a claim's piece is the piece
+    // of the spawn that made it.
+    #[serde(default)]
+    spawn: Option<String>,
 }
 
 impl WireEvent {
@@ -129,7 +161,10 @@ impl WireEvent {
             e.recorded_at =
                 std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs);
         }
-        e
+        match self.spawn {
+            Some(spawn) => e.with_meta(META_SPAWN, spawn),
+            None => e,
+        }
     }
 }
 
@@ -159,6 +194,10 @@ fn fold_state_reply(state: &console::ConsoleState) -> serde_json::Value {
 #[derive(serde::Deserialize)]
 struct FoldResetInput {
     events: Vec<WireEvent>,
+    // The snapshot's records of questions from before the run (spec 202); absent from a page that
+    // sends none, which then folds `events` alone.
+    #[serde(default)]
+    asked_before: Vec<WireEvent>,
     #[serde(default)]
     max_retries: Option<u32>,
 }
@@ -173,10 +212,14 @@ fn op_fold_reset(session: &mut ConsoleSession, input: &[u8]) -> Vec<u8> {
         .into_iter()
         .map(WireEvent::into_event)
         .collect();
+    let asked_before: Vec<Event> = (parsed.asked_before.into_iter())
+        .map(WireEvent::into_event)
+        .collect();
     let max_retries = parsed.max_retries.unwrap_or(session.max_retries);
-    match console::fold(&events, max_retries) {
+    match fold_after(&asked_before, &events, max_retries) {
         Ok(state) => {
             session.events = events;
+            session.asked_before = asked_before;
             session.max_retries = max_retries;
             session.current = state;
             ok_json(fold_state_reply(&session.current))
@@ -204,7 +247,7 @@ fn op_fold_push(session: &mut ConsoleSession, input: &[u8]) -> Vec<u8> {
     }
     let mut events = session.events.clone();
     events.push(ev.into_event());
-    match console::fold(&events, session.max_retries) {
+    match session.fold(&events) {
         Ok(state) => {
             session.events = events;
             session.current = state;
@@ -236,7 +279,7 @@ fn op_fold_at(session: &mut ConsoleSession, input: &[u8]) -> Vec<u8> {
         Err(e) => return error_reply(format!("fold_at: malformed input: {e}")),
     };
     let slice = events_up_to(&session.events, p.position);
-    match console::fold(&slice, session.max_retries) {
+    match session.fold(&slice) {
         Ok(state) => {
             session.current = state.clone();
             ok_json(fold_state_reply(&state))
@@ -301,7 +344,7 @@ struct PaletteCommandsInput {
 /// head (the same "no explicit position" default `{}` already uses, so passing garbage is
 /// never worse than passing nothing), and a `console::fold` failure over `events` (in
 /// practice unreachable here - `console::palette_commands`'s own doc already establishes
-/// neither `ledger::project` nor `blocker::from_events` reads a `SpawnRequested` payload, so
+/// neither `ledger::project` nor `blocker::from_state` reads a `SpawnRequested` payload, so
 /// a malformed recorded spawn folds cleanly) falls back to `session.current.units` rather
 /// than surfacing an `{"error": ...}` reply.
 fn op_palette_commands(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
@@ -312,7 +355,7 @@ fn op_palette_commands(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
         Some(p) => events_up_to(&session.events, p),
         None => session.events.clone(),
     };
-    let units = console::fold(&events, session.max_retries)
+    let units = (session.fold(&events))
         .map(|state| state.units)
         .unwrap_or_else(|_| session.current.units.clone());
     let commands = console::palette_commands(&events, &units);
@@ -960,7 +1003,7 @@ mod dispatch_tests {
     /// A `fold_reset` that never sends `max_retries` (the field omitted entirely, `None`
     /// after parsing), over a failure carrying no stamped bound, resolves through the ONE
     /// remaining authority - `console::fold` ->
-    /// `blocker::from_events` -> `blocker::effective_max_retries` mapping the unset `0` this
+    /// `blocker::from_state` -> `blocker::effective_max_retries` mapping the unset `0` this
     /// crate threads through to `safety::MAX_RETRIES` - never a second, locally-minted
     /// fallback constant. Proven by a `Failed` unit's rendered blocker line naming the SAME
     /// bound `safety::MAX_RETRIES` carries today (3), so a drift in that one authority is
@@ -1893,6 +1936,71 @@ mod dispatch_tests {
         let ticks = v["ticks"].as_array().expect("{v:?}");
         assert_eq!(ticks.len(), 1, "{v:?}");
         assert_eq!(ticks[0]["position"], 2, "{v:?}");
+    }
+
+    /// `fold_reset`'s wire events carry an OPTIONAL `spawn`, the record's spawn stamp, and its
+    /// input an OPTIONAL `asked_before`, the records of questions from before the run (spec 202):
+    /// a builder's claim stamped by its spawn holds that spawn's piece, so a piece handed back
+    /// while the claim holds it reads on the page as handed back for its question, asked in the
+    /// feed or before the run, through every later push and scrub; the same claim unstamped holds
+    /// no piece, nor does one on a question the page is given nowhere, and the piece reads as
+    /// escalated.
+    #[test]
+    fn the_page_reads_a_piece_a_stamped_claim_holds_as_handed_back_for_its_question() {
+        let question = r#"{"type":"DecisionMade","position":1,"data":{"id":"q-1","summary":"wait?",
+            "question":{"spec":"specs/x.md","quote":"holds no work","recommends":"go on",
+            "choices":[{"choice":"wait","leads_to":"the piece stops"},
+                       {"choice":"go on","leads_to":"the piece lands"}]}}}"#;
+        let run = r#"{"type":"RunStarted","data":{"run":"r1"},"position":2},
+            {"type":"UnitStarted","data":{"id":"u"},"position":3}"#;
+        let escalated = r#"{"type":"UnitEscalated","data":{"id":"u"},"position":5}"#;
+        let later = r#"{"type":"DecisionMade","data":{"id":"d-1","summary":"go on"},"position":6}"#;
+        let stamped = r#","spawn":"u/implementer#0""#;
+        let waits = "handed back for question q-1 (left: q-1); any answer sends it back to be \
+                     worked on once every question that holds it has one, and dropping it means \
+                     changing the spec and starting a new run";
+        let (waiting, escalated_plainly) = (
+            (format!("u: {waits}"), waits),
+            (
+                "u: escalated (awaiting a human)".to_string(),
+                "escalated after exhausting remediation",
+            ),
+        );
+        // (the case, the feed's head, what is asked before the run, the claim's stamp, how the
+        // piece reads: its blocker line and its dock detail)
+        for (case, head, before, stamp, (blocker, detail)) in [
+            ("asked in the feed", question, "", stamped, waiting.clone()),
+            (
+                "the claim unstamped",
+                question,
+                "",
+                "",
+                escalated_plainly.clone(),
+            ),
+            ("asked before the run", "", question, stamped, waiting),
+            ("given nowhere", "", "", stamped, escalated_plainly),
+        ] {
+            let claim = format!(
+                r#"{{"type":"DecisionMade","position":4{stamp},"data":{{"id":"c-1","claim":
+                {{"question":"q-1","ground":"harm","harm":"every stored row is dropped"}}}}}}"#
+            );
+            let feed = [head, run, claim.as_str(), escalated].join(",");
+            let feed = feed.trim_start_matches(',');
+            let input = format!(r#"{{"events":[{feed}],"asked_before":[{before}]}}"#);
+            let mut s = ConsoleSession::new();
+            let want = (
+                serde_json::json!([blocker]),
+                serde_json::json!([{"kind": "escalated", "unit": "u", "detail": detail}]),
+            );
+            for (op, v) in [
+                ("fold_reset", call(&mut s, "fold_reset", &input)),
+                ("fold_push", call(&mut s, "fold_push", later)),
+                ("fold_at", call(&mut s, "fold_at", r#"{"position":5}"#)),
+            ] {
+                let got = (v["blockers"].clone(), v["dock"].clone());
+                assert_eq!(got, want, "{case}, {op}: {v}");
+            }
+        }
     }
 
     /// `scrub_track` on a completely fresh session (no `fold_reset` yet) answers an empty

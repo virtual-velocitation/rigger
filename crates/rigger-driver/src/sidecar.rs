@@ -204,8 +204,8 @@ pub enum Label {
 }
 
 /// The evidence one read holds against its records, gathered over the whole read before
-/// obligations, questions and answers leave it ([`Sidecar::read`]): for each id, every DecisionMade whose `supersedes`
-/// names it ([`Peer::SUPERSEDES`]), as that decision's [`Event::position`] and own id; for each
+/// obligations, questions, answers and claims leave it ([`Sidecar::read`]): for each id, every
+/// DecisionMade whose `supersedes` names it ([`Peer::SUPERSEDES`]), as that decision's [`Event::position`] and own id; for each
 /// id, the position of the latest record carrying it in its own `id` field; and the position of
 /// the read's `RunStarted`, the latest one ([`run::current_run_start`]), `None` when the read
 /// holds none.
@@ -316,24 +316,27 @@ fn is_ceremony(e: &Event) -> bool {
 
 /// Whether `e` is listed among what peers decided and found: every record but an obligation
 /// ([`obligations::is_obligation`], spec 138), which is the operator's ledger, and a question about
-/// a spec or an answer to one ([`questions::asks_or_answers`], spec 201): a question's
-/// recommendation would read as a ruling, and an answer reads with its question. The one rule the
-/// peer reads and `rigger prime` leave a record out by.
+/// a spec, an answer to one or a claim on one ([`questions::concerns_a_question`], spec 201): a
+/// question's recommendation would read as a ruling, and an answer or a claim reads with its
+/// question. The one rule the peer reads and `rigger prime` leave a record out by.
 pub fn is_listed(e: &Event) -> bool {
-    !obligations::is_obligation(e) && !questions::asks_or_answers(e)
+    !obligations::is_obligation(e) && !questions::concerns_a_question(e)
 }
 
-/// `site` with the question its id raised or answered among the records `seen`
-/// ([`question_records`]), when it did either, under [`contextgraph::ATTR_QUESTION`] as
-/// [`questions::line`] prints it, with every answer to it. When the record shown, the latest of the
-/// site's id ([`latest_of`]), is itself that question, the site's summary is the one
+/// `site` with the question its id raised, answered or claimed on among the records `seen`
+/// ([`question_records`]), when it did any, under [`contextgraph::ATTR_QUESTION`] as
+/// [`questions::line`] prints it, with every answer to it and every claim on it. When the record
+/// shown, the latest of the site's id ([`latest_of`]), is itself that question, the site's summary is the one
 /// [`questions::asked`] reads it with, so a restatement passed over, one an answer already stood
-/// against, words nothing. Any other record shown, an answer or a later ruling, lesson or finding
+/// against, words nothing. Any other record shown, an answer, a claim or a later ruling, lesson or finding
 /// under the question's id, keeps its own summary, or none.
 fn with_question(mut site: contextgraph::EntitySite, seen: &[Event]) -> contextgraph::EntitySite {
     let asked = questions::asked(seen);
-    let named =
-        |q: &&questions::Asked| q.id == site.id || q.answers.iter().any(|a| a.id == site.id);
+    let named = |q: &&questions::Asked| {
+        q.id == site.id
+            || q.answers.iter().any(|a| a.id == site.id)
+            || q.claims.iter().any(|c| c.id == site.id)
+    };
     let Some(question) = asked.iter().find(named) else {
         return site;
     };
@@ -355,19 +358,20 @@ fn latest_of<'a>(seen: &'a [Event], id: &str) -> Option<(&'a Event, contextgraph
 }
 
 /// The records a show reads the question of an id from, given `held`, the records of that id on
-/// `stream`: `held` itself, or, when one of them asks or answers, those and every decision of the
-/// stream, in log order, since each answer to a question holds an id of its own and names the
-/// question in its payload alone.
+/// `stream`: `held` itself, or, when one of them concerns a question, those and what the fold of a
+/// question reads ([`questions::read_log`]), in log order, since each answer to a question holds an
+/// id of its own and names the question in its payload alone, and what a claim on it holds is told
+/// by the run.
 fn question_records(
     store: &dyn EventStore,
     stream: &str,
     held: Vec<Event>,
 ) -> Result<Vec<Event>, eventstore::Error> {
-    if !held.iter().any(questions::asks_or_answers) {
+    if !held.iter().any(questions::concerns_a_question) {
         return Ok(held);
     }
-    let decisions = run::read::read_decisions(store, stream)?;
-    Ok(run::read::merged_by_position(decisions, held))
+    let read = questions::read_log(store, stream)?;
+    Ok(run::read::merged_by_position(read, held))
 }
 
 /// How many distinct files of `scope` the references `refs` name, each side read through
@@ -418,8 +422,8 @@ struct Rank {
 
 /// Sidecar is ONE read of the run's peer records (spec 101): the run's own events from its
 /// boundary and every run's carried-over decisions, lessons and findings, as
-/// [`crate::run::read::read_run`] hands them back less every obligation, question and answer
-/// ([`Sidecar::read`]) - never a replay of the whole log from position 0, so
+/// [`crate::run::read::read_run`] hands them back less every obligation, question, answer and
+/// claim ([`Sidecar::read`]) - never a replay of the whole log from position 0, so
 /// a one-shot `rigger peers` or an MCP `rigger_peers` call costs the run and its carry-over, not
 /// the project's history. A caller that wants what peers recorded since reads again: each call
 /// sees every record committed before it.
@@ -429,8 +433,8 @@ pub struct Sidecar {
 }
 
 impl Sidecar {
-    /// Read the peer records of the current run on `stream`, leaving out every obligation, question
-    /// and answer ([`is_listed`]). One pass first gathers the evidence each record's [`Label`] reads
+    /// Read the peer records of the current run on `stream`, leaving out every obligation, question,
+    /// answer and claim ([`is_listed`]). One pass first gathers the evidence each record's [`Label`] reads
     /// over the whole read, those included, so an obligation's `supersedes` and its id are
     /// evidence: the superseding decisions' positions, the latest position of each id's carrier,
     /// and the position of the read's latest `RunStarted`; every before and after it compares is an
@@ -463,12 +467,12 @@ impl Sidecar {
     /// [`Self::site_of`] of `id` over `stream`'s log, read for that id alone
     /// ([`run::read::read_records`]): the decisions, lessons and findings whose id is `id`.
     /// A run read holds every one of them, as it reads the carry-over types over the whole
-    /// stream, but this by-id read keeps an obligation, a question and an answer, which
-    /// [`Self::read`] drops, so `rigger graph --show <id>` still resolves one, a question or an
-    /// answer to it as the question whole with every answer ([`questions::line`]). A show surface's
-    /// read of a record the graph no longer holds, or of an id no record holds, costs those records
-    /// and never the run or its carry-over, but for a question or an answer, which costs one read of
-    /// the stream's decisions beside them ([`question_records`]).
+    /// stream, but this by-id read keeps an obligation, a question, an answer and a
+    /// claim, which [`Self::read`] drops, so `rigger graph --show <id>` still resolves one, a
+    /// question, an answer to it or a claim on it as the question whole ([`questions::line`]). A
+    /// show surface's read of a record the graph no longer holds, or of an id no record holds, costs
+    /// those records and never the run or its carry-over, but for one that concerns a question, which
+    /// costs what the fold of a question reads beside them ([`question_records`]).
     pub fn logged_site(
         store: &dyn EventStore,
         stream: &str,
@@ -495,11 +499,11 @@ impl Sidecar {
         question_records(store, stream, run::read::read_records(store, stream, id)?)
     }
 
-    /// `site`, a node the graph holds, with the question its id raised or answered, whole with every
-    /// answer ([`questions::line`]), from the records `read` answers for that id
-    /// ([`Self::records_stating`]): the graph folds a question and an answer as decisions and keeps
-    /// neither who recorded one nor when. A node of another kind asks and answers nothing, so nothing
-    /// is read for one.
+    /// `site`, a node the graph holds, with the question its id raised, answered or claimed on, whole
+    /// ([`questions::line`]), from the records `read` answers for that id
+    /// ([`Self::records_stating`]): the graph folds a question, an answer and a claim as decisions and
+    /// keeps neither who recorded one nor when. A node of another kind concerns no question, so
+    /// nothing is read for one.
     pub fn stated_question<E>(
         site: contextgraph::EntitySite,
         read: impl FnOnce(&str) -> Result<Vec<Event>, E>,
@@ -1098,6 +1102,65 @@ mod tests {
             let site = Sidecar::logged_site(&store, "run", id).unwrap().unwrap();
             let shown = site.attrs.get(contextgraph::ATTR_QUESTION).cloned();
             assert_eq!((shown, store.materialized()), (question, read), "{id}");
+        }
+    }
+
+    /// A QUESTION IS SHOWN WITH WHAT EACH CLAIM ON IT HOLDS (spec 202): the logged site of a
+    /// question, and of a claim made on it under an id of its own, holds the question's line as the
+    /// run's own read says it, its piece landed or the run it was claimed in over included, which
+    /// the decisions alone do not tell.
+    #[test]
+    fn a_logged_question_or_claim_is_read_with_what_the_run_says_it_holds() {
+        use crate::test_support::{
+            a_harm, a_question, claiming, raising, run_started, what_an_answer_does,
+        };
+        use serde_json::json;
+        let decided = |payload, meta: &[(&str, &str)]| {
+            stamped(contextgraph::TYPE_DECISION_MADE, payload, meta)
+        };
+        let store = Store::open(":memory:").unwrap();
+        let append = |events: &[Event]| {
+            store.append("run", ExpectedRevision::Any, events).unwrap();
+        };
+        append(&[
+            run_started("r1", &[]),
+            decided(raising("q-1", "wait?", &a_question()), &[]),
+            decided(
+                claiming("c-1", "q-1", a_harm()),
+                &[(META_SPAWN, "u1/implementer#0")],
+            ),
+        ]);
+        // (what is recorded before the read, what each site's line says the claim does)
+        let does = what_an_answer_does("u1");
+        for (next, holds, does) in [
+            (None, "it holds u1", &*does),
+            (
+                Some(stamped("UnitIntegrated", json!({"id": "u1"}), &[])),
+                "it holds no piece, since u1 has landed",
+                "",
+            ),
+            (
+                Some(run_started("r2", &[])),
+                "it holds no piece, since it was made in an earlier run, and a claim holds only \
+                 in the run it is made in",
+                "",
+            ),
+        ] {
+            append(&next.into_iter().collect::<Vec<_>>());
+            let read = questions::asked(&run::read::read_run(&store, "run").unwrap());
+            let line = questions::line(&read[0]);
+            let ending = format!(
+                ": {holds} (harm that cannot be undone: every stored row is dropped){does}"
+            );
+            assert!(line.ends_with(&ending), "{line}");
+            for id in ["q-1", "c-1"] {
+                let site = Sidecar::logged_site(&store, "run", id).unwrap().unwrap();
+                assert_eq!(
+                    site.attrs.get(contextgraph::ATTR_QUESTION),
+                    Some(&line),
+                    "{id}"
+                );
+            }
         }
     }
 

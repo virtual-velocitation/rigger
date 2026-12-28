@@ -144,6 +144,15 @@ use rigger_domain::{code_facts, code_view, composed};
 mod graph_fixtures;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 #[allow(dead_code, unused_imports)]
+#[path = "../../../tests/common/fixtures/host.rs"]
+mod host_fixtures;
+// The reaper and the open-files reader the shared host fixtures name as `rigger::reap` and
+// `rigger::holders`.
+#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
+#[allow(unused_imports)]
+use rigger_process::{holders, reap};
+#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
+#[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/ingest.rs"]
 mod ingest_fixtures;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
@@ -185,6 +194,7 @@ mod test_support {
     pub use crate::fold_fixtures::*;
     pub use crate::git_fixtures::*;
     pub use crate::graph_fixtures::*;
+    pub use crate::host_fixtures::*;
     pub use crate::ingest_fixtures::*;
     pub use crate::instructions_fixtures::*;
     pub use crate::ledger_fixtures::*;

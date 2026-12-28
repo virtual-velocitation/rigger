@@ -26,7 +26,7 @@ impl RunCtx<'_> {
             "wip({}): tree of speculation lane {lane}, which git refused",
             st.name
         ))) {
-            Ok(kept) => lost.refused(e, kept.into_iter().collect()),
+            Ok(kept) => lost.refused(&w.branch, e, kept.into_iter().collect()),
             Err(fault) => {
                 (self.deps.log)(&format!(
                     "rigger: left speculation lane {lane} of {} in its worktree at {} (branch {}): \
@@ -36,10 +36,74 @@ impl RunCtx<'_> {
                     w.branch,
                     without_halt_markers(Error(fault.0.clone())).0
                 ));
-                lost.refused(e, Vec::new());
+                lost.refused(&w.branch, e, Vec::new());
                 lost.keep_fault.get_or_insert(fault);
             }
         }
+    }
+
+    /// HAND A HELD GROUP BACK (spec 202): stage `st`'s unit, which `group` builds, stops for the
+    /// questions that hold it with a lane still in the running, as [`Self::hand_back`] stops a
+    /// single lane. Still in the running, and named so, are the lanes that built nothing to judge
+    /// ([`LostLanes::unjudged`]) and `candidates` from the one at `judged` on, which it stops at.
+    /// Each lane's work is kept first ([`Self::keep_lanes`]), and the trees go once the hand-back is
+    /// recorded, so a run cut off before it meets each lane as it stood. No attempt is charged, a
+    /// group being charged only when no lane is left. Returns `false`: nothing landed.
+    pub(super) fn hand_back_group(
+        &self,
+        st: &Stage,
+        group: &str,
+        candidates: &[SpecCandidate],
+        judged: usize,
+        mut lost: LostLanes,
+    ) -> Result<bool, Error> {
+        self.keep_lanes(st, candidates, &mut lost)?;
+        self.emit_meta(
+            ledger::TYPE_UNIT_ESCALATED,
+            lost.handed_back(&st.name, lost.kept(), &candidates[judged..]),
+            &[(META_SPEC_GROUP, group)],
+        )?;
+        for wt in lane_trees(candidates, &lost.left) {
+            self.remove_or_say(wt);
+        }
+        Ok(false)
+    }
+
+    /// Keep the work of every lane of stage `st`'s group that still has a tree, those that lost
+    /// (`lost`) included, for the group a question holds: committed on the lane's own branch, or,
+    /// where git refuses that commit, aside on the lane's kept ref, which joins the group's keeps
+    /// unless the lane was already kept there as it lost; a keep that failed then is tried again. A
+    /// keep git cannot make is the error, the trees left in place.
+    pub(super) fn keep_lanes(
+        &self,
+        st: &Stage,
+        candidates: &[SpecCandidate],
+        lost: &mut LostLanes,
+    ) -> Result<(), Error> {
+        let mut kept = Vec::new();
+        for wt in lane_trees(candidates, &lost.left) {
+            git_step(wt.ensure_present())?;
+            let lane = &wt.branch;
+            let committed = git_step(
+                wt.commit_checkpoint(&format!("rigger: {} speculation candidate", st.name)),
+            );
+            match committed {
+                Err(e) if refused_unit_work(&e) => {}
+                committed => {
+                    committed?;
+                    continue;
+                }
+            }
+            let reference = worktree::kept_ref(lane);
+            if lost.kept().iter().all(|keep| keep.reference != reference) {
+                kept.extend(git_step(wt.keep_tree_aside(&format!(
+                    "wip({}): tree of {lane}, which git refused",
+                    st.name
+                )))?);
+            }
+        }
+        lost.failure.kept.extend(kept);
+        Ok(())
     }
 
     /// Tear down a speculation lane's tree `w` ([`Self::remove_or_say`]) and its branch, once
@@ -47,6 +111,28 @@ impl RunCtx<'_> {
     pub(super) fn remove_lane(&self, w: &Worktree) {
         self.remove_or_say(w);
         let _ = Worktree::delete_branch(&self.deps.repo, &w.branch);
+    }
+
+    /// Delete the branch of each lane of stage `st`'s unit that did not come back with its group,
+    /// which drove `lanes` (spec 202), once the group is over and no wait can bring that lane back.
+    /// Its tree went as the unit was handed back.
+    pub(super) fn drop_lanes_left_out(&self, st: &Stage, lanes: &[u32]) {
+        for lane in 0..self.effective_speculation_width(st) {
+            if !lanes.contains(&lane) {
+                let branch = lane_branch(&st.name, lane);
+                let _ = Worktree::delete_branch(&self.deps.repo, &branch);
+            }
+        }
+    }
+
+    /// How many attempts are counted against `unit`, which a group builds, once its lanes up to the
+    /// one at `attempt` are over: those the log counts, and each lane since but those an answer set
+    /// going ([`free_lanes`]).
+    pub(super) fn count_lanes(&self, unit: &str, attempt: u32) -> Result<u32, Error> {
+        let free = free_lanes(&self.read_current_run()?, unit);
+        let logged = self.logged_unit(unit);
+        let lanes = (logged.at_attempt..=attempt).filter(|lane| !free.contains(lane));
+        Ok(logged.attempts + lanes.count() as u32)
     }
 
     /// The effective first-green-wins speculation width for a unit class (spec 13, unit 3):
@@ -109,7 +195,7 @@ impl RunCtx<'_> {
     ) -> Result<Worktree, Error> {
         let scratch = self.scratch_root();
         let dir = worktree::lane_name(&unit_worktree_dir(&scratch, &st.name), lane);
-        let branch = worktree::lane_name(&unit_branch(&st.name), lane);
+        let branch = lane_branch(&st.name, lane);
         git_step(Worktree::create(&self.deps.repo, &dir, &branch, &scratch))
     }
 
@@ -135,7 +221,8 @@ impl RunCtx<'_> {
                 ledger::TYPE_UNIT_FAILED,
                 failure.failed_body(
                     &st.name,
-                    lane.attempt + 1,
+                    lane.attempt,
+                    self.count_lanes(&st.name, lane.attempt)?,
                     self.max_retries_for(&st.name, st),
                     CAUSE_INTEGRATE_CONFLICT,
                 ),
@@ -147,7 +234,10 @@ impl RunCtx<'_> {
 
     /// Record a confirmed speculation WINNER's DEFERRED lifecycle statuses (spec 13, unit 3):
     /// `green` + `verified` + (when an adjudicator actually rendered the verdict) `reviewed`,
-    /// each keyed by the winning candidate's `attempt` and tagged with the speculation `group`. These are
+    /// each keyed by the winning candidate's attempt and tagged with the speculation `group`.
+    /// `candidates` are those from the winner on. The `green`, recorded first, names the lanes still
+    /// in the running ([`GROUP_RUNNING`]), those of `candidates` and those `lost` says built nothing
+    /// to judge: an answer brings a unit whose stage never merges back by them (spec 202). These are
     /// DEFERRED from phase A/B - a candidate that never wins emits NONE of them - so a speculating
     /// unit stays folded out of `green`/`verified`/`reviewed` (`resume_phase` == `Fresh`) across
     /// every phase-B parking step until a winner is confirmed. For an integrating unit this is
@@ -159,12 +249,13 @@ impl RunCtx<'_> {
     pub(super) fn emit_speculation_winner_status(
         &self,
         st: &Stage,
-        attempt: u32,
         group: &str,
-        dir: &str,
-        candidate: &SpecCandidate,
+        candidates: &[SpecCandidate],
+        lost: &LostLanes,
         review: &ReviewOutcome,
     ) -> Result<(), Error> {
+        let candidate = &candidates[0];
+        let (attempt, dir) = (candidate.attempt, &candidate.dir);
         let winner_alias = self.agent_model(st, &st.agent, attempt);
         let winner_resolved = candidate.resolved_model.clone();
         let mut green = BTreeMap::new();
@@ -173,9 +264,14 @@ impl RunCtx<'_> {
             format!("speculation winner {attempt} implemented by {}", st.agent),
         );
         self.emit_keyed_meta(
-            &format!("{}/green#{attempt}", st.name),
+            &green_key(&st.name, attempt),
             ledger::TYPE_UNIT_STATUS,
-            json!({"id": st.name, "status": "green", "evidence": green}),
+            json!({
+                "id": st.name,
+                "status": "green",
+                "evidence": green,
+                GROUP_RUNNING: lost.still_running(candidates),
+            }),
             &[
                 (META_MODEL_ALIAS, &winner_alias),
                 (META_MODEL_RESOLVED, &winner_resolved),
@@ -263,9 +359,14 @@ impl RunCtx<'_> {
     /// `UnitStatus` marker - like [`STATUS_SPECULATION_CANCELLED`], its status is not a
     /// [`ledger::Status`] variant, so the ledger fold leaves the unit's real status untouched -
     /// that the METRICS fold counts directly as a review reject. The fold stays the single
-    /// counting authority; the producer only records the fact. Keyed by the candidate's attempt so a resume
-    /// RE-EVALUATING the recorded candidate dedups it, tagged with the `group`, and stamped with
-    /// the reviewed sha so a later approve on the SAME sha reads as a flip-flop (spec 11).
+    /// counting authority; the producer only records the fact. Keyed by the candidate's attempt so
+    /// a resume RE-EVALUATING the recorded candidate dedups it, tagged with the `group`, and
+    /// stamped with the reviewed sha so a later approve on the SAME sha reads as a flip-flop
+    /// (spec 11).
+    ///
+    /// It also ends the lane's review for the claims made in it (spec 202), by the `attempt` it
+    /// names, so it is recorded before the next lane starts and before the group reads whether a
+    /// question holds the unit.
     pub(super) fn record_speculation_reject(
         &self,
         st: &Stage,
@@ -291,6 +392,7 @@ impl RunCtx<'_> {
             json!({
                 "id": st.name,
                 "status": STATUS_SPECULATION_REJECTED,
+                "attempt": attempt,
                 "evidence": {
                     "speculation-rejected": format!(
                         "candidate {attempt} rejected by the adjudicator"

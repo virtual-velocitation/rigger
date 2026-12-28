@@ -13,7 +13,7 @@ pub mod console;
 use rigger_domain::retention;
 #[cfg(test)]
 use rigger_domain::test_cases;
-use rigger_domain::{blocker, contextgraph, eventstore, ledger};
+use rigger_domain::{blocker, contextgraph, eventstore, ledger, questions, run};
 mod spawn {
     /// The minimal request the tests build, defined once with the shared fixtures.
     #[cfg(test)]
@@ -40,11 +40,16 @@ use rigger_domain::{code_facts, code_view, composed};
 mod graph_fixtures;
 #[cfg(test)]
 #[allow(dead_code, unused_imports)]
+#[path = "../../../tests/common/fixtures/questions.rs"]
+mod questions_fixtures;
+#[cfg(test)]
+#[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/spawn.rs"]
 mod spawn_fixtures;
 #[cfg(test)]
 mod test_support {
     pub use crate::event_fixtures::*;
     pub use crate::graph_fixtures::*;
+    pub use crate::questions_fixtures::*;
     pub use crate::spawn_fixtures::*;
 }

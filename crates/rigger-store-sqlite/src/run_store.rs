@@ -15,8 +15,9 @@ use std::time::SystemTime;
 
 use rigger_domain::agent::{
     cause_row, DispositionRow, CONDUCTOR_FAULT, FAULT_ON_A_PERSONS_HOLD, FAULT_RECURRED, OPERATOR,
-    UNIT_WORK_REFUSED,
+    UNIT_WORK_REFUSED, WAITING_FOR_ANSWERS,
 };
+use rigger_domain::hold_probe::is_for_answers;
 use rigger_domain::ledger::{holds, item_branch, project, spec_stem, Hold, RunState};
 
 use crate::contextgraph::TYPE_DECISION_MADE;
@@ -396,6 +397,32 @@ fn hold_on_a_fault_of(
     .map(drop)
 }
 
+/// Hold the current run, of which nothing is left but waiting, for the orchestrator (spec 202): one
+/// `RunHeld {by: conductor}` of cause `waiting-for-answers`, its action `left`, what is left to have
+/// answered ([`rigger_domain::questions::left_to_answer`]), carrying the open hold's latest model
+/// forward. No hold the run released makes it a person's ([`escalated`] is for faults): a run that
+/// waits again has failed at nothing. It takes over a hold a probe ends, since no driver is left to
+/// probe it, and one for what was left before; the same hold open already takes nothing, and nor
+/// does a manual hold of another cause, whose release brings the run back to hold itself then.
+pub fn hold_for_answers(store: &dyn EventStore, left: &str) -> Result<(), Error> {
+    append_on_hold(store, TYPE_RUN_HELD, |read| {
+        let open = read.open.as_ref();
+        if open.is_some_and(|hold| hold.manual && !is_for_answers(hold)) {
+            return Ok(None);
+        }
+        let model = open.map_or("", |hold| hold.latest.model.as_str());
+        let body = RunHeld {
+            action: left.to_string(),
+            ..held_by(WAITING_FOR_ANSWERS, "", HOLD_BY_CONDUCTOR, model)
+        };
+        if open.is_some_and(|hold| hold.latest == body) {
+            return Ok(None);
+        }
+        serialized(TYPE_RUN_HELD, body.to_event()).map(Some)
+    })
+    .map(drop)
+}
+
 /// The row a hold of `row`'s cause stands on (spec 105): `row` itself, save that a hold for the
 /// orchestrator ([`DispositionRow::for_orchestrator`]) is held for a person where `recurred`, a
 /// hold the current run released holding it on the same fault, says the orchestrator's fix did
@@ -509,12 +536,7 @@ pub fn hold_by_operator(
 /// host, `rigger release`'s by the operator (spec 105). With no hold open it appends nothing.
 /// Answers whether it appended.
 pub fn release_hold(store: &dyn EventStore, by: &str, now: SystemTime) -> Result<bool, Error> {
-    append_on_hold(store, TYPE_RUN_RELEASED, |read| {
-        read.open
-            .as_ref()
-            .map(|hold| released_by(by, hold, now))
-            .transpose()
-    })
+    release_if(store, by, now, |_| true)
 }
 
 /// Release the hold a passing probe read, as `RunReleased {by: probe}` carrying how long it stood
@@ -526,23 +548,39 @@ pub fn release_probed_hold(
     probed: Revision,
     now: SystemTime,
 ) -> Result<(), Error> {
-    append_on_hold(store, TYPE_RUN_RELEASED, |read| {
-        read.open
-            .as_ref()
-            .filter(|hold| hold.revision == probed)
-            .map(|hold| released_by(HOLD_BY_PROBE, hold, now))
-            .transpose()
-    })
-    .map(drop)
+    release_if(store, HOLD_BY_PROBE, now, |hold| hold.revision == probed).map(drop)
 }
 
-/// The `RunReleased` by `by` of `hold`, carrying how long it stood at `now`.
-fn released_by(by: &str, hold: &Hold, now: SystemTime) -> Result<Event, Error> {
-    let body = RunReleased {
-        by: by.to_string(),
-        held_for_s: held_for_s(hold.since, now),
-    };
-    serialized(TYPE_RUN_RELEASED, body.to_event())
+/// Release the hold the current run took for its questions ([`hold_for_answers`]) as `RunReleased` by
+/// `by`, carrying how long it stood at `now` (spec 202): the conductor's, since the run goes on or has
+/// nothing left to have answered, and the operator's, whose answer brings the run back. An unheld run
+/// and a hold whose latest `RunHeld` is of another cause take nothing.
+pub fn release_answers_hold(
+    store: &dyn EventStore,
+    by: &str,
+    now: SystemTime,
+) -> Result<(), Error> {
+    release_if(store, by, now, is_for_answers).map(drop)
+}
+
+/// Release the current run's open hold where it is one `ends` says to end: one `RunReleased` by
+/// `by`, carrying how long the hold stood at `now`. Answers whether it appended.
+fn release_if(
+    store: &dyn EventStore,
+    by: &str,
+    now: SystemTime,
+    ends: impl Fn(&Hold) -> bool,
+) -> Result<bool, Error> {
+    append_on_hold(store, TYPE_RUN_RELEASED, |read| {
+        let Some(hold) = read.open.as_ref().filter(|hold| ends(hold)) else {
+            return Ok(None);
+        };
+        let body = RunReleased {
+            by: by.to_string(),
+            held_for_s: held_for_s(hold.since, now),
+        };
+        serialized(TYPE_RUN_RELEASED, body.to_event()).map(Some)
+    })
 }
 
 /// The revision a launch close stamps: the newest of the current run's slice, the head a hold
@@ -1067,6 +1105,146 @@ mod tests {
             let appended = after.split_off(before.len());
             assert_eq!(after, before, "{name}: the holds already on the stream");
             assert_eq!(appended, Vec::from_iter(expected), "{name}");
+        }
+    }
+
+    /// THE RUN'S OWN HOLD FOR ITS QUESTIONS (spec 202): with nothing left but waiting, a run holds
+    /// itself for the orchestrator, naming what is left to answer: an unheld run, one a probe would
+    /// have released, whose model it carries, and one held for what was left before. The same hold
+    /// open already takes nothing, and neither does a hold only a release by hand ends, the
+    /// operator's or a fault's, which keeps its reason; a questions' hold such a one moved is that
+    /// one now. After a release it is the orchestrator's again, for the same questions too, and a
+    /// fault's recurrence is told as if the questions' hold were not there.
+    #[test]
+    fn a_run_left_waiting_holds_for_the_orchestrator_beside_no_hold_of_another_reason() {
+        const LEFT: &str = "answer q-x";
+        let waiting = |left: &str, model: &str| RunHeld {
+            cause: "waiting-for-answers".to_string(),
+            action: left.to_string(),
+            by: HOLD_BY_CONDUCTOR.to_string(),
+            model: model.to_string(),
+            ..RunHeld::default()
+        };
+        let waits = |left: &str| waiting(left, "").to_event().unwrap();
+        let fault = || {
+            let body = fault_hold(cause_row(CONDUCTOR_FAULT), DETAIL, "");
+            body.to_event().unwrap()
+        };
+        let operator = || held(OPERATOR, HOLD_BY_OPERATOR, "");
+        let ours = |model| Some(waiting(LEFT, model));
+        // (the case, the hold events before it, the hold it takes)
+        let rows = [
+            ("an unheld run", vec![], ours("")),
+            ("the same hold open", vec![waits(LEFT)], None),
+            (
+                "a hold for what was left before",
+                vec![waits("answer q-0")],
+                ours(""),
+            ),
+            (
+                "an outage's hold",
+                vec![held("rate_limit", HOLD_BY_HOST, "opus")],
+                ours("opus"),
+            ),
+            (
+                "a hold for a person that a probe ends",
+                vec![held_for_a_person("authentication_failed")],
+                ours(""),
+            ),
+            ("the operator's hold", vec![operator()], None),
+            ("a conductor fault's hold", vec![fault()], None),
+            (
+                "a questions' hold the operator held over",
+                vec![waits(LEFT), operator()],
+                None,
+            ),
+            (
+                "the same hold released",
+                vec![waits(LEFT), released()],
+                ours(""),
+            ),
+            (
+                "the same hold released twice",
+                vec![waits(LEFT), released(), waits(LEFT), released()],
+                ours(""),
+            ),
+        ];
+        for (name, log, expected) in rows {
+            let store = run_holding(log);
+            let before = holds(&store);
+            hold_for_answers(&store, LEFT).unwrap();
+            let mut after = holds(&store);
+            let appended = after.split_off(before.len());
+            assert_eq!(after, before, "{name}: the holds already on the stream");
+            assert_eq!(appended, Vec::from_iter(expected), "{name}");
+        }
+
+        // A fault that comes back past a questions' hold still goes to a person, and one that is
+        // new after it is the orchestrator's.
+        for (name, log, row) in [
+            (
+                "a fault come back",
+                vec![fault(), released(), waits(LEFT), released()],
+                FAULT_RECURRED,
+            ),
+            (
+                "a new fault",
+                vec![waits(LEFT), released()],
+                cause_row(CONDUCTOR_FAULT),
+            ),
+        ] {
+            let store = run_holding(log);
+            hold_on_a_fault(&store, FAULT).unwrap();
+            let landed = holds(&store).pop();
+            assert_eq!(landed, Some(fault_hold(row, DETAIL, "")), "{name}");
+        }
+    }
+
+    /// THE HOLD A RUN TOOK FOR ITS QUESTIONS ENDS WHERE THE RUN GOES ON (spec 202): it is released, by
+    /// the conductor or whoever answers, with how long it stood; an unheld run, and a hold whose
+    /// latest reason is another, take nothing.
+    #[test]
+    fn a_run_that_goes_on_releases_the_questions_hold_alone() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let held_at = |cause: &str, by: &str, ago: u64| {
+            held(cause, by, "").with_valid_from(now - Duration::from_secs(ago))
+        };
+        let waits = |ago| held_at("waiting-for-answers", HOLD_BY_CONDUCTOR, ago);
+        let rows = [
+            ("no hold", vec![], None),
+            ("its own hold", vec![waits(900)], Some(900)),
+            ("its own hold released", vec![waits(900), released()], None),
+            (
+                "the operator's hold over its own",
+                vec![waits(900), held_at(OPERATOR, HOLD_BY_OPERATOR, 500)],
+                None,
+            ),
+            (
+                "an outage's hold",
+                vec![held_at("rate_limit", HOLD_BY_HOST, 900)],
+                None,
+            ),
+            (
+                "its own hold over an outage's, timed from the earliest",
+                vec![held_at("rate_limit", HOLD_BY_HOST, 900), waits(100)],
+                Some(900),
+            ),
+        ];
+        for (name, log, expected) in rows {
+            for by in [HOLD_BY_CONDUCTOR, HOLD_BY_OPERATOR] {
+                let store = run_holding(log.clone());
+                let before = stream(&store).len();
+                release_answers_hold(&store, by, now).unwrap();
+                let landed = stream(&store).split_off(before);
+                let landed: Vec<RunReleased> = (landed.iter())
+                    .map(|event| event.decode().expect("a release"))
+                    .collect();
+                let expected = expected.map(|held_for_s| RunReleased {
+                    by: by.to_string(),
+                    held_for_s,
+                });
+                assert_eq!(landed, Vec::from_iter(expected), "{name}, by {by}");
+            }
         }
     }
 

@@ -68,6 +68,7 @@ use crate::progress::{self, AgentActivity};
 use crate::{blocker, ledger, metrics, run, spawn};
 use rigger_domain::code_view::Tests;
 use rigger_domain::composed::Label;
+use rigger_domain::questions;
 /// The handle a child's process tree is ended through, re-exported from `rigger-process` under its
 /// historical path.
 pub use rigger_process::child_tree::ReapedChild;
@@ -858,25 +859,47 @@ pub fn should_reap_singleton(
 }
 
 /// What the dash's data provider yields per request: the run's events, this run's progress
-/// reports (spec 14), each in-flight spawn's liveness-marker age, and the open questions about the
-/// run's spec ([`OpenQuestions`]). The run's context subgraph is no part of it: only `/api/state`
+/// reports (spec 14), each in-flight spawn's liveness-marker age, and what the log of questions
+/// says of the run ([`Questions`]). The run's context subgraph is no part of it: only `/api/state`
 /// draws one, through its own provider. Factored into a `type` so the provider signature stays
 /// readable across the server, its callers, and the tests.
-pub type DashInputs = (Vec<Event>, Vec<Event>, HashMap<String, u64>, OpenQuestions);
+pub type DashInputs = (Vec<Event>, Vec<Event>, HashMap<String, u64>, Questions);
 
 /// The questions open about the run's spec, whichever run asked them, `None` for a run with no
 /// spec (spec 201). They fold over every run's decisions, which no other view of the dash reads,
 /// so they are answered only when called, by a run ready to merge
 /// ([`ledger::RunState::release_ready`]), and never by a poll of an unfinished one.
-pub type OpenQuestions = Box<dyn FnOnce() -> Option<Vec<rigger_domain::questions::Asked>>>;
+pub type OpenQuestions = Box<dyn FnOnce() -> Option<Vec<questions::Asked>>>;
 
-/// What the ready-to-release handoff of a done run says beyond the run's own events (spec 38,
-/// criterion 3): the run branch, the serving command's fallback release-target base, and the open
-/// questions about the run's spec.
+/// What the log of questions, read beside the run's own events, says of the run: the questions
+/// open about its spec ([`OpenQuestions`]) and each piece waiting for a question that holds it,
+/// or going on with its answer ([`questions::waiting`], spec 202). Both read every run's decisions, a question asked before the
+/// run started included, which the run's own events do not hold; `asked_before` holds those records
+/// ([`questions::before_the_run`]), which the console page's own fold reads before the run's.
+pub struct Questions {
+    pub open: OpenQuestions,
+    pub waiting: BTreeMap<String, questions::Waiting>,
+    pub asked_before: Vec<Event>,
+}
+
+impl Questions {
+    /// The questions of a run read with no log of them beside it, which say nothing.
+    pub fn none() -> Questions {
+        Questions {
+            open: Box::new(|| None),
+            waiting: BTreeMap::new(),
+            asked_before: Vec::new(),
+        }
+    }
+}
+
+/// What the dash says of a run beyond the run's own events: the ready-to-release handoff of a done
+/// run (spec 38, criterion 3), from the run branch and the serving command's fallback
+/// release-target base, and what the log of questions says of the run ([`Questions`]).
 pub struct Release<'a> {
     pub run_branch: &'a str,
     pub base: &'a str,
-    pub questions: OpenQuestions,
+    pub questions: Questions,
 }
 
 impl<'a> Release<'a> {
@@ -886,7 +909,7 @@ impl<'a> Release<'a> {
         Release {
             run_branch,
             base,
-            questions: Box::new(|| None),
+            questions: Questions::none(),
         }
     }
 }
@@ -1043,6 +1066,10 @@ pub struct UnitView {
     /// The spec-defect stop this unit carries ([`ledger::Unit::spec_defect_reason`], spec 112
     /// criterion 5), empty for every other unit: the reason the page's spec-defect block prints.
     pub spec_defect_reason: String,
+    /// What a unit waiting for a question waits on, or who answered one that went on
+    /// ([`questions::Waiting::line`], spec 202), empty for every other unit: the line the page's
+    /// inbox prints for a unit handed back.
+    pub waiting: String,
 }
 
 /// The metrics projection, with the two derived ratios materialized for the client.
@@ -1248,7 +1275,7 @@ pub struct TreeNode {
     pub kind: String,
     /// The node's live status, rolled up from its subtree (`running` / `done` / `failed`
     /// for the machinery levels; the unit's own live status - `building` / `reviewing` /
-    /// `reject-recurrence` / `integrated` / `escalated` / ... - for a unit node).
+    /// `reject-recurrence` / `integrated` / `escalated` / `waiting` / ... - for a unit node).
     pub status: String,
     /// True when this level has exactly one child, so the client renders it collapsed: a
     /// single-child level carries no navigational choice.
@@ -1258,7 +1285,9 @@ pub struct TreeNode {
     pub auto_expand: bool,
     /// The live courier "doing" line for a RUNNING agent (spec 14's `latest_activity`),
     /// folded onto its tree node so the spine subsumes the old live-agent-activity panel
-    /// without losing it. Absent on non-agent nodes and on agents with nothing reported yet.
+    /// without losing it. A unit waiting for a question carries the questions it waits on
+    /// here instead, and one that went on who answered them (spec 202). Absent on every other node and on agents with nothing reported
+    /// yet.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doing: Option<String>,
     pub children: Vec<TreeNode>,
@@ -1314,6 +1343,9 @@ pub struct ConsoleSnapshotView {
     pub spec: String,
     pub base: String,
     pub events: Vec<serde_json::Value>,
+    /// The records of questions from before the run ([`Questions::asked_before`]) in the shape of
+    /// `events`, which the page hands `fold_reset` to read before them (spec 202).
+    pub asked_before: Vec<serde_json::Value>,
     pub progress: Vec<ConsoleProgressView>,
     pub liveness: HashMap<String, u64>,
     pub definition: ConsoleDefinitionView,
@@ -1345,7 +1377,9 @@ pub struct ConsoleSnapshotView {
 /// `#n/max` bound a `reject-recurrence` current-blocker line names when the unit's failure
 /// carries no stamped bound (one an older binary wrote); every failure the conductor records
 /// carries the bound it escalates that unit at, which the line names. `release` is what the
-/// ready-to-release handoff names (spec 38, criterion 3), threaded from the serving command.
+/// ready-to-release handoff names (spec 38, criterion 3), threaded from the serving command, with
+/// the pieces waiting for a question, which read as waiting on it, and those that went on with
+/// its answer, which read as answered (spec 202).
 #[allow(clippy::too_many_arguments)]
 pub fn build_state(
     events: &[Event],
@@ -1366,7 +1400,8 @@ pub fn build_state(
     // env/default resolution) is the fallback for a run started before base persistence existed.
     let effective_base =
         crate::run::current_run_base(events).unwrap_or_else(|| release.base.to_string());
-    let release_ready = run.release_ready(release.run_branch, &effective_base, release.questions);
+    let Questions { open, waiting, .. } = release.questions;
+    let release_ready = run.release_ready(release.run_branch, &effective_base, open);
     let m = metrics::project(events);
     let step = spawn::step_result(events)?;
     // The live per-agent view, folded from the frontier + this run's progress + the marker
@@ -1388,6 +1423,10 @@ pub fn build_state(
             branch: u.branch.clone(),
             evidence: u.evidence.clone(),
             spec_defect_reason: u.spec_defect_reason().unwrap_or_default().to_string(),
+            waiting: waiting
+                .get(&u.id)
+                .map(questions::Waiting::line)
+                .unwrap_or_default(),
         })
         .collect();
 
@@ -1420,7 +1459,7 @@ pub fn build_state(
     // (over the same projected run). `from_state` reuses the `run` we
     // already projected above rather than re-projecting. The raw blockers are also the run
     // tree's live-status source, so we classify ONCE and reuse (no second derivation).
-    let raw_blockers = blocker::from_state(&run, configured_max_retries);
+    let raw_blockers = blocker::from_state(&run, configured_max_retries, &waiting);
     let blockers = raw_blockers
         .iter()
         .map(|b| BlockerView {
@@ -2230,12 +2269,10 @@ pub fn build_run_tree(
     }
 
     // A unit's live status: reuse the shared blocker classification for in-flight units
-    // (building / reviewing / reject-recurrence / ...); terminal units read their ledger
-    // status. Classified once by the caller and passed in.
-    let blocker_kind: HashMap<&str, &str> = blockers
-        .iter()
-        .map(|b| (b.subject(), b.kind_tag()))
-        .collect();
+    // (building / reviewing / reject-recurrence / ...) and for one waiting on a question;
+    // terminal units read their ledger status. Classified once by the caller and passed in.
+    let blocker_of: HashMap<&str, &blocker::Blocker> =
+        blockers.iter().map(|b| (b.subject(), b)).collect();
 
     // This unit's spawns, found in one pass.
     let mut spawns_by_unit: BTreeMap<&str, Vec<&spawn::SpawnRequest>> = BTreeMap::new();
@@ -2269,7 +2306,7 @@ pub fn build_run_tree(
                 &unit_spawns,
                 &answered,
                 &errored,
-                &blocker_kind,
+                blocker_of.get(u.id.as_str()).copied(),
                 &doing_by_id,
                 gate_outcome,
             ));
@@ -2278,9 +2315,12 @@ pub fn build_run_tree(
         // A terminal FAILURE must surface at the spec root, never be masked as "building" or
         // hidden behind a running sibling: a dead unit (escalated, or a lingering failed) rolls
         // its status up here so the operator sees the failure at the spec level instead of a
-        // spec that renders "building" forever.
+        // spec that renders "building" forever. A piece waiting for a question rolls up
+        // the same way, as waiting.
         let status = if unit_nodes.iter().any(|n| n.status == "escalated") {
             "escalated"
+        } else if unit_nodes.iter().any(|n| n.status == "waiting") {
+            "waiting"
         } else if unit_nodes.iter().any(|n| n.status == "failed") {
             "failed"
         } else if auto_expand {
@@ -2305,13 +2345,15 @@ pub fn build_run_tree(
 
 /// Build one unit node: its present lifecycle stages, in the order a unit walks them.
 /// `Implement`/`Review` carry worker roles + agents; `Gates`/`Integrate` collapse to a driver
-/// line. A unit's own node carries its live status (the shared blocker classification).
+/// line. A unit's own node carries its live status (the shared blocker classification), and a
+/// unit waiting on questions, or that went on with their answers, its
+/// [`questions::Waiting::line`] beside it.
 fn unit_node(
     u: &ledger::Unit,
     spawns: &[&spawn::SpawnRequest],
     answered: &std::collections::BTreeSet<String>,
     errored: &std::collections::BTreeSet<String>,
-    blocker_kind: &HashMap<&str, &str>,
+    blocker: Option<&blocker::Blocker>,
     doing_by_id: &HashMap<&str, &str>,
     gate_outcome: Option<bool>,
 ) -> TreeNode {
@@ -2378,13 +2420,19 @@ fn unit_node(
     }
 
     let auto_expand = stages.iter().any(|s| s.auto_expand);
+    // A unit waiting for a question shows the questions it waits on beside its status, and one
+    // that went on who answered them.
+    let waiting = blocker.and_then(|b| match &b.kind {
+        blocker::Kind::Waiting(waits) => Some(waits.line()),
+        _ => None,
+    });
     TreeNode {
         label: u.id.clone(),
         kind: "unit".into(),
-        status: unit_live_status(u, blocker_kind),
+        status: unit_live_status(u, blocker),
         auto_collapse: stages.len() == 1,
         auto_expand,
-        doing: None,
+        doing: waiting,
         children: stages,
     }
 }
@@ -2586,17 +2634,20 @@ fn advanced_past_gates(s: ledger::Status) -> bool {
     matches!(s, Green | Verified | Reviewed | Integrated)
 }
 
-/// The live status a unit node carries: terminal units read their ledger status; in-flight
-/// units read the SHARED blocker classification (`building` / `reviewing` /
-/// `reject-recurrence` / ...) so the tree and `rigger status` cannot drift.
-fn unit_live_status(u: &ledger::Unit, blocker_kind: &HashMap<&str, &str>) -> String {
+/// The live status a unit node carries: terminal units read their ledger status, save a unit
+/// waiting for a question that holds it, which reads `waiting` (spec 202); in-flight units
+/// read the SHARED blocker classification (`building` / `reviewing` / `reject-recurrence` /
+/// `answered` / ...)
+/// so the tree and `rigger status` cannot drift.
+fn unit_live_status(u: &ledger::Unit, blocker: Option<&blocker::Blocker>) -> String {
+    let waits = blocker.is_some_and(|b| matches!(b.kind, blocker::Kind::Waiting(_)));
     match u.status {
         ledger::Status::Integrated => "integrated".to_string(),
-        ledger::Status::Escalated => "escalated".to_string(),
-        _ => blocker_kind
-            .get(u.id.as_str())
-            .map(|k| k.to_string())
-            .unwrap_or_else(|| u.status.as_str().to_string()),
+        ledger::Status::Escalated if !waits => "escalated".to_string(),
+        _ => blocker.map_or_else(
+            || u.status.as_str().to_string(),
+            |b| b.kind_tag().to_string(),
+        ),
     }
 }
 
@@ -2793,7 +2844,9 @@ fn is_console_event(e: &Event) -> bool {
 /// deserializes it: `{"type":..,"data":..,"position":..,"recorded_at":..}` (the first three
 /// fields are `d-u94c2-wire-event-shape`; `recorded_at` is `d-u94c3-wire-event-recorded-at`'s
 /// additive fourth - the wall-clock second `console::scrub_track`'s hour ticks need, since a
-/// core-built `Event` has no clock of its own and reads its time off exactly this wire field).
+/// core-built `Event` has no clock of its own and reads its time off exactly this wire field),
+/// and, on a record a spawn stamped, `spawn`, its [`spawn::META_SPAWN`] stamp, which tells the
+/// page's fold the piece a claim holds (spec 202).
 /// `data` is the event's own JSON body embedded whole (parsed once here, never re-derived into
 /// a truncated summary like [`event_view`]'s `EventView`) so the served page hands this value
 /// straight to `fold_reset`/`fold_push` with zero reshaping. A malformed body (never produced
@@ -2802,12 +2855,16 @@ fn is_console_event(e: &Event) -> bool {
 fn console_event_wire(e: &Event) -> serde_json::Value {
     let data: serde_json::Value =
         serde_json::from_slice(&e.data).unwrap_or(serde_json::Value::Null);
-    serde_json::json!({
+    let mut wire = serde_json::json!({
         "type": e.type_,
         "data": data,
         "position": e.position,
         "recorded_at": unix_seconds(e.recorded_at),
-    })
+    });
+    if let Some(spawn) = e.meta.get(spawn::META_SPAWN) {
+        wire["spawn"] = serde_json::json!(spawn);
+    }
+    wire
 }
 
 /// One progress line, an event [`progress::agent_progress_events`] yields, as the stream's
@@ -2914,9 +2971,11 @@ pub fn events_json(events: &[Event], since: Position) -> String {
 /// current run's slice (the provider chain already scopes it, like every other `/api/*`
 /// route); `base` is the serving command's env/default fallback, exactly like
 /// [`build_state`]'s own `effective_base` - the run's PERSISTED base
-/// ([`run::current_run_base`]) wins when this run recorded one.
+/// ([`run::current_run_base`]) wins when this run recorded one. `asked_before` is
+/// [`Questions::asked_before`], the records of questions from before the run.
 pub fn console_snapshot_json(
     events: &[Event],
+    asked_before: &[Event],
     progress_events: &[Event],
     liveness_ages: &HashMap<String, u64>,
     base: &str,
@@ -2963,6 +3022,7 @@ pub fn console_snapshot_json(
         spec,
         base: effective_base,
         events: events_wire,
+        asked_before: asked_before.iter().map(console_event_wire).collect(),
         progress,
         liveness: liveness_ages.clone(),
         definition: ConsoleDefinitionView {
@@ -3360,7 +3420,14 @@ fn route_hiding(
         // identity, the console-event feed, progress lines, liveness ages, and the
         // definition names this run's events actually recorded. See `console_snapshot_json`.
         "/api/console/snapshot" => {
-            match console_snapshot_json(events, progress_events, liveness_ages, release.base) {
+            let asked_before = &release.questions.asked_before;
+            match console_snapshot_json(
+                events,
+                asked_before,
+                progress_events,
+                liveness_ages,
+                release.base,
+            ) {
                 Ok(body) => Response::rendered(200, JSON_CONTENT_TYPE, body),
                 Err(e) => Response::text(500, &format!("dash: console snapshot failed: {e}")),
             }
@@ -3682,7 +3749,7 @@ fn report_error(
 ///
 /// The graph is read by need (spec 45, criterion 1): `provider` yields the cheap run-scoped
 /// inputs (events, progress, liveness) every `/api/*` request rides - including the 1.5s state
-/// poll and every console stream poll - and the open questions a run ready to merge is asked for,
+/// poll and every console stream poll - and what the log of questions says of the run,
 /// while `state_graph_provider` draws the run-seeded graph
 /// from those events for `/api/state` alone, and `graph_provider` opens the projection and reads
 /// the whole graph LAZILY, consulted ONLY on a `/api/graph` request. So no poll but the state
@@ -4887,7 +4954,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let port = addr.port();
         let provider = |_instance: Option<&str>| -> Result<DashInputs, String> {
-            Ok((Vec::new(), Vec::new(), HashMap::new(), Box::new(|| None)))
+            Ok((Vec::new(), Vec::new(), HashMap::new(), Questions::none()))
         };
         let graph_provider = |_instance: Option<&str>, _tests: Tests, _: f64| Graph::default();
         let instances_provider = Vec::new;
@@ -7282,6 +7349,28 @@ mod tests {
         e.recorded_at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
         let v = console_event_wire(&e);
         assert_eq!(v["recorded_at"], 1_700_000_000);
+    }
+
+    /// `console_event_wire` carries a record's spawn stamp as `spawn` (spec 202), which
+    /// console-core's `WireEvent` restores so the page's fold sees the piece a claim holds, and
+    /// leaves the key out of an unstamped record's wire.
+    #[test]
+    fn console_event_wire_carries_a_spawn_stamp_and_only_a_stamped_records() {
+        let claim = ev(crate::contextgraph::TYPE_DECISION_MADE, r#"{"id":"c-1"}"#);
+        let stamped = claim
+            .clone()
+            .with_meta(spawn::META_SPAWN, "u/implementer#0");
+        for (case, e, want) in [
+            ("stamped", stamped, serde_json::json!("u/implementer#0")),
+            ("unstamped", claim, serde_json::Value::Null),
+        ] {
+            let v = console_event_wire(&e);
+            assert_eq!(
+                v.get("spawn").cloned().unwrap_or_default(),
+                want,
+                "{case}: {v}"
+            );
+        }
     }
 
     /// `console_event_wire`'s documented degrade-not-fail sentinel: a body that is not valid
@@ -10435,6 +10524,123 @@ mod tests {
         );
     }
 
+    /// Spec 202: a piece waiting for a question reads as waiting on it wherever the dash shows
+    /// it, the questions it waits on and those left beside it: its unit view, its blocker line, its
+    /// run-tree node and its spec's root, and the page's inbox prints that line in place of the
+    /// escalation, whatever status it was left in; a piece handed back with no question holding it
+    /// reads as escalated, and one that went on with the answer as answered and by whom.
+    #[test]
+    fn a_piece_handed_back_for_a_question_reads_as_waiting_on_it_with_the_questions_left() {
+        let handed_back = || ev("UnitEscalated", r#"{"id":"u9-a"}"#);
+        let answered = r#"{"id":"u9-a","status":"answered","attempt":1}"#;
+        let waits = questions::Waiting {
+            questions: vec!["q-1".to_string()],
+            left: vec!["q-1".to_string()],
+            answered: vec![],
+            going: false,
+        };
+        let went_on = questions::Waiting {
+            left: vec![],
+            answered: vec![("q-1".to_string(), "sam".to_string())],
+            going: true,
+            ..waits.clone()
+        };
+        let line = &*waits.line();
+        // (the unit's latest record, what the log of questions says of it, then the unit view's
+        // waiting line, its blocker's kind and line, its tree node's status and line, and its spec
+        // root's status)
+        type Row<'a> = (
+            Event,
+            BTreeMap<String, questions::Waiting>,
+            &'a str,
+            (&'static str, String),
+            (&'static str, Option<String>),
+            &'static str,
+        );
+        let rows: [Row; 4] = [
+            (
+                ev("UnitStatus", r#"{"id":"u9-a","status":"reviewed"}"#),
+                BTreeMap::from([("u9-a".to_string(), waits.clone())]),
+                line,
+                ("waiting", format!("u9-a: {line}")),
+                ("waiting", Some(line.to_string())),
+                "waiting",
+            ),
+            (
+                handed_back(),
+                BTreeMap::new(),
+                "",
+                (
+                    "escalated",
+                    "u9-a: escalated (awaiting a human)".to_string(),
+                ),
+                ("escalated", None),
+                "escalated",
+            ),
+            (
+                handed_back(),
+                BTreeMap::from([("u9-a".to_string(), waits.clone())]),
+                line,
+                ("waiting", format!("u9-a: {line}")),
+                ("waiting", Some(line.to_string())),
+                "waiting",
+            ),
+            (
+                ev("UnitStatus", answered),
+                BTreeMap::from([("u9-a".to_string(), went_on)]),
+                "answered by sam (q-1)",
+                ("answered", "u9-a: answered by sam (q-1)".to_string()),
+                ("answered", Some("answered by sam (q-1)".to_string())),
+                "building",
+            ),
+        ];
+        for (latest, waiting, unit, blocker, node, root) in rows {
+            let events = positioned(vec![ev("UnitStarted", r#"{"id":"u9-a"}"#), latest]);
+            let release = Release {
+                questions: Questions {
+                    waiting,
+                    ..Questions::none()
+                },
+                ..Release::unasked("rigger-run", "origin/main")
+            };
+            let state = build_state(
+                &events,
+                &Graph::default(),
+                None,
+                false,
+                &[],
+                &HashMap::new(),
+                3,
+                release,
+            )
+            .unwrap();
+            let units: Vec<&str> = state.run.units.iter().map(|u| u.waiting.as_str()).collect();
+            assert_eq!(units, [unit], "{unit}");
+            let blockers: Vec<(&str, &str)> = (state.blockers.iter())
+                .map(|b| (b.kind.as_str(), b.line.as_str()))
+                .collect();
+            assert_eq!(blockers, [(blocker.0, blocker.1.as_str())], "{unit}");
+            let spec = &state.tree[0];
+            let tree_unit = &spec.children[0];
+            assert_eq!(
+                (tree_unit.status.as_str(), tree_unit.doing.clone()),
+                node,
+                "{unit}"
+            );
+            assert_eq!(spec.status, root, "{unit}");
+        }
+        for inbox in [
+            "u.waiting ? u.id + \": \" + u.waiting\n      : \"ESCALATED: \"",
+            "units.filter(u => u.status === \"escalated\" || waits.has(u.id))",
+            "units.filter(u => u.status === \"failed\" && !waits.has(u.id))",
+        ] {
+            assert!(
+                live_page().contains(inbox),
+                "the inbox prints a waiting piece's line in place of its escalation: {inbox}"
+            );
+        }
+    }
+
     #[test]
     fn build_state_on_an_empty_run_is_empty_not_a_panic() {
         let state = build_state(
@@ -10687,7 +10893,7 @@ mod tests {
             let events = store
                 .read_stream(conductor::STREAM, 0, Direction::Forward)
                 .map_err(|e| e.to_string())?;
-            Ok((events, Vec::new(), HashMap::new(), Box::new(|| None)))
+            Ok((events, Vec::new(), HashMap::new(), Questions::none()))
         };
 
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -10962,7 +11168,7 @@ mod tests {
             let calls_seen = Arc::new(Mutex::new(Vec::new()));
             let (g, c) = (Arc::clone(&graph_seen), Arc::clone(&calls_seen));
             let provider = |_: Option<&str>| -> Result<DashInputs, String> {
-                Ok((Vec::new(), Vec::new(), HashMap::new(), Box::new(|| None)))
+                Ok((Vec::new(), Vec::new(), HashMap::new(), Questions::none()))
             };
             let graph_provider = move |_: Option<&str>, tests: Tests, _: f64| {
                 g.lock().unwrap().push(tests);
@@ -11067,7 +11273,7 @@ mod tests {
 
         let ask = |read: Option<GraphLabel>| -> (String, serde_json::Value) {
             let provider = Arc::new(|_: Option<&str>| -> Result<DashInputs, String> {
-                Ok((Vec::new(), Vec::new(), HashMap::new(), Box::new(|| None)))
+                Ok((Vec::new(), Vec::new(), HashMap::new(), Questions::none()))
             });
             let state_graph = move |_: Option<&str>, _: &[Event]| GraphRead {
                 label: read.clone(),
@@ -11145,7 +11351,7 @@ mod tests {
 
         let ask = |target: &str, read: Option<GraphLabel>| -> String {
             let provider = Arc::new(|_: Option<&str>| -> Result<DashInputs, String> {
-                Ok((Vec::new(), Vec::new(), HashMap::new(), Box::new(|| None)))
+                Ok((Vec::new(), Vec::new(), HashMap::new(), Questions::none()))
             });
             let whole = read.clone();
             // The read withheld `x` alone: a view counts the withheld hits of its own answer.
@@ -11308,7 +11514,7 @@ mod tests {
 
         // The polled provider: the cheap run-scoped inputs `/api/state` and `/api/events` ride.
         let provider = |_instance: Option<&str>| -> Result<DashInputs, String> {
-            Ok((Vec::new(), Vec::new(), HashMap::new(), Box::new(|| None)))
+            Ok((Vec::new(), Vec::new(), HashMap::new(), Questions::none()))
         };
 
         // The SEPARATE whole-graph provider: it counts every consultation and yields a fixture
@@ -11445,7 +11651,7 @@ mod tests {
             let polled_by_provider = Arc::clone(&polled);
             let provider = Arc::new(move |_: Option<&str>| -> Result<DashInputs, String> {
                 polled_by_provider.fetch_add(1, Ordering::SeqCst);
-                Ok((Vec::new(), Vec::new(), HashMap::new(), Box::new(|| None)))
+                Ok((Vec::new(), Vec::new(), HashMap::new(), Questions::none()))
             });
             let drawn = AtomicUsize::new(0);
             let state_graph = |_: Option<&str>, _: &[Event]| {
@@ -11520,7 +11726,7 @@ mod tests {
         let polled_by_provider = Arc::clone(&polled);
         let provider = Arc::new(move |_: Option<&str>| -> Result<DashInputs, String> {
             polled_by_provider.fetch_add(1, Ordering::SeqCst);
-            Ok((Vec::new(), Vec::new(), HashMap::new(), Box::new(|| None)))
+            Ok((Vec::new(), Vec::new(), HashMap::new(), Questions::none()))
         });
         let drawn = AtomicUsize::new(0);
         let state_graph = |_: Option<&str>, _: &[Event]| {

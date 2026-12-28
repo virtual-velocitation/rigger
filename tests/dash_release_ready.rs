@@ -67,7 +67,7 @@ fn served_state(events: Vec<Event>) -> Value {
             events.clone(),
             Vec::new(),
             HashMap::new(),
-            Box::new(|| None),
+            dash::Questions::none(),
         ))
     };
     // A free loopback port this harness OWNS from `bind` through `serve_on`: the listener is handed

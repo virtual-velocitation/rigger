@@ -108,8 +108,8 @@ use crate::contextgraph::query::referenced_id;
 use crate::contextgraph::{META_ACTOR, TYPE_GATE_VERDICT, TYPE_REVIEW_FINDING};
 use crate::eventstore::Event;
 use crate::ledger::{
-    TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_STARTED,
-    TYPE_UNIT_STATUS,
+    STATUS_ANSWERED, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
+    TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
 };
 use crate::run::META_RUN_ID;
 use crate::spawn::{
@@ -176,7 +176,9 @@ pub const META_WORKTREE_SHA: &str = "worktree_sha";
 /// cancelled marker, the METRICS fold DOES count it: it is the in-process review-reject signal
 /// that makes an adjudicator-rejected candidate visible to the spec-11 review-quality fold
 /// exactly as the single-lane `verified`-then-`UnitFailed` pair is, WITHOUT a resume-corrupting
-/// lifecycle status (addresses adv-u13-speculation-losers-invisible-to-review-metrics). It is
+/// lifecycle status (addresses adv-u13-speculation-losers-invisible-to-review-metrics). The CLAIM
+/// fold ([`crate::questions::asked`]) reads it too, with the `attempt` it carries: a lane counted
+/// lost is never reviewed again, so its review is over for the claims made in it (spec 202). It is
 /// recorded IN-PROCESS by the conductor (like every `UnitStatus`), so it survives on a live
 /// driver - unlike the adjudicator `SpawnResult` verdict, which only the out-of-process path
 /// records (adj-u1-verdict-reject-disjoint-attribution), so a fold keyed on that would be
@@ -754,6 +756,9 @@ pub fn project(events: &[Event]) -> Metrics {
                     // following UnitFailed is read as a review reject (a gate
                     // failure never reaches `verified`).
                     "verified" => u.armed = true,
+                    // The attempt an answer gives a piece starts over from its builder, so what
+                    // fails before its own `verified` is no review's reject.
+                    STATUS_ANSWERED => u.armed = false,
                     // A `reviewed` status is the standalone/fan-out approve signal,
                     // exact. Gate the increment on a started unit so the count stays
                     // a subset of units_started.
@@ -1881,6 +1886,18 @@ mod tests {
                 failed("f"), // fan-out / review-only reject
             ],
             &[("review_reject", 2), ("review_approve", 0)],
+        );
+        // A piece whose work was at review as it began to wait for an answer: the attempt the
+        // answer gives it fails before any review of its own, which is no review reject.
+        a_failure_before_the_review_after_an_answer_is_not_a_review_reject: assert_counters(
+            &[
+                started("w", "impl"),
+                status("w", "verified"),
+                escalated("w"),
+                status("w", "answered"),
+                failed("w"),
+            ],
+            &[("review_reject", 0), ("review_approve", 0)],
         );
         // A fan-out review stage that rejects once (UnitFailed) and on the next
         // attempt approves (reviewed) yields exactly one reject and one approve.

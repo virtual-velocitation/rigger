@@ -2,8 +2,10 @@
 //! holds (`.rigger/step.lock`), the binary it runs as among it, and four verbs invoked from the
 //! project's main checkout check it: the session-start hook `rigger prime`, `rigger status` read by
 //! a person (neither `--line` nor `--json`), `rigger release` and `rigger resume-unit`
-//! ([`check_point`]). No other verb checks, so none pays for it; the login entry a run opted into
-//! checks it too (below). A record whose lock no driver
+//! ([`check_point`]). No other verb checks, so none pays for it, but three acts check it too: the
+//! login entry a run opted into (below), an answer recorded by `rigger emit` that leaves a piece of
+//! the run with no open question ([`bring_back`]), and a driver that ended under a hold released as
+//! it ended ([`relaunch_if_released`]). A record whose lock no driver
 //! holds is a driver that died, by a crash, a forced end, a hangup or a reboot, and the check
 //! relaunches it by adoption, in the background, through the binary it recorded and with the
 //! variables its roots and its tools' search path resolve from set as it had them
@@ -17,30 +19,34 @@
 //! took the step lock (done, escalated with nothing left, a halt, a refusal, an error), a panic
 //! that unwinds it, and the operator's interactive interrupt (Ctrl-C), which the driver answers by
 //! emptying its record ([`rigger::interrupt`]); a driver started ignoring interrupts is not ended
-//! by one. Each empties the record, so nothing relaunches the run.
+//! by one. Each empties the record, so nothing relaunches the run, save an end under a manual hold.
 //!
-//! AN OPERATOR HOLD IS THE STOP: no check relaunches a run an operator hold (`rigger hold`) stands
-//! on, and a driver started to adopt one parks the run's next launch and ends, leaving its record,
-//! so a held run stops for good however its driver then ends, until `rigger release` relaunches
-//! it. A hold of any other writer, an outage's, is waited out by the driver and released by itself.
+//! A MANUAL HOLD IS THE STOP: no check relaunches a run that an operator hold (`rigger hold`), a
+//! hold on a conductor fault or one the run took once nothing was left of it but waiting stands on.
+//! A driver started to adopt one parks the run's next launch and ends, and one whose drive ended
+//! with its fault or with nothing left but waiting ends, each leaving its record, so a held run
+//! stops for good however its driver then ends, until `rigger release` relaunches it. A hold of any
+//! other writer, an outage's, is waited out by the driver and released by itself. The hold a run took
+//! for its questions is released by an answer too, which then relaunches the run as `rigger release`
+//! would ([`bring_back`]).
 //!
 //! A RUN COMES BACK AT LOGIN WHERE ITS USER OPTED IN: a driver started with
 //! `--relaunch-at-login` registers, once it holds the step lock, one entry under its project's key
 //! with the OS's login-start facility ([`rigger::login_start`]), which runs its binary as
 //! `rigger run --at-login <root>` at the user's next login ([`relaunch_at_login`]). A driver the
 //! machine's end killed (a power loss, a reboot, a forced end) leaves its record and the entry,
-//! and that login relaunches the run through the one relaunch entry; a driver parked on an
-//! operator hold leaves both for `rigger release`. Without the flag nothing is registered. The
+//! and that login relaunches the run through the one relaunch entry; a driver that ends under a
+//! manual hold leaves both for `rigger release`. Without the flag nothing is registered. The
 //! entry's reapers are its driver as it ends, a login that finds no relaunch owed, and the sweep
 //! of every entry whose program is gone ([`sweep`]) that each flagged launch and `rigger setup`
 //! run.
 //!
-//! The record's one reaper is the driver that wrote it, as it ends; a record whose driver ended
-//! without reaping it is reaped by the check that relaunches it, by the driver that relaunch
-//! starts, or, when no relaunch is owed, by the check itself. The login entry's reaper is the
-//! driver that registered it, as it empties its record; an entry it left is reaped by the login
-//! that finds no relaunch owed: a run that ended, a run last started without the flag, a record a
-//! relaunch cleared, and a project or store since removed.
+//! The record's one reaper is the driver that wrote it, once its run is over or as it ends; a
+//! record whose driver ended without reaping it is reaped by the check that relaunches it, by the
+//! driver that relaunch starts, or, when no relaunch is owed, by the check itself. The login
+//! entry's reaper is the driver that registered it, as it empties its record; an entry it left is
+//! reaped by the login that finds no relaunch owed: a run that ended, a run last started without
+//! the flag, a record a relaunch cleared, and a project or store since removed.
 
 use super::*;
 use rigger::interrupt::{empty_on_interrupt, InterruptTrigger};
@@ -190,7 +196,7 @@ impl DriverRecord {
 /// Whether the step lock under `rigger_dir` holds a record whose relaunch is still starting
 /// ([`DriverRecord::starting`]), read without the lock, which its caller holds or found free.
 fn a_relaunch_is_starting(rigger_dir: &Path) -> bool {
-    std::fs::read_to_string(rigger_dir.join("step.lock"))
+    std::fs::read_to_string(step_lock(rigger_dir))
         .ok()
         .and_then(|text| serde_json::from_str::<DriverRecord>(&text).ok())
         .is_some_and(|record| record.starting(now_secs()))
@@ -213,17 +219,18 @@ fn now_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// The step lock a live driver holds, keeping its record: emptied as the driver ends, by any
-/// return or panic (this guard's drop) or by an interactive interrupt (its trigger), the login
-/// entry it registered removed with it.
+/// The step lock a live driver holds, keeping its record: emptied once its run is over
+/// ([`KeptRecord::run_over`]) or as the driver ends, by any return or panic (this guard's drop) or by
+/// an interactive interrupt (its trigger), the login entry it registered removed with it.
 pub(super) struct KeptRecord {
     /// Dropped before the lock, so the trigger never outlives the file it empties.
     _interrupt: InterruptTrigger,
     lock: HeldLock,
     /// The record a driver before this one left in the lock, when it parses.
     prior: Option<DriverRecord>,
-    /// Whether the record is left for `rigger release` ([`KeptRecord::leave_for_release`]).
-    left: std::cell::Cell<bool>,
+    /// Whether the record is as this driver leaves it: emptied ([`KeptRecord::run_over`]), or left
+    /// for `rigger release` ([`KeptRecord::leave_for_release`]).
+    settled: std::cell::Cell<bool>,
     /// The login entry this driver registered ([`KeptRecord::register_at_login`]).
     at_login: std::cell::OnceCell<AtLogin>,
 }
@@ -246,14 +253,14 @@ impl KeptRecord {
             _interrupt: empty_on_interrupt(lock.file()),
             lock,
             prior,
-            left: std::cell::Cell::new(false),
+            settled: std::cell::Cell::new(false),
             at_login: std::cell::OnceCell::new(),
         }
     }
 
-    /// Leave this driver's record in the lock as it ends, for `rigger release` to relaunch: the
-    /// driver parked on an operator hold, a stop on purpose, so the record carries no relaunch it
-    /// was started by.
+    /// Leave this driver's record in the lock as it ends, for `rigger release` to relaunch: its run
+    /// stands on a manual hold, a stop on purpose, so the record carries no relaunch it was started
+    /// by.
     pub(super) fn leave_for_release(&self) {
         let parked = self
             .lock
@@ -271,7 +278,27 @@ impl KeptRecord {
             .map_err(std::io::Error::other)
             .and_then(|text| self.lock.replace(&text));
         if written.is_ok() {
-            self.left.set(true);
+            self.settled.set(true);
+        }
+    }
+
+    /// Empty the record and remove the login entry this driver registered, once, unless the record is
+    /// left for `rigger release`: the run is over, so an answer or a check from here on finds no driver
+    /// at work on it ([`driver_at_work`]), though this one holds the lock until it has ended. An entry
+    /// that cannot be removed is said on stderr; the next login finds no relaunch owed and removes it
+    /// ([`relaunch_at_login`]).
+    pub(super) fn run_over(&self) {
+        if self.settled.replace(true) {
+            return;
+        }
+        let _ = self.lock.replace("");
+        if let Some(AtLogin { start, key }) = self.at_login.get() {
+            if let Err(Unavailable(why)) = start.unregister(key) {
+                stderr_line(&format!(
+                    "rigger run: the login entry {key} was not removed ({why}); the next login \
+                     removes it"
+                ));
+            }
         }
     }
 
@@ -367,22 +394,9 @@ impl KeptRecord {
 }
 
 impl Drop for KeptRecord {
-    /// Empty the record and remove the login entry this driver registered, unless the record is
-    /// left for `rigger release`. An entry that cannot be removed is said on stderr; the next login
-    /// finds no relaunch owed and removes it ([`relaunch_at_login`]).
+    /// The run is over however its driver ends ([`KeptRecord::run_over`]).
     fn drop(&mut self) {
-        if self.left.get() {
-            return;
-        }
-        let _ = self.lock.replace("");
-        if let Some(AtLogin { start, key }) = self.at_login.take() {
-            if let Err(Unavailable(why)) = start.unregister(&key) {
-                stderr_line(&format!(
-                    "rigger run: the login entry {key} was not removed ({why}); the next login \
-                     removes it"
-                ));
-            }
-        }
+        self.run_over();
     }
 }
 
@@ -503,7 +517,8 @@ pub(crate) enum CheckPoint {
 /// When the invocation `args` (the verb first) checks for a dead driver: the session start
 /// (`prime`) and `status` read by a person ([`status_read_by_a_person`]) before their verb;
 /// `release` and `resume-unit`, which change what a relaunch does, after it; every other verb,
-/// never, so it pays nothing for the check.
+/// never, so it pays nothing for the check. An answer `emit` records makes its own
+/// ([`bring_back`]).
 pub(crate) fn check_point(args: &[String]) -> CheckPoint {
     let rest = args.get(1..).unwrap_or_default();
     match args.first().map(String::as_str) {
@@ -563,30 +578,193 @@ pub(crate) fn print_left_running(left_running: &mut Vec<String>) {
     }
 }
 
-/// THE RELAUNCH ENTRY: relaunch the run whose driver died in the project at `site`, the one call
-/// the checking verbs make ([`check_point`]); `released` is whether it follows the operator's
-/// `rigger release`. Silent unless it relaunched a driver or left a run stopped, which it says on
-/// stderr in one line. An invocation inside a run (a spawn, a gate) or from a linked worktree
-/// checks nothing.
+/// THE RELAUNCH ENTRY: relaunch the run whose driver died in the project at `site`
+/// ([`check_for_a_dead_driver`]), the one call the checking verbs make ([`check_point`]); `released`
+/// is whether it follows the operator's `rigger release`. Silent unless it relaunched a driver or left
+/// a run stopped, which it says on stderr in one line.
 pub(crate) fn relaunch_a_dead_driver(site: &Site, released: bool) {
+    say(check_for_a_dead_driver(site, released));
+}
+
+/// Say on stderr what a check for a dead driver came to, where there is something to say.
+fn say(checked: Checked) {
+    if let Some(line) = checked.line() {
+        stderr_line(&line);
+    }
+}
+
+/// Relaunch the run a driver left stopped under a manual hold as it ended just now, its record in the
+/// step lock and its hold on the lock gone, where that hold has been released since that driver read
+/// it: whoever released it found the driver still there and started nothing. The hold is read in the
+/// store that driver drove, at `loc` under `selection`, never in one the environment or the
+/// configuration names, and the relaunch reads it there again and drives that store. Silent where the hold may stand
+/// ([`a_hold_may_stand`]).
+pub(super) fn relaunch_if_released(site: &Site, loc: &StoreLocation, selection: &StoreSelection) {
+    // Read before the relaunch takes the lock: a release that landed while it held the lock would
+    // start nothing either, and nothing would bring the run back.
+    if !a_hold_may_stand(loc, selection) {
+        let drove = match selection {
+            StoreSelection::Server(conn) => Some(conn.as_str()),
+            StoreSelection::Sqlite => None,
+        };
+        let held = |_: &str| a_hold_may_stand(loc, selection);
+        say(check_with(site, true, &held, drove));
+    }
+}
+
+/// Whether a manual hold stands on the current run in the store at `loc` under `selection`, or may: a
+/// store that cannot be read does not prove the run free of one, so nothing starts it.
+fn a_hold_may_stand(loc: &StoreLocation, selection: &StoreSelection) -> bool {
+    over_the_run_store_at(loc, selection, |store| {
+        Ok(runscope::read::read_manual_hold(store, conductor::STREAM)?.is_some())
+    })
+    .unwrap_or(true)
+}
+
+/// AN ANSWER BRINGS ITS RUN BACK (spec 202): bring back `run`, the current run of the project at
+/// `site`, whose store is at `dir` and which is not going, as `rigger release` would, since an answer
+/// left a piece of it, claimed at `claimed_at`, with no open question
+/// ([`rigger::questions::met_by_answer`]). The hold the run took for its questions is released by the
+/// operator, who answered, and no other hold is; then a dead driver is relaunched
+/// ([`check_for_a_dead_driver`]), or a driver still at work drives on ([`relaunch_if_released`] where
+/// it is ending). Its error is why nothing is started and what sets the piece going
+/// ([`what_sets_going`]): the run is held for another reason, its start is refused, in the words a
+/// release by hand would give, or it was stopped or had ended ([`why_it_stays`]).
+pub(crate) fn bring_back(
+    site: &Site,
+    dir: &Path,
+    run: &ledger::RunState,
+    claimed_at: SystemTime,
+) -> Result<(), String> {
+    let stays = |why: String| Err(format!("{why}; {}", what_sets_going(dir, run)));
+    if let Some(hold) = &run.hold {
+        if !rigger::hold_probe::is_for_answers(hold) {
+            let held = format!("{} ({})", hold.held_for(), hold.told());
+            return stays(format!("the run is also held for {held}"));
+        }
+        let now = SystemTime::now();
+        let by = runscope::HOLD_BY_OPERATOR;
+        if let Err(e) =
+            on_the_run(|_, store| Ok(runscope_store::release_answers_hold(store, by, now)?))
+        {
+            return stays(format!("the run's hold was not released ({e})"));
+        }
+    }
+    match check_for_a_dead_driver(site, true) {
+        started @ Checked::Started(_) => {
+            say(started);
+            Ok(())
+        }
+        Checked::Left(why) => Err(format!("its start is refused: {why}")),
+        Checked::Nothing if driver_at_work(dir) => Ok(()),
+        Checked::Nothing => stays(why_it_stays(dir, run, claimed_at)),
+    }
+}
+
+/// Why `run`, whose store is at `dir`, stays stopped where a check found nothing to relaunch, a piece
+/// of it claimed at `claimed_at`: it stopped on a defect in its spec; or its driver emptied the step lock as the run ended or a person
+/// interrupted it, the last write to that file, so a claim made since was made on a run that was over.
+/// One made before was cut off by that end, since a run that ends by itself with a claim open holds
+/// itself and leaves its record: a person interrupted it, a start of it by hand failed, or the driver a
+/// check relaunched for it did.
+fn why_it_stays(dir: &Path, run: &ledger::RunState, claimed_at: SystemTime) -> String {
+    if run.spec_defect_reason().is_some() {
+        return "the run stopped on a defect in its spec".to_string();
+    }
+    if holds_a_record(dir) {
+        return "no driver was started for it from here".to_string();
+    }
+    let emptied_at = std::fs::metadata(step_lock(dir)).and_then(|lock| lock.modified());
+    if emptied_at.map_or(true, |at| claimed_at >= at) {
+        return "the run had ended, or was stopped, before the claim was made".to_string();
+    }
+    relaunched_driver_output(dir).map_or_else(
+        || "a person stopped the run, or a start of it by hand failed".to_string(),
+        |output| {
+            format!(
+                "the driver rigger last started for it has ended, its output in {}",
+                output.display()
+            )
+        },
+    )
+}
+
+/// What sets going a piece whose answers have come (spec 202), in `run`, the current run of the project
+/// whose store is at `dir`: the run itself while a driver is at work on it and no hold but its
+/// questions' own stands, which that driver ends; else `rigger release` where the step lock holds a
+/// record to relaunch; else a start by hand, once a hold of another cause is released. Nothing does in
+/// a run that stopped on a defect in its spec: a start naming that spec begins a new run
+/// ([`runscope::adopted_run`]).
+pub(crate) fn what_sets_going(dir: &Path, run: &ledger::RunState) -> String {
+    let held = (run.hold.as_ref()).is_some_and(|hold| !rigger::hold_probe::is_for_answers(hold));
+    let start = format!("rigger run {}", run.spec_path);
+    let start = start.trim_end();
+    if run.spec_defect_reason().is_some() && !run.spec_path.is_empty() {
+        return format!(
+            "nothing sets this run's pieces going, and `{start}` on the amended spec starts a new run"
+        );
+    }
+    match (holds_a_record(dir), held) {
+        (true, false) if driver_at_work(dir) => "the run sets it going by itself".to_string(),
+        (true, _) => "`rigger release` sets it going".to_string(),
+        (false, true) => format!("`rigger release` and then `{start}` set it going"),
+        (false, false) => format!("`{start}` sets it going"),
+    }
+}
+
+/// What a check for a dead driver came to ([`revive`]).
+enum Checked {
+    /// Nothing to relaunch: no record, a driver at work, a relaunch still starting, or an invocation
+    /// inside a run.
+    Nothing,
+    /// The dead driver was relaunched, as this says.
+    Started(String),
+    /// The run was left stopped, for this reason.
+    Left(String),
+}
+
+impl Checked {
+    /// The line to say of it, `None` when there is nothing to say.
+    fn line(self) -> Option<String> {
+        match self {
+            Checked::Nothing => None,
+            Checked::Started(what) | Checked::Left(what) => Some(format!("rigger: {what}")),
+        }
+    }
+}
+
+/// [`check_with`], a manual hold read in the store `site` resolves ([`manually_held`]).
+fn check_for_a_dead_driver(site: &Site, released: bool) -> Checked {
+    check_with(site, released, &|run| manually_held(site, run), None)
+}
+
+/// Check the project at `site` for a run whose driver died and relaunch it ([`revive`]), `released` as
+/// [`relaunch_a_dead_driver`] says, `manually_held` whether a manual hold stands on a run and `drove`
+/// as [`Check::drove`] says. An invocation inside a run (a spawn, a gate) or from a linked worktree checks nothing.
+fn check_with(
+    site: &Site,
+    released: bool,
+    manually_held: &dyn Fn(&str) -> bool,
+    drove: Option<&str>,
+) -> Checked {
     if inside_a_run() {
-        return;
+        return Checked::Nothing;
     }
     let Ok(root) = site.project_root() else {
-        return;
+        return Checked::Nothing;
     };
     let dir = root.join(RIGGER_DIR);
     let check = Check {
         now: now_secs(),
         released,
         in_main_checkout: &|| main_worktree_or_refuse(site, "").is_ok(),
-        manually_held: &|run| manually_held(site, run),
+        manually_held,
         credentials: credentials_had(None),
+        drove,
     };
-    let said = launcher().map_or_else(Some, |launcher| revive(&dir, &check, launcher.as_ref()));
-    if let Some(line) = said {
-        stderr_line(&line);
-    }
+    launcher().map_or_else(Checked::Left, |launcher| {
+        revive(&dir, &check, launcher.as_ref())
+    })
 }
 
 /// Whether a manual hold, the operator's or the conductor's, stands on `run`, the current run of the
@@ -605,54 +783,57 @@ fn manually_held(site: &Site, run: &str) -> bool {
 }
 
 /// What one check reads beside the step lock: the time it runs at, whether it follows the
-/// operator's `rigger release`, whether it was invoked from the project's main checkout, whether
-/// a manual hold stands on a run, and which credentials its own environment sets.
+/// operator's `rigger release` or an answer that brings the run back as one would, whether it was
+/// invoked from the project's main checkout, whether a manual hold stands on a run, and which
+/// credentials its own environment sets.
 struct Check<'a> {
     now: u64,
     released: bool,
     in_main_checkout: &'a dyn Fn() -> bool,
     manually_held: &'a dyn Fn(&str) -> bool,
     credentials: BTreeSet<String>,
+    /// The connection string of the server the driver to relaunch drove, given by that driver itself
+    /// as it ends: its environment may lack or contradict what its flag gave.
+    drove: Option<&'a str>,
 }
 
 /// Relaunch the driver whose record the step lock under `dir` holds when no driver holds that
-/// lock, as `check` reads it, through `launcher`: the line to say, `None` when there is nothing to
-/// say. Every failure to read the lock is read as nothing to do. A check invoked from a linked
-/// worktree, and a run a manual hold stands on, leave the record as it is: the hold is the
-/// run's stop. A check that follows the operator's release relaunches a driver that died soon
+/// lock, as `check` reads it, through `launcher`: what it came to, with the line to say. Every
+/// failure to read the lock is read as nothing to do. A check invoked from a linked worktree, and
+/// a run a manual hold stands on, leave the record as it is: the hold is the run's stop. A check that follows the operator's release relaunches a driver that died soon
 /// after its own relaunch too, since the operator asked for it. A driver that ran on a
 /// credential is relaunched only from an environment that sets it too, and is otherwise left as
 /// it is, naming the command that relaunches it by hand. A record whose binary is gone is
 /// cleared, naming that command.
-fn revive(dir: &Path, check: &Check, launcher: &dyn Launcher) -> Option<String> {
+fn revive(dir: &Path, check: &Check, launcher: &dyn Launcher) -> Checked {
     let now = check.now;
-    let path = dir.join("step.lock");
+    let path = step_lock(dir);
     // An absent or empty record is the common case, answered with no lock taken and no file made.
-    if std::fs::metadata(&path).map_or(true, |m| m.len() == 0) {
-        return None;
+    if !holds_a_record(dir) {
+        return Checked::Nothing;
     }
     if !(check.in_main_checkout)() {
-        return check
-            .released
-            .then(|| unrelaunched_release(&path))
-            .flatten();
+        let said = check.released.then(|| unrelaunched_release(&path));
+        return said.flatten().map_or(Checked::Nothing, Checked::Left);
     }
-    let lock = HeldLock::try_take(&path).ok()??;
-    let text = lock.contents().ok()?;
+    let Ok(Some(lock)) = HeldLock::try_take(&path) else {
+        return Checked::Nothing;
+    };
+    let text = lock.contents().unwrap_or_default();
     if text.is_empty() {
-        return None;
+        return Checked::Nothing;
     }
     let here = dir.canonicalize().ok();
     let record = match serde_json::from_str::<DriverRecord>(&text) {
         Ok(record) if here.as_deref() == Some(record.dir.as_path()) => record,
         _ => {
             let _ = lock.replace("");
-            return None;
+            return Checked::Nothing;
         }
     };
     if (check.manually_held)(&record.run) {
-        return Some(format!(
-            "rigger: run {} is held and no driver is alive for it; `rigger release` relaunches it",
+        return Checked::Left(format!(
+            "run {} is held and no driver is alive for it; `rigger release` relaunches it",
             record.run
         ));
     }
@@ -660,11 +841,11 @@ fn revive(dir: &Path, check: &Check, launcher: &dyn Launcher) -> Option<String> 
     let output = dir.join(DRIVER_OUTPUT_FILE);
     if let Some(at) = record.relaunched_at {
         if record.starting(now) {
-            return None;
+            return Checked::Nothing;
         }
         let _ = lock.replace("");
-        return Some(format!(
-            "rigger: the relaunch of run {} stamped in the step lock {}s ago (rigger sends a \
+        return Checked::Left(format!(
+            "the relaunch of run {} stamped in the step lock {}s ago (rigger sends a \
              relaunch's output to {}) is past the {} s grace (GRACE) a relaunch is given to take \
              that lock, and no driver has recorded itself in it since or holds it now, so rigger \
              relaunched nothing; relaunch it by hand: {}",
@@ -680,8 +861,8 @@ fn revive(dir: &Path, check: &Check, launcher: &dyn Launcher) -> Option<String> 
         .filter(|at| !check.released && since(*at) < BACKOFF);
     if let Some(at) = backoff {
         let _ = lock.replace("");
-        return Some(format!(
-            "rigger: run {} lost its driver again {}s after rigger relaunched it, within the {} s \
+        return Checked::Left(format!(
+            "run {} lost its driver again {}s after rigger relaunched it, within the {} s \
              bound (BACKOFF) a relaunched driver must outlive, so rigger left it stopped; find why \
              with `rigger status`, then relaunch it by hand: {}",
             record.run,
@@ -690,13 +871,15 @@ fn revive(dir: &Path, check: &Check, launcher: &dyn Launcher) -> Option<String> 
             record.by_hand()
         ));
     }
-    if let Some(var) = record.credentials.difference(&check.credentials).next() {
+    let drove = (check.drove).filter(|_| record.credentials.contains(CONN_ENV));
+    let lacks = |var: &&String| !(drove.is_some() && *var == CONN_ENV);
+    if let Some(var) = (record.credentials.difference(&check.credentials)).find(lacks) {
         let or_else = CREDENTIALS_ENV
             .iter()
             .find(|credential| credential.var == var)
             .map_or("", |credential| credential.or_else);
-        return Some(format!(
-            "rigger: the driver of run {} ran on a credential this invocation's environment does \
+        return Checked::Left(format!(
+            "the driver of run {} ran on a credential this invocation's environment does \
              not have ({var} unset), so rigger relaunched nothing; relaunch it by hand from an \
              environment that sets {var}{or_else}: {}",
             record.run,
@@ -706,8 +889,8 @@ fn revive(dir: &Path, check: &Check, launcher: &dyn Launcher) -> Option<String> 
     let bin = record.bin.clone().unwrap_or_else(standing_executable);
     if !bin.is_file() {
         let _ = lock.replace("");
-        return Some(format!(
-            "rigger: the binary {} that drove run {} no longer exists, so rigger left the run \
+        return Checked::Left(format!(
+            "the binary {} that drove run {} no longer exists, so rigger left the run \
              stopped; relaunch it by hand: {}",
             bin.display(),
             record.run,
@@ -718,8 +901,12 @@ fn revive(dir: &Path, check: &Check, launcher: &dyn Launcher) -> Option<String> 
         relaunched_at: Some(now),
         ..record.clone()
     };
-    let stamp = serde_json::to_string(&stamped).ok()?;
-    lock.replace(&stamp).ok()?;
+    let written = serde_json::to_string(&stamped)
+        .map_err(std::io::Error::other)
+        .and_then(|stamp| lock.replace(&stamp));
+    if written.is_err() {
+        return Checked::Nothing;
+    }
     // The lock is released before the launch, so the relaunched driver can take it.
     drop(lock);
     // No child inherits the agents' login token (`subprocess::command`), so the driver is handed
@@ -728,28 +915,29 @@ fn revive(dir: &Path, check: &Check, launcher: &dyn Launcher) -> Option<String> 
     env.extend(env_of(
         CREDENTIALS_ENV.iter().map(|credential| credential.var),
     ));
-    Some(
-        match launcher.launch(&bin, &record.args, &env, &record.cwd, &output) {
-            Ok(pid) => format!(
-            "rigger: no driver was alive for this project's run {}, so rigger relaunched it in \
+    if let Some(conn) = drove {
+        env.insert(CONN_ENV.to_string(), Some(conn.into()));
+    }
+    match launcher.launch(&bin, &record.args, &env, &record.cwd, &output) {
+        Ok(pid) => Checked::Started(format!(
+            "no driver was alive for this project's run {}, so rigger relaunched it in \
              the background (pid {pid}), its output in {}: {}. Follow it with `rigger status`.",
             record.run,
             output.display(),
             record.by_hand()
-        ),
-            Err(e) => {
-                if let Ok(Some(lock)) = HeldLock::try_take(&path) {
-                    let _ = lock.replace("");
-                }
-                format!(
-                "rigger: no driver was alive for this project's run {}, and its relaunch failed \
+        )),
+        Err(e) => {
+            if let Ok(Some(lock)) = HeldLock::try_take(&path) {
+                let _ = lock.replace("");
+            }
+            Checked::Left(format!(
+                "no driver was alive for this project's run {}, and its relaunch failed \
                  ({e}); relaunch it by hand: {}",
                 record.run,
                 record.by_hand()
-            )
-            }
-        },
-    )
+            ))
+        }
+    }
 }
 
 /// What a `rigger release` invoked from a linked worktree says of the dead driver whose record
@@ -758,11 +946,27 @@ fn revive(dir: &Path, check: &Check, launcher: &dyn Launcher) -> Option<String> 
 fn unrelaunched_release(path: &Path) -> Option<String> {
     let record = serde_json::from_str::<DriverRecord>(&std::fs::read_to_string(path).ok()?).ok()?;
     Some(format!(
-        "rigger: run {} is released, and no driver is alive for it; this is a linked worktree, \
+        "run {} is released, and no driver is alive for it; this is a linked worktree, \
          so rigger relaunched nothing: `rigger status` or `rigger release` from the main \
          checkout relaunches it",
         record.run
     ))
+}
+
+/// Whether a driver is at work on the run whose store is at `rigger_dir`: the step lock holds a
+/// record and cannot be taken, or its relaunch is still starting ([`a_relaunch_is_starting`]). A lock
+/// with no record, or none, is of no driver at work and is not touched, so asking makes no lock file,
+/// and one that cannot be read is told as none.
+pub(crate) fn driver_at_work(rigger_dir: &Path) -> bool {
+    holds_a_record(rigger_dir)
+        && (matches!(HeldLock::try_take(&step_lock(rigger_dir)), Ok(None))
+            || a_relaunch_is_starting(rigger_dir))
+}
+
+/// Whether the step lock under `rigger_dir` holds a driver's record, read without the lock: false for
+/// an emptied lock and for none.
+fn holds_a_record(rigger_dir: &Path) -> bool {
+    std::fs::metadata(step_lock(rigger_dir)).is_ok_and(|lock| lock.len() > 0)
 }
 
 /// The file under `rigger_dir` a relaunched driver's output went to, while it holds something;
@@ -778,15 +982,17 @@ pub(crate) fn relaunched_driver_output(rigger_dir: &Path) -> Option<PathBuf> {
 
 /// What `rigger status` says of a relaunched driver that ended before its run did
 /// ([`watch::stopped_relaunch`], the line `rigger watch` raises too): the file its output went
-/// to, while the run is not `done`, that file holds something ([`relaunched_driver_output`]), no
-/// driver holds the step lock under `rigger_dir` and no relaunch is still starting
-/// ([`a_relaunch_is_starting`]); `None` otherwise.
-pub(crate) fn stopped_relaunch_line(rigger_dir: &Path, done: bool) -> Option<String> {
-    if done {
+/// to, while `run` is neither done nor under a hold no probe ends, whose own line says why its
+/// driver ended, that file holds something ([`relaunched_driver_output`]), no driver holds the step
+/// lock under `rigger_dir` and no relaunch is still starting ([`a_relaunch_is_starting`]); `None`
+/// otherwise.
+pub(crate) fn stopped_relaunch_line(rigger_dir: &Path, run: &ledger::RunState) -> Option<String> {
+    let held = (run.hold.as_ref()).is_some_and(|hold| !rigger::hold_probe::is_probed(hold));
+    if run.done() || held {
         return None;
     }
     let output = relaunched_driver_output(rigger_dir)?;
-    let lock = HeldLock::try_take(&rigger_dir.join("step.lock")).ok()??;
+    let lock = HeldLock::try_take(&step_lock(rigger_dir)).ok()??;
     if a_relaunch_is_starting(rigger_dir) {
         return None;
     }
@@ -835,7 +1041,7 @@ pub(super) fn relaunch_at_login(root: &str, start: &dyn LoginStart) -> Res {
 /// unreadable or unflagged record, owe nothing. A lock that cannot be taken is read as held, so a
 /// failure to read it never removes the entry of a run still owed.
 fn owed_at_login(dir: &Path) -> bool {
-    let path = dir.join("step.lock");
+    let path = step_lock(dir);
     if !path.is_file() {
         return false;
     }
@@ -858,6 +1064,39 @@ fn standing_executable() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A driver is at work only while the step lock holds a record and is held, or while the relaunch
+    /// its record says was made is inside the grace it is given to take the lock: a lock another probe
+    /// holds with no record, a dead driver's record in a free lock, a relaunch past that grace and a
+    /// missing lock are of none, and asking makes no lock file.
+    #[test]
+    fn a_driver_is_at_work_only_while_the_lock_that_holds_its_record_is_held() {
+        let relaunched = |ago: Duration| {
+            let at = now_secs() - ago.as_secs();
+            format!(r#"{{"dir":"/","cwd":"/","args":[],"run":"a-run","relaunched_at":{at}}}"#)
+        };
+        let (starting, never_started) = (relaunched(Duration::ZERO), relaunched(GRACE));
+        // (what the lock file holds, `None` for no file, whether it is held, the answer)
+        let rows = [
+            (None, false, false),
+            (Some(""), true, false),
+            (Some("{}"), false, false),
+            (Some("{}"), true, true),
+            (Some(&*starting), false, true),
+            (Some(&*never_started), false, false),
+        ];
+        for (record, held, at_work) in rows {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("step.lock");
+            if let Some(record) = record {
+                std::fs::write(&path, record).unwrap();
+            }
+            let lock = held.then(|| HeldLock::try_take(&path).unwrap().unwrap());
+            assert_eq!(driver_at_work(dir.path()), at_work, "{record:?}, {held}");
+            assert_eq!(path.exists(), record.is_some(), "{record:?}, {held}");
+            drop(lock);
+        }
+    }
 
     /// A launcher that keeps the environment each launch is handed and starts nothing.
     #[derive(Default)]
@@ -922,6 +1161,7 @@ mod tests {
                 in_main_checkout: &|| true,
                 manually_held: &|_| false,
                 credentials: BTreeSet::new(),
+                drove: None,
             };
             let keeper = EnvKeeper::default();
             revive(dir.path(), &check, &keeper);
@@ -1036,6 +1276,7 @@ mod tests {
             in_main_checkout: &|| true,
             manually_held: &|_| false,
             credentials: BTreeSet::new(),
+            drove: None,
         };
         let keeper = EnvKeeper::default();
         revive(dir.path(), &check, &keeper);
@@ -1083,8 +1324,10 @@ mod tests {
                 in_main_checkout: &|| true,
                 manually_held: &|_| false,
                 credentials: BTreeSet::new(),
+                drove: None,
             };
-            let said = revive(dir.path(), &check, &EnvKeeper::default()).unwrap_or_default();
+            let checked = revive(dir.path(), &check, &EnvKeeper::default());
+            let said = checked.line().unwrap_or_default();
             assert_eq!(
                 (
                     record.credentials,
@@ -1094,6 +1337,51 @@ mod tests {
                 (expected, flagged, false),
                 "{name}; record: {text}; said: {said}"
             );
+        }
+    }
+
+    /// A driver that ends as its hold is released relaunches itself on the connection it drove, which
+    /// its flag gave and its environment lacks or contradicts; one that recorded no connection hands
+    /// on none it was not given, so its relaunch needs none either.
+    #[test]
+    fn an_ending_driver_relaunches_itself_on_the_connection_it_drove() {
+        let url = "kurrentdb://127.0.0.1:2113?tls=false";
+        let ambient = std::env::var_os(CONN_ENV);
+        // (the case, the connection its flag gave, the one it drove, the one its relaunch is handed)
+        let rows = [
+            ("given by its flag", Some(url), Some(url), Some(url.into())),
+            (
+                "read from the project's file",
+                None,
+                Some(url),
+                ambient.clone().map(|_| url.into()),
+            ),
+            ("the embedded store", None, None, ambient),
+        ];
+        for (case, flag, drove, handed) in rows {
+            let dir = tempfile::tempdir().unwrap();
+            let parsed = RunArgs {
+                conn: flag.map(str::to_string),
+                ..RunArgs::default()
+            };
+            let kept = KeptRecord::hold(acquire_step_lock(dir.path()).unwrap());
+            kept.keep(&parsed, dir.path(), dir.path(), "a-run");
+            kept.leave_for_release();
+            drop(kept);
+            let check = Check {
+                now: now_secs(),
+                released: true,
+                in_main_checkout: &|| true,
+                manually_held: &|_| false,
+                credentials: credentials_had(None),
+                drove,
+            };
+            let keeper = EnvKeeper::default();
+            revive(dir.path(), &check, &keeper);
+            let conns: Vec<Option<OsString>> = (keeper.0.into_inner().into_iter())
+                .map(|env| env.get(CONN_ENV).cloned().flatten())
+                .collect();
+            assert_eq!(conns, [handed], "{case}");
         }
     }
 
@@ -1123,6 +1411,69 @@ mod tests {
             "",
             "a panic that unwinds the driver leaves no record to relaunch"
         );
+    }
+
+    /// A driver whose run is over is at work on it no longer, though it holds the step lock until it
+    /// has ended, and its end leaves the emptied lock as the run's end wrote it: the time it was
+    /// emptied at is when the run ended.
+    #[test]
+    fn a_driver_whose_run_is_over_is_at_work_no_longer_and_its_end_writes_nothing_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("step.lock");
+        let kept = KeptRecord::hold(acquire_step_lock(dir.path()).unwrap());
+        kept.keep(&RunArgs::default(), dir.path(), dir.path(), "a-run");
+        assert!(driver_at_work(dir.path()), "premise: it drives its run");
+        kept.run_over();
+        assert!(!driver_at_work(dir.path()));
+        assert!(
+            HeldLock::try_take(&path).unwrap().is_none(),
+            "the lock is held until the driver has ended"
+        );
+        let emptied_at = UNIX_EPOCH + Duration::from_secs(1_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(emptied_at)
+            .unwrap();
+        drop(kept);
+        let lock = std::fs::metadata(&path).unwrap();
+        assert_eq!((lock.len(), lock.modified().unwrap()), (0, emptied_at));
+    }
+
+    /// The hold a driver ended under may stand until the store that driver drove proves it gone: while it
+    /// is open there, and where a hold in that log does not read or the log does not open.
+    #[test]
+    fn a_hold_may_stand_until_the_store_its_driver_drove_proves_it_gone() {
+        use crate::test_support::{held_event, released_event, run_started};
+        let held = || held_event("operator", runscope::HOLD_BY_OPERATOR);
+        let released = || released_event(runscope::HOLD_BY_OPERATOR, 0);
+        let unreadable = Event::new(runscope::TYPE_RUN_HELD, b"not a hold".to_vec());
+        // (case, what the log holds past its run's start, `None` for no log to open, the answer)
+        let rows = [
+            ("held", Some(vec![held()]), true),
+            ("released", Some(vec![held(), released()]), false),
+            (
+                "held in a record that does not read",
+                Some(vec![held(), released(), unreadable]),
+                true,
+            ),
+            ("its log does not open", None, true),
+        ];
+        for (case, events, stands) in rows {
+            let project = tempfile::tempdir().unwrap();
+            let loc = StoreLocation::at(project.path().join(RIGGER_DIR));
+            if let Some(events) = events {
+                std::fs::create_dir(&loc.dir).unwrap();
+                let log = Store::open(&loc.file("events.db")).unwrap();
+                let events = [vec![run_started("a-run", &[])], events].concat();
+                Namespaced::new(&log, &loc.identity().unwrap())
+                    .append(conductor::STREAM, ExpectedRevision::Any, &events)
+                    .unwrap();
+            }
+            let answer = a_hold_may_stand(&loc, &StoreSelection::Sqlite);
+            assert_eq!(answer, stands, "{case}");
+        }
     }
 
     /// What a login-start facility was asked, in order, kept in memory; given a reason, it refuses
@@ -1161,6 +1512,7 @@ mod tests {
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Ends {
         Returns,
+        ReturnsPastItsRun,
         Panics,
         ParksForRelease,
     }
@@ -1175,6 +1527,12 @@ mod tests {
     fn a_driver_removes_its_login_entry_as_its_record_is_emptied() {
         let rows = [
             ("a driver that returns", None, Ends::Returns, true),
+            (
+                "a driver that returns once its run was over",
+                None,
+                Ends::ReturnsPastItsRun,
+                true,
+            ),
             ("a driver a panic unwinds", None, Ends::Panics, true),
             (
                 "a driver parked for release",
@@ -1215,6 +1573,7 @@ mod tests {
                 kept.keep(&parsed, &dir, &dir, "a-run");
                 match ends {
                     Ends::Returns => {}
+                    Ends::ReturnsPastItsRun => kept.run_over(),
                     Ends::Panics => panic!("the driver panicked mid-run"),
                     Ends::ParksForRelease => kept.leave_for_release(),
                 }

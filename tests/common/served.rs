@@ -124,7 +124,12 @@ where
     let addr = listener.local_addr().ok()?;
 
     let provider = |_instance: Option<&str>| -> Result<DashInputs, String> {
-        Ok((Vec::new(), Vec::new(), HashMap::new(), Box::new(|| None)))
+        Ok((
+            Vec::new(),
+            Vec::new(),
+            HashMap::new(),
+            dash::Questions::none(),
+        ))
     };
     let state_graph_provider =
         move |_instance: Option<&str>, _events: &[Event]| GraphRead::from(poll_graph.clone());

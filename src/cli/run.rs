@@ -404,7 +404,14 @@ pub(crate) fn cmd_run(args: &[String]) -> Res {
     if let Some(root) = &parsed.at_login {
         return relaunch_at_login(root, &*login_start());
     }
-    run_cli(&parsed, &*sleep_hold())
+    let left = std::cell::OnceCell::new();
+    let ran = run_cli(&parsed, &*sleep_hold(), &left);
+    // A release or an answer that landed once the driver had read its hold found the step lock held,
+    // so it started nothing; the lock is free now, and one of the two sees both.
+    if let Some((loc, selection)) = left.get() {
+        relaunch_if_released(&Site::here(), loc, selection);
+    }
+    ran
 }
 
 /// `rigger resume-unit <unit> [--attempts N]` (default `N`: 1) - spec 88, criterion 3
@@ -417,10 +424,14 @@ pub(crate) fn cmd_run(args: &[String]) -> Res {
 /// already treats `Failed` this way - no second resume path is introduced) and
 /// `rigger status` names the grant until it is spent or superseded by a fresh resume.
 ///
-/// Refuses loudly, appending nothing, when: the unit is unknown to the current run; its
-/// status is not `Escalated` (only a unit that genuinely gave up may be resumed - a
-/// mid-remediation or already-landed unit has nothing to resume FROM); or its recorded
-/// durable branch no longer exists in the repo (deleted or reclaimed out of band) -
+/// Refuses loudly, appending nothing, when: the unit is unknown to the current run; it waits for
+/// a question that holds it, whatever its status, its questions answered or not
+/// ([`rigger::questions::waiting`], spec 202), the refusal reading the piece as every surface does,
+/// the questions left named; its status is not `Escalated` (only a unit that genuinely gave up may be
+/// resumed - a mid-remediation or already-landed unit has nothing to resume FROM). Each of
+/// these refusals of a piece whose answers have come ([`rigger::questions::answered`]) names what
+/// sets it going ([`what_sets_going`]). It refuses too when its
+/// recorded durable branch no longer exists in the repo (deleted or reclaimed out of band) -
 /// named alongside a `git reflog` hint, per the spec's own constraints walk, since a
 /// resume with no branch to re-park the implementer on would strand the implementer on
 /// a fresh, empty checkout instead of the unit's actual prior work. A unit that escalated
@@ -458,17 +469,33 @@ pub(crate) fn cmd_resume_unit(args: &[String]) -> Res {
         .ok_or("resume-unit: expected a unit id: rigger resume-unit <unit> [--attempts N]")?;
 
     on_the_run(|loc, store| {
-        let (run_events, run_id) = runscope::read::read_current_run(store, conductor::STREAM)?;
+        // The run with every decision carried over, so a question asked before it started holds.
+        let read = runscope::read::read_run(store, conductor::STREAM)?;
+        let (run_events, run_id) = runscope::read::current_of(&read);
         let rs = ledger::project(&run_events)?;
+        let sets_going =
+            match rigger::questions::answered(&rigger::questions::asked(&read), unit_id) {
+                true => format!("; {}", what_sets_going(&loc.dir, &rs)),
+                false => String::new(),
+            };
 
-        let unit = rs
-            .units
-            .get(unit_id)
-            .ok_or_else(|| format!("resume-unit: no unit {unit_id:?} in the current run"))?;
+        let unit = rs.units.get(unit_id).ok_or_else(|| {
+            format!("resume-unit: no unit {unit_id:?} in the current run{sets_going}")
+        })?;
+        let waiting = rigger::questions::waiting(&read);
+        if let Some(waits) = waiting.get(unit_id).filter(|waits| !waits.going) {
+            return Err(format!(
+                "resume-unit: unit {unit_id:?} is {} - a piece handed back for a question is not \
+                 resumed by hand, so nothing was granted{sets_going}",
+                waits.line()
+            )
+            .into());
+        }
         if unit.status != ledger::Status::Escalated {
             return Err(format!(
                 "resume-unit: unit {unit_id:?} is not escalated (status: {:?}) - only a unit \
-                 that has genuinely given up (\"escalated (awaiting a human)\") can be resumed",
+                 that has genuinely given up (\"escalated (awaiting a human)\") can be \
+                 resumed{sets_going}",
                 unit.status.as_str()
             )
             .into());
@@ -1118,8 +1145,14 @@ fn reconcile_open_launches(
 /// checkout's; before that anchor it refuses, making no item, while the main checkout holds an
 /// uncommitted definition edit the commit its item starts from lacks
 /// ([`refuse_an_uncommitted_definition`]). The machine stays awake through `sleep` from the
-/// moment the loop starts driving until this returns ([`keep_awake`]).
-fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
+/// moment the loop starts driving until this returns ([`keep_awake`]). `left` is set to the store it
+/// drove when it ends under a manual hold with its record left in the step lock for whoever releases
+/// the run.
+fn run_cli(
+    parsed: &RunArgs,
+    sleep: &dyn SleepHold,
+    left: &std::cell::OnceCell<(StoreLocation, StoreSelection)>,
+) -> Res {
     let command = "rigger run";
     // DISCOVERABILITY (spec 66, criterion 5): `rigger run <spec>` is a REAL pre-launch
     // surface that genuinely holds the spec path in production (unlike the SessionStart-only
@@ -1495,12 +1528,19 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
     let channel = socket
         .as_ref()
         .map(|s| s as &dyn rigger::gate_channel::GateChannel);
-    // A driver that parked a launch on a manual hold drives again once the hold is gone, since a
-    // release while it still runs relaunches nothing; it ends only while the hold stands. A drive
-    // that failed under such a hold, the conductor's own fault hold included, leaves its record
-    // for `rigger release` the same way, and so does a drive whose spawn the API refused, which
-    // the decorator parked on the hold it put on the run: that driver fails, naming the fault.
-    // Each drive holds a verdict key of its own, as a relaunched driver would.
+    let leave_for_release = || {
+        step_record.leave_for_release();
+        let _ = left.set((loc.clone(), selection.clone()));
+    };
+    // A driver that parked a launch on a manual hold, or whose drive left the run with nothing but
+    // waiting for answers, drives again once the hold is gone, since a release while it still runs
+    // relaunches nothing; it ends only while the hold stands. A drive that failed under such a
+    // hold, the conductor's own fault hold included, leaves its record for `rigger release` the
+    // same way, and so does a drive whose spawn the API refused, which the decorator parked on the
+    // hold it put on the run: that driver fails, naming the fault. A drive left waiting for answers
+    // ends under the hold it took for them, or the operator's, and leaves its record too, answered
+    // since or not, and nothing failed. Each drive holds a verdict key of its own, as a relaunched
+    // driver would.
     let rs = loop {
         let verdict_key = rigger::verdict_mac::VerdictKey::generate()?;
         let driven = beating(
@@ -1520,14 +1560,17 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
                 if let Ok(Some(hold)) =
                     runscope::read::read_manual_hold(&folding, conductor::STREAM)
                 {
-                    step_record.leave_for_release();
+                    leave_for_release();
                     stderr_line(&ended_held(command, &run, Some(&hold), "ended"));
                 }
                 return Err(e.into());
             }
         };
         let refused = held.take_rejected_spawn();
-        if !held.take_parked() {
+        let parked = held.take_parked();
+        if !(parked || rs.left_waiting) {
+            // Whoever answers from here on is not told that the run is going.
+            step_record.run_over();
             break rs;
         }
         // A hold read that fails is read as standing: a run not proved free of one launches
@@ -1536,13 +1579,16 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
             Ok(None) => continue,
             read => read.ok().flatten(),
         };
-        step_record.leave_for_release();
+        leave_for_release();
         if let Some(fault) = refused {
             stderr_line(&ended_held(command, &run, hold.as_ref(), "ended"));
             return Err(fault.into());
         }
-        let parked = "parked its next launch and ended";
-        stderr_line(&ended_held(command, &run, hold.as_ref(), parked));
+        let ended = match parked {
+            true => "parked its next launch and ended",
+            false => "ended",
+        };
+        stderr_line(&ended_held(command, &run, hold.as_ref(), ended));
         break rs;
     };
     // A done run releases its open hold, an operator hold included (spec 105); any other exit
@@ -1561,16 +1607,22 @@ fn run_cli(parsed: &RunArgs, sleep: &dyn SleepHold) -> Res {
     // and `rigger dash` all name the ONE base the run anchored on. A run started before base
     // persistence existed (or without a repo) carries none, so fall back to the base this
     // start resolved. The same read answers the open questions about the run's spec, from any run
-    // (spec 201); one that fails says so, since the handoff below then names none.
+    // (spec 201), and what each unit waiting for its questions waits on (spec 202); one that
+    // fails says so, since the handoff below then names none.
     let read = read_back(
         runscope::read::read_run(&store, conductor::STREAM),
         &mut stderr_line,
     );
     let release_base = runscope::current_run_base(&read).unwrap_or(base);
     let project = loc.repo_root();
-    print_run_state(&rs, deps.run_branch.as_deref(), &release_base, || {
-        rigger::questions::open_about_run(&read, Path::new(&project))
-    });
+    let waiting = rigger::questions::waiting(&read);
+    print_run_state(
+        &rs,
+        &waiting,
+        deps.run_branch.as_deref(),
+        &release_base,
+        || rigger::questions::open_about_run(&read, Path::new(&project)),
+    );
     if let Some(line) = halted_line(&rs) {
         println!("{line}");
     }
@@ -2514,15 +2566,24 @@ fn read_back(
     })
 }
 
+/// Print the run as it ended: each unit's status, a unit waiting for its questions, or at the
+/// attempt their answers gave it, reading as `waiting` says it is (spec 202), whether every unit integrated, and on a done run the
+/// ready-to-release handoff.
 fn print_run_state(
     rs: &RunState,
+    waiting: &std::collections::BTreeMap<String, rigger::questions::Waiting>,
     run_branch: Option<&str>,
     base: &str,
     questions: impl FnOnce() -> Option<Vec<rigger::questions::Asked>>,
 ) {
     println!("run state:");
     for (name, u) in &rs.units {
-        println!("  {:<20} {}", name, u.status.as_str());
+        let status = waiting.get(name).map(rigger::questions::Waiting::line);
+        println!(
+            "  {:<20} {}",
+            name,
+            status.as_deref().unwrap_or(u.status.as_str())
+        );
     }
     if rs.done() {
         println!("done: every unit integrated");
@@ -3337,6 +3398,7 @@ mod tests {
                         ledger::TYPE_DAG_RECORDED,
                         serde_json::to_string(&ledger::DagRecorded {
                             units: units.iter().map(|unit| unit.to_string()).collect(),
+                            ..Default::default()
                         })
                         .unwrap(),
                     ),

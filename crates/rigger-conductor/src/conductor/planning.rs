@@ -195,7 +195,7 @@ impl RunCtx<'_> {
         // Seed the review worktree at the folded attempt so a resumed step recomputes the
         // same deterministic path (mirrors `run_fan_out_stage`); the loop opens at it and keys
         // each recreate on it.
-        let seeded = self.prior_attempts.get(gate_name).copied().unwrap_or(0);
+        let seeded = self.logged_unit(gate_name).at_attempt;
         let review_wt = self.review_only_worktree(&gate_st, seeded)?;
         let dir = review_wt
             .as_ref()
@@ -355,6 +355,7 @@ impl RunCtx<'_> {
             // `None`: like `run_fan_out_review_loop`, this gate reviews in a throwaway
             // worktree of the DAG under critique, never a durable unit
             // worktree - outside ensure-on-park's (spec 64 criterion 3) blast radius.
+            let judged = !gate_st.adjudicator.is_empty();
             if !gate_st.adversary.is_empty() {
                 self.run_reviewer(
                     gate_st,
@@ -376,10 +377,11 @@ impl RunCtx<'_> {
                     // The DAG-level critique names no lens tier of its own (spec 67, c4): an
                     // empty roster here is the honest one, never a fabricated lens.
                     &[],
+                    judged,
                 )?;
             }
             // TIER 3: the adjudicator renders the gating verdict over the DAG, fail-closed.
-            let (approved, reason, adj_resolved) = if gate_st.adjudicator.is_empty() {
+            let (approved, reason, adj_resolved) = if !judged {
                 (true, String::new(), String::new())
             } else {
                 let result = self.run_reviewer(
@@ -399,6 +401,7 @@ impl RunCtx<'_> {
                     // No lens tier at the DAG level, so the shared helper's roster reduces to
                     // just the adversary token when one ran (spec 67, c4) - never fabricated.
                     &adjudicator_roster(&[], &gate_st.adversary),
+                    false,
                 )?;
                 (
                     verdict_approves(&result.output),
@@ -439,22 +442,27 @@ impl RunCtx<'_> {
 
             // Reject: charge a remediation attempt (replay-keyed on the failing attempt so a
             // replay re-reaching it appends no duplicate); the round head decides what follows.
-            let failed_attempt = attempts;
             let max_retries = self.max_retries_for(&gate_name, gate_st);
-            let rem = safety::remediate(attempts, max_retries);
-            attempts = rem.attempts;
+            let rem = self.remediation(gate_st, attempts);
             let failure = PriorFailure {
                 review_reason: reason.clone(),
                 ..Default::default()
             };
             self.emit_keyed(
-                &failed_key(&gate_name, failed_attempt),
+                &failed_key(&gate_name, attempts),
                 ledger::TYPE_UNIT_FAILED,
                 // spec 69, criterion 3: the plan-critique gate runs no gates of its
                 // own - every reject here is the adjudicator's, and its reasoning rides
                 // along (gap 61).
-                failure.failed_body(&gate_name, attempts, max_retries, CAUSE_REJECT),
+                failure.failed_body(
+                    &gate_name,
+                    attempts,
+                    rem.attempts,
+                    max_retries,
+                    CAUSE_REJECT,
+                ),
             )?;
+            attempts += 1;
             rejected = Some(rem.decision);
             prior_reason = reason;
         }
@@ -972,16 +980,29 @@ impl RunCtx<'_> {
         // THE DAG IS RECORDED: this is the one place the DAG's membership
         // changes once the run built it (the template's removal and the baselines come before the
         // first call; the supersede removal and every added proposal happen above), so the units
-        // it now holds are recorded here whenever they differ from the latest record in the slice
-        // read at the start. Every key of `stages` is a stage the conductor starts as a unit, so
+        // it now holds, those of them that plan ([`planning_stages`]) and what each needs landed
+        // first ([`units_needed`]), are recorded here
+        // whenever they differ from the latest record in the slice read at the start. Every key of `stages` is a stage the conductor starts as a unit, so
         // the record is what the run owes ([`ledger::RunState::owed`]). Comparing with the log
         // keeps a repeated harvest, a replay and a resume over an unchanged DAG from appending,
         // and lets a process that died before the emit leave its record to the next one's
-        // catch-up harvest; an empty DAG equals the empty set no record means.
+        // catch-up harvest; an empty DAG equals the empty record no record means.
         let recorded = ledger::recorded_dag(&events).map_err(|e| Error(e.to_string()))?;
-        if stages.keys().ne(recorded.iter()) {
-            let body = serde_json::to_value(ledger::DagRecorded::of(stages.keys()))
-                .map_err(|e| Error(e.to_string()))?;
+        // The template the run expanded is out of `stages`, and every criterion a stage serves is its.
+        let template = first_stage_named(&self.cfg.workflow.stages, is_fan_out_template)
+            .filter(|template| !stages.contains_key(template));
+        let criteria = stages.values().map(|st| st.criterion_id.clone());
+        let served: HashSet<String> = criteria.filter(|id| !id.is_empty()).collect();
+        let fanout_criteria = template
+            .map(|template| (template, served))
+            .into_iter()
+            .collect();
+        let held = ledger::DagRecorded {
+            needs: units_needed(stages, &fanout_criteria),
+            ..ledger::DagRecorded::of(stages.keys(), planning_stages(stages))
+        };
+        if held != recorded {
+            let body = serde_json::to_value(held).map_err(|e| Error(e.to_string()))?;
             self.emit(ledger::TYPE_DAG_RECORDED, body)?;
         }
         Ok(())

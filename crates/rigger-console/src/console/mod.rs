@@ -9,7 +9,7 @@
 //!
 //! [`fold`] delegates to the SAME authorities `rigger status` and the
 //! dashboard already share for two of its five facts - [`ledger::project`]
-//! for unit statuses, [`blocker::from_events`]/[`blocker::lines`] for the
+//! for unit statuses, [`blocker::from_state`]/[`blocker::lines`] for the
 //! current-blocker lines (already the one classifier both surfaces render,
 //! spec 19a) - reads the run's open hold (spec 105) from that same projection,
 //! and adds the two new ones this criterion introduces: [`dock`] (the
@@ -28,6 +28,8 @@ use std::collections::BTreeMap;
 use crate::blocker::{self, Blocker};
 use crate::eventstore::{Event, Position};
 use crate::ledger::{self, AttentionEntry, RunState, Status};
+use crate::questions::{self, Waiting};
+use crate::run;
 use crate::spawn;
 use crate::spawn::SpawnEvent;
 
@@ -66,7 +68,8 @@ impl Dock {
 }
 
 /// Derive the dock's needs-you list from a projected [`RunState`] plus the raw
-/// `events` (needed only for the run's holds). Three
+/// `events` (needed only for the run's holds) and what each piece handed back for its
+/// questions waits on (`waiting`, [`questions::waiting`]). Three
 /// CURRENT-STATE signals, spec 105's hold and a snapshot subset of spec 69's crossing
 /// signals - a crossing with no persisting "still true" state of its
 /// own (a frontier stall reported only once) stays push-side,
@@ -78,9 +81,12 @@ impl Dock {
 ///   as its entry of [`ledger::hold_attention`], naming the hold's latest cause and action. A
 ///   hold that needs no person shows on `rigger status`'s HELD line and the statusline only, and
 ///   an `events` slice whose hold events that fold cannot decode lists no held entry.
-/// - **escalated** - every unit whose [`Status`] is currently [`Status::Escalated`], listed
-///   under the spec-defect stop's own kind and reason when it stopped the run on one
-///   ([`AttentionEntry::escalation`], spec 112 criterion 5).
+/// - **escalated** - every unit whose [`Status`] is currently [`Status::Escalated`], or that waits
+///   for its questions whatever its status ([`Waiting::waits`]): a unit
+///   that a claim holds (spec 202) with its [`Waiting::line`], the questions
+///   it waits on and those left, as its detail; any other listed under the spec-defect stop's
+///   own kind and reason when it stopped the run on one ([`AttentionEntry::escalation`], spec
+///   112 criterion 5).
 /// - **reject-recurrence** - a unit [`blocker::awaits_finding_audit`] holds for: currently
 ///   [`Status::Failed`] (mid-remediation: the status holds from its failure until its next
 ///   green, whether or not its next attempt is already running) with recorded attempts at or
@@ -98,7 +104,7 @@ impl Dock {
 /// Deterministically ordered by [`ledger::attention_kind_rank`], lexical by
 /// unit within a kind (both `run.units` and the resulting `Vec` walk are
 /// `BTreeMap`-ordered), so two folds of the same log agree byte-for-byte.
-pub fn dock(run: &RunState, events: &[Event]) -> Dock {
+pub fn dock(run: &RunState, events: &[Event], waiting: &BTreeMap<String, Waiting>) -> Dock {
     let mut needs_you = Vec::new();
 
     // The open hold is the walk's last hold while unreleased, and its entry the attention fold's
@@ -113,8 +119,13 @@ pub fn dock(run: &RunState, events: &[Event]) -> Dock {
     }
 
     for u in run.units.values() {
-        if u.status == Status::Escalated {
-            needs_you.push(AttentionEntry::escalation(u));
+        if u.status == Status::Escalated || Waiting::waits(waiting, &u.id) {
+            needs_you.push(match waiting.get(&u.id) {
+                Some(waits) => {
+                    AttentionEntry::unit_scoped(ledger::ATTENTION_ESCALATED, &u.id, waits.line())
+                }
+                None => AttentionEntry::escalation(u),
+            });
         }
     }
 
@@ -180,7 +191,7 @@ pub fn statusline(run: &RunState, blockers: &[Blocker], dock: &Dock) -> String {
 /// The whole console fold (spec 93, criterion 4): unit statuses, the
 /// current-blocker lines, the dock, the statusline and the run's open hold -
 /// everything `rigger status` prints, from one call over one projected
-/// [`RunState`]. Pure over `events` plus the configured remediation bound - no
+/// [`RunState`]. Pure over a run-stream read plus the configured remediation bound - no
 /// clock, no store, no process.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConsoleState {
@@ -195,20 +206,22 @@ pub struct ConsoleState {
 
 /// Fold a recorded run stream into the [`ConsoleState`] both `rigger status`
 /// and the console page render (spec 93 Design, "ONE FOLD" - "so the terminal
-/// and the page are one authority"). Calls [`blocker::from_events`] (rather
-/// than [`blocker::from_state`] over the `run` this function projects anyway)
-/// so this stays the module's own production consumer of that entry point -
-/// blocker.rs's own doc names it "the SINGLE authority both operator surfaces
-/// render", and a status/console read is not the hot, incremental per-event
-/// path (that is the member crate's `fold_push` ABI op, spec 93 criterion 2's
-/// own budget) where a second projection would matter.
+/// and the page are one authority"). `read` is a run-stream read: the units, the
+/// dock's holds and the statusline fold its current run ([`run::current_run`]), and
+/// what a piece waiting for its questions waits on, or went on with
+/// ([`questions::waiting`]), folds the whole of it, since a question may have been asked before the run started
+/// (`rigger status` passes `read_run`'s read; the page, its run's feed read after
+/// the records of questions from before the run). The run is projected and what waits is folded
+/// once each, for the blockers ([`blocker::from_state`]) and the dock alike.
 pub fn fold(
-    events: &[Event],
+    read: &[Event],
     configured_max_retries: u32,
 ) -> Result<ConsoleState, serde_json::Error> {
+    let events = run::current_run(read);
     let run = ledger::project(events)?;
-    let blockers = blocker::from_events(events, configured_max_retries)?;
-    let dock = dock(&run, events);
+    let waiting = questions::waiting(read);
+    let blockers = blocker::from_state(&run, configured_max_retries, &waiting);
+    let dock = dock(&run, events, &waiting);
     let statusline = statusline(&run, &blockers, &dock);
     let units = run
         .units
@@ -534,11 +547,11 @@ mod tests {
     }
 
     /// ONE FOLD, blockers: `console::fold`'s `blockers` are exactly
-    /// `blocker::from_events`'s own lines - the SAME shared classifier
+    /// `blocker::from_state`'s own lines - the SAME shared classifier
     /// `rigger status` and the dashboard already render (spec 19a), routed
     /// through the fold rather than duplicated.
     #[test]
-    fn fold_blockers_agree_with_blocker_from_events() {
+    fn fold_blockers_agree_with_blocker_from_state() {
         let events = vec![
             ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"u-build"}"#),
             ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"u-fail"}"#),
@@ -547,7 +560,8 @@ mod tests {
                 r#"{"id":"u-fail","attempts":2,"cause":"reject"}"#,
             ),
         ];
-        let want = blocker::lines(&blocker::from_events(&events, 3).unwrap());
+        let run = ledger::project(&events).unwrap();
+        let want = blocker::lines(&blocker::from_state(&run, 3, &questions::waiting(&events)));
         let state = fold(&events, 3).unwrap();
         assert_eq!(state.blockers, want);
         assert!(!want.is_empty(), "fixture must actually exercise a blocker");
@@ -557,7 +571,7 @@ mod tests {
     /// run-scoped one); the dock is returned for any further assertion.
     fn docked_one(events: &[Event], kind: &str, unit: &str) -> Dock {
         let run = ledger::project(events).unwrap();
-        let d = dock(&run, events);
+        let d = dock(&run, events, &questions::waiting(events));
         assert_eq!(d.needs_you.len(), 1, "{:?}", d.needs_you);
         assert_eq!(d.needs_you[0].kind, kind);
         assert_eq!(d.needs_you[0].unit, unit);
@@ -596,6 +610,69 @@ mod tests {
             .lines(),
             vec!["plan-critique: amend the spec and relaunch: x"]
         );
+        /// A unit handed back while a claim holds it (spec 202) is listed with the questions it
+        /// waits on and those left, never as an exhausted-remediation escalation.
+        dock_lists_a_piece_handed_back_for_its_question_with_those_left: assert_eq!(
+            docked_one(&handed_back_on_a_claim(&[]), ledger::ATTENTION_ESCALATED, "u")
+                .lines(),
+            vec![format!("u: {}", crate::test_support::waiting_on("q-1"))]
+        );
+        /// So is one resumed by hand before the claim, whose status is then no escalation.
+        dock_lists_a_piece_resumed_and_then_claimed_with_the_questions_left: assert_eq!(
+            docked_one(&resumed_then_claimed(), ledger::ATTENTION_ESCALATED, "u").lines(),
+            vec![format!("u: {}", crate::test_support::waiting_on("q-1"))]
+        );
+    }
+
+    /// A run whose unit `u` is handed back while its builder's claim on the question `q-1`
+    /// holds it, the question asked before the run started, after `before`, events of a run
+    /// before it.
+    fn handed_back_on_a_claim(before: &[Event]) -> Vec<Event> {
+        use crate::contextgraph::TYPE_DECISION_MADE;
+        use crate::test_support::{a_harm, a_question, claiming, ev_value, raising};
+        let decided = |data| ev_value(TYPE_DECISION_MADE, data);
+        let mut events = before.to_vec();
+        events.extend([
+            decided(raising("q-1", "wait?", &a_question())),
+            ev(run::TYPE_RUN_STARTED, r#"{"run":"r2"}"#),
+            ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"u"}"#),
+            decided(claiming("c-1", "q-1", a_harm()))
+                .with_meta(spawn::META_SPAWN, "u/implementer#0"),
+            ev(ledger::TYPE_UNIT_ESCALATED, r#"{"id":"u"}"#),
+        ]);
+        crate::test_support::positioned(events)
+    }
+
+    /// [`handed_back_on_a_claim`]'s unit `u`, handed back first, resumed by hand and claimed since.
+    fn resumed_then_claimed() -> Vec<Event> {
+        let mut events = handed_back_on_a_claim(&[]);
+        let claim = events.remove(3);
+        events.extend([
+            ev(ledger::TYPE_UNIT_RESUMED, r#"{"unit":"u","by":"operator"}"#),
+            claim,
+        ]);
+        crate::test_support::positioned(events)
+    }
+
+    /// ONE FOLD over a run-stream read (spec 202): the units and the dock fold the current run
+    /// alone, so an earlier run's escalated unit is neither a unit nor a needs-you entry, while
+    /// what a piece waits on folds the whole read, the question asked before the run included;
+    /// the blocker line and the dock both read the piece as waiting for its question.
+    #[test]
+    fn fold_reads_a_waiting_piece_from_the_whole_read_and_the_units_from_its_current_run() {
+        let earlier = [
+            ev(run::TYPE_RUN_STARTED, r#"{"run":"r1"}"#),
+            ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"old"}"#),
+            ev(ledger::TYPE_UNIT_ESCALATED, r#"{"id":"old"}"#),
+        ];
+        let state = fold(&handed_back_on_a_claim(&earlier), 3).unwrap();
+        let waits = format!("u: {}", crate::test_support::waiting_on("q-1"));
+        assert_eq!(
+            state.units,
+            UnitStatuses::from([("u".to_string(), "escalated")])
+        );
+        assert_eq!(state.blockers, [&*waits]);
+        assert_eq!(state.dock.lines(), [&*waits]);
     }
 
     /// A unit an operator has just resumed (`rigger resume-unit`, spec 88) is
@@ -623,7 +700,7 @@ mod tests {
             run.units["u-resumed"].resumed.is_some(),
             "fixture must actually resume the unit"
         );
-        let d = dock(&run, &events);
+        let d = dock(&run, &events, &BTreeMap::new());
         assert!(
             d.needs_you.is_empty(),
             "a just-resumed unit must not read as still-needs-you: {:?}",
@@ -638,7 +715,11 @@ mod tests {
             ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"u-churn"}"#),
             ev(ledger::TYPE_UNIT_FAILED, &failed),
         ];
-        dock(&ledger::project(&events).unwrap(), &events)
+        dock(
+            &ledger::project(&events).unwrap(),
+            &events,
+            &BTreeMap::new(),
+        )
     }
 
     /// The dock listing `u-churn` alone, as reject-recurrence at `attempts`.
@@ -747,7 +828,11 @@ mod tests {
         ];
         for (name, hold, want) in cases {
             let events = escalated_then(hold.as_slice());
-            let docked = dock(&ledger::project(&events).unwrap(), &events);
+            let docked = dock(
+                &ledger::project(&events).unwrap(),
+                &events,
+                &BTreeMap::new(),
+            );
             let got: Vec<(&str, String)> = docked
                 .needs_you
                 .iter()
@@ -767,9 +852,9 @@ mod tests {
     fn dock_and_statusline_are_clean_on_an_empty_run() {
         let events: Vec<Event> = vec![];
         let run = ledger::project(&events).unwrap();
-        let d = dock(&run, &events);
+        let d = dock(&run, &events, &BTreeMap::new());
         assert!(d.needs_you.is_empty());
-        let blockers = blocker::from_state(&run, 3);
+        let blockers = blocker::from_state(&run, 3, &BTreeMap::new());
         assert_eq!(statusline(&run, &blockers, &d), "- . 0/0 units . healthy");
     }
 
@@ -777,8 +862,8 @@ mod tests {
     /// current blockers it was built over.
     fn statusline_of(events: &[Event]) -> (String, usize) {
         let run = ledger::project(events).unwrap();
-        let blockers = blocker::from_state(&run, 3);
-        let d = dock(&run, events);
+        let blockers = blocker::from_state(&run, 3, &BTreeMap::new());
+        let d = dock(&run, events, &BTreeMap::new());
         (statusline(&run, &blockers, &d), blockers.len())
     }
 

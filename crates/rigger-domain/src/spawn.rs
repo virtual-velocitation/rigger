@@ -1,5 +1,6 @@
-//! The pure half of spawn requests: the deterministic spawn-id scheme, the role tokens, and the
-//! request/result/wave-item value types.
+//! The pure half of spawn requests: the deterministic spawn-id scheme, the role tokens, the
+//! request/result/wave-item value types, and the one reading of the verdict line an adjudicator's
+//! result ends with.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -454,8 +455,84 @@ pub fn retry_of(id: &str) -> u32 {
         .unwrap_or(0)
 }
 
+/// Bound on implementer respawns the conductor's conflict-resolution loop makes to resolve ONE
+/// integration merge conflict (spec 88, criterion 1) before treating it as a genuine remediation
+/// failure rather than a free re-park: mirrors [`REVIEWER_RESPAWN_BOUND`]'s identical role for a
+/// degenerate reviewer result - bounded so a conflict a real agent truly cannot resolve still
+/// converges through ordinary remediation instead of spinning.
+pub const CONFLICT_RESOLVE_BOUND: u32 = 3;
+
+/// The implementer retry id a unit's stage run under infra retry `ordinal` spawns as (F3): 0 on
+/// the stage's first run, and on every rerun a multiple of `CONFLICT_RESOLVE_BOUND + 1` - past
+/// the `~retry1..=CONFLICT_RESOLVE_BOUND` ids the same attempt's integration spawns its
+/// conflict-resolution rounds under - so a rerun's recorded result is never replayed as a conflict
+/// resolution's, and [`is_builder`] tells the two apart.
+pub fn implementer_retry(ordinal: u32) -> u32 {
+    ordinal * (CONFLICT_RESOLVE_BOUND + 1)
+}
+
+/// Whether the spawn `id` BUILDS its piece, writing its code and tests (spec 202): the
+/// implementer, but at a retry between two of [`implementer_retry`]'s, which is the
+/// merge-conflict resolver's, and the [`ROLE_SDET_AUTHOR`].
+pub fn is_builder(id: &str) -> bool {
+    match spawn_role(id) {
+        ROLE_IMPLEMENTER => retry_of(id).is_multiple_of(implementer_retry(1)),
+        role => role == ROLE_SDET_AUTHOR,
+    }
+}
+
+/// Whether the spawn `id` resolves a conflict its piece's landing met (spec 202): the implementer
+/// at a retry that builds nothing ([`is_builder`]).
+pub fn resolves_conflict(id: &str) -> bool {
+    spawn_role(id) == ROLE_IMPLEMENTER && !is_builder(id)
+}
+
+/// The number of times a reviewer whose result is DEGENERATE (empty or whitespace-only)
+/// is respawned before the run halts (Gap 18, spec 07). A degenerate reviewer result is
+/// an INFRASTRUCTURE fault, not a verdict, so the conductor respawns the SAME reviewer
+/// under a fresh deterministic id ([`spawn_retry_id`]); bounded here so a persistently
+/// broken reviewer agent/driver cannot loop the conductor forever. The reviewer runs at
+/// most `1 + REVIEWER_RESPAWN_BOUND` times (its original spawn plus this many respawns)
+/// in one review round, after which the conductor halts the run, or, when a spawn of the round
+/// recorded an error, reruns the round under the F3 infra retry. A reviewer, sdet author or
+/// re-planner whose record the emit guard refused re-runs once inside the same window.
+pub const REVIEWER_RESPAWN_BOUND: u32 = 2;
+
+/// The reviewer retry ids one review round spans: the round a unit's stage runs under infra
+/// retry `ordinal` (F3; 0 for its first run) owns the `1 + REVIEWER_RESPAWN_BOUND` retry ids
+/// after every earlier round's, so an infra rerun's reviewers are fresh spawns that never
+/// replay the verdicts of the round the outage spoiled, while each round keeps its own
+/// degenerate/error respawns.
+pub fn review_retry_window(ordinal: u32) -> std::ops::RangeInclusive<u32> {
+    let first = ordinal * (REVIEWER_RESPAWN_BOUND + 1);
+    first..=first + REVIEWER_RESPAWN_BOUND
+}
+
+/// The infra retry ordinal of the round the review spawn `id` ran in: the one whose
+/// [`review_retry_window`] holds its retry.
+fn review_ordinal_of(id: &str) -> u32 {
+    retry_of(id) / (REVIEWER_RESPAWN_BOUND + 1)
+}
+
+/// Whether the final verdict the adjudicator spawn `verdict` gave decides the review the spawn
+/// `reviewer` is in: one of the same unit, given in the reviewer's own infra rerun of its attempt
+/// or a later one, however either was respawned in it. A later attempt's decides it too, that
+/// review being over; an earlier rerun's or attempt's does not.
+pub fn decides_review(verdict: &str, reviewer: &str) -> bool {
+    let round = |id| (attempt_of(id), review_ordinal_of(id));
+    unit_of(verdict) == unit_of(reviewer) && round(verdict) >= round(reviewer)
+}
+
+/// Whether the review spawn `later` is a respawn of `earlier` within one review: a later retry of
+/// the same seat and attempt, in the same [`review_retry_window`].
+pub fn respawns(later: &str, earlier: &str) -> bool {
+    let round = |id| (unit_role_of(id), attempt_of(id), review_ordinal_of(id));
+    round(later) == round(earlier) && retry_of(later) > retry_of(earlier)
+}
+
 /// An adjudicator's DISPOSITION, parsed from its recorded verdict line (spec 11): the
-/// finding ids it UPHELD and the rejection `cause`. The single source both the
+/// finding ids it UPHELD and the rejection `cause`, and apart from those what it says of the claims
+/// made in its review (spec 202). The single source both the
 /// review-quality metric ([`crate::metrics`] finding-survival) and the context-graph
 /// finding-expiry ([`crate::contextgraph`], spec 25) read, so the two never diverge on
 /// what a review resolved.
@@ -490,6 +567,12 @@ pub struct Adjudication {
     /// object, read by [`RunAt::read_map`] with this role as the chooser). Empty when the line
     /// states none, or states nothing that reader keeps.
     pub run_at: RunAtMap,
+    /// The ids of the claims that a question holds the piece it upheld (its `claims_upheld`
+    /// array, spec 202), never among the findings of [`upheld`](Self::upheld).
+    pub claims_upheld: Vec<String>,
+    /// The ids of the claims it turned down (its `claims_turned_down` array). A claim in neither
+    /// list is one the verdict does not mention.
+    pub claims_turned_down: Vec<String>,
 }
 
 /// The adjudicator's reject `cause` blaming a gate, tool or harness failure rather than the
@@ -504,55 +587,56 @@ pub const CAUSE_INFRA_FAULT: &str = "infra-fault";
 pub const CAUSE_SPEC_AMBIGUITY: &str = "spec-ambiguity";
 
 impl Adjudication {
-    /// Parse an adjudicator's raw `output` for its grown verdict line (spec 11): the LAST
-    /// JSON object line carrying a `verdict`, `upheld`, or `discarded` field yields each field
-    /// of an [`Adjudication`], empty where the line states none. `None` when the output carries no
-    /// verdict line (an old-contract adjudicator, or unparseable output). The single
-    /// verdict-line parse every reader shares - [`SpawnResult::adjudication`] for a recorded
-    /// result, the conductor for the verdict a review round just returned.
+    /// Parse an adjudicator's raw `output` for its grown verdict line (spec 11): the LAST JSON
+    /// line whose `verdict` is a string, whatever lists follow it, or, where none is, the last that
+    /// carries a `verdict`, `upheld` or `discarded` field. It yields each field of an
+    /// [`Adjudication`], empty where the line states none. `None` when the output carries no such
+    /// line. The single verdict-line parse every reader shares - [`SpawnResult::adjudication`] for a
+    /// recorded result, the conductor for the verdict a review round just returned, and
+    /// [`last_verdict`] for the verdict alone.
     pub fn parse(output: &str) -> Option<Adjudication> {
-        for line in output.lines().rev() {
-            let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
-                continue;
-            };
-            if v.get("verdict").is_none()
-                && v.get("upheld").is_none()
-                && v.get("discarded").is_none()
-            {
-                continue;
-            }
-            // One string-array reader for both id lists, so `upheld` and `discarded` can
-            // never drift on how a verdict array is decoded.
-            let str_array = |key: &str| -> Vec<String> {
-                v.get(key)
-                    .and_then(Value::as_array)
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|x| x.as_str().map(str::to_owned))
-                            .collect()
-                    })
-                    .unwrap_or_default()
-            };
-            let cause = v
-                .get("cause")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .filter(|s| !s.is_empty());
-            let verdict = v.get("verdict").and_then(Value::as_str).map(str::to_owned);
-            let required = v
-                .get("required")
-                .and_then(|r| serde_json::from_value(r.clone()).ok())
-                .unwrap_or_default();
-            return Some(Adjudication {
-                upheld: str_array("upheld"),
-                discarded: str_array("discarded"),
-                cause,
-                verdict,
-                required,
-                run_at: RunAt::read_map(&v["run_at"], ROLE_ADJUDICATOR),
-            });
-        }
-        None
+        let lines = || {
+            (output.lines().rev())
+                .filter_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
+        };
+        let disposes = |v: &Value| {
+            ["verdict", "upheld", "discarded"]
+                .iter()
+                .any(|key| v.get(key).is_some())
+        };
+        let v = (lines().find(|v| v["verdict"].is_string())).or_else(|| lines().find(disposes))?;
+        // One string-array reader for every id list, so no two can drift on how a verdict
+        // array is decoded.
+        let str_array = |key: &str| -> Vec<String> {
+            v.get(key)
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let cause = v
+            .get("cause")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .filter(|s| !s.is_empty());
+        let verdict = v.get("verdict").and_then(Value::as_str).map(str::to_owned);
+        let required = v
+            .get("required")
+            .and_then(|r| serde_json::from_value(r.clone()).ok())
+            .unwrap_or_default();
+        Some(Adjudication {
+            upheld: str_array("upheld"),
+            discarded: str_array("discarded"),
+            cause,
+            verdict,
+            required,
+            run_at: RunAt::read_map(&v["run_at"], ROLE_ADJUDICATOR),
+            claims_upheld: str_array("claims_upheld"),
+            claims_turned_down: str_array("claims_turned_down"),
+        })
     }
 
     /// Whether the verdict blames infrastructure ([`CAUSE_INFRA_FAULT`]): the review could
@@ -573,6 +657,54 @@ impl Adjudication {
     fn has_cause(&self, cause: &str) -> bool {
         self.cause.as_deref() == Some(cause)
     }
+}
+
+/// An adjudicator's verdict gates the stage, FAIL-CLOSED: ONLY an explicit
+/// `{"verdict":"approve"}` (the verdict field, case-insensitively "approve", on a
+/// JSON line in the output) approves and lets integration proceed. Anything else -
+/// no JSON, no `verdict` field, prose, `reject`, or any unrecognized value - does
+/// NOT approve and routes the unit to remediation. A missing or unparseable verdict
+/// is treated as a non-approval, never a silent pass.
+///
+/// `pub(crate)` so the canary runner (spec 13, unit 5) judges its adjudicator's verdict
+/// through the SAME single fail-closed authority the live review path uses - the canary
+/// measures the real gate, not a second parallel verdict parser that could disagree.
+pub fn verdict_approves(output: &str) -> bool {
+    last_verdict(output).is_some_and(|v| v.eq_ignore_ascii_case(VERDICT_APPROVE))
+}
+
+/// Whether an adjudicator's `output` rejects and blames infrastructure
+/// ([`Adjudication::is_infra_fault`]): such a verdict judged nothing, so it is not its review's last
+/// word where that review is run again, uncharged. THE one rule for which verdicts are so.
+pub fn rejects_for_infra(output: &str) -> bool {
+    !verdict_approves(output)
+        && Adjudication::parse(output).is_some_and(|verdict| verdict.is_infra_fault())
+}
+
+/// The verdict value (case-insensitive) that APPROVES a unit on the result channel: the
+/// single literal [`verdict_approves`] recognizes. Exposed as a `pub const` so any facing
+/// surface that must name the verdict line - the generated `using-rigger` discipline (spec
+/// 20) - reads the SAME definition the gate reads, instead of hand-copying the word and
+/// letting it silently drift from the gate.
+pub const VERDICT_APPROVE: &str = "approve";
+
+/// The verdict value of `output`'s verdict line, the one [`Adjudication::parse`] reads: the LAST
+/// JSON line that carries a top-level `verdict` string, or `None` when `output` has none (no
+/// JSON, or JSON without a `verdict` string). [`verdict_approves`] reads its VALUE for the
+/// fail-closed approval, and the runtime verdict-channel-mismatch backstop (spec 18,
+/// unit 3, [`has_verdict_line`]) reads its PRESENCE to tell a gating spawn that DECIDED a
+/// verdict on the result channel (approve or reject) from one that returned none at all.
+pub(crate) fn last_verdict(output: &str) -> Option<String> {
+    Adjudication::parse(output)?.verdict
+}
+
+/// Whether `output` carries ANY parseable verdict line - a JSON line with a top-level
+/// `verdict` string field - regardless of its value (spec 18, unit 3). A gating spawn
+/// with one DECIDED (approve or reject) on the result channel the integration gate reads;
+/// a gating spawn with none returned NO verdict at all, the trigger the runtime
+/// verdict-channel-mismatch backstop pairs with an emit-only approve.
+pub fn has_verdict_line(output: &str) -> bool {
+    last_verdict(output).is_some()
 }
 
 /// A single spawn request: one agent to run, plus the deterministic id that names it
@@ -652,6 +784,12 @@ pub struct SpawnRequest {
     /// back-compatible field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reviews: Vec<String>,
+    /// Whether this spawn reviews in a round that ends in a final verdict, the conductor's word
+    /// from the panel it routed (spec 202): what a claim this spawn makes on a question waits on.
+    /// Omitted from the wire when false (any other spawn, a panel with no adjudicator, or an older
+    /// conductor).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub verdict_follows: bool,
     /// The build cache the CONDUCTOR chose for this spawn - the site cache its declared build
     /// environment resolves `{build_cache}` to: the unit's `cargo-target-<slug>` cache for a
     /// spawn that builds the unit's tree, the unit's `review-target-<slug>` cache for a review
@@ -1074,9 +1212,24 @@ pub fn latest_results_lenient(events: &[Event]) -> BTreeMap<String, &Event> {
 /// ([`SpawnResult::is_liveness_fault`]). The fault is the host's diagnosis of a silent worker,
 /// never its end: the replay driver re-parks such a spawn and a real result recorded later
 /// supersedes the fault. THE one spelling of "a spawn has ended" - the replay driver's answer, the
-/// liveness rule and the dash's answered set all read it.
+/// liveness rule and the dash's answered set all read it, and [`has_ended_lenient`] is its
+/// degrade-tolerant sibling.
 pub fn ended_by(events: &[Event], id: &str) -> Result<Option<SpawnResult>, serde_json::Error> {
-    Ok(result_of(events, id)?.filter(|res| !res.is_liveness_fault()))
+    Ok(result_of(events, id)?.filter(is_an_end))
+}
+
+/// Whether spawn `id` has ended, by [`ended_by`]'s rule over [`latest_results_lenient`]: a result
+/// body that cannot be read is SKIPPED rather than failing the read, for a fold one corrupt result
+/// must never keep from answering (what a claim holds, [`crate::questions::asked`]).
+pub fn has_ended_lenient(events: &[Event], id: &str) -> bool {
+    (latest_results_lenient(events).get(id))
+        .and_then(|event| SpawnResult::from_event(event).ok())
+        .is_some_and(|result| is_an_end(&result))
+}
+
+/// Whether `result`, the latest of its spawn, ended it ([`ended_by`]).
+fn is_an_end(result: &SpawnResult) -> bool {
+    !result.is_liveness_fault()
 }
 
 /// The run's pending frontier folded from its spawn stream: every parked spawn still awaiting a
@@ -1203,6 +1356,56 @@ mod tests {
             "no json here",
         ] {
             assert_eq!(required(none), Vec::new(), "{none}");
+        }
+    }
+
+    /// A verdict line lists the claims it upholds and those it turns down in two lists of their own,
+    /// apart from the findings it upholds and discards; one that lists none, or lists them in
+    /// another shape, decides none, and the lists alone make no line a verdict line. The line read is
+    /// the one that says `verdict`, whatever lists follow it.
+    #[test]
+    fn the_claims_a_verdict_decides_parse_apart_from_its_findings() {
+        let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        let line = r#"{"verdict":"approve","upheld":["f-1"],"discarded":["f-2"],"claims_upheld":["c-1","c-2"],"claims_turned_down":["c-3"]}"#;
+        // (the output, the findings upheld and discarded, the claims upheld and turned down)
+        let rows = [
+            (
+                format!("the reasoning\n{line}"),
+                Some([
+                    ids(&["f-1"]),
+                    ids(&["f-2"]),
+                    ids(&["c-1", "c-2"]),
+                    ids(&["c-3"]),
+                ]),
+            ),
+            (
+                format!("{line}\n{{\"verdict\":\"reject\"}}"),
+                Some([ids(&[]), ids(&[]), ids(&[]), ids(&[])]),
+            ),
+            (
+                r#"{"verdict":"reject","claims_upheld":"c-1","claims_turned_down":[{"id":"c-3"}]}"#
+                    .to_string(),
+                Some([ids(&[]), ids(&[]), ids(&[]), ids(&[])]),
+            ),
+            (
+                format!("{line}\n{{\"upheld\":[\"f-9\"],\"claims_upheld\":[\"c-3\"]}}"),
+                Some([
+                    ids(&["f-1"]),
+                    ids(&["f-2"]),
+                    ids(&["c-1", "c-2"]),
+                    ids(&["c-3"]),
+                ]),
+            ),
+            (
+                r#"{"upheld":["f-1"]}"#.to_string(),
+                Some([ids(&["f-1"]), ids(&[]), ids(&[]), ids(&[])]),
+            ),
+            (r#"{"claims_turned_down":["c-3"]}"#.to_string(), None),
+        ];
+        for (output, expected) in rows {
+            let parsed = Adjudication::parse(&output)
+                .map(|a| [a.upheld, a.discarded, a.claims_upheld, a.claims_turned_down]);
+            assert_eq!(parsed, expected, "{output}");
         }
     }
 
@@ -1871,7 +2074,8 @@ mod tests {
 
     /// THE spawn-has-ended rule: a spawn has ended once its latest result is a real one - a
     /// worker's output or a recorded error - and never on the step's liveness fault, which a
-    /// real result recorded later supersedes.
+    /// real result recorded later supersedes. [`has_ended_lenient`] answers by the same rule, and
+    /// past a result body that fails [`ended_by`]'s read.
     #[test]
     fn a_spawn_ends_on_its_latest_real_result_never_on_a_liveness_fault() {
         let id = "u/implementer#0";
@@ -1882,7 +2086,11 @@ mod tests {
                 .to_event()
                 .unwrap()
         };
-        let ended = |events: &[Event]| ended_by(events, id).unwrap().map(|res| res.error);
+        let ended = |events: &[Event]| {
+            let ended = ended_by(events, id).unwrap().map(|res| res.error);
+            assert_eq!(has_ended_lenient(events, id), ended.is_some(), "one rule");
+            ended
+        };
         assert_eq!(ended(&[]), None, "no result: still in flight");
         assert_eq!(ended(&[fault()]), None, "a liveness fault is no end");
         assert_eq!(
@@ -1905,6 +2113,15 @@ mod tests {
             None,
             "another spawn's result ends nothing"
         );
+        assert!(!has_ended_lenient(&[ok()], "u/implementer#1"));
+        let unreadable = || Event::new(TYPE_SPAWN_RESULT, b"\"unreadable\"".to_vec());
+        assert!(ended_by(&[ok(), unreadable()], id).is_err());
+        for (events, ends) in [
+            ([ok(), unreadable()], true),
+            ([fault(), unreadable()], false),
+        ] {
+            assert_eq!(has_ended_lenient(&events, id), ends);
+        }
     }
 
     #[test]
@@ -2078,6 +2295,87 @@ mod tests {
             !json.as_object().unwrap().contains_key("reviews"),
             "an empty roster is omitted from the wire (back-compatible)"
         );
+    }
+
+    /// WHO BUILDS A PIECE (spec 202): the implementer, at its first run and at every infra rerun of
+    /// it, and the test author at any retry; never the merge-conflict resolver, which runs under
+    /// the implementer's role at the retries between, nor any agent that writes no code of it.
+    #[test]
+    fn a_pieces_builders_are_its_implementer_and_test_author_and_never_its_conflict_resolver() {
+        let first = implementer_retry(1);
+        // (the role, the retry, whether that spawn builds the piece, whether it resolves a conflict)
+        let rows = [
+            (ROLE_IMPLEMENTER, 0, true, false),
+            (ROLE_IMPLEMENTER, 1, false, true),
+            (ROLE_IMPLEMENTER, CONFLICT_RESOLVE_BOUND, false, true),
+            (ROLE_IMPLEMENTER, first, true, false),
+            (ROLE_IMPLEMENTER, first + 1, false, true),
+            (ROLE_IMPLEMENTER, implementer_retry(2), true, false),
+            (ROLE_SDET_AUTHOR, 0, true, false),
+            (ROLE_SDET_AUTHOR, 1, true, false),
+            (ROLE_ADVERSARY, 0, false, false),
+            (ROLE_ADVERSARY, 1, false, false),
+            (ROLE_ADJUDICATOR, 0, false, false),
+            ("lens:implementer", 0, false, false),
+            ("planner", 0, false, false),
+        ];
+        for (role, retry, builds, resolves) in rows {
+            let id = spawn_retry_id("u1", role, 2, retry);
+            assert_eq!(is_builder(&id), builds, "{id}");
+            assert_eq!(resolves_conflict(&id), resolves, "{id}");
+        }
+        assert_eq!((CONFLICT_RESOLVE_BOUND, first), (3, 4));
+    }
+
+    /// The infra rerun a review spawn's retry id is of: each owns the ids of one
+    /// [`review_retry_window`], both its ends included.
+    #[test]
+    fn a_review_spawns_retry_names_the_rerun_whose_window_holds_it() {
+        for (retry, ordinal) in [(0, 0), (2, 0), (3, 1), (5, 1), (6, 2)] {
+            let id = spawn_retry_id("u1", ROLE_ADVERSARY, 0, retry);
+            assert_eq!(review_ordinal_of(&id), ordinal, "{id}");
+            assert!(review_retry_window(ordinal).contains(&retry), "{id}");
+        }
+    }
+
+    /// A RESPAWN WITHIN ONE REVIEW: a later retry of the same role on the same unit and attempt, in
+    /// the same window of retries; never the spawn itself, an earlier one, or one of the next
+    /// rerun's window, another attempt, role or unit.
+    #[test]
+    fn a_respawn_is_a_later_retry_of_the_same_review_spawn_in_its_window() {
+        // (the later spawn, the earlier, whether it is its respawn)
+        let rows = [
+            ("u1/adjudicator#1~retry1", "u1/adjudicator#1", true),
+            ("u1/adjudicator#1~retry2", "u1/adjudicator#1~retry1", true),
+            ("u1/adjudicator#1~retry4", "u1/adjudicator#1~retry3", true),
+            ("u1/adjudicator#1", "u1/adjudicator#1", false),
+            ("u1/adjudicator#1", "u1/adjudicator#1~retry1", false),
+            ("u1/adjudicator#1~retry3", "u1/adjudicator#1~retry2", false),
+            ("u1/adjudicator#2~retry1", "u1/adjudicator#1", false),
+            ("u1/adversary#1~retry1", "u1/adjudicator#1", false),
+            ("u2/adjudicator#1~retry1", "u1/adjudicator#1", false),
+        ];
+        for (later, earlier, expected) in rows {
+            assert_eq!(respawns(later, earlier), expected, "{later} of {earlier}");
+        }
+    }
+
+    /// A review spawn's request says that a final verdict ends its review, and says nothing on the
+    /// wire when none does, as a request an older binary recorded.
+    #[test]
+    fn a_request_says_on_the_wire_that_a_final_verdict_follows_and_nothing_when_none_does() {
+        for (verdict_follows, wire) in [(true, Some(&Value::Bool(true))), (false, None)] {
+            let request = SpawnRequest {
+                verdict_follows,
+                ..test_request("u", "u", ROLE_ADVERSARY, 1, "task")
+            };
+            let json = serde_json::to_value(&request).unwrap();
+            assert_eq!(json.get("verdict_follows"), wire);
+            assert_eq!(
+                serde_json::from_value::<SpawnRequest>(json).unwrap(),
+                request
+            );
+        }
     }
 
     #[test]

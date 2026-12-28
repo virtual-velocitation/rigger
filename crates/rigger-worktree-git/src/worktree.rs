@@ -839,22 +839,21 @@ impl Worktree {
     }
 
     /// Keep the tree as it stands on its kept ref ([`kept_ref`]), off the unit's branch, with no
-    /// hook and no guard, for the attempt that spent the unit's retry bound with work outside a
-    /// commit (work git refused a step on, a plan its planner left uncommitted): the escalation
-    /// removes the tree, and this commit is where its work is kept. It takes every path
-    /// `git add -A` would stage, through an index of its own in the tree's git directory (the
-    /// tree's own index is left as it is, a lock on it included, and a lock a cut-off keep left on
-    /// its own is cleared first), on one commit whose one parent is the tree's HEAD. The unit's
-    /// branch never moves, wherever HEAD stands: content git refused never enters the branch's
-    /// history, and a merge in progress is no parent, so git still meets its conflict when the
-    /// branch is checked out again. A clean tree whose HEAD the branch's tip is not is kept as
+    /// hook and no guard, for a unit that escalates with work outside a commit (work git refused a
+    /// step on, a plan its planner left uncommitted), its retry bound spent or a question holding
+    /// it: the escalation removes the tree, and this commit is where its work is kept. It takes
+    /// every path `git add -A` would stage, through an index of its own in the tree's git directory
+    /// (the tree's own index is left as it is, a lock on it included, and a lock a cut-off keep
+    /// left on its own is cleared first), on one commit whose one parent is the tree's HEAD. The
+    /// unit's branch never moves, wherever HEAD stands: content git refused never enters the
+    /// branch's history, and a merge in progress is no parent, so git still meets its conflict when
+    /// the branch is checked out again. A clean tree whose HEAD the branch's tip is not is kept as
     /// HEAD itself; a clean tree at the tip keeps nothing (`None`). A kept ref already holding a
-    /// keep of this tree on this HEAD answers that commit, so a keep repeated after a cut-off
-    /// drive makes no second copy. A kept ref holding another commit is set aside first
-    /// ([`set_kept_aside`]), so no kept tree is lost; while a worktree has it checked out, the
-    /// keep lands under its own [`orphaned_ref`] instead and the checked-out ref is left as it
-    /// stands. Every failure names the step, the branch and the ref on its first line, the same
-    /// each time.
+    /// keep of this tree on this HEAD answers that commit, so a keep repeated after a cut-off drive
+    /// makes no second copy. A kept ref holding another commit is set aside first
+    /// ([`set_kept_aside`]), so no kept tree is lost; while a worktree has it checked out, the keep
+    /// lands under its own [`orphaned_ref`] instead and the checked-out ref is left as it stands.
+    /// Every failure names the step, the branch and the ref on its first line, the same each time.
     pub fn keep_tree_aside(&self, message: &str) -> Result<Option<Kept>, Error> {
         self.keep_aside(message, false)
     }
@@ -941,6 +940,27 @@ impl Worktree {
             &["update-ref", "-m", message, &full, &commit, ""],
         )?;
         kept(reference.to_string())
+    }
+
+    /// Bring the work `kept` holds ([`Self::keep_tree_aside`]) back into the tree, over what the
+    /// unit's branch holds, for an attempt that goes on from it: everything the keep changed, the
+    /// commits its HEAD had off the branch included, uncommitted, and the branch left where it
+    /// stands. Where the branch changed the same lines since, the conflict stays in the tree, for
+    /// the next commit to refuse ([`commit_refusal`]). A tree with uncommitted work of its own is
+    /// left as it is. Returns whether the work came back, `false` when git no longer holds the keep.
+    pub fn bring_back(&self, kept: &Kept) -> Result<bool, Error> {
+        if ref_commit(&self.repo, &kept.commit)?.is_none() {
+            return Ok(false);
+        }
+        if self.changed_files()?.is_empty() {
+            let merge = ["merge", "--squash", "--ff", &kept.commit];
+            if let Err((_, out)) = run_git_with_status(&self.dir, &merge) {
+                if self.conflicting_paths()?.is_empty() {
+                    return Err(git_failed(&merge, out));
+                }
+            }
+        }
+        Ok(true)
     }
 
     /// The staged paths whose index content carries conflict-marker text the in-progress merge
@@ -1882,6 +1902,14 @@ pub fn kept_ref(branch: &str) -> String {
     format!("{KEPT_REFS}{unit}")
 }
 
+/// Whether `kept` holds the tree of the branch `branch` ([`Worktree::keep_tree_aside`]): it was
+/// kept under the branch's own kept ref ([`kept_ref`]), or stood aside from there.
+pub fn is_keep_of(kept: &Kept, branch: &str) -> bool {
+    let reference = kept_ref(branch);
+    kept.reference == reference
+        || kept.reference == orphaned_ref(held_unit(&reference), &kept.commit)
+}
+
 /// The name a ref of `unit`'s (its sanitized id) whose tip is `tip` stands under once rigger moves
 /// it out of the way: `rigger/orphaned/<unit>-<12-char tip>`. Keyed on the tip, so a ref moved at
 /// one tip never collides with one moved at another.
@@ -1889,9 +1917,13 @@ pub fn orphaned_ref(unit: &str, tip: &str) -> String {
     format!("{ORPHANED_REFS}{unit}-{}", &tip[..tip.len().min(12)])
 }
 
-/// The unit a held ref names: `<unit>` of `rigger/kept/<unit>`.
+/// The unit a held ref or a unit branch names: `<unit>` of `rigger/kept/<unit>` and of
+/// `rigger/u/<unit>`.
 fn held_unit(reference: &str) -> &str {
-    reference.strip_prefix(KEPT_REFS).unwrap_or(reference)
+    [KEPT_REFS, UNIT_BRANCHES]
+        .iter()
+        .find_map(|namespace| reference.strip_prefix(namespace))
+        .unwrap_or(reference)
 }
 
 /// Whether `commit` is a keep of `tree` on `parents`: it holds that tree, and its parents are
@@ -1924,7 +1956,22 @@ pub fn set_kept_aside(repo: &str, branch: &str) -> Result<Option<String>, Error>
     set_held_aside(repo, &kept_ref(branch))
 }
 
-/// [`set_kept_aside`] for the kept ref `kept`, short form.
+/// The branches the speculation lanes past 0 of the unit whose branch is `branch` left in `repo`
+/// ([`lane_name`]).
+pub fn lane_branches(repo: &str, branch: &str) -> Result<Vec<String>, Error> {
+    let mut lanes = branch_names_under(repo, UNIT_BRANCHES)?;
+    lanes.retain(|name| lane_unit(name) == Some(branch));
+    Ok(lanes)
+}
+
+/// Set aside each of `lanes` ([`lane_branches`]), as [`set_kept_aside`] sets a kept ref aside.
+pub fn set_lanes_aside(repo: &str, lanes: &[String]) -> Result<(), Error> {
+    lanes
+        .iter()
+        .try_for_each(|lane| set_held_aside(repo, lane).map(drop))
+}
+
+/// [`set_kept_aside`] for the kept ref or the lane's branch `kept`, short form.
 fn set_held_aside(repo: &str, kept: &str) -> Result<Option<String>, Error> {
     let full = format!("refs/heads/{kept}");
     let Some(tip) = ref_commit(repo, &full)? else {
@@ -12296,6 +12343,33 @@ mod tests {
         wt.remove().unwrap();
     }
 
+    /// A keep is of the branch it was kept for, on that branch's own kept ref and set aside from it
+    /// alike, and of no other lane of the unit's.
+    #[test]
+    fn a_keep_is_of_the_one_branch_it_was_kept_for() {
+        let (tip, other) = ("a".repeat(40), "b".repeat(40));
+        let branch = "rigger/u/u1";
+        let lane = lane_name(branch, 1);
+        let rows = [
+            (kept_ref(branch), true, false),
+            (kept_ref(&lane), false, true),
+            (orphaned_ref("u1", &tip), true, false),
+            (orphaned_ref("u1-spec1", &tip), false, true),
+            (orphaned_ref("u1-spec1", &other), false, false),
+        ];
+        for (reference, of_branch, of_lane) in rows {
+            let kept = Kept {
+                reference: reference.clone(),
+                commit: tip.clone(),
+            };
+            assert_eq!(
+                (is_keep_of(&kept, branch), is_keep_of(&kept, &lane)),
+                (of_branch, of_lane),
+                "{reference}"
+            );
+        }
+    }
+
     /// A REPEATED KEEP OF THE SAME TREE KEEPS THE SAME COMMIT: a keep made again over the tree an
     /// earlier keep already holds, on the same HEAD (a drive cut off between the keep and its
     /// charge, then relaunched), answers the commit the kept ref holds, whenever that commit was
@@ -12723,6 +12797,161 @@ mod tests {
                 run_git(&repo_path, &["rev-parse", "--verify", "-q", twin]).is_ok(),
                 "{row}: the other ref stays"
             );
+        }
+    }
+
+    /// WORK KEPT ASIDE COMES BACK (spec 202): what a unit's kept tree holds comes back into the tree
+    /// recreated from the unit's branch, uncommitted and over what the branch holds since, the
+    /// commits its HEAD had off the branch included, and the branch never moves. The checkpoint then
+    /// commits it, or refuses what conflicts, whether the keep held the conflict or the branch
+    /// changed the same lines since. A tree with work of its own is left as it is, and a keep
+    /// that is gone brings nothing back.
+    #[test]
+    fn work_kept_aside_comes_back_into_the_tree_made_again_from_its_branch() {
+        const BRANCH: &str = "rigger/u/unit-back";
+        fn write(dir: &str, file: &str, text: &str) {
+            std::fs::write(std::path::Path::new(dir).join(file), text).unwrap();
+        }
+        fn commit(dir: &str, file: &str, text: &str) {
+            write(dir, file, text);
+            run_git(dir, &["add", file]).unwrap();
+            run_git(dir, &["commit", "-qm", file]).unwrap();
+        }
+        /// What the checkpoint makes of the tree that came back.
+        #[derive(Debug, PartialEq)]
+        enum Taken {
+            Committed,
+            Refused,
+            NothingToCommit,
+        }
+        struct Row {
+            name: &'static str,
+            /// How the tree was left, given it and the repo, before its work was kept, and what
+            /// the tree made again from the branch holds before that work comes back.
+            left: fn(&str, &str),
+            since: fn(&str),
+            /// Whether the keep is there to come back.
+            gone: bool,
+            /// What `a.txt`, which the branch holds as `committed`, and `b.txt` then hold.
+            holds: [Option<&'static str>; 2],
+            taken: Taken,
+        }
+        let merged = "<<<<<<< HEAD\ncommitted\n=======\nrun\n>>>>>>> ";
+        let rows = [
+            Row {
+                name: "an edit and a new file",
+                left: |dir, _| {
+                    write(dir, "a.txt", "edited\n");
+                    write(dir, "b.txt", "new\n");
+                },
+                since: |_| {},
+                gone: false,
+                holds: [Some("edited\n"), Some("new\n")],
+                taken: Taken::Committed,
+            },
+            Row {
+                name: "a commit made off the branch and an edit past it",
+                left: |dir, _| {
+                    run_git(dir, &["checkout", "-q", "--detach"]).unwrap();
+                    commit(dir, "b.txt", "off\n");
+                    write(dir, "a.txt", "edited\n");
+                },
+                since: |_| {},
+                gone: false,
+                holds: [Some("edited\n"), Some("off\n")],
+                taken: Taken::Committed,
+            },
+            Row {
+                name: "a new file in a tree that switched to the run branch",
+                left: |dir, _| {
+                    run_git(dir, &["checkout", "-q", "--detach", "rigger-run"]).unwrap();
+                    write(dir, "b.txt", "new\n");
+                },
+                since: |_| {},
+                gone: false,
+                holds: [Some("committed\n"), Some("new\n")],
+                taken: Taken::Committed,
+            },
+            Row {
+                name: "a merge left with its conflict",
+                left: |dir, repo| {
+                    commit(repo, "a.txt", "run\n");
+                    run_git_with_status(dir, &["merge", "-q", "rigger-run"]).unwrap_err();
+                },
+                since: |_| {},
+                gone: false,
+                holds: [Some(merged), None],
+                taken: Taken::Refused,
+            },
+            Row {
+                name: "an edit whose branch went on with another file",
+                left: |dir, _| write(dir, "a.txt", "edited\n"),
+                since: |dir| commit(dir, "b.txt", "since\n"),
+                gone: false,
+                holds: [Some("edited\n"), Some("since\n")],
+                taken: Taken::Committed,
+            },
+            Row {
+                name: "an edit of a line the branch changed since",
+                left: |dir, _| write(dir, "a.txt", "edited\n"),
+                since: |dir| commit(dir, "a.txt", "since\n"),
+                gone: false,
+                holds: [Some("<<<<<<< HEAD\nsince\n=======\nedited\n>>>>>>> "), None],
+                taken: Taken::Refused,
+            },
+            Row {
+                name: "a tree with work of its own",
+                left: |dir, _| write(dir, "a.txt", "edited\n"),
+                since: |dir| write(dir, "b.txt", "own\n"),
+                gone: false,
+                holds: [Some("committed\n"), Some("own\n")],
+                taken: Taken::Committed,
+            },
+            Row {
+                name: "a keep that is gone",
+                left: |dir, _| write(dir, "a.txt", "edited\n"),
+                since: |_| {},
+                gone: true,
+                holds: [Some("committed\n"), None],
+                taken: Taken::NothingToCommit,
+            },
+        ];
+        for row in rows {
+            let name = row.name;
+            let (_repo, repo_path, root) = scratch_repo(true);
+            let (dir, wt) = unit_wt(&repo_path, &root, "unit-back");
+            commit(&dir, "a.txt", "committed\n");
+            (row.left)(&dir, &repo_path);
+            let (reference, held) = keep_aside(&wt).expect(name);
+            wt.remove().unwrap();
+            let (dir, wt) = unit_wt(&repo_path, &root, "unit-back");
+            (row.since)(&dir);
+            let tip = run_git(&repo_path, &["rev-parse", BRANCH]).unwrap();
+            let commit = match row.gone {
+                true => "0123456789012345678901234567890123456789".to_string(),
+                false => held,
+            };
+            let back = wt.bring_back(&Kept { reference, commit }).unwrap();
+            assert_eq!(back, !row.gone, "{name}: whether the tree holds it");
+            let now = run_git(&repo_path, &["rev-parse", BRANCH]).unwrap();
+            assert_eq!(now, tip, "{name}: the branch does not move");
+            for (file, holds) in ["a.txt", "b.txt"].into_iter().zip(row.holds) {
+                let text = std::fs::read_to_string(std::path::Path::new(&dir).join(file)).ok();
+                // A conflict's last line names the side it came from, by a commit no row knows.
+                let text = text.map(|text| match text.split_once(">>>>>>> ") {
+                    Some((conflict, _)) => format!("{conflict}>>>>>>> "),
+                    None => text,
+                });
+                assert_eq!(text.as_deref(), holds, "{name}: {file}");
+            }
+            let taken = match wt.commit_checkpoint("checkpoint") {
+                Ok(commit) if commit.is_empty() => Taken::NothingToCommit,
+                Ok(_) => Taken::Committed,
+                Err(StepError::Refused(_)) => Taken::Refused,
+                Err(e) => panic!("{name}: {e:?}"),
+            };
+            assert_eq!(taken, row.taken, "{name}: what the checkpoint makes of it");
+            wt.remove().unwrap();
         }
     }
 

@@ -357,7 +357,12 @@ fn discipline_body(ctx: &DocsContext) -> String {
          charged and the release retries the unit, its next attempt told the refusal. A \
          `model_not_found` hold is the orchestrator's too. When the same fault holds the run \
          again after that release, the hold is for a person, and `rigger status` lists it under \
-         what needs you. {stop}\n",
+         what needs you. A run with nothing left but units that wait for an answer holds itself \
+         for the orchestrator as well, its cause `waiting-for-answers`: the hold names each open \
+         question with the units it holds and each unit handed back for another reason, its \
+         driver ends with nothing failed, and an answer that leaves a unit no open question \
+         brings the run back, as `rigger release` does. Held again \
+         after a release, it is the orchestrator's still. {stop}\n",
         stop = DRIVER_STOP_RULE
     );
 
@@ -1105,11 +1110,13 @@ fn render_operation_skill(
 /// document that tells an operator to stop a driver carries, the hand-written handbook included.
 pub const DRIVER_STOP_RULE: &str = "A hold (`rigger hold --reason <text>`) stops a run and Ctrl-C \
      stops its driver: a held run launches nothing, a driver that ends while the hold stands is \
-     relaunched by `rigger release` alone, and an interrupted driver is never relaunched. Ending a \
-     driver's process any other way is a death, and the next `rigger status` (not `--line` or \
-     `--json`) or session start (`rigger prime`) brings it back by adoption, as `rigger release` \
-     and `rigger resume-unit` do, each invoked from the main checkout, and as the next login does \
-     for a run started with `--relaunch-at-login`; no other command relaunches it.";
+     relaunched by `rigger release` alone, or, where the run holds itself for its questions, by an \
+     answer that leaves a unit no open question too, and an interrupted driver is never \
+     relaunched. Ending a driver's process any other way is a death, and the next `rigger status` \
+     (not `--line` or `--json`) or session start (`rigger prime`) brings it back by adoption, as \
+     `rigger release`, `rigger resume-unit` and such an answer do, each invoked from the main \
+     checkout, and as the next login does for a run started with `--relaunch-at-login`; no other \
+     command relaunches it.";
 
 /// What `rigger reset --runs` does with earlier runs' episodes (spec 143), the clause the
 /// reset-store skill and the using-rigger skill each say the move in before going on in its own
@@ -1303,7 +1310,7 @@ fn render_resume_a_run_skill(_ctx: &DocsContext) -> String {
                  had, and says so in one line on stderr, naming its \
                  pid and the file its output goes to (`.rigger/driver.out`, which `rigger status` \
                  and `rigger watch` name while it holds what a relaunched driver said before it \
-                 ended, and a driver started by hand removes). `rigger watch` relaunches nothing: \
+                 ended and no hold says why it did, and a driver started by hand removes). `rigger watch` relaunches nothing: \
                  for a record left in the step lock while no driver holds it, it names \
                  `rigger status` from the main checkout as what decides whether to relaunch the \
                  run, for a store quiet an hour it names the dead driver, and for a relaunched \
@@ -1316,10 +1323,12 @@ fn render_resume_a_run_skill(_ctx: &DocsContext) -> String {
                  paragraph says, without `--fresh`, and a `{dash}` line beside it ends once \
                  a live driver serves the dash again. `rigger watch` also reports every open hold \
                  no probe ends, an operator hold, \
-                 the conductor's fault hold or a `model_not_found` hold, driver or no driver, naming who resolves it and \
+                 the conductor's fault hold, the hold of a run left waiting for answers or a \
+                 `model_not_found` hold, driver or no driver, naming who resolves it and \
                  how. A driver that returned is never relaunched, save one that ended with its \
                  run held for the orchestrator or a person, which `rigger release` relaunches: \
-                 one that parked on an operator hold, and one that ended on any error but a \
+                 one that parked on an operator hold, one whose run has nothing left but units \
+                 that wait for an answer, and one that ended on any error but a \
                  park, a step git refused over a unit's work and a spawn the API refused \
                  included, which holds the run naming the fault and exits non-zero. A \
                  driver that dies again within ten minutes of its relaunch, or one whose recorded \
@@ -1401,6 +1410,16 @@ fn render_resume_a_run_skill(_ctx: &DocsContext) -> String {
              tree first only if the fault shows no agent session can change it. Each attempt's \
              refusal is its own fault, so the unit's retry bound, not a recurrence, decides when \
              the unit escalates.\n",
+            "A hold whose cause is `waiting-for-answers` is no fault: nothing is left of the run \
+             but units that wait for an answer. It names each open question with the units it \
+             holds, then the units handed back for another reason. Get those questions answered \
+             (`rigger owed` shows each whole): an answer that leaves a unit no open question \
+             releases that hold and relaunches the run, which gives the unit one more attempt, and \
+             `rigger emit` says so, or why it started nothing and what will. To send back a unit handed back for another reason, \
+             give it attempts with `rigger resume-unit <unit>`, then run `rigger release`: it is \
+             built, and the run holds itself again for the questions still open. That is not a fix that \
+             did not hold, however often it happens, so the hold stays yours and never becomes a \
+             person's.\n",
         ],
         "Do not reach for `--fresh` reflexively just because a run looks stuck: on a merely-interrupted run it abandons the \
          adoptable state your relaunch would otherwise have continued from, in exchange for \
@@ -1420,10 +1439,32 @@ fn render_handle_an_escalation_skill(ctx: &DocsContext) -> String {
         "rigger-handle-an-escalation",
         "Act on a unit the loop handed back - `rigger status` (or the \
          dashboard) names it `escalated (awaiting a human)` after it exhausted its \
-         remediation attempts. Read this before touching the unit's branch or relaunching \
+         remediation attempts, or `handed back for question <ids> (left: <ids>)` while a \
+         question holds it. Read this before touching the unit's branch or relaunching \
          the run.",
         &[],
         &[
+            "A unit that reads `handed back for question <ids> (left: <ids>)` did not give up: a \
+             claim that a question holds it stands, so once what was under way on it finished \
+             nothing more was started on it and nothing of it landed. Its work is kept on its \
+             durable branch, a tree git refused to commit on its kept ref \
+             (`rigger/kept/<unit-id>`) instead, and the claim charged it no attempt. Each lane of a \
+             unit built in parallel keeps its work the same way, every lane after the first under \
+             `<unit-id>-spec<n>`. It waits on \
+             those questions, the `left` list naming each with no answer yet (`rigger owed` shows \
+             them), its line then naming who answered the others, and what needs it waits with it while every other unit goes on. Once each has \
+             an answer, a run that is going gives the unit one more attempt with no further act, \
+             whatever the answers say and even when it had none left, its agents told each \
+             question and its answer. A unit built in one lane goes on from the work kept, and \
+             that attempt counts as none of its attempts: until it ends the unit reads \
+             `answered by <who> (<id>)`. Whoever answers is told by `rigger emit` that the unit is \
+             going or what it still waits for, and when the run is not going, whether the answer \
+             brings it back or why it starts nothing and what will. No answer drops a unit: dropping it means changing \
+             the spec and starting a new run. `rigger resume-unit` refuses a unit \
+             that waits, naming the questions left, or what sets it going once none is, and grants \
+             nothing. A run with nothing left but \
+             such units holds itself, which rigger-resume-a-run says how to end. What follows is for a \
+             unit that gave up at its bound.\n",
             &format!(
                 "An escalated unit gave up at its remediation bound - its stage's or fan-out \
                  template's own `max_retries`, else `defaults.max_retries` ({max} when neither \
@@ -1509,7 +1550,7 @@ fn render_watch_a_run_skill(ctx: &DocsContext) -> String {
              that case):\n",
             &format!(
                 "1. **{}** - a unit `rigger status` (or the dashboard) marks `escalated (awaiting a \
-                 human)`. Respond with `{}`.",
+                 human)`, or `handed back for question <ids> (left: <ids>)`. Respond with `{}`.",
                 escalated.name, escalated.response
             ),
             &format!(
@@ -1546,7 +1587,7 @@ fn render_watch_a_run_skill(ctx: &DocsContext) -> String {
                  older than the age bound `.rigger/workflow.yml` declares in \
                  `defaults.obligation_age_bound`, and its response: {}. And it prints an `{}` \
                  line for every question open about the run's spec, whatever run asked it, again \
-                 when it is restated or an \"I don't know\" is said to it, and its response: \
+                 when it is restated, claimed on or an \"I don't know\" is said to it, and its response: \
                  {}. The manual look above is the FALLBACK for when nothing is armed, exercised at least once per \
                  remediation cycle even while `rigger watch` is running.\n",
                 ctx.watch_poll_interval_secs,
@@ -2423,7 +2464,10 @@ mod tests {
             ),
             (
                 "rigger-handle-an-escalation",
-                &["escalated (awaiting a human)"],
+                &[
+                    "escalated (awaiting a human)",
+                    "handed back for question <ids> (left: <ids>)",
+                ],
             ),
         ];
         let registry = skill_registry();
@@ -2767,10 +2811,10 @@ mod tests {
         assert!(
             out.contains(
                 "And it prints an `open question` line for every question open about the run's \
-                 spec, whatever run asked it, again when it is restated or an \"I don't know\" is \
+                 spec, whatever run asked it, again when it is restated, claimed on or an \"I don't know\" is \
                  said to it, and its response: read what each choice leads to, \
                  then emit a `DecisionMade` whose `answer` gives its id as `question` and a choice \
-                 or your own words as `says`; it holds no work back."
+                 or your own words as `says`; it holds a piece only where its line says so."
             ),
             "the FIRST instruction names the open-question signal and its response"
         );

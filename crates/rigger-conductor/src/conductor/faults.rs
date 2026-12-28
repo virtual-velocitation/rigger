@@ -592,7 +592,7 @@ impl InfraRetries {
 ///   (spec 06 unit 6: wait-until-reset + re-spawn); [`CAUSE_INFRA_GATE`] a gate red whose
 ///   every failing gate is of the taxonomy's `infra` class ([`GateOutcome::infra`]);
 ///   [`CAUSE_INFRA_REVIEW`] an adjudicator reject blaming infrastructure
-///   ([`spawn::Adjudication::is_infra_fault`]); [`CAUSE_INFRA_HANDOVER`] an author session (the
+///   ([`spawn::rejects_for_infra`]); [`CAUSE_INFRA_HANDOVER`] an author session (the
 ///   implementer or the sdet-author) that ended without its handover line
 ///   ([`RunCtx::handover_miss`]), whose rerun continues that session.
 /// - [`CAUSE_GIT_REFUSED`]: a content step refused the unit's own work after its session ended
@@ -627,7 +627,7 @@ pub(super) fn is_infra_cause(cause: &str) -> bool {
 /// The cause a review reject stamps: [`CAUSE_INFRA_REVIEW`] when the adjudicator's verdict
 /// line (`reason`, its raw output) blames infrastructure, else [`CAUSE_REJECT`].
 pub(super) fn review_failure_cause(reason: &str) -> String {
-    if spawn::Adjudication::parse(reason).is_some_and(|a| a.is_infra_fault()) {
+    if spawn::rejects_for_infra(reason) {
         CAUSE_INFRA_REVIEW.to_string()
     } else {
         CAUSE_REJECT.to_string()

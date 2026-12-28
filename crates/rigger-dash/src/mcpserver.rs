@@ -20,6 +20,7 @@ use crate::prompt_surface;
 use crate::sidecar::{Label, Peer, PeerDecision, PeerFinding, PeerLesson, RankedPeer, Sidecar};
 use rigger_domain::code_view::{Tests, ViewFilter};
 use rigger_domain::lookup::Lookup;
+use rigger_domain::questions;
 
 /// A tool's failure, carrying the JSON-RPC error code to report it with. Most
 /// failures are internal (`-32603`); a bad argument (e.g. an unknown spawn id)
@@ -353,15 +354,20 @@ impl<'a> Server<'a> {
     /// Emit `args` through the one emit core into this server's store and graph, answering the
     /// position the store issued and whether the event folded, with the reason it did not - an
     /// event whose fold failed on a current graph is re-derived by no rebuild, so the agent must
-    /// be told.
+    /// be told - and, for a claim that a question holds a piece, what that claim holds
+    /// ([`Emitted::claim`]) under `claim`.
     fn emit(&self, args: &Value) -> Result<Value, ToolError> {
         let emitted = emit_event(self.store, &self.stream, || wired(self.graph), args)?;
-        Ok(match emitted.fold {
+        let mut reply = match emitted.fold {
             Fold::Folded => json!({"position": emitted.position, "folded": true}),
             Fold::NotFolded(reason) => {
                 json!({"position": emitted.position, "folded": false, "reason": reason})
             }
-        })
+        };
+        if let Some(claim) = emitted.claim {
+            reply["claim"] = json!(claim);
+        }
+        Ok(reply)
     }
 
     /// `rigger_emit` on the SPAWN-BOUND surface (spec 104, criterion 3): stamps `meta.spawn`
@@ -640,8 +646,8 @@ impl<'a> Server<'a> {
             return Ok(match located {
                 // A record the graph no longer holds (pruned by `rigger reset --runs`, whose log
                 // keeps every decision, lesson and finding) is read from the run store's log by its
-                // id, an obligation, a question or an answer included, which `rigger peers` leaves
-                // out.
+                // id, an obligation, a question and what is recorded to one included, which `rigger
+                // peers` leaves out.
                 Located::None => match Sidecar::logged_site(self.store, &self.stream, show)
                     .map_err(|e| e.to_string())?
                 {
@@ -828,13 +834,16 @@ const EMITTABLE_TYPES: [&str; 4] = [
     crate::conductor::TYPE_UNIT_PROPOSED,
 ];
 
-/// One emit, appended: the [`Position`](crate::eventstore::Position) the store issued and what
-/// became of folding it into the context graph.
+/// One emit, appended: the [`Position`](crate::eventstore::Position) the store issued, what became
+/// of folding it into the context graph, and, when it makes a claim that a question holds a piece
+/// (spec 202), what whoever made it is told of what it holds
+/// ([`questions::told_of_claim`]).
 #[must_use = "an emit whose fold is not reported is a fold that can be silently lost"]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Emitted {
     pub position: crate::eventstore::Position,
     pub fold: Fold,
+    pub claim: Option<String>,
 }
 
 /// The one emit core both surfaces (`rigger emit`, the `rigger_emit` MCP tool) call: refuse what
@@ -847,6 +856,9 @@ pub struct Emitted {
 /// The fold is unreachable without the store's position ([`crate::eventstore::Appended::one`]):
 /// the graph's applied ledger is keyed BY position, so folding at a position the store never
 /// issued would mark that location applied forever and swallow the genuine event recorded there.
+///
+/// What a claim holds is read back off the log after the append, for a claim alone, and a read that
+/// fails is told as that, never as a failed emit.
 pub fn emit_event<'g, G: std::ops::Deref<Target = dyn RecordFold + 'g>>(
     store: &dyn EventStore,
     stream: &str,
@@ -854,9 +866,11 @@ pub fn emit_event<'g, G: std::ops::Deref<Target = dyn RecordFold + 'g>>(
     args: &Value,
 ) -> Result<Emitted, String> {
     let event = append_emit(store, stream, args)?;
+    let read = || questions::read_log(store, stream).map_err(|e| e.to_string());
     Ok(Emitted {
         position: event.position,
         fold: Fold::of(graph(), &event),
+        claim: questions::told_of_claim(&event, read),
     })
 }
 
@@ -1753,7 +1767,8 @@ mod tests {
             emitted,
             Emitted {
                 position: events[0].position,
-                fold: Fold::Folded
+                fold: Fold::Folded,
+                claim: None
             },
             "the emit reports the store's position and the fold it made"
         );

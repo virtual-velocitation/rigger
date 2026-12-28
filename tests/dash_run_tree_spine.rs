@@ -180,7 +180,7 @@ fn run_tree_spine_crosses_the_http_state_boundary() {
             events.clone(),
             progress.clone(),
             liveness.clone(),
-            Box::new(|| None),
+            dash::Questions::none(),
         ))
     };
 
@@ -956,7 +956,8 @@ fn an_in_flight_units_node_status_is_the_shared_blocker_classification() {
     ]);
 
     // Independently compute what the SHARED classifier says for this unit.
-    let blockers = blocker::from_events(&events, 3).unwrap();
+    let run = rigger::ledger::project(&events).unwrap();
+    let blockers = blocker::from_state(&run, 3, &rigger::questions::waiting(&events));
     let kind = blockers
         .iter()
         .find(|b| b.subject() == "u30-c1")

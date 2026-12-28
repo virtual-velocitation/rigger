@@ -575,9 +575,9 @@ pub struct EntitySite {
     /// The node's degree: the count of live edges incident to it in the graph it was read from,
     /// so the reader knows how connected it is.
     pub degree: usize,
-    /// The node's attrs, whole, and for a question or an answer to one [`ATTR_QUESTION`], which no
-    /// node holds and its by-id show adds; [`site_fields`] gives the closed list of them a surface
-    /// prints.
+    /// The node's attrs, whole, and for a question, an answer to one or a claim on one
+    /// [`ATTR_QUESTION`], which no node holds and its by-id show adds; [`site_fields`] gives the
+    /// closed list of them a surface prints.
     pub attrs: BTreeMap<String, String>,
     /// A `file` node's unresolved reference leaves (spec 117, READERS), as
     /// [`Neighbors::unresolved`] answers them at its site read; empty for any other node and for a
@@ -614,8 +614,8 @@ pub fn capped<T>(items: &[T], cap: usize, sep: &str, text: impl Fn(&T) -> String
 
 /// The attrs [`site_fields`] gives after the site entries, in their order: the closed list a show
 /// surface prints (`title` and `doc` a knowledge node's, `by`, `unit` and `summary` a finding's,
-/// [`ATTR_QUESTION`] a question's or an answer's, `partial` a degraded parse's; the MCP `around` drops
-/// `summary`); an attr outside it is never printed.
+/// [`ATTR_QUESTION`] a question's, an answer's or a claim's, `partial` a degraded parse's; the MCP
+/// `around` drops `summary`); an attr outside it is never printed.
 const SITE_ATTRS: [&str; 9] = [
     "name",
     "lang",
@@ -629,8 +629,9 @@ const SITE_ATTRS: [&str; 9] = [
 ];
 
 /// The attr a show surface puts a question about a spec under, whole with its answers
-/// ([`crate::questions::line`]), for the question's id and for an answer's: read from the log at the
-/// show, since the graph keeps no asker, no answerer and no time, so no node holds it.
+/// and claims ([`crate::questions::line`]), for the question's id and for an answer's or a claim's:
+/// read from the log at the show, since the graph keeps no asker, no answerer, no claimant and no
+/// time, so no node holds it.
 pub const ATTR_QUESTION: &str = "question";
 
 /// The [`EntitySite`] of `node` at `degree` (spec 119, SHOW IS ONE RENDERER): the ONE rule set

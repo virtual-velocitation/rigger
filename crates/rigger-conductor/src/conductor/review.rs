@@ -1,3 +1,5 @@
+use rigger_domain::questions;
+
 use super::*;
 
 /// The fault [`run_reviewer`](RunCtx::run_reviewer) says through [`Deps::log`] when the
@@ -384,7 +386,8 @@ impl RunCtx<'_> {
     /// `flapped` (spec 03 / spec 13 unit 4) is the gate-outcome risk signal: TRUE when this
     /// unit needed remediation to reach green, forcing the FULL panel even on a small radius.
     /// The caller derives it, because it does NOT coincide with `attempt` on every path: the
-    /// single-lane path passes `attempts > 0` (a genuine remediation flap), but the speculation
+    /// single-lane path passes whether an attempt of the unit failed (a genuine remediation flap),
+    /// which one that ended for a question did not, but the speculation
     /// path passes FALSE - a candidate's `lane` index is a parallel FIRST attempt in its own
     /// worktree, not a remediation, so reusing `attempt > 0` there would force every lane>0 to
     /// the FULL panel and fold a bogus `flapped=true` into the shared unit's evidence.
@@ -532,6 +535,7 @@ impl RunCtx<'_> {
         let unit_agents = self.cfg.workflow.unit_agent_ids(st);
         let offered = self.deps.spawn_host.offered.as_deref();
         let told = (!defer_reviewed).then_some((&in_force, unit_agents.as_slice(), offered));
+        let judged = step_adjudicator(&steps).is_some();
         let mut verdict = None;
         for (index, step) in steps.iter().enumerate() {
             let k = step_ordinal(&steps, index);
@@ -566,6 +570,7 @@ impl RunCtx<'_> {
                     round.as_ref(),
                     &packet,
                     &roster,
+                    judged,
                 ),
                 ReviewStep::Adversary(id) => self.run_finding_reviewer(
                     st,
@@ -579,6 +584,7 @@ impl RunCtx<'_> {
                     round.as_ref(),
                     &packet,
                     &roster,
+                    judged,
                 ),
                 ReviewStep::Adjudicator(id) => self
                     .run_adjudicator(
@@ -607,8 +613,11 @@ impl RunCtx<'_> {
         // The round's last result is now recorded (the last step's own spawn): guard the tree
         // BEFORE acting on the verdict either way, so a reject sees the judged sha too
         // (`failed_sha` below reads `dir` after this returns) and an approve's own stamp (right
-        // below) never has to re-derive it.
-        self.guard_review_round_tree(wt, dir, &st.name, &round_start_sha)?;
+        // below) never has to re-derive it. A re-entry past the approve reads the verdicts back
+        // for a lane whose tree is its landing's by now, so it leaves that tree as it is.
+        if !self.door_checks_started(&st.name, attempt) {
+            self.guard_review_round_tree(wt, dir, &st.name, &round_start_sha)?;
+        }
         // A panel with no adjudicator step renders no gating verdict, so it approves.
         let Some((adjudicator, (approved, reason, adj_resolved))) = verdict else {
             return Ok(ReviewOutcome::approved(String::new()));
@@ -719,7 +728,7 @@ impl RunCtx<'_> {
         let adjudication = spawn::Adjudication::parse(&reason).unwrap_or_default();
         // A reject blaming infrastructure judged no code (F3): it reaches the stage's failure
         // cause whole, so the stage reruns uncharged.
-        let Some(round) = round.filter(|_| !adjudication.is_infra_fault()) else {
+        let Some(round) = round.filter(|_| !spawn::rejects_for_infra(&reason)) else {
             return Ok((false, reason, adjudication.required, adjudication.run_at));
         };
         let (kept, dropped): (Vec<_>, Vec<_>) = adjudication
@@ -890,6 +899,10 @@ impl RunCtx<'_> {
     /// threaded straight through to [`Self::run_review_agents_concurrently`] (spec 64 c1
     /// round 3) so the wrapper can read the out-of-band any-parked signal after this call
     /// returns, independently of whatever this function's own `Result` propagates.
+    ///
+    /// A stage a question holds (spec 202) finishes the review under way, to its verdict, or the
+    /// checks under way, and is handed back in place of the review, the checks or the end that would
+    /// come next.
     pub(super) fn run_fan_out_review_loop(
         &self,
         st: &Stage,
@@ -901,8 +914,9 @@ impl RunCtx<'_> {
         // its lone lens on the parallel path, so `strategy` is honored even without an
         // explicit lens list (§3.2).
         let lenses = fan_out_lenses(st);
+        let judged = !st.adjudicator.is_empty();
         // Resume/replay-continuity, mirroring the per-unit path (`run_single_stage`):
-        // seed the attempt counter from the prior log's folded `UnitFailed attempts:N`.
+        // go on at the attempt number the prior log leaves the stage at.
         // A rejected standalone-review stage is `Failed` - which is NOT terminal - so it
         // is re-seeded ready every step; without this seed each step would restart at
         // attempt 0, re-run the recorded rejecting reviews, and re-append a duplicate
@@ -910,8 +924,11 @@ impl RunCtx<'_> {
         // step instead PARK at the next unrecorded review-attempt frontier without
         // re-emitting the recorded failure, and the escalation bound ACCUMULATES across
         // steps (the unit escalates at `max_retries` TOTAL, not per-window forever).
-        let mut attempts = self.prior_attempts.get(&st.name).copied().unwrap_or(0);
+        let mut attempts = self.logged_unit(&st.name).at_attempt;
         loop {
+            if self.starts_no_review(&st.name, attempts)? {
+                return self.hand_back(st, None, attempts);
+            }
             // Three-tier review (§3.2), communicating THROUGH THE CONTEXT GRAPH (item
             // 1): the expert lenses review the diff in parallel and EMIT each finding
             // as a ReviewFinding the projector folds ABOUT the diff's files live (and
@@ -942,6 +959,7 @@ impl RunCtx<'_> {
                 // change itself.
                 "",
                 &step_roster(&[ReviewStep::Lenses(lenses.clone())], 0, review_step_role),
+                judged,
             )?;
             if !st.adversary.is_empty() {
                 self.run_finding_reviewer(
@@ -957,12 +975,13 @@ impl RunCtx<'_> {
                     None,
                     "",
                     &review_roster(&lenses),
+                    judged,
                 )?;
             }
             // The neutral adjudicator's verdict gates the stage (§3.2), fail-closed:
             // it approves ONLY on an explicit `approve`, blocking integration
             // otherwise, no matter the static gates.
-            let (approved, reason, adj_resolved) = if st.adjudicator.is_empty() {
+            let (approved, reason, adj_resolved) = if !judged {
                 (true, String::new(), String::new())
             } else {
                 self.run_adjudicator(
@@ -986,12 +1005,19 @@ impl RunCtx<'_> {
             // below can tell "the gates never ran" (reject) from "the gates ran and failed"
             // (gate:<name>) without re-deriving `approved`.
             let gate_result = if approved {
+                if self.go(&st.name, attempts, Step::Door)? == Go::Back {
+                    return self.hand_back(st, None, attempts);
+                }
+                self.mark(&st.name, STATUS_DOOR_CHECKS_START, attempts, json!({}))?;
                 Some(self.run_gates(st, dir, attempts, GateSelection::Exhaustive)?)
             } else {
                 None
             };
             let gates_pass = gate_result.as_ref().is_some_and(|g| g.pass);
             if gates_pass {
+                if self.held(&st.name)? {
+                    return self.hand_back(st, None, attempts);
+                }
                 // Gap 16 invariant (spec 06 unit 3): the adjudicator's verdict is folded
                 // and acted on HERE - an approve (with green gates) integrates and returns
                 // BEFORE the `remediate` terminal check below. So a standalone review
@@ -1004,7 +1030,7 @@ impl RunCtx<'_> {
                 // on_pass governs integration (§3.2): any value other than empty /
                 // `merge` runs the gates but does not mark the stage integrated.
                 if !integrates(st) {
-                    return Ok(false);
+                    return self.end_unmerged(&st.name, attempts);
                 }
                 // A standalone review stage produces NO code artifact, so it must not
                 // fabricate an integration (item 7). The terminal status is `reviewed`
@@ -1050,10 +1076,11 @@ impl RunCtx<'_> {
             // recorded rejection (before the seeded frontier parks it) appends no
             // duplicate UnitFailed - the bound accumulates from the log, it is never
             // re-counted (finding rf-fanout-replay-dup-unitfailed).
-            let failed_attempt = attempts;
             let max_retries = self.max_retries_for(&st.name, st);
-            let rem = safety::remediate(attempts, max_retries);
-            attempts = rem.attempts;
+            let safety::Remediation {
+                decision,
+                attempts: counted,
+            } = self.remediation(st, attempts);
             // spec 69, criterion 3 (the cause wire): `approved` means the gates ran and
             // failed (`gate_result` is `Some`); otherwise the adjudicator itself rejected.
             // The failure's specifics ride along (gap 61): the failing gates' evidence, or
@@ -1075,14 +1102,18 @@ impl RunCtx<'_> {
                 ),
             };
             self.emit_keyed_meta(
-                &failed_key(&st.name, failed_attempt),
+                &failed_key(&st.name, attempts),
                 ledger::TYPE_UNIT_FAILED,
-                failure.failed_body(&st.name, attempts, max_retries, &cause),
+                failure.failed_body(&st.name, attempts, counted, max_retries, &cause),
                 // The reviewed base-HEAD sha (spec 11, unit 1): a standalone-review reject
                 // pairs with a later approve on the SAME sha for the flip-flop fold.
                 &[(META_WORKTREE_SHA, &worktree::head_sha_of(dir))],
             )?;
-            if rem.decision == safety::Decision::Escalate {
+            attempts += 1;
+            if decision == safety::Decision::Escalate {
+                if self.held(&st.name)? {
+                    return self.hand_back(st, None, attempts);
+                }
                 let why = if approved {
                     "its gates would not pass".to_string()
                 } else if reason.trim().is_empty() {
@@ -1095,7 +1126,8 @@ impl RunCtx<'_> {
                     &st.name,
                     &format!(
                         "review stage {:?} escalated after {attempts} attempts; {why}",
-                        st.name
+                        st.name,
+                        attempts = counted
                     ),
                     None,
                     None,
@@ -1137,8 +1169,8 @@ impl RunCtx<'_> {
     // Each argument is a distinct review input - the stage, its lens ids, the worktree dir,
     // the attempt and its infra retry ordinal, the step's ordinal among the lens steps, the
     // any-parked out-param, the unit worktree, the later-round block, the round's review packet,
-    // the lens step's roster - the same primitive-argument shape `run_reviewer` carries this
-    // allow for.
+    // the lens step's roster, whether a verdict ends the round - the same primitive-argument shape
+    // `run_reviewer` carries this allow for.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn run_review_agents_concurrently(
         &self,
@@ -1157,6 +1189,8 @@ impl RunCtx<'_> {
         packet: &str,
         // The roster every lens of this step carries ([`step_roster`]), the caller's value.
         roster: &[String],
+        // Whether a final verdict ends this review, the caller's word from the panel it routed.
+        judged: bool,
     ) -> Result<(), Error> {
         // The lenses run in chunks of the declared width, each chunk a scoped thread group, and
         // an unbounded width runs them all at once. Every lens still runs.
@@ -1182,6 +1216,7 @@ impl RunCtx<'_> {
                                 round,
                                 packet,
                                 roster,
+                                judged,
                             )
                         })
                     })
@@ -1245,11 +1280,12 @@ impl RunCtx<'_> {
     /// `roster` is the step's routed review roster (spec 67, criterion 4) - the CALLER's
     /// already-computed value over the routed panel (light or full), [`step_roster`] or
     /// [`review_roster`], empty for a lens - stamped verbatim as this spawn's
-    /// [`SpawnOpts::reviews`].
+    /// [`SpawnOpts::reviews`]. `judged` is whether a final verdict ends the round, from the same
+    /// panel, stamped as its [`SpawnOpts::verdict_follows`].
     // Each argument is a distinct review input (stage, step kind, agent id, dir, attempt and its
     // infra retry ordinal, the step's ordinal, the ensure-on-park worktree, the later-round block,
-    // the round's review packet, the step's roster) - the same primitive-argument shape
-    // `run_reviewer` carries this allow for.
+    // the round's review packet, the step's roster, whether a verdict ends it) - the same
+    // primitive-argument shape `run_reviewer` carries this allow for.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn run_finding_reviewer(
         &self,
@@ -1264,6 +1300,7 @@ impl RunCtx<'_> {
         round: Option<&ReviewRound>,
         packet: &str,
         roster: &[String],
+        judged: bool,
     ) -> Result<(), Error> {
         // The output is not a verdict - the findings go to the graph - so the substantive result
         // is discarded here; the shared `run_reviewer` loop only needs it to be non-degenerate
@@ -1271,7 +1308,7 @@ impl RunCtx<'_> {
         // step's token so an out-of-process emit (`rigger emit`, the spawn-bound MCP server)
         // carries attribution too.
         let role = review_step_role(kind, agent_id, k);
-        let prompt = self.build_review_prompt(st, dir, &role, round, packet)?;
+        let prompt = self.build_review_prompt(st, dir, attempt, &role, round, packet)?;
         let resume = round
             .map(|r| self.review_resume_task(st, dir, r, packet))
             .transpose()?;
@@ -1292,6 +1329,7 @@ impl RunCtx<'_> {
             resume.as_deref(),
             wt,
             roster,
+            judged,
         )?;
         Ok(())
     }
@@ -1342,10 +1380,13 @@ impl RunCtx<'_> {
     /// [`reviewer_result_is_degenerate`](RunCtx::reviewer_result_is_degenerate)); `prompt`
     /// is the tier's already-grounded prompt. Every spawn's task, `prompt` or the
     /// `resume_task`, closes on the [`round_findings_block`] of the findings its round already
-    /// recorded: every one when `whole_round` is set (a unit's adjudicator), else the role's own. `reviews` is the routed review roster
+    /// recorded: every one when `whole_round` is set (a unit's adjudicator), else the role's own,
+    /// and an adjudicator's then on the claims its verdict decides ([`questions::to_decide`]). `reviews` is the routed review roster
     /// (spec 67, criterion 4) this spawn's `SpawnOpts` carries verbatim - empty for a lens,
     /// the tokens of every earlier step's spawns for an adversary or the adjudicator - always
-    /// the CALLER's already-computed value, never re-derived here.
+    /// the CALLER's already-computed value, never re-derived here. So is `verdict_follows`, the
+    /// spawn's [`SpawnOpts::verdict_follows`]: true for a lens or an adversary whose round ends in
+    /// an adjudicator's verdict, false for the adjudicator, which gives it.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn run_reviewer(
         &self,
@@ -1360,8 +1401,8 @@ impl RunCtx<'_> {
         ordinal: u32,
         parallel: bool,
         output: ReviewerOutput,
-        // Whether this spawn's task lists every finding its round recorded (a unit's
-        // adjudicator) rather than the ones its own role recorded.
+        // Whether this spawn's task lists every finding its round recorded and the claims its
+        // verdict decides (a unit's adjudicator) rather than the findings its own role recorded.
         whole_round: bool,
         prompt: &str,
         // What a later review round sends this role's resumed session in place of `prompt`
@@ -1377,6 +1418,7 @@ impl RunCtx<'_> {
         // and speculation lifecycles).
         wt: Option<&Worktree>,
         reviews: &[String],
+        verdict_follows: bool,
     ) -> Result<AgentResult, Error> {
         let agent_def = self.stage_agent(st, tier, agent_id, attempt)?;
         // The round's first retry id is the reviewer's ORIGINAL spawn (its plain `spawn_id` on
@@ -1395,15 +1437,27 @@ impl RunCtx<'_> {
         let mut errored: Option<String> = None;
         for retry in window {
             let id = spawn_retry_id(&st.name, role, attempt, retry);
-            let opts =
-                self.reviewer_spawn_opts(&id, tier, agent_id, dir, attempt, parallel, st, reviews)?;
+            let opts = SpawnOpts {
+                verdict_follows,
+                ..self
+                    .reviewer_spawn_opts(&id, tier, agent_id, dir, attempt, parallel, st, reviews)?
+            };
             // The findings this round already recorded, read afresh for every spawn: a reviewer
             // re-driven within its round (its driver died after it recorded, or its result was
             // degenerate or verdict-less) is told its own, and the adjudicator every one.
             let run = self.read_current_run()?;
             let found = round_findings(&run, &st.name, attempt);
             let unstamped = unstamped_round_authors(&run, &st.name, attempt);
-            let block = round_findings_block(&found, role, whole_round, reviews, &unstamped);
+            let mut block = round_findings_block(&found, role, whole_round, reviews, &unstamped);
+            if whole_round {
+                // The claims its verdict decides, read as afresh: an earlier run may have asked the
+                // question one is made on, so the read is the log's, not the run's. It reads as it
+                // will once this spawn is requested, so a respawn is told the claims the verdict it
+                // replaces would have decided.
+                let log = questions::read_log(self.deps.store, STREAM).map_err(infra_fault)?;
+                let asked = questions::asked_once_requested(&log, &id);
+                block.push_str(&questions::to_decide(&asked, &st.name));
+            }
             let held = found.iter().any(|f| f.role == role);
             // A later round's first spawn of this role continues the session the role's last
             // round ran as; a respawn within the round (a degenerate or verdict-less result)
@@ -1727,7 +1781,8 @@ impl RunCtx<'_> {
     /// so the lenses' and the adversary's ReviewFindings are already in the graph and
     /// its grounded prompt (via `graph_context`) surfaces the ones about its seed, and its
     /// task closes on every finding its round recorded, by id, whatever file each names
-    /// ([`round_findings_block`]). The reviewer produces no code to integrate. The returned output is the
+    /// ([`round_findings_block`]), then on the claims made in its review, which its verdict line
+    /// decides apart from the work ([`questions::to_decide`]). The reviewer produces no code to integrate. The returned output is the
     /// verdict reason: it is folded into the unit's `reviewed` evidence on approval
     /// (item 4) and into the next attempt's prompt on a reject (item 5). `roster` is the
     /// step's routed review roster (spec 67, criterion 4) - the CALLER's already-computed value
@@ -1771,7 +1826,7 @@ impl RunCtx<'_> {
         // sentence included exactly when its spawn at `dir` carries the unit's review cache.
         let prompt = format!(
             "{}{}{}",
-            self.review_base_prompt(st, dir, packet)?,
+            self.review_base_prompt(st, dir, attempt, packet)?,
             adjudicator_contract(self.reviewer_has_build_cache(dir)?, told),
             round.map(ReviewRound::block).unwrap_or_default()
         );
@@ -1802,6 +1857,7 @@ impl RunCtx<'_> {
             resume.as_deref(),
             wt,
             roster,
+            false,
         )?;
         // The resolved model the adjudicator started on (spec 05 line 52) rides back with the
         // verdict so the `reviewed` status - this spawn's unit event - can carry it.
@@ -1817,9 +1873,9 @@ impl RunCtx<'_> {
 /// a reject a later review round cannot hold the next attempt to. A reject blaming
 /// infrastructure judged no code, so it requires nothing and is never this (F3).
 pub(super) fn rejects_without_required(output: &str) -> bool {
-    !verdict_approves(output)
+    !(verdict_approves(output) || spawn::rejects_for_infra(output))
         && spawn::Adjudication::parse(output)
-            .is_some_and(|a| a.verdict.is_some() && a.required.is_empty() && !a.is_infra_fault())
+            .is_some_and(|a| a.verdict.is_some() && a.required.is_empty())
 }
 
 /// The first line of the `reviewed` evidence of a later round's reject that converged: every

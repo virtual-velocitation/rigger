@@ -1537,7 +1537,7 @@ fn console_call_wires_palette_commands_through_the_public_abi() {
 /// that still propagated the parse error would instead answer the much shorter `{"error":
 /// ...}` reply, so the length match is a real behavioral assertion, not a vacuous one. The
 /// malformed spawn event still folds cleanly through the real `fold_reset` op first - neither
-/// `ledger::project` nor `blocker::from_events` reads a `SpawnRequested` payload (confirmed by
+/// `ledger::project` nor `blocker::from_state` reads a `SpawnRequested` payload (confirmed by
 /// reading both) - so this is the one way to land a syntactically-valid-wire,
 /// semantically-malformed spawn event in a session through the real ABI at all, then observe
 /// `palette_commands` degrade on it for real.
@@ -1555,7 +1555,7 @@ fn console_call_palette_commands_degrades_on_a_malformed_recorded_spawn_through_
     assert!(
         reply_len(reset) > 0,
         "fold_reset must fold the malformed spawn event cleanly through the real ABI \
-         (its own wire JSON is well-formed; neither ledger::project nor blocker::from_events \
+         (its own wire JSON is well-formed; neither ledger::project nor blocker::from_state \
          reads a SpawnRequested payload)"
     );
 

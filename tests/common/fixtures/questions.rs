@@ -4,7 +4,10 @@
 //! share; the text a run's task shows the way to raise a question with, which the conductor's tests
 //! and the plan critics' periphery share; and the text telling an agent of the questions already
 //! asked about its spec and of the answer that stands for each, which the domain's tests, the
-//! conductor's and the binary's share.
+//! conductor's and the binary's share; and the claims that a question holds a piece (spec 202), each
+//! ground with what a line shows of it or says it lacks, which the domain's tests and the binary's
+//! periphery share; and the hold a run left with nothing but waiting takes, which the domain's
+//! tests, the conductor's and the binary's share.
 
 use rigger_domain::prompt_surface::{
     fill, ANSWER_REFUSED_HELD, ANSWER_REFUSED_LACKS, ANSWER_REFUSED_NO_QUESTION,
@@ -26,6 +29,36 @@ pub fn a_question() -> Value {
         ],
         "recommends": "go on",
     })
+}
+
+/// What a question that holds `piece` says wherever it shows (spec 202), spelled whole, as
+/// [`question_ask_about`] is.
+pub fn what_an_answer_does(piece: &str) -> String {
+    format!(
+        "; any answer sends {piece} back to be worked on once every question that holds it has one, \
+         and dropping {piece} means changing the spec and starting a new run"
+    )
+}
+
+/// How a piece handed back for the one question `id`, which no answer stands for, reads.
+pub fn waiting_on(id: &str) -> String {
+    let does = what_an_answer_does("it");
+    format!("handed back for question {id} (left: {id}){does}")
+}
+
+/// The hold a run with nothing left but waiting takes (spec 202), for the orchestrator: the open
+/// questions it names, each with the pieces it holds, as `questions` spells them, and what `others`
+/// spells after them of the pieces handed back for another reason.
+pub fn waiting_hold(questions: &str, others: &str) -> rigger_domain::run::RunHeld {
+    rigger_domain::run::RunHeld {
+        cause: "waiting-for-answers".to_string(),
+        action: format!(
+            "answer each question still open of {questions}: an answer that leaves a piece with \
+             none open brings the run back{others}"
+        ),
+        by: "conductor".to_string(),
+        ..Default::default()
+    }
 }
 
 /// The `DecisionMade` payload raising `question` under `id`, summarized `summary`.
@@ -74,10 +107,22 @@ pub fn question_ask_about(spec: &str) -> String {
         r#"{"id":"<new-short-id>","summary":"<the question, one line>","question":{"spec":""#,
         spec,
         r#"","quote":"<the words of the spec it is about>","choices":[{"choice":"<one choice>","leads_to":"<what it leads to>"},{"choice":"<another choice>","leads_to":"<what that one leads to>"}],"recommends":"<one choice>"}}"#,
-        "\nA question is not a finding and holds no work. It needs every part shown, with at least ",
+        "\nA question is not a finding. It needs every part shown, with at least ",
         "one choice; `recommends` is spelled as the `choice` it recommends is; and it carries no ",
         "`governs`, `supersedes` or `owed`. Where the spec says nothing on a point, quote the ",
-        "nearest words and say in the summary that the spec is silent there.",
+        "nearest words and say in the summary that the spec is silent there. A question holds no ",
+        "work by itself. It can claim to hold the piece you are working on, by a `claim` beside ",
+        "its `question` that shows one of these grounds:\n",
+        r#"{"ground":"contradiction","texts":[{"quote":"<one text>","at":"<where it stands>"},{"quote":"<the text against it>","at":"<where that one stands>"}]}"#,
+        "\n",
+        r#"{"ground":"contradiction","forces":"<the words that force the change to leave something broken or false>"}"#,
+        "\n",
+        r#"{"ground":"harm","harm":"<the harm that cannot be undone>"}"#,
+        "\n",
+        r#"{"ground":"unclear","quote":"<the words>","readings":["<one reading>","<another reading>"]}"#,
+        "\nOnly the agents that write a piece's code and tests claim unclear words on it. To claim ",
+        "on an open question already asked, record a \"DecisionMade\" of a new `id` and that `claim`, ",
+        "with the question's id as the claim's `question`.",
     ]
     .concat()
 }
@@ -502,4 +547,207 @@ fn held_by_each_type(refusal: &str) -> Vec<(&'static str, Value, Result<(), Stri
         (type_, holder, Err(refusal))
     })
     .collect()
+}
+
+/// The id of the record every claim on a question already asked is made under.
+pub const CLAIM_ID: &str = "c-x";
+
+/// A claim by harm that cannot be undone, which shows its ground.
+pub fn a_harm() -> Value {
+    json!({"ground": "harm", "harm": "every stored row is dropped"})
+}
+
+/// A claim of unclear words, which shows its ground.
+pub fn an_unclear() -> Value {
+    json!({"ground": "unclear", "quote": "at once", "readings": ["before it lands", "in one second"]})
+}
+
+/// The `DecisionMade` payload making `claim` on the question `question`, already asked, under `id`.
+pub fn claiming(id: &str, question: &str, mut claim: Value) -> Value {
+    claim["question"] = json!(question);
+    json!({"id": id, "claim": claim})
+}
+
+/// `claim` naming the piece `piece`, as the orchestrator's does.
+pub fn on_piece(mut claim: Value, piece: &str) -> Value {
+    claim["piece"] = json!(piece);
+    claim
+}
+
+/// What a claim that shows its ground reads as on its question's line, after what it holds, or
+/// what one that does not is told it lacks.
+pub type GroundShown = Result<&'static str, &'static str>;
+
+/// THE GROUND ROWS, each (the case, the claim, how it reads): for each ground, a claim that shows
+/// what the ground needs, and one for each way of leaving it out.
+pub fn ground_rows() -> Vec<(&'static str, Value, GroundShown)> {
+    let no_ground = "its `ground` is none of `contradiction`, `harm` and `unclear`";
+    let contradiction = "a contradiction gives `texts`, both texts with the `quote` of each and \
+                         where it stands in `at`, or `forces`, the words that force the change to \
+                         leave something broken or false";
+    let harm = "harm that cannot be undone is named in `harm`";
+    let unclear = "unclear words are quoted in `quote`, with at least two `readings` that differ";
+    let texts = |texts: Value| json!({"ground": "contradiction", "texts": texts});
+    let (one, other) = (
+        json!({"quote": "never lands", "at": "Goal"}),
+        json!({"quote": "lands at once", "at": "criterion 2"}),
+    );
+    let readings =
+        |readings: Value| json!({"ground": "unclear", "quote": "at once", "readings": readings});
+    vec![
+        (
+            "two texts and where each stands",
+            texts(json!([one, other])),
+            Ok(
+                " (a contradiction: \"never lands\" in Goal, against \"lands at once\" in \
+                criterion 2)",
+            ),
+        ),
+        (
+            "the words that force the break",
+            json!({"ground": "contradiction", "forces": "drop the table"}),
+            Ok(
+                " (words that force the change to leave something broken or false: \"drop the \
+                table\")",
+            ),
+        ),
+        (
+            "harm that is named",
+            a_harm(),
+            Ok(" (harm that cannot be undone: every stored row is dropped)"),
+        ),
+        (
+            "unclear words and two readings",
+            an_unclear(),
+            Ok(" (unclear words: \"at once\", read as (1) before it lands; (2) in one second)"),
+        ),
+        ("no ground", json!({}), Err(no_ground)),
+        ("a claim that is no object", json!("harm"), Err(no_ground)),
+        (
+            "another ground",
+            json!({"ground": "doubt", "harm": "h"}),
+            Err(no_ground),
+        ),
+        ("one text alone", texts(json!([one])), Err(contradiction)),
+        (
+            "a second text that stands nowhere",
+            texts(json!([one, {"quote": "lands at once"}])),
+            Err(contradiction),
+        ),
+        (
+            "a second place that quotes nothing",
+            texts(json!([one, {"quote": " ", "at": "criterion 2"}])),
+            Err(contradiction),
+        ),
+        (
+            "a contradiction that gives neither form",
+            json!({"ground": "contradiction", "harm": "h"}),
+            Err(contradiction),
+        ),
+        (
+            "blank words that force a break",
+            json!({"ground": "contradiction", "forces": " "}),
+            Err(contradiction),
+        ),
+        (
+            "harm with no name",
+            json!({"ground": "harm", "harm": ""}),
+            Err(harm),
+        ),
+        (
+            "unclear words not quoted",
+            json!({"ground": "unclear", "readings": ["a", "b"]}),
+            Err(unclear),
+        ),
+        ("one reading", readings(json!(["a"])), Err(unclear)),
+        ("no reading", readings(json!([])), Err(unclear)),
+        (
+            "two readings that are one",
+            readings(json!(["a", " a "])),
+            Err(unclear),
+        ),
+        (
+            "a second reading that is blank",
+            readings(json!(["a", " "])),
+            Err(unclear),
+        ),
+    ]
+}
+
+/// THE CLAIM ROWS, each (the case, the `DecisionMade` payload, the emit guard's answer to the
+/// operator over a log whose one question is [`QUESTION_ID`]'s): `Ok` for a row that lands, else the
+/// guard's refusal, before a surface prefixes its own name. The answer is the same whoever writes
+/// the row, but for the row that also answers, which no agent may.
+pub fn claim_rows() -> Vec<(&'static str, Value, Result<(), String>)> {
+    let refusal =
+        |id: &str, rest: &str| Err(format!("refusing to emit DecisionMade \"{id}\": {rest}"));
+    let lacks = |id: &str, part: &str| {
+        refusal(
+            id,
+            &format!(
+                "its claim lacks {part}. A claim on a question already asked is a record with \
+                 an `id` of its own and a `claim` object of `question`, the id of that \
+                 question, beside the claim's ground."
+            ),
+        )
+    };
+    let mut ruling = claiming(CLAIM_ID, QUESTION_ID, a_harm());
+    ruling["governs"] = json!(["a.rs"]);
+    let mut answer = answering(ANSWER_ID, QUESTION_ID, "wait");
+    answer["claim"] = a_harm();
+    vec![
+        ("whole", claiming(CLAIM_ID, QUESTION_ID, a_harm()), Ok(())),
+        (
+            "one that shows no ground",
+            claiming(CLAIM_ID, QUESTION_ID, json!({})),
+            Ok(()),
+        ),
+        (
+            "a blank id",
+            claiming(" ", QUESTION_ID, a_harm()),
+            lacks(" ", "an `id` of its own"),
+        ),
+        (
+            "no question",
+            json!({"id": CLAIM_ID, "claim": a_harm()}),
+            lacks(CLAIM_ID, "`question`"),
+        ),
+        (
+            "a ruling",
+            ruling,
+            refusal(
+                CLAIM_ID,
+                "it carries both `claim` and `governs`, and a claim decides nothing. Claim \
+                 without `governs`, and record a decision under an id of its own.",
+            ),
+        ),
+        (
+            "the question's own id",
+            claiming(QUESTION_ID, QUESTION_ID, a_harm()),
+            refusal(
+                QUESTION_ID,
+                "a DecisionMade holds that id, and a claim on a question already asked has \
+                 an id of its own. Pick a new id.",
+            ),
+        ),
+        (
+            "a question no record asks",
+            claiming(CLAIM_ID, "q\"2", a_harm()),
+            refusal(
+                CLAIM_ID,
+                "it claims on \"q\\\"2\", and no question on the log has that id. `rigger \
+                 owed` lists each open question with its id.",
+            ),
+        ),
+        (
+            "an answer that claims",
+            answer,
+            refusal(
+                ANSWER_ID,
+                "it carries both `answer` and `claim`, and an answer settles the question it \
+                 names and nothing else. Answer without `claim`, and record a decision under \
+                 an id of its own.",
+            ),
+        ),
+    ]
 }

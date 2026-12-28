@@ -174,9 +174,10 @@ pub fn read_current_hold(store: &dyn EventStore, stream: &str) -> Result<Option<
 }
 
 /// THE MANUAL HOLD ON THE CURRENT RUN: [`read_current_hold`]'s hold when it is [`Hold::manual`],
-/// the operator's or the conductor's on a fault of its own, which only `rigger release` ends,
-/// whoever resolves it first; `None` when the run is unheld or held for a probe to release. A read
-/// that fails answers the store's error, and each caller decides what an unread hold means to it.
+/// the operator's or the conductor's, on a fault of its own or for the questions a run left with
+/// nothing but waiting waits for, which `rigger release` ends, whoever resolves it first; `None`
+/// when the run is unheld or held for a probe to release. A read that fails answers the store's
+/// error, and each caller decides what an unread hold means to it.
 pub fn read_manual_hold(store: &dyn EventStore, stream: &str) -> Result<Option<Hold>, Error> {
     Ok(read_current_hold(store, stream)?.filter(|hold| hold.manual))
 }

@@ -18,11 +18,10 @@ pub struct Remediation {
     pub attempts: u32,
 }
 
-/// Remediate advances a failed unit's attempt count: bounded retries, then
-/// escalation to a human. `prior_attempts` is how many times it was already
-/// tried; `max` is the bound (use MAX_RETRIES by default).
-pub fn remediate(prior_attempts: u32, max: u32) -> Remediation {
-    let attempts = prior_attempts + 1;
+/// Remediate a failed unit: bounded retries, then escalation to a human. `attempts` is how many
+/// attempts are counted against it now, the one that just failed included when it counts; `max`
+/// is the bound (use MAX_RETRIES by default).
+pub fn remediate(attempts: u32, max: u32) -> Remediation {
     let decision = if attempts >= max {
         Decision::Escalate
     } else {
@@ -37,8 +36,8 @@ mod tests {
 
     #[test]
     fn bounded_then_escalates() {
-        assert_eq!(remediate(0, MAX_RETRIES).decision, Decision::Retry);
         assert_eq!(remediate(1, MAX_RETRIES).decision, Decision::Retry);
-        assert_eq!(remediate(2, MAX_RETRIES).decision, Decision::Escalate);
+        assert_eq!(remediate(2, MAX_RETRIES).decision, Decision::Retry);
+        assert_eq!(remediate(3, MAX_RETRIES).decision, Decision::Escalate);
     }
 }

@@ -21,8 +21,9 @@ use crate::run_at::RunAtMap;
 /// `failed` is TRANSIENT (the unit is mid-remediation and retries / resumes); the
 /// terminal states are `integrated` (it landed) and `escalated` (it gave up at the
 /// remediation bound).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Status {
+    #[default]
     Pending,
     Grounding,
     Red,
@@ -66,7 +67,7 @@ impl Status {
 }
 
 /// Unit is one unit of work in the run.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Unit {
     pub id: String,
     pub spec_criterion: String,
@@ -76,7 +77,20 @@ pub struct Unit {
     pub branch: String,
     /// red / green / verify / review summaries.
     pub evidence: BTreeMap<String, String>,
+    /// How many attempts are counted against this unit, as its most recent `UnitFailed` recorded
+    /// it: what every surface shows and every bound is held to. Not which attempt it is at
+    /// ([`Self::at_attempt`]).
     pub attempts: u32,
+    /// The number of the attempt this unit is at, which every record of that attempt is keyed by:
+    /// one past the attempt its most recent `UnitFailed` ended, or the one its most recent answer
+    /// gave it ([`STATUS_ANSWERED`]). Ahead of [`Self::attempts`] once an attempt was not counted.
+    pub at_attempt: u32,
+    /// The number of the attempt this unit's most recent answer gave it ([`STATUS_ANSWERED`]),
+    /// which is never counted against it. `None` for a unit no answer set going.
+    pub free_attempt: Option<u32>,
+    /// Whether a drive was done with this unit, its work unmerged ([`STATUS_ENDED_UNMERGED`]), and no
+    /// answer set it going since. A later start may have.
+    pub ended_unmerged: bool,
     pub commit: String,
     /// The most recent `UnitFailed`'s `cause` (spec 69, criterion 3: the cause wire) -
     /// the conductor's own closed-vocabulary tag (`reject`, `gate:<name>`,
@@ -138,8 +152,9 @@ pub struct Unit {
     /// leaves it - so it is read through [`Unit::spec_defect_reason`], which holds it only while
     /// the unit stays escalated.
     pub escalation_reason: String,
-    /// Every tree kept aside for this unit ([`Kept`]), as each `UnitFailed` recorded it,
-    /// accumulated across failures in the order recorded, a repeat recorded once: unlike the
+    /// Every tree kept aside for this unit ([`Kept`]), as each `UnitFailed` recorded it, or the
+    /// `UnitEscalated` of a unit handed back with a tree git refused that no attempt was charged
+    /// for, accumulated in the order recorded, a repeat recorded once: unlike the
     /// failure's other specifics, a later failure never overwrites it, so the unit's integration
     /// removes every keep the unit made, one since set aside included, by its commit. Empty on a
     /// unit that kept nothing, and on a record that predates the field (serde-defaulted).
@@ -153,6 +168,29 @@ pub struct Unit {
 }
 
 impl Unit {
+    /// Fold the trees one record kept aside onto [`Self::keeps`], a repeat once.
+    fn keep(&mut self, kept: Vec<Kept>) {
+        for kept in kept {
+            if !self.keeps.contains(&kept) {
+                self.keeps.push(kept);
+            }
+        }
+    }
+
+    /// Whether an attempt of this unit has failed, one that is not counted included.
+    pub fn has_failed(&self) -> bool {
+        self.attempts > 0 || !self.cause.is_empty()
+    }
+
+    /// How many attempts are counted against this unit before the attempt numbered `number`, one it
+    /// is at or comes to: those counted so far, and each from [`Self::at_attempt`] on but the one
+    /// its answer gave it ([`Self::free_attempt`]).
+    pub fn counted_before(&self, number: u32) -> u32 {
+        let since = self.at_attempt..number;
+        let free = self.free_attempt.is_some_and(|free| since.contains(&free));
+        self.attempts + since.len() as u32 - u32::from(free)
+    }
+
     /// The spec-defect stop this unit carries (spec 112, criterion 5): its escalation's reason
     /// while the unit stays escalated and the reason is non-empty, else `None` - the one fact
     /// the step's halt and every needs-you surface derive a stop from.
@@ -178,8 +216,9 @@ pub struct RequiredItem {
 
 /// A tree rigger kept aside for a unit, off its branch: the ref that held it when it was kept,
 /// short form (`rigger/kept/<unit>`, or `rigger/orphaned/<unit>-<12-char sha>` when a worktree had
-/// the kept ref checked out), and the commit. Carried on `UnitFailed` ([`Unit::keeps`]), so the
-/// unit's integration removes exactly the keeps it made, identified by their commits.
+/// the kept ref checked out), and the commit. Carried on `UnitFailed` and `UnitEscalated`
+/// ([`Unit::keeps`]), so the unit's integration removes exactly the keeps it made, identified by
+/// their commits.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Kept {
@@ -218,6 +257,11 @@ pub struct RunState {
     /// pass parked its spawn is in the log read back afterwards, yet the pass never folded it,
     /// so only this says the run still owes the work that result unlocks.
     pub parked: bool,
+    /// Whether THIS run process's conductor pass ended with nothing left that the run can do while
+    /// an open question held a piece (spec 202), so under the hold it took for its questions or one
+    /// that stood already. A fact of the live pass too, never folded by [`project`]: an answer or a
+    /// release recorded since is in the log read back, and changes nothing of how the pass ended.
+    pub left_waiting: bool,
     /// Unit ids currently awaiting a human: a `ManualReview` was emitted for the unit and
     /// the run does not (yet) class it terminal - the manual-review half of the
     /// action-needed inbox. Deduped and lexically ordered for a stable render. Folded by
@@ -243,6 +287,12 @@ pub struct RunState {
     /// older binary, or a hand-built slice), which then reads exactly as [`RunState::units`]
     /// alone does. [`RunState::unit_tally`] counts over it and `units` together.
     pub owed: BTreeSet<String>,
+    /// The units the run plans in, the `planning` of the same record: each is started and landed
+    /// as any unit is, and is no piece of the work an agent can hold (spec 202).
+    pub planning: BTreeSet<String>,
+    /// The units each unit needs landed before it starts, for each that needs any: the `needs` of
+    /// the same record.
+    pub needs: BTreeMap<String, Vec<String>>,
 }
 
 /// A run's open hold, folded from the `RunHeld` events since its last `RunReleased`.
@@ -251,8 +301,11 @@ pub struct Hold {
     /// When the hold started: the valid time of its first `RunHeld` in log order.
     pub since: SystemTime,
     /// Whether only `rigger release` ends this hold: any of its `RunHeld` events is by the
-    /// operator, or by the conductor on a fault of its own that ended the run's drive. No probe
-    /// releases it, no sighting moves it and no checking verb relaunches its run.
+    /// operator, or by the conductor, on a fault of its own that ended the run's drive or once
+    /// nothing was left of the run but waiting, a hold an answer that leaves a piece no open question
+    /// ends too, and the run itself once it is going and goes on with an answer or has none left to
+    /// wait for. No probe releases it, no sighting moves
+    /// it and no checking verb relaunches its run.
     pub manual: bool,
     /// Its latest `RunHeld`, whose cause is the hold's cause.
     pub latest: RunHeld,
@@ -668,6 +721,16 @@ pub const TYPE_UNIT_STARTED: &str = "UnitStarted";
 pub const TYPE_UNIT_STATUS: &str = "UnitStatus";
 pub const TYPE_UNIT_FAILED: &str = "UnitFailed";
 pub const TYPE_UNIT_ESCALATED: &str = "UnitEscalated";
+/// The `UnitStatus.status` token of the mark a piece waiting for its questions goes on by once
+/// each has an answer (spec 202), `attempt` the number of the attempt it is given for it. Not a
+/// [`Status`]: it leaves the unit under way again at that attempt, whatever it had reached.
+pub const STATUS_ANSWERED: &str = "answered";
+/// The `UnitStatus.status` token of the mark a drive leaves on a piece it is done with though the
+/// piece neither landed nor was handed back (spec 202): approved on a stage that does not merge, or
+/// approved in a drive before and failed since, its next attempt left to the next start. Nothing more
+/// is done on it by itself until then, whatever [`Status`] it last recorded. Not a [`Status`]: it
+/// leaves the unit's as it was.
+pub const STATUS_ENDED_UNMERGED: &str = "ended-unmerged";
 /// Spec 88, criterion 3 (ESCALATION RESUMES): `rigger resume-unit <unit> [--attempts
 /// N]` (default 1) appends this - the one new event type the criterion introduces -
 /// so an operator can grant an escalated unit more remediation depth without
@@ -700,9 +763,9 @@ pub const TYPE_BUDGET_EXHAUSTED: &str = "BudgetExhausted";
 /// `done` so the run never reports finished with a red phase-boundary gate.
 pub const TYPE_DEFERRED_GATE_FAILED: &str = "DeferredGateFailed";
 /// The conductor's DagRecorded event: the units the conductor's DAG
-/// holds, recorded once the plan is accepted and again whenever that set changes (a re-plan, a
-/// split, a unit added mid-run). Body: [`DagRecorded`]. Folded into [`RunState::owed`], so a run
-/// is done only when every unit it owes has landed, never merely every unit it started.
+/// holds, recorded before the run's first unit starts and again whenever that set, or what a unit of
+/// it needs landed first, changes (a plan, a re-plan, a split, a unit added mid-run). Body:
+/// [`DagRecorded`]. Folded into [`RunState::planning`], [`RunState::needs`] and [`RunState::owed`], so a run is done only when every unit it owes has landed, never merely every unit it started.
 pub const TYPE_DAG_RECORDED: &str = "DagRecorded";
 /// The conductor's ManualReview event (the conductor re-exports this as
 /// `conductor::TYPE_MANUAL_REVIEW`, the single source of the string): a Manual-autonomy
@@ -749,12 +812,19 @@ struct UnitStatus {
     status: String,
     #[serde(default)]
     evidence: BTreeMap<String, String>,
+    /// The number of the attempt a [`STATUS_ANSWERED`] mark gives.
+    #[serde(default)]
+    attempt: u32,
 }
 #[derive(Deserialize)]
-struct UnitFailed {
-    id: String,
+pub(crate) struct UnitFailed {
+    pub(crate) id: String,
     #[serde(default)]
     attempts: u32,
+    /// The number of the attempt that failed, absent on a record that predates it, whose count was
+    /// its number too.
+    #[serde(default)]
+    attempt: Option<u32>,
     /// spec 69, criterion 3 (the cause wire): additive and serde-defaulted, so a prior
     /// event that predates this criterion decodes with an empty cause rather than
     /// erroring.
@@ -783,6 +853,14 @@ struct UnitFailed {
     #[serde(default)]
     run_at: RunAtMap,
 }
+
+impl UnitFailed {
+    /// The number of the attempt the unit comes to once this one failed.
+    pub(crate) fn next_attempt(&self) -> u32 {
+        self.attempt.map_or(self.attempts, |ended| ended + 1)
+    }
+}
+
 #[derive(Deserialize)]
 struct UnitEscalated {
     id: String,
@@ -790,6 +868,10 @@ struct UnitEscalated {
     /// other escalation, and on a record that predates it.
     #[serde(default)]
     reason: String,
+    /// The trees kept aside for the unit on this escalation ([`Unit::keeps`]), absent on an
+    /// escalation that kept none, and on a record that predates it.
+    #[serde(default)]
+    kept: Vec<Kept>,
 }
 #[derive(Deserialize)]
 struct UnitResumed {
@@ -806,31 +888,38 @@ struct UnitIntegrated {
     commit: String,
 }
 /// The body of a [`TYPE_DAG_RECORDED`] event: every unit id the conductor's DAG holds, sorted
-/// ascending. The one shape the conductor writes and every fold reads.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// ascending, those of them that plan ([`crate::wave::planning_stages`]), absent when none
+/// does, and what each needs landed first ([`crate::wave::units_needed`]), absent when none needs
+/// any. The one shape the conductor writes and every fold reads.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DagRecorded {
     pub units: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub planning: Vec<String>,
+    /// The units each unit needs landed before it starts, for each that needs any.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub needs: BTreeMap<String, Vec<String>>,
 }
 
 impl DagRecorded {
-    /// The record naming `units`, in ascending order.
-    pub fn of<'a>(units: impl IntoIterator<Item = &'a String>) -> Self {
+    /// The record naming `units`, in ascending order, `planning` those of them that plan, and none
+    /// that needs another.
+    pub fn of<'a>(units: impl IntoIterator<Item = &'a String>, planning: Vec<String>) -> Self {
         let set: BTreeSet<&String> = units.into_iter().collect();
         DagRecorded {
             units: set.into_iter().cloned().collect(),
+            planning,
+            needs: BTreeMap::new(),
         }
     }
 }
 
-/// The units the latest [`TYPE_DAG_RECORDED`] in `events` names, or the empty set when `events`
-/// holds none: what [`RunState::owed`] folds to over the same slice.
-pub fn recorded_dag(events: &[Event]) -> Result<BTreeSet<String>, serde_json::Error> {
+/// The latest [`TYPE_DAG_RECORDED`] in `events`, or one naming no unit when `events` holds none:
+/// what [`RunState::owed`] and [`RunState::planning`] fold to over the same slice.
+pub fn recorded_dag(events: &[Event]) -> Result<DagRecorded, serde_json::Error> {
     match events.iter().rfind(|e| e.type_ == TYPE_DAG_RECORDED) {
-        Some(e) => Ok(serde_json::from_slice::<DagRecorded>(&e.data)?
-            .units
-            .into_iter()
-            .collect()),
-        None => Ok(BTreeSet::new()),
+        Some(e) => serde_json::from_slice(&e.data),
+        None => Ok(DagRecorded::default()),
     }
 }
 
@@ -853,25 +942,7 @@ impl RunState {
     fn unit(&mut self, id: &str) -> &mut Unit {
         self.units.entry(id.to_string()).or_insert_with(|| Unit {
             id: id.to_string(),
-            spec_criterion: String::new(),
-            depends_on: Vec::new(),
-            status: Status::Pending,
-            worktree: String::new(),
-            branch: String::new(),
-            evidence: BTreeMap::new(),
-            attempts: 0,
-            commit: String::new(),
-            cause: String::new(),
-            max_retries: 0,
-            gate_evidence: Vec::new(),
-            refusal: String::new(),
-            review_reason: String::new(),
-            required: Vec::new(),
-            resume_bound: 0,
-            resumed: None,
-            escalation_reason: String::new(),
-            keeps: Vec::new(),
-            run_at: RunAtMap::default(),
+            ..Unit::default()
         })
     }
 
@@ -908,6 +979,13 @@ impl RunState {
                 let u = self.unit(&p.id);
                 if let Some(s) = Status::parse(&p.status) {
                     u.status = s;
+                } else if p.status == STATUS_ANSWERED {
+                    u.status = Status::Grounding;
+                    u.at_attempt = p.attempt;
+                    u.free_attempt = Some(p.attempt);
+                    u.ended_unmerged = false;
+                } else if p.status == STATUS_ENDED_UNMERGED {
+                    u.ended_unmerged = true;
                 }
                 u.evidence.extend(p.evidence);
             }
@@ -916,17 +994,14 @@ impl RunState {
                 let u = self.unit(&p.id);
                 u.status = Status::Failed;
                 u.attempts = p.attempts;
+                u.at_attempt = p.next_attempt();
                 u.cause = p.cause;
                 u.max_retries = p.max_retries;
                 u.gate_evidence = p.gate_evidence;
                 u.refusal = p.refusal;
                 u.review_reason = p.review_reason;
                 u.required = p.required;
-                for kept in p.kept {
-                    if !u.keeps.contains(&kept) {
-                        u.keeps.push(kept);
-                    }
-                }
+                u.keep(p.kept);
                 u.run_at.lay_over(p.run_at);
             }
             TYPE_UNIT_ESCALATED => {
@@ -934,6 +1009,7 @@ impl RunState {
                 let u = self.unit(&p.id);
                 u.status = Status::Escalated;
                 u.escalation_reason = p.reason;
+                u.keep(p.kept);
                 // Spec 88, criterion 3: a fresh escalation retires any earlier grant's
                 // display banner - "a second escalation after the grant is final
                 // again until the next resume". `resume_bound` is left alone: it is
@@ -973,6 +1049,8 @@ impl RunState {
             TYPE_DAG_RECORDED => {
                 let p: DagRecorded = serde_json::from_slice(&e.data)?;
                 self.owed = p.units.into_iter().collect();
+                self.planning = p.planning.into_iter().collect();
+                self.needs = p.needs;
             }
             _ => {}
         }
@@ -983,16 +1061,21 @@ impl RunState {
     /// every unit it started ([`RunState::units`]) together, landed counting the ids whose unit is
     /// `Integrated`. With no DAG recorded the total is the started units alone, as it always was.
     pub fn unit_tally(&self) -> (usize, usize) {
-        let ids: BTreeSet<&String> = self.owed.iter().chain(self.units.keys()).collect();
-        let landed = ids
-            .iter()
-            .filter(|id| {
-                self.units
-                    .get(**id)
-                    .is_some_and(|u| u.status == Status::Integrated)
-            })
-            .count();
+        let ids = self.unit_ids();
+        let landed = ids.iter().filter(|id| self.landed(id)).count();
         (landed, ids.len())
+    }
+
+    /// The ids of every unit the run has: those it owes ([`RunState::owed`]) and those it started
+    /// ([`RunState::units`]).
+    pub fn unit_ids(&self) -> BTreeSet<&str> {
+        let ids = self.owed.iter().chain(self.units.keys());
+        ids.map(String::as_str).collect()
+    }
+
+    /// Whether the unit `id` has landed.
+    pub fn landed(&self, id: &str) -> bool {
+        (self.units.get(id)).is_some_and(|unit| unit.status == Status::Integrated)
     }
 
     /// Whether the run owes a unit it has not started yet: an id of [`RunState::owed`] with no
@@ -1137,6 +1220,8 @@ pub fn project(events: &[Event]) -> Result<RunState, serde_json::Error> {
 mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
+    use serde_json::json;
+
     use super::*;
     use crate::contextgraph::TYPE_DECISION_MADE;
     use crate::run::current_run;
@@ -1165,6 +1250,51 @@ mod tests {
             Some("54 passed")
         );
         assert!(r.done());
+    }
+
+    /// The latest `DagRecorded` says which units plan, as the run's own fold and the read of the
+    /// record both answer: one that names none, as an older binary's, says that none does, and a DAG
+    /// that plans nothing records only its units. It says what each unit needs landed first too.
+    #[test]
+    fn the_latest_dag_record_names_the_units_that_plan() {
+        let record = |units: &[&str], planning: &[&str]| {
+            let owned = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+            DagRecorded::of(&owned(units), owned(planning))
+        };
+        let both = record(&["u1", "plan"], &["plan"]);
+        let wire = r#"{"units":["plan","u1"],"planning":["plan"]}"#;
+        assert_eq!(serde_json::to_string(&both).unwrap(), wire);
+        let bare = r#"{"units":["u1"]}"#;
+        assert_eq!(serde_json::to_string(&record(&["u1"], &[])).unwrap(), bare);
+        // (the records in log order, the units that plan)
+        let rows: [(&[&str], &[&str]); 4] = [
+            (&[], &[]),
+            (&[wire], &["plan"]),
+            (&[wire, bare], &[]),
+            (&[bare, wire], &["plan"]),
+        ];
+        let needing = r#"{"units":["u1","u2"],"needs":{"u2":["u1"]}}"#;
+        assert_eq!(
+            serde_json::to_string(&serde_json::from_str::<DagRecorded>(needing).unwrap()).unwrap(),
+            needing
+        );
+        let needs = project(&[ev(TYPE_DAG_RECORDED, needing)]).unwrap().needs;
+        assert_eq!(
+            needs,
+            BTreeMap::from([("u2".to_string(), vec!["u1".to_string()])])
+        );
+        for (records, planning) in rows {
+            let log: Vec<Event> = (records.iter())
+                .map(|body| ev(TYPE_DAG_RECORDED, body))
+                .collect();
+            let folded: Vec<String> = project(&log).unwrap().planning.into_iter().collect();
+            assert_eq!(folded, planning, "{records:?}");
+            assert_eq!(
+                recorded_dag(&log).unwrap().planning,
+                planning,
+                "{records:?}"
+            );
+        }
     }
 
     #[test]
@@ -1219,6 +1349,126 @@ mod tests {
                 attempts_granted: 2,
             })
         );
+    }
+
+    /// THE ATTEMPT THAT FOLLOWS AN ANSWER COSTS NOTHING (spec 202): the mark a waiting piece goes on
+    /// by puts it under way again at the attempt the mark numbers, with the attempts counted against
+    /// it and the extra ones given to it as they were; that attempt adds nothing to the count
+    /// whatever comes of it, and every attempt after it counts one.
+    #[test]
+    fn a_piece_goes_on_with_an_answer_at_no_cost_to_the_attempts_it_had() {
+        let started = || ev_value(TYPE_UNIT_STARTED, json!({"id": "u"}));
+        let failed = |count: u32, attempt: u32| {
+            let failure = json!({"id": "u", "attempts": count, "attempt": attempt});
+            ev_value(TYPE_UNIT_FAILED, failure)
+        };
+        let failed_before_numbers =
+            |count: u32| ev_value(TYPE_UNIT_FAILED, json!({"id": "u", "attempts": count}));
+        let handed_back = || ev_value(TYPE_UNIT_ESCALATED, json!({"id": "u"}));
+        let given = |attempts: u32| {
+            let grant = json!({"unit": "u", "attempts_granted": attempts});
+            ev_value(TYPE_UNIT_RESUMED, grant)
+        };
+        let went_on = |attempt: u32| {
+            let mark = json!({"id": "u", "status": "answered", "attempt": attempt});
+            ev_value(TYPE_UNIT_STATUS, mark)
+        };
+        // (the case, the records, where they leave the unit: its status, the count of its
+        // attempts, its widened bound, the number of the attempt it is at, that of its latest
+        // attempt after an answer, and the count before each of the three attempts from there)
+        type Left = (Status, u32, u32, u32, Option<u32>, [u32; 3]);
+        let rows: Vec<(&str, Vec<Event>, Left)> = vec![
+            (
+                "none has failed",
+                vec![started()],
+                (Status::Grounding, 0, 0, 0, None, [0, 1, 2]),
+            ),
+            (
+                "it went on with none failed",
+                vec![started(), handed_back(), went_on(1)],
+                (Status::Grounding, 0, 0, 1, Some(1), [0, 0, 1]),
+            ),
+            (
+                "it went on after one failed",
+                vec![started(), failed(1, 0), handed_back(), went_on(2)],
+                (Status::Grounding, 1, 0, 2, Some(2), [1, 1, 2]),
+            ),
+            (
+                "its attempt after the answer failed",
+                vec![
+                    started(),
+                    failed(1, 0),
+                    handed_back(),
+                    went_on(2),
+                    failed(1, 2),
+                ],
+                (Status::Failed, 1, 0, 3, Some(2), [1, 2, 3]),
+            ),
+            (
+                "the attempt after that one failed too",
+                vec![
+                    started(),
+                    failed(1, 0),
+                    handed_back(),
+                    went_on(2),
+                    failed(1, 2),
+                    failed(2, 3),
+                ],
+                (Status::Failed, 2, 0, 4, Some(2), [2, 3, 4]),
+            ),
+            (
+                "it waited again and went on with the next answer",
+                vec![
+                    started(),
+                    handed_back(),
+                    went_on(1),
+                    handed_back(),
+                    went_on(2),
+                ],
+                (Status::Grounding, 0, 0, 2, Some(2), [0, 0, 1]),
+            ),
+            (
+                "it went on with extra attempts given earlier",
+                vec![
+                    started(),
+                    failed(3, 2),
+                    handed_back(),
+                    given(2),
+                    failed(4, 3),
+                    handed_back(),
+                    went_on(5),
+                ],
+                (Status::Grounding, 4, 5, 5, Some(5), [4, 4, 5]),
+            ),
+            (
+                "failures recorded before they named their attempt",
+                vec![
+                    started(),
+                    failed_before_numbers(1),
+                    failed_before_numbers(2),
+                ],
+                (Status::Failed, 2, 0, 2, None, [2, 3, 4]),
+            ),
+        ];
+        for (case, records, left) in rows {
+            let run = project(&records).unwrap();
+            let u = &run.units["u"];
+            let at = left.3;
+            let before = [at, at + 1, at + 2].map(|number| u.counted_before(number));
+            assert_eq!(
+                (
+                    u.status,
+                    u.attempts,
+                    u.resume_bound,
+                    u.at_attempt,
+                    u.free_attempt,
+                    before
+                ),
+                left,
+                "{case}"
+            );
+            assert!(!run.is_terminal("u"), "{case}");
+        }
     }
 
     #[test]
@@ -1370,48 +1620,79 @@ mod tests {
         assert_eq!(unstamped.units["u"].max_retries, 0);
     }
 
-    /// A UNIT'S KEEPS ACCUMULATE: each `UnitFailed`'s kept trees fold onto the unit after the
-    /// ones before, a repeat once, and a later failure never clears them; a record that predates
-    /// the field folds none.
+    /// A UNIT'S KEEPS ACCUMULATE: each `UnitFailed`'s kept trees, then its `UnitEscalated`'s, fold
+    /// onto the unit after the ones before, a repeat once, and a later record never clears them; a
+    /// record that predates the field folds none.
     #[test]
-    fn a_unit_failed_kept_trees_accumulate_on_the_unit() {
+    fn a_units_kept_trees_accumulate_on_the_unit() {
         const ONE: &str = r#"{"reference":"rigger/kept/u","commit":"aaa"}"#;
         const TWO: &str = r#"{"reference":"rigger/kept/u","commit":"bbb"}"#;
         let kept = |commit: &str| Kept {
             reference: "rigger/kept/u".to_string(),
             commit: commit.to_string(),
         };
-        // Each row: the `kept` field of each `UnitFailed` in turn (`None` leaves it out), and the
-        // keeps folded.
-        type Row = (&'static str, &'static [Option<&'static str>], Vec<Kept>);
-        let cases: [Row; 5] = [
-            ("a keep recorded", &[Some(ONE)], vec![kept("aaa")]),
+        // Each row: the `kept` field of each `UnitFailed` in turn, then of the `UnitEscalated`
+        // after them (`None` leaves it out), and the keeps folded.
+        type Row = (
+            &'static str,
+            &'static [Option<&'static str>],
+            Option<&'static str>,
+            Vec<Kept>,
+        );
+        let cases: [Row; 8] = [
+            ("a keep recorded", &[Some(ONE)], None, vec![kept("aaa")]),
+            (
+                "a keep the escalation records",
+                &[None],
+                Some(ONE),
+                vec![kept("aaa")],
+            ),
+            (
+                "a keep the escalation records after a failure's",
+                &[Some(ONE)],
+                Some(TWO),
+                vec![kept("aaa"), kept("bbb")],
+            ),
+            (
+                "a keep the escalation repeats",
+                &[Some(ONE)],
+                Some(ONE),
+                vec![kept("aaa")],
+            ),
             (
                 "a later keep after it",
                 &[Some(ONE), Some(TWO)],
+                None,
                 vec![kept("aaa"), kept("bbb")],
             ),
             (
                 "a later failure keeping nothing",
                 &[Some(ONE), Some(""), None],
+                None,
                 vec![kept("aaa")],
             ),
-            ("a repeat", &[Some(ONE), Some(ONE)], vec![kept("aaa")]),
-            ("a record that predates the field", &[None], vec![]),
+            ("a repeat", &[Some(ONE), Some(ONE)], None, vec![kept("aaa")]),
+            ("a record that predates the field", &[None], None, vec![]),
         ];
-        for (row, failures, keeps) in cases {
+        for (row, failures, escalated, keeps) in cases {
+            let field = |kept: &Option<&str>| {
+                kept.map(|k| format!(r#","kept":[{k}]"#))
+                    .unwrap_or_default()
+            };
+            let escalated = ev(
+                TYPE_UNIT_ESCALATED,
+                &format!(r#"{{"id":"u"{}}}"#, field(&escalated)),
+            );
             let events: Vec<_> = failures
                 .iter()
                 .enumerate()
                 .map(|(n, kept)| {
-                    let kept = kept
-                        .map(|k| format!(r#","kept":[{k}]"#))
-                        .unwrap_or_default();
                     ev(
                         TYPE_UNIT_FAILED,
-                        &format!(r#"{{"id":"u","attempts":{}{kept}}}"#, n + 1),
+                        &format!(r#"{{"id":"u","attempts":{}{}}}"#, n + 1, field(kept)),
                     )
                 })
+                .chain([escalated])
                 .collect();
             assert_eq!(project(&events).unwrap().units["u"].keeps, keeps, "{row}");
         }

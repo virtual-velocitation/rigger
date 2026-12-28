@@ -2,7 +2,7 @@
 //! whose doc comment opens with its class: the decision and finding protocols, how to raise a
 //! question about the run's spec, the planner's refine protocol, the models the session host
 //! offers, the adjudicator's verdict contract, the retry, review-round and gate-evidence blocks,
-//! the grounding sections and their elision notes, the DAG critique and re-plan prompts, and the
+//! what the attempt after an answer is told, the grounding sections and their elision notes, the DAG critique and re-plan prompts, and the
 //! canary's review and adjudicator prompts. A renderer in the `conductor` module or
 //! `canary_store.rs` formats from these through `fill` wherever a const carries a `{slot}`. The
 //! registry types and `fill` are `rigger_domain::prompt_surface`'s.
@@ -252,18 +252,30 @@ pub const SPEC_LINE: &str = "SPEC: {path}\n";
 
 /// CONTRACT: how an agent raises a question about the run's spec (spec 201), the `rigger_emit`
 /// call and the `DecisionMade` JSON shape the emit guard takes as a question, `{spec}` holding
-/// the spec's path as a JSON string; printed once in each agent's first task text, and never in a
+/// the spec's path as a JSON string, and how it claims that one holds its piece, the shape each
+/// ground is shown in (spec 202); printed once in each agent's first task text, and never in a
 /// run started with no spec.
 pub const QUESTION_ASK: &str = "\n\nRaise a question about this spec by calling the rigger_emit \
      tool with type \"DecisionMade\" and data:\n{\"id\":\"<new-short-id>\",\"summary\":\"<the \
      question, one line>\",\"question\":{\"spec\":{spec},\"quote\":\"<the words of the spec it is \
      about>\",\"choices\":[{\"choice\":\"<one choice>\",\"leads_to\":\"<what it leads \
      to>\"},{\"choice\":\"<another choice>\",\"leads_to\":\"<what that one leads \
-     to>\"}],\"recommends\":\"<one choice>\"}}\nA question is not a finding and holds no work. It \
+     to>\"}],\"recommends\":\"<one choice>\"}}\nA question is not a finding. It \
      needs every part shown, with at least one choice; `recommends` is spelled as the `choice` it \
      recommends is; and it carries no `governs`, `supersedes` or `owed`. Where the spec says \
      nothing on a point, quote the nearest words and say in the summary that the spec is silent \
-     there.";
+     there. A question holds no work by itself. It can claim to hold the piece you are working \
+     on, by a `claim` beside its `question` that shows one of these \
+     grounds:\n{\"ground\":\"contradiction\",\"texts\":[{\"quote\":\"<one \
+     text>\",\"at\":\"<where it stands>\"},{\"quote\":\"<the text against \
+     it>\",\"at\":\"<where that one \
+     stands>\"}]}\n{\"ground\":\"contradiction\",\"forces\":\"<the words that force the change \
+     to leave something broken or false>\"}\n{\"ground\":\"harm\",\"harm\":\"<the harm that \
+     cannot be undone>\"}\n{\"ground\":\"unclear\",\"quote\":\"<the \
+     words>\",\"readings\":[\"<one reading>\",\"<another reading>\"]}\nOnly the agents that \
+     write a piece's code and tests claim unclear words on it. To claim on an open question \
+     already asked, record a \"DecisionMade\" of a new `id` and that `claim`, with the question's \
+     id as the claim's `question`.";
 
 /// FRAMING: the unit's task block, its `{name}` and its criterion `{criterion}` verbatim, printed
 /// only for a non-producer stage that owns a criterion.
@@ -309,6 +321,29 @@ pub const PRIOR_PATTERN: &str = "Record DecisionMade `{audit}` for it.\n";
 pub const PRIOR_CONTRADICTION: &str = "A later unit's work proved your integrated change wrong; \
      your integrating commit was REVERTED off the run branch. Fix exactly this contradiction: \
      {contradiction}\n";
+
+/// FRAMING: what opens the prompt of each agent of the attempt that follows an answer (spec 202):
+/// each question that held its piece, a questions::told row each, in `{questions}`.
+pub const WAITED: &str = "This piece of work waited for an answer and goes on with it. Each \
+     question that held it, opening with the answer that stands:{questions}\n";
+
+/// FRAMING: after [`WAITED`], that review had approved the piece's work as it began to wait.
+pub const WAITED_APPROVED: &str = "Review had approved its work when it began to wait.\n";
+
+/// FRAMING: after [`WAITED`], that no review had approved the piece's work as it began to wait.
+pub const WAITED_NOT_APPROVED: &str = "Its work was not approved when it began to wait.\n";
+
+/// FRAMING: after whether its work was approved, what the piece had still to repair as it began to
+/// wait, a line each, in `{left}`.
+pub const WAITED_LEFT: &str = "Still to repair when it began to wait:\n{left}";
+
+/// FRAMING: the merge conflict in `{paths}` that a landing stopped at as its piece began to wait,
+/// among what was still to repair.
+pub const WAITED_CONFLICT: &str = "integrate conflict unresolved; still unmerged: {paths}";
+
+/// FRAMING: in place of [`WAITED_LEFT`], that nothing was found to repair.
+pub const WAITED_LEFT_NOTHING: &str =
+    "No check or review had left anything to repair when it began to wait.\n";
 
 /// FRAMING: a later review round's lead-in: the round-start `{base}` and the `{delta}` changed
 /// since, [`DELTA_NONE`] when nothing changed.
@@ -676,6 +711,14 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
             PRIOR_PATTERN,
             PRIOR_CONTRADICTION,
         ],
+        "conductor::waited_block" => [
+            WAITED,
+            WAITED_APPROVED,
+            WAITED_NOT_APPROVED,
+            WAITED_LEFT,
+            WAITED_LEFT_NOTHING,
+        ],
+        "conductor::stood" => [WAITED_CONFLICT],
         "conductor::ReviewRound::block" => [
             ROUND_LEAD_IN,
             DELTA_NONE,
@@ -908,6 +951,12 @@ mod tests {
         ("TASK_BLOCK", "FRAMING"),
         ("UPHELD_NOTES", "FRAMING"),
         ("UPHELD_PROTOCOL", "CONTRACT"),
+        ("WAITED", "FRAMING"),
+        ("WAITED_APPROVED", "FRAMING"),
+        ("WAITED_CONFLICT", "FRAMING"),
+        ("WAITED_LEFT", "FRAMING"),
+        ("WAITED_LEFT_NOTHING", "FRAMING"),
+        ("WAITED_NOT_APPROVED", "FRAMING"),
     ];
 
     registry_test!(

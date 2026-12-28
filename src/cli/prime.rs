@@ -146,7 +146,8 @@ fn decisions_block(shown: Option<&[PeerDecision]>) -> String {
 /// validate <spec>` instead of stumbling onto it by accident. `args.first()` is the spec
 /// path; the bare `rigger prime` the installed hook actually runs carries none, and stays
 /// exactly as it was - no lint mention. The decisions shown are the ten newest that are no
-/// obligation, no question and no answer to one ([`rigger::sidecar::is_listed`]), newest first.
+/// obligation, no question, no answer to one and no claim on one ([`rigger::sidecar::is_listed`]),
+/// newest first.
 ///
 /// It reads the store before it prints (spec 138). Over a store it cannot resolve, open or read,
 /// it prints the in-force line alone and returns the error. Outside a run

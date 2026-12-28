@@ -70,7 +70,7 @@ pub(crate) use hygiene::*;
 pub(crate) use observe::*;
 pub(crate) use prime::*;
 pub(crate) use relaunch::{check_point, relaunch_a_dead_driver, CheckPoint};
-use relaunch::{relaunch_at_login, KeptRecord};
+use relaunch::{relaunch_at_login, relaunch_if_released, what_sets_going, KeptRecord};
 pub(crate) use run::*;
 pub(crate) use setup::*;
 pub(crate) use validate::*;
@@ -1601,6 +1601,7 @@ fn run_stream_of(identity: &str) -> String {
 /// `proj-<worktree>-run` while the conductor keeps reading `proj-<repo>-run` - the spawn
 /// stays parked (spec 05's charter defect). [`identity`](Self::identity) anchors identity
 /// at the resolved root instead, so the write lands in the stream the conductor reads.
+#[derive(Clone)]
 struct StoreLocation {
     /// The `.rigger` store directory (`<root>/.rigger`) as the resolver found it, or `.rigger`
     /// relative to the working directory where a writer at the project root resolved it
@@ -2324,6 +2325,11 @@ fn result_refusal(
 /// substring, so it is one named constant.
 const STEP_BUSY_TOKEN: &str = "another `rigger run` is already running";
 
+/// The step lock's file under `rigger_dir`, a project's `.rigger` directory.
+fn step_lock(rigger_dir: &Path) -> PathBuf {
+    rigger_dir.join("step.lock")
+}
+
 /// Acquire the exclusive advisory lock that SERIALIZES `rigger run`s, returning it held as a
 /// [`HeldLock`] guard - released when it drops, explicitly, so a child forked meanwhile never
 /// keeps it held, and by the OS when the process dies, so a crashed run never wedges the next. A
@@ -2331,7 +2337,7 @@ const STEP_BUSY_TOKEN: &str = "another `rigger run` is already running";
 /// refuse fast and loudly ([`STEP_BUSY_TOKEN`]) rather than blocking, and the refusal stands until
 /// the operator re-runs it. See the call sites for why two at once corrupt the run.
 ///
-/// `rigger_dir` is the `.rigger` directory the lock file (`step.lock`) lives under, so a caller
+/// `rigger_dir` is the `.rigger` directory the lock file ([`step_lock`]) lives under, so a caller
 /// resolves it exactly as it resolves every other store file: the driver always runs against the
 /// CWD-relative [`RIGGER_DIR`] (it just ensured that directory exists), while a probe run from a
 /// nested worktree - [`refuse_derived_reset_if_live`]'s live-writer guard (spec 71, criterion 2) -
@@ -2340,7 +2346,7 @@ const STEP_BUSY_TOKEN: &str = "another `rigger run` is already running";
 /// misread "not this repo's `.rigger`" as "the lock is held" - the false refusal a nested-worktree
 /// caller must never produce.
 fn acquire_step_lock(rigger_dir: &Path) -> Result<HeldLock, Box<dyn std::error::Error>> {
-    let path = rigger_dir.join("step.lock");
+    let path = step_lock(rigger_dir);
     HeldLock::try_take(&path)?.ok_or_else(|| {
         format!(
             "{STEP_BUSY_TOKEN} in this repo (lock {}). Refusing to run concurrently: two \
@@ -3835,7 +3841,8 @@ fn ci_probe_from_check_runs(sha: &str, body: &str) -> watch::CiProbe {
 /// the open question. The open obligations ([`rigger::obligations::open`]) fold over the whole read
 /// at the poll's `now`, against the age bound [`workflow_defaults`] reads (none over an unreadable
 /// workflow), and so do the open questions about the run's spec
-/// ([`rigger::questions::open_about_run`]), against no bound.
+/// ([`rigger::questions::open_about_run`]), against no bound, and the pieces waiting for a
+/// question ([`rigger::questions::waiting`]).
 /// Its one take of the step lock reads the driver's record left in the lock and stats the
 /// relaunched driver's output file ([`relaunch::relaunched_driver_output`]) before it drops.
 fn watch_poll_over(
@@ -4056,6 +4063,7 @@ fn watch_poll_over(
         obligations: &obligations,
         obligation_age_bound,
         questions: &questions,
+        waiting: &rigger::questions::waiting(&read),
     };
     Ok(watch::detect(&inputs))
 }
@@ -7433,7 +7441,7 @@ mod tests {
                 name: "open question".to_string(),
                 response: "read what each choice leads to, then emit a `DecisionMade` whose \
                            `answer` gives its id as `question` and a choice or your own words as \
-                           `says`; it holds no work back"
+                           `says`; it holds a piece only where its line says so"
                     .to_string(),
             }
         );

@@ -134,7 +134,9 @@ impl RunCtx<'_> {
     /// attempt is charged with it, and every other author's spawn re-runs once told why
     /// ([`rerun_once_on_refusal`]); neither is rerun as infra. A store fault appending it reaches the spawn as its text alone, its
     /// [`infra_fault`] marker stripped: the agent and the driver read the store's words, and the
-    /// spawn's failure is handled as the driver's own error.
+    /// spawn's failure is handled as the driver's own error. The callback has no word for what a
+    /// claim on a question holds (spec 202): the one host that calls it reads what its agent printed
+    /// once that agent has ended, so it reads no reply, and the question's own line says it.
     pub(super) fn emit_agent(
         &self,
         type_: &str,
