@@ -29940,6 +29940,28 @@ fn spawn_env_answers_the_declared_variables_over_the_spawns_unit_sibling() {
     }
 }
 
+/// A reviewer's build cache is the directory its role token names inside its unit's review cache:
+/// two tokens one punctuation mark apart, or a step apart, name two. A dir with no unit sibling
+/// has none, and neither has an empty token, which would name the review cache itself.
+#[test]
+fn a_reviewers_cache_is_its_role_tokens_directory_in_the_units_review_cache() {
+    let unit = "/scratch/rigger-wt-unit-a";
+    for (dir, role, want) in [
+        (unit, "lens:a-b", Some("lens_3aa-b")),
+        (unit, "lens:a_b", Some("lens_3aa_5fb")),
+        (unit, "lens:a-b@2", Some("lens_3aa-b_402")),
+        (unit, "", None),
+        ("/scratch/rigger-review-stage-0", "lens:a-b", None),
+        ("", "lens:a-b", None),
+    ] {
+        assert_eq!(
+            build_env::reviewer_cache(dir, role),
+            want.map(|own| format!("/scratch/review-target-unit-a/{own}")),
+            "{role:?} at {dir:?}"
+        );
+    }
+}
+
 /// A driver that records each spawn's id beside the `SpawnOpts.env` it was handed, so a
 /// test can say WHICH spawn carried what.
 /// One recorded spawn: its id and the `SpawnOpts.env` it was handed.
