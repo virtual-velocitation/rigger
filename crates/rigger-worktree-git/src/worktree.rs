@@ -1445,15 +1445,22 @@ impl Worktree {
         )
         .is_ok()
         {
-            let unmerged = run_git(&self.repo, &["ls-files", "--unmerged"])
-                .map(|u| !u.trim().is_empty())
-                .unwrap_or(false);
-            if unmerged {
+            // Read from the unmerged paths alone, not `pick_in_conflict`: a leftover whose
+            // conflict `rerere` staged by itself is skipped here, and the fresh sequence
+            // below picks its commit again. One a skip stops on is refused below, as no
+            // empty pick.
+            let conflict = || {
+                if unmerged_paths(&self.repo).map_or(true, |paths| paths.is_empty()) {
+                    return None;
+                }
                 let detail = run_git(&self.repo, &["diff", "--diff-filter=U"]).unwrap_or_default();
                 let _ = run_git(&self.repo, &["cherry-pick", "--abort"]);
-                return Ok(CherryPickOutcome::Conflict(format!(
+                Some(CherryPickOutcome::Conflict(format!(
                     "a leftover cherry-pick from an earlier, crashed attempt conflicted: {detail}"
-                )));
+                )))
+            };
+            if let Some(conflict) = conflict() {
+                return Ok(conflict);
             }
             // BOUNDED LOOP, NOT A SINGLE SHOT (arch-u88c4-r7-classification-skip-is-
             // single-shot-not-a-loop / sdet-u88c4-r7-classification-skip-confirmed-
@@ -1482,17 +1489,8 @@ impl Worktree {
                 match run_git(&self.repo, &["cherry-pick", "--skip"]) {
                     Ok(_) => break, // the leftover sequence is now fully resolved
                     Err(out) => {
-                        let unmerged_now = run_git(&self.repo, &["ls-files", "--unmerged"])
-                            .map(|u| !u.trim().is_empty())
-                            .unwrap_or(false);
-                        if unmerged_now {
-                            let detail = run_git(&self.repo, &["diff", "--diff-filter=U"])
-                                .unwrap_or_default();
-                            let _ = run_git(&self.repo, &["cherry-pick", "--abort"]);
-                            return Ok(CherryPickOutcome::Conflict(format!(
-                                "a leftover cherry-pick from an earlier, crashed attempt \
-                                 conflicted: {detail}"
-                            )));
+                        if let Some(conflict) = conflict() {
+                            return Ok(conflict);
                         }
                         if !pick_is_empty(&self.repo).unwrap_or(false) {
                             return Err(StepError::Refused(format!(
