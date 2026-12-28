@@ -1254,7 +1254,8 @@ mod tests {
 
     /// The latest `DagRecorded` says which units plan, as the run's own fold and the read of the
     /// record both answer: one that names none, as an older binary's, says that none does, and a DAG
-    /// that plans nothing records only its units. It says what each unit needs landed first too.
+    /// that plans nothing records only its units. It says what each unit needs landed first and which
+    /// gates wait for the run's end too.
     #[test]
     fn the_latest_dag_record_names_the_units_that_plan() {
         let record = |units: &[&str], planning: &[&str]| {
@@ -1274,10 +1275,11 @@ mod tests {
             (&[bare, wire], &["plan"]),
         ];
         let needing = r#"{"units":["u1","u2"],"needs":{"u2":["u1"]}}"#;
-        assert_eq!(
-            serde_json::to_string(&serde_json::from_str::<DagRecorded>(needing).unwrap()).unwrap(),
-            needing
-        );
+        let deferring = r#"{"units":["u1"],"deferred":["late"]}"#;
+        for body in [needing, deferring] {
+            let read = serde_json::from_str::<DagRecorded>(body).unwrap();
+            assert_eq!(serde_json::to_string(&read).unwrap(), body);
+        }
         let needs = project(&[ev(TYPE_DAG_RECORDED, needing)]).unwrap().needs;
         assert_eq!(
             needs,
@@ -1962,6 +1964,127 @@ mod tests {
                 .is_none(),
             "a run halted on a coverage gap (SpecDefect) surfaces no release-ready signal"
         );
+    }
+
+    /// A RUN IS NOT OFFERED WHILE A GATE IT DEFERS HAS NOT PASSED (spec 206): with its one unit
+    /// landed, the hand-over waits for the pass of every gate the latest `DagRecorded` defers. Only
+    /// the deferred gate's own verdict is that pass, whether it was run once or again; `done` never
+    /// waits for it.
+    #[test]
+    fn release_ready_waits_for_the_pass_of_every_deferred_gate() {
+        let dag = |deferred: &[&str]| {
+            let body = serde_json::json!({"units": ["u1"], "deferred": deferred});
+            ev_value(TYPE_DAG_RECORDED, body)
+        };
+        let verdict = |key: &str, body: serde_json::Value| {
+            ev_value(crate::contextgraph::TYPE_GATE_VERDICT, body)
+                .with_meta("replay_key", key)
+        };
+        let ran = |key: &str, gate: &str, pass: bool| {
+            verdict(key, serde_json::json!({"gate": gate, "pass": pass}))
+        };
+        let late = "deferred/gate:late";
+        let again = "deferred/gate:late~reverify1";
+        let passed = ran(late, "late", true);
+        let settled = serde_json::json!({"gate": "", "pass": true, "skipped": true});
+        let unkeyed = ev_value(
+            crate::contextgraph::TYPE_GATE_VERDICT,
+            serde_json::json!({"gate": "late", "pass": true}),
+        );
+        // (the case, the records beside the landed unit, whether the run is offered)
+        let rows = [
+            (
+                "a record that names none, an older run's",
+                vec![ev(TYPE_DAG_RECORDED, r#"{"units":["u1"]}"#)],
+                true,
+            ),
+            ("not run", vec![dag(&["late"])], false),
+            ("passed", vec![dag(&["late"]), passed.clone()], true),
+            (
+                "one of two passed",
+                vec![dag(&["late", "scan"]), passed.clone()],
+                false,
+            ),
+            (
+                "both passed",
+                vec![
+                    dag(&["late", "scan"]),
+                    passed.clone(),
+                    ran("deferred/gate:scan", "scan", true),
+                ],
+                true,
+            ),
+            ("red", vec![dag(&["late"]), ran(late, "late", false)], false),
+            (
+                "passed when it ran again",
+                vec![dag(&["late"]), ran(again, "late", true)],
+                true,
+            ),
+            (
+                "passed, then red when it ran again",
+                vec![dag(&["late"]), passed.clone(), ran(again, "late", false)],
+                false,
+            ),
+            (
+                "a pass of that gate for a unit",
+                vec![dag(&["late"]), ran("u1/gate:late#0", "late", true)],
+                false,
+            ),
+            (
+                "a pass of that gate for a unit named deferred",
+                vec![
+                    dag(&["late"]),
+                    ran("deferred/gate:late#0", "late", true),
+                    ran("deferred/gate:late~reverify1#0", "late", true),
+                ],
+                false,
+            ),
+            (
+                "a pass an agent asked for",
+                vec![dag(&["late"]), ran("u1/gate-verb:late@abc#0", "late", true)],
+                false,
+            ),
+            (
+                "a settle record",
+                vec![dag(&["late"]), verdict("deferred/gates-settled:0", settled)],
+                false,
+            ),
+            (
+                "a verdict with no key",
+                vec![dag(&["late"]), unkeyed],
+                false,
+            ),
+            (
+                "a verdict of another shape",
+                vec![dag(&["late"]), verdict(late, serde_json::json!("pass"))],
+                false,
+            ),
+            (
+                "a later record drops the gate",
+                vec![dag(&["late"]), dag(&[])],
+                true,
+            ),
+            (
+                "a later record defers one more",
+                vec![dag(&["late"]), passed.clone(), dag(&["late", "scan"])],
+                false,
+            ),
+            (
+                "a pass recorded before the record that names its gate",
+                vec![passed, dag(&["late"])],
+                true,
+            ),
+        ];
+        for (case, records, offered) in rows {
+            let landed = vec![
+                ev(TYPE_UNIT_STARTED, r#"{"id":"u1"}"#),
+                ev(TYPE_UNIT_INTEGRATED, r#"{"id":"u1","commit":"abc"}"#),
+            ];
+            let run = project(&[landed, records].concat()).unwrap();
+            assert!(run.done(), "{case}: done");
+            let ready = run.release_ready("rigger-run", "origin/main", || None);
+            assert_eq!(ready.is_some(), offered, "{case}: offered");
+        }
     }
 
     /// THE HAND-OVER SAYS WHAT IS STILL OPEN ABOUT THE SPEC (spec 201): the lines after the PR

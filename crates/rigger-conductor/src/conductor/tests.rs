@@ -4791,6 +4791,69 @@ fn harvest_records_the_dag_it_holds_each_time_the_set_changes() {
     );
 }
 
+/// THE DAG IS RECORDED WITH THE GATES IT DEFERS TO THE RUN'S END (spec 206): each gate of a deferred
+/// kind any stage names, once, and recorded again when that changes and only then; a DAG that defers
+/// none records none.
+#[test]
+fn harvest_records_the_gates_the_dag_defers_each_time_they_change() {
+    let criteria = [
+        "criterion A: the alpha module",
+        "criterion B: the beta module",
+    ];
+    let st = Store::open(":memory:").unwrap();
+    let both = json!(["late", "scan"]);
+    // (the deferred ones of the gates `late` and `scan`, what each record so far says is deferred)
+    let steps = [
+        (&["late", "scan"][..], vec![both.clone()]),
+        (&["late", "scan"], vec![both.clone()]),
+        (&["scan"], vec![both.clone(), json!(["scan"])]),
+        (&[], vec![both, json!(["scan"]), Value::Null]),
+    ];
+    for (n, (deferred, want)) in steps.into_iter().enumerate() {
+        let mut cfg = supersede_cfg();
+        for id in ["late", "scan"] {
+            let kind = if deferred.contains(&id) {
+                "deferred"
+            } else {
+                "core"
+            };
+            let gate = config::Gate {
+                kind: kind.into(),
+                ..gate_def("true")
+            };
+            cfg.workflow.gates.insert(id.into(), gate);
+        }
+        let driver = Stub::new();
+        let deps = stub_deps(&st, &driver, criteria.map(str::to_string).to_vec());
+        let mut stages = seed_refine_dag(&deps.criteria);
+        for (id, gate) in [
+            (baseline_id(1, criteria[0]), "late"),
+            (baseline_id(2, criteria[1]), "late"),
+            (baseline_id(2, criteria[1]), "scan"),
+        ] {
+            stages.get_mut(&id).unwrap().gates.push(gate.into());
+        }
+        RunCtx::for_test(&cfg, &deps)
+            .harvest_proposed(
+                &mut stages,
+                &mut HashSet::new(),
+                &mut HashSet::new(),
+                &mut HashSet::new(),
+            )
+            .unwrap();
+        let log = st.read_stream(STREAM, 0, Direction::Forward).unwrap();
+        assert_eq!(deferred_in_each_record(&log), want, "step {n}");
+    }
+}
+
+/// What each DAG record in `events` says the run defers to its end, null where it says nothing.
+fn deferred_in_each_record(events: &[Event]) -> Vec<Value> {
+    (events.iter())
+        .filter(|e| e.type_ == ledger::TYPE_DAG_RECORDED)
+        .map(|e| serde_json::from_slice::<Value>(&e.data).unwrap()["deferred"].clone())
+        .collect()
+}
+
 /// THE DAG IS RECORDED WITH WHAT EACH UNIT NEEDS LANDED FIRST (spec 202), for each that needs any: a
 /// need that names the fan-out template, which no unit is, as each unit that serves a criterion now,
 /// a planner's refinement in the place of the baseline it supersedes, and any other as it is.
@@ -46485,6 +46548,18 @@ fn a_deferred_gate_runs_once_at_the_phase_boundary_not_inline() {
         rs.done(),
         "a passing deferred gate must leave the run reported done"
     );
+}
+
+/// A run with no spec and no planner says before its unit starts which gate it defers to its end, and
+/// its state offers the run once that gate has passed (spec 206).
+#[test]
+fn a_run_records_the_gate_it_defers_before_its_unit_starts() {
+    let (rs, events) = deferred_gate_run("true", &RecordingRunner::new(&[]), "");
+    assert_eq!(deferred_in_each_record(&events), [json!(["deferred"])]);
+    let first = |type_: &str| events.iter().position(|e| e.type_ == type_).unwrap();
+    assert!(first(ledger::TYPE_DAG_RECORDED) < first(ledger::TYPE_UNIT_STARTED));
+    let ready = rs.release_ready("rigger-run", "origin/main", || None);
+    assert_eq!(ready.map(|ready| ready.integrated_units), Some(1));
 }
 
 /// The deferred gate runs in the run's checkout: the one run of the `deferred` gate is

@@ -47,8 +47,7 @@ use common::cli::run_recording;
 use common::cli::run_rigger;
 use common::cli::temp_store_project;
 use common::cli::write_workflow_fixture;
-use common::cli::WorkflowFixture;
-use common::cli::ISOLATED_WORKER;
+use common::cli::{CACHE_GUARD, DEFERRED_GATE_RAN, DEFERRED_GATE_WORKFLOW};
 use common::fixtures::build_declaring;
 use common::fixtures::contended;
 use common::fixtures::count_of_type;
@@ -63,9 +62,6 @@ use rigger::gate::{Autonomy, BuildEnv, ExecRunner, Gate, Kind, ProbeFault, Runne
 
 /// The shared gate build cache's entry name under the default scratch root.
 const SHARED_CACHE: &str = "cargo-target";
-
-/// The shared cache's guard lock file's entry name under the default scratch root.
-const CACHE_GUARD: &str = "cargo-target.lock";
 
 /// `entry`'s resolved path under the default scratch root of a `temp_project()` with no
 /// `defaults.workdir` override (spec 89, criterion 2 - the default scratch root itself no
@@ -624,27 +620,6 @@ fn a_gate_whose_guard_parent_cannot_be_created_faults_runs_nothing_and_writes_no
         "a faulted probe must never run the gate command nor write into the shared cache"
     );
 }
-
-/// A one-unit git workflow whose stage carries an inline core gate and a deferred gate. The
-/// deferred gate runs in the run's checkout, its item's tree, and touches [`DEFERRED_GATE_RAN`]
-/// there, so a test can tell whether it ran.
-const DEFERRED_GATE_WORKFLOW: WorkflowFixture = WorkflowFixture {
-    worker: ISOLATED_WORKER,
-    body: r#"defaults:
-  grounder: nop
-gates:
-  ok: { run: "true", kind: core }
-  late: { run: "touch late-ran", kind: deferred }
-stages:
-  solo:
-    agent: worker
-    gates: [ok, late]
-    on_pass: merge
-"#,
-};
-
-/// The file [`DEFERRED_GATE_WORKFLOW`]'s deferred gate touches in the run's checkout.
-const DEFERRED_GATE_RAN: &str = "late-ran";
 
 /// Spec 121 criterion 19, THE FAILED GUARD PROBE HALTS THE RUN, through the operator's own
 /// surface: given a one-unit run whose shared build cache's guard is a directory, when the
