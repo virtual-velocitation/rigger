@@ -4801,16 +4801,18 @@ fn changed_between(
 /// `base` held the commit the judged work was made on: `start` where the run's own change is judged,
 /// else the fork. That commit may be the landing itself, of runs squashed as one. Where `base` never
 /// held `start` as it was (squashed with the later run that undid some of it, or altered on its way
-/// in), the date alone bounds the walk; and an item left with no change from the fork, which is on
-/// every base, did not land.
+/// in), the date alone bounds the walk, so a run that only takes back what a run never landed had
+/// changed reads as landed where the rest of its item has; and an item left with no change from the
+/// fork, which is on every base, did not land.
 ///
 /// A merge is made only at a commit by which `base` had changed every path the work still lacked:
 /// each path of it at first, then each the last merge left changed, since a path `base` has not
-/// touched since merges as it did. Any read git cannot answer is an error in git's words. Three
+/// touched since merges as it did. Any read git cannot answer is an error in git's words. Four
 /// squash landings are not seen once made: one that also changed, on its way in, the item's own
 /// lines or a file the item added (a fix made on the pull request alone); one of a run that undid
-/// landed work and added more, where git's merge kept the work undone; and one of an item that took
-/// `base` in during the run, where `base` changed a file that merge brought before it landed.
+/// landed work and added more, where git's merge kept the work undone; one of an item that took
+/// `base` in during the run, where `base` changed a file that merge brought before it landed; and
+/// one of several runs, once `base` by a change of its own came to hold what the last began with.
 pub fn landed_since(dir: &str, start: &str, tip: &str, base: &str) -> Result<bool, Error> {
     use std::collections::HashSet;
     if in_history(dir, tip, base)? {
