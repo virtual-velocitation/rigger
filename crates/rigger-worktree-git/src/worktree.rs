@@ -4810,7 +4810,7 @@ fn changed_between(
 /// squash landings are not seen once made: one that also changed, on its way in, the item's own
 /// lines or a file the item added (a fix made on the pull request alone); one of a run that undid
 /// landed work and added more, where git's merge kept the work undone; and one of an item that took
-/// `base` in during the run, once `base` changed a file that merge brought.
+/// `base` in during the run, where `base` changed a file that merge brought before it landed.
 pub fn landed_since(dir: &str, start: &str, tip: &str, base: &str) -> Result<bool, Error> {
     use std::collections::HashSet;
     if in_history(dir, tip, base)? {
@@ -4821,22 +4821,22 @@ pub fn landed_since(dir: &str, start: &str, tip: &str, base: &str) -> Result<boo
     };
     let fork = merge_base(tip)?;
     let item = changed_between(dir, &fork, tip)?;
-    let run = if on_the_base(dir, start, &fork)? {
-        if item.is_empty() {
+    // What the fork lacks of the item as it was at `start`, and the paths its run changed since.
+    let (unheld, run) = match merged_over(dir, &[], start, &fork)? {
+        None if item.is_empty() => {
             // The fork holds all the item does: work it took back from `base`, if it ever had any.
             return Ok(!changed_between(dir, &merge_base(start)?, tip)?.is_empty());
         }
-        Default::default()
-    } else {
-        changed_between(dir, start, tip)?
+        None => Default::default(),
+        Some(unheld) => (unheld, changed_between(dir, start, tip)?),
     };
     let over_start = format!("--merge-base={start}");
-    // The commit the judged work was made on, its paths, and the merges a base holding it takes
-    // unchanged.
-    let (from, work, merges): (_, _, &[(&[&str], &str)]) = if run.is_empty() {
-        (&*fork, &item, &[(&[], tip)])
+    // The commit the judged work was made on, what the fork lacks of it, the paths of that work, and
+    // the merges a base holding it takes unchanged.
+    let (from, unheld, work, merges): (_, _, _, &[(&[&str], &str)]) = if run.is_empty() {
+        (&*fork, HashSet::new(), &item, &[(&[], tip)])
     } else {
-        (start, &run, &[(&[], tip), (&[&over_start], tip)])
+        (start, unheld, &run, &[(&[], tip), (&[&over_start], tip)])
     };
     let lacks = |commit: &str, merges: &[(&[&str], &str)]| {
         for (over, tip) in merges {
@@ -4866,8 +4866,7 @@ pub fn landed_since(dir: &str, start: &str, tip: &str, base: &str) -> Result<boo
         }
         Ok::<_, Error>(None)
     };
-    let begun = changed_between(dir, &fork, from)?;
-    let held = first(&commits, &fork, begun, &[(&[], from)])?;
+    let held = first(&commits, &fork, unheld, &[(&[], from)])?;
     if held.is_none() && item.is_empty() {
         return Ok(false);
     }
