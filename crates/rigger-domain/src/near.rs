@@ -2612,8 +2612,8 @@ mod tests {
 
     /// The records about each of `ids`: `dec <id>` governs it, `find <id>` is about that
     /// decision, and `old <id>` is the decision `dec <id>` replaced; a decision governing each
-    /// alias, `the-doc` for `docs/d.md` and `the-file` for `src/a.rs`; and a lesson two findings
-    /// are about.
+    /// alias, `the-doc` for `docs/d.md` and `the-file` for `src/a.rs`; a lesson two findings
+    /// are about; and `lone` and `f-lone`, a decision and a finding with no edge.
     fn records_of(ids: &BTreeSet<String>) -> Indexed {
         let mut rows = Graph::default();
         let mut hold = |id: &str, kind: &str, rel: &str, to: &str| {
@@ -2636,6 +2636,8 @@ mod tests {
         hold("lesson", KIND_LESSON, "", "");
         hold("f-1", KIND_FINDING, REL_ABOUT, "lesson");
         hold("f-2", KIND_FINDING, REL_ABOUT, "lesson");
+        hold("lone", KIND_DECISION, "", "");
+        hold("f-lone", KIND_FINDING, "", "");
         let aliases = [("the-doc", "docs/d.md"), ("the-file", "src/a.rs")]
             .map(|(alias, id)| (alias.to_string(), id.to_string()));
         Indexed::new(rows, aliases.into())
@@ -2658,7 +2660,7 @@ mod tests {
 
     /// THE RECORDS AROUND A RUN ARE THOSE TWO HOPS REACH: GIVEN a decision governing every id the
     /// code half holds, each replacing another and with a finding about it, WHEN the records
-    /// around each id, each pair of them, each alias and a record are read, THEN they are the
+    /// around each id, each pair of them, each alias and records with and without edges are read, THEN they are the
     /// decisions, the findings and the replacements the walk two hops over the whole graph
     /// answers: over the settled half, over a view that settles none, and over one whose half is
     /// held, for a worktree that matches, differs or cannot be compared.
@@ -2670,7 +2672,15 @@ mod tests {
             let mut seeds: Vec<Vec<String>> = ids.iter().map(|id| vec![id.clone()]).collect();
             let every: Vec<String> = ids.iter().cloned().collect();
             seeds.extend(every.windows(2).map(<[String]>::to_vec));
-            for id in ["the-doc", "the-file", "dec src/a.rs", "old src/a.rs", "f-1"] {
+            for id in [
+                "the-doc",
+                "the-file",
+                "dec src/a.rs",
+                "old src/a.rs",
+                "f-1",
+                "lone",
+                "f-lone",
+            ] {
                 seeds.push(vec![id.to_string()]);
             }
             seeds.push(Vec::new());
