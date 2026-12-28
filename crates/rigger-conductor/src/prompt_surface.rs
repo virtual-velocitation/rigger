@@ -173,9 +173,9 @@ pub const REVIEWER_DISCIPLINE: &str = " Never write to this unit's own worktree 
      being judged, not yours to edit. Leave the unit's worktree exactly as you found it.";
 
 /// FRAMING: the build cache a reviewer's reproduction builds into, printed only when the
-/// reviewer's spawn carries the unit's review cache.
+/// reviewer's spawn carries a review cache of its own.
 pub const REVIEWER_BUILD_CACHE: &str = " A reproduction builds into the build cache your spawn \
-     carries: the unit's review cache, never the cache the unit's gates use.";
+     carries: your own review cache, never the cache the unit's gates use.";
 
 /// CONTRACT: how a lens or the adversary records a finding, the `rigger_emit` call, the
 /// `ReviewFinding` JSON shape and the `by` attribution, `{actor}` holding the reviewer's role.
