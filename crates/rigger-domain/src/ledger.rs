@@ -586,8 +586,8 @@ impl AttentionEntry {
 /// over the run state, the run's branch/base config and the open questions about its spec - NO new
 /// event and no auto-merge, so a resume-by-replay of the same log re-reaches the identical summary
 /// and the loop stops at "ready to open a PR" (the human owns release). Built only by
-/// [`RunState::release_ready`], which returns
-/// `None` for any run that is not [`RunState::done`], so an unfinished run surfaces nothing.
+/// [`RunState::release_ready`], which returns `None` for any run that is not [`RunState::done`] or
+/// has a deferred gate still to pass, so an unfinished run surfaces nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ReleaseReady {
     /// The run branch the approved units were integrated onto - the PR's head.
@@ -1158,8 +1158,8 @@ impl RunState {
     /// run has not FULLY finished the job - so an unfinished run (a unit still un-integrated, an
     /// owed unit not yet started, an empty run, a deferred phase-boundary gate that failed or has
     /// not run, or a run halted on an uncovered criterion) surfaces NO release-ready signal. On a
-    /// fully-done run it names `run_branch` and the release-target `base` (the resolved base ref with a leading `origin/` remote
-    /// prefix stripped), and derives the two-command unique-head PR handoff (spec 82,
+    /// fully-done run it names `run_branch` and the release-target `base` (the resolved base ref
+    /// with a leading `origin/` remote prefix stripped), and derives the two-command unique-head PR handoff (spec 82,
     /// criterion 1, operator decision 2026-09-03): `git push origin <run_branch>:<head>` then
     /// `gh pr create --base <base> --head <head>`, where `<head>` is a per-run-UNIQUE remote
     /// branch (`pr/<spec-stem>-<run-short-id>`, from [`pr_head_branch`]) - NEVER `run_branch`

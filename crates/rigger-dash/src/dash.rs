@@ -1015,7 +1015,7 @@ pub struct StateView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub events: Option<Vec<EventView>>,
     /// The ready-to-release handoff (spec 38, criterion 3): present ONLY when the run is done
-    /// (every unit integrated, no failed deferred gate), naming the run branch, the
+    /// (every unit integrated, every deferred gate passed), naming the run branch, the
     /// release-target base, the integrated-unit count, the PR command, and the open questions about
     /// the run's spec - so the dash and `rigger status` surface the SAME handoff from the SAME
     /// authority ([`ledger::RunState::release_ready`]). Absent (`None`) for a run that is not done, so an
