@@ -18037,7 +18037,8 @@ fn run_refuses_a_base_lacking_every_spec_path_and_proceeds_when_present() {
 /// Spec 209: the base check reads every file the spec names anywhere in its text, not only in its
 /// criteria. Over a base holding `src/lib.rs` and `README.md`, a spec naming one of them anywhere
 /// launches, warning of the absent paths; one naming only absent paths is refused. A bare file name
-/// the base lacks is never counted as absent.
+/// or a link target relative to the spec that the base lacks is never counted as absent, and a URL
+/// names no file.
 #[test]
 fn run_reads_the_files_a_spec_names_anywhere_in_its_text() {
     let warned = |n: usize, first: &str| {
@@ -18055,7 +18056,7 @@ fn run_reads_the_files_a_spec_names_anywhere_in_its_text() {
     };
     // (the criterion, the text of another section, what `rigger run` does)
     type Row = (&'static str, &'static str, Result<Vec<String>, String>);
-    let rows: [Row; 12] = [
+    let rows: [Row; 16] = [
         (
             "adds src/new.rs",
             "Read `src/lib.rs`.",
@@ -18100,6 +18101,26 @@ fn run_reads_the_files_a_spec_names_anywhere_in_its_text() {
             "adds src/new.rs",
             "Change [the lib](../src/lib.rs).",
             warned(1, "src/new.rs"),
+        ),
+        (
+            "adds src/new.rs",
+            "Read `src/gone.rs`/`src/lib.rs`.",
+            warned(2, "src/gone.rs"),
+        ),
+        (
+            "adds src/new.rs",
+            "See https://example.com/?f=src/lib.rs here.",
+            refused(1, "src/new.rs"),
+        ),
+        (
+            "adds src/new.rs",
+            "Read [the notes](../docs/gone.md).",
+            refused(1, "src/new.rs"),
+        ),
+        (
+            "adds a thing",
+            "Read [the notes](../docs/gone.md).",
+            Ok(Vec::new()),
         ),
         (
             "adds a thing",
