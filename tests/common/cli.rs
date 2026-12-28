@@ -1282,6 +1282,25 @@ pub fn append_run_events<B: AsRef<str>>(store: &dyn EventStore, events: &[(&str,
     }
 }
 
+/// Rewrite every event on `root`'s run stream that `condition` (an SQL predicate over the
+/// `events` row) selects with `set` (an SQL assignment), around the store's own write guards - a
+/// log state no seeding helper appends. Returns how many rows it rewrote.
+pub fn rewrite_run_stream(root: &Path, set: &str, condition: &str) -> usize {
+    let conn = rigger_db(root, "events.db");
+    conn.execute(
+        &format!("UPDATE events SET {set} WHERE stream = ?1 AND ({condition})"),
+        [scoped_run_stream(root)],
+    )
+    .unwrap()
+}
+
+/// Make every event on `root`'s run stream that `condition` (an SQL predicate over the `events`
+/// row) selects undecodable: its `meta` becomes a blob no read can turn back into an event, so any
+/// command that materializes one fails. Returns how many it poisoned.
+pub fn poison(root: &Path, condition: &str) -> usize {
+    rewrite_run_stream(root, "meta = X'ff'", condition)
+}
+
 /// Seed one released hold into `root`'s namespaced run stream, raised `held_ago` seconds ago and
 /// released `released_ago` seconds ago, dated by `valid_from` as a run's hold intervals read it.
 pub fn seed_released_hold(root: &Path, held_ago: u64, released_ago: u64) {

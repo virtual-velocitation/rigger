@@ -26,7 +26,9 @@ use std::io::Cursor;
 use std::path::Path;
 use std::process::Stdio;
 
-use common::cli::{rigger_db, rigger_file, run_rigger, run_stream_identity, temp_store_project};
+use common::cli::{
+    poison, rewrite_run_stream, rigger_file, run_rigger, run_stream_identity, temp_store_project,
+};
 use common::fixtures::{
     ev, generation_ingested, numbered_decision, numbered_decision_line, run_started,
     seed_one_shot_fixture, seed_one_shot_progress, stand_in_launches, types_of, CountedRead,
@@ -257,25 +259,6 @@ fn every_mcp_peers_and_progress_call_reads_the_run_afresh_from_its_boundary() {
         [Some("run-c"), Some("run-c")],
         "the report is stamped with the run the boundary read names, on that run's stream"
     );
-}
-
-/// Rewrite every event on `root`'s run stream that `condition` (an SQL predicate over the
-/// `events` row) selects with `set` (an SQL assignment), around the store's own write guards - a
-/// log state no seeding helper appends. Returns how many rows it rewrote.
-fn rewrite_run_stream(root: &Path, set: &str, condition: &str) -> usize {
-    let conn = rigger_db(root, "events.db");
-    conn.execute(
-        &format!("UPDATE events SET {set} WHERE stream = ?1 AND ({condition})"),
-        [common::cli::scoped_run_stream(root)],
-    )
-    .unwrap()
-}
-
-/// Make every event on `root`'s run stream that `condition` (an SQL predicate over the `events`
-/// row) selects undecodable: its `meta` becomes a blob no read can turn back into an event, so any
-/// command that materializes one fails. Returns how many it poisoned.
-fn poison(root: &Path, condition: &str) -> usize {
-    rewrite_run_stream(root, "meta = X'ff'", condition)
 }
 
 /// `rigger <args>` in `root`, which must succeed; its stdout.
