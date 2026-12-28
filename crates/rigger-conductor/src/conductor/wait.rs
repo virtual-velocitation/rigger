@@ -363,8 +363,8 @@ impl RunCtx<'_> {
     }
 
     /// Whether a question holds the piece `unit` now: a claim on it that holds
-    /// ([`questions::holding`]), read from the run as it stands. A step reads the stream only as
-    /// the run and its carried-over knowledge (spec 101), which holds every question and claim.
+    /// ([`questions::holding`]), read from the run as it stands with the carried-over knowledge
+    /// (spec 101), which holds every question and claim an earlier run recorded.
     pub(super) fn held(&self, unit: &str) -> Result<bool, Error> {
         let log = crate::run::read::read_run(self.deps.store, STREAM).map_err(infra_fault)?;
         Ok(!questions::holding(&questions::asked(&log), unit).is_empty())

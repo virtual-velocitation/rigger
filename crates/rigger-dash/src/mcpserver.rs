@@ -435,9 +435,8 @@ impl<'a> Server<'a> {
         )
     }
 
-    /// The current run a tool folds and its id, read fresh from its boundary with the
-    /// carried-over knowledge by type ([`crate::run::read::read_current_run`], spec 101) - never
-    /// the whole log.
+    /// The current run a tool folds and its id, read fresh from its boundary
+    /// ([`crate::run::read::read_current_run`], specs 101 and 190) - never the whole log.
     fn read_current_run(&self) -> Result<(Vec<Event>, String), ToolError> {
         crate::run::read::read_current_run(self.store, &self.stream)
             .map_err(|e| ToolError::new(INTERNAL_ERROR, e.to_string()))
