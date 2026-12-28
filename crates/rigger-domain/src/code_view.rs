@@ -9,6 +9,7 @@ use crate::contextgraph::{Edge, Node};
 use crate::resolve::ProofCall;
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -280,12 +281,52 @@ pub trait SettledHalf: Sync {
     fn node(&self, id: &str) -> Option<Node>;
     /// The edges from `id`, in edge order.
     fn out(&self, id: &str) -> Vec<Edge>;
+    /// The edges from `id` to an id of `within`, in edge order: read at those ends
+    /// ([`places_to`]), so the rest of `id`'s edges are never handed out.
+    fn out_within(&self, id: &str, within: &BTreeSet<String>) -> Vec<Edge>;
     /// The edges into `id`, in edge order.
     fn incoming(&self, id: &str) -> Vec<Edge>;
     /// The named code entities of the file `file`.
     fn members(&self, file: &str) -> Vec<Node>;
     /// The nodes `leaf` binds.
     fn leaf_nodes(&self, leaf: &str) -> Vec<Node>;
+}
+
+/// The first place of `rows` whose `key` is not less than `want`, the keys ascending; the end of
+/// `rows` when every key is less.
+pub fn lower_bound<'s>(rows: Range<usize>, want: &str, key: impl Fn(usize) -> &'s str) -> usize {
+    let (mut lo, mut hi) = (rows.start, rows.end);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if key(mid) < want {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+/// The places of `run`, one id's edges ordered by the end `to` gives, that lead to an id of
+/// `within`, in order: the run is walked when it is the shorter of the two, else searched for
+/// each id, so a long run costs its reader what it asks for and not what the run holds.
+pub fn places_to<'s>(
+    run: Range<usize>,
+    within: &BTreeSet<String>,
+    to: impl Fn(usize) -> &'s str,
+) -> Vec<usize> {
+    if run.len() <= within.len() {
+        return run.filter(|&at| within.contains(to(at))).collect();
+    }
+    let (mut at, mut found) = (run.start, Vec::new());
+    for id in within {
+        at = lower_bound(at..run.end, id, &to);
+        while at < run.end && to(at) == id {
+            found.push(at);
+            at += 1;
+        }
+    }
+    found
 }
 
 /// Where a tree is read from: a git repository, or a directory with no git.

@@ -1052,6 +1052,20 @@ impl Neighbors for Near<'_> {
             None => Ok(self.state().out(id)),
         }
     }
+    /// Read at the ends asked for from the half the view settles whole, else kept from every
+    /// edge of `id`.
+    fn out_within(&self, id: &str, within: &BTreeSet<String>) -> Result<Vec<Edge>, Error> {
+        if let Some(whole) = self.whole.get() {
+            return whole.out_within(id, within);
+        }
+        let mut state = self.state();
+        if let Some(half) = state.half {
+            return Ok(half.out_within(id, within));
+        }
+        let mut out = state.out(id);
+        out.retain(|e| within.contains(&e.to));
+        Ok(out)
+    }
     fn incoming(&self, id: &str) -> Result<Vec<Edge>, Error> {
         match self.whole.get() {
             Some(whole) => whole.incoming(id),
@@ -1470,6 +1484,9 @@ mod tests {
         }
         fn out(&self, id: &str) -> Vec<Edge> {
             self.rows(self.offered().out(id).unwrap())
+        }
+        fn out_within(&self, id: &str, within: &BTreeSet<String>) -> Vec<Edge> {
+            self.rows(self.offered().out_within(id, within).unwrap())
         }
         fn incoming(&self, id: &str) -> Vec<Edge> {
             self.rows(self.offered().incoming(id).unwrap())

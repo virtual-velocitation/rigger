@@ -18,7 +18,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use crate::code_facts::{Recorded, Tip};
 use crate::code_graph::{CodeGraph, DOC_ATTR};
 use crate::code_view::{
-    CodeView, Compared, Extract, Groupings, Head, SourceLines, Tests, ViewFilter, SETTLED_FILTER,
+    places_to, CodeView, Compared, Extract, Groupings, Head, SourceLines, Tests, ViewFilter,
+    SETTLED_FILTER,
 };
 use crate::community::DEFAULT_RESOLUTION;
 use crate::contextgraph::query::{
@@ -28,9 +29,9 @@ use crate::contextgraph::query::{
 use crate::contextgraph::{
     entity_site, holds_attachment, is_call_target, CallEdge, CallGraph, CallNode, Candidate,
     ContextGraph, Direction, Edge, EntitySite, Error, Graph, Located, Neighbors, Node, Referrer,
-    Rows, KIND_ARTIFACT, KIND_CODE_ENTITY, KIND_COMMUNITY, KIND_CONCEPT, KIND_FILE, REL_CALLS,
-    REL_GOVERNS, REL_IN_COMMUNITY, REL_REALIZES, REL_REFERENCES, TIER_AMBIGUOUS, TIER_EXTRACTED,
-    TIER_INFERRED,
+    Rows, KIND_ARTIFACT, KIND_CODE_ENTITY, KIND_COMMUNITY, KIND_CONCEPT, KIND_DECISION, KIND_FILE,
+    KIND_FINDING, REL_CALLS, REL_GOVERNS, REL_IN_COMMUNITY, REL_REALIZES, REL_REFERENCES,
+    REL_SUPERSEDES, TIER_AMBIGUOUS, TIER_EXTRACTED, TIER_INFERRED,
 };
 use crate::groupings::computed_at;
 use crate::resolve::{ProofCall, INTENT_KINDS};
@@ -332,6 +333,12 @@ impl Indexed {
         self.nodes.binary_search_by(|n| n.id.as_str().cmp(id)).ok()
     }
 
+    /// The places of the edges from `id`.
+    fn run_from(&self, id: &str) -> std::ops::Range<usize> {
+        let start = self.edges.partition_point(|e| e.from.as_str() < id);
+        start..start + self.edges[start..].partition_point(|e| e.from == id)
+    }
+
     /// Whether this graph holds a node `id`.
     pub(crate) fn holds(&self, id: &str) -> bool {
         self.place(id).is_some()
@@ -343,9 +350,14 @@ impl Neighbors for Indexed {
         Ok(self.place(id).map(|at| self.nodes[at].clone()))
     }
     fn out(&self, id: &str) -> Result<Vec<Edge>, Error> {
-        let start = self.edges.partition_point(|e| e.from.as_str() < id);
-        let end = start + self.edges[start..].partition_point(|e| e.from == id);
-        Ok(self.edges[start..end].to_vec())
+        Ok(self.edges[self.run_from(id)].to_vec())
+    }
+    fn out_within(&self, id: &str, within: &BTreeSet<String>) -> Result<Vec<Edge>, Error> {
+        let places = places_to(self.run_from(id), within, |at| &self.edges[at].to);
+        Ok(places
+            .into_iter()
+            .map(|at| self.edges[at].clone())
+            .collect())
     }
     fn incoming(&self, id: &str) -> Result<Vec<Edge>, Error> {
         let incoming = &self.index().incoming;
@@ -698,6 +710,9 @@ impl Neighbors for Whole {
     fn out(&self, id: &str) -> Result<Vec<Edge>, Error> {
         self.code.out(id)
     }
+    fn out_within(&self, id: &str, within: &BTreeSet<String>) -> Result<Vec<Edge>, Error> {
+        self.code.out_within(id, within)
+    }
     fn incoming(&self, id: &str) -> Result<Vec<Edge>, Error> {
         self.code.incoming(id)
     }
@@ -813,6 +828,9 @@ impl Neighbors for Arc<Whole> {
     }
     fn out(&self, id: &str) -> Result<Vec<Edge>, Error> {
         (**self).out(id)
+    }
+    fn out_within(&self, id: &str, within: &BTreeSet<String>) -> Result<Vec<Edge>, Error> {
+        (**self).out_within(id, within)
     }
     fn incoming(&self, id: &str) -> Result<Vec<Edge>, Error> {
         (**self).incoming(id)
@@ -1016,6 +1034,29 @@ enum Way {
     In,
 }
 
+/// The ids an edge read keeps the other ends of ([`Composed::edges`]).
+struct Within<'a> {
+    ids: &'a BTreeSet<String>,
+    /// The ends the code half is asked for; every end of the node read at when none are given.
+    read: Option<BTreeSet<String>>,
+}
+
+impl<'a> Within<'a> {
+    /// `ids`, the code half of `graph` asked for the edges to them alone, under every spelling,
+    /// and to the members of a concept among them, whose GOVERNS edges its attachments come of:
+    /// for a reader that asks many nodes about one set.
+    fn read<C: CodeHalf>(graph: &Composed<'_, C>, ids: &'a BTreeSet<String>) -> Self {
+        let members = ids.iter().flat_map(|id| graph.code.concept_members(id));
+        let read = (ids.iter().cloned().chain(members))
+            .flat_map(|id| graph.spellings(&id).map(str::to_string).collect::<Vec<_>>())
+            .collect();
+        Within {
+            ids,
+            read: Some(read),
+        }
+    }
+}
+
 /// What a read takes a node's doc from ([`ContextGraph::doc`]): the lines of the caller's
 /// worktree, and the extractor the store was opened with, which gives a span's text.
 #[derive(Clone, Copy)]
@@ -1148,18 +1189,32 @@ impl<'r> Composed<'r> {
         Composed::over(records, code, &view.stamp().tip, honesty, filter.tests).map(WholeOpen)
     }
 
-    /// The decisions and findings within two hops of `seeds`, with the `SUPERSEDES` edges among
-    /// them, under the default filter, and the label of the read.
+    /// The decisions and findings [`subgraph`] reaches within two hops of `seeds` over `records`
+    /// and `view` under the default filter, with the `SUPERSEDES` edges among them, and the label
+    /// of the read: what the dash's state request answers. It starts from the records, never
+    /// from the seeds, so it reads no code entity of a seeded file but one a record names
+    /// ([`Self::records_near`]).
+    ///
+    /// The code half is the one `view` settles whole. A view that settles none, one of a worktree
+    /// that differs from its snapshot, is resolved whole: once for as long as `held` holds it, and
+    /// at every read without it.
     pub fn records_around(
         records: &'r dyn Neighbors,
         view: &'r dyn CodeView,
         honesty: Honesty,
         seeds: &[String],
-        _held: Option<&WholeMemo>,
+        held: Option<&WholeMemo>,
     ) -> Result<(Graph, Label), Error> {
-        let composed = Self::new(records, view, SETTLED_FILTER, honesty)?;
-        let graph = composed.subgraph(seeds, 2)?;
-        Ok((graph, composed.stamp_label()))
+        let (tip, filter) = (&view.stamp().tip, SETTLED_FILTER);
+        if view.settled().is_some_and(|s| s.half().is_some()) {
+            let code = crate::near::Near::new(view, filter);
+            return Composed::over(records, code, tip, honesty, filter.tests)?.records_near(seeds);
+        }
+        let code = match held {
+            Some(held) => held.whole(view, filter, DEFAULT_RESOLUTION),
+            None => Arc::new(Whole::read(view, filter, DEFAULT_RESOLUTION, false)),
+        };
+        Composed::over(records, code, tip, honesty, filter.tests)?.records_near(seeds)
     }
 }
 
@@ -1409,11 +1464,93 @@ impl<'r, C: CodeHalf> Composed<'r, C> {
         Ok(!self.withholds(&node))
     }
 
-    /// The edges both halves hold at `spelling` running `way`, ends canonical.
-    fn halves_at(&self, spelling: &str, way: Way) -> Result<Vec<Edge>, Error> {
-        let code = match way {
-            Way::Out => self.code.out(spelling)?,
-            Way::In => self.code.incoming(spelling)?,
+    /// [`Self::records_around`] over this graph. A record is reached when it is a seed, when a
+    /// seed is one hop from it, or when an id one hop from it is one hop from a seed
+    /// ([`Self::one_hop_from`]): the two hops of the walk met in the middle, at the ids the
+    /// records name.
+    fn records_near(&self, seeds: &[String]) -> Result<(Graph, Label), Error> {
+        let seeds: BTreeSet<String> = seeds.iter().cloned().collect();
+        let mut records = self.records.of_kind(KIND_DECISION)?;
+        records.extend(self.records.of_kind(KIND_FINDING)?);
+        let records: Vec<String> = records.into_iter().map(|n| n.id).collect();
+        self.read_ahead(&records)?;
+        let mut hop: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut replaces = Vec::new();
+        for id in records {
+            let out = self.out(&id)?;
+            let into = self.incoming(&id)?.into_iter().map(|e| e.from);
+            let ends = out.iter().map(|e| e.to.clone()).chain(into).collect();
+            replaces.extend(out.into_iter().filter(|e| e.rel == REL_SUPERSEDES));
+            hop.insert(id, ends);
+        }
+        let ends = hop.values().flatten().cloned().collect();
+        let between = self.one_hop_from(&seeds, &ends)?;
+        hop.retain(|id, ends| {
+            let mut ends = ends.iter();
+            seeds.contains(id) || ends.any(|e| seeds.contains(e) || between.contains(e))
+        });
+        replaces.retain(|e| hop.contains_key(&e.from) && hop.contains_key(&e.to));
+        let mut nodes = Vec::new();
+        for id in hop.keys() {
+            nodes.extend(self.node(id)?);
+        }
+        let graph = Graph {
+            nodes,
+            edges: ordered(replaces),
+        };
+        Ok((graph, self.stamp_label()))
+    }
+
+    /// The ids of `ends` one hop from a seed: a live edge either way, or a member and its file
+    /// (THE MEMBER RULE). Each edge is read at its source to the other set alone, and a member
+    /// only when both it and its file are asked about, so neither a file's members nor its edges
+    /// to any other id are read.
+    fn one_hop_from(
+        &self,
+        seeds: &BTreeSet<String>,
+        ends: &BTreeSet<String>,
+    ) -> Result<BTreeSet<String>, Error> {
+        self.read_ahead(&seeds.union(ends).cloned().collect::<Vec<_>>())?;
+        let mut found = BTreeSet::new();
+        let to_seeds = Within::read(self, seeds);
+        for end in ends {
+            let edges = self.edges(end, Way::Out, Some(&to_seeds))?;
+            if !edges.is_empty() || self.file_among(end, seeds)?.is_some() {
+                found.insert(end.clone());
+            }
+        }
+        let to_ends = Within::read(self, ends);
+        for seed in seeds {
+            let edges = self.edges(seed, Way::Out, Some(&to_ends))?;
+            found.extend(edges.into_iter().map(|e| e.to));
+            found.extend(self.file_among(seed, ends)?);
+        }
+        Ok(found)
+    }
+
+    /// The file of `files` the node `id` is a member of ([`member_file`]); a node is read only
+    /// when its id names one of them.
+    fn file_among(&self, id: &str, files: &BTreeSet<String>) -> Result<Option<String>, Error> {
+        let (file, rest) = split_id(id);
+        if rest.is_none() || !files.contains(file) {
+            return Ok(None);
+        }
+        let node = self.node(id)?;
+        Ok(node.as_ref().and_then(member_file).map(str::to_string))
+    }
+
+    /// The edges both halves hold at `spelling` running `way`, ends canonical; of the code half's
+    /// edges out, those to an id of `to` alone when it is given.
+    fn halves_at(
+        &self,
+        spelling: &str,
+        way: Way,
+        to: Option<&BTreeSet<String>>,
+    ) -> Result<Vec<Edge>, Error> {
+        let code = match (way, to) {
+            (Way::Out, Some(to)) => self.code.out_within(spelling, to)?,
+            (Way::Out, None) => self.code.out(spelling)?,
+            (Way::In, _) => self.code.incoming(spelling)?,
         };
         let records = self.record_edges(spelling, way)?;
         Ok((code.into_iter().chain(records))
@@ -1424,21 +1561,18 @@ impl<'r, C: CodeHalf> Composed<'r, C> {
     /// The edges read at `id` running `way` from both halves and its aliases, ends canonical,
     /// with its `REALIZES` attachments, each (from, to, relation) once, the code half's first;
     /// none at an alias or a withheld node, none whose other end is withheld, and, given
-    /// `within`, none whose other end is outside it, which is never asked whether it is withheld. An attachment
+    /// `within`, none whose other end is outside its ids, which is never asked whether it is withheld. An attachment
     /// comes of a GOVERNS edge in either half, as the whole graph's do: out of its source, one
     /// per concept of the node it governs; into a concept, one per GOVERNS into a member.
-    fn edges(
-        &self,
-        id: &str,
-        way: Way,
-        within: Option<&BTreeSet<String>>,
-    ) -> Result<Vec<Edge>, Error> {
+    fn edges(&self, id: &str, way: Way, within: Option<&Within>) -> Result<Vec<Edge>, Error> {
         if self.canonical.contains_key(id) || !self.answers_end(id)? {
             return Ok(Vec::new());
         }
+        let read = within.and_then(|w| w.read.as_ref());
+        let within = within.map(|w| w.ids);
         let mut found = Vec::new();
         for spelling in self.spellings(id) {
-            found.extend(self.halves_at(spelling, way)?);
+            found.extend(self.halves_at(spelling, way, read)?);
         }
         let mut attached = Vec::new();
         match way {
@@ -1452,7 +1586,7 @@ impl<'r, C: CodeHalf> Composed<'r, C> {
             Way::In => {
                 for m in self.code.concept_members(id) {
                     for spelling in self.spellings(&m) {
-                        for e in self.halves_at(spelling, Way::In)? {
+                        for e in self.halves_at(spelling, Way::In, None)? {
                             if e.rel == REL_GOVERNS {
                                 attached.push(attachment(&e, id));
                             }
@@ -1510,7 +1644,11 @@ impl<C: CodeHalf> Neighbors for Composed<'_, C> {
         self.edges(id, Way::In, None)
     }
     fn out_within(&self, id: &str, within: &BTreeSet<String>) -> Result<Vec<Edge>, Error> {
-        self.edges(id, Way::Out, Some(within))
+        let within = Within {
+            ids: within,
+            read: None,
+        };
+        self.edges(id, Way::Out, Some(&within))
     }
     fn members(&self, file: &str) -> Result<Vec<Node>, Error> {
         let nodes = self.answered(self.both(|h| h.members(file))?)?;
@@ -2243,9 +2381,8 @@ mod tests {
         Cluster, DefRef, Entry, Extract, FactsView, FileRef, Groupings, MentionRef, SourceLines,
     };
     use crate::contextgraph::{
-        KIND_ARTIFACT, KIND_CODE_ENTITY, KIND_CONCEPT, KIND_DECISION, KIND_DESIGN_DOC, KIND_FILE,
-        KIND_FINDING, KIND_STAGE, REL_ABOUT, REL_GOVERNS, REL_REALIZES, REL_SPECIFIES,
-        TIER_EXTRACTED,
+        KIND_ARTIFACT, KIND_CODE_ENTITY, KIND_CONCEPT, KIND_DESIGN_DOC, KIND_FILE, KIND_STAGE,
+        REL_ABOUT, REL_GOVERNS, REL_REALIZES, REL_SPECIFIES, TIER_EXTRACTED,
     };
     use std::borrow::Cow;
 
