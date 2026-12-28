@@ -2563,7 +2563,7 @@ mod tests {
     }
 
     /// [`view`] with `docs/e.md`, whose links govern a member of a concept, name a finding by
-    /// its id and name `src/a.rs`, and with `src/a.rs` holding `more` further definitions, each
+    /// its id, name `src/a.rs` and name `src/c.rs` by its alias `the-c`, and with `src/a.rs` holding `more` further definitions, each
     /// calling `helper` there and naming `compute` of `src/b.rs`, as `run` and the file do already.
     fn grown(more: usize) -> FactsView {
         let base = view();
@@ -2604,6 +2604,7 @@ mod tests {
                 link(REL_GOVERNS, "docs/d.md"),
                 link(REL_SPECIFIES, "find src/sub.rs"),
                 link(REL_SPECIFIES, "src/a.rs"),
+                link(REL_SPECIFIES, "the-c"),
             ],
             ..Default::default()
         });
@@ -2612,9 +2613,15 @@ mod tests {
 
     /// The records about each of `ids`: `dec <id>` governs it, `find <id>` is about that
     /// decision, and `old <id>` is the decision `dec <id>` replaced; a decision governing each
-    /// alias, `the-doc` for `docs/d.md` and `the-file` for `src/a.rs`; a lesson two findings
-    /// are about; and `lone` and `f-lone`, a decision and a finding with no edge.
+    /// alias, `the-doc` for `docs/d.md` and `the-file` for `src/a.rs`; the alias `the-c` for
+    /// `src/c.rs`; a lesson two findings are about; and `lone` and `f-lone`, a decision and a
+    /// finding with no edge.
     fn records_of(ids: &BTreeSet<String>) -> Indexed {
+        records_aliased(ids, &[])
+    }
+
+    /// [`records_of`] with `more` aliases, each as (alias, canonical id).
+    fn records_aliased(ids: &BTreeSet<String>, more: &[(&str, &str)]) -> Indexed {
         let mut rows = Graph::default();
         let mut hold = |id: &str, kind: &str, rel: &str, to: &str| {
             rows.nodes.push(plain(id, kind));
@@ -2638,9 +2645,15 @@ mod tests {
         hold("f-2", KIND_FINDING, REL_ABOUT, "lesson");
         hold("lone", KIND_DECISION, "", "");
         hold("f-lone", KIND_FINDING, "", "");
-        let aliases = [("the-doc", "docs/d.md"), ("the-file", "src/a.rs")]
-            .map(|(alias, id)| (alias.to_string(), id.to_string()));
-        Indexed::new(rows, aliases.into())
+        let aliases = [
+            ("the-doc", "docs/d.md"),
+            ("the-file", "src/a.rs"),
+            ("the-c", "src/c.rs"),
+        ];
+        let aliases = (aliases.iter().chain(more))
+            .map(|(alias, id)| (alias.to_string(), id.to_string()))
+            .collect();
+        Indexed::new(rows, aliases)
     }
 
     /// What a state request draws of `graph`: its decisions and findings, and the edges saying
@@ -2660,15 +2673,21 @@ mod tests {
 
     /// THE RECORDS AROUND A RUN ARE THOSE TWO HOPS REACH: GIVEN a decision governing every id the
     /// code half holds, each replacing another and with a finding about it, WHEN the records
-    /// around each id, each pair of them, each alias and records with and without edges are read, THEN they are the
-    /// decisions, the findings and the replacements the walk two hops over the whole graph
-    /// answers: over the settled half, over a view that settles none, and over one whose half is
-    /// held, for a worktree that matches, differs or cannot be compared.
+    /// around each id, each pair of them, each alias and records with and without edges are read,
+    /// THEN they are the decisions, the findings and the replacements the walk two hops over the
+    /// whole graph answers: over the settled half, over a view that settles none, and over one
+    /// whose half is held, for a worktree that matches, differs or cannot be compared, and with
+    /// an alias whose old path, a concept's member, is still a file of the tree.
     #[test]
     fn the_records_around_seeds_are_those_two_hops_reach() {
-        for (tree, view) in [("rules", grown(1)), ("qualified", narrowing_fixture())] {
+        let live = [("src/b.rs", "src/sub.rs")];
+        for (tree, view, aliases) in [
+            ("rules", grown(1), &[][..]),
+            ("a live file's alias", grown(1), &live),
+            ("qualified", narrowing_fixture(), &[]),
+        ] {
             let ids = ids(&view);
-            let records = records_of(&ids);
+            let records = records_aliased(&ids, aliases);
             let mut seeds: Vec<Vec<String>> = ids.iter().map(|id| vec![id.clone()]).collect();
             let every: Vec<String> = ids.iter().cloned().collect();
             seeds.extend(every.windows(2).map(<[String]>::to_vec));
@@ -2733,7 +2752,7 @@ mod tests {
             ("a module declaration's file", "src/a.rs::sub", &["src/a.rs", "src/a.rs::sub", "src/sub.rs", "the-file"]),
             ("a file's module declaration", "src/sub.rs", &["src/a.rs::sub", "src/sub.rs", "src/sub.rs::Widget", "src/sub.rs::sub_fn"]),
             ("a doc's links both ways", "docs/d.md", &["concept/1/0", "docs/d.md", "docs/e.md", "src/a.rs::run", "src/b.rs", "stage/plan", "the-doc"]),
-            ("a doc governing a concept's member", "docs/e.md", &["concept/1/0", "docs/d.md", "docs/e.md", "find src/sub.rs", "src/a.rs", "src/a.rs::run", "src/b.rs", "src/sub.rs", "stage/plan", "the-doc", "the-file"]),
+            ("a doc governing a concept's member and naming a file by its alias", "docs/e.md", &["concept/1/0", "docs/d.md", "docs/e.md", "find src/sub.rs", "src/a.rs", "src/a.rs::run", "src/b.rs", "src/c.rs", "src/sub.rs", "stage/plan", "the-c", "the-doc", "the-file"]),
             ("a decision's file and concept, never its concept's links", "dec docs/d.md", &["concept/1/0", "docs/d.md", "src/a.rs::run", "src/b.rs", "stage/plan", "the-doc"]),
             ("a concept", "concept/1/0", &["concept/1/0", "docs/d.md", "docs/e.md", "src/a.rs::run", "src/b.rs", "stage/plan", "the-doc"]),
             ("an alias, which names no node", "the-file", &[]),
