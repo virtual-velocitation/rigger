@@ -7242,6 +7242,19 @@ mod tests {
                 Blocked(&["b.txt"]),
             ),
             (
+                "beside an ignored file the unit adds, its name read as pathspec magic",
+                |u| {
+                    write(u, ":ignored.txt");
+                    write(u, "b.txt");
+                },
+                |c| {
+                    write_at(c, ".git/info/exclude", b":ignored.txt\n");
+                    write(c, ":ignored.txt");
+                    write(c, "b.txt");
+                },
+                Blocked(&["b.txt"]),
+            ),
+            (
                 "an index another git holds, and nothing in the way",
                 |u| write(u, "a.txt"),
                 |c| write_at(c, ".git/index.lock", b""),
