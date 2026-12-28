@@ -24,7 +24,7 @@ use crate::failure::{self, Signal};
 use crate::gate::{self, Gate};
 use crate::grounder::{BlastRadius, Grounder, StampedRadius};
 use crate::hooks;
-use crate::ledger::{self, RequiredItem, RunState};
+use crate::ledger::{self, deferred_gate_verdict_key, RequiredItem, RunState, REVERIFY_INFIX};
 use crate::liveness;
 use crate::playbooks::fnv1a_64;
 use crate::prompt_surface::*;
@@ -116,8 +116,8 @@ pub use crate::metrics::TYPE_BLAST_RADIUS_COMPUTED;
 /// function of the run structure (the unit id, a phase or gate token, and the remediation
 /// attempt), never wall clock or randomness, so two conductor processes compute the identical key
 /// for the identical event and the second recognizes the first's as a replay. Folds and projections
-/// ignore it (like [`contextgraph::META_ACTOR`]); only [`RunCtx::emit_keyed`] and the gate-verdict
-/// replay read it.
+/// ignore it (like [`contextgraph::META_ACTOR`]); only [`RunCtx::emit_keyed`], the gate-verdict
+/// replay and the ledger's fold of a deferred gate's verdict read it.
 pub use crate::ingest::META_REPLAY_KEY;
 
 pub use crate::metrics::META_MODEL_ALIAS;
@@ -1434,13 +1434,6 @@ pub fn recorded_gate_outcome(events: &[Event], unit: &str) -> Option<bool> {
     // The latest gate run's outcome is the AND across its gates: any failing gate => `Some(false)`.
     let (_, latest) = by_attempt.iter().next_back()?;
     Some(latest.values().all(|&pass| pass))
-}
-
-/// The replay key for a DEFERRED gate's phase-boundary verdict. A deferred gate runs
-/// once per run (not per unit/attempt), so the first step to reach the phase boundary
-/// runs it and every later re-step replays it.
-fn deferred_gate_verdict_key(gate: &str) -> String {
-    format!("deferred/gate:{gate}")
 }
 
 /// The `commit` value a standalone review-only stage records when it reaches its

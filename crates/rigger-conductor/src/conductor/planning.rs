@@ -980,8 +980,9 @@ impl RunCtx<'_> {
         // THE DAG IS RECORDED: this is the one place the DAG's membership
         // changes once the run built it (the template's removal and the baselines come before the
         // first call; the supersede removal and every added proposal happen above), so the units
-        // it now holds, those of them that plan ([`planning_stages`]) and what each needs landed
-        // first ([`units_needed`]), are recorded here
+        // it now holds, those of them that plan ([`planning_stages`]), what each needs landed
+        // first ([`units_needed`]) and the gates that wait for the run's end
+        // ([`deferred_gates`](RunCtx::deferred_gates)) are recorded here
         // whenever they differ from the latest record in the slice read at the start. Every key of `stages` is a stage the conductor starts as a unit, so
         // the record is what the run owes ([`ledger::RunState::owed`]). Comparing with the log
         // keeps a repeated harvest, a replay and a resume over an unchanged DAG from appending,
@@ -999,6 +1000,7 @@ impl RunCtx<'_> {
             .collect();
         let held = ledger::DagRecorded {
             needs: units_needed(stages, &fanout_criteria),
+            deferred: self.deferred_gates(stages),
             ..ledger::DagRecorded::of(stages.keys(), planning_stages(stages))
         };
         if held != recorded {
