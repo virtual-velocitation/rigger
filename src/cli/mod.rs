@@ -121,10 +121,21 @@ const PROJECT_ID_FILE: &str = "project.id";
 
 /// The shared branch every run drove in the operator's checkout before a run drove its spec's
 /// own item ([`ledger::item_branch`]) in a tree of its own. No start drives it, and a start
-/// refuses while it exists ([`refuse_while_the_shared_run_branch_exists`]). It is still the
-/// branch `rigger status` and the dashboard name in their release-ready lines, and `rigger watch`
-/// reads the CI of.
+/// refuses while it exists ([`refuse_while_the_shared_run_branch_exists`]). A reporting surface
+/// that asks [`run_branch_at`] is answered it where the repository does not hold the current
+/// run's item.
 const RUN_BRANCH: &str = "rigger-run";
+
+/// The branch a reporting surface names for the current run of `events`: that run's item
+/// ([`conductor::current_run_item`]) where `repo` holds it, else [`RUN_BRANCH`] - with no path,
+/// no repository there, a read git cannot answer, or no such branch.
+fn run_branch_at(repo: Option<&str>, events: &[Event]) -> String {
+    let item = conductor::current_run_item(events);
+    match repo {
+        Some(repo) if rigger::worktree::branch_exists(repo, &item) => item,
+        _ => RUN_BRANCH.to_string(),
+    }
+}
 
 /// The default ref a run's item is cut from when `rigger run` is not given `--base`, and ONLY
 /// when the item does not exist yet - once the item exists it is reused as the run's anchor and
@@ -4426,7 +4437,7 @@ fn reclaim_orphan_scratch(
 /// 1. Whether the item exists cannot be read: kept.
 /// 2. The item exists: a failed read of whether it holds `tip` keeps the branch, and an item
 ///    holding `tip` deletes it, under any spec.
-/// 3. The item is the current run's ([`conductor::current_run_spec`]) and lacks `tip`: kept,
+/// 3. The item is the current run's ([`conductor::current_run_item`]) and lacks `tip`: kept,
 ///    whatever that item's last run reads.
 /// 4. Any other item is judged over `history`, every run's events but perception with the
 ///    episodes `rigger reset --runs` moved beside the log merged back, which the sweep reads only
@@ -4495,7 +4506,7 @@ fn reap_dead_run_branch(
             "earlier",
             format!(", whose tip {tip} its item {item} holds"),
         )
-    } else if item == ledger::item_branch(&conductor::current_run_spec(events)) {
+    } else if item == conductor::current_run_item(events) {
         return kept(format!(
             "its item {item} is this run's and lacks its tip {tip}"
         ));

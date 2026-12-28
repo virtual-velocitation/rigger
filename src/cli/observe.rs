@@ -403,7 +403,8 @@ fn status_over(
     // never only in the agents-in-flight path.
     let release_base = runscope::current_run_base(run_events)
         .unwrap_or_else(|| resolve_run_base(None, std::env::var("RIGGER_BASE").ok().as_deref()).0);
-    let release_lines = release_ready_lines(run_events, RUN_BRANCH, &release_base, || {
+    let run_branch = run_branch_at(Some(&loc.repo_root()), run_events);
+    let release_lines = release_ready_lines(run_events, &run_branch, &release_base, || {
         rigger::questions::open_about_run(&read, Path::new(&loc.repo_root()))
     });
 
