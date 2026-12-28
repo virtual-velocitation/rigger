@@ -49,8 +49,11 @@ pub const WHOLE_SPEC: [&str; 7] = [
     "- A spec states what a person or a caller will observe. Where it names no mechanism, the \
      mechanism is yours to choose with the code in front of you, by the project's engineering \
      principles. Do not treat an unnamed mechanism as a gap in the spec.",
-    "- Where it leaves you unable to tell what a person should observe, record that as a question \
-     before you build on a guess.",
+    "- Where it leaves you unable to tell what a person should observe, and its readings would give \
+     a person different results, do not build on a guess. Record that as a question and claim that \
+     it holds your piece: a `DecisionMade` with its own `id` whose `claim` names the question in \
+     `question`, with `\"ground\": \"unclear\"`, the words in `quote` and at least two `readings`. \
+     Then end your turn. The piece waits, and its next attempt starts with the answer.",
 ];
 
 /// The working-discipline body's hand-over section heading.
