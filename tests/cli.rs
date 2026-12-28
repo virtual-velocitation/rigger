@@ -33498,6 +33498,28 @@ fn served_own_and_attached<const N: usize>(
     })
 }
 
+/// How a done run of one unit, its base `main` and no question open about its spec, is offered for a
+/// pull request from `head`: the lines `rigger status` ends with, and what the dash's state holds.
+fn offered_to_main(head: &str) -> ([String; 4], serde_json::Value) {
+    let push = format!("git push origin rigger-run:{head}");
+    let create = format!("gh pr create --base main --head {head}");
+    let state = serde_json::json!({
+        "run_branch": "rigger-run",
+        "base": "main",
+        "integrated_units": 1,
+        "pr_command": format!("{push}\n{create}"),
+        "open_questions": [],
+    });
+    let ready = "release-ready: run branch \"rigger-run\" is ready to open a PR to \"main\" (1 unit integrated)";
+    let lines = [
+        ready.to_string(),
+        format!("  {push}"),
+        format!("  {create}"),
+        "  open questions about its spec: none".to_string(),
+    ];
+    (lines, state)
+}
+
 /// A RUN WHOSE WORK IS MERGED IS NOT OFFERED FOR A PULL REQUEST (spec 206), driven through the built
 /// binary: `rigger status`, the page `rigger dash --export` writes, and the state a serving dash
 /// answers for its own project and for another attached as an instance, each judged in its own
@@ -33584,20 +33606,7 @@ fn a_run_whose_item_is_merged_is_offered_for_a_pull_request_nowhere() {
         dir
     });
 
-    let commands = "git push origin rigger-run:pr/x-r1\ngh pr create --base main --head pr/x-r1";
-    let lines = [
-        "release-ready: run branch \"rigger-run\" is ready to open a PR to \"main\" (1 unit integrated)",
-        "  git push origin rigger-run:pr/x-r1",
-        "  gh pr create --base main --head pr/x-r1",
-        "  open questions about its spec: none",
-    ];
-    let state = serde_json::json!({
-        "run_branch": "rigger-run",
-        "base": "main",
-        "integrated_units": 1,
-        "pr_command": commands,
-        "open_questions": [],
-    });
+    let (lines, state) = offered_to_main("pr/x-r1");
     let offer = |state: &serde_json::Value| state.get("release_ready").cloned();
     for (at, (case, _, _, offered)) in cases.iter().enumerate() {
         let root = projects[at].path();
@@ -33605,7 +33614,7 @@ fn a_run_whose_item_is_merged_is_offered_for_a_pull_request_nowhere() {
         let printed: Vec<&str> = (status.lines())
             .skip_while(|line| !line.starts_with("release-ready:"))
             .collect();
-        let expected: &[&str] = if *offered { &lines } else { &[] };
+        let expected: &[String] = if *offered { &lines } else { &[] };
         assert_eq!(printed, expected, "{case}: {status}");
 
         // The next case's project is the attached one, so each case is also judged attached, by a
@@ -33628,6 +33637,69 @@ fn a_run_whose_item_is_merged_is_offered_for_a_pull_request_nowhere() {
             "{case}: the exported page, the served state, and the attached state of the item {}",
             cases[next].0
         );
+    }
+}
+
+/// Given a run `rigger run` drove to its end on the default base `origin/main`, and a dash serving
+/// since before its work was merged, when its item is merged at `origin`, by a squash or a merge
+/// commit, then `rigger status` and that same dash offer the run until the project fetches the merge
+/// and not from then on (spec 206).
+#[cfg(unix)]
+#[test]
+fn a_run_merged_at_its_remote_is_offered_until_fetched_by_status_and_a_dash_already_serving() {
+    use common::fixtures::git_ok_with_identity;
+    const PR: &str = "origin/pr";
+    // (how the pull request is merged, what git does for it in a clone with `main` checked out)
+    let merges: [(&str, &[&[&str]]); 2] = [
+        (
+            "a squash",
+            &[
+                &["merge", "-q", "--squash", PR],
+                &["commit", "-q", "-m", "land"],
+            ],
+        ),
+        (
+            "a merge commit",
+            &[&["merge", "-q", "--no-ff", "-m", "merge", PR]],
+        ),
+    ];
+    for (how, merge) in merges {
+        let desk = ItemDesk::new(true);
+        let root = desk.root();
+        let args = ["run", FOO_SPEC];
+        let (out, err, ok, _fake) = run_on_arms(root, &args, desk.scratch.path(), WORK_WRITING_ARM);
+        assert!(ok, "{how}: the run succeeds; stderr: {err}\nstdout: {out}");
+
+        let port = free_loopback_port();
+        let _dash = serving_dash(root, port);
+        let said = || {
+            let status = run_rigger_ok(root, &["status"]);
+            let lines: Vec<String> = (status.lines())
+                .skip_while(|line| !line.starts_with("release-ready:"))
+                .map(str::to_string)
+                .collect();
+            let state = served_ok_json("/api/state", http_get_path(port, "/api/state"));
+            (lines, state.get("release_ready").cloned())
+        };
+        let (lines, state) = offered_to_main(&format!("pr/foo-{}", &desk.run()[..12]));
+        let offered = (lines.to_vec(), Some(state));
+        assert_eq!(said(), offered, "{how}: not merged");
+
+        desk.git(&["push", "-q", "origin", &format!("{FOO_ITEM}:refs/heads/pr")]);
+        let clone = tempfile::tempdir().unwrap();
+        let origin = desk.git(&["remote", "get-url", "origin"]);
+        let git = |args: &[&str]| git_ok_with_identity(clone.path(), args);
+        git(&["clone", "-q", &origin, "."]);
+        git(&["checkout", "-q", "-B", "main", "origin/main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "the base moves on"]);
+        for args in merge {
+            git(args);
+        }
+        git(&["push", "-q", "origin", "main"]);
+        assert_eq!(said(), offered, "{how}: merged and not fetched");
+
+        desk.git(&["fetch", "-q", "origin"]);
+        assert_eq!(said(), (Vec::new(), None), "{how}: merged and fetched");
     }
 }
 
