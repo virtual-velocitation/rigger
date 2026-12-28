@@ -19,8 +19,8 @@ impl ItemAt {
     /// Where the item of the run whose events are `run` stands in the repository at `repo`, and
     /// where `base` does as last fetched: at the item's branch, or, once that is deleted, at the
     /// last commit the run landed ([`conductor::last_landed_commit`]). A run that recorded no start
-    /// reads as started at its tip. `None` when `base` names the item itself, which merges nothing,
-    /// or when the repository does not hold the base or the tip.
+    /// reads as started at its tip. `None` when `base` names an item ([`ledger::names_an_item`]),
+    /// which merges nothing, or when the repository does not hold the base or the tip.
     fn of(
         repo: &str,
         run: &[Event],
@@ -28,7 +28,7 @@ impl ItemAt {
     ) -> Result<Option<ItemAt>, rigger::worktree::Error> {
         let commit = |rev: &str| rigger::worktree::ref_commit(repo, rev);
         let item = ledger::item_branch(&conductor::current_run_spec(run));
-        if base.ends_with(&item) {
+        if ledger::names_an_item(base) {
             return Ok(None);
         }
         let tip = match commit(&format!("refs/heads/{item}"))? {
