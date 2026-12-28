@@ -1670,7 +1670,8 @@ mod tests {
                  git@github.com:org/repo.git $HOME/a/b.rs @scope/c.ts src/*.rs \
                  crates/<name>/src/lib.rs ../src/d.rs a+b/e.rs dir\\f/g.rs src/h%20i.rs \
                  crates/rigger-*-git/src/j.rs crates/rigger_*_git/src/k.rs \
-                 crates/<x>-git/src/l.rs src/{a/m.rs,b/n.rs}"
+                 crates/<x>-git/src/l.rs src/{a/m.rs,b/n.rs} \
+                 crates/**-x/o.rs crates/<a><b>-x/p.rs src/{a,{b/q.rs,c/r.rs}}-x/s.rs"
             )
             .0,
             "got ",
