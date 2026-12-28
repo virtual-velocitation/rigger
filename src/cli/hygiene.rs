@@ -2637,8 +2637,8 @@ mod tests {
     #[test]
     fn reap_items_deletes_a_landed_item_with_its_tree_and_keeps_every_other_saying_why() {
         use crate::test_support::{
-            git_answer, git_ok, item_deleted_line, item_kept_line, item_run, sleeper_in,
-            unnamed_dir_removed_line, wait_until, OwnedChild,
+            git_answer, git_ok, item_deleted_line, item_kept_line, item_run,
+            unnamed_dir_removed_line, waiting_shell, OwnedChild,
         };
         #[derive(Clone, Copy, PartialEq)]
         enum Case {
@@ -2726,12 +2726,11 @@ mod tests {
             match case {
                 Case::TreeDirty => std::fs::write(format!("{tree}/wip.txt"), "wip\n").unwrap(),
                 Case::TreeHeld => {
-                    let held = OwnedChild::new(sleeper_in(Path::new(&tree)));
-                    let id = held.id();
+                    // Its exec is done once it is returned, so its command reads the same from
+                    // here on.
+                    let held = OwnedChild::new(waiting_shell("true", Path::new(&tree)));
                     assert!(
-                        wait_until(
-                            || rigger::holders::processes_holding(Path::new(&tree)).contains(&id)
-                        ),
+                        rigger::holders::processes_holding(Path::new(&tree)).contains(&held.id()),
                         "{row}: the child holds the tree"
                     );
                     child = Some(held);

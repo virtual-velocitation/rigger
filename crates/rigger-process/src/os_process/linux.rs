@@ -180,13 +180,17 @@ pub(super) fn open_files(pid: u32) -> Vec<PathBuf> {
 /// clears inside `execve` before it closes the close-on-exec descriptors.
 const PF_FORKNOEXEC: u64 = 0x40;
 
-/// Whether `pid`'s [`parent`] is `parent_pid` and its `/proc/<pid>/stat` flags carry
-/// [`PF_FORKNOEXEC`].
+/// Whether `pid`'s [`parent`] is `parent_pid` and its exec is not complete: its
+/// `/proc/<pid>/stat` flags carry [`PF_FORKNOEXEC`], or it names no [`arguments`]. The kernel lays
+/// the arguments out last, after it cleared the flag and closed the close-on-exec descriptors, so
+/// the flag is read first and a child that reads as exec'd here has closed them. A child that
+/// exited and is not yet waited for names no arguments either, and holds nothing.
 pub(super) fn is_unexeced_fork_of(pid: u32, parent_pid: u32) -> bool {
     parent(pid) == Some(parent_pid)
-        && stat_field_after_comm(pid, 6)
+        && (stat_field_after_comm(pid, 6)
             .and_then(|flags| flags.parse::<u64>().ok())
             .is_some_and(|flags| flags & PF_FORKNOEXEC != 0)
+            || arguments(pid).is_none())
 }
 
 /// The process holding the socket [`tcp_listen_inode_for_port`] names: the first process whose open
