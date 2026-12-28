@@ -75,6 +75,16 @@ use crate::spawn::{
     TYPE_SPAWN_RESULT,
 };
 
+/// The key a `DecisionMade` carries its question under, the one it carries its answer under and the
+/// one it carries its claim under.
+const QUESTION_KEY: &str = "question";
+const ANSWER_KEY: &str = "answer";
+const CLAIM_KEY: &str = "claim";
+
+/// The keys one of which every record that concerns a question ([`concerns_a_question`]) carries at
+/// the top of its data: what a store that indexes those records finds them by.
+pub const RECORD_KEYS: [&str; 3] = [QUESTION_KEY, ANSWER_KEY, CLAIM_KEY];
+
 /// What a question asks: the path of the spec it is about, the words of it the question quotes,
 /// both as given and compared with no file, the choices, and the one of them it recommends.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -256,17 +266,17 @@ impl Asked {
 }
 
 /// THE FOLD of what was asked, answered and claimed: every question `events` holds, settled ones
-/// included, once per id, in the order each id was first asked. `events` is any read holding every
-/// `DecisionMade` in log order. A question restated under its id takes the newest summary and
-/// `question` and keeps its first record's asker, piece and time, and its answers. Once an answer
+/// included, once per id, in the order each id was first asked. `events` is any read holding, in log
+/// order, every record that concerns a question ([`concerns_a_question`]). A question restated under
+/// its id takes the newest summary and `question` and keeps its first record's asker, piece and time, and its answers. Once an answer
 /// stands ([`Asked::standing`]) a restatement changes nothing, so the question reads with the words
 /// that answer was given to: the emit guard refuses one, and this passes over one that reached the
 /// log another way. A later record of that id without `question` drops nothing, and neither does
 /// one whose `supersedes` names it. An answer joins the question it names, when that was asked
 /// before it, and so does a claim, with what it holds now ([`ClaimState`]), which the current run's
 /// own events tell: `events` that hold a claim hold those too, as [`read_log`]'s and
-/// [`crate::run::read::read_run`]'s do. A claim that held its piece until its question had an answer
-/// holds it no longer once the piece went on with it ([`Unheld::WentOn`]), whatever is answered
+/// [`crate::run::read::read_run_with_questions`]'s do. A claim that held its piece until its question
+/// had an answer holds it no longer once the piece went on with it ([`Unheld::WentOn`]), whatever is answered
 /// later.
 pub fn asked(events: &[Event]) -> Vec<Asked> {
     fold(events, None)
@@ -760,9 +770,10 @@ pub fn claimed(asked: &[Asked], piece: &str) -> bool {
 /// Each piece of `read`'s current run that is over ([`CurrentRun::is_over`]) while a claim holds it
 /// ([`holding`]), with what it waits on, and each other that is at the attempt its answers gave it
 /// ([`Unit::free_attempt`]) and has not landed or been handed back, with what it went on with. `read`
-/// is any read
-/// holding every `DecisionMade` and the current run's events, as [`read_log`]'s and
-/// [`crate::run::read::read_run`]'s do; the questions are folded only when the run has such a piece.
+/// is any read holding every record that concerns a question ([`concerns_a_question`]) and the
+/// current run's events, as [`crate::run::read::read_run`]'s and
+/// [`crate::run::read::read_run_with_questions`]'s do; the questions are folded only when the run has
+/// such a piece.
 pub fn waiting(read: &[Event]) -> BTreeMap<String, Waiting> {
     let run = CurrentRun::of(read, None);
     // Each piece that may be one: whether it is over, and whether it may have gone on.
@@ -856,8 +867,8 @@ pub fn is_about(asked: &Asked, spec: &str, root: &Path) -> bool {
 }
 
 /// The [`open`] questions about the spec of `read`'s current run ([`is_about`]), whichever run
-/// asked them: `read` holds every run's decisions, as [`crate::run::read::read_run`]'s does.
-/// `None` for a run started with no spec, and with no run started, of which nothing is said.
+/// asked them: `read` holds every run's questions, as [`crate::run::read::read_run_with_questions`]'s
+/// does. `None` for a run started with no spec, and with no run started, of which nothing is said.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub fn open_about_run(read: &[Event], root: &Path) -> Option<Vec<Asked>> {
     let spec = crate::run::current_run_spec_path(read);
@@ -915,11 +926,24 @@ pub fn concerns_a_question(event: &Event) -> bool {
     })
 }
 
+/// [`crate::eventstore::EventStore::read_question_records`] answered from the type read alone: every
+/// `DecisionMade` on `stream`, less each that concerns no question. The read of a backend that keeps
+/// no index of those records.
+pub fn question_records_by_type(
+    store: &dyn crate::eventstore::EventStore,
+    stream: &str,
+) -> Result<Vec<Event>, crate::eventstore::Error> {
+    let decisions = crate::eventstore::TypeSelection::Only(&[TYPE_DECISION_MADE]);
+    let mut decisions = store.read_stream_typed(stream, 0, decisions)?;
+    decisions.retain(concerns_a_question);
+    Ok(decisions)
+}
+
 /// The id of the question the `DecisionMade` `event` of `payload` claims on, and its `claim`: the
 /// question it raises, or the one `claim` names. `None` for one that claims nothing, has no id or
 /// names no question.
 fn claimed_on<'a>(event: &Event, payload: &'a Value) -> Option<(String, &'a Value)> {
-    let claim = carried(payload, "claim")?;
+    let claim = carried(payload, CLAIM_KEY)?;
     let id = said(payload, "id")?;
     let question = match read_question(event, payload) {
         Some(_) => id,
@@ -1154,7 +1178,7 @@ pub fn met_by_answer(
     read: impl FnOnce() -> Result<Vec<Event>, String>,
     driven: impl FnOnce() -> bool,
 ) -> Option<Met> {
-    let (question, says) = parse_answer(carried(record, "answer")?).ok()?;
+    let (question, says) = parse_answer(carried(record, ANSWER_KEY)?).ok()?;
     let settles = says.is_some();
     let read = match read() {
         Ok(read) => read,
@@ -1359,11 +1383,11 @@ pub fn refuse_emit(
     let Some(payload) = payload(event) else {
         return Ok(());
     };
-    if let Some(question) = carried(&payload, "question") {
+    if let Some(question) = carried(&payload, QUESTION_KEY) {
         refuse_a_question(event, &payload, question, run, held, decisions)
-    } else if let Some(answer) = carried(&payload, "answer") {
+    } else if let Some(answer) = carried(&payload, ANSWER_KEY) {
         refuse_an_answer(event, &payload, answer, held)
-    } else if let Some(claim) = carried(&payload, "claim") {
+    } else if let Some(claim) = carried(&payload, CLAIM_KEY) {
         refuse_a_claim(event, &payload, claim, held)
     } else {
         Ok(())
@@ -1401,7 +1425,7 @@ fn refuse_a_question(
     if let Err(part) = parse(question) {
         return refused(QUESTION_REFUSED_LACKS, "part", &part);
     }
-    let field = (carried(payload, "answer").map(|_| "answer")).or_else(|| ruling_key(payload));
+    let field = (carried(payload, ANSWER_KEY).map(|_| ANSWER_KEY)).or_else(|| ruling_key(payload));
     if let Some(field) = field {
         return refused(QUESTION_REFUSED_RULES, "field", field);
     }
@@ -1452,7 +1476,7 @@ fn refuse_an_answer(
         Ok((question, _)) => question,
         Err(part) => return refused(ANSWER_REFUSED_LACKS, "part", part),
     };
-    let field = (carried(payload, "claim").map(|_| "claim")).or_else(|| ruling_key(payload));
+    let field = (carried(payload, CLAIM_KEY).map(|_| CLAIM_KEY)).or_else(|| ruling_key(payload));
     if let Some(field) = field {
         return refused(ANSWER_REFUSED_RULES, "field", field);
     }
@@ -1544,7 +1568,7 @@ fn read_question(event: &Event, payload: &Value) -> Option<Asked> {
     Some(Asked {
         id: said(payload, "id")?,
         summary: said(payload, "summary").unwrap_or_default(),
-        question: parse(carried(payload, "question")?).ok()?,
+        question: parse(carried(payload, QUESTION_KEY)?).ok()?,
         by: by(event, payload),
         piece: spawn.and_then(unit_of).map(str::to_string),
         at: event.recorded_at,
@@ -1567,7 +1591,7 @@ fn read_answer(event: &Event, payload: &Value) -> Option<(String, Answer)> {
     if stamp(event).is_some() {
         return None;
     }
-    let (question, says) = parse_answer(carried(payload, "answer")?).ok()?;
+    let (question, says) = parse_answer(carried(payload, ANSWER_KEY)?).ok()?;
     let answer = Answer {
         id: said(payload, "id")?,
         says,

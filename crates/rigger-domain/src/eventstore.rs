@@ -885,6 +885,15 @@ pub trait EventStore: Send + Sync {
         types: &[&str],
         id: &str,
     ) -> Result<Vec<Event>, Error>;
+
+    /// The events on `stream` that concern a question about a spec
+    /// ([`crate::questions::concerns_a_question`]): each question, answer and claim, whichever run
+    /// recorded it, in log (position) order, and nothing else - what a reader that shows the
+    /// current run folds of the runs before it (spec 206). A backend answers from an index of its
+    /// own where it keeps one, so the read costs those records and never the other decisions; one
+    /// that keeps none reads every decision by type
+    /// ([`crate::questions::question_records_by_type`]).
+    fn read_question_records(&self, stream: &str) -> Result<Vec<Event>, Error>;
 }
 
 /// The RECORD ID an event's data holds: the string under the top-level `"id"` key of a data that

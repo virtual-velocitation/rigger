@@ -1,7 +1,7 @@
 //! THE RUN READS A ONE-SHOT COMMAND FOLDS (spec 101): the current run's own events, with the
-//! knowledge a fold carries over from earlier runs only where the command folds it (spec 190),
-//! read through the [`EventStore`] interface so the
-//! store - never the caller - refuses what a command must not materialize. [`crate::run`] folds
+//! knowledge a fold carries over from earlier runs only where the command folds it (spec 190), and
+//! their questions alone where it shows no more of them (spec 206), read through the
+//! [`EventStore`] interface so the store - never the caller - refuses what a command must not materialize. [`crate::run`] folds
 //! the slice this hands back ([`crate::run::current_run`] and friends); this module decides which
 //! events reach it. A use case over the interface only: it names no adapter and touches no file.
 
@@ -70,10 +70,32 @@ pub const HOLD_TYPES: [&str; 3] = [TYPE_RUN_STARTED, TYPE_RUN_HELD, TYPE_RUN_REL
 /// The boundary is [`EventStore::last_position`]'s answer for the run's `RunStarted`. With no
 /// run started yet the whole stream is the run, so everything but the perception types is read.
 pub fn read_run(store: &dyn EventStore, stream: &str) -> Result<Vec<Event>, Error> {
+    read_run_after(store, stream, || {
+        store.read_stream_typed(stream, 0, TypeSelection::Only(&CARRY_OVER_TYPES))
+    })
+}
+
+/// [`read_run`] with only the questions, answers and claims of the runs before the current one in
+/// place of all their knowledge ([`EventStore::read_question_records`], spec 206), a log prefix as
+/// it is: what `rigger status` and the dashboard fold, which show the run and the questions about
+/// it. The question folds ([`crate::questions::asked`] and those over it) answer the same over
+/// either read.
+pub fn read_run_with_questions(store: &dyn EventStore, stream: &str) -> Result<Vec<Event>, Error> {
+    read_run_after(store, stream, || store.read_question_records(stream))
+}
+
+/// The current run's own events, from its boundary, merged with what `carried` reads of every run,
+/// read before them: the composition [`read_run`] documents, which [`read_run_with_questions`]
+/// shares. With no run started the whole stream is the run, and `carried` is not read.
+fn read_run_after(
+    store: &dyn EventStore,
+    stream: &str,
+    carried: impl FnOnce() -> Result<Vec<Event>, Error>,
+) -> Result<Vec<Event>, Error> {
     let Some(boundary) = store.last_position(stream, TYPE_RUN_STARTED)? else {
         return store.read_stream_typed(stream, 0, TypeSelection::Except(&PERCEPTION_TYPES));
     };
-    let carried = store.read_stream_typed(stream, 0, TypeSelection::Only(&CARRY_OVER_TYPES))?;
+    let carried = carried()?;
     let slice =
         store.read_stream_typed(stream, boundary, TypeSelection::Except(&PERCEPTION_TYPES))?;
     Ok(merged_by_position(carried, slice))
@@ -92,9 +114,9 @@ pub fn read_records(store: &dyn EventStore, stream: &str, id: &str) -> Result<Ve
 }
 
 /// Two reads of one stream merged into one, in position order with one event per position:
-/// where both hold a position, `preferred`'s copy is kept. [`read_run`] merges its carried-over
-/// knowledge with its run slice through it, and `rigger replay` and `rigger stats --all` the log's
-/// read (preferred) with the episode archive's, so a row both files hold after a move stopped
+/// where both hold a position, `preferred`'s copy is kept. [`read_run`] and
+/// [`read_run_with_questions`] merge what they carry over with the run slice through it, and `rigger
+/// replay` and `rigger stats --all` the log's read (preferred) with the episode archive's, so a row both files hold after a move stopped
 /// between its two commits is read once.
 pub fn merged_by_position(preferred: Vec<Event>, other: Vec<Event>) -> Vec<Event> {
     let mut events = preferred;
@@ -280,8 +302,9 @@ mod tests {
     use crate::ingest::DERIVED_INDEX_TYPES;
     use crate::retention::{GenerationIngested, TYPE_GENERATION_INGESTED};
     use crate::test_support::{
-        ev, ev_at, positions_of, run_started, types_of, CountedRead, HandBuiltLog,
-        ReadCountingStore, ReadsFailWhenArmed, SilentStore, ONE_SHOT_PERCEPTION_TYPES,
+        a_harm, a_question, answering, asking_about, claiming, ev, ev_at, on_piece, positions_of,
+        raising, run_started, types_of, CountedRead, HandBuiltLog, ReadCountingStore,
+        ReadsFailWhenArmed, SilentStore, ONE_SHOT_PERCEPTION_TYPES,
     };
     use std::sync::atomic::AtomicBool;
 
@@ -415,6 +438,134 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// `plain` decisions, lessons and findings that concern no question, one of each a time.
+    fn plain_records(plain: usize) -> Vec<Event> {
+        let one = |_| CARRY_OVER_TYPES.map(|t| ev(t, r#"{"id":"plain","summary":"go on"}"#));
+        (0..plain).flat_map(one).collect()
+    }
+
+    /// THE COST OF WHAT STATUS AND THE DASHBOARD READ (spec 206): over logs that differ only in how
+    /// many decisions, lessons and findings that are not questions the runs before the current one
+    /// hold, `read_run_with_questions` makes the same calls, each handing back as many events - the
+    /// earlier runs' question and answer and the run's own question, and the run's own events - and
+    /// answers the same events; `read_run` hands back three more for each. With no run started it
+    /// reads the whole stream but perception, and no question apart from it.
+    #[test]
+    fn the_events_a_read_with_questions_costs_do_not_grow_with_the_plain_records_before_the_run() {
+        let decided = |payload: serde_json::Value| ev(TYPE_DECISION_MADE, &payload.to_string());
+        let log = |plain: usize| {
+            let events = [
+                vec![
+                    run_started("r1", &[]),
+                    decided(raising("q-1", "wait?", &a_question())),
+                ],
+                plain_records(plain),
+                vec![
+                    decided(answering("a-1", "q-1", "wait")),
+                    run_started("r2", &[]),
+                    decided(raising("q-2", "wait?", &a_question())),
+                    ev(TYPE_LESSON_LEARNED, r#"{"id":"l-run"}"#),
+                ],
+            ];
+            HandBuiltLog::new(STREAM, events.concat())
+        };
+        for plain in [0, 1, 7] {
+            let log = log(plain);
+            let store = ReadCountingStore::new(&log);
+            let read = read_run_with_questions(&store, STREAM).unwrap();
+            let after = 3 * plain as u64;
+            assert_eq!(
+                positions_of(&read),
+                [2, 3 + after, 4 + after, 5 + after, 6 + after],
+                "{plain}"
+            );
+            assert_eq!(
+                store.reads(),
+                [
+                    CountedRead::LastPosition {
+                        stream: STREAM.to_string(),
+                        event_type: "RunStarted".to_string(),
+                    },
+                    CountedRead::QuestionRecords {
+                        stream: STREAM.to_string(),
+                        materialized: 3,
+                    },
+                    CountedRead::Typed {
+                        stream: STREAM.to_string(),
+                        from: 3 + after as i64,
+                        only: false,
+                        types: PERCEPTION_TYPES.map(String::from).to_vec(),
+                        materialized: 3,
+                    },
+                ],
+                "{plain}"
+            );
+            let whole = ReadCountingStore::new(&log);
+            read_run(&whole, STREAM).unwrap();
+            assert_eq!(whole.materialized(), 7 + 3 * plain, "{plain}");
+        }
+
+        let events = [plain_records(1), perception("h0")].concat();
+        let log = HandBuiltLog::new(STREAM, events);
+        let read = read_run_with_questions(&log, STREAM).unwrap();
+        assert_eq!(positions_of(&read), [1, 2, 3], "no run started");
+    }
+
+    /// WHAT IS SHOWN OF QUESTIONS IS THE SAME OVER EITHER READ (spec 206): over a log of earlier runs'
+    /// questions, answers and claims among other records, and of a run with a piece handed back for
+    /// one of them, every fold status and the dashboard make of the log answers over
+    /// `read_run_with_questions` what it answers over `read_run`.
+    #[test]
+    fn the_folds_over_a_read_with_questions_answer_as_over_the_run_with_all_it_carries_over() {
+        use crate::questions::{asked, before_the_run, open_about_run, waiting};
+        let decided = |payload: serde_json::Value| ev(TYPE_DECISION_MADE, &payload.to_string());
+        let start = |run: &str| {
+            let started = serde_json::json!({"run": run, "spec": "specs/x.md"});
+            ev(TYPE_RUN_STARTED, &started.to_string())
+        };
+        let claim = |id: &str, on: &str| decided(claiming(id, on, on_piece(a_harm(), "u1")));
+        let events = [
+            vec![decided(asking_about("q-1", "specs/x.md")), start("r1")],
+            plain_records(2),
+            vec![
+                decided(asking_about("q-2", "specs/x.md")),
+                claim("c-1", "q-2"),
+                decided(answering("a-2", "q-2", "wait")),
+                decided(asking_about("q-3", "specs/y.md")),
+                start("r2"),
+                ev(TYPE_UNIT_STARTED, r#"{"id":"u1","agent":"worker"}"#),
+                claim("c-2", "q-1"),
+                ev("UnitEscalated", r#"{"id":"u1"}"#),
+            ],
+            plain_records(1),
+        ];
+        let log = HandBuiltLog::new(STREAM, events.concat());
+        let (whole, narrow) = (
+            read_run(&log, STREAM).unwrap(),
+            read_run_with_questions(&log, STREAM).unwrap(),
+        );
+        assert_eq!(whole.len() - narrow.len(), 6, "the plain records left out");
+        let folds = |read: &[Event]| {
+            let root = std::path::Path::new("/repo");
+            (
+                current_of(read),
+                asked(read),
+                waiting(read),
+                before_the_run(read),
+                open_about_run(read, root),
+            )
+        };
+        let shown = folds(&narrow);
+        assert_eq!(
+            shown.2.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["u1"],
+            "the piece waits"
+        );
+        let open: Vec<&str> = (shown.4.iter().flatten()).map(|q| q.id.as_str()).collect();
+        assert_eq!(open, ["q-1"]);
+        assert_eq!(shown, folds(&whole));
     }
 
     /// The hold [`read_current_hold`] answers is the one the current run's slice leaves open:

@@ -37,6 +37,7 @@ pub fn assert_contract(store: &dyn EventStore) {
     batched_read_hands_the_stream_from_a_revision_in_bounded_batches_with_its_head(store);
     latest_in_group_answers_the_newest_member_without_reading_the_stream(store);
     a_record_read_hands_back_the_events_of_its_types_holding_the_id(store);
+    a_question_read_hands_back_the_questions_answers_and_claims_alone(store);
     a_grouped_append_under_an_unmet_expectation_records_nothing(store);
     an_append_holding_a_derived_event_is_refused_naming_its_type_and_writes_nothing(store);
 }
@@ -134,6 +135,58 @@ fn a_record_read_hands_back_the_events_of_its_types_holding_the_id(store: &dyn E
     for (types, id, revisions, why) in rows {
         assert_eq!(read(types, id), revisions, "{why}");
     }
+}
+
+/// THE READ OF THE RECORDS OF QUESTIONS (spec 206): `read_question_records` hands back, in log order,
+/// each question, answer and claim of THAT stream, and none of its other decisions, one that carries
+/// a key of theirs without being one included, nor an event of another type or another stream.
+fn a_question_read_hands_back_the_questions_answers_and_claims_alone(store: &dyn EventStore) {
+    use crate::test_support::{a_harm, a_question, answering, claiming, raising};
+    use serde_json::json;
+    let at = |t: &str, data: serde_json::Value| Event::new(t, data.to_string().into_bytes());
+    let decided = |data| at("DecisionMade", data);
+    let asked = |id: &str| raising(id, "wait?", &a_question());
+    // (the event, whether the read hands it back)
+    let rows = [
+        (decided(json!({"id": "d-1", "summary": "go on"})), false),
+        (decided(asked("q-1")), true),
+        (at("LessonLearned", asked("l-1")), false),
+        (decided(answering("a-1", "q-1", "wait")), true),
+        (decided(json!({"id": "d-2", "question": null})), false),
+        (decided(json!({"id": "d-3", "question": "why"})), false),
+        (decided(claiming("c-1", "q-1", a_harm())), true),
+        (at("ReviewFinding", json!({"id": "f-1"})), false),
+        (Event::new("DecisionMade", b"not json".to_vec()), false),
+        (decided(asked("q-2")), true),
+    ];
+    let expected: Vec<i64> = (rows.iter().zip(0..))
+        .filter_map(|((_, read), revision)| read.then_some(revision))
+        .collect();
+    let events = rows.map(|(event, _)| event);
+    for (stream, events) in [
+        ("c-question", &events[..]),
+        ("c-question-sibling", &events[1..2]),
+    ] {
+        store
+            .append(stream, ExpectedRevision::NoStream, events)
+            .expect("the fixture streams append");
+    }
+    let read = |stream: &str| -> Vec<(String, i64)> {
+        let read = store.read_question_records(stream);
+        let read = read.unwrap_or_else(|e| panic!("the read must succeed: {e}"));
+        read.into_iter().map(|e| (e.stream, e.revision)).collect()
+    };
+    let of = |stream: &str, revisions: Vec<i64>| -> Vec<(String, i64)> {
+        (revisions.into_iter())
+            .map(|revision| (stream.to_string(), revision))
+            .collect()
+    };
+    assert_eq!(read("c-question"), of("c-question", expected));
+    assert_eq!(
+        read("c-question-sibling"),
+        of("c-question-sibling", vec![0])
+    );
+    assert_eq!(read("c-question-none"), of("c-question-none", vec![]));
 }
 
 /// THE GROUP LOOKUP (spec 101): `latest_in_group` answers the NEWEST event of THAT stream stamped

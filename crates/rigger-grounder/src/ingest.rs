@@ -250,6 +250,10 @@ where
     ) -> Result<Vec<Event>, Error> {
         self.store.read_by_record_id(stream, types, id)
     }
+
+    fn read_question_records(&self, stream: &str) -> Result<Vec<Event>, Error> {
+        self.store.read_question_records(stream)
+    }
 }
 
 /// What [`FoldingStore::append_and_fold`] did: the store's own report of what it wrote, and what became

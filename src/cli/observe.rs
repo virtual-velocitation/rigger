@@ -298,10 +298,14 @@ fn status_over(
 ) -> Res {
     let now = std::time::SystemTime::now();
 
-    // One read of the run stream: the current run's slice of it with its id, and beside them every
-    // run's decisions, which the open questions about the run's spec fold over.
+    // One read of the run stream: the current run's slice of it with its id, and beside them the
+    // questions of every earlier run with their answers and claims, which the open questions about
+    // the run's spec fold over, and none of those runs' other records (spec 206).
     let read = over_the_run_store_at(loc, selection, |run_store| {
-        Ok(runscope::read::read_run(run_store, conductor::STREAM)?)
+        Ok(runscope::read::read_run_with_questions(
+            run_store,
+            conductor::STREAM,
+        )?)
     })?;
     let (run_slice, run_id) = runscope::read::current_of(&read);
     let run_events = run_slice.as_slice();
@@ -381,7 +385,7 @@ fn status_over(
     }
 
     // ONE FOLD (spec 93, criterion 4): the console's own fold over the run-stream read (its
-    // current run, and every run's decisions for what a piece waiting for its questions
+    // current run, and every run's questions for what a piece waiting for its questions
     // waits on, spec 202) - unit statuses, the current-blocker lines (the SAME shared
     // classifier the dashboard also renders, spec 19a), the needs-you dock, the statusline and
     // the run's open hold (spec 105) -

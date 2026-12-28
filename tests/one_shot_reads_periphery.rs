@@ -3,9 +3,9 @@
 //! `rigger peers`, the MCP tools, the worker couriers (`result`, `hook stop-failure`,
 //! `resume-unit`) and `rigger run` read the run's own events from its boundary,
 //! with the perception types excluded, the carried-over knowledge (decisions, lessons, findings)
-//! read by type only where a read folds what earlier runs carry over (spec 190), and the run's
-//! progress from its own stream. These run OUTSIDE the crate and
-//! guard what the inside-out tests are structurally blind to:
+//! read by type only where a read folds what earlier runs carry over (spec 190), their questions
+//! alone for `rigger status` and the dash snapshot (spec 206), and the run's progress from its own
+//! stream. These run OUTSIDE the crate and guard what the inside-out tests are structurally blind to:
 //!
 //!  - the in-crate tests count the read over a bare `:memory:` store; nothing drives the product's
 //!    own composition - a project namespace over a file-backed `events.db` another project shares -

@@ -866,14 +866,14 @@ pub fn should_reap_singleton(
 pub type DashInputs = (Vec<Event>, Vec<Event>, HashMap<String, u64>, Questions);
 
 /// The questions open about the run's spec, whichever run asked them, `None` for a run with no
-/// spec (spec 201). They fold over every run's decisions, which no other view of the dash reads,
+/// spec (spec 201). They fold over every run's questions, which no other view of the dash reads,
 /// so they are answered only when called, by a run ready to merge
 /// ([`ledger::RunState::release_ready`]), and never by a poll of an unfinished one.
 pub type OpenQuestions = Box<dyn FnOnce() -> Option<Vec<questions::Asked>>>;
 
 /// What the log of questions, read beside the run's own events, says of the run: the questions
 /// open about its spec ([`OpenQuestions`]) and each piece waiting for a question that holds it,
-/// or going on with its answer ([`questions::waiting`], spec 202). Both read every run's decisions, a question asked before the
+/// or going on with its answer ([`questions::waiting`], spec 202). Both read every run's questions, one asked before the
 /// run started included, which the run's own events do not hold; `asked_before` holds those records
 /// ([`questions::before_the_run`]), which the console page's own fold reads before the run's.
 pub struct Questions {
