@@ -1650,10 +1650,25 @@ mod tests {
                 "[the docs](https://example.com/a/x.html) <https://example.com/b/y.rs> \
                  https://example.com/?f=src/z.rs https://example.com/w_(v)/u.rs \
                  git@github.com:org/repo.git $HOME/a/b.rs @scope/c.ts src/*.rs \
-                 crates/<name>/src/lib.rs ../src/d.rs a+b/e.rs dir\\f/g.rs src/h%20i.rs"
+                 crates/<name>/src/lib.rs ../src/d.rs a+b/e.rs dir\\f/g.rs src/h%20i.rs \
+                 crates/rigger-*-git/src/j.rs crates/rigger_*_git/src/k.rs \
+                 crates/<x>-git/src/l.rs src/{a/m.rs,b/n.rs}"
             )
             .0,
             "got ",
+        );
+    }
+
+    crate::test_cases! {
+        path_tokens_reads_on_after_a_template_or_emphasis_ends: assert_path_tokens(
+            &[
+                "`src/*.rs`/`src/a.rs` [**crates/foo/**](src/b.rs) **src/c.rs**/**src/d.rs**",
+                "the driver--**src/e.rs** _**src/f.rs**_ <src/g.rs>,<src/h.rs>",
+            ],
+            &[
+                "src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs", "src/e.rs", "src/f.rs",
+                "src/g.rs", "src/h.rs",
+            ],
         );
     }
 

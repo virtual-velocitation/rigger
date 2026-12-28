@@ -17977,7 +17977,8 @@ fn run_refuses_a_base_lacking_every_spec_path_and_proceeds_when_present() {
     );
     assert!(
         err.contains(
-            "A spec that names only files it creates is let through by naming one file that exists."
+            "A spec that names only files it creates is let through by naming one file that exists \
+             and has an extension."
         ),
         "the refusal must say how a spec of only new files is let through; got: {err:?}"
     );
