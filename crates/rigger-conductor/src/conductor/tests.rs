@@ -34853,10 +34853,10 @@ fn the_gate_evidence_block_lists_only_the_units_gates_on_the_commit_under_review
 /// `sdet-author` role token whatever id the workflow declares it under (here `test-writer`),
 /// each lens, the adversary and the adjudicator into a directory of its own inside the unit's
 /// review cache, named by its role token (two lenses of one step whose ids differ in one
-/// punctuation mark included), so a reproduction in a reviewer's scratch worktree never swaps a
-/// binary the unit's gates or another reviewer's test is using - in the spawn environment and in
-/// the parked request the host launches. Each review tier reads the reviewer discipline once, followed by the build-cache
-/// sentence. A spawn with no unit sibling carries the declared variables that need no cache
+/// punctuation mark, or only before a `/`, included), so a reproduction in a reviewer's scratch
+/// worktree never swaps a binary the unit's gates or another reviewer's test is using - in the
+/// spawn environment and in the parked request the host launches. Each review tier reads the
+/// reviewer discipline once, followed by the build-cache sentence. A spawn with no unit sibling carries the declared variables that need no cache
 /// and no `B`, and its prompt names no cache. Those spawns are: a standalone review stage's
 /// reviewers in their review-only worktree; the planner re-planning in the plan-critique review
 /// tree, where its first spawn, in the plan stage's own worktree, builds into that worktree's
@@ -34885,7 +34885,7 @@ fn each_spawn_builds_into_the_cache_its_tree_carries_and_a_tree_with_no_unit_sib
     let unit_panel: Setup = || {
         let mut cfg = per_unit_panel_cfg(None);
         declare_test_author(&mut cfg, "test-writer");
-        let lenses = ["lens-a", "lens_a"];
+        let lenses = ["lens-a", "lens_a", "go/sec", "rust/sec"];
         for id in lenses {
             cfg.agents.insert(id.into(), agent(id));
         }
@@ -34967,6 +34967,18 @@ fn each_spawn_builds_into_the_cache_its_tree_carries_and_a_tree_with_no_unit_sib
                     1,
                 ),
                 (
+                    "go/sec",
+                    &[Some("review-target-implement/lens_3ago_2fsec")],
+                    1,
+                    1,
+                ),
+                (
+                    "rust/sec",
+                    &[Some("review-target-implement/lens_3arust_2fsec")],
+                    1,
+                    1,
+                ),
+                (
                     "adversary",
                     &[Some("review-target-implement/adversary")],
                     1,
@@ -34985,6 +34997,8 @@ fn each_spawn_builds_into_the_cache_its_tree_carries_and_a_tree_with_no_unit_sib
                 ("test-writer", &[None], 0, 0),
                 ("lens-a", &[None], 1, 0),
                 ("lens_a", &[None], 1, 0),
+                ("go/sec", &[None], 1, 0),
+                ("rust/sec", &[None], 1, 0),
                 ("adversary", &[None], 1, 0),
                 ("adj", &[None], 1, 0),
             ],
@@ -34999,6 +35013,8 @@ fn each_spawn_builds_into_the_cache_its_tree_carries_and_a_tree_with_no_unit_sib
                 ("test-writer", &[None], 0, 0),
                 ("lens-a", &[None], 1, 0),
                 ("lens_a", &[None], 1, 0),
+                ("go/sec", &[None], 1, 0),
+                ("rust/sec", &[None], 1, 0),
                 ("adversary", &[None], 1, 0),
                 ("adj", &[None], 1, 0),
             ],
