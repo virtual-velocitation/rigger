@@ -33434,35 +33434,161 @@ fn every_ready_to_merge_place_names_the_open_questions_about_the_runs_spec_or_no
             seed_run_events(root, &[("UnitIntegrated", r#"{"id":"u1","commit":"abc"}"#)]);
         }
 
-        let status = printed_of_questions(&run_rigger_ok(root, &["status"]));
-        let below = root.join("below");
-        std::fs::create_dir(&below).unwrap();
-        let from_below = printed_of_questions(&run_rigger_ok(&below, &["status"]));
-        let exported = state_of_questions(&common::cli::exported_state(&below));
-
-        let [[own, attached]] = served_own_and_attached(root, root, ["/api/state"]);
-        let [own, attached] = [own, attached].map(|state| state_of_questions(&state));
-
         let expected = named.map(|named| named.map(|ids| common::cli::question_lines(root, ids)));
-        assert_eq!(
-            [
-                ("rigger status", status),
-                ("rigger status below the root", from_below),
-                ("the exported page", exported),
-                ("the served state", own),
-                ("the attached instance's state", attached),
-            ],
-            [
-                "rigger status",
-                "rigger status below the root",
-                "the exported page",
-                "the served state",
-                "the attached instance's state",
-            ]
-            .map(|place| (place, expected.clone())),
-            "{case}"
-        );
+        assert_every_ready_to_merge_place_says(root, expected, case);
     }
+}
+
+/// STATUS AND THE DASHBOARD READ OF AN EARLIER RUN ITS QUESTIONS ALONE (spec 206): given a finished
+/// run after earlier runs' questions, an answer to one, and decisions, a lesson and a finding that are
+/// not questions, when each of the latter is made undecodable, then `rigger status`, the page `rigger
+/// dash --export` writes and the state a `rigger dash` serves of its own project and of an attached
+/// one answer what they answered before, the questions an earlier run left open about the run's
+/// spec among it, but for when each state was made and which tree its graph describes, the exported
+/// page being a file of it: a read of one such record would have failed. They answer the same once
+/// the log lacks the index of its questions, as an older one does. The control then makes an
+/// earlier run's question undecodable, and status fails on it.
+#[test]
+fn status_and_the_dash_materialize_of_an_earlier_run_only_its_questions() {
+    use common::cli::{emit, emit_decision, exported_state, poison, question_lines, start_run};
+    use common::fixtures::{answering, asking_about};
+    use serde_json::json;
+    let dir = temp_store_project();
+    let root = dir.path();
+    let decide = |id: &str| emit_decision(root, &json!({"id": id, "summary": "go on"}));
+    emit_decision(root, &asking_about("q-1", "specs/x.md"));
+    decide("d-1");
+    start_run(root, "r1", "specs/z.md");
+    emit_decision(root, &asking_about("q-2", "specs/x.md"));
+    emit_decision(root, &asking_about("q-settled", "specs/x.md"));
+    emit_decision(root, &answering("a-1", "q-settled", "go on"));
+    decide("d-2");
+    emit(
+        root,
+        "LessonLearned",
+        r#"{"id":"l-1","summary":"learned","about":["a.rs"]}"#,
+    );
+    emit(
+        root,
+        "ReviewFinding",
+        r#"{"id":"f-1","by":"lens","summary":"found","about":["a.rs"]}"#,
+    );
+    start_run(root, "r2", "specs/x.md");
+    decide("d-3");
+    seed_run_events(
+        root,
+        &[
+            ("UnitStarted", r#"{"id":"u1","agent":"worker"}"#),
+            ("UnitIntegrated", r#"{"id":"u1","commit":"abc"}"#),
+        ],
+    );
+    let of_the_log = |mut state: serde_json::Value| {
+        state["generated_at"].take();
+        state["graph"]["label"].take();
+        state
+    };
+    let shown = || {
+        let [states] = served_own_and_attached(root, root, ["/api/state"]);
+        let status = run_rigger_ok(root, &["status"]);
+        let exported = of_the_log(exported_state(root));
+        (status, exported, states.map(of_the_log))
+    };
+
+    let before = shown();
+    let open = Some(Some(question_lines(root, &["q-1", "q-2"])));
+    assert_eq!(printed_of_questions(&before.0), open);
+    for state in [&before.1, &before.2[0], &before.2[1]] {
+        assert_eq!(state_of_questions(state), open, "{state}");
+    }
+
+    let not_questions = ["d-1", "d-2", "l-1", "f-1"].map(|id| format!("'{id}'"));
+    let ids = not_questions.join(", ");
+    let of_ids = format!("json_extract(CAST(data AS TEXT), '$.id') IN ({ids})");
+    assert_eq!(poison(root, &of_ids), 4);
+    assert_eq!(shown(), before);
+
+    // The log of an older binary holds no question index, and neither command gives it one.
+    let log = common::cli::rigger_db(root, "events.db");
+    let index = "SELECT COUNT(*) FROM sqlite_master WHERE name = 'idx_events_question'";
+    let indexes = || -> i64 { log.query_row(index, [], |row| row.get(0)).unwrap() };
+    assert_eq!(indexes(), 1);
+    log.execute_batch("DROP INDEX idx_events_question").unwrap();
+    assert_eq!(shown(), before, "a log from before the question index");
+    assert_eq!(indexes(), 0);
+
+    let question = "json_extract(CAST(data AS TEXT), '$.id') = 'q-2'";
+    assert_eq!(poison(root, question), 1);
+    let (_out, _err, ok) = run_rigger(root, &["status"]);
+    assert!(!ok, "a status that reads a poisoned question fails");
+}
+
+/// Assert that `rigger status`, from `root` and from a directory below it, the page `rigger dash
+/// --export` writes from below it, and the state a serving dash answers for its own project and for
+/// that project attached as an instance each say `expected` of the run in `root`.
+fn assert_every_ready_to_merge_place_says(
+    root: &Path,
+    expected: common::cli::SaidOfQuestions,
+    case: &str,
+) {
+    let status = printed_of_questions(&run_rigger_ok(root, &["status"]));
+    let below = root.join("below");
+    std::fs::create_dir_all(&below).unwrap();
+    let from_below = printed_of_questions(&run_rigger_ok(&below, &["status"]));
+    let exported = state_of_questions(&common::cli::exported_state(&below));
+
+    let [[own, attached]] = served_own_and_attached(root, root, ["/api/state"]);
+    let [own, attached] = [own, attached].map(|state| state_of_questions(&state));
+
+    assert_eq!(
+        [
+            ("rigger status", status),
+            ("rigger status below the root", from_below),
+            ("the exported page", exported),
+            ("the served state", own),
+            ("the attached instance's state", attached),
+        ],
+        [
+            "rigger status",
+            "rigger status below the root",
+            "the exported page",
+            "the served state",
+            "the attached instance's state",
+        ]
+        .map(|place| (place, expected.clone())),
+        "{case}"
+    );
+}
+
+/// A RUN WITH AN END-OF-RUN GATE STILL TO RUN IS NOT OFFERED FOR A PULL REQUEST (spec 206), driven
+/// through the built binary: given a run whose one unit landed and whose deferred gate has not run,
+/// its shared build cache's guard being a directory, no place says the run is ready to merge; once
+/// the guard is fixed and the next run has passed that gate, every one of them does.
+#[test]
+fn no_place_says_a_run_is_ready_to_merge_until_its_deferred_gate_has_passed() {
+    use common::cli::{CACHE_GUARD, DEFERRED_GATE_WORKFLOW};
+    use common::fixtures::gate_outcomes;
+    let dir = temp_git_project_with_commit();
+    let root = dir.path();
+    write_workflow_fixture(root, &DEFERRED_GATE_WORKFLOW);
+    commit_definitions(root);
+    let scratch = tempfile::tempdir().unwrap();
+    let guard = scratch.path().join(CACHE_GUARD);
+    std::fs::create_dir_all(&guard).unwrap();
+    let inline = [("ok".to_string(), true), ("ok".to_string(), true)];
+
+    let (_out, err, ok, _fake) = run_recording(root, &["run"], scratch.path());
+    assert!(!ok, "the run halts at its deferred gate; stderr:\n{err}");
+    let events = read_run_events(root);
+    let landed = common::fixtures::count_of_type(&events, rigger::ledger::TYPE_UNIT_INTEGRATED);
+    assert_eq!((landed, gate_outcomes(&events)), (1, inline.to_vec()));
+    assert_every_ready_to_merge_place_says(root, None, "its deferred gate has not run");
+
+    std::fs::remove_dir(&guard).unwrap();
+    let (_out, err, ok, _fake) = run_recording(root, &["run"], scratch.path());
+    assert!(ok, "the next run passes the gate; stderr:\n{err}");
+    let passed = [&inline[..], &[("late".to_string(), true)]].concat();
+    assert_eq!(gate_outcomes(&read_run_events(root)), passed);
+    assert_every_ready_to_merge_place_says(root, Some(None), "its deferred gate has passed");
 }
 
 /// The JSON a `rigger dash` started in `own` serves at each of `views`: of its own project, then of

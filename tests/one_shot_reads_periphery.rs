@@ -3,9 +3,9 @@
 //! `rigger peers`, the MCP tools, the worker couriers (`result`, `hook stop-failure`,
 //! `resume-unit`) and `rigger run` read the run's own events from its boundary,
 //! with the perception types excluded, the carried-over knowledge (decisions, lessons, findings)
-//! read by type only where a read folds what earlier runs carry over (spec 190), and the run's
-//! progress from its own stream. These run OUTSIDE the crate and
-//! guard what the inside-out tests are structurally blind to:
+//! read by type only where a read folds what earlier runs carry over (spec 190), their questions
+//! alone for `rigger status` and the dash snapshot (spec 206), and the run's progress from its own
+//! stream. These run OUTSIDE the crate and guard what the inside-out tests are structurally blind to:
 //!
 //!  - the in-crate tests count the read over a bare `:memory:` store; nothing drives the product's
 //!    own composition - a project namespace over a file-backed `events.db` another project shares -
@@ -26,12 +26,14 @@ use std::io::Cursor;
 use std::path::Path;
 use std::process::Stdio;
 
-use common::cli::{rigger_db, rigger_file, run_rigger, run_stream_identity, temp_store_project};
+use common::cli::{
+    poison, rewrite_run_stream, rigger_file, run_rigger, run_stream_identity, temp_store_project,
+};
 use common::fixtures::{
-    ev, generation_ingested, numbered_decision, numbered_decision_line, run_started,
-    seed_one_shot_fixture, seed_one_shot_progress, stand_in_launches, types_of, CountedRead,
-    HandBuiltLog, OneShotFixture, PreLedgerStore, ReadCountingStore, ONE_SHOT_PERCEPTION_TYPES,
-    RECORD_EACH_LAUNCH,
+    answering, asking_about, ev, generation_ingested, numbered_decision, numbered_decision_line,
+    plain_records, run_started, seed_one_shot_fixture, seed_one_shot_progress, stand_in_launches,
+    types_of, CountedRead, HandBuiltLog, OneShotFixture, PreLedgerStore, ReadCountingStore,
+    ONE_SHOT_PERCEPTION_TYPES, RECORD_EACH_LAUNCH,
 };
 use rigger::conductor::STREAM;
 use rigger::eventstore::namespace::Namespaced;
@@ -138,6 +140,83 @@ fn a_project_namespace_over_a_shared_events_file_reads_its_run_as_one_typed_read
         payload_ids(&events),
         "the same run whichever side of the namespace counts it"
     );
+}
+
+/// THE ROWS ONE STATUS AND ONE STATE REQUEST READ (spec 206), counted over the product's own
+/// composition. Given an `events.db` file two projects share, where `alpha`'s earlier run holds a
+/// question, its answer and a growing number of decisions, lessons and findings that are not
+/// questions, and `beta` a question of its own, when alpha's run is read as status and the dash read
+/// it, with the store's question index and without it, as a log from before it is, then each
+/// call hands back the same number of rows however many of those records there are, counted above the
+/// namespace and below it, where the backend is asked for the records of questions of alpha's scoped
+/// stream alone. The read of all that earlier runs carry over hands back three more for each.
+#[test]
+fn a_read_with_questions_hands_back_as_many_rows_however_many_other_records_earlier_runs_left() {
+    let decided = |payload: Value| ev("DecisionMade", &payload.to_string());
+    for (plain, indexed) in [(0, true), (1, true), (7, true), (0, false), (7, false)] {
+        let case = format!("{plain} of each other record, indexed: {indexed}");
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("events.db");
+        let backend = Store::open(db.to_str().unwrap()).unwrap();
+        if !indexed {
+            (rusqlite::Connection::open(&db).unwrap())
+                .execute_batch("DROP INDEX idx_events_question")
+                .unwrap();
+        }
+        assert_eq!(backend.has_question_index().unwrap(), indexed, "{case}");
+        let alpha = Namespaced::new(&backend, "alpha");
+        let beta = Namespaced::new(&backend, "beta");
+        let events = [
+            vec![
+                run_started("r1", &[]),
+                decided(asking_about("q-1", "specs/x.md")),
+            ],
+            plain_records(plain),
+            vec![
+                decided(answering("a-1", "q-1", "wait")),
+                run_started("r2", &[]),
+                decided(json!({"id": "d-run"})),
+                ev("RunNote", "{}"),
+            ],
+        ]
+        .concat();
+        let of_beta = [decided(asking_about("q-beta", "specs/x.md"))];
+        for (store, events) in [(&beta, &of_beta[..]), (&alpha, &events)] {
+            store
+                .append(STREAM, ExpectedRevision::NoStream, events)
+                .unwrap();
+        }
+        let cost = OneShotFixture {
+            boundary: 3 + 3 * plain as i64,
+            run_events: 3,
+            carry_over: 3 + 3 * plain,
+        };
+
+        let above = ReadCountingStore::new(&alpha);
+        let read = rigger::run::read::read_run_with_questions(&above, STREAM).unwrap();
+        assert_eq!(above.reads(), cost.read_with_questions(STREAM, 2), "{case}");
+        assert_eq!(
+            payload_ids(&read),
+            ["q-1", "a-1", "", "d-run", ""],
+            "{case}"
+        );
+        assert!(read.iter().all(|e| e.stream == STREAM), "{case}");
+
+        let counted_backend = ReadCountingStore::new(&backend);
+        let below = Namespaced::new(&counted_backend, "alpha");
+        let again = rigger::run::read::read_run_with_questions(&below, STREAM).unwrap();
+        let scoped = format!("{}{STREAM}", Namespaced::prefix_for("alpha"));
+        assert_eq!(
+            counted_backend.reads(),
+            cost.read_with_questions(&scoped, 2),
+            "{case}"
+        );
+        assert_eq!(again, read, "{case}");
+
+        let whole = ReadCountingStore::new(&alpha);
+        rigger::run::read::read_run(&whole, STREAM).unwrap();
+        assert_eq!(whole.reads(), cost.read(STREAM), "{case}");
+    }
 }
 
 /// One JSON-RPC `tools/call` of `name` with `args` against `server`, answered in full.
@@ -257,25 +336,6 @@ fn every_mcp_peers_and_progress_call_reads_the_run_afresh_from_its_boundary() {
         [Some("run-c"), Some("run-c")],
         "the report is stamped with the run the boundary read names, on that run's stream"
     );
-}
-
-/// Rewrite every event on `root`'s run stream that `condition` (an SQL predicate over the
-/// `events` row) selects with `set` (an SQL assignment), around the store's own write guards - a
-/// log state no seeding helper appends. Returns how many rows it rewrote.
-fn rewrite_run_stream(root: &Path, set: &str, condition: &str) -> usize {
-    let conn = rigger_db(root, "events.db");
-    conn.execute(
-        &format!("UPDATE events SET {set} WHERE stream = ?1 AND ({condition})"),
-        [common::cli::scoped_run_stream(root)],
-    )
-    .unwrap()
-}
-
-/// Make every event on `root`'s run stream that `condition` (an SQL predicate over the `events`
-/// row) selects undecodable: its `meta` becomes a blob no read can turn back into an event, so any
-/// command that materializes one fails. Returns how many it poisoned.
-fn poison(root: &Path, condition: &str) -> usize {
-    rewrite_run_stream(root, "meta = X'ff'", condition)
 }
 
 /// `rigger <args>` in `root`, which must succeed; its stdout.

@@ -298,10 +298,14 @@ fn status_over(
 ) -> Res {
     let now = std::time::SystemTime::now();
 
-    // One read of the run stream: the current run's slice of it with its id, and beside them every
-    // run's decisions, which the open questions about the run's spec fold over.
+    // One read of the run stream: the current run's slice of it with its id, and beside them the
+    // questions of every earlier run with their answers and claims, which the open questions about
+    // the run's spec fold over, and none of those runs' other records (spec 206).
     let read = over_the_run_store_at(loc, selection, |run_store| {
-        Ok(runscope::read::read_run(run_store, conductor::STREAM)?)
+        Ok(runscope::read::read_run_with_questions(
+            run_store,
+            conductor::STREAM,
+        )?)
     })?;
     let (run_slice, run_id) = runscope::read::current_of(&read);
     let run_events = run_slice.as_slice();
@@ -381,7 +385,7 @@ fn status_over(
     }
 
     // ONE FOLD (spec 93, criterion 4): the console's own fold over the run-stream read (its
-    // current run, and every run's decisions for what a piece waiting for its questions
+    // current run, and every run's questions for what a piece waiting for its questions
     // waits on, spec 202) - unit statuses, the current-blocker lines (the SAME shared
     // classifier the dashboard also renders, spec 19a), the needs-you dock, the statusline and
     // the run's open hold (spec 105) -
@@ -392,7 +396,7 @@ fn status_over(
     let console_state = console::fold(&read, max_retries)?;
 
     // The ready-to-release handoff (spec 38, criterion 3): surfaced on this status surface
-    // when the run is DONE (every unit integrated, no failed deferred gate), naming the run
+    // when the run is DONE (every unit integrated, every deferred gate passed), naming the run
     // branch, the release-target base, the integrated-unit count, the PR command, and the open
     // questions about the run's spec. Empty for a run that is not done, so an unfinished run
     // surfaces NO release-ready signal, and for one whose item is merged into its base (spec 206,
@@ -531,8 +535,9 @@ pub(crate) fn held_line(
 }
 
 /// The ready-to-release handoff lines `rigger status` prints (spec 38, criterion 3): empty
-/// for any run that is NOT done, and for a done one whose work is `merged` into its base (spec 206),
-/// which is asked of no other run; else the summary naming the run branch, the release-target
+/// for any run that is NOT done or has a deferred gate still to pass, and for any other whose work
+/// is `merged` into its base (spec 206), which is asked of those alone; else the summary naming the
+/// run branch, the release-target
 /// base, the integrated-unit count, the exact PR command, and the open `questions` about the run's
 /// spec. Pure over the run's event slice plus the resolved run branch/base, so it is unit-testable
 /// without a store and renders identically wherever it is surfaced - the single authority is

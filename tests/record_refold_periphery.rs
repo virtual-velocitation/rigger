@@ -415,27 +415,28 @@ fn migration_deletes_the_derived_rows_once_the_graph_is_swapped_in() {
     );
 }
 
-/// Given an event log written before the record index, when the operator runs `rigger setup` with
-/// no run live, then setup gives the log the index and says so, and the record read answers the
-/// decision by its id.
+/// Given an event log written before the record index and the question index, when the operator runs
+/// `rigger setup` with no run live, then setup gives the log both and says so of each, and the
+/// record read answers the decision by its id.
 #[test]
-fn setup_indexes_the_record_ids_of_a_log_from_before_the_record_index() {
+fn setup_indexes_the_records_of_a_log_from_before_their_indexes() {
     let dir = temp_store_project();
     let root = dir.path();
     pin_identity(root, "proj-index");
     seed_pre_ledger_events(root, &[a_decision_governing_the_tree_file()]);
     let events_db = rigger_file(root, "events.db");
-    let holds = || -> bool {
+    let holds = || -> i64 {
         (rusqlite::Connection::open(&events_db).unwrap())
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'idx_events_record')",
+                "SELECT COUNT(*) FROM sqlite_master \
+                 WHERE name IN ('idx_events_record', 'idx_events_question')",
                 [],
                 |r| r.get(0),
             )
             .unwrap()
     };
     (rusqlite::Connection::open(&events_db).unwrap())
-        .execute_batch("DROP INDEX idx_events_record")
+        .execute_batch("DROP INDEX idx_events_record; DROP INDEX idx_events_question")
         .unwrap();
     let before = holds();
     let out = setup_ok(root, &[]);
@@ -449,10 +450,11 @@ fn setup_indexes_the_record_ids_of_a_log_from_before_the_record_index() {
         (
             before,
             holds(),
-            out.contains("rigger setup: indexed the event log's record ids"),
+            ["record ids", "questions"]
+                .map(|of| out.contains(&format!("rigger setup: indexed the event log's {of}\n"))),
             read
         ),
-        (false, true, true, 1),
+        (0, 2, [true, true], 1),
         "stdout: {out}"
     );
 }

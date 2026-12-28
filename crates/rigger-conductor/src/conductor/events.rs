@@ -174,8 +174,8 @@ impl RunCtx<'_> {
     /// omits an empty actor). This is how a spawn's requested [`META_MODEL_ALIAS`] and
     /// worker-reported [`META_MODEL_RESOLVED`] ride the unit-lifecycle events the conductor
     /// emits for that spawn (spec 05 line 52) without a second event type: the model is
-    /// audit metadata on an event that already exists, so folds/projections ignore it just
-    /// like the replay key. The dedup guarantee is unchanged - a replayed key still appends
+    /// audit metadata on an event that already exists, so folds/projections ignore it.
+    /// The dedup guarantee is unchanged - a replayed key still appends
     /// nothing, so the extra metadata never manufactures a duplicate.
     pub(super) fn emit_keyed_meta(
         &self,

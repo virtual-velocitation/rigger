@@ -81,8 +81,24 @@ pub enum TypeSelection<'a> {
 
 /// The metadata key under which an event carries its GROUP (spec 101): the identity of the batch
 /// it was recorded in, so [`EventStore::latest_in_group`] answers the newest recording of one
-/// identity without reading the stream. Folds and projections ignore it, like the replay key.
+/// identity without reading the stream. Folds and projections ignore it.
 pub const META_GROUP: &str = "group";
+
+/// The metadata key under which an event carries its deterministic REPLAY KEY (spec 04, criterion
+/// 4).
+///
+/// The key itself is a pure function of what it identifies - for a derived index event, the batch's
+/// own bytes; for a run's lifecycle events, the run structure (unit id, phase or gate token,
+/// remediation attempt) - never wall clock or randomness. A lifecycle event stamped with one is
+/// appended AT MOST ONCE against the key set its run seeds, so two processes computing the identical
+/// key for the identical event let the second recognize the first's as a replay; a key of
+/// perception names a generation and is unique to nothing (spec 107). Folds and projections ignore
+/// it, like [`crate::contextgraph::META_ACTOR`], but for the ledger, which knows a deferred gate's
+/// own verdict by it ([`crate::ledger::deferred_gate_verdict_key`]).
+///
+/// It is defined here, in a module every build compiles, and `ingest` and the conductor re-export
+/// it, so there is exactly one name and no second spelling to drift.
+pub const META_REPLAY_KEY: &str = "replay_key";
 
 /// The newest event of a group, as [`EventStore::latest_in_group`] answers it: where it sits, its
 /// type and its metadata - never its data, so the lookup materializes no event.
@@ -885,6 +901,15 @@ pub trait EventStore: Send + Sync {
         types: &[&str],
         id: &str,
     ) -> Result<Vec<Event>, Error>;
+
+    /// The events on `stream` that concern a question about a spec
+    /// ([`crate::questions::concerns_a_question`]): each question, answer and claim, whichever run
+    /// recorded it, in log (position) order, and nothing else - what a reader that shows the
+    /// current run folds of the runs before it (spec 206). A backend answers from an index of its
+    /// own where it keeps one, so the read costs those records and never the other decisions; one
+    /// that keeps none reads every decision by type
+    /// ([`crate::questions::question_records_by_type`]).
+    fn read_question_records(&self, stream: &str) -> Result<Vec<Event>, Error>;
 }
 
 /// The RECORD ID an event's data holds: the string under the top-level `"id"` key of a data that

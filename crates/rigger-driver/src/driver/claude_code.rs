@@ -2531,6 +2531,12 @@ mod tests {
         ) -> Result<Vec<crate::eventstore::Event>, crate::eventstore::Error> {
             Err(FailingReadStore::read_failure())
         }
+        fn read_question_records(
+            &self,
+            _stream: &str,
+        ) -> Result<Vec<crate::eventstore::Event>, crate::eventstore::Error> {
+            Err(FailingReadStore::read_failure())
+        }
     }
 
     #[test]

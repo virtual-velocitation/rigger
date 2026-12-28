@@ -9,6 +9,8 @@ use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
+use rigger_domain::contextgraph::TYPE_DECISION_MADE;
+use rigger_domain::questions::{concerns_a_question, RECORD_KEYS};
 use rigger_domain::quoting::single_quoted;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
@@ -93,6 +95,45 @@ fn record_index_sql() -> String {
     format!(
         "CREATE INDEX IF NOT EXISTS idx_events_record ON events(stream, {RECORD_ID_EXPR}, position) \
          WHERE {RECORD_ID_EXPR} IS NOT NULL"
+    )
+}
+
+/// The filter the question index and both reads of the records of questions name, indexed or not:
+/// a `DecisionMade` whose data is a JSON object holding one of [`RECORD_KEYS`] at its top, whatever
+/// value it holds, a null or a repeated key's included - so it admits every event
+/// [`concerns_a_question`] accepts, which decides among them. A row whose data is not JSON is not
+/// admitted, never an error that fails a later write or the statement that creates the index.
+fn question_filter() -> String {
+    let held = RECORD_KEYS.map(|key| format!("json_type(CAST(data AS TEXT), '$.{key}')"));
+    format!(
+        "type = {} AND CASE WHEN json_valid(CAST(data AS TEXT)) THEN COALESCE({}) END IS NOT NULL",
+        single_quoted(TYPE_DECISION_MADE, SQL_ESCAPED_QUOTE),
+        held.join(", ")
+    )
+}
+
+/// The question index behind [`EventStore::read_question_records`]: a PARTIAL index over the stream
+/// holding only the rows [`question_filter`] admits, given to a store as the record index is
+/// ([`record_index_sql`]).
+fn question_index_sql() -> String {
+    format!(
+        "CREATE INDEX IF NOT EXISTS idx_events_question ON events(stream, position) WHERE {}",
+        question_filter()
+    )
+}
+
+/// The read of the stream's rows [`question_filter`] admits, in log order - one search of
+/// `idx_events_question` when the store holds it, else the same filter over the stream's decisions,
+/// so the two cannot answer apart.
+fn question_read_sql(indexed: bool) -> String {
+    let index = if indexed {
+        "idx_events_question"
+    } else {
+        "idx_events_stream_type"
+    };
+    format!(
+        "SELECT {COLS} FROM events INDEXED BY {index} WHERE stream = ?1 AND {} ORDER BY position",
+        question_filter()
     )
 }
 
@@ -188,9 +229,10 @@ pub struct Store {
 impl Store {
     /// Open (creating if needed) the store at path. Use ":memory:" in tests.
     ///
-    /// A new store is created with the record index in the transaction that creates its table;
-    /// an existing one is never given it here ([`Store::index_record_ids`]), so an open of a store
-    /// that holds its table writes nothing the store did not already hold.
+    /// A new store is created with the record index and the question index in the transaction that
+    /// creates its table; an existing one is never given either here ([`Store::index_record_ids`],
+    /// [`Store::index_questions`]), so an open of a store that holds its table writes nothing the
+    /// store did not already hold.
     pub fn open(path: &str) -> Result<Self, Error> {
         let mut conn = open_connection(path).map_err(be)?;
         if holds(&conn, "events")? {
@@ -203,6 +245,7 @@ impl Store {
             tx.execute_batch(SCHEMA).map_err(be)?;
             tx.execute_batch(&group_index_sql()).map_err(be)?;
             tx.execute_batch(&record_index_sql()).map_err(be)?;
+            tx.execute_batch(&question_index_sql()).map_err(be)?;
             tx.commit().map_err(be)?;
         }
         Ok(Store {
@@ -222,6 +265,21 @@ impl Store {
     pub fn index_record_ids(&self) -> Result<(), Error> {
         (self.conn.lock().unwrap())
             .execute_batch(&record_index_sql())
+            .map_err(be)
+    }
+
+    /// Whether the store holds the question index behind [`EventStore::read_question_records`].
+    pub fn has_question_index(&self) -> Result<bool, Error> {
+        holds(&self.conn.lock().unwrap(), "idx_events_question")
+    }
+
+    /// Index the records of questions the store holds, when it does not yet, as
+    /// [`Store::index_record_ids`] does the record ids: one write transaction reading every
+    /// decision's data. A read of those records answers the same without it, from the stream's
+    /// decisions.
+    pub fn index_questions(&self) -> Result<(), Error> {
+        (self.conn.lock().unwrap())
+            .execute_batch(&question_index_sql())
             .map_err(be)
     }
 
@@ -1260,7 +1318,7 @@ impl EventStore for Store {
     ) -> Result<Vec<Event>, Error> {
         let like = like_of(filter);
         let conn = self.conn.lock().unwrap();
-        global_events(&conn, &all_sql(dir), params![from as i64, like]).map_err(be)
+        queried_events(&conn, &all_sql(dir), params![from as i64, like]).map_err(be)
     }
 
     /// One seek of the position key cut at `max` rows ([`page_sql`]).
@@ -1272,7 +1330,7 @@ impl EventStore for Store {
     ) -> Result<Vec<Event>, Error> {
         let like = like_of(filter);
         let conn = self.conn.lock().unwrap();
-        global_events(&conn, &page_sql(), params![from as i64, like, max as i64]).map_err(be)
+        queried_events(&conn, &page_sql(), params![from as i64, like, max as i64]).map_err(be)
     }
 
     fn log_head(&self) -> Result<Option<Position>, Error> {
@@ -1437,6 +1495,16 @@ impl EventStore for Store {
             .map_err(be)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(be)
     }
+
+    /// The rows [`question_read_sql`] finds, less each [`concerns_a_question`] does not accept.
+    fn read_question_records(&self, stream: &str) -> Result<Vec<Event>, Error> {
+        let indexed = self.has_question_index()?;
+        let conn = self.conn.lock().unwrap();
+        let mut events =
+            queried_events(&conn, &question_read_sql(indexed), params![stream]).map_err(be)?;
+        events.retain(concerns_a_question);
+        Ok(events)
+    }
 }
 
 /// The watermark a subscription's polling thread advances as it delivers events.
@@ -1481,17 +1549,17 @@ where
 }
 
 fn poll_all(conn: &Connection, after: Position, like: &str) -> rusqlite::Result<Vec<Event>> {
-    global_events(
+    queried_events(
         conn,
         &all_sql(Direction::Forward),
         params![after as i64, like],
     )
 }
 
-/// The events one global read answers: `sql` over `binds`, each row as an [`Event`], in the order
-/// the query hands them back. The read behind [`EventStore::read_all`], its page and the global
-/// subscription's poll.
-fn global_events(
+/// The events `sql` over `binds` answers, each row as an [`Event`], in the order the query hands
+/// them back. The read behind [`EventStore::read_all`], its page, the global subscription's poll and
+/// [`EventStore::read_question_records`].
+fn queried_events(
     conn: &Connection,
     sql: &str,
     binds: impl rusqlite::Params,
@@ -1529,7 +1597,8 @@ mod tests {
     /// EVERY LOOKUP IS ONE SEEK (spec 101): sqlite's own plan for the boundary lookup is one search
     /// of the stream-and-type index, and for the group lookup one search of the partial group index
     /// over the stream and the group entry, and for the record read one search of the partial
-    /// record index over the stream and the record id - never a scan of the table and never a sort
+    /// record index over the stream and the record id, and for the read of the records of questions
+    /// one search of the partial question index over the stream - never a scan of the table and never a sort
     /// step, so no cost grows with the events the stream holds. The page (spec 124) is one range
     /// search of the position key with no sort step, so its `LIMIT` stops the read at the page's
     /// last row.
@@ -1537,7 +1606,7 @@ mod tests {
     fn each_lookup_is_one_seek_of_its_index() {
         let s = Store::open(":memory:").unwrap();
         let conn = s.conn.lock().unwrap();
-        let rows: [(String, &[&dyn rusqlite::ToSql], &str); 4] = [
+        let rows: [(String, &[&dyn rusqlite::ToSql], &str); 5] = [
             (
                 LAST_POSITION_SQL.to_string(),
                 &[&"rigger", &"RunStarted"],
@@ -1557,6 +1626,11 @@ mod tests {
                 record_read_sql(2, true),
                 &[&"rigger", &"d-1", &"DecisionMade", &"LessonLearned"],
                 "SEARCH events USING INDEX idx_events_record (stream=? AND <expr>=?)",
+            ),
+            (
+                question_read_sql(true),
+                &[&"rigger"],
+                "SEARCH events USING INDEX idx_events_question (stream=?)",
             ),
         ];
         for (sql, bound, plan) in rows {
@@ -1787,26 +1861,67 @@ mod tests {
         );
     }
 
-    /// A store created new holds the record index from its first open.
+    /// A store created new holds the record index and the question index from its first open.
     #[test]
-    fn a_new_events_file_holds_the_record_index_from_its_first_open() {
+    fn a_new_events_file_holds_the_indexes_of_its_records_from_its_first_open() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("events.db");
         let s = Store::open(path.to_str().unwrap()).unwrap();
         assert!(s.has_record_index().unwrap());
+        assert!(s.has_question_index().unwrap());
         assert!(holds_the_record_index(path.to_str().unwrap()));
     }
 
-    /// THE RECORD READ WITHOUT ITS INDEX: a store whose record index is absent answers the
-    /// contract's record rows, and every other, as the indexed store does.
+    /// THE RECORD READS WITHOUT THEIR INDEXES: a store whose record index and question index are
+    /// absent answers the contract's rows for each, and every other, as the indexed store does.
     #[test]
-    fn passes_the_contract_without_the_record_index() {
+    fn passes_the_contract_without_the_indexes_of_its_records() {
         let s = Store::open(":memory:").unwrap();
         (s.conn.lock().unwrap())
-            .execute_batch("DROP INDEX idx_events_record")
+            .execute_batch("DROP INDEX idx_events_record; DROP INDEX idx_events_question")
             .unwrap();
         assert!(!s.has_record_index().unwrap());
+        assert!(!s.has_question_index().unwrap());
         crate::eventstore::contract::assert_contract(&s);
+    }
+
+    /// THE QUESTION INDEX NEVER LOSES A QUESTION: GIVEN decisions whose question a strict JSON
+    /// decoder reads from a key SQLite's JSON path reads another way - repeated after a null, or
+    /// spelled with an escape - and one whose data is not JSON, WHEN the store reads the records of
+    /// questions with its index, without it, and once it has indexed them again, THEN each read
+    /// hands back every question, and the rebuilt index is on the store.
+    #[test]
+    fn the_question_read_answers_alike_with_its_index_without_it_and_once_rebuilt() {
+        use crate::test_support::a_question;
+        let asking = |key: &str| format!(r#"{{"id":"q-1",{key}:{}}}"#, a_question());
+        let rows = [
+            asking(r#""question""#),
+            asking(r#""question":null,"question""#),
+            asking(r#""\u0071uestion""#),
+            r#"{"id":"d-1","summary":"\"question\": none"}"#.to_string(),
+            "not json".to_string(),
+        ];
+        let s = Store::open(":memory:").unwrap();
+        let events = rows.map(|data| Event::new("DecisionMade", data.into_bytes()));
+        s.append("rigger", ExpectedRevision::NoStream, &events)
+            .unwrap();
+        let read = || -> Vec<Revision> {
+            let read = s.read_question_records("rigger").unwrap();
+            read.into_iter().map(|e| e.revision).collect()
+        };
+        let indexed = read();
+        (s.conn.lock().unwrap())
+            .execute_batch("DROP INDEX idx_events_question")
+            .unwrap();
+        let unindexed = read();
+        s.index_questions()
+            .expect("an undecodable row never fails the index's creation");
+        let all = vec![0, 1, 2];
+        assert_eq!(
+            (indexed, unindexed, s.has_question_index().unwrap(), read()),
+            (all.clone(), all.clone(), true, all),
+            "(with the index, without it, whether it is rebuilt, with it rebuilt)"
+        );
     }
 
     /// BOTH SQLITE RECORD READS SHARE ONE EXPRESSION: GIVEN rows no rigger writer makes, on which
