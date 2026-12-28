@@ -2135,10 +2135,12 @@ fn refused_landing(repo: &str, branch: &str) -> Result<Option<LandOutcome>, Erro
 
 /// The local files a fast-forward of the checkout at `repo` to `branch` would overwrite, sorted,
 /// each once. Of the paths at which `branch` differs from both HEAD and the index, a tracked one
-/// is in the way when its file holds an edit no commit records, a file only gone from the
-/// checkout aside; and where the index holds none, the file standing there or in place of one of
-/// its directories is, unless git ignores it or `branch` itself removes it. That file is looked
-/// for on disk: `git status` lists neither a FIFO nor a file inside a nested repository.
+/// is in the way when its file holds an edit no commit records, a directory in its place included
+/// and a file only gone from the checkout aside; and where the index holds none, the file standing
+/// there or in place of one of its directories is, unless git ignores it or `branch` itself
+/// removes it. That file is looked for on disk: `git status` lists neither a FIFO nor a file
+/// inside a nested repository. Nor does it list an edit to a file whose index entry is marked to
+/// hide one ([`hidden_paths`]), which the merge refuses to overwrite all the same.
 fn paths_in_the_way(repo: &str, branch: &str) -> Result<Vec<String>, Error> {
     let top = std::path::Path::new(repo);
     let changed = changed_between(repo, "HEAD", branch)?;
@@ -2150,6 +2152,7 @@ fn paths_in_the_way(repo: &str, branch: &str) -> Result<Vec<String>, Error> {
     let args = ["diff-index", "--cached", "--name-status", "-z", branch];
     let unheld = name_status_entries(&git(repo, &args)?)
         .ok_or_else(|| git_failed(&args, "its listing ends inside an entry"))?;
+    let hidden = hidden_paths(repo)?;
     let mut in_the_way = std::collections::BTreeSet::new();
     for (status, _, path) in unheld {
         if !changed.contains(&path) {
@@ -2167,9 +2170,35 @@ fn paths_in_the_way(repo: &str, branch: &str) -> Result<Vec<String>, Error> {
                     in_the_way.insert(file.to_string());
                 }
             }
+        } else if hidden.contains(&path) && differs_from_index(repo, &path)? {
+            in_the_way.insert(path);
         }
     }
     Ok(in_the_way.into_iter().collect())
+}
+
+/// The tracked paths of the checkout at `repo` whose edits `git status` does not list, their index
+/// entries marked assume-unchanged (a lowercase tag of `git ls-files -v`) or skip-worktree (`S`).
+fn hidden_paths(repo: &str) -> Result<std::collections::HashSet<String>, Error> {
+    Ok(git(repo, &["ls-files", "-v", "-z"])?
+        .split('\0')
+        .filter_map(|record| record.split_once(' '))
+        .filter(|(tag, _)| *tag == "S" || tag.starts_with(|c: char| c.is_ascii_lowercase()))
+        .map(|(_, path)| path.to_string())
+        .collect())
+}
+
+/// Whether what stands at the tracked `path` of the checkout at `repo` is not what the index holds
+/// there, whatever its entry is marked: a file of other content or mode, or no file at all but
+/// something in its place. Nothing standing there is no difference.
+fn differs_from_index(repo: &str, path: &str) -> Result<bool, Error> {
+    let top = std::path::Path::new(repo);
+    if file_standing_at(top, path) != Some(path) {
+        return Ok(!is_gone(&top.join(path)));
+    }
+    let (held, standing) = (format!(":0:{path}"), literal_pathspec(path));
+    let args = ["diff", "--quiet", "--no-ext-diff", &held, "--", &standing];
+    Ok(!git_affirms(repo, &args)?)
 }
 
 /// Whether nothing stands at `path`, its directory there or not. A file in place of one of its
@@ -4757,11 +4786,11 @@ fn top_pathspec(path: &str) -> String {
 /// [`STATUS_Z`] in `dir` with the `options` after it, which git reads over its own
 /// (`--untracked-files=all` lists each untracked file), limited to the `pathspecs` (git's pathspec
 /// magic, relative to `dir`; none reads the whole tree): the one status read [`path_is_dirty`],
-/// [`tracked_changes`], [`uncommitted_paths`], [`uncommitted_files`], [`commit_refusal`] and
-/// [`own_commits_refusals`] share. The records are git's standard output alone, kept as lossy
-/// text and as the bytes git gave, and its standard error is kept beside them as the warning,
-/// never read as a record: git warns there when it cannot open a directory in the tree, or when
-/// a pathspec names a directory the tree does not hold.
+/// [`tracked_changes`], [`uncommitted_paths`], [`uncommitted_files`], [`commit_refusal`],
+/// [`own_commits_refusals`] and [`paths_in_the_way`] share. The records are git's standard output
+/// alone, kept as lossy text and as the bytes git gave, and its standard error is kept beside them
+/// as the warning, never read as a record: git warns there when it cannot open a directory in the
+/// tree, or when a pathspec names a directory the tree does not hold.
 fn status_read(dir: &str, options: &[&str], pathspecs: &[&str]) -> Result<StatusRead, Error> {
     let args: Vec<&str> = STATUS_Z
         .iter()
