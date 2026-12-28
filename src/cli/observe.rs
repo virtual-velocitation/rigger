@@ -396,7 +396,7 @@ fn status_over(
     let console_state = console::fold(&read, max_retries)?;
 
     // The ready-to-release handoff (spec 38, criterion 3): surfaced on this status surface
-    // when the run is DONE (every unit integrated, no failed deferred gate), naming the run
+    // when the run is DONE (every unit integrated, every deferred gate passed), naming the run
     // branch, the release-target base, the integrated-unit count, the PR command, and the open
     // questions about the run's spec. Empty for a run that is not done, so an unfinished run
     // surfaces NO release-ready signal. The base is the one PERSISTED on this run's RunStarted, so
@@ -528,7 +528,7 @@ pub(crate) fn held_line(
 }
 
 /// The ready-to-release handoff lines `rigger status` prints (spec 38, criterion 3): empty
-/// for any run that is NOT done, else the summary naming the run branch, the release-target
+/// for any run that is NOT done or has a deferred gate still to pass, else the summary naming the run branch, the release-target
 /// base, the integrated-unit count, the exact PR command, and the open `questions` about the run's
 /// spec. Pure over the run's event slice plus the resolved run branch/base, so it is unit-testable
 /// without a store and renders identically wherever it is surfaced - the single authority is

@@ -17,8 +17,8 @@ pub(super) fn gate_verb_key(unit: &str, gate: &str, sha: &str, n: u32) -> String
 /// attempt read see the same unit and attempt, while the replay-key guard sees a new key.
 pub(super) fn reverify_key(key: &str, n: u32) -> String {
     match key.rfind('#') {
-        Some(at) => format!("{}~reverify{n}{}", &key[..at], &key[at..]),
-        None => format!("{key}~reverify{n}"),
+        Some(at) => format!("{}{REVERIFY_INFIX}{n}{}", &key[..at], &key[at..]),
+        None => format!("{key}{REVERIFY_INFIX}{n}"),
     }
 }
 
@@ -646,6 +646,23 @@ impl RunCtx<'_> {
         classify_gate_failure(&self.taxonomy, evidence)
     }
 
+    /// The ids of the deferred gates any of `stages` names, each once, in a deterministic order
+    /// (stages iterate sorted by name; gates in declared order): what the run's phase boundary
+    /// runs ([`run_deferred_gates`](Self::run_deferred_gates)), and what the DAG record says the
+    /// run defers ([`ledger::DagRecorded`]).
+    pub(super) fn deferred_gates(&self, stages: &BTreeMap<String, Stage>) -> Vec<String> {
+        let mut deferred: Vec<String> = Vec::new();
+        for gid in stages.values().flat_map(|st| &st.gates) {
+            let kind = self.cfg.workflow.gates.get(gid).map(|gc| gc.kind.as_str());
+            if !gate::parse::<gate::Kind>(kind.unwrap_or_default()).runs_inline()
+                && !deferred.contains(gid)
+            {
+                deferred.push(gid.clone());
+            }
+        }
+        deferred
+    }
+
     /// Run the workflow's DEFERRED gates ONCE at the run's phase boundary (§4.3).
     ///
     /// Phase-boundary semantics: a deferred gate is held out of every unit's inline
@@ -656,9 +673,8 @@ impl RunCtx<'_> {
     /// cross-cutting lint) pays once, not once per unit, and it sees the FULLY
     /// integrated tree rather than one unit's partial state.
     ///
-    /// We collect the UNIQUE deferred gate ids referenced by ANY stage in the
-    /// (possibly planner-extended) workflow, in deterministic stage/gate order, then
-    /// run each once via the gate runner in the run's checkout (`deps.repo`). Each run emits a
+    /// We run each deferred gate of the (possibly planner-extended) workflow
+    /// ([`deferred_gates`](Self::deferred_gates)) once via the gate runner in the run's checkout (`deps.repo`). Each run emits a
     /// GateVerdict carrying its compact evidence (the same record an inline gate
     /// produces, so the ledger and graph see deferred verdicts too). A FAILING
     /// deferred gate is surfaced TRUTHFULLY: it emits a DeferredGateFailed event
@@ -683,34 +699,10 @@ impl RunCtx<'_> {
         stages: &BTreeMap<String, Stage>,
         converged: bool,
     ) -> Result<(), Error> {
-        // Collect the unique deferred gate ids referenced across all stages, in a
-        // deterministic order (stages iterate sorted by name; gates in declared
-        // order), so the phase boundary is reproducible run to run.
-        let mut seen: HashSet<String> = HashSet::new();
-        let mut deferred: Vec<String> = Vec::new();
-        for st in stages.values() {
-            for gid in &st.gates {
-                if seen.contains(gid) {
-                    continue;
-                }
-                let gc = self
-                    .cfg
-                    .workflow
-                    .gates
-                    .get(gid)
-                    .cloned()
-                    .unwrap_or_default();
-                if gate::parse::<gate::Kind>(&gc.kind).runs_inline() {
-                    continue;
-                }
-                seen.insert(gid.clone());
-                deferred.push(gid.clone());
-            }
-        }
         // The passes this battery acts on or records, settled once it completes on a converged
         // tree (signed verdicts).
         let mut acted: Vec<(String, u64)> = Vec::new();
-        for gid in &deferred {
+        for gid in &self.deferred_gates(stages) {
             // The gate's verdict: REPLAYED from the log when already recorded (spec 04,
             // criterion 4 - a deferred gate runs once per run, then every later re-step
             // replays its outcome with no re-run of the typically expensive whole-tree

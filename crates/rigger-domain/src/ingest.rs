@@ -4,26 +4,9 @@
 
 use crate::eventstore::{Error, Event, EventStore};
 
-/// The metadata key under which an event carries its deterministic REPLAY KEY (spec 04, criterion
-/// 4): the name a content key is STAMPED under and read back from, so this module owns the wire
-/// form of its key as well as its format.
-///
-/// The key itself is a pure function of what it identifies - for a derived index event, the batch's
-/// own bytes; for a run's lifecycle events, the run structure (unit id, phase or gate token,
-/// remediation attempt) - never wall clock or randomness. A lifecycle event stamped with one is
-/// appended AT MOST ONCE against the key set its run seeds, so two processes computing the identical
-/// key for the identical event let the second recognize the first's as a replay; a key of
-/// perception names a generation and is unique to nothing (spec 107). Folds and
-/// projections ignore it, like [`crate::contextgraph::META_ACTOR`].
-///
-/// It is DEFINED HERE, beside [`project_scoped_latest_generations`] which parses the
-/// `<prefix>/<file>@<hash>#<i>` form a recorded log's derived-index keys take, rather than in the orchestrator that also
-/// stamps it. That predicate is the reference the group lookup BOTH a live run's sink and a cold
-/// `rigger graph build` ask is held to, so reading the name out of `crate::conductor` would point this module
-/// UP at the orchestrator and couple every future caller of the predicate to it for a wire-format
-/// fact the orchestrator does not own. `conductor::META_REPLAY_KEY` re-exports this constant, so
-/// there is exactly one name and no second spelling to drift.
-pub const META_REPLAY_KEY: &str = "replay_key";
+/// The metadata key a content key is stamped under and read back from, whose format this module
+/// owns.
+pub use crate::eventstore::META_REPLAY_KEY;
 
 /// The DERIVED INDEX event types: the re-derivable projection of the project's own sources that
 /// a recorded log keys `<prefix>/<file>@<hash>#<i>`, and the ONLY types eligible for project-scoped suppression.

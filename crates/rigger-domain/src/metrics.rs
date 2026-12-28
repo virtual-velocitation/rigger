@@ -144,7 +144,7 @@ pub const TYPE_BLAST_RADIUS_COMPUTED: &str = "BlastRadiusComputed";
 /// UnitStarted and the green/verified/reviewed statuses - so every spawn's events name the
 /// model that was asked for, not only the request event. Stamped as metadata (never a new
 /// event type, per spec 05's Global constraints); folds and projections ignore it, exactly
-/// like `META_REPLAY_KEY` and [`contextgraph::META_ACTOR`].
+/// like [`contextgraph::META_ACTOR`].
 pub const META_MODEL_ALIAS: &str = "model_alias";
 
 /// The metadata key carrying the RESOLVED model id a spawn's session started on (spec 05
