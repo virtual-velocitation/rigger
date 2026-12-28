@@ -763,18 +763,74 @@ mod tests {
         );
     }
 
-    #[test]
-    fn consolidate_reports_none_for_a_spawn_that_has_not_yet_progressed() {
-        // An in-flight spawn with no progress and no marker yet: it still appears (from the
-        // frontier), with the activity/liveness fields absent rather than fabricated.
-        let now = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
-        let req = crate::spawn::test_request("u", "u", "adjudicator", 0, "judge");
-        let view = consolidate(&[req.to_event().unwrap()], &[], &HashMap::new(), now).unwrap();
-        assert_eq!(view.len(), 1);
-        assert_eq!(view[0].latest_activity, None);
-        assert_eq!(view[0].activity_age_s, None);
-        assert_eq!(view[0].liveness_age_s, None);
-        assert_eq!(view[0].last_milestone, None);
+    /// One in-flight spawn whose progress store holds `lines`, each an activity and the seconds
+    /// since it was recorded, oldest first, reads as `doing` since `age` seconds ago, on the wire
+    /// both `rigger status --json` and the dash emit.
+    fn assert_reads_as_doing(lines: &[(&str, u64)], doing: &str, age: Option<u64>) {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000);
+        let req = crate::spawn::test_request("u", "u", "implementer", 0, "do it");
+        let progress_events: Vec<Event> = (lines.iter())
+            .map(|(activity, ago)| {
+                let line = AgentProgress {
+                    id: req.id.clone(),
+                    activity: activity.to_string(),
+                    revision: None,
+                };
+                let mut event = line.to_stamped_event("run-1").unwrap();
+                event.recorded_at = now - Duration::from_secs(*ago);
+                event
+            })
+            .collect();
+
+        let view = consolidate(
+            &[req.to_event().unwrap()],
+            &progress_events,
+            &HashMap::new(),
+            now,
+        )
+        .unwrap();
+
+        let mut want = serde_json::json!({
+            "id": req.id, "unit": "u", "stage": "u", "latest_activity": doing,
+        });
+        if let Some(age) = age {
+            want["activity_age_s"] = age.into();
+        }
+        assert_eq!(
+            serde_json::to_value(view).unwrap(),
+            serde_json::json!([want])
+        );
+    }
+
+    /// The line a host records for a session's helper servers, spelled as stores already hold it.
+    const SERVERS: &str =
+        r#"mcp servers: [Object {"name": String("rigger"), "status": String("connected")}]"#;
+
+    crate::test_cases! {
+        a_spawn_with_no_line_reads_as_starting: assert_reads_as_doing(&[], "starting", None);
+        a_spawn_with_only_mcp_servers_lines_reads_as_starting:
+            assert_reads_as_doing(&[(SERVERS, 90), ("mcp servers: []", 20)], "starting", None);
+        a_host_line_after_the_mcp_servers_line_shows: assert_reads_as_doing(
+            &[(SERVERS, 90), ("waiting: rate_limit (attempt 1, retrying in 618ms)", 20)],
+            "waiting: rate_limit (attempt 1, retrying in 618ms)",
+            Some(20),
+        );
+        a_host_line_before_the_mcp_servers_line_keeps_its_place_and_age: assert_reads_as_doing(
+            &[("stream: launched as session a", 90), (SERVERS, 20)],
+            "stream: launched as session a",
+            Some(90),
+        );
+        a_relaunchs_mcp_servers_line_leaves_the_agents_own_report_and_its_age:
+            assert_reads_as_doing(
+                &[(SERVERS, 300), ("grep #1", 200), (SERVERS, 20)],
+                "grep #1",
+                Some(200),
+            );
+        a_report_that_only_mentions_mcp_servers_shows: assert_reads_as_doing(
+            &[("reading the mcp servers: arm", 20)],
+            "reading the mcp servers: arm",
+            Some(20),
+        );
     }
 
     #[test]

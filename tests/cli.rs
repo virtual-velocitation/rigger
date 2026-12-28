@@ -28903,6 +28903,78 @@ fn status_json_appends_the_dashboard_entry_after_a_real_in_flight_agent() {
     );
 }
 
+/// AN AGENT THAT HAS REPORTED NOTHING READS AS STARTING (spec 207): given two agents in flight
+/// whose sessions each connected to a helper server, one of which has reported since and was then
+/// launched again, when the operator reads `rigger status`, `rigger status --json` or the
+/// dashboard, then the first is starting, the second is doing what it reported, and no surface
+/// shows the `mcp servers:` line; and the run's progress record still names the servers.
+#[test]
+fn an_agent_that_has_reported_nothing_reads_as_starting_on_every_surface() {
+    use serde_json::json;
+    let dir = temp_store_project();
+    let root = dir.path();
+    let (new, busy) = ("a/implementer#0", "b/implementer#0");
+    let asked = |unit: &str| {
+        json!({"id": format!("{unit}/implementer#0"), "unit": unit, "stage": "build", "prompt": "p"})
+            .to_string()
+    };
+    seed_run_events(
+        root,
+        &[
+            ("RunStarted", r#"{"run":"r1","criteria":["c"]}"#),
+            ("UnitStarted", r#"{"id":"a"}"#),
+            ("SpawnRequested", &asked("a")),
+            ("UnitStarted", r#"{"id":"b"}"#),
+            ("SpawnRequested", &asked("b")),
+        ],
+    );
+    let servers =
+        r#"mcp servers: [Object {"name": String("rigger"), "status": String("connected")}]"#;
+    let recorded = [
+        (new, servers),
+        (busy, servers),
+        (busy, "reading conductor.rs"),
+        (busy, servers),
+    ];
+    for (id, line) in recorded {
+        run_rigger_ok(root, &["progress", id, line]);
+    }
+
+    let (text, json) = StatusReads::of(root).checked();
+    let state = common::cli::exported_state(root);
+
+    let doing: Vec<&str> = (text.lines())
+        .filter_map(|line| line.strip_prefix("      doing: "))
+        .map(|line| line.split_once(" (").unwrap().0)
+        .collect();
+    assert_eq!(doing, ["starting", "reading conductor.rs"], "{text}");
+    assert!(text.contains("      doing: starting (-) | "), "{text}");
+    let activity = |agents: &serde_json::Value| -> serde_json::Value {
+        (agents.as_array().unwrap().iter())
+            .map(|agent| json!([agent["id"], agent["latest_activity"]]))
+            .collect()
+    };
+    let want = json!([[new, "starting"], [busy, "reading conductor.rs"]]);
+    assert_eq!(activity(&json), want, "rigger status --json");
+    assert_eq!(activity(&state["activity"]), want, "the dash's activity");
+    let tree: Vec<&serde_json::Value> = (state["tree"].as_array().unwrap().iter())
+        .flat_map(|spec| spec["children"].as_array().unwrap())
+        .map(|unit| &unit["children"][0]["children"][0]["children"][0]["doing"])
+        .collect();
+    assert_eq!(tree, ["starting", "reading conductor.rs"], "the run tree");
+
+    let kept: Vec<(String, String)> =
+        common::cli::recorded_progress::<rigger::progress::AgentProgress>(root)
+            .into_iter()
+            .map(|line| (line.id, line.activity))
+            .collect();
+    assert_eq!(
+        kept,
+        recorded.map(|(id, line)| (id.to_string(), line.to_string())),
+        "the run's record keeps every line"
+    );
+}
+
 /// Spec 69, criterion 4, the human-readable sibling `status_json_appends_no_dashboard_entry_
 /// when_none_was_ever_recorded` above left unproven: [`dash::DashStatus::Absent`] renders to
 /// `None` and prints nothing is pinned in isolation by `dash_status_line`'s own unit test in

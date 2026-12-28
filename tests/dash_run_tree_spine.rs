@@ -12,8 +12,8 @@
 //!
 //!   1. The tree DTO crosses the real `/api/state` socket via the public `serve` entrypoint - the
 //!      whole projection + `TreeNode` serialization end-to-end, not just the in-process builder.
-//!   2. The `doing` field's `skip_serializing_if` contract: ABSENT (not null) when there is no
-//!      live line, PRESENT when a running agent has one - the exact shape the client keys on.
+//!   2. The `doing` field of a RUNNING agent: its live line once it has one, `starting` until
+//!      then. (A finished agent omits the key, which 1 pins.)
 //!   3. A FAILED agent leaf reads `failed` and rolls that failure up its role and stage.
 //!   4. Units group by their id's spec prefix ACROSS specs, with the no-spec-number generic
 //!      bucket, in the deterministic sorted order the client renders.
@@ -291,15 +291,13 @@ fn run_tree_spine_crosses_the_http_state_boundary() {
 }
 
 // ---------------------------------------------------------------------------
-// 2. Contract: the `doing` field's skip-when-absent serialization shape.
+// 2. Contract: every running agent says what it is doing.
 // ---------------------------------------------------------------------------
 
-/// The `TreeNode.doing` field uses `skip_serializing_if = "Option::is_none"`, so the client
-/// render in `dash.html` may key on its PRESENCE. This pins that serialization contract on the
-/// actual wire JSON: a running agent WITH a live line carries `doing`; a running agent with NO
-/// reported line omits the key entirely (absent, never a JSON `null`).
+/// The wire JSON of a running agent's tree node: one WITH a live line carries it as `doing`; one
+/// with NO reported line reads as `starting`.
 #[test]
-fn tree_node_doing_is_omitted_when_absent_and_carried_when_live() {
+fn a_running_agents_node_carries_its_live_line_and_starting_until_it_has_one() {
     let loud = common::spawn_request("u30-c1", "implement", ROLE_IMPLEMENTER, 0, "loud");
     let quiet = common::spawn_request("u30-c2", "implement", ROLE_IMPLEMENTER, 0, "quiet");
 
@@ -337,9 +335,9 @@ fn tree_node_doing_is_omitted_when_absent_and_carried_when_live() {
         quiet_agent["status"], "running",
         "the silent agent is also running"
     );
-    assert!(
-        quiet_agent.get("doing").is_none(),
-        "an agent with no reported line omits `doing` entirely (not null): {quiet_agent}"
+    assert_eq!(
+        quiet_agent["doing"], "starting",
+        "an agent with no reported line reads as starting"
     );
 }
 
