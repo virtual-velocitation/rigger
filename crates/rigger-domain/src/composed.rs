@@ -1586,9 +1586,10 @@ impl<'r, C: CodeHalf> Composed<'r, C> {
     /// The edges read at `id` running `way` from both halves and its aliases, ends canonical,
     /// with its `REALIZES` attachments, each (from, to, relation) once, the code half's first;
     /// none at an alias or a withheld node, none whose other end is withheld, and, given
-    /// `within`, none whose other end is outside its ids, which is never asked whether it is withheld. An attachment
-    /// comes of a GOVERNS edge in either half, as the whole graph's do: out of its source, one
-    /// per concept of the node it governs; into a concept, one per GOVERNS into a member.
+    /// `within`, none whose other end is outside its ids, which is never asked whether it is
+    /// withheld. An attachment comes of a GOVERNS edge in either half, as the whole graph's do:
+    /// out of its source, one per concept of the node it governs; into a concept, one per GOVERNS
+    /// into a member, but none for a member that is an alias, whose edges are its canonical id's.
     fn edges(&self, id: &str, way: Way, within: Option<&Within>) -> Result<Vec<Edge>, Error> {
         if self.canonical.contains_key(id) || !self.answers_end(id)? {
             return Ok(Vec::new());
@@ -1609,7 +1610,8 @@ impl<'r, C: CodeHalf> Composed<'r, C> {
                 }
             }
             Way::In => {
-                for m in self.code.concept_members(id) {
+                let members = self.code.concept_members(id).into_iter();
+                for m in members.filter(|m| !self.canonical.contains_key(m)) {
                     for spelling in self.spellings(&m) {
                         for e in self.halves_at(spelling, Way::In, None)? {
                             if e.rel == REL_GOVERNS {
