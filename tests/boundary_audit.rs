@@ -1875,7 +1875,6 @@ fn only_the_callers_and_the_kept_readers_name_run_branch() {
                 "src/cli/mod.rs:<top level>",
                 "src/cli/mod.rs:refuse_while_the_shared_run_branch_exists",
                 "src/cli/mod.rs:run_branch_at",
-                "src/cli/dashboard.rs:cmd_dash",
             ],
             &run_branch_sites(&repo_root())
         ),

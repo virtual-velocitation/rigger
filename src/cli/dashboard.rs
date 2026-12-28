@@ -253,7 +253,7 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
                     let progress = dash_read_progress(&progress_db, &identity, &run_id);
                     let liveness = dash_read_liveness(&events, &scratch_root, &run_id);
                     let questions = dash_questions(read, loc.repo_root());
-                    Ok((events, progress, liveness, questions))
+                    Ok((events, progress, liveness, questions, Some(loc.repo_root())))
                 }
                 DashAttach::Instance(inst) => Ok(dash_attach_inputs(&inst)),
                 DashAttach::Empty => Ok((
@@ -261,6 +261,7 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
                     Vec::new(),
                     std::collections::HashMap::new(),
                     dash::Questions::none(),
+                    None,
                 )),
             }
         }
@@ -294,7 +295,7 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
     match export {
         Some(path) => {
             // An exported snapshot is always of the dash's own local project (no attach selector).
-            let (events, progress, liveness, questions) =
+            let (events, progress, liveness, questions, root) =
                 provider(None).map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
             let graph = state_graph_provider(None, &events);
             let html = dash::render_export(
@@ -304,7 +305,7 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
                 &liveness,
                 max_retries,
                 dash::Release {
-                    run_branch: RUN_BRANCH,
+                    run_branch: &run_branch_at(root.as_deref(), &events),
                     base: &release_base,
                     questions,
                 },
@@ -389,7 +390,7 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
                         calls_provider,
                         instances_provider,
                         max_retries,
-                        RUN_BRANCH,
+                        run_branch_at,
                         &release_base,
                     )?;
                     Ok(())
@@ -896,9 +897,10 @@ fn dash_attach_run(inst: &rigger::registry::Instance) -> Vec<Event> {
 
 /// The cheap per-request inputs for an ATTACHED instance (spec 50, criterion 3): its run events,
 /// this-run progress and what the log of questions says of its run, from that instance's stores, read
-/// read-only. Progress is ALWAYS the instance's LOCAL projection under its `.rigger`; only the
-/// event store may be remote. Liveness ages are the LOCAL run's scratch, which a possibly-remote
-/// instance has none of reachable here, so its per-agent ages are simply absent.
+/// read-only, and its registered root, which its run branch is read at. Progress is ALWAYS the
+/// instance's LOCAL projection under its `.rigger`; only the event store may be remote. Liveness
+/// ages are the LOCAL run's scratch, which a possibly-remote instance has none of reachable here,
+/// so its per-agent ages are simply absent.
 fn dash_attach_inputs(inst: &rigger::registry::Instance) -> dash::DashInputs {
     let read = dash_attach_run(inst);
     let (events, run_id) = runscope::read::current_of(&read);
@@ -913,6 +915,7 @@ fn dash_attach_inputs(inst: &rigger::registry::Instance) -> dash::DashInputs {
         progress,
         std::collections::HashMap::new(),
         questions,
+        Some(inst.root.clone()),
     )
 }
 
