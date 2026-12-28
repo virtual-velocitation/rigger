@@ -2592,7 +2592,8 @@ fn refuse_when_base_unreachable(
 /// doomed run whose unit worktrees branch off a tree that lacks those very files. A PARTIAL
 /// match only WARNS and proceeds: a spec legitimately names to-be-created files, so the
 /// absence of SOME paths is not a wrong-base signal. A bare file name, or a link target relative to
-/// the spec, counts when `base` holds it and is never counted absent, so a spec with no absent path has nothing to check.
+/// the spec, counts when `base` holds it and is never counted absent, so a spec with no absent path
+/// has nothing to check.
 ///
 /// This runs BEFORE the run branch is anchored, gated on the PLANNED anchor
 /// ([`Worktree::planned_run_branch_setup`], a side-effect-free peek) rather than an
@@ -2635,7 +2636,7 @@ fn refuse_when_base_lacks_spec_paths(
              base ref {base:?}. This usually means the base is wrong (the files live on another \
              branch). No run branch was created, so just re-run with --base <your-branch> pointing \
              where these paths exist to anchor the run there. A spec that names only files it \
-             creates is let through by naming one file that exists.",
+             creates is let through by naming one file that exists and has an extension.",
             n = absent.len(),
             first = absent[0],
         )

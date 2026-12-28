@@ -262,7 +262,8 @@ a run anchored on the wrong ref produces doomed units instead of a refusal.
    > them exist in the base ref "origin/main". This usually means the base is wrong (the
    > files live on another branch). No run branch was created, so just re-run with --base
    > <your-branch> pointing where these paths exist to anchor the run there. A spec that
-   > names only files it creates is let through by naming one file that exists.`
+   > names only files it creates is let through by naming one file that exists and has an
+   > extension.`
 
    The refusal fires only on *total* absence (a strong signal of the wrong base) to
    avoid false positives on partial or paraphrased path references; a partial match

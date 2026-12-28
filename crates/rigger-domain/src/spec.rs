@@ -71,16 +71,25 @@ fn checkbox_opening_lines(text: &str) -> Vec<&str> {
 /// bare names (`events.db`) and a relative target's folder is not read. A file is
 /// found wherever it stands inside a word, since Markdown joins it to other text (bold, a link's
 /// target, a code span's possessive): a word is cut at every character no name holds (see
-/// [`in_a_name_run`]), and from its `://` on it is a URL, read for nothing. Each list preserves
-/// first-seen order and is de-duplicated (an ordered `Vec`, no `HashSet`, so it stays
-/// deterministic).
+/// [`in_a_name_run`]), and from its `://` on it is a URL, read for nothing. The text joined after
+/// a glob, a placeholder or a brace list opened inside a path (`crates/<x>-git/src/a.rs`) is the
+/// tail of a template and no path (see [`opens_a_template`]). Each list preserves first-seen order
+/// and is de-duplicated (an ordered `Vec`, no `HashSet`, so it stays deterministic).
 pub fn path_tokens(text: &str) -> (Vec<String>, Vec<String>) {
     let (mut paths, mut present_only) = (Vec::new(), Vec::new());
     for word in text.split_whitespace() {
         let before_url = word.split("://").next().unwrap_or_default();
-        for run in before_url.split(|c| !in_a_name_run(c)) {
+        let mut in_template = false;
+        for piece in before_url.split_inclusive(|c| !in_a_name_run(c)) {
+            let run = piece.trim_end_matches(|c| !in_a_name_run(c));
+            let is_tail = in_template;
+            in_template = opens_a_template(run, piece)
+                || (in_template && piece.ends_with(['*', '<', '>', '{', '}', ',']));
+            if is_tail {
+                continue;
+            }
             // A citation's anchor is whatever follows the first `:`, looser than the graph's
-            // line-span cut. A trailing sentence period and Markdown's `_` emphasis are dropped;
+            // line-span and node-id cuts, so a malformed anchor still leaves its file. A trailing sentence period and Markdown's `_` emphasis are dropped;
             // a leading `_` goes only with a trailing one, so `_periphery.rs` keeps its own.
             let cited = run.split(':').next().unwrap_or_default();
             let mut tok = cited.trim_end_matches(['.', '_']);
@@ -111,6 +120,15 @@ pub fn path_tokens(text: &str) -> (Vec<String>, Vec<String>) {
 /// part.
 fn in_a_name_run(c: char) -> bool {
     c.is_alphanumeric() || "._-/:$@+\\%".contains(c)
+}
+
+/// Whether `piece`, a name `run` and the mark that ends it, opens a glob, a placeholder or a brace
+/// list inside a path: the run holds a folder and stops where more of a name must follow
+/// (`crates/rigger-*`, `crates/<`, `src/{`). A mark after a whole name is Markdown's emphasis.
+fn opens_a_template(run: &str, piece: &str) -> bool {
+    run.trim_start_matches('/').contains('/')
+        && run.ends_with(['/', '-', '_'])
+        && piece.ends_with(['*', '<', '{'])
 }
 
 /// Whether `tok` looks unmistakably like a repo-relative file path: a path separator (`/`),
