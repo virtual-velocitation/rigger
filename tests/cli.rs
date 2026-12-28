@@ -17567,8 +17567,9 @@ fn a_restart_answers_each_spawn_its_run_ended_from_the_log() {
 /// Two reviewers of one piece never share a build cache: given a unit reviewed by two lenses whose
 /// ids differ in one punctuation mark, an adversary and an adjudicator, and a build environment
 /// declared over `{build_cache}`, when `rigger run` drives it with both lenses live at once, then
-/// each reviewer's session holds a cache of its own inside the unit's one review cache, and the
-/// implementer's holds the unit's own cache, outside it.
+/// each reviewer's session holds a cache of its own inside the unit's one review cache and is told
+/// once, in its task, that the cache is its own, and the implementer's holds the unit's own cache,
+/// outside it, and is told nothing of it.
 #[cfg(unix)]
 #[test]
 fn reviewers_live_at_once_each_build_into_their_own_cache_in_the_units_review_cache() {
@@ -17604,6 +17605,7 @@ stages:
     let arms = format!(
         r#"  *)
     printf '%s %s\n' "$RIGGER_SPAWN" "$B" >> "$here/caches"
+    printf '%s\n' "$first" > "$here/first-${{RIGGER_SPAWN##*/}}"
     case "$RIGGER_SPAWN" in
     solo/implementer#0) {WRITES_WORK} ;;
     solo/lens:*)
@@ -17643,6 +17645,26 @@ stages:
         .map(|(role, cache)| format!("solo/{role}#0 {}/{cache}/x", scratch.path().display())),
         "the cache each session was handed"
     );
+    let own = "A reproduction builds into the build cache your spawn carries: your own review \
+               cache, never the cache the unit's gates use.";
+    for (role, told) in [
+        ("implementer", vec![]),
+        ("lens:lens-a", vec![own]),
+        ("lens:lens_a", vec![own]),
+        ("adversary", vec![own]),
+        ("adjudicator", vec![own]),
+    ] {
+        let task = recorded_task(&fake.path().join(format!("bin/first-{role}#0")));
+        let sentences: Vec<&str> = task
+            .split_inclusive('.')
+            .map(str::trim)
+            .filter(|sentence| sentence.contains("build cache"))
+            .collect();
+        assert_eq!(
+            sentences, told,
+            "{role}: what its task says of a build cache:\n{task}"
+        );
+    }
 }
 
 /// The launches that closed on `root`'s run, ordered by spawn and ordinal, for a run whose
