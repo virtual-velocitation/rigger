@@ -33732,7 +33732,8 @@ fn while_serving_own_and_attached<T>(
 /// one `rigger dash` serves the state of its own project and of that project attached as an
 /// instance, and `rigger dash --export` writes it, then each answers the first three and not the
 /// fourth, and marks the decision the run replaced; and once an uncommitted edit makes the file
-/// call the other function instead, the same dash answers that one's records in their place.
+/// call the other function instead, the same dash answers that one's records in their place. The
+/// run's own decision that names no file is answered throughout, an earlier run's never.
 #[cfg(feature = "symbols")]
 #[test]
 fn the_dash_state_answers_earlier_runs_records_about_the_code_its_run_touches() {
@@ -33757,9 +33758,9 @@ fn the_dash_state_answers_earlier_runs_records_about_the_code_its_run_touches() 
     );
     git_commit_all(root, "source");
     run_rigger_ok(root, &["graph", "build"]);
-    let decide = |id: &str, governs: &str, supersedes: &str| {
+    let decide = |id: &str, governs: &[&str], supersedes: &str| {
         let decision =
-            json!({"id": id, "summary": id, "governs": [governs], "supersedes": supersedes});
+            json!({"id": id, "summary": id, "governs": governs, "supersedes": supersedes});
         emit_decision(root, &decision);
     };
     let find = |id: &str, about: &str| {
@@ -33767,18 +33768,20 @@ fn the_dash_state_answers_earlier_runs_records_about_the_code_its_run_touches() 
         emit(root, "ReviewFinding", &finding.to_string());
     };
     start_run(root, "r1", "specs/x.md");
-    decide("d-replaced", "src/a.rs", "");
+    decide("d-replaced", &["src/a.rs"], "");
     find("f-file", "src/a.rs");
-    decide("d-member", "src/a.rs::run", "");
+    decide("d-member", &["src/a.rs::run"], "");
+    decide("d-earlier-lone", &[], "");
     for (called, function) in [
         ("near", "src/b.rs::Near::make"),
         ("apart", "src/c.rs::Apart::make"),
     ] {
-        decide(&format!("d-{called}"), function, "");
+        decide(&format!("d-{called}"), &[function], "");
         find(&format!("f-{called}"), function);
     }
     start_run(root, "r2", "specs/x.md");
-    decide("d-now", "src/a.rs", "d-replaced");
+    decide("d-now", &["src/a.rs"], "d-replaced");
+    decide("d-now-lone", &[], "");
 
     // Each decision's id and whether it was replaced, then each finding's id.
     let drawn = |state: &serde_json::Value| {
@@ -33797,6 +33800,7 @@ fn the_dash_state_answers_earlier_runs_records_about_the_code_its_run_touches() 
             ["d-member", false],
             ["d-near", false],
             ["d-now", false],
+            ["d-now-lone", false],
             ["d-replaced", true]
         ],
         ["f-file", "f-near"],
@@ -33806,6 +33810,7 @@ fn the_dash_state_answers_earlier_runs_records_about_the_code_its_run_touches() 
             ["d-apart", false],
             ["d-member", false],
             ["d-now", false],
+            ["d-now-lone", false],
             ["d-replaced", true]
         ],
         ["f-apart", "f-file"],
