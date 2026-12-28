@@ -17564,6 +17564,87 @@ fn a_restart_answers_each_spawn_its_run_ended_from_the_log() {
     );
 }
 
+/// Two reviewers of one piece never share a build cache: given a unit reviewed by two lenses whose
+/// ids differ in one punctuation mark, an adversary and an adjudicator, and a build environment
+/// declared over `{build_cache}`, when `rigger run` drives it with both lenses live at once, then
+/// each reviewer's session holds a cache of its own inside the unit's one review cache, and the
+/// implementer's holds the unit's own cache, outside it.
+#[cfg(unix)]
+#[test]
+fn reviewers_live_at_once_each_build_into_their_own_cache_in_the_units_review_cache() {
+    let dir = temp_git_project_with_commit();
+    let root = dir.path();
+    let workflow = build_block_declaring(&DECLARED_BJL, 3)
+        + r#"defaults:
+  grounder: nop
+gates:
+  ok: { run: "true", kind: core }
+stages:
+  solo:
+    agent: worker
+    gates: [ok]
+    on_pass: merge
+    review:
+      lenses: [lens-a, lens_a]
+      adversary: adv
+      adjudicator: judge
+"#;
+    let reviewers =
+        ["lens-a", "lens_a", "adv", "judge"].map(|id| (id, persona_stating(id, "model: sonnet\n")));
+    let mut agents = vec![("worker", ISOLATED_WORKER)];
+    agents.extend(
+        reviewers
+            .iter()
+            .map(|(id, persona)| (*id, persona.as_str())),
+    );
+    write_scaffold(root, &agents, &workflow);
+    commit_definitions(root);
+    let scratch = tempfile::tempdir().unwrap();
+    // Each lens answers only once both have started, so a run that starts them in turn fails here.
+    let arms = format!(
+        r#"  *)
+    printf '%s %s\n' "$RIGGER_SPAWN" "$B" >> "$here/caches"
+    case "$RIGGER_SPAWN" in
+    solo/implementer#0) {WRITES_WORK} ;;
+    solo/lens:*)
+    echo live >> "$here/lenses"
+    if [ "$(wc -l < "$here/lenses")" -eq 2 ]; then : > "$here/both-live"; fi
+{WAITS}    [ -e "$here/both-live" ] || exit 1
+    echo "reviewed: no blocker" ;;
+    solo/adversary#0) echo "reviewed: no blocker" ;;
+    solo/adjudicator#0) echo '{{"verdict":"approve"}}' ;;
+    *) exit 1 ;;
+    esac
+    ;;
+"#,
+        WRITES_WORK = writes_work(),
+        WAITS = waiting_for!("both-live"),
+    );
+
+    let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
+
+    assert_eq!(
+        (ok, how_the_run_ended(&out)),
+        (true, vec!["done: every unit integrated"]),
+        "the run drives the unit to done; stderr: {err}"
+    );
+    let caches = std::fs::read_to_string(fake.path().join("bin/caches")).unwrap();
+    let mut caches: Vec<&str> = caches.lines().collect();
+    caches.sort_unstable();
+    assert_eq!(
+        caches,
+        [
+            ("adjudicator", "review-target-solo/adjudicator"),
+            ("adversary", "review-target-solo/adversary"),
+            ("implementer", "cargo-target-solo"),
+            ("lens:lens-a", "review-target-solo/lens_3alens-a"),
+            ("lens:lens_a", "review-target-solo/lens_3alens_5fa"),
+        ]
+        .map(|(role, cache)| format!("solo/{role}#0 {}/{cache}/x", scratch.path().display())),
+        "the cache each session was handed"
+    );
+}
+
 /// The launches that closed on `root`'s run, ordered by spawn and ordinal, for a run whose
 /// concurrent spawns close in no fixed order.
 fn sorted_closes(root: &Path) -> Vec<ClosedLaunch> {
