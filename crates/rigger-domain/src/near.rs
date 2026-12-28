@@ -1265,6 +1265,7 @@ mod tests {
     use super::*;
     use crate::code_facts::{Def, DocLink, FileFacts, Mention, ModuleDecl};
     use crate::code_view::{Compared, DefRef, FactsView, MentionRef, Proofs, Settled, SettledHalf};
+    use crate::composed::tests::CountingRecords;
     use crate::composed::{Composed, Honesty, Whole, WholeMemo};
     use crate::contextgraph::query::node_name;
     use crate::contextgraph::{
@@ -2811,5 +2812,28 @@ mod tests {
         let (again, drawn) = read(&facts, Some(&memo));
         same!(drawn, few_drawn);
         assert_eq!(again, 0, "rows a held half's read takes from the view");
+    }
+
+    /// Nor does what it asks of the record half: GIVEN the run and the records of
+    /// `the_records_around_a_file_are_read_without_the_files_entities`, WHEN the file gains 40
+    /// definitions, THEN the read asks the record half for as many ids as before, where the walk
+    /// asks for each definition more than once.
+    #[test]
+    fn the_records_around_a_file_ask_the_record_half_for_none_of_its_entities() {
+        let seeds = ["dec src/a.rs", "src/a.rs"].map(String::from);
+        let asked = |more: usize, walks: bool| {
+            let records = CountingRecords::new(records_of(&ids(&grown(0))));
+            let view = halved(grown(more));
+            let honesty = matching_honesty();
+            if walks {
+                let walk = Composed::new(&records, &view, ViewFilter::default(), honesty).unwrap();
+                walk.subgraph(&seeds, 2).unwrap();
+            } else {
+                Composed::records_around(&records, &view, honesty, &seeds, None).unwrap();
+            }
+            records.asked()
+        };
+        assert_eq!(asked(40, false), asked(0, false), "the read");
+        assert!(asked(40, true) >= asked(0, true) + 80, "the walk");
     }
 }

@@ -1491,6 +1491,9 @@ impl<'r, C: CodeHalf> Composed<'r, C> {
             seeds.contains(id) || ends.any(|e| seeds.contains(e) || between.contains(e))
         });
         replaces.retain(|e| hop.contains_key(&e.from) && hop.contains_key(&e.to));
+        if self.stale {
+            self.recount_withheld(&seeds, &hop)?;
+        }
         let mut nodes = Vec::new();
         for id in hop.keys() {
             nodes.extend(self.node(id)?);
@@ -1500,6 +1503,27 @@ impl<'r, C: CodeHalf> Composed<'r, C> {
             edges: ordered(replaces),
         };
         Ok((graph, self.stamp_label()))
+    }
+
+    /// Counts anew the nodes withheld near `seeds`: a seed, and what a record that is a seed or
+    /// one hop from one names. Reading every record counted what any record names, near a seed or
+    /// not. `hop` holds each record answered with the ids one hop from it.
+    fn recount_withheld(
+        &self,
+        seeds: &BTreeSet<String>,
+        hop: &BTreeMap<String, BTreeSet<String>>,
+    ) -> Result<(), Error> {
+        self.withheld.lock().unwrap().clear();
+        for seed in seeds {
+            self.node(seed)?;
+        }
+        for (id, ends) in hop {
+            if seeds.contains(id) || !ends.is_disjoint(seeds) {
+                self.out(id)?;
+                self.incoming(id)?;
+            }
+        }
+        Ok(())
     }
 
     /// The ids of `ends` one hop from a seed: a live edge either way, or a member and its file
@@ -2373,7 +2397,7 @@ pub fn locate(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::code_facts::{
         Def, DocConcept, DocLink, FileFacts, Half, Mention, MentionKind, Stamp, Tip, WfNode,
@@ -3052,15 +3076,36 @@ mod tests {
         }
     }
 
-    /// A record half that counts its reads by name.
-    struct CountingRecords {
+    /// A record half that counts its reads by name, and the ids and names they ask for.
+    pub(crate) struct CountingRecords {
         records: Indexed,
         reads: Mutex<BTreeMap<&'static str, usize>>,
+        asked: Mutex<usize>,
     }
 
     impl CountingRecords {
+        /// `records` with nothing read yet.
+        pub(crate) fn new(records: Indexed) -> Self {
+            Self {
+                records,
+                reads: Mutex::default(),
+                asked: Mutex::default(),
+            }
+        }
+
+        /// How many ids and names were asked for.
+        pub(crate) fn asked(&self) -> usize {
+            *self.asked.lock().unwrap()
+        }
+
         fn read(&self, name: &'static str) {
+            self.read_of(name, 1);
+        }
+
+        /// One read of `asked` ids.
+        fn read_of(&self, name: &'static str, asked: usize) {
             *self.reads.lock().unwrap().entry(name).or_default() += 1;
+            *self.asked.lock().unwrap() += asked;
         }
     }
 
@@ -3100,7 +3145,7 @@ mod tests {
             self.records.whole()
         }
         fn rows(&self, ids: &[&str]) -> Result<Vec<Rows>, Error> {
-            self.read("rows");
+            self.read_of("rows", ids.len());
             self.records.rows(ids)
         }
     }
@@ -3117,10 +3162,7 @@ mod tests {
         let cases = [("f1", 3, 2), ("src/a.rs", 3 + 1, 3), ("dec-1", 3, 3)];
         for (seed, batches, stepped) in cases {
             for near in [false, true] {
-                let records = CountingRecords {
-                    records: records(),
-                    reads: Mutex::new(BTreeMap::new()),
-                };
+                let records = CountingRecords::new(records());
                 let filter = ViewFilter::default();
                 let g: Box<dyn ContextGraph + '_> = match near {
                     true => {

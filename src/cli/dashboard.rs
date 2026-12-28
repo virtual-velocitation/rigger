@@ -1287,6 +1287,27 @@ mod tests {
         let records = Projector::open(graph_db, identity).unwrap();
         crate::test_support::folds_each(&records, &earlier);
         crate::test_support::folds_each(&records, &run);
+        let drawn = |graph: &contextgraph::Graph| {
+            let ages = std::collections::HashMap::new();
+            let state = dash::route(
+                "GET",
+                "/api/state",
+                &run,
+                graph,
+                &[],
+                &ages,
+                3,
+                "rigger-run",
+                "main",
+                &[],
+            );
+            let state: serde_json::Value = serde_json::from_slice(&state.body).unwrap();
+            assert_eq!(
+                state["graph"]["decisions"].as_array().map(Vec::len),
+                Some(4)
+            );
+            state["graph"].clone()
+        };
         let held = WholeMemo::new(WholeMemo::BOUND);
         for (tree, edit) in [
             ("as committed", ""),
@@ -1302,6 +1323,11 @@ mod tests {
                     .map(|e| (e.from.as_str(), e.to.as_str()))
                     .collect();
                 assert_eq!(replaces, [("d-now", "d-replaced")], "{tree}");
+                // The page draws from it what it draws from the whole walk.
+                let walk = dash_read(graph_db, identity, Tests::default(), |g| {
+                    g.subgraph(&dash::graph_seeds(&run), 2)
+                });
+                assert_eq!(drawn(&graph), drawn(&walk.unwrap().0), "{tree}");
             }
         }
     }
