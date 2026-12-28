@@ -1216,6 +1216,7 @@ const GRAPH_OPENS: &[&str] = &[
     "src/cli/dashboard.rs:dash_open",
     "src/cli/graph.rs:cmd_emit",
     "src/cli/graph.rs:cmd_graph_build",
+    "src/cli/guard.rs:what_is_due",
     "src/cli/hygiene.rs:reset_derived",
     "src/cli/hygiene.rs:reset_menu",
     "src/cli/hygiene.rs:reset_runs",

@@ -273,6 +273,11 @@ const ALLOW_LIST: &[Allowed] = &[
         ],
     ),
     (
+        "crates/rigger-domain/src/telling.rs",
+        ToolOutput,
+        &["Told session {session} of {spawn}, at work: {}"],
+    ),
+    (
         "crates/rigger-domain/src/watch.rs",
         OperatorMessage,
         &[
@@ -395,6 +400,7 @@ const ALLOW_LIST: &[Allowed] = &[
             "hook stop-failure: unrecognized --class {class:?}; known cat",
             "stop-failure recorded for {spawn_id} (class {class}, positio",
             "rigger hook stop: {e}; the stop is allowed",
+            "rigger hook tell: {e}; the call goes ahead",
             "--spawn and --dir are required, with exactly one of --branch",
             "no work in {output} is left outside a commit",
             "{} with the refusal standing after {bound} holds: {first}",

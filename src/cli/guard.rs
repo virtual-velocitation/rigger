@@ -3,9 +3,11 @@ use rigger::conductor::TreeDuty;
 use rigger::prompt_surface::{
     GUARD_WRITE_DENY, GUARD_WRITE_NO_ROOT, GUARD_WRITE_PAYLOAD_UNREADABLE, GUARD_WRITE_ROOT_EMPTY,
     GUARD_WRITE_ROOT_MISSING, GUARD_WRITE_ROOT_RELATIVE, GUARD_WRITE_STDERR_PREFIX,
-    GUARD_WRITE_UNKNOWN_ARG, STOP_HOOK_HELD, STOP_HOOK_UNCOMMITTED,
+    GUARD_WRITE_UNKNOWN_ARG, STOP_HOOK_HELD, STOP_HOOK_UNCOMMITTED, TELL_HOOK_REFUSAL,
+    TELL_HOOK_REFUSED,
 };
 use rigger_domain::prompt_surface::{debug_escaped, fill};
+use rigger_domain::telling::{self, Due};
 
 /// A `rigger grep-guard` decision: pass the tool call through untouched, or block it with the
 /// reason shown to the agent (spec 92, criterion 4: the graph-first lookup hook's stated
@@ -596,22 +598,23 @@ pub(crate) fn cmd_guard_write(args: &[String]) -> Res {
 }
 
 /// `rigger hook <subcommand>` - the shared namespace for hook commands the per-spawn
-/// `--settings` JSON installs ([`cmd_hook_stop_failure`] and [`cmd_hook_stop`]; `guard-write`
-/// predates this namespace and keeps its own top-level command name for compatibility).
+/// `--settings` JSON installs ([`cmd_hook_stop_failure`], [`cmd_hook_stop`] and [`cmd_hook_tell`];
+/// `guard-write` predates this namespace and keeps its own top-level command name for compatibility).
 pub(crate) fn cmd_hook(args: &[String]) -> Res {
     match args.first().map(String::as_str) {
         Some("stop-failure") => cmd_hook_stop_failure(&args[1..]),
         Some("stop") => cmd_hook_stop(&args[1..]),
+        Some("tell") => cmd_hook_tell(),
         Some(other) => Err(format!(
             "hook: unknown subcommand {other:?}: rigger hook stop-failure --spawn <id> --class \
              <category> | rigger hook stop --spawn <id> --dir <dir> (--branch <branch> | \
-             --own-commits <output>)"
+             --own-commits <output>) | rigger hook tell"
         )
         .into()),
         None => Err(
             "hook: expected a subcommand: rigger hook stop-failure --spawn <id> --class \
              <category> | rigger hook stop --spawn <id> --dir <dir> (--branch <branch> | \
-             --own-commits <output>)"
+             --own-commits <output>) | rigger hook tell"
                 .into(),
         ),
     }
@@ -703,6 +706,82 @@ fn cmd_hook_stop_failure(args: &[String]) -> Res {
     )?;
     eprintln!("stop-failure recorded for {spawn_id} (class {class}, position {pos})");
     Ok(())
+}
+
+/// `rigger hook tell`: a session's `PreToolUse` hook for every tool (spec 211), which gives the agent
+/// at work, before the call runs and so by its result, what the operator recorded since its session
+/// began ([`what_is_due`]), in the output [`tell_output`] composes. The session is the one of the
+/// spawn its environment names ([`rigger::driver::SPAWN_ENV`]). It tells, and never judges the call:
+/// whatever it cannot read is said on stderr, and the call goes ahead with exit 0.
+fn cmd_hook_tell() -> Res {
+    let due = what_is_due().unwrap_or_else(|e| {
+        eprintln!("rigger hook tell: {e}; the call goes ahead");
+        Vec::new()
+    });
+    println!("{}", tell_output(&due));
+    Ok(())
+}
+
+/// What the session whose tool call the payload on stdin describes is to be told, recorded as told
+/// ([`rigger::run_store::tell`]). Nothing for a call a helper of the agent makes (`agent_id`), whose
+/// words would reach the helper alone, outside a spawn, in a run started from no spec, and for a
+/// spawn with no session at work ([`rigger::progress_store::at_work`]).
+fn what_is_due() -> Result<Vec<Due>, Box<dyn std::error::Error>> {
+    let mut input = String::new();
+    std::io::Read::read_to_string(&mut std::io::stdin(), &mut input)?;
+    let payload: serde_json::Value = serde_json::from_str(input.trim())?;
+    let spawn = std::env::var(rigger::driver::SPAWN_ENV).unwrap_or_default();
+    if spawn.is_empty() || !payload["agent_id"].is_null() {
+        return Ok(Vec::new());
+    }
+    let (loc, selection) = require_store_dir()?;
+    over_the_run_store_at(&loc, &selection, |store| {
+        let started = runscope::read::read_current_run_typed(
+            store,
+            conductor::STREAM,
+            &[runscope::TYPE_RUN_STARTED],
+        )?;
+        let spec = runscope::current_run_spec_path(&started);
+        if spec.is_empty() {
+            return Ok(Vec::new());
+        }
+        let run_id = runscope::current_run_id(&started).unwrap_or_default();
+        let prog_backend = Store::open(&loc.file("progress.db"))?;
+        let prog_store = Namespaced::new(&prog_backend, &loc.identity()?);
+        let Some(at) = rigger::progress_store::at_work(&prog_store, &run_id, &spawn)? else {
+            return Ok(Vec::new());
+        };
+        let folding =
+            rigger::ingest::FoldingStore::new(store, Some(|| loc.graph(&selection)), &stderr_line);
+        let root = PathBuf::from(loc.repo_root());
+        Ok(rigger::run_store::tell(
+            &folding, &spawn, &at, &spec, &root,
+        )?)
+    })
+}
+
+/// The hook's stdout telling the session of `due`: `{}` when nothing is. The words are added beside
+/// the call's result, whether it runs left to the host's usual permission, while they are no longer
+/// than the host adds whole ([`rigger::hooks::ADDED_CONTEXT_CAP`]). Longer ones refuse the call,
+/// since a refusal's reason reaches the session whole whatever its length, and name each record
+/// beside it: of two hooks refusing one call the session is shown the reason of the one that
+/// answered last, and what a hook adds always reaches it.
+fn tell_output(due: &[Due]) -> serde_json::Value {
+    if due.is_empty() {
+        return GuardDecision::Allow.hook_output();
+    }
+    let words = telling::words(due);
+    if words.encode_utf16().count() <= rigger::hooks::ADDED_CONTEXT_CAP {
+        return serde_json::json!({
+            "hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": words}
+        });
+    }
+    let ids: Vec<&str> = due.iter().map(|due| &*due.id).collect();
+    let refusal = fill(TELL_HOOK_REFUSAL, &[("words", &words)]);
+    let mut output = GuardDecision::Deny(refusal).hook_output();
+    output["hookSpecificOutput"]["additionalContext"] =
+        fill(TELL_HOOK_REFUSED, &[("ids", &ids.join(", "))]).into();
+    output
 }
 
 /// What `rigger hook stop` asks about: the spawn whose session is stopping, its tree, and what the

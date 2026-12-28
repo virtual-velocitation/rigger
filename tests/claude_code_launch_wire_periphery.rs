@@ -48,7 +48,7 @@
 //! drive the real fixture binary and assert every one of those; THE STREAM reader, session
 //! resume and failure classification - criterion 2 onward, the stream periphery's, past this
 //! file's one `spawn()` row on a failed task write; the spawn-bound MCP server,
-//! the write guard and the StopFailure hooks - criteria 3, 4 and 5, separate units.
+//! the write guard, the telling hook and the StopFailure hooks - criteria 3, 4 and 5, separate units.
 
 mod common;
 use common::fixtures::fixture_script;

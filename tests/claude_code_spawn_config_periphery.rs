@@ -167,8 +167,8 @@ fn assert_spawn_is_configured(argv: &[String], dir: &Path) {
 }
 
 /// `argv`'s `--settings`, launched in `dir`, is exactly what the hooks installers build: the
-/// spawn's write guard and `StopFailure` hooks, the SessionStart prime hook, the PreToolUse
-/// grep-guard and the status line.
+/// spawn's write guard, telling and `StopFailure` hooks, the SessionStart prime hook, the
+/// PreToolUse grep-guard and the status line.
 fn assert_settings_are_the_installed_ones(argv: &[String], dir: &Path) {
     assert_eq!(
         flag_json(argv, "--settings"),

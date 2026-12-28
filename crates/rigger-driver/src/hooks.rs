@@ -304,6 +304,17 @@ fn strip_hooks(
 /// default.
 pub const STOP_HOOK_TIMEOUT_SECS: u32 = 60;
 
+/// The seconds Claude Code gives a spawn's telling hook (`rigger hook tell`) before it cancels the hook
+/// and lets the call go. A call nothing is due on is answered at once, and one something is due on
+/// reads the run and appends to its log, so the bound is far past either; without it a store held
+/// by another writer could hold every tool call for Claude Code's ten-minute default.
+pub const TELL_HOOK_TIMEOUT_SECS: u32 = 60;
+
+/// How long a text a `PreToolUse` hook may add beside a call's result (`additionalContext`) and have
+/// the session read it whole, in UTF-16 code units. Measured on Claude Code 2.1.358: one unit more
+/// and the host saves the text to a file and shows the session a preview.
+pub const ADDED_CONTEXT_CAP: usize = 10_000;
+
 /// The session host version that added the hook `args` field, the exec form every hook
 /// [`install_spawn_hooks`] merges is written with. The host's changelog adds the field under its
 /// `## 2.1.139` heading: "Added hook `args: string[]` field (exec form) that spawns the command
@@ -317,7 +328,9 @@ pub const MIN_HOST_VERSION: HostVersion = HostVersion {
 };
 
 /// Merge the hooks bound to one spawn into `existing` settings JSON, preserving every other
-/// setting: under `PreToolUse` the write guard, `guard-write` rooted at `roots` in order; under
+/// setting: under `PreToolUse` the write guard, `guard-write` rooted at `roots` in order, and, for
+/// every tool, `hook tell`, which tells the agent at work what the operator recorded since its
+/// session began, with [`TELL_HOOK_TIMEOUT_SECS`]; under
 /// `StopFailure` one entry per [`AgentFailure::CATEGORIES`], `hook stop-failure` recording that
 /// category for `spawn`; and, for a spawn the conductor takes something from the tree at `dir`
 /// of once its session ends (its `duty`), under `Stop` the `hook stop` asking whether the tree is
@@ -344,6 +357,8 @@ pub fn install_spawn_hooks(
     }
     let matcher = write_guard_matcher();
     let mut merged = merge_hook_block(existing, "PreToolUse", &matcher, rigger_bin, &guard, None)?;
+    let (tell, timeout) = (["hook", "tell"], Some(TELL_HOOK_TIMEOUT_SECS));
+    merged = merge_hook_block(&merged, "PreToolUse", "", rigger_bin, &tell, timeout)?;
     for category in AgentFailure::CATEGORIES {
         let class = category.as_str();
         let args = stop_failure_hook_args(spawn, class);

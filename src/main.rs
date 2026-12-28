@@ -575,6 +575,8 @@ mod prompt_surface_registry {
         ("GUARD_WRITE_PAYLOAD_UNREADABLE", "FRAMING"),
         ("STOP_HOOK_HELD", "FRAMING"),
         ("STOP_HOOK_UNCOMMITTED", "FRAMING"),
+        ("TELL_HOOK_REFUSAL", "FRAMING"),
+        ("TELL_HOOK_REFUSED", "FRAMING"),
         ("PRIME_OBLIGATIONS", "FRAMING"),
         ("PRIME_OBLIGATIONS_OVERDUE", "FRAMING"),
         ("PRIME_QUESTIONS", "FRAMING"),

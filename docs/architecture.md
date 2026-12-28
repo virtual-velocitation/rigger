@@ -885,6 +885,11 @@ a shared file reaches the agent **at its next peers call**, without touching the
 files: isolation guards the *files* (worktree), the event log is the *separate shared
 decision channel*. The two are orthogonal - the insight that makes live awareness safe.
 
+What the operator records about the run's spec needs no asking. Before each tool call of a session
+the headless Claude Code host runs, `rigger hook tell` gives it each answer and governing decision
+recorded since it began, once (`telling::due`), and records on the log which session was told which
+(`telling::entry`). `rigger peers` and `rigger prime` leave that entry out: it rules nothing.
+
 ### 5.7 Grounding: structural, and pulled rather than pushed
 
 Grounding seeds each agent with exactly the code and memory it needs, on two axes:

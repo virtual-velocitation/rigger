@@ -182,7 +182,7 @@ fn hook_refuses_naming(args: &[&str], named: &str) {
 }
 
 rigger::test_cases! {
-    /// A bare `rigger hook` points at the one known subcommand.
+    /// A bare `rigger hook` names the subcommands there are.
     hook_with_no_subcommand_fails_naming_stop_failure: hook_refuses_naming(&["hook"], "stop-failure");
     /// An unrecognized subcommand is named back.
     hook_with_an_unrecognized_subcommand_fails_naming_it:
