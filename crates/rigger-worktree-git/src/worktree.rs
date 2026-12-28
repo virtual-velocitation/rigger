@@ -4794,15 +4794,23 @@ fn changed_between(
 ///
 /// Where the fork lacks what the item held at `start`, earlier work of the item's may have landed
 /// alone since, and a run that only undoes part of it leaves an item that is on `base` all the same.
-/// There the run's own change, `start` to `tip`, must have been on `base` too, merged over `start`;
-/// and an item the undoing left with no change from the fork, which is on every base, landed only
-/// after `base` took the work it undid.
+/// There the run's own change, `start` to `tip`, must have been on `base` too, merged over `start`.
+///
+/// Work lands after it is made, on a `base` that holds what it was made on. So a commit of `base`
+/// dated before `start` is never the landing, nor is one before the first at which `base` held the
+/// commit the judged work was made on: `start` where the run's own change is judged, else the fork.
+/// That first commit may be the landing itself, of runs squashed as one. Where `base` never held
+/// `start` as it was (squashed with the later run that undid some of it, or altered on its way in),
+/// the date alone bounds the walk; and an item left with no change from the fork, which is on every
+/// base, did not land.
 ///
 /// A merge is made only at a commit by which `base` had changed every path the work still lacked:
 /// each path of it at first, then each the last merge left changed, since a path `base` has not
-/// touched since merges as it did. Any read git cannot answer is an error in git's words. A squash
-/// that also changed, on its way in, the item's own lines or a file the item added (a fix made on
-/// the pull request alone) is not seen.
+/// touched since merges as it did. Any read git cannot answer is an error in git's words. Three
+/// squash landings are not seen once made: one that also changed, on its way in, the item's own
+/// lines or a file the item added (a fix made on the pull request alone); one of a run that undid
+/// landed work and added more, where git's merge kept the work undone; and one of an item that took
+/// `base` in during the run, once `base` changed a file that merge brought.
 pub fn landed_since(dir: &str, start: &str, tip: &str, base: &str) -> Result<bool, Error> {
     if in_history(dir, tip, base)? {
         return Ok(tip != start);
@@ -4829,9 +4837,6 @@ pub fn landed_since(dir: &str, start: &str, tip: &str, base: &str) -> Result<boo
     } else {
         (start, &run, &[(&[], tip), (&[&over_start], tip)])
     };
-    if work.is_empty() {
-        return Ok(false);
-    }
     let lacks = |commit: &str, merges: &[(&[&str], &str)]| {
         for (over, tip) in merges {
             if let Some(changed) = merged_over(dir, over, tip, commit)? {
@@ -4840,29 +4845,37 @@ pub fn landed_since(dir: &str, start: &str, tip: &str, base: &str) -> Result<boo
         }
         Ok::<_, Error>(None)
     };
-    let paths: Vec<String> = item.union(&run).map(|path| top_pathspec(path)).collect();
+    let started = git(dir, &["rev-list", "--max-count=1", "--timestamp", start])?;
+    let not_before = format!(
+        "--max-age={}",
+        started.split(' ').next().unwrap_or_default()
+    );
     let since = format!("{fork}..{base}");
-    let mut args = vec!["rev-list", "--first-parent", "--reverse", &since, "--"];
+    let mut args = vec!["rev-list", "--first-parent", "--reverse", &not_before];
+    args.extend([&since, "--"]);
+    let paths: Vec<String> = item.union(&run).map(|path| top_pathspec(path)).collect();
     args.extend(paths.iter().map(String::as_str));
     let touching = git(dir, &args)?;
-    let mut commits = touching.lines();
-    // Whether `base` took `work`, made on `from`, at a commit not walked yet.
-    let mut took = |from: &str, work: &std::collections::HashSet<String>, merges: &[_]| {
-        let (mut seen, mut lacking) = (from.to_string(), work.clone());
-        for commit in commits.by_ref() {
+    let commits: Vec<&str> = touching.lines().collect();
+    // The first of `commits` at which `base` held `work`, made on `from`.
+    let first = |commits: &[&str], from: &str, work: std::collections::HashSet<_>, merges: &[_]| {
+        let (mut seen, mut lacking) = (from.to_string(), work);
+        for (at, commit) in commits.iter().enumerate() {
             if lacking.is_subset(&changed_between(dir, &seen, commit)?) {
                 match lacks(commit, merges)? {
-                    None => return Ok(true),
+                    None => return Ok(Some(at)),
                     Some(changed) => (seen, lacking) = (commit.to_string(), changed),
                 }
             }
         }
-        Ok::<_, Error>(false)
+        Ok::<_, Error>(None)
     };
-    if item.is_empty() && !took(&fork, &run, &[(&[], start)])? {
-        return Ok(false);
-    }
-    Ok(took(from, work, merges)? || lacks(base, merges)?.is_none())
+    let begun = changed_between(dir, &fork, from)?;
+    let after = match first(&commits, &fork, begun, &[(&[], from)])? {
+        None if item.is_empty() => return Ok(false),
+        held => &commits[held.unwrap_or(0)..],
+    };
+    Ok(first(after, from, work.clone(), merges)?.is_some() || lacks(base, merges)?.is_none())
 }
 
 /// Git's id for the empty tree in SHA-1, its default object format: what [`empty_tree`] answers
