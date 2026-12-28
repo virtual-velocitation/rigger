@@ -13954,7 +13954,7 @@ mod tests {
                 .set_modified(std::time::SystemTime::now() - marker_age)
                 .unwrap();
             let anomalies =
-                watch_poll(&loc, &StoreSelection::Sqlite, watch::CiProbe::NoRunTip).unwrap();
+                watch_poll(&loc, &StoreSelection::Sqlite, |_| watch::CiProbe::NoRunTip).unwrap();
             let signals: Vec<watch::Signal> = anomalies.iter().map(|a| a.signal).collect();
             assert_eq!(signals, expected, "at {marker_age:?}: {anomalies:?}");
         }
@@ -14086,6 +14086,8 @@ mod tests {
     /// branch has no tip to read CI for, and a tip whose CI `gh` cannot read (here the checkout
     /// has no GitHub remote at all) reads as unknown with a reason - never as pending or green.
     /// `item-x` is read after `rigger-run` exists, so a reading of the run branch by name fails.
+    /// In a repository holding the current run's item and no `rigger-run`, the branch
+    /// [`run_branch_at`] answers is read, where [`RUN_BRANCH`] has no tip.
     #[test]
     fn the_run_tip_ci_needs_a_run_branch_and_reads_unknown_when_gh_cannot_read_it() {
         let dir = crate::test_support::temp_git_project_with_commit();
@@ -14102,6 +14104,17 @@ mod tests {
                 "{run_branch}: a CI gh cannot read is unknown, with its reason"
             );
         }
+
+        let dir = crate::test_support::temp_git_project_with_commit();
+        let repo = dir.path().to_str().unwrap();
+        crate::test_support::git_ok(dir.path(), &["branch", "rigger/item/x"]);
+        let events = [crate::test_support::run_started_with_spec("specs/x.md")];
+        let ci = run_tip_ci(repo, &run_branch_at(Some(repo), &events));
+        assert!(
+            matches!(&ci, watch::CiProbe::Unknown(reason) if !reason.is_empty()),
+            "the item's tip is read: {ci:?}"
+        );
+        assert_eq!(run_tip_ci(repo, RUN_BRANCH), watch::CiProbe::NoRunTip);
     }
 
     /// The branch a reporting surface names, over a store whose last `RunStarted` names a spec:
@@ -14206,7 +14219,8 @@ mod tests {
 
     /// `rigger watch`: one poll over the same log reads the run once from its boundary with the
     /// carried-over knowledge by type - no whole-log read for store integrity or anything else -
-    /// and a healthy run reports nothing.
+    /// and a healthy run reports nothing. `ci` is asked once, with the current run's events and
+    /// none of the carried-over ones.
     #[test]
     fn a_watch_poll_reads_the_run_from_its_boundary_and_nothing_else() {
         use crate::test_support::{seed_one_shot_fixture, ReadCountingStore};
@@ -14215,7 +14229,17 @@ mod tests {
         let inner = Store::open(":memory:").unwrap();
         let fixture = seed_one_shot_fixture(&inner, conductor::STREAM, &[]);
         let store = ReadCountingStore::new(&inner);
-        let anomalies = watch_poll_over(&loc, &store, watch::CiProbe::NoRunTip).unwrap();
+        let mut ci_calls = Vec::new();
+        let anomalies = watch_poll_over(&loc, &store, |events| {
+            ci_calls.push(events.to_vec());
+            watch::CiProbe::NoRunTip
+        })
+        .unwrap();
+        let current_run = inner
+            .read_stream(conductor::STREAM, fixture.boundary, Direction::Forward)
+            .unwrap();
+        assert_eq!(current_run.len(), fixture.run_events);
+        assert_eq!(ci_calls, [current_run]);
         assert_eq!(store.reads(), fixture.read(conductor::STREAM));
         assert_eq!(store.materialized(), fixture.cost());
         let signals: Vec<watch::Signal> = anomalies.iter().map(|a| a.signal).collect();
@@ -14412,7 +14436,7 @@ mod tests {
                 .unwrap();
         }
         let anomalies =
-            watch_poll(&loc, &StoreSelection::Sqlite, watch::CiProbe::NoRunTip).unwrap();
+            watch_poll(&loc, &StoreSelection::Sqlite, |_| watch::CiProbe::NoRunTip).unwrap();
         assert!(
             anomalies.is_empty(),
             "a clean store must report no anomalies: {anomalies:?}"
@@ -14571,7 +14595,7 @@ mod tests {
         }
 
         let anomalies =
-            watch_poll(&loc, &StoreSelection::Sqlite, watch::CiProbe::NoRunTip).unwrap();
+            watch_poll(&loc, &StoreSelection::Sqlite, |_| watch::CiProbe::NoRunTip).unwrap();
         let signals: Vec<watch::Signal> = anomalies.iter().map(|a| a.signal).collect();
         assert_eq!(
             signals,
@@ -14654,7 +14678,7 @@ mod tests {
         .unwrap();
 
         let anomalies =
-            watch_poll(&loc, &StoreSelection::Sqlite, watch::CiProbe::NoRunTip).unwrap();
+            watch_poll(&loc, &StoreSelection::Sqlite, |_| watch::CiProbe::NoRunTip).unwrap();
         assert_eq!(anomalies.len(), 1, "got: {anomalies:?}");
         let a = &anomalies[0];
         assert_eq!(a.signal, watch::Signal::DashNotServing);
@@ -14698,7 +14722,7 @@ mod tests {
         .unwrap();
 
         let anomalies =
-            watch_poll(&loc, &StoreSelection::Sqlite, watch::CiProbe::NoRunTip).unwrap();
+            watch_poll(&loc, &StoreSelection::Sqlite, |_| watch::CiProbe::NoRunTip).unwrap();
         assert!(
             anomalies.is_empty(),
             "a marker naming a real serving dash must report no anomaly: {anomalies:?}"
