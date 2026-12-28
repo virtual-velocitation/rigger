@@ -6430,7 +6430,6 @@ mod tests {
     use crate::test_support::CwdGuard;
     use crate::test_support::RecordsRead;
     use rigger::spawn::SpawnEvent;
-    use std::process::Command;
 
     /// A reader's graph composed over a head it is handed reads that head and opens no other: the
     /// worktree it compares with holds no code, so a graph from a second open holds none.
@@ -10245,17 +10244,8 @@ mod tests {
 
     /// `git worktree add` a new `branch` worktree of the repo at `root`, at `worktree`.
     fn add_worktree(root: &Path, worktree: &Path, branch: &str) {
-        assert!(
-            Command::new("git")
-                .args(["worktree", "add", "-q"])
-                .arg(worktree)
-                .args(["-b", branch])
-                .current_dir(root)
-                .status()
-                .unwrap()
-                .success(),
-            "git worktree add must succeed for the fixture"
-        );
+        let worktree = worktree.to_str().unwrap();
+        git_ok(root, &["worktree", "add", "-q", worktree, "-b", branch]);
     }
 
     #[test]

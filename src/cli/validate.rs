@@ -1070,6 +1070,7 @@ mod tests {
     use crate::test_support::git_ok_with_identity;
     use crate::test_support::git_out;
     use crate::test_support::tool_available;
+    use crate::test_support::trimmed_stdout;
     use crate::test_support::{build_declaring, DECLARED_BJL};
     use rigger::gate::ResolvedRequirement;
     use std::process::Command;
@@ -1224,23 +1225,7 @@ mod tests {
     /// A fresh repo at `root` with a linear history of `commits` commits (each rewriting one
     /// file), returning their ids oldest first.
     fn linear_history(root: &Path, commits: usize) -> Vec<String> {
-        let git = |args: &[&str]| {
-            let out = std::process::Command::new("git")
-                .args(args)
-                .current_dir(root)
-                .env("GIT_AUTHOR_NAME", "t")
-                .env("GIT_AUTHOR_EMAIL", "t@e")
-                .env("GIT_COMMITTER_NAME", "t")
-                .env("GIT_COMMITTER_EMAIL", "t@e")
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success(),
-                "git {args:?} failed: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            String::from_utf8(out.stdout).unwrap().trim().to_string()
-        };
+        let git = |args: &[&str]| trimmed_stdout(&git_ok_with_identity(root, args));
         git(&["init", "-q"]);
         (1..=commits)
             .map(|n| {

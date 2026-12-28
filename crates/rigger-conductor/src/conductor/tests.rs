@@ -2443,16 +2443,11 @@ impl AgentDriver for Stub {
                         let _ = std::fs::create_dir_all(parent);
                     }
                     let _ = std::fs::write(&full, content);
-                    let _ = std::process::Command::new("git")
-                        .arg("-C")
-                        .arg(&opts.dir)
-                        .args(["add", "-A"])
-                        .output();
-                    let _ = std::process::Command::new("git")
-                        .arg("-C")
-                        .arg(&opts.dir)
-                        .args(["commit", "-q", "-m", &format!("agent amend {path}")])
-                        .output();
+                    run_git(&opts.dir, &["add", "-A"]);
+                    run_git(
+                        &opts.dir,
+                        &["commit", "-q", "-m", &format!("agent amend {path}")],
+                    );
                 }
             }
         }
@@ -42046,12 +42041,7 @@ impl AgentDriver for ConflictDriver {
                 // instructs a real implementer to.
                 std::fs::write(Path::new(&opts.dir).join("c.rs"), "RESOLVED\n").unwrap();
                 for args in [&["add", "-A"][..], &["commit", "-q", "-m", "resolve"][..]] {
-                    std::process::Command::new("git")
-                        .arg("-C")
-                        .arg(&opts.dir)
-                        .args(args)
-                        .output()
-                        .unwrap();
+                    run_git(&opts.dir, args);
                 }
                 if self
                     .refused_retry
@@ -46376,12 +46366,7 @@ fn integrate_conflict_records_regenerate_pending_before_the_accept_incoming_muta
                     &["add", "-A"][..],
                     &["commit", "-q", "-m", "other landed"][..],
                 ] {
-                    std::process::Command::new("git")
-                        .arg("-C")
-                        .arg(&self.repo)
-                        .args(args)
-                        .output()
-                        .unwrap();
+                    run_git(&self.repo, args);
                 }
                 // This unit's OWN worktree: keeps (modifies) gen.txt, edits c.rs
                 // differently - theirs (the run branch, above) deleted gen.txt; ours

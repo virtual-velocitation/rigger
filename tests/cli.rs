@@ -1640,17 +1640,7 @@ fn assert_a_worktree_result_records_into_the_repo_stream(
     // `git worktree add` needs a committed HEAD, which `temp_git_project_with_commit` provides.
     let wt = wt_of(root);
     std::fs::create_dir_all(wt.parent().unwrap()).unwrap();
-    let ok = Command::new("git")
-        .args(["worktree", "add", "-q"])
-        .arg(&wt)
-        .current_dir(root)
-        .status()
-        .expect("git must be runnable")
-        .success();
-    assert!(
-        ok,
-        "git worktree add must succeed for the {shape}-worktree test"
-    );
+    git_ok(root, &["worktree", "add", "-q", wt.to_str().unwrap()]);
 
     let (_out, err, ok) = run_rigger(&wt, &["result", "u/implementer#0", "did the work"]);
     assert!(
@@ -31586,6 +31576,7 @@ fn commit_staged(root: &Path, path: &str, message: &str) -> (bool, String) {
     let out = Command::new("git")
         .args(["commit", "-q", "-m", message])
         .current_dir(root)
+        .envs(common::fixtures::NO_MACHINE_GIT_CONFIG)
         .env("PATH", path)
         .env_remove("CARGO_TARGET_DIR")
         .output()

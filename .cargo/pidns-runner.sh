@@ -59,15 +59,22 @@ touch "$XDG_CACHE_HOME" 2>/dev/null || true
 # Test git never signs (2026-09-11): the operator's global git has commit.gpgsign=true and the
 # ~43 `git commit` sites in the unit tests never turn it off, so every test commit runs gpg
 # against the operator's keyring - keyring-lock contention and a one-in-ten `git worktree add`
-# race whenever several agents run the suite at once (spec 90 criterion 1). Override ONLY the
-# signing keys through git's environment-config channel (git >= 2.31), leaving the rest of
-# the operator's config (init.defaultBranch, aliases) untouched; production `rigger` runs
-# are not under this runner and still sign with the operator's own config.
+# race whenever several agents run the suite at once (spec 90 criterion 1). The signing keys are
+# overridden through git's environment-config channel (git >= 2.31), which outranks even a
+# config file a test names itself; production `rigger` runs are not under this runner and still
+# sign with the operator's own config.
 GIT_CONFIG_COUNT=2
 GIT_CONFIG_KEY_0=commit.gpgsign
 GIT_CONFIG_VALUE_0=false
 GIT_CONFIG_KEY_1=tag.gpgsign
 GIT_CONFIG_VALUE_1=false
+# The rest of the operator's config decides nothing either: git reads no global and no system
+# config here, so a hooks path, a default branch name, a template or a credential helper of the
+# machine's never reaches a test. A test that drives a config of its own sets GIT_CONFIG_GLOBAL
+# on its own command, which wins.
+GIT_CONFIG_GLOBAL=/dev/null
+GIT_CONFIG_NOSYSTEM=1
+export GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
 # Test git never signs OR prompts, and always commits as the same fixed identity
 # (2026-09-15, spec 90 criterion 1): the block above closed the gpg half; the ~43 `git commit`
 # sites still relied on ambient identity (repo config, or nothing - which fails outright with
