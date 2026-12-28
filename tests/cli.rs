@@ -33643,18 +33643,22 @@ fn a_run_whose_item_is_merged_is_offered_for_a_pull_request_nowhere() {
 /// Given a run `rigger run` drove to its end on the default base `origin/main`, and a dash serving
 /// since before its work was merged, when its item is merged at `origin`, by a squash or a merge
 /// commit, then `rigger status` and that same dash offer the run until the project fetches the merge
-/// and not from then on (spec 206).
+/// and not from then on; and given a second run on that item, which only undoes part of the work
+/// merged, and a third, which undoes the rest, then both offer each the same way until its own merge
+/// is fetched (spec 206).
 #[cfg(unix)]
 #[test]
-fn a_run_merged_at_its_remote_is_offered_until_fetched_by_status_and_a_dash_already_serving() {
+fn each_run_merged_at_its_remote_is_offered_until_fetched_by_status_and_a_dash_already_serving() {
     use common::fixtures::git_ok_with_identity;
     const PR: &str = "origin/pr";
-    // (how the pull request is merged, what git does for it in a clone with `main` checked out)
+    // (how the pull request is merged, what git does for it in a clone with `main` checked out: the
+    // squash takes the item's files as they are, since a three-way merge drops an undo of work
+    // `main` holds)
     let merges: [(&str, &[&[&str]]); 2] = [
         (
             "a squash",
             &[
-                &["merge", "-q", "--squash", PR],
+                &["read-tree", "-u", "--reset", PR],
                 &["commit", "-q", "-m", "land"],
             ],
         ),
@@ -33663,12 +33667,24 @@ fn a_run_merged_at_its_remote_is_offered_until_fetched_by_status_and_a_dash_alre
             &[&["merge", "-q", "--no-ff", "-m", "merge", PR]],
         ),
     ];
+    // (the run, what its worker does, the files of the work its item then holds)
+    let runs: [(&str, &str, &[&str]); 3] = [
+        (
+            "the first run",
+            "echo 'pub fn work() {}' | tee work.rs > more.rs",
+            &["more.rs", "work.rs"],
+        ),
+        ("a run undoing part of it", "rm work.rs", &["more.rs"]),
+        ("a run undoing the rest", "rm more.rs", &[]),
+    ];
     for (how, merge) in merges {
         let desk = ItemDesk::new(true);
         let root = desk.root();
-        let args = ["run", FOO_SPEC];
-        let (out, err, ok, _fake) = run_on_arms(root, &args, desk.scratch.path(), WORK_WRITING_ARM);
-        assert!(ok, "{how}: the run succeeds; stderr: {err}\nstdout: {out}");
+        let clone = tempfile::tempdir().unwrap();
+        let origin = desk.git(&["remote", "get-url", "origin"]);
+        let git = |args: &[&str]| git_ok_with_identity(clone.path(), args);
+        git(&["clone", "-q", &origin, "."]);
+        git(&["checkout", "-q", "-B", "main", "origin/main"]);
 
         let port = free_loopback_port();
         let _dash = serving_dash(root, port);
@@ -33681,25 +33697,30 @@ fn a_run_merged_at_its_remote_is_offered_until_fetched_by_status_and_a_dash_alre
             let state = served_ok_json("/api/state", http_get_path(port, "/api/state"));
             (lines, state.get("release_ready").cloned())
         };
-        let (lines, state) = offered_to_main(&format!("pr/foo-{}", &desk.run()[..12]));
-        let offered = (lines.to_vec(), Some(state));
-        assert_eq!(said(), offered, "{how}: not merged");
+        for (run, does, holds) in runs {
+            let case = format!("{how}, {run}");
+            let args = ["run", "--fresh", FOO_SPEC];
+            let arm = format!("  *\"Do the unit.\"*)\n    {does}\n    ;;\n");
+            let (out, err, ok, _fake) = run_on_arms(root, &args, desk.scratch.path(), &arm);
+            assert!(ok, "{case}: it succeeds; stderr: {err}\nstdout: {out}");
+            let held = desk.git(&["ls-tree", "--name-only", FOO_ITEM, "more.rs", "work.rs"]);
+            assert_eq!(held.lines().collect::<Vec<_>>(), holds, "{case}: its item");
+            let (lines, state) = offered_to_main(&format!("pr/foo-{}", &desk.run()[..12]));
+            let offered = (lines.to_vec(), Some(state));
+            assert_eq!(said(), offered, "{case}: not merged");
 
-        desk.git(&["push", "-q", "origin", &format!("{FOO_ITEM}:refs/heads/pr")]);
-        let clone = tempfile::tempdir().unwrap();
-        let origin = desk.git(&["remote", "get-url", "origin"]);
-        let git = |args: &[&str]| git_ok_with_identity(clone.path(), args);
-        git(&["clone", "-q", &origin, "."]);
-        git(&["checkout", "-q", "-B", "main", "origin/main"]);
-        git(&["commit", "-q", "--allow-empty", "-m", "the base moves on"]);
-        for args in merge {
-            git(args);
+            desk.git(&["push", "-q", "origin", &format!("{FOO_ITEM}:refs/heads/pr")]);
+            git(&["fetch", "-q", "origin"]);
+            git(&["commit", "-q", "--allow-empty", "-m", "the base moves on"]);
+            for args in merge {
+                git(args);
+            }
+            git(&["push", "-q", "origin", "main"]);
+            assert_eq!(said(), offered, "{case}: merged and not fetched");
+
+            desk.git(&["fetch", "-q", "origin"]);
+            assert_eq!(said(), (Vec::new(), None), "{case}: merged and fetched");
         }
-        git(&["push", "-q", "origin", "main"]);
-        assert_eq!(said(), offered, "{how}: merged and not fetched");
-
-        desk.git(&["fetch", "-q", "origin"]);
-        assert_eq!(said(), (Vec::new(), None), "{how}: merged and fetched");
     }
 }
 
