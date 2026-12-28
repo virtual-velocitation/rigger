@@ -18055,7 +18055,7 @@ fn run_reads_the_files_a_spec_names_anywhere_in_its_text() {
     };
     // (the criterion, the text of another section, what `rigger run` does)
     type Row = (&'static str, &'static str, Result<Vec<String>, String>);
-    let rows: [Row; 8] = [
+    let rows: [Row; 11] = [
         (
             "adds src/new.rs",
             "Read `src/lib.rs`.",
@@ -18079,6 +18079,21 @@ fn run_reads_the_files_a_spec_names_anywhere_in_its_text() {
         (
             "adds src/new.rs",
             "Read README.md.",
+            warned(1, "src/new.rs"),
+        ),
+        (
+            "adds src/new.rs",
+            "Change **`src/lib.rs`**.",
+            warned(1, "src/new.rs"),
+        ),
+        (
+            "adds src/new.rs",
+            "Change [the lib](src/lib.rs).",
+            warned(1, "src/new.rs"),
+        ),
+        (
+            "adds src/new.rs",
+            "Read `src/lib.rs`'s head.",
             warned(1, "src/new.rs"),
         ),
         (

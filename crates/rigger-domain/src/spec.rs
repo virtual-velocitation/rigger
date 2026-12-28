@@ -1614,6 +1614,32 @@ mod tests {
         );
     }
 
+    crate::test_cases! {
+        path_tokens_finds_the_paths_inside_a_markdown_or_joined_token: assert_path_tokens(
+            &[
+                "**`src/a.rs`**, **New `src/b.rs`**, [the lib](src/c.rs) and ![](docs/d.png)",
+                "`src/e.rs`'s `src/f.rs`/`src/g.rs`, __src/h.rs__, _the src/i.rs_ file",
+                "|src/j.rs|src/k.rs| a=src/l.rs src/m.rs#L3 ./src/n.rs src/o.rs\u{2019}s",
+                "[src/p.rs](https://example.com/x/q.rs) ~~src/r.rs~~",
+            ],
+            &[
+                "src/a.rs", "src/b.rs", "src/c.rs", "docs/d.png", "src/e.rs", "src/f.rs",
+                "src/g.rs", "src/h.rs", "src/i.rs", "src/j.rs", "src/k.rs", "src/l.rs",
+                "src/m.rs", "src/n.rs", "src/o.rs", "src/p.rs", "src/r.rs",
+            ],
+        );
+        path_tokens_reads_no_path_in_a_url_variable_or_template: assert_silent(
+            path_tokens(
+                "[the docs](https://example.com/a/x.html) <https://example.com/b/y.rs> \
+                 https://example.com/?f=src/z.rs https://example.com/w_(v)/u.rs \
+                 git@github.com:org/repo.git $HOME/a/b.rs @scope/c.ts src/*.rs \
+                 crates/<name>/src/lib.rs ../src/d.rs"
+            )
+            .0,
+            "got ",
+        );
+    }
+
     #[test]
     fn path_tokens_lists_bare_file_names_apart_from_paths() {
         let text = "`Cargo.toml:3` (README.md), Cargo.toml and src/a.rs; docs, .gitignore, 0.1.0, \
