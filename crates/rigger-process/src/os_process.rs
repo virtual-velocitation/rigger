@@ -1257,6 +1257,26 @@ mod tests {
         assert!(fork.release());
     }
 
+    /// A child stops reading as this process's fork only once its exec has laid out its arguments,
+    /// the exec's last step after the descriptors it closes: no child reads as exec'd while its
+    /// command is still its short name or a descriptor of this process's is still in it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_child_reads_as_execd_only_once_its_exec_is_complete() {
+        let commands: Vec<String> = (0..20)
+            .map(|_| {
+                let mut child = sleeper_in(Path::new("/"));
+                while is_unexeced_fork_of(child.id(), std::process::id()) {
+                    std::thread::yield_now();
+                }
+                let read = command(child.id());
+                cleanup(&mut child);
+                read
+            })
+            .collect();
+        assert_eq!(commands, vec!["sleep 300"; 20]);
+    }
+
     /// On macOS the process named as listening on a port is the newest process holding the
     /// listener, so a fork of this process paused before its exec, which holds a copy of it, is
     /// named while no newer process holds one: the answer the listener test above waits out.
