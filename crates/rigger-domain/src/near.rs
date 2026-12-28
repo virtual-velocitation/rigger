@@ -2680,8 +2680,8 @@ mod tests {
     #[test]
     fn the_records_around_seeds_are_those_two_hops_reach() {
         let live = [("src/b.rs", "src/sub.rs")];
-        // `the-file` names `src/a.rs`.
-        let twice = [("src/a.rs", "src/b.rs")];
+        // `the-file` names `src/a.rs`, and `the-doc` the concept's member `docs/d.md`.
+        let twice = [("src/a.rs", "src/b.rs"), ("docs/d.md", "src/c.rs")];
         for (tree, view, aliases) in [
             ("rules", grown(1), &[][..]),
             ("a live file's alias", grown(1), &live),
