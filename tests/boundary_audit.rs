@@ -22,8 +22,8 @@
 //!    which only their home in `conductor/build_env.rs` holds. THE RUN-BRANCH NAMING AUDIT lists
 //!    every site under `src/` whose code names `RUN_BRANCH` (an identifier, its definition
 //!    included, or a string literal holding `{RUN_BRANCH`), which only its definition,
-//!    `run_branch_at`, the callers that hand it to the readers and the start's refusal while the
-//!    shared branch still exists hold.
+//!    `run_branch_at`, the start's refusal while the shared branch still exists and any caller
+//!    still handing it to a reader hold.
 //! 3. THE PRINCIPLE LINTS CARRY NO EXEMPTION. No item opts out of a lint the root manifest
 //!    denies.
 //! 4. THE CORE NAMES NO GATE. A gate is a command a project's workflow wires into a stage, so no
@@ -1861,9 +1861,9 @@ fn run_branch_sites(root: &Path) -> BTreeSet<String> {
 
 /// Spec 156, ONLY THE CALLERS AND THE KEPT READERS NAME RUN_BRANCH: under `src/` the constant is
 /// named only at its definition, by `run_branch_at` (spec 168: a reporting surface's answer where
-/// the repository does not hold the current run's item), by the callers that hand it to the
-/// readers and by the start's refusal while the shared branch still exists (spec 164: `run_cli`
-/// names it nowhere; spec 166: no reader is kept on it). The audit reads the name only: a reader
+/// the repository does not hold the current run's item), by the start's refusal while the shared
+/// branch still exists and by any caller still handing it to a reader (spec 164: `run_cli` names
+/// it nowhere; spec 166: no reader is kept on it). The audit reads the name only: a reader
 /// reaching the branch through another name or spelling `"rigger-run"` is no site, and a site is a
 /// `file:item`, so another top-level item of `src/cli/mod.rs` naming the constant folds into its
 /// definition's `<top level>`.
