@@ -4954,7 +4954,13 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let port = addr.port();
         let provider = |_instance: Option<&str>| -> Result<DashInputs, String> {
-            Ok((Vec::new(), Vec::new(), HashMap::new(), Questions::none()))
+            Ok((
+                Vec::new(),
+                Vec::new(),
+                HashMap::new(),
+                Questions::none(),
+                None,
+            ))
         };
         let graph_provider = |_instance: Option<&str>, _tests: Tests, _: f64| Graph::default();
         let instances_provider = Vec::new;
@@ -4978,7 +4984,7 @@ mod tests {
                 calls_provider,
                 instances_provider,
                 3,
-                "rigger-run",
+                |_, _| "rigger-run".to_string(),
                 "origin/main",
             ) {
                 let _ = serve_failed.send(e.to_string());
@@ -10893,7 +10899,7 @@ mod tests {
             let events = store
                 .read_stream(conductor::STREAM, 0, Direction::Forward)
                 .map_err(|e| e.to_string())?;
-            Ok((events, Vec::new(), HashMap::new(), Questions::none()))
+            Ok((events, Vec::new(), HashMap::new(), Questions::none(), None))
         };
 
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -10918,7 +10924,7 @@ mod tests {
                 &calls_provider,
                 &instances_provider,
                 3,
-                "rigger-run",
+                |_, _| "rigger-run".to_string(),
                 "origin/main",
             )
             .unwrap();
@@ -10976,7 +10982,7 @@ mod tests {
                 &calls_provider,
                 &instances_provider,
                 3,
-                "rigger-run",
+                |_, _| "rigger-run".to_string(),
                 "origin/main",
             )
             .unwrap();
@@ -11066,7 +11072,7 @@ mod tests {
                     &calls_provider,
                     &instances_provider,
                     3,
-                    "rigger-run",
+                    |_, _| "rigger-run".to_string(),
                     "origin/main",
                 )
                 .unwrap();
@@ -11168,7 +11174,13 @@ mod tests {
             let calls_seen = Arc::new(Mutex::new(Vec::new()));
             let (g, c) = (Arc::clone(&graph_seen), Arc::clone(&calls_seen));
             let provider = |_: Option<&str>| -> Result<DashInputs, String> {
-                Ok((Vec::new(), Vec::new(), HashMap::new(), Questions::none()))
+                Ok((
+                    Vec::new(),
+                    Vec::new(),
+                    HashMap::new(),
+                    Questions::none(),
+                    None,
+                ))
             };
             let graph_provider = move |_: Option<&str>, tests: Tests, _: f64| {
                 g.lock().unwrap().push(tests);
@@ -11199,7 +11211,7 @@ mod tests {
                     &calls_provider,
                     &Vec::new,
                     3,
-                    "rigger-run",
+                    |_, _| "rigger-run".to_string(),
                     "origin/main",
                 )
                 .unwrap();
@@ -11273,7 +11285,13 @@ mod tests {
 
         let ask = |read: Option<GraphLabel>| -> (String, serde_json::Value) {
             let provider = Arc::new(|_: Option<&str>| -> Result<DashInputs, String> {
-                Ok((Vec::new(), Vec::new(), HashMap::new(), Questions::none()))
+                Ok((
+                    Vec::new(),
+                    Vec::new(),
+                    HashMap::new(),
+                    Questions::none(),
+                    None,
+                ))
             });
             let state_graph = move |_: Option<&str>, _: &[Event]| GraphRead {
                 label: read.clone(),
@@ -11298,7 +11316,7 @@ mod tests {
                     &calls_provider,
                     &Vec::new,
                     3,
-                    "rigger-run",
+                    |_, _| "rigger-run".to_string(),
                     "origin/main",
                 )
                 .unwrap();
@@ -11351,7 +11369,13 @@ mod tests {
 
         let ask = |target: &str, read: Option<GraphLabel>| -> String {
             let provider = Arc::new(|_: Option<&str>| -> Result<DashInputs, String> {
-                Ok((Vec::new(), Vec::new(), HashMap::new(), Questions::none()))
+                Ok((
+                    Vec::new(),
+                    Vec::new(),
+                    HashMap::new(),
+                    Questions::none(),
+                    None,
+                ))
             });
             let whole = read.clone();
             // The read withheld `x` alone: a view counts the withheld hits of its own answer.
@@ -11388,7 +11412,7 @@ mod tests {
                     &calls_provider,
                     &Vec::new,
                     3,
-                    "rigger-run",
+                    |_, _| "rigger-run".to_string(),
                     "origin/main",
                 )
                 .unwrap();
@@ -11478,7 +11502,7 @@ mod tests {
                 &calls_provider,
                 &instances_provider,
                 3,
-                "rigger-run",
+                |_, _| "rigger-run".to_string(),
                 "origin/main",
             )
             .unwrap();
@@ -11514,7 +11538,13 @@ mod tests {
 
         // The polled provider: the cheap run-scoped inputs `/api/state` and `/api/events` ride.
         let provider = |_instance: Option<&str>| -> Result<DashInputs, String> {
-            Ok((Vec::new(), Vec::new(), HashMap::new(), Questions::none()))
+            Ok((
+                Vec::new(),
+                Vec::new(),
+                HashMap::new(),
+                Questions::none(),
+                None,
+            ))
         };
 
         // The SEPARATE whole-graph provider: it counts every consultation and yields a fixture
@@ -11559,7 +11589,7 @@ mod tests {
                     &calls_provider,
                     &instances_provider,
                     3,
-                    "rigger-run",
+                    |_, _| "rigger-run".to_string(),
                     "origin/main",
                 )
                 .unwrap();
@@ -11651,7 +11681,13 @@ mod tests {
             let polled_by_provider = Arc::clone(&polled);
             let provider = Arc::new(move |_: Option<&str>| -> Result<DashInputs, String> {
                 polled_by_provider.fetch_add(1, Ordering::SeqCst);
-                Ok((Vec::new(), Vec::new(), HashMap::new(), Questions::none()))
+                Ok((
+                    Vec::new(),
+                    Vec::new(),
+                    HashMap::new(),
+                    Questions::none(),
+                    None,
+                ))
             });
             let drawn = AtomicUsize::new(0);
             let state_graph = |_: Option<&str>, _: &[Event]| {
@@ -11689,7 +11725,7 @@ mod tests {
                         &calls_provider,
                         &instances_provider,
                         3,
-                        "rigger-run",
+                        |_, _| "rigger-run".to_string(),
                         "origin/main",
                     )
                     .unwrap();
@@ -11726,7 +11762,13 @@ mod tests {
         let polled_by_provider = Arc::clone(&polled);
         let provider = Arc::new(move |_: Option<&str>| -> Result<DashInputs, String> {
             polled_by_provider.fetch_add(1, Ordering::SeqCst);
-            Ok((Vec::new(), Vec::new(), HashMap::new(), Questions::none()))
+            Ok((
+                Vec::new(),
+                Vec::new(),
+                HashMap::new(),
+                Questions::none(),
+                None,
+            ))
         });
         let drawn = AtomicUsize::new(0);
         let state_graph = |_: Option<&str>, _: &[Event]| {
@@ -11756,7 +11798,7 @@ mod tests {
             &calls_provider,
             &Vec::new,
             3,
-            "rigger-run",
+            |_, _| "rigger-run".to_string(),
             "origin/main",
         )
         .unwrap();
