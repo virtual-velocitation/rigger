@@ -644,8 +644,7 @@ pub fn describe_held_port_if_confirmed(addr: SocketAddr) -> Option<String> {
 /// shape the dash-starting path writes - `src/cli/run.rs`'s `spawn_run_dashboard` formats it
 /// this way). `None` for anything that does not
 /// parse as `scheme://host:port...` with a valid `u16` port, so a malformed or foreign URL is
-/// treated as unparseable rather than guessed at - the safe direction [`dash_status`] takes for
-/// every other ambiguous input.
+/// treated as unparseable rather than guessed at.
 ///
 /// This is the ONE url-port parser shared by the library (`dash_status` below) and the `rigger`
 /// binary's `watch_poll` (spec 69, round 11 architecture/adversary review,
@@ -684,12 +683,8 @@ pub fn pid_if_port_matches(marker: &DashMarker, port: u16) -> Option<u32> {
 pub enum DashStatus {
     /// No dash URL has ever been recorded for this project - nothing to show.
     Absent,
-    /// A URL is recorded and TRUSTED: either a probe PROVES it is still serving, or no marker
-    /// exists to check against and it is left unverified. An absent marker reads as
-    /// "unverifiable", never "dead" - the marker LIFECYCLE is a separate concern (spec 62), and
-    /// `rigger run` removes its marker when it reaps its dash while the URL stays recorded, so
-    /// treating "no marker" as "dead" would falsely
-    /// report a genuinely live dash as down.
+    /// A URL is recorded and shown: a probe of its own port PROVES something serves it, or it
+    /// has no port to probe (not a URL rigger writes) and is left unverified.
     Serving(String),
     /// A probe PROVED the recorded URL's own port is not serving - the lie this criterion
     /// closes: the recorded URL is withheld, so an operator is never sent chasing it.
@@ -725,25 +720,19 @@ pub enum DashStatus {
 /// provable without a real dashboard process; the production caller (`rigger status`) injects
 /// [`dash_answer_on`] directly.
 ///
-/// Round 2 (adv-u69c4-dash-status-verifies-wrong-port): a marker only PROVES `recorded_url`'s
-/// liveness when its port MATCHES the port embedded in that URL - `dash.url` and `dash.marker`
-/// are separate breadcrumbs and neither is ever cleared, so a project can be left with
-/// breadcrumbs naming two different dashes.
+/// The verdict always comes from probing the port embedded in `recorded_url`, marker or not:
+/// `rigger run` removes its marker when it reaps its dash while the URL stays recorded. The
+/// marker only supplies a pid to name, and only when its port matches the URL's (round 2,
+/// adv-u69c4-dash-status-verifies-wrong-port): `dash.url` and `dash.marker` are separate
+/// breadcrumbs, so a project can be left with breadcrumbs naming two different dashes.
 ///
 /// Round 3 (adv-u69c4r2-mismatched-marker-still-trusts-a-dead-url): the round-2 fix stopped a
 /// mismatched marker's OWN liveness standing in as proof about `recorded_url`, but then fell
 /// back to filtering the marker to `None` and taking the SAME unconditional-trust branch a
-/// genuinely absent marker uses - which is not "nothing to check": a marker that exists but
+/// genuinely absent marker then used - which is not "nothing to check": a marker that exists but
 /// names a different dash is a positive signal something IS being tracked, it just cannot prove
 /// THIS url. So a genuinely dead `recorded_url` paired with a mismatched-but-otherwise-live
-/// marker sailed straight through as trusted, unverified. The fix: probe `url_port(&url)`
-/// itself directly whenever no MATCHING marker exists to prove it. A marker that is truly
-/// ABSENT still skips the probe and stays trusted unconditionally (the `rigger run` dash writes
-/// none, so treating its absence as suspicious would falsely distrust every run's dash). A
-/// mismatched marker gets no such free pass: its port differs from `port`, so the branch below
-/// probes `port` (the URL's own) regardless, and only a genuinely matching marker's pid is ever
-/// named in the [`DashStatus::NotServing`] this returns - a mismatched marker's pid is never
-/// printed as though it belonged to this URL.
+/// marker sailed straight through as trusted, unverified.
 pub fn dash_status(
     recorded_url: Option<String>,
     marker: Option<DashMarker>,
@@ -752,20 +741,15 @@ pub fn dash_status(
     let Some(url) = recorded_url else {
         return DashStatus::Absent;
     };
-    let Some(marker) = marker else {
-        // Nothing recorded to check against at all - unverifiable but trusted, unchanged.
-        return DashStatus::Serving(url);
-    };
     let Some(port) = url_port(&url) else {
-        // A recorded URL this crate never wrote (foreign or malformed) - unparseable, so
-        // unverifiable, the same safe direction taken for every other ambiguous input here.
+        // A recorded URL this crate never wrote (foreign or malformed): no port to probe.
         return DashStatus::Serving(url);
     };
     // A pid is only ever named when the marker's port MATCHES this url's - a mismatched
     // marker's pid belongs to some other, unrelated dash and must never be printed as though it
     // were this url's. Shared with `watch_poll` (`src/cli/mod.rs`) via [`pid_if_port_matches`] so
     // the rule is implemented exactly once in the crate.
-    let pid = pid_if_port_matches(&marker, port);
+    let pid = marker.and_then(|m| pid_if_port_matches(&m, port));
     match port_serving(port) {
         DashAnswer::Serving => DashStatus::Serving(url),
         DashAnswer::Unresponsive => DashStatus::Unresponsive {
@@ -12266,7 +12250,7 @@ mod tests {
     }
 
     #[test]
-    fn dash_status_trusts_a_url_with_no_marker_and_catches_a_marker_that_lies() {
+    fn dash_status_probes_a_url_with_no_marker_and_catches_a_marker_that_lies() {
         let m = DashMarker {
             port: 7442,
             pid: 4242,
@@ -12283,16 +12267,49 @@ mod tests {
             "no recorded dash -> Absent"
         );
 
-        // A recorded URL with NO marker to check against is TRUSTED as-is, with NO probe - the
-        // URL `rigger run` records outlives the marker it removes on reaping its dash
-        // (spec 62 owns the marker lifecycle), so an absent marker must never read as "dead".
-        assert_eq!(
-            dash_status(Some(url.clone()), None, |_| panic!(
-                "must not probe when there is no marker to verify"
-            )),
-            DashStatus::Serving(url.clone()),
-            "a recorded URL with no marker to verify is trusted unchanged"
-        );
+        // A recorded URL with NO marker beside it (what a run leaves once it reaps its dash) is
+        // judged by its own port's answer, with no pid to name.
+        let error = "Too many open files (os error 24)".to_string();
+        for (answer, expected) in [
+            (DashAnswer::Serving, DashStatus::Serving(url.clone())),
+            (DashAnswer::NotServing, DashStatus::NotServing { pid: None }),
+            (
+                DashAnswer::Unresponsive,
+                DashStatus::Unresponsive {
+                    url: url.clone(),
+                    pid: None,
+                },
+            ),
+            (
+                DashAnswer::ProbeFailed(error.clone()),
+                DashStatus::ProbeFailed {
+                    url: url.clone(),
+                    pid: None,
+                    error,
+                },
+            ),
+        ] {
+            assert_eq!(
+                dash_status(Some(url.clone()), None, |p| {
+                    assert_eq!(p, 7442, "must probe the recorded url's own port");
+                    answer.clone()
+                }),
+                expected,
+                "with no marker, {answer:?} on the url's port"
+            );
+        }
+
+        // A URL with no port to probe (never one rigger writes) is shown as recorded, marker
+        // or not.
+        for marker in [None, Some(m)] {
+            assert_eq!(
+                dash_status(Some("not-a-url".to_string()), marker, |_| panic!(
+                    "there is no port to probe"
+                )),
+                DashStatus::Serving("not-a-url".to_string()),
+                "an unparseable URL with marker {marker:?}"
+            );
+        }
 
         // A MATCHING marker whose port the probe PROVES is serving -> the URL is trusted.
         assert_eq!(
@@ -12401,7 +12418,7 @@ mod tests {
     ///
     /// Round 3 (adv-u69c4r2-mismatched-marker-still-trusts-a-dead-url): the round-2 fix filtered
     /// a mismatched marker to `None` and fell into the SAME unconditional-trust branch a
-    /// genuinely absent marker uses - "nothing to check" - which let a genuinely DEAD url sail
+    /// genuinely absent marker then used - "nothing to check" - which let a genuinely DEAD url sail
     /// through as trusted whenever a mismatched marker happened to be recorded (empirically
     /// reproduced against the built binary; see the finding). A mismatched marker is a positive
     /// "something is tracked" signal, not "nothing to check": it must trigger a REAL probe of
