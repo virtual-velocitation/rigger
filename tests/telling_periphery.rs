@@ -317,6 +317,7 @@ fn an_agent_at_work_is_given_each_answer_and_ruling_recorded_since_its_session_b
             vec![
                 begins(),
                 Agent(REVIEWER, governing("d-1", SPEC)),
+                Agent(REVIEWER, answering("a-1", "q", "wait")),
                 Operator(governing("d-2", "specs/xy.md")),
                 Operator(json!({"id": "d-3", "summary": "governs nothing"})),
                 Operator(asking_about("q-other", "specs/y.md")),
@@ -519,8 +520,9 @@ fn words_too_long_to_come_beside_a_call_come_as_its_refusal() {
 }
 
 /// A CALL WITH NO ONE TO TELL TELLS NOTHING AND WRITES NOTHING: a helper's, whose words would reach
-/// the helper alone, one outside a spawn, and one of a run with no spec. The agent's own next call
-/// is told all the same.
+/// the helper alone, one outside a spawn, one of a session whose launch does not say where it began,
+/// as an older binary recorded it, and one of a run with no spec. The agent's own next call is told
+/// all the same.
 #[test]
 fn a_helpers_call_and_one_outside_a_run_of_a_spec_are_told_nothing() {
     let project = a_run();
@@ -538,6 +540,17 @@ fn a_helpers_call_and_one_outside_a_run_of_a_spec_are_told_nothing() {
     );
     assert_eq!(told(None, json!({})), json!({}));
     assert_eq!(told(Some(""), json!({})), json!({}));
+    let unmarked = SpawnLaunched {
+        spawn: REVIEWER.to_string(),
+        session_id: "r".to_string(),
+        ..Default::default()
+    };
+    record(root, &unmarked);
+    assert_eq!(
+        told(Some(REVIEWER), json!({})),
+        json!({}),
+        "a launch that names no mark"
+    );
     assert_eq!(read_run_events(root).len(), before);
     assert_eq!(
         told(Some(BUILDER), json!({"agent_id": null})),
