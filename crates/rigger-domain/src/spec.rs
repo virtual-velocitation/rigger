@@ -1646,10 +1646,32 @@ mod tests {
                 "[the docs](https://example.com/a/x.html) <https://example.com/b/y.rs> \
                  https://example.com/?f=src/z.rs https://example.com/w_(v)/u.rs \
                  git@github.com:org/repo.git $HOME/a/b.rs @scope/c.ts src/*.rs \
-                 crates/<name>/src/lib.rs ../src/d.rs"
+                 crates/<name>/src/lib.rs ../src/d.rs a+b/e.rs dir\\f/g.rs src/h%20i.rs"
             )
             .0,
             "got ",
+        );
+    }
+
+    crate::test_cases! {
+        path_tokens_keeps_a_leading_underscore_no_emphasis_closes: assert_path_tokens(
+            &["src/_a.rs and _b/c.rs."],
+            &["src/_a.rs", "_b/c.rs"],
+        );
+    }
+
+    #[test]
+    fn path_tokens_lists_a_spec_relative_target_apart_from_paths() {
+        assert_eq!(
+            path_tokens("[a](../docs/a.md) and [b](../../src/b.rs), ../Cargo.toml."),
+            (
+                vec![],
+                vec![
+                    "docs/a.md".to_string(),
+                    "src/b.rs".to_string(),
+                    "Cargo.toml".to_string()
+                ]
+            )
         );
     }
 
