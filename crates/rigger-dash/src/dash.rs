@@ -644,8 +644,7 @@ pub fn describe_held_port_if_confirmed(addr: SocketAddr) -> Option<String> {
 /// shape the dash-starting path writes - `src/cli/run.rs`'s `spawn_run_dashboard` formats it
 /// this way). `None` for anything that does not
 /// parse as `scheme://host:port...` with a valid `u16` port, so a malformed or foreign URL is
-/// treated as unparseable rather than guessed at - the safe direction [`dash_status`] takes for
-/// every other ambiguous input.
+/// treated as unparseable rather than guessed at.
 ///
 /// This is the ONE url-port parser shared by the library (`dash_status` below) and the `rigger`
 /// binary's `watch_poll` (spec 69, round 11 architecture/adversary review,
@@ -743,8 +742,7 @@ pub fn dash_status(
         return DashStatus::Absent;
     };
     let Some(port) = url_port(&url) else {
-        // A recorded URL this crate never wrote (foreign or malformed) - unparseable, so
-        // unverifiable, the same safe direction taken for every other ambiguous input here.
+        // A recorded URL this crate never wrote (foreign or malformed): no port to probe.
         return DashStatus::Serving(url);
     };
     // A pid is only ever named when the marker's port MATCHES this url's - a mismatched
