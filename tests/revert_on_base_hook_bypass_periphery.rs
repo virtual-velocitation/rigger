@@ -75,9 +75,9 @@ fn mk_stage(name: &str, needs: Vec<String>) -> Stage {
     }
 }
 
-/// Mirrors `src/conductor.rs::tests::CompDriver` (private to that module) exactly in shape:
-/// each unit's implementer writes its OWN disjoint file (so the two land with no merge
-/// conflict), unit-a's adjudicator always approves outright, and unit-b's adjudicator approves
+/// The shape of the conductor's own `tests::CompDriver` (private to that module): each unit's
+/// implementer writes its OWN disjoint file (so the two land with no merge conflict), unit-b's
+/// then does what the test hands it, unit-a's adjudicator always approves outright, and unit-b's adjudicator approves
 /// its OWN work but names already-integrated unit-a as the compensation target - the seeded
 /// two-unit contradiction that drives `RunCtx::drain_compensations` -> `Worktree::revert_on_base`
 /// for real.
