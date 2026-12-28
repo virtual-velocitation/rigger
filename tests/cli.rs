@@ -17564,9 +17564,10 @@ fn a_restart_answers_each_spawn_its_run_ended_from_the_log() {
     );
 }
 
-/// Two reviewers of one piece never share a build cache: given a unit reviewed by two lenses whose
-/// ids differ in one punctuation mark, an adversary and an adjudicator, and a build environment
-/// declared over `{build_cache}`, when `rigger run` drives it with both lenses live at once, then
+/// Two reviewers of one piece never share a build cache: given a unit reviewed by four lenses,
+/// two whose ids differ in one punctuation mark and two whose ids differ only before a `/`, an
+/// adversary and an adjudicator, and a build environment declared over `{build_cache}`, when
+/// `rigger run` drives it with every lens live at once, then
 /// each reviewer's session holds a cache of its own inside the unit's one review cache and is told
 /// once, in its task, that the cache is its own, and the implementer's holds the unit's own cache,
 /// outside it, and is told nothing of it.
@@ -17586,32 +17587,33 @@ stages:
     gates: [ok]
     on_pass: merge
     review:
-      lenses: [lens-a, lens_a]
+      lenses: [lens-a, lens_a, go/sec, rust/sec]
       adversary: adv
       adjudicator: judge
 "#;
-    let reviewers =
-        ["lens-a", "lens_a", "adv", "judge"].map(|id| (id, persona_stating(id, "model: sonnet\n")));
+    // An id holding a `/` is no file name, so its definition's file spells the `/` as a dot.
+    let reviewers = ["lens-a", "lens_a", "go/sec", "rust/sec", "adv", "judge"]
+        .map(|id| (id.replace('/', "."), persona_stating(id, "model: sonnet\n")));
     let mut agents = vec![("worker", ISOLATED_WORKER)];
     agents.extend(
         reviewers
             .iter()
-            .map(|(id, persona)| (*id, persona.as_str())),
+            .map(|(file, persona)| (file.as_str(), persona.as_str())),
     );
     write_scaffold(root, &agents, &workflow);
     commit_definitions(root);
     let scratch = tempfile::tempdir().unwrap();
-    // Each lens answers only once both have started, so a run that starts them in turn fails here.
+    // Each lens answers only once all four have started, so a run that starts them in turn fails here.
     let arms = format!(
         r#"  *)
     printf '%s %s\n' "$RIGGER_SPAWN" "$B" >> "$here/caches"
-    printf '%s\n' "$first" > "$here/first-${{RIGGER_SPAWN##*/}}"
+    printf '%s\n' "$first" > "$here/first-$(printf %s "${{RIGGER_SPAWN#solo/}}" | tr / .)"
     case "$RIGGER_SPAWN" in
     solo/implementer#0) {WRITES_WORK} ;;
     solo/lens:*)
     echo live >> "$here/lenses"
-    if [ "$(wc -l < "$here/lenses")" -eq 2 ]; then : > "$here/both-live"; fi
-{WAITS}    [ -e "$here/both-live" ] || exit 1
+    if [ "$(wc -l < "$here/lenses")" -eq 4 ]; then : > "$here/all-live"; fi
+{WAITS}    [ -e "$here/all-live" ] || exit 1
     echo "reviewed: no blocker" ;;
     solo/adversary#0) echo "reviewed: no blocker" ;;
     solo/adjudicator#0) echo '{{"verdict":"approve"}}' ;;
@@ -17620,7 +17622,7 @@ stages:
     ;;
 "#,
         WRITES_WORK = writes_work(),
-        WAITS = waiting_for!("both-live"),
+        WAITS = waiting_for!("all-live"),
     );
 
     let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
@@ -17639,8 +17641,10 @@ stages:
             ("adjudicator", "review-target-solo/adjudicator"),
             ("adversary", "review-target-solo/adversary"),
             ("implementer", "cargo-target-solo"),
+            ("lens:go/sec", "review-target-solo/lens_3ago_2fsec"),
             ("lens:lens-a", "review-target-solo/lens_3alens-a"),
             ("lens:lens_a", "review-target-solo/lens_3alens_5fa"),
+            ("lens:rust/sec", "review-target-solo/lens_3arust_2fsec"),
         ]
         .map(|(role, cache)| format!("solo/{role}#0 {}/{cache}/x", scratch.path().display())),
         "the cache each session was handed"
@@ -17651,10 +17655,16 @@ stages:
         ("implementer", vec![]),
         ("lens:lens-a", vec![own]),
         ("lens:lens_a", vec![own]),
+        ("lens:go/sec", vec![own]),
+        ("lens:rust/sec", vec![own]),
         ("adversary", vec![own]),
         ("adjudicator", vec![own]),
     ] {
-        let task = recorded_task(&fake.path().join(format!("bin/first-{role}#0")));
+        let task = recorded_task(
+            &fake
+                .path()
+                .join(format!("bin/first-{}#0", role.replace('/', "."))),
+        );
         let sentences: Vec<&str> = task
             .split_inclusive('.')
             .map(str::trim)
