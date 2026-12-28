@@ -4745,20 +4745,42 @@ pub fn in_history(dir: &str, ancestor: &str, descendant: &str) -> Result<bool, E
 /// base commit rewrote or undid is not on it. Any other answer of git (an object the repository
 /// lacks, unrelated histories, a git too old for `--write-tree`) is an error in git's words.
 pub fn on_the_base(dir: &str, tip: &str, base: &str) -> Result<bool, Error> {
-    Ok(in_history(dir, tip, base)? || adds_nothing(dir, &[], tip, base)?)
+    Ok(in_history(dir, tip, base)? || merged_over(dir, &[], tip, base)?.is_none())
 }
 
-/// Whether `git merge-tree --write-tree <over> <base> <tip>` merges cleanly to `base`'s own tree,
-/// `over` naming the merge base to take in place of git's own, or nothing.
-fn adds_nothing(dir: &str, over: &[&str], tip: &str, base: &str) -> Result<bool, Error> {
+/// What `git merge-tree --write-tree <over> <base> <tip>` would change of `base`, `over` naming the
+/// merge base to take in place of git's own, or nothing: `None` when it merges cleanly to `base`'s
+/// own tree, else the paths at which the tree it writes, conflicts and all, is not `base`'s.
+fn merged_over(
+    dir: &str,
+    over: &[&str],
+    tip: &str,
+    base: &str,
+) -> Result<Option<std::collections::HashSet<String>>, Error> {
     let args = [&["merge-tree", "--write-tree"], over, &[base, tip]].concat();
-    let merged = match finish_git_query(start_git(dir, &args)) {
-        Ok(Some(merged)) => merged,
-        Ok(None) => return Ok(false),
-        Err(out) => return Err(git_failed(&args, String::from_utf8_lossy(&out).trim())),
-    };
-    let base_tree = object_id(dir, &format!("{base}^{{tree}}"))?;
-    Ok(String::from_utf8_lossy(&merged).lines().next() == base_tree.as_deref())
+    let (clean, written) = finish_git_answer(start_git(dir, &args))
+        .map_err(|out| git_failed(&args, String::from_utf8_lossy(&out).trim()))?;
+    let written = String::from_utf8_lossy(&written);
+    let changed = changed_between(dir, base, written.lines().next().unwrap_or_default())?;
+    Ok((!clean || !changed.is_empty()).then_some(changed))
+}
+
+/// The paths at which the trees `from` and `to` name differ, a renamed file at both its paths.
+fn changed_between(
+    dir: &str,
+    from: &str,
+    to: &str,
+) -> Result<std::collections::HashSet<String>, Error> {
+    let args = [
+        "diff-tree",
+        "-r",
+        "--name-only",
+        "--no-renames",
+        "-z",
+        from,
+        to,
+    ];
+    Ok(nul_paths(&git(dir, &args)?).into_iter().collect())
 }
 
 /// Whether the work an item holds at commit `tip`, whose run started with it at commit `start`, was
@@ -4776,11 +4798,11 @@ fn adds_nothing(dir: &str, over: &[&str], tip: &str, base: &str) -> Result<bool,
 /// and an item the undoing left with no change from the fork, which is on every base, landed only
 /// after `base` took the work it undid.
 ///
-/// Only commits that touch a path of that work are asked, and only once `base` had changed every
-/// path of it, since a base holding the work has; that keeps the walk off the merges it need not
-/// try. Any read git cannot answer is an error in git's words. A squash that also changed, on its
-/// way in, the item's own lines or a file the item added (a fix made on the pull request alone) is
-/// not seen.
+/// A merge is made only at a commit by which `base` had changed every path the work still lacked:
+/// each path of it at first, then each the last merge left changed, since a path `base` has not
+/// touched since merges as it did. Any read git cannot answer is an error in git's words. A squash
+/// that also changed, on its way in, the item's own lines or a file the item added (a fix made on
+/// the pull request alone) is not seen.
 pub fn landed_since(dir: &str, start: &str, tip: &str, base: &str) -> Result<bool, Error> {
     if in_history(dir, tip, base)? {
         return Ok(tip != start);
@@ -4788,50 +4810,59 @@ pub fn landed_since(dir: &str, start: &str, tip: &str, base: &str) -> Result<boo
     let merge_base = |commit: &str| -> Result<String, Error> {
         Ok(git(dir, &["merge-base", commit, base])?.trim().to_string())
     };
-    let changed = |from: &str, to: &str| -> Result<std::collections::HashSet<String>, Error> {
-        let args = ["diff-tree", "-r", "--name-only", "--no-renames", "-z"];
-        let paths = nul_paths(&git(dir, &[&args[..], &[from, to]].concat())?);
-        Ok(paths.into_iter().collect())
-    };
     let fork = merge_base(tip)?;
-    let item = changed(&fork, tip)?;
+    let item = changed_between(dir, &fork, tip)?;
     let run = if on_the_base(dir, start, &fork)? {
         if item.is_empty() {
             // The fork holds all the item does: work it took back from `base`, if it ever had any.
-            return Ok(!changed(&merge_base(start)?, tip)?.is_empty());
+            return Ok(!changed_between(dir, &merge_base(start)?, tip)?.is_empty());
         }
         Default::default()
     } else {
-        changed(start, tip)?
+        changed_between(dir, start, tip)?
     };
-    let alone = !run.is_empty();
-    let (from, work) = if alone {
-        (start, &run)
+    let over_start = format!("--merge-base={start}");
+    // The commit the judged work was made on, its paths, and the merges a base holding it takes
+    // unchanged.
+    let (from, work, merges): (_, _, &[(&[&str], &str)]) = if run.is_empty() {
+        (&*fork, &item, &[(&[], tip)])
     } else {
-        (&*fork, &item)
+        (start, &run, &[(&[], tip), (&[&over_start], tip)])
     };
     if work.is_empty() {
         return Ok(false);
     }
-    let over_start = format!("--merge-base={start}");
-    let landed = |commit: &str| -> Result<bool, Error> {
-        Ok(on_the_base(dir, tip, commit)?
-            && (!alone || adds_nothing(dir, &[&over_start], tip, commit)?))
+    let lacks = |commit: &str, merges: &[(&[&str], &str)]| {
+        for (over, tip) in merges {
+            if let Some(changed) = merged_over(dir, over, tip, commit)? {
+                return Ok(Some(changed));
+            }
+        }
+        Ok::<_, Error>(None)
     };
     let paths: Vec<String> = item.union(&run).map(|path| top_pathspec(path)).collect();
     let since = format!("{fork}..{base}");
     let mut args = vec!["rev-list", "--first-parent", "--reverse", &since, "--"];
     args.extend(paths.iter().map(String::as_str));
-    // Whether an item with no change of its own still waits for the work it undid to land.
-    let mut waits = item.is_empty();
-    for commit in git(dir, &args)?.lines() {
-        if waits {
-            waits = !on_the_base(dir, start, commit)?;
-        } else if work.is_subset(&changed(from, commit)?) && landed(commit)? {
-            return Ok(true);
+    let touching = git(dir, &args)?;
+    let mut commits = touching.lines();
+    // Whether `base` took `work`, made on `from`, at a commit not walked yet.
+    let mut took = |from: &str, work: &std::collections::HashSet<String>, merges: &[_]| {
+        let (mut seen, mut lacking) = (from.to_string(), work.clone());
+        for commit in commits.by_ref() {
+            if lacking.is_subset(&changed_between(dir, &seen, commit)?) {
+                match lacks(commit, merges)? {
+                    None => return Ok(true),
+                    Some(changed) => (seen, lacking) = (commit.to_string(), changed),
+                }
+            }
         }
+        Ok::<_, Error>(false)
+    };
+    if item.is_empty() && !took(&fork, &run, &[(&[], start)])? {
+        return Ok(false);
     }
-    Ok(!waits && landed(base)?)
+    Ok(took(from, work, merges)? || lacks(base, merges)?.is_none())
 }
 
 /// Git's id for the empty tree in SHA-1, its default object format: what [`empty_tree`] answers
@@ -4929,10 +4960,17 @@ fn finish_git_with_status(
 pub fn finish_git_query(
     started: std::io::Result<std::process::Child>,
 ) -> Result<Option<Vec<u8>>, Vec<u8>> {
+    finish_git_answer(started).map(|(yes, answer)| yes.then_some(answer))
+}
+
+/// [`finish_git_query`]'s answer with what git wrote beside a no: whether git exited 0, and its
+/// standard output.
+fn finish_git_answer(
+    started: std::io::Result<std::process::Child>,
+) -> Result<(bool, Vec<u8>), Vec<u8>> {
     let out = waited(started)?;
     match out.status.code() {
-        Some(0) => Ok(Some(out.stdout)),
-        Some(1) => Ok(None),
+        Some(code @ (0 | 1)) => Ok((code == 0, out.stdout)),
         _ if out.stderr.is_empty() => Err(out.status.to_string().into_bytes()),
         _ => Err(out.stderr),
     }
@@ -10403,6 +10441,11 @@ mod tests {
         // A base that took both runs in one squash, then rewrote a line of them.
         let both = squash(&named, "both-base", &dropped);
         let both_base = commit(&both, "both-base", "old.txt", Some(&lines("drei")));
+        // A base that took the first run with a line altered, put it right, then rewrote it.
+        let altered = commit(&first, "altered", "old.txt", Some(&lines("three!")));
+        let altered_base = squash(&named, "altered-base", &altered);
+        let righted = commit(&altered_base, "altered-base", "old.txt", Some(&lines("3")));
+        let righted_base = commit(&righted, "altered-base", "old.txt", Some(&lines("drei")));
         // The item once it took its landed squash back from the base, and a run's drop after that.
         git(&["checkout", "-q", "-B", "synced", &first]);
         git(&["merge", "-q", "--no-ff", "-m", "synced", &first_squash]);
@@ -10423,7 +10466,7 @@ mod tests {
         // Each row: the item, the commit its run started at, its tip, the base, and what
         // `on_the_base` and `landed_since` answer.
         type Answer = Result<bool, String>;
-        let rows: [(&str, &str, &str, &str, Answer, Answer); 24] = [
+        let rows: [(&str, &str, &str, &str, Answer, Answer); 26] = [
             (
                 "a zero-commit item",
                 &base,
@@ -10573,6 +10616,22 @@ mod tests {
                 &first,
                 &dropped,
                 &both_base,
+                Ok(false),
+                Ok(true),
+            ),
+            (
+                "a squash that altered a line of the item",
+                &named,
+                &first,
+                &altered_base,
+                Ok(false),
+                Ok(false),
+            ),
+            (
+                "that squash once the base put the line right, then rewrote it",
+                &named,
+                &first,
+                &righted_base,
                 Ok(false),
                 Ok(true),
             ),
