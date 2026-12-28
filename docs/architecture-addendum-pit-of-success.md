@@ -266,7 +266,9 @@ a run anchored on the wrong ref produces doomed units instead of a refusal.
 
    The refusal fires only on *total* absence (a strong signal of the wrong base) to
    avoid false positives on partial or paraphrased path references; a partial match
-   warns. A bare file name counts when the base holds it and is never counted absent.
+   warns. A bare file name, or a link
+   target relative to the spec (`../docs/a.md`), counts when the base holds it and is never
+   counted absent.
 
 _Code:_ `cmd_workflow`, `parse_run_args`, `load_criteria` (`src/cli/run.rs`, `src/cli/mod.rs`);
 `Worktree::planned_run_branch_setup` / `ref_resolves` (`crates/rigger-worktree-git/src/worktree.rs`).

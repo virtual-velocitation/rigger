@@ -55,9 +55,11 @@ fn checkbox_opening_lines(text: &str) -> Vec<&str> {
     text.lines().filter_map(checkbox_text).collect()
 }
 
-/// The files a spec's `text` names, as `(paths, root_names)`: the repo-relative, path-like
-/// tokens (e.g. `src/main.rs`, `crates/foo/src/bar.rs`), and the bare file names with an
-/// extension (`Cargo.toml`), which can only be files at the repository root. A run entry checks
+/// The files a spec's `text` names, as `(paths, present_only)`: the repo-relative, path-like
+/// tokens (e.g. `src/main.rs`, `crates/foo/src/bar.rs`), and the weaker names a caller counts
+/// only where its base holds them - a bare file name with an extension (`Cargo.toml`, which can
+/// only be a file at the repository root) and a link target relative to the spec's own folder
+/// (`../docs/a.md`, listed without its leading `../`). A run entry checks
 /// them against its base ref and refuses an obviously-wrong base before it parks its first unit
 /// (spec 18, spec 209). A citation's anchor (`src/x.rs:12`, `src/x.rs:10-20`, `src/x.rs::item`)
 /// is dropped, so the citation names its file. Deliberately conservative: a token is a path ONLY
@@ -65,15 +67,15 @@ fn checkbox_opening_lines(text: &str) -> Vec<&str> {
 /// ordinary prose ("and/or"), option flags (`--base`), type names (`Type::Name`), version numbers
 /// (`0.1.0`), and URLs are never mistaken for one. This asymmetry is intentional - a missed path
 /// only weakens the wrong-base signal, but a spurious one could refuse a run on a CORRECT base,
-/// which the spec forbids. A bare name is weaker still, since prose is full of them
-/// (`events.db`): a caller counts one only where the base holds it, never as absent. A file is
+/// which the spec forbids. The weaker names are never counted absent, since prose is full of
+/// bare names (`events.db`) and a relative target's folder is not read. A file is
 /// found wherever it stands inside a word, since Markdown joins it to other text (bold, a link's
 /// target, a code span's possessive): a word is cut at every character no name holds (see
 /// [`in_a_name_run`]), and from its `://` on it is a URL, read for nothing. Each list preserves
 /// first-seen order and is de-duplicated (an ordered `Vec`, no `HashSet`, so it stays
 /// deterministic).
 pub fn path_tokens(text: &str) -> (Vec<String>, Vec<String>) {
-    let (mut paths, mut root_names) = (Vec::new(), Vec::new());
+    let (mut paths, mut present_only) = (Vec::new(), Vec::new());
     for word in text.split_whitespace() {
         let before_url = word.split("://").next().unwrap_or_default();
         for run in before_url.split(|c| !in_a_name_run(c)) {
@@ -86,19 +88,21 @@ pub fn path_tokens(text: &str) -> (Vec<String>, Vec<String>) {
                 tok = tok.trim_start_matches('_');
             }
             let tok = tok.trim_start_matches("./");
-            let list = if looks_like_repo_path(tok) {
+            let target = tok.trim_start_matches("../");
+            let is_path = looks_like_repo_path(target);
+            let list = if is_path && target == tok {
                 &mut paths
-            } else if looks_like_file_name(tok) {
-                &mut root_names
+            } else if is_path || looks_like_file_name(target) {
+                &mut present_only
             } else {
                 continue;
             };
-            if !list.iter().any(|p| p == tok) {
-                list.push(tok.to_string());
+            if !list.iter().any(|p| p == target) {
+                list.push(target.to_string());
             }
         }
     }
-    (paths, root_names)
+    (paths, present_only)
 }
 
 /// Whether `c` stays inside the run of text [`path_tokens`] reads as one name: a letter or digit,

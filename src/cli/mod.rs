@@ -2591,8 +2591,8 @@ fn refuse_when_base_unreachable(
 /// REFUSE with an error naming a missing path and the `--base` fix, rather than driving a
 /// doomed run whose unit worktrees branch off a tree that lacks those very files. A PARTIAL
 /// match only WARNS and proceeds: a spec legitimately names to-be-created files, so the
-/// absence of SOME paths is not a wrong-base signal. A bare file name counts when `base` holds it
-/// and is never counted absent, so a spec with no absent path has nothing to check.
+/// absence of SOME paths is not a wrong-base signal. A bare file name, or a link target relative to
+/// the spec, counts when `base` holds it and is never counted absent, so a spec with no absent path has nothing to check.
 ///
 /// This runs BEFORE the run branch is anchored, gated on the PLANNED anchor
 /// ([`Worktree::planned_run_branch_setup`], a side-effect-free peek) rather than an
@@ -2620,7 +2620,7 @@ fn refuse_when_base_lacks_spec_paths(
     if !matches!(setup, RunBranchSetup::CreatedFromBase) {
         return Ok(());
     }
-    let (paths, root_names) = spec::path_tokens(text);
+    let (paths, present_only) = spec::path_tokens(text);
     let in_base = |t: &String| rigger::worktree::path_in_ref(repo, base, t);
     // Filtering preserves token order, so `absent[0]` (the path named in either message) is
     // deterministic - the first absent path the spec names, in order.
@@ -2628,7 +2628,7 @@ fn refuse_when_base_lacks_spec_paths(
     if absent.is_empty() {
         return Ok(());
     }
-    if absent.len() == paths.len() && !root_names.iter().any(in_base) {
+    if absent.len() == paths.len() && !present_only.iter().any(in_base) {
         // Total absence: the strong wrong-base signal.
         return Err(format!(
             "{cmd}: the spec names {n} path(s) - e.g. {first:?} - but NONE of them exist in the \
