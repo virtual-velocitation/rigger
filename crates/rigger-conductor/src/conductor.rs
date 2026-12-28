@@ -5141,6 +5141,9 @@ impl RunCtx<'_> {
                 // The sdet-author writes periphery tests - it is not a review tier judging
                 // another agent's output, so it carries no roster (spec 67, criterion 4).
                 &[],
+                // It builds the unit's own tree, so it keeps the unit's cache, warm for the
+                // gates that run right after it.
+                crate::worktree::unit_cache_sibling(dir),
             ) {
                 // A log that cannot be read is a fault, propagated - never a cold start. A
                 // re-run after a refusal starts fresh rather than continuing the session that
@@ -5635,7 +5638,7 @@ impl RunCtx<'_> {
                 // cache: the implementer's own `cargo build`/`cargo test` invocations see
                 // what a gate build for this `dir` sees, over the same per-unit cache,
                 // instead of embedding a `target/` dir inside the worktree itself.
-                let site = self.spawn_env(&build_env, dir, crate::worktree::UNIT_CACHE_PREFIX);
+                let site = self.spawn_env(&build_env, crate::worktree::unit_cache_sibling(dir));
                 let fresh = SpawnOpts {
                     system_prompt: self.build_system_prompt(&agent_def),
                     dir: dir.to_string(),
@@ -6395,7 +6398,7 @@ impl RunCtx<'_> {
             // The ONE build-environment authority resolved at this lane's own per-unit cache:
             // every speculation candidate's own `cargo` invocations land in its own lane's
             // per-unit cache, never a `target/` dir embedded in its own lane worktree.
-            let site = self.spawn_env(&build_env, &dir, crate::worktree::UNIT_CACHE_PREFIX);
+            let site = self.spawn_env(&build_env, crate::worktree::unit_cache_sibling(&dir));
             let spawned = isolation_check
                 .and_then(|()| {
                     self.deps.driver.spawn(
@@ -8579,8 +8582,7 @@ impl RunCtx<'_> {
         }
         let site = self.spawn_env(
             &self.build_env()?,
-            &wt.dir,
-            crate::worktree::UNIT_CACHE_PREFIX,
+            crate::worktree::unit_cache_sibling(&wt.dir),
         );
         let waited = self.waited(&st.name, attempt, false)?;
         let spec = self.spec_line(&wt.dir);
@@ -9280,8 +9282,8 @@ fn re_plan_lead(feedback: &str) -> String {
 /// protocol to its reviewer prompts, so a canary reviewer attributes each finding by the
 /// same `by` role token the live review-quality folds key on - one protocol, not two.
 ///
-/// `carries_cache` is whether the reviewer's spawn environment carries the unit's review
-/// cache ([`reviewer_carries_build_cache`]); the protocol ends with
+/// `carries_cache` is whether the reviewer's spawn environment carries a build cache
+/// ([`reviewer_carries_build_cache`]); the protocol ends with
 /// [`reviewer_discipline`] of it, so the build cache sentence reaches only a reviewer that has
 /// one.
 pub fn review_protocol(actor: &str, carries_cache: bool) -> String {
@@ -9293,8 +9295,8 @@ pub fn review_protocol(actor: &str, carries_cache: bool) -> String {
 }
 
 /// The reviewer contract a review-tier prompt ends with: [`REVIEWER_DISCIPLINE`], followed by
-/// [`REVIEWER_BUILD_CACHE`] when `carries_cache` - the spawn's environment carries the unit's
-/// review cache ([`reviewer_carries_build_cache`]).
+/// [`REVIEWER_BUILD_CACHE`] when `carries_cache` - the spawn's environment carries a build cache
+/// ([`reviewer_carries_build_cache`]).
 ///
 /// It carries only what the harness enforces or provides, never a method of review. A REVIEW
 /// ROUND LEAVES THE TREE IT REVIEWED (spec 103, criterion 6): [`REVIEWER_DISCIPLINE`]'s two

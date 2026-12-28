@@ -111,8 +111,8 @@ pub enum ProbeFault {
 /// checked once by [`declared`](Self::declared), plus the pairs a caller layers on with
 /// [`with_var`](Self::with_var). [`at`](Self::at) resolves it at one site's build cache into the
 /// [`SiteEnv`] that site's process carries: a gate build ([`ExecRunner::run`], over
-/// [`gate_site_cache`]) and an agent spawn (the conductor's `spawn_env`, over the spawn's unit
-/// sibling), so a gate build and an agent's own build see the same declared variables, each
+/// [`gate_site_cache`]) and an agent spawn (the conductor's `spawn_env`, over the spawn's own
+/// build cache), so a gate build and an agent's own build see the same declared variables, each
 /// over its own cache. rigger exports nothing else of a build environment: a variable no
 /// declaration names reaches a gate or a spawn as rigger's own process holds it.
 /// `driver::replay`'s wire contract does not carry these vars.

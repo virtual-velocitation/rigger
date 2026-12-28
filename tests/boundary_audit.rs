@@ -532,7 +532,7 @@ const LEAF_REGIONS: &[(&str, &[&str])] = &[
         &[
             "build_env_of",
             "build_budget_of",
-            "spawn_site",
+            "reviewer_cache",
             "reviewer_carries_build_cache",
             "shared_build_cache_paths_of",
             "run_base_of",

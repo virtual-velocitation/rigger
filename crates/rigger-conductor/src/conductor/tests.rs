@@ -29796,9 +29796,9 @@ fn one_build_environment_authority_reaches_both_a_gate_build_and_an_agent_spawn(
 }
 
 /// WHAT A SPAWN CARRIES: [`RunCtx::spawn_env`] answers exactly the variables the declared
-/// build environment exports at the spawn's site - the unit sibling its `cache` prefix names
-/// (the unit's own cache for a spawn that builds the unit's tree, its review cache for a
-/// review tier), or no cache when the spawn's dir has no unit sibling, so a `{build_cache}`
+/// build environment exports at the build cache it is given - here the unit sibling a row's
+/// `cache` prefix names (the unit's own cache, or its review cache, which holds each reviewer's
+/// own), or no cache when the row's dir has no unit sibling, so a `{build_cache}`
 /// variable is left out - followed by the gate socket pair of a run serving a gate channel.
 /// With nothing declared it answers only rigger's own pairs. Each row's `site` is the cache
 /// the spawn builds into: its unit sibling when an exported variable rests on it, else empty.
@@ -29853,7 +29853,7 @@ fn spawn_env_answers_the_declared_variables_over_the_spawns_unit_sibling() {
             site: "/scratch/cargo-target-unit-a",
         },
         Case {
-            why: "B, J and L for a review tier of a unit worktree",
+            why: "B, J and L over the review cache of a unit worktree",
             declared: &DECLARED_BJL,
             jobs: 3,
             dir: worktree,
@@ -29922,7 +29922,10 @@ fn spawn_env_answers_the_declared_variables_over_the_spawns_unit_sibling() {
         let build_env =
             gate::BuildEnv::declared(&build_declaring(case.declared, case.jobs)).unwrap();
         assert_eq!(
-            ctx.spawn_env(&build_env, case.dir, case.cache),
+            ctx.spawn_env(
+                &build_env,
+                crate::worktree::unit_sibling(case.dir, case.cache)
+            ),
             gate::SiteEnv {
                 vars: case
                     .vars
@@ -29933,6 +29936,28 @@ fn spawn_env_answers_the_declared_variables_over_the_spawns_unit_sibling() {
             },
             "{}",
             case.why
+        );
+    }
+}
+
+/// A reviewer's build cache is the directory its role token names inside its unit's review cache:
+/// two tokens one punctuation mark apart, or a step apart, name two. A dir with no unit sibling
+/// has none, and neither has an empty token, which would name the review cache itself.
+#[test]
+fn a_reviewers_cache_is_its_role_tokens_directory_in_the_units_review_cache() {
+    let unit = "/scratch/rigger-wt-unit-a";
+    for (dir, role, want) in [
+        (unit, "lens:a-b", Some("lens_3aa-b")),
+        (unit, "lens:a_b", Some("lens_3aa_5fb")),
+        (unit, "lens:a-b@2", Some("lens_3aa-b_402")),
+        (unit, "", None),
+        ("/scratch/rigger-review-stage-0", "lens:a-b", None),
+        ("", "lens:a-b", None),
+    ] {
+        assert_eq!(
+            build_env::reviewer_cache(dir, role),
+            want.map(|own| format!("/scratch/review-target-unit-a/{own}")),
+            "{role:?} at {dir:?}"
         );
     }
 }
@@ -34826,11 +34851,12 @@ fn the_gate_evidence_block_lists_only_the_units_gates_on_the_commit_under_review
 /// With `B` declared over `{build_cache}`, a unit's panel builds into the unit's caches - the
 /// implementer and the test author into the unit's own, the test author by its
 /// `sdet-author` role token whatever id the workflow declares it under (here `test-writer`),
-/// the lenses, the adversary and the adjudicator into the unit's review cache, so a
-/// reproduction in a reviewer's scratch worktree never swaps a binary the unit's gates or
-/// another tier's test is using - in the spawn environment and in the parked request the host
-/// launches. Each review tier reads the reviewer discipline once, followed by the build-cache
-/// sentence. A spawn with no unit sibling carries the declared variables that need no cache
+/// each lens, the adversary and the adjudicator into a directory of its own inside the unit's
+/// review cache, named by its role token (two lenses of one step whose ids differ in one
+/// punctuation mark, or only before a `/`, included), so a reproduction in a reviewer's scratch
+/// worktree never swaps a binary the unit's gates or another reviewer's test is using - in the
+/// spawn environment and in the parked request the host launches. Each review tier reads the
+/// reviewer discipline once, followed by the build-cache sentence. A spawn with no unit sibling carries the declared variables that need no cache
 /// and no `B`, and its prompt names no cache. Those spawns are: a standalone review stage's
 /// reviewers in their review-only worktree; the planner re-planning in the plan-critique review
 /// tree, where its first spawn, in the plan stage's own worktree, builds into that worktree's
@@ -34859,6 +34885,11 @@ fn each_spawn_builds_into_the_cache_its_tree_carries_and_a_tree_with_no_unit_sib
     let unit_panel: Setup = || {
         let mut cfg = per_unit_panel_cfg(None);
         declare_test_author(&mut cfg, "test-writer");
+        let lenses = ["lens-a", "lens_a", "go/sec", "rust/sec"];
+        for id in lenses {
+            cfg.agents.insert(id.into(), agent(id));
+        }
+        cfg.workflow.defaults.review.lenses = lenses.map(String::from).to_vec();
         let driver = Stub {
             output: "reviewed the diff".into(),
             write_file: Some("feature.rs".into()),
@@ -34923,9 +34954,37 @@ fn each_spawn_builds_into_the_cache_its_tree_carries_and_a_tree_with_no_unit_sib
             vec![
                 ("worker", &[Some("cargo-target-implement")], 0, 0),
                 ("test-writer", &[Some("cargo-target-implement")], 0, 0),
-                ("lens", &[Some("review-target-implement")], 1, 1),
-                ("adversary", &[Some("review-target-implement")], 1, 1),
-                ("adj", &[Some("review-target-implement")], 1, 1),
+                (
+                    "lens-a",
+                    &[Some("review-target-implement/lens_3alens-a")],
+                    1,
+                    1,
+                ),
+                (
+                    "lens_a",
+                    &[Some("review-target-implement/lens_3alens_5fa")],
+                    1,
+                    1,
+                ),
+                (
+                    "go/sec",
+                    &[Some("review-target-implement/lens_3ago_2fsec")],
+                    1,
+                    1,
+                ),
+                (
+                    "rust/sec",
+                    &[Some("review-target-implement/lens_3arust_2fsec")],
+                    1,
+                    1,
+                ),
+                (
+                    "adversary",
+                    &[Some("review-target-implement/adversary")],
+                    1,
+                    1,
+                ),
+                ("adj", &[Some("review-target-implement/adjudicator")], 1, 1),
             ],
         ),
         (
@@ -34936,7 +34995,10 @@ fn each_spawn_builds_into_the_cache_its_tree_carries_and_a_tree_with_no_unit_sib
             vec![
                 ("worker", &[None], 0, 0),
                 ("test-writer", &[None], 0, 0),
-                ("lens", &[None], 1, 0),
+                ("lens-a", &[None], 1, 0),
+                ("lens_a", &[None], 1, 0),
+                ("go/sec", &[None], 1, 0),
+                ("rust/sec", &[None], 1, 0),
                 ("adversary", &[None], 1, 0),
                 ("adj", &[None], 1, 0),
             ],
@@ -34949,7 +35011,10 @@ fn each_spawn_builds_into_the_cache_its_tree_carries_and_a_tree_with_no_unit_sib
             vec![
                 ("worker", &[None], 0, 0),
                 ("test-writer", &[None], 0, 0),
-                ("lens", &[None], 1, 0),
+                ("lens-a", &[None], 1, 0),
+                ("lens_a", &[None], 1, 0),
+                ("go/sec", &[None], 1, 0),
+                ("rust/sec", &[None], 1, 0),
                 ("adversary", &[None], 1, 0),
                 ("adj", &[None], 1, 0),
             ],
@@ -35125,7 +35190,7 @@ fn every_reviewer_prompt_carries_only_the_contract_and_its_system_prompt_the_met
         (
             " Never write to this unit's own worktree - it is the tree being judged, not yours \
              to edit. Leave the unit's worktree exactly as you found it.",
-            " A reproduction builds into the build cache your spawn carries: the unit's review \
+            " A reproduction builds into the build cache your spawn carries: your own review \
              cache, never the cache the unit's gates use."
         ),
         "the reviewer discipline is the two worktree sentences, then the build-cache sentence"
@@ -44031,6 +44096,7 @@ fn an_isolation_refusal_settles_its_stage_as_a_halt_with_no_lesson() {
                     false,
                     &stage,
                     &[],
+                    None,
                 ) else {
                     panic!("the guard refuses the reviewer");
                 };
