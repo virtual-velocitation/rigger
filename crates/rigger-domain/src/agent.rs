@@ -212,10 +212,10 @@ pub struct SpawnOpts {
     /// may ignore it.
     pub env: Vec<(String, String)>,
     /// The build cache [`env`](Self::env) resolves `{build_cache}` over: the spawn's unit
-    /// sibling cache when an exported variable uses `{build_cache}`, else empty (nothing
-    /// declared uses it, or this spawn's `dir` has no unit sibling, so a standalone review
-    /// spawn, `re_plan`'s planner or a canary spawn carries none). A parking driver records it
-    /// as the request's `cargo_target_dir`.
+    /// sibling cache, or a reviewer's own directory in one, when an exported variable uses
+    /// `{build_cache}`, else empty (nothing declared uses it, or this spawn's `dir` has no unit
+    /// sibling, so a standalone review spawn, `re_plan`'s planner or a canary spawn carries
+    /// none). A parking driver records it as the request's `cargo_target_dir`.
     pub build_cache: String,
     /// The routed review roster (spec 67, criterion 4): the role tokens of the spawns of
     /// every review step before this spawn's ([`step_roster`](crate::review::step_roster)),

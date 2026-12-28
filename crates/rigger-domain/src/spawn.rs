@@ -81,11 +81,11 @@ pub fn unit_sibling(worktree_dir: &str, prefix: &str) -> Option<String> {
 pub const UNIT_GATE_SCRATCH_PREFIX: &str = "rigger-gate-";
 
 /// Filesystem prefix of a unit's REVIEW build cache (`review-target-<slug>`), a SIBLING of its
-/// worktree under the scratch root: the build cache every review tier of the unit is spawned
-/// over, so a reviewer's own reproduction - in its scratch worktree, at whatever sha it
-/// probes - never builds into, or swaps a binary in, the unit's own cache that the implementer,
-/// the sdet-author and the gates share. See [`UNIT_WORKTREE_PREFIX`]'s doc for why this lives
-/// here rather than in `worktree`.
+/// worktree under the scratch root: it holds one build cache per reviewer of the unit, a
+/// directory named by the reviewer's role token, so a reviewer's own reproduction - in its
+/// scratch worktree, at whatever sha it probes - never builds into, or swaps a binary in, another
+/// reviewer's cache or the unit's own, which the implementer, the sdet-author and the gates
+/// share. See [`UNIT_WORKTREE_PREFIX`]'s doc for why this lives here rather than in `worktree`.
 pub const UNIT_REVIEW_CACHE_PREFIX: &str = "review-target-";
 
 /// The unit slug of a scratch-root entry that is one of a unit's per-unit caches - its build
@@ -792,8 +792,9 @@ pub struct SpawnRequest {
     pub verdict_follows: bool,
     /// The build cache the CONDUCTOR chose for this spawn - the site cache its declared build
     /// environment resolves `{build_cache}` to: the unit's `cargo-target-<slug>` cache for a
-    /// spawn that builds the unit's tree, the unit's `review-target-<slug>` cache for a review
-    /// tier. Recorded so every reader of the spawn names the SAME directory from one choice.
+    /// spawn that builds the unit's tree, the reviewer's own directory in the unit's
+    /// `review-target-<slug>` cache for a reviewer. Recorded so every reader of the spawn names
+    /// the SAME directory from one choice.
     /// Omitted from the wire when empty (no declared variable the spawn carries uses
     /// `{build_cache}`, a spawn with no unit worktree, or a request an older binary recorded).
     #[serde(default, skip_serializing_if = "String::is_empty")]

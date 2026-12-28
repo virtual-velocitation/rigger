@@ -29,22 +29,31 @@ pub(super) fn build_budget_of(cfg: &Config) -> BuildBudget {
     )
 }
 
-/// The build environment a spawn at `dir` carries: `build_env` resolved at `dir`'s `cache`
-/// sibling ([`worktree::unit_sibling`]), or at no cache when `dir` has none - a review-only
-/// worktree, whoever runs in it, a canary's. The ONE derivation both
-/// [`RunCtx::spawn_env`] and [`reviewer_carries_build_cache`] read, so a reviewer's prompt names
-/// a build cache exactly when its environment carries one.
-pub(super) fn spawn_site(build_env: &gate::BuildEnv, dir: &str, cache: &str) -> gate::SiteEnv {
-    build_env.at(&crate::worktree::unit_sibling(dir, cache).unwrap_or_default())
+/// The unit's review cache beside the worktree at `dir`, which holds every reviewer's own
+/// ([`reviewer_cache`]), or `None` when `dir` has no unit sibling - a review-only worktree,
+/// whoever runs in it, a canary's.
+fn review_cache(dir: &str) -> Option<String> {
+    crate::worktree::unit_sibling(dir, crate::worktree::UNIT_REVIEW_CACHE_PREFIX)
 }
 
-/// Whether a reviewer spawned at `dir` under `build_env` carries the unit's review cache in its
-/// environment ([`spawn_site`] over [`worktree::UNIT_REVIEW_CACHE_PREFIX`] answers a site
-/// cache), the condition under which its prompt carries [`REVIEWER_BUILD_CACHE`]
+/// The build cache of the reviewer at `dir` whose role token is `role`: a directory of its own
+/// inside the unit's [`review_cache`], so no two reviewers of a unit build into one, and whatever
+/// removes the review cache removes them all. Named by the injective
+/// [`marker_filename`](crate::liveness::marker_filename), so two role tokens never share one. A
+/// role token stays the same over a respawn and a later round, and so does its cache.
+pub(super) fn reviewer_cache(dir: &str, role: &str) -> Option<String> {
+    let own = crate::liveness::marker_filename(role)?;
+    review_cache(dir).map(|shared| format!("{shared}/{own}"))
+}
+
+/// Whether a reviewer spawned at `dir` under `build_env` carries a build cache in its
+/// environment, the condition under which its prompt carries [`REVIEWER_BUILD_CACHE`]
 /// ([`reviewer_discipline`]): the one predicate every review prompt's flag is read from, the
-/// live loop's and the canary's.
+/// live loop's and the canary's. It needs no role: every reviewer has a [`reviewer_cache`]
+/// exactly when `dir` has the [`review_cache`] it lies in.
 pub(crate) fn reviewer_carries_build_cache(build_env: &gate::BuildEnv, dir: &str) -> bool {
-    !spawn_site(build_env, dir, crate::worktree::UNIT_REVIEW_CACHE_PREFIX)
+    !build_env
+        .at(&review_cache(dir).unwrap_or_default())
         .cache
         .is_empty()
 }
@@ -117,7 +126,7 @@ impl RunCtx<'_> {
         build_env_of(self.cfg, self.run_base_env(), self.run_branch_env())
     }
 
-    /// Whether a reviewer spawned at `dir` carries the unit's review cache
+    /// Whether a reviewer spawned at `dir` carries a build cache
     /// ([`reviewer_carries_build_cache`]), read over the workflow's declaration with no run base
     /// and no run branch: a site's cache rests on a declared `{build_cache}` variable alone,
     /// never on the run base or branch [`build_env`](Self::build_env) layers on, so the flag
@@ -157,16 +166,13 @@ impl RunCtx<'_> {
         self.deps.run_branch.as_deref().unwrap_or("")
     }
 
-    /// What a spawn's OWN process carries: `build_env` resolved at the spawn's site
-    /// ([`spawn_site`]) - the vars the workflow's `build.env` exports there, and the site cache a
+    /// What a spawn's OWN process carries: `build_env` resolved at `cache`, the build cache the
+    /// spawn builds into - the vars the workflow's `build.env` exports there, and the site cache a
     /// `{build_cache}` variable rests on, which the spawn's request builds into - PLUS the gate
-    /// socket pair of a run serving a gate channel. The site is `dir`'s `cache` sibling
-    /// ([`worktree::unit_sibling`]), the SAME per-unit cache [`run_gates`](Self::run_gates)
-    /// points a gate's own build at for this `dir` when `cache` is the unit's own, so an agent's
-    /// own `cargo build` builds where the unit's gates do rather than inside its throwaway
-    /// worktree. A `dir` with no unit sibling (empty, or not a `rigger-wt-*` unit worktree - a
-    /// review-only worktree, `re_plan`'s planner) has no site cache, so a `{build_cache}`
-    /// variable is left out and every other declared variable is still exported.
+    /// socket pair of a run serving a gate channel. `cache` is `None` for a spawn whose dir has no
+    /// unit sibling (empty, or not a `rigger-wt-*` unit worktree - a review-only worktree,
+    /// `re_plan`'s planner), so a `{build_cache}` variable is left out and every other declared
+    /// variable is still exported.
     ///
     /// The SINGLE place every `SpawnOpts.env` is assembled from `build_env`, so every spawn
     /// carries `$RIGGER_RUN_BASE` and `$RIGGER_RUN_BRANCH` beside every gate: the five spawn
@@ -175,15 +181,16 @@ impl RunCtx<'_> {
     /// [`run_single_stage`](Self::run_single_stage), each lane in
     /// [`run_speculation`](Self::run_speculation), [`re_plan`](Self::re_plan) and
     /// [`spawn_conflict_resolution_implementer`](Self::spawn_conflict_resolution_implementer))
-    /// each pass their own `dir` through this ONE fn so none can ever derive a disagreeing
+    /// each pass their own cache through this ONE fn so none can ever derive a disagreeing
     /// copy.
     ///
-    /// `cache` names WHICH of the unit's caches the spawn builds into: the unit's own
-    /// [`worktree::UNIT_CACHE_PREFIX`] sibling for every spawn that builds the unit's tree (the
-    /// implementer, the sdet-author, the planner), or the unit's
-    /// [`worktree::UNIT_REVIEW_CACHE_PREFIX`] sibling for a review tier, whose reproductions run
-    /// in scratch worktrees at whatever sha they probe and must never swap a binary in the cache
-    /// the unit's gates use.
+    /// Every spawn that builds the unit's tree (the implementer, the sdet-author, the planner)
+    /// passes its dir's [`worktree::unit_cache_sibling`], the SAME per-unit cache
+    /// [`run_gates`](Self::run_gates) points a gate's own build at, so an agent's own
+    /// `cargo build` builds where the unit's gates do rather than inside its throwaway worktree. A
+    /// reviewer passes its own [`reviewer_cache`]: its reproductions run in scratch worktrees at
+    /// whatever sha they probe and must never swap a binary in the cache the unit's gates or
+    /// another reviewer use.
     ///
     /// A run serving a gate channel adds its address as [`GATE_SOCKET_ENV`], the
     /// `SSH_AUTH_SOCK` convention, so `rigger gate` in the spawn asks this driver at the path it
@@ -191,10 +198,9 @@ impl RunCtx<'_> {
     pub(super) fn spawn_env(
         &self,
         build_env: &gate::BuildEnv,
-        dir: &str,
-        cache: &str,
+        cache: Option<String>,
     ) -> gate::SiteEnv {
-        let mut site = spawn_site(build_env, dir, cache);
+        let mut site = build_env.at(&cache.unwrap_or_default());
         site.vars.extend(
             self.gate_address
                 .clone()

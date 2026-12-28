@@ -108,16 +108,17 @@ impl RunCtx<'_> {
     ) -> Result<SpawnOpts, Error> {
         self.assert_isolated_cwd(role, agent_id, dir)
             .map_err(|refused| infra_fault(refused.0))?;
-        // The unit cache this spawn builds into ([`Self::spawn_env`]), from its role alone: the
-        // sdet-author builds the unit's own tree, so it keeps the unit's cache, warm for the
-        // gates that run right after it; every review tier builds into the unit's review cache.
+        // The cache this spawn builds into ([`Self::spawn_env`]): the sdet-author builds the
+        // unit's own tree, so it keeps the unit's cache, warm for the gates that run right after
+        // it; every reviewer builds into its own, named by the role token of its spawn id, since
+        // `role` is its tier's label, the same for every lens.
         let cache = if role == ROLE_SDET_AUTHOR {
-            crate::worktree::UNIT_CACHE_PREFIX
+            crate::worktree::unit_cache_sibling(dir)
         } else {
-            crate::worktree::UNIT_REVIEW_CACHE_PREFIX
+            reviewer_cache(dir, spawn::spawn_role(id))
         };
         let agent_def = self.stage_agent(st, role, agent_id, attempt)?;
-        let site = self.spawn_env(&self.build_env()?, dir, cache);
+        let site = self.spawn_env(&self.build_env()?, cache);
         Ok(SpawnOpts {
             system_prompt: self.build_system_prompt(&agent_def),
             dir: dir.to_string(),
@@ -140,10 +141,9 @@ impl RunCtx<'_> {
             // its persona's, a `model_ladder` rung or a chosen one.
             attempt,
             run_id: self.run_id.clone(),
-            // The ONE build-environment authority resolved at the `cache` sibling of this `dir`
-            // its role picks above - the unit's own for the sdet-author, the unit's review cache
-            // for a review tier - so a reviewer's reproduction never builds into the cache the
-            // unit's gates use.
+            // The ONE build-environment authority resolved at the `cache` picked above - the
+            // unit's own for the sdet-author, a reviewer's own for a reviewer - so a reviewer's
+            // reproduction never builds into the cache the unit's gates or another reviewer use.
             env: site.vars,
             build_cache: site.cache,
             reviews: reviews.to_vec(),
@@ -1823,7 +1823,7 @@ impl RunCtx<'_> {
         // riskiest one (spec 64 c3's own worktree-deletion tests are all adjudicator-
         // driven) - so it carries the SAME reviewer discipline those two tiers get via
         // `review_protocol` (spec 103, criterion 6), appended directly here, its build cache
-        // sentence included exactly when its spawn at `dir` carries the unit's review cache.
+        // sentence included exactly when its spawn at `dir` carries a build cache.
         let prompt = format!(
             "{}{}{}",
             self.review_base_prompt(st, dir, attempt, packet)?,

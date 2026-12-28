@@ -29796,9 +29796,9 @@ fn one_build_environment_authority_reaches_both_a_gate_build_and_an_agent_spawn(
 }
 
 /// WHAT A SPAWN CARRIES: [`RunCtx::spawn_env`] answers exactly the variables the declared
-/// build environment exports at the spawn's site - the unit sibling its `cache` prefix names
-/// (the unit's own cache for a spawn that builds the unit's tree, its review cache for a
-/// review tier), or no cache when the spawn's dir has no unit sibling, so a `{build_cache}`
+/// build environment exports at the build cache it is given - here the unit sibling a row's
+/// `cache` prefix names (the unit's own cache, or its review cache, which holds each reviewer's
+/// own), or no cache when the row's dir has no unit sibling, so a `{build_cache}`
 /// variable is left out - followed by the gate socket pair of a run serving a gate channel.
 /// With nothing declared it answers only rigger's own pairs. Each row's `site` is the cache
 /// the spawn builds into: its unit sibling when an exported variable rests on it, else empty.
@@ -29853,7 +29853,7 @@ fn spawn_env_answers_the_declared_variables_over_the_spawns_unit_sibling() {
             site: "/scratch/cargo-target-unit-a",
         },
         Case {
-            why: "B, J and L for a review tier of a unit worktree",
+            why: "B, J and L over the review cache of a unit worktree",
             declared: &DECLARED_BJL,
             jobs: 3,
             dir: worktree,
@@ -29922,7 +29922,10 @@ fn spawn_env_answers_the_declared_variables_over_the_spawns_unit_sibling() {
         let build_env =
             gate::BuildEnv::declared(&build_declaring(case.declared, case.jobs)).unwrap();
         assert_eq!(
-            ctx.spawn_env(&build_env, case.dir, case.cache),
+            ctx.spawn_env(
+                &build_env,
+                crate::worktree::unit_sibling(case.dir, case.cache)
+            ),
             gate::SiteEnv {
                 vars: case
                     .vars

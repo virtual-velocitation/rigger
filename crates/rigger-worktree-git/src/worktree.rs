@@ -2510,7 +2510,7 @@ fn reclaim_cache_sibling(worktree_dir: &str, authorized_root: &str) {
 /// [`reclaim_cache_sibling`] reclaims them: a unit worktree's store fence and build cache
 /// (`cargo-target-<slug>{gate::STORE_FENCE_SUFFIX}`, `cargo-target-<slug>`), a review worktree's
 /// store fence ([`review_fence_sibling`]), a unit's review build cache (`review-target-<slug>`,
-/// the sibling every review tier of the unit builds into) and its gate scratch root
+/// the sibling that holds every reviewer's own build cache) and its gate scratch root
 /// (`rigger-gate-<slug>`, spec 113). The one derivation of what goes with a worktree, read by
 /// every removal path and by the sweeps' rule for what a tree git marks keeps ([`kept_by_git`]).
 fn scratch_siblings(worktree_dir: &str) -> Vec<String> {
@@ -12086,8 +12086,8 @@ mod tests {
                 "rerun.list",
                 "panel-1",
             );
-        /// The review build cache (`review-target-<slug>`) every review tier of a unit builds
-        /// into is that unit's too: it goes on the SAME dominant graceful path, or every
+        /// The review build cache (`review-target-<slug>`), which holds the cache of each reviewer
+        /// of a unit, is that unit's too: it goes on the SAME dominant graceful path, or every
         /// reviewed unit leaks the reviewers' reproduction builds.
         worktree_remove_also_reclaims_the_sibling_review_cache:
             assert_remove_reclaims_the_unit_sibling(

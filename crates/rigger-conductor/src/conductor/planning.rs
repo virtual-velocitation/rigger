@@ -104,7 +104,7 @@ impl RunCtx<'_> {
             // The ONE build-environment authority, routed through `spawn_env` like every other
             // spawn: a review tree or an empty dir has no unit sibling, so a `{build_cache}`
             // variable is left out.
-            let site = self.spawn_env(&build_env, dir, crate::worktree::UNIT_CACHE_PREFIX);
+            let site = self.spawn_env(&build_env, crate::worktree::unit_cache_sibling(dir));
             self.deps
                 .driver
                 .spawn(
