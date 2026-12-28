@@ -848,6 +848,10 @@ mod tests {
                 &settings["hooks"]["PreToolUse"][0],
                 owned(&guard.collect::<Vec<_>>()),
             )];
+            ran.push((
+                &settings["hooks"]["PreToolUse"][1],
+                owned(&["hook", "tell"]),
+            ));
             for (i, category) in AgentFailure::CATEGORIES.iter().enumerate() {
                 let argv = [
                     "hook",
@@ -904,7 +908,8 @@ mod tests {
     /// gets the `Stop` hook, with its timeout, asking of a checkpointed tree on its branch and of a
     /// producer's tree for its own commits.
     #[test]
-    fn spawn_hooks_are_the_write_guard_one_stop_failure_entry_per_category_and_the_stop_check() {
+    fn spawn_hooks_are_the_two_before_a_call_one_stop_failure_entry_per_category_and_the_stop_check(
+    ) {
         // The block running `bin` with `args` in exec form under `matcher`, its inner hook given
         // `timeout` where one is named.
         let entry = |matcher: &str, bin: &str, args: &[&str], timeout: Option<u32>| {
@@ -1005,12 +1010,10 @@ mod tests {
                     ("/model", Value::from("opus")),
                     (
                         "/hooks/PreToolUse",
-                        json!([entry(
-                            "Edit|MultiEdit|Write|NotebookEdit",
-                            bin,
-                            &guard,
-                            None
-                        )]),
+                        json!([
+                            entry("Edit|MultiEdit|Write|NotebookEdit", bin, &guard, None),
+                            entry("", bin, &["hook", "tell"], Some(60)),
+                        ]),
                     ),
                     ("/hooks/StopFailure", Value::Array(stop_failures)),
                 ],
