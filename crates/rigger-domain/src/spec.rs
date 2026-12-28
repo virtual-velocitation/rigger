@@ -66,34 +66,47 @@ fn checkbox_opening_lines(text: &str) -> Vec<&str> {
 /// (`0.1.0`), and URLs are never mistaken for one. This asymmetry is intentional - a missed path
 /// only weakens the wrong-base signal, but a spurious one could refuse a run on a CORRECT base,
 /// which the spec forbids. A bare name is weaker still, since prose is full of them
-/// (`events.db`): a caller counts one only where the base holds it, never as absent. Markdown
-/// backticks and surrounding punctuation are trimmed. Each list preserves first-seen order and is
-/// de-duplicated (an ordered `Vec`, no `HashSet`, so it stays deterministic).
+/// (`events.db`): a caller counts one only where the base holds it, never as absent. A file is
+/// found wherever it stands inside a word, since Markdown joins it to other text (bold, a link's
+/// target, a code span's possessive): a word is cut at every character no name holds (see
+/// [`in_a_name_run`]), and from its `://` on it is a URL, read for nothing. Each list preserves
+/// first-seen order and is de-duplicated (an ordered `Vec`, no `HashSet`, so it stays
+/// deterministic).
 pub fn path_tokens(text: &str) -> (Vec<String>, Vec<String>) {
     let (mut paths, mut root_names) = (Vec::new(), Vec::new());
-    for raw in text.split_whitespace() {
-        // Trim the markdown/sentence punctuation that commonly wraps an inline path, and cut a
-        // citation's anchor at its first `:`. Leading and trailing sets differ so a
-        // hidden-directory dot (`.github/...`) is preserved while a trailing sentence period
-        // (`... src/main.rs.`) is dropped.
-        let tok = raw.trim_start_matches(['`', '\'', '"', '(', '[', '{', '<']);
-        let tok = tok
-            .split(':')
-            .next()
-            .unwrap_or_default()
-            .trim_end_matches(['`', '\'', '"', ')', ']', '}', '>', ',', ';', '.']);
-        let list = if looks_like_repo_path(tok) {
-            &mut paths
-        } else if looks_like_file_name(tok) {
-            &mut root_names
-        } else {
-            continue;
-        };
-        if !list.iter().any(|p| p == tok) {
-            list.push(tok.to_string());
+    for word in text.split_whitespace() {
+        let before_url = word.split("://").next().unwrap_or_default();
+        for run in before_url.split(|c| !in_a_name_run(c)) {
+            // A citation's anchor is whatever follows the first `:`, looser than the graph's
+            // line-span cut. A trailing sentence period and Markdown's `_` emphasis are dropped;
+            // a leading `_` goes only with a trailing one, so `_periphery.rs` keeps its own.
+            let cited = run.split(':').next().unwrap_or_default();
+            let mut tok = cited.trim_end_matches(['.', '_']);
+            if cited.trim_end_matches('.').ends_with('_') {
+                tok = tok.trim_start_matches('_');
+            }
+            let tok = tok.trim_start_matches("./");
+            let list = if looks_like_repo_path(tok) {
+                &mut paths
+            } else if looks_like_file_name(tok) {
+                &mut root_names
+            } else {
+                continue;
+            };
+            if !list.iter().any(|p| p == tok) {
+                list.push(tok.to_string());
+            }
         }
     }
     (paths, root_names)
+}
+
+/// Whether `c` stays inside the run of text [`path_tokens`] reads as one name: a letter or digit,
+/// a path's own punctuation, an anchor's `:`, and the marks of a variable, a package scope, an
+/// escape or an encoding (`$@+\%`), kept so that such a run is refused whole instead of read in
+/// part.
+fn in_a_name_run(c: char) -> bool {
+    c.is_alphanumeric() || "._-/:$@+\\%".contains(c)
 }
 
 /// Whether `tok` looks unmistakably like a repo-relative file path: a path separator (`/`),
