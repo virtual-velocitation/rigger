@@ -23,10 +23,7 @@ use super::fixtures::{dated_ago, run_held_event, OwnedChild, CLEAN_CRITIQUE};
 /// identity the binary resolves for it is its basename, stable across every call a test makes.
 pub fn temp_project() -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("create temp project");
-    let _ = Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(dir.path())
-        .status();
+    super::fixtures::git_init_quiet(dir.path());
     dir
 }
 
@@ -76,10 +73,7 @@ pub fn identified_git_project() -> tempfile::TempDir {
         ["config", "user.email", "t@t"],
         ["config", "user.name", "t"],
     ] {
-        let _ = Command::new("git")
-            .args(args)
-            .current_dir(dir.path())
-            .status();
+        super::fixtures::run_git(dir.path(), &args);
     }
     seed_rigger_dir(dir.path());
     dir
@@ -1204,15 +1198,7 @@ pub fn store_at_a_non_utf8_root() -> (tempfile::TempDir, PathBuf) {
 /// `project_identity_at` uses. A seed appended under this identity lands in the exact
 /// `proj-<id>-run` stream the compiled binary reads back.
 pub fn run_stream_identity(root: &Path) -> String {
-    let toplevel = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["rev-parse", "--show-toplevel"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|s| !s.is_empty());
+    let toplevel = super::fixtures::git_answer(root, &["rev-parse", "--show-toplevel"]);
     let base = toplevel.as_deref().map(Path::new).unwrap_or(root);
     if let Ok(raw) = std::fs::read_to_string(base.join(".rigger").join("project.id")) {
         let id = raw.trim();

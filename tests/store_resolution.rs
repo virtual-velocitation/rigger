@@ -14,8 +14,6 @@
 //! by their own criteria; here we only prove that every command constructs its backend
 //! through the one resolver, and that the resolver genuinely reaches a server.
 
-use std::process::Command;
-
 // ---------------------------------------------------------------------------------------
 // Structural single-authority: the sqlite event-log constructor lives at exactly one site.
 // ---------------------------------------------------------------------------------------
@@ -150,10 +148,7 @@ fn a_courier_in_a_project_configured_for_the_server_resolves_the_server_store() 
         // server-backed store purely by the KURRENTDB_CONN environment - no per-command flag.
         let project = tempfile::tempdir().unwrap();
         let root = project.path();
-        let _ = Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(root)
-            .status();
+        run_git(root, &["init", "-q"]);
         std::fs::create_dir_all(root.join(".rigger")).unwrap();
 
         // A bare courier - `rigger emit`, no `--eventstore` flag - the exact surface a worker's

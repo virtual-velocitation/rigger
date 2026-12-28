@@ -11,7 +11,7 @@
 use crate::common;
 
 use common::fixtures::{
-    agent, git_commit_all, mk_stage, plan_stage, review_or_adjudicate,
+    agent, git_commit_all, mk_stage, plan_stage, review_or_adjudicate, run_git,
     temp_git_project_with_commit, test_spawn_host, write_files, MergeBreakDriver, MERGE_BREAK_BASE,
 };
 use rigger::conductor::{run, AgentDriver, AgentResult, Deps, Error, SpawnOpts};
@@ -21,7 +21,6 @@ use rigger::gate::ExecRunner;
 use rigger::run::RunStart;
 use serde_json::Value;
 use std::path::Path;
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
@@ -127,7 +126,7 @@ impl AgentDriver for PlanCommitDriver {
                 &["add", "-A"][..],
                 &["commit", "-q", "-m", "amend the plan"],
             ] {
-                let _ = Command::new("git").arg("-C").arg(dir).args(args).output();
+                run_git(dir, args);
             }
         }
         Ok(AgentResult {

@@ -151,6 +151,10 @@ pub fn session_containment() -> &'static rigger::child_tree::Containment {
 /// [`test_cache_home`], so no rigger a test runs starts a detached driver or registers a
 /// relaunch with the host's login facility; a test that drives either knob re-sets it with
 /// `.env(...)`, which wins.
+///
+/// Also keeps the git it starts off the machine's configuration
+/// ([`fixtures::NO_MACHINE_GIT_CONFIG`]); a test that drives a git configuration re-sets the
+/// variable with `.env(...)`, which wins.
 pub fn rigger_courier() -> Command {
     let mut cmd = Command::new(rigger_bin());
     unfenced(&mut cmd);
@@ -158,8 +162,8 @@ pub fn rigger_courier() -> Command {
 }
 
 /// Applies [`rigger_courier`]'s own env hygiene (the `STORE_FENCE_ENV`/`KURRENTDB_CONN`/
-/// `SPAWN_ENV`/`GATE_SOCKET_ENV` strip and the `XDG_CACHE_HOME`, keep-awake, relaunch and
-/// login-start pins - see that function's doc
+/// `SPAWN_ENV`/`GATE_SOCKET_ENV` strip and the `XDG_CACHE_HOME`, git configuration, keep-awake,
+/// relaunch and login-start pins - see that function's doc
 /// comment for the full WHY)
 /// to an ALREADY-CONSTRUCTED `Command`, for the one class of call site `rigger_courier`
 /// itself cannot cover: a suite that drives the product binary through an intermediate
@@ -182,6 +186,7 @@ pub fn rigger_courier() -> Command {
 pub fn unfenced(cmd: &mut Command) -> &mut Command {
     outside_a_run(cmd);
     cmd.env_remove("KURRENTDB_CONN");
+    cmd.envs(fixtures::NO_MACHINE_GIT_CONFIG);
     cmd.env("XDG_CACHE_HOME", test_cache_home());
     let record = test_cache_home().join("keep-awake");
     cmd.env(KEEP_AWAKE_ENV, format!("record:{}", record.display()));

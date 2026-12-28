@@ -22,7 +22,8 @@
 use crate::common;
 use common::repo::repo_text;
 
-/// The identity + no-prompt keys criterion 1 completes (spec 90's own Design text: "this spec
+/// The keys that keep the machine's git configuration out, and the identity + no-prompt keys
+/// criterion 1 completes (spec 90's own Design text: "this spec
 /// completes the block"), scoped deliberately to exclude the pre-landed environment-config
 /// signing-suppression channel `tests/hermetic_test_git_audit.rs` already owns. Two reasons:
 /// (1) that channel already has a stronger, more direct end-to-end proof than a plain
@@ -35,7 +36,9 @@ use common::repo::repo_text;
 /// comment explaining why. Kept as an independent copy rather than shared with that file's own
 /// constant - integration test files are separate binaries with no shared module here, and this
 /// file proves a different claim (the wiring) so it must not couple to that file's.
-const EXPECTED: [(&str, &str); 5] = [
+const EXPECTED: [(&str, &str); 7] = [
+    ("GIT_CONFIG_GLOBAL", "/dev/null"),
+    ("GIT_CONFIG_NOSYSTEM", "1"),
     ("GIT_AUTHOR_NAME", "rigger-test"),
     ("GIT_AUTHOR_EMAIL", "rigger-test@localhost"),
     ("GIT_COMMITTER_NAME", "rigger-test"),
@@ -66,8 +69,8 @@ fn this_test_binary_actually_inherits_the_runners_fixed_git_identity_from_its_ow
     assert!(
         missing.is_empty() && wrong.is_empty(),
         "this test binary's own process environment does not carry the runner's fixed \
-         identity + no-prompt block - either `.cargo/config.toml`'s target-runner entry is not \
-         routing `cargo test` through `.cargo/pidns-runner.sh` for this target, or that \
+         no-machine-config + identity + no-prompt block - either `.cargo/config.toml`'s \
+         target-runner entry is not routing `cargo test` through `.cargo/pidns-runner.sh` for this target, or that \
          script's exec chain (nice/setpriv/unshare/timeout/prlimit) is dropping the exported \
          vars before reaching the test binary. missing: {missing:?}; wrong: {wrong:?}"
     );

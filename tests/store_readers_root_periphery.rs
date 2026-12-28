@@ -9,9 +9,8 @@
 use crate::common;
 
 use common::cli::{run_rigger, seed_run_events};
-use common::git::{git_commit_all, init_repo, linked_worktree};
+use common::git::{git_commit_all, git_ok, init_repo, linked_worktree};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// Where a reader runs, beside the root whose store it reads.
 #[derive(Clone, Copy)]
@@ -30,21 +29,6 @@ const RUN: &[(&str, &str)] = &[
     ("UnitStarted", r#"{"id":"u1","agent":"worker"}"#),
     ("UnitEscalated", r#"{"id":"u1"}"#),
 ];
-
-/// `git <args>` in `dir`, which must succeed.
-fn git(dir: &Path, args: &[&str]) {
-    let out = Command::new("git")
-        .current_dir(dir)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?} in {}: {}",
-        dir.display(),
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
 
 /// The root and the place `place` names under `at`: a committed checkout with a subdirectory, and
 /// the place the reader runs at. The root's store holds [`RUN`] where `stored`.
@@ -67,12 +51,12 @@ fn layout(at: &Path, place: Place, stored: bool) -> (PathBuf, PathBuf) {
             init_repo(&checkout);
             std::fs::write(checkout.join("sub").join("f.txt"), "x\n").unwrap();
             git_commit_all(&checkout, "tree");
-            git(
+            git_ok(
                 &checkout,
                 &["init", "-q", "--separate-git-dir", "../apart.git"],
             );
             let worktree = at.join("apart-wt");
-            git(
+            git_ok(
                 &checkout,
                 &[
                     "worktree",

@@ -5,6 +5,13 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+/// The variables that make git read neither the machine's global nor its system configuration.
+/// Git reads `/dev/null` as an empty file on every OS, Windows included.
+pub const NO_MACHINE_GIT_CONFIG: [(&str, &str); 2] = [
+    ("GIT_CONFIG_GLOBAL", "/dev/null"),
+    ("GIT_CONFIG_NOSYSTEM", "1"),
+];
+
 /// The fixed committer identity a fixture commit carries on a machine with no global git
 /// identity (a CI runner), passed through the environment so no repository config is written.
 const FIXTURE_IDENTITY: [(&str, &str); 4] = [
@@ -23,13 +30,7 @@ pub fn init_repo(path: impl AsRef<Path>) {
         &["config", "user.name", "t"],
         &["commit", "--allow-empty", "-q", "-m", "init"],
     ] {
-        assert!(Command::new("git")
-            .arg("-C")
-            .arg(path.as_ref())
-            .args(args)
-            .status()
-            .unwrap()
-            .success());
+        git_ok(path.as_ref(), args);
     }
 }
 
@@ -71,10 +72,14 @@ pub fn linked_worktree(root: &Path, at: PathBuf) -> PathBuf {
     at
 }
 
-/// A `git -C <dir> <args...>` command, not yet run.
+/// A `git -C <dir> <args...>` command, not yet run, that reads no configuration of the machine's
+/// ([`NO_MACHINE_GIT_CONFIG`]).
 fn git_command(dir: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(dir).args(args);
+    cmd.arg("-C")
+        .arg(dir)
+        .args(args)
+        .envs(NO_MACHINE_GIT_CONFIG);
     cmd
 }
 
