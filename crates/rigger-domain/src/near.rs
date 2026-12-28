@@ -30,7 +30,7 @@ use crate::contextgraph::query::{
     split_id, split_path,
 };
 use crate::contextgraph::{
-    holds_attachment, Edge, Error, Graph, Neighbors, Node, Referrer, KIND_ARTIFACT,
+    edges_to, holds_attachment, Edge, Error, Graph, Neighbors, Node, Referrer, KIND_ARTIFACT,
     KIND_CODE_ENTITY, KIND_COMMUNITY, KIND_CONCEPT, KIND_FILE, PLACEHOLDER_SIGIL, REL_IN_COMMUNITY,
     REL_REALIZES, REL_TESTS, TIER_INFERRED,
 };
@@ -1062,9 +1062,7 @@ impl Neighbors for Near<'_> {
         if let Some(half) = state.half {
             return Ok(half.out_within(id, within));
         }
-        let mut out = state.out(id);
-        out.retain(|e| within.contains(&e.to));
-        Ok(out)
+        Ok(edges_to(state.out(id), within))
     }
     fn incoming(&self, id: &str) -> Result<Vec<Edge>, Error> {
         match self.whole.get() {
