@@ -177,7 +177,7 @@ pub(crate) fn cmd_prime(args: &[String]) -> Res {
         // start reads the decisions it prints and nothing else - no derived event, no other
         // project's.
         let decisions = over_the_run_store_at(&loc, &selection, |store| {
-            Ok(rigger::run::read::read_decisions(store, conductor::STREAM)?)
+            Ok(rigger::run::read_decisions(store, conductor::STREAM)?)
         })?;
         Ok(Some((loc, decisions)))
     });

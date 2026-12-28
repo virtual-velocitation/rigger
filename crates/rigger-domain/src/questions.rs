@@ -883,7 +883,7 @@ pub fn open_about_run(read: &[Event], root: &Path) -> Option<Vec<Asked>> {
 /// ([`crate::run::read::read_run`]), which say what that claim holds.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub fn read_log(store: &dyn EventStore, stream: &str) -> Result<Vec<Event>, StoreError> {
-    let decisions = crate::run::read::read_decisions(store, stream)?;
+    let decisions = crate::run::read_decisions(store, stream)?;
     let claims = |event: &Event| payload(event).is_some_and(|p| claimed_on(event, &p).is_some());
     if decisions.iter().any(claims) {
         return crate::run::read::read_run(store, stream);
@@ -933,8 +933,7 @@ pub fn question_records_by_type(
     store: &dyn crate::eventstore::EventStore,
     stream: &str,
 ) -> Result<Vec<Event>, crate::eventstore::Error> {
-    let decisions = crate::eventstore::TypeSelection::Only(&[TYPE_DECISION_MADE]);
-    let mut decisions = store.read_stream_typed(stream, 0, decisions)?;
+    let mut decisions = crate::run::read_decisions(store, stream)?;
     decisions.retain(concerns_a_question);
     Ok(decisions)
 }

@@ -361,7 +361,7 @@ pub(crate) fn open_blocking_ids(
     spec: &str,
     root: &Path,
 ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-    let decisions = rigger::run::read::read_decisions(project, conductor::STREAM)?;
+    let decisions = rigger::run::read_decisions(project, conductor::STREAM)?;
     Ok(review::open_findings(critique, &decisions, spec, root))
 }
 
