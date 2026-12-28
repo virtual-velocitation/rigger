@@ -16,6 +16,11 @@ pub fn no_state_graph(_: Option<&str>, _: &[Event]) -> GraphRead {
     GraphRead::default()
 }
 
+/// A merged provider for which no run is merged into its base.
+pub fn unmerged(_: Option<&str>, _: &[Event], _: &str) -> bool {
+    false
+}
+
 /// `GET target` through the in-process dash router over `graph` (no events, no liveness),
 /// asserting it is served 200.
 pub fn served(graph: &Graph, target: &str) -> Response {
@@ -52,6 +57,9 @@ pub fn get_raw(target: &str) -> Vec<u8> {
     let state_graph_provider = |_instance: Option<&str>, _events: &[Event]| -> GraphRead {
         panic!("the served route draws no run-seeded graph")
     };
+    let merged_provider = |_instance: Option<&str>, _events: &[Event], _base: &str| -> bool {
+        panic!("the served route asks of no run whether it is merged")
+    };
     let graph_provider =
         |_instance: Option<&str>, _tests: rigger::code_view::Tests, _: f64| -> Graph {
             panic!("the served route opens no whole-graph projection")
@@ -75,6 +83,7 @@ pub fn get_raw(target: &str) -> Vec<u8> {
             listener,
             provider,
             state_graph_provider,
+            merged_provider,
             graph_provider,
             calls_provider,
             instances_provider,
@@ -148,6 +157,7 @@ where
             listener,
             provider,
             state_graph_provider,
+            unmerged,
             graph_provider,
             calls_provider,
             instances_provider,

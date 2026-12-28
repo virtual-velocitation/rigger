@@ -53,6 +53,7 @@ mod graph;
 mod guard;
 mod hold;
 mod hygiene;
+mod merged;
 mod observe;
 mod prime;
 mod relaunch;
@@ -67,6 +68,7 @@ pub(crate) use graph::*;
 pub(crate) use guard::*;
 pub(crate) use hold::*;
 pub(crate) use hygiene::*;
+pub(crate) use merged::Landings;
 pub(crate) use observe::*;
 pub(crate) use prime::*;
 pub(crate) use relaunch::{check_point, relaunch_a_dead_driver, CheckPoint};
@@ -4614,7 +4616,7 @@ fn item_landed(desk: &str, item: &str, events: &[Event]) -> Result<String, Strin
             "run {run} recorded the item {base} as its base, and a base naming an item lands nothing"
         ));
     }
-    let base_commit = rigger::worktree::object_id(desk, &format!("{base}^{{commit}}"))
+    let base_commit = rigger::worktree::ref_commit(desk, &base)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("the base {base} run {run} recorded does not resolve"))?;
     run_done(&run, window)?;

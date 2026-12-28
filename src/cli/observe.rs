@@ -298,10 +298,14 @@ fn status_over(
 ) -> Res {
     let now = std::time::SystemTime::now();
 
-    // One read of the run stream: the current run's slice of it with its id, and beside them every
-    // run's decisions, which the open questions about the run's spec fold over.
+    // One read of the run stream: the current run's slice of it with its id, and beside them the
+    // questions of every earlier run with their answers and claims, which the open questions about
+    // the run's spec fold over, and none of those runs' other records (spec 206).
     let read = over_the_run_store_at(loc, selection, |run_store| {
-        Ok(runscope::read::read_run(run_store, conductor::STREAM)?)
+        Ok(runscope::read::read_run_with_questions(
+            run_store,
+            conductor::STREAM,
+        )?)
     })?;
     let (run_slice, run_id) = runscope::read::current_of(&read);
     let run_events = run_slice.as_slice();
@@ -381,7 +385,7 @@ fn status_over(
     }
 
     // ONE FOLD (spec 93, criterion 4): the console's own fold over the run-stream read (its
-    // current run, and every run's decisions for what a piece waiting for its questions
+    // current run, and every run's questions for what a piece waiting for its questions
     // waits on, spec 202) - unit statuses, the current-blocker lines (the SAME shared
     // classifier the dashboard also renders, spec 19a), the needs-you dock, the statusline and
     // the run's open hold (spec 105) -
@@ -392,10 +396,12 @@ fn status_over(
     let console_state = console::fold(&read, max_retries)?;
 
     // The ready-to-release handoff (spec 38, criterion 3): surfaced on this status surface
-    // when the run is DONE (every unit integrated, no failed deferred gate), naming the run
+    // when the run is DONE (every unit integrated, every deferred gate passed), naming the run
     // branch, the release-target base, the integrated-unit count, the PR command, and the open
     // questions about the run's spec. Empty for a run that is not done, so an unfinished run
-    // surfaces NO release-ready signal. The base is the one PERSISTED on this run's RunStarted, so
+    // surfaces NO release-ready signal, and for one whose item is merged into its base (spec 206,
+    // [`Landings::merged`], asked of git for a done run alone).
+    // The base is the one PERSISTED on this run's RunStarted, so
     // status names the SAME base the run anchored on - `rigger status` runs without the run's
     // `--base` flag on its argv and so cannot re-resolve it. A run predating base persistence (or
     // with no repo) carries none, so fall back to the `RIGGER_BASE` env / load-bearing default. A
@@ -403,10 +409,14 @@ fn status_over(
     // never only in the agents-in-flight path.
     let release_base = runscope::current_run_base(run_events)
         .unwrap_or_else(|| resolve_run_base(None, std::env::var("RIGGER_BASE").ok().as_deref()).0);
-    let run_branch = run_branch_at(Some(&loc.repo_root()), run_events);
-    let release_lines = release_ready_lines(run_events, &run_branch, &release_base, || {
-        rigger::questions::open_about_run(&read, Path::new(&loc.repo_root()))
-    });
+    let root = loc.repo_root();
+    let release_lines = release_ready_lines(
+        run_events,
+        &run_branch_at(Some(&root), run_events),
+        &release_base,
+        || Landings::default().merged(&root, run_events, &release_base),
+        || rigger::questions::open_about_run(&read, Path::new(&root)),
+    );
 
     // WHAT A PERSON SEES (spec 105): a held run's status opens with its HELD line, ahead of
     // every other line, so the hold is the first thing an operator reads.
@@ -491,7 +501,7 @@ fn status_over(
             println!("  {line}");
         }
     }
-    // Non-empty only when the run is done.
+    // Non-empty only when the run is done and its work not merged.
     for line in &release_lines {
         println!("{line}");
     }
@@ -525,7 +535,9 @@ pub(crate) fn held_line(
 }
 
 /// The ready-to-release handoff lines `rigger status` prints (spec 38, criterion 3): empty
-/// for any run that is NOT done, else the summary naming the run branch, the release-target
+/// for any run that is NOT done or has a deferred gate still to pass, and for any other whose work
+/// is `merged` into its base (spec 206), which is asked of those alone; else the summary naming the
+/// run branch, the release-target
 /// base, the integrated-unit count, the exact PR command, and the open `questions` about the run's
 /// spec. Pure over the run's event slice plus the resolved run branch/base, so it is unit-testable
 /// without a store and renders identically wherever it is surfaced - the single authority is
@@ -535,11 +547,13 @@ fn release_ready_lines(
     run_events: &[Event],
     run_branch: &str,
     base: &str,
+    merged: impl FnOnce() -> bool,
     questions: impl FnOnce() -> Option<Vec<rigger::questions::Asked>>,
 ) -> Vec<String> {
     ledger::project(run_events)
         .ok()
         .and_then(|rs| rs.release_ready(run_branch, base, questions))
+        .filter(|_| !merged())
         .map(|rr| rr.lines())
         .unwrap_or_default()
 }
@@ -976,7 +990,8 @@ mod tests {
     /// Spec 38, criterion 3 (the ready-to-release handoff): the exact lines the `rigger
     /// status` surface prints are non-empty and name the run branch, the release-target base,
     /// the integrated-unit count, and the PR command ONLY when the run is done; a run that is
-    /// NOT done surfaces no release-ready signal. Proven over the production render seam
+    /// NOT done, and a done one whose work is merged (spec 206), surfaces no release-ready signal,
+    /// and only of a done one is it asked whether it is merged. Proven over the production render seam
     /// (`release_ready_lines`) `cmd_status` prints, so the surface cannot silently drift from
     /// the one authority.
     ///
@@ -998,7 +1013,7 @@ mod tests {
                 br#"{"id":"u1","commit":"abc"}"#.to_vec(),
             ),
         ];
-        let lines = release_ready_lines(&done, RUN_BRANCH, DEFAULT_BASE_REF, || None);
+        let lines = release_ready_lines(&done, RUN_BRANCH, DEFAULT_BASE_REF, || false, || None);
         assert!(
             !lines.is_empty(),
             "a done run surfaces the release-ready handoff"
@@ -1035,10 +1050,15 @@ mod tests {
             ),
             Event::new(ledger::TYPE_UNIT_STARTED, br#"{"id":"u2"}"#.to_vec()),
         ];
+        let unasked = || panic!("git is asked of no unfinished run");
         assert!(
-            release_ready_lines(&running, RUN_BRANCH, DEFAULT_BASE_REF, || None).is_empty(),
+            release_ready_lines(&running, RUN_BRANCH, DEFAULT_BASE_REF, unasked, || None)
+                .is_empty(),
             "an unfinished run surfaces no release-ready signal"
         );
+        // Nor does a done one whose work is merged.
+        let merged = release_ready_lines(&done, RUN_BRANCH, DEFAULT_BASE_REF, || true, || None);
+        assert_eq!(merged, Vec::<String>::new());
     }
 
     #[test]
@@ -1094,7 +1114,8 @@ mod tests {
         // actual base - not `main` - while the head (unaffected by base) is this run's
         // per-run-unique `pr/<run-short-id>` branch (no spec was seeded, so the head degrades
         // to the run-short-id alone).
-        let text = release_ready_lines(&events, RUN_BRANCH, &status_base, || None).join("\n");
+        let text =
+            release_ready_lines(&events, RUN_BRANCH, &status_base, || false, || None).join("\n");
         assert!(
             text.contains("gh pr create --base release/2.0 --head pr/r1"),
             "the PR command targets the run's persisted base: {text}"

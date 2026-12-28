@@ -33440,35 +33440,161 @@ fn every_ready_to_merge_place_names_the_open_questions_about_the_runs_spec_or_no
             seed_run_events(root, &[("UnitIntegrated", r#"{"id":"u1","commit":"abc"}"#)]);
         }
 
-        let status = printed_of_questions(&run_rigger_ok(root, &["status"]));
-        let below = root.join("below");
-        std::fs::create_dir(&below).unwrap();
-        let from_below = printed_of_questions(&run_rigger_ok(&below, &["status"]));
-        let exported = state_of_questions(&common::cli::exported_state(&below));
-
-        let [[own, attached]] = served_own_and_attached(root, root, ["/api/state"]);
-        let [own, attached] = [own, attached].map(|state| state_of_questions(&state));
-
         let expected = named.map(|named| named.map(|ids| common::cli::question_lines(root, ids)));
-        assert_eq!(
-            [
-                ("rigger status", status),
-                ("rigger status below the root", from_below),
-                ("the exported page", exported),
-                ("the served state", own),
-                ("the attached instance's state", attached),
-            ],
-            [
-                "rigger status",
-                "rigger status below the root",
-                "the exported page",
-                "the served state",
-                "the attached instance's state",
-            ]
-            .map(|place| (place, expected.clone())),
-            "{case}"
-        );
+        assert_every_ready_to_merge_place_says(root, expected, case);
     }
+}
+
+/// STATUS AND THE DASHBOARD READ OF AN EARLIER RUN ITS QUESTIONS ALONE (spec 206): given a finished
+/// run after earlier runs' questions, an answer to one, and decisions, a lesson and a finding that are
+/// not questions, when each of the latter is made undecodable, then `rigger status`, the page `rigger
+/// dash --export` writes and the state a `rigger dash` serves of its own project and of an attached
+/// one answer what they answered before, the questions an earlier run left open about the run's
+/// spec among it, but for when each state was made and which tree its graph describes, the exported
+/// page being a file of it: a read of one such record would have failed. They answer the same once
+/// the log lacks the index of its questions, as an older one does. The control then makes an
+/// earlier run's question undecodable, and status fails on it.
+#[test]
+fn status_and_the_dash_materialize_of_an_earlier_run_only_its_questions() {
+    use common::cli::{emit, emit_decision, exported_state, poison, question_lines, start_run};
+    use common::fixtures::{answering, asking_about};
+    use serde_json::json;
+    let dir = temp_store_project();
+    let root = dir.path();
+    let decide = |id: &str| emit_decision(root, &json!({"id": id, "summary": "go on"}));
+    emit_decision(root, &asking_about("q-1", "specs/x.md"));
+    decide("d-1");
+    start_run(root, "r1", "specs/z.md");
+    emit_decision(root, &asking_about("q-2", "specs/x.md"));
+    emit_decision(root, &asking_about("q-settled", "specs/x.md"));
+    emit_decision(root, &answering("a-1", "q-settled", "go on"));
+    decide("d-2");
+    emit(
+        root,
+        "LessonLearned",
+        r#"{"id":"l-1","summary":"learned","about":["a.rs"]}"#,
+    );
+    emit(
+        root,
+        "ReviewFinding",
+        r#"{"id":"f-1","by":"lens","summary":"found","about":["a.rs"]}"#,
+    );
+    start_run(root, "r2", "specs/x.md");
+    decide("d-3");
+    seed_run_events(
+        root,
+        &[
+            ("UnitStarted", r#"{"id":"u1","agent":"worker"}"#),
+            ("UnitIntegrated", r#"{"id":"u1","commit":"abc"}"#),
+        ],
+    );
+    let of_the_log = |mut state: serde_json::Value| {
+        state["generated_at"].take();
+        state["graph"]["label"].take();
+        state
+    };
+    let shown = || {
+        let [states] = served_own_and_attached(root, root, ["/api/state"]);
+        let status = run_rigger_ok(root, &["status"]);
+        let exported = of_the_log(exported_state(root));
+        (status, exported, states.map(of_the_log))
+    };
+
+    let before = shown();
+    let open = Some(Some(question_lines(root, &["q-1", "q-2"])));
+    assert_eq!(printed_of_questions(&before.0), open);
+    for state in [&before.1, &before.2[0], &before.2[1]] {
+        assert_eq!(state_of_questions(state), open, "{state}");
+    }
+
+    let not_questions = ["d-1", "d-2", "l-1", "f-1"].map(|id| format!("'{id}'"));
+    let ids = not_questions.join(", ");
+    let of_ids = format!("json_extract(CAST(data AS TEXT), '$.id') IN ({ids})");
+    assert_eq!(poison(root, &of_ids), 4);
+    assert_eq!(shown(), before);
+
+    // The log of an older binary holds no question index, and neither command gives it one.
+    let log = common::cli::rigger_db(root, "events.db");
+    let index = "SELECT COUNT(*) FROM sqlite_master WHERE name = 'idx_events_question'";
+    let indexes = || -> i64 { log.query_row(index, [], |row| row.get(0)).unwrap() };
+    assert_eq!(indexes(), 1);
+    log.execute_batch("DROP INDEX idx_events_question").unwrap();
+    assert_eq!(shown(), before, "a log from before the question index");
+    assert_eq!(indexes(), 0);
+
+    let question = "json_extract(CAST(data AS TEXT), '$.id') = 'q-2'";
+    assert_eq!(poison(root, question), 1);
+    let (_out, _err, ok) = run_rigger(root, &["status"]);
+    assert!(!ok, "a status that reads a poisoned question fails");
+}
+
+/// Assert that `rigger status`, from `root` and from a directory below it, the page `rigger dash
+/// --export` writes from below it, and the state a serving dash answers for its own project and for
+/// that project attached as an instance each say `expected` of the run in `root`.
+fn assert_every_ready_to_merge_place_says(
+    root: &Path,
+    expected: common::cli::SaidOfQuestions,
+    case: &str,
+) {
+    let status = printed_of_questions(&run_rigger_ok(root, &["status"]));
+    let below = root.join("below");
+    std::fs::create_dir_all(&below).unwrap();
+    let from_below = printed_of_questions(&run_rigger_ok(&below, &["status"]));
+    let exported = state_of_questions(&common::cli::exported_state(&below));
+
+    let [[own, attached]] = served_own_and_attached(root, root, ["/api/state"]);
+    let [own, attached] = [own, attached].map(|state| state_of_questions(&state));
+
+    assert_eq!(
+        [
+            ("rigger status", status),
+            ("rigger status below the root", from_below),
+            ("the exported page", exported),
+            ("the served state", own),
+            ("the attached instance's state", attached),
+        ],
+        [
+            "rigger status",
+            "rigger status below the root",
+            "the exported page",
+            "the served state",
+            "the attached instance's state",
+        ]
+        .map(|place| (place, expected.clone())),
+        "{case}"
+    );
+}
+
+/// A RUN WITH AN END-OF-RUN GATE STILL TO RUN IS NOT OFFERED FOR A PULL REQUEST (spec 206), driven
+/// through the built binary: given a run whose one unit landed and whose deferred gate has not run,
+/// its shared build cache's guard being a directory, no place says the run is ready to merge; once
+/// the guard is fixed and the next run has passed that gate, every one of them does.
+#[test]
+fn no_place_says_a_run_is_ready_to_merge_until_its_deferred_gate_has_passed() {
+    use common::cli::{CACHE_GUARD, DEFERRED_GATE_WORKFLOW};
+    use common::fixtures::gate_outcomes;
+    let dir = temp_git_project_with_commit();
+    let root = dir.path();
+    write_workflow_fixture(root, &DEFERRED_GATE_WORKFLOW);
+    commit_definitions(root);
+    let scratch = tempfile::tempdir().unwrap();
+    let guard = scratch.path().join(CACHE_GUARD);
+    std::fs::create_dir_all(&guard).unwrap();
+    let inline = [("ok".to_string(), true), ("ok".to_string(), true)];
+
+    let (_out, err, ok, _fake) = run_recording(root, &["run"], scratch.path());
+    assert!(!ok, "the run halts at its deferred gate; stderr:\n{err}");
+    let events = read_run_events(root);
+    let landed = common::fixtures::count_of_type(&events, rigger::ledger::TYPE_UNIT_INTEGRATED);
+    assert_eq!((landed, gate_outcomes(&events)), (1, inline.to_vec()));
+    assert_every_ready_to_merge_place_says(root, None, "its deferred gate has not run");
+
+    std::fs::remove_dir(&guard).unwrap();
+    let (_out, err, ok, _fake) = run_recording(root, &["run"], scratch.path());
+    assert!(ok, "the next run passes the gate; stderr:\n{err}");
+    let passed = [&inline[..], &[("late".to_string(), true)]].concat();
+    assert_eq!(gate_outcomes(&read_run_events(root)), passed);
+    assert_every_ready_to_merge_place_says(root, Some(None), "its deferred gate has passed");
 }
 
 /// The JSON a `rigger dash` started in `own` serves at each of `views`: of its own project, then of
@@ -33502,6 +33628,257 @@ fn served_own_and_attached<const N: usize>(
         let attached = format!("{view}?instance={}", instance.id());
         [view.to_string(), attached].map(|view| served_ok_json(&view, http_get_path(port, &view)))
     })
+}
+
+/// How a done run of one unit, its base `main` and no question open about its spec, is offered for a
+/// pull request of `branch` from `head`: the lines `rigger status` ends with, and what the dash's
+/// state holds.
+fn offered_to_main(branch: &str, head: &str) -> ([String; 4], serde_json::Value) {
+    let push = format!("git push origin {branch}:{head}");
+    let create = format!("gh pr create --base main --head {head}");
+    let state = serde_json::json!({
+        "run_branch": branch,
+        "base": "main",
+        "integrated_units": 1,
+        "pr_command": format!("{push}\n{create}"),
+        "open_questions": [],
+    });
+    let ready = format!(
+        "release-ready: run branch {branch:?} is ready to open a PR to \"main\" (1 unit integrated)"
+    );
+    let lines = [
+        ready,
+        format!("  {push}"),
+        format!("  {create}"),
+        "  open questions about its spec: none".to_string(),
+    ];
+    (lines, state)
+}
+
+/// A RUN WHOSE WORK IS MERGED IS NOT OFFERED FOR A PULL REQUEST (spec 206), driven through the built
+/// binary: `rigger status`, the page `rigger dash --export` writes, and the state a serving dash
+/// answers for its own project and for another attached as an instance, each judged in its own
+/// repository. Given a finished run, each offers it while its item is not merged into its base,
+/// an item holding no commit of its own included, and a deleted one, for which `rigger-run` is
+/// named; and none does once the item is merged: by a merge commit, a fast-forward or a squash,
+/// whatever the base did to the merged lines since, and with the item deleted since.
+#[test]
+fn a_run_whose_item_is_merged_is_offered_for_a_pull_request_nowhere() {
+    use common::fixtures::{git_ok_with_identity, landed_run};
+    const ITEM: &str = "rigger/item/x";
+    const MOVED: &[&str] = &["commit", "-q", "--allow-empty", "-m", "the base moves on"];
+    const MERGE: &[&str] = &["merge", "-q", "--no-ff", "-m", "merge", ITEM];
+    const SQUASH: &[&str] = &["merge", "-q", "--squash", ITEM];
+    const COMMIT: &[&str] = &["commit", "-q", "-m", "land"];
+    const REWRITE: &[&str] = &["checkout", "-q", "later", "--", "work.txt"];
+    const DELETE: &[&str] = &["branch", "-q", "-D", ITEM];
+    // (the case, whether the run committed anything to its item, what git then did with the base
+    // checked out, the branch the run is offered from, or `None` where it is not offered)
+    type Case<'a> = (&'a str, bool, &'a [&'a [&'a str]], Option<&'a str>);
+    let cases: [Case; 9] = [
+        ("not merged", true, &[MOVED], Some(ITEM)),
+        ("merged by a merge commit", true, &[MOVED, MERGE], None),
+        (
+            "not merged and deleted",
+            true,
+            &[MOVED, DELETE],
+            Some("rigger-run"),
+        ),
+        (
+            "fast-forwarded to",
+            true,
+            &[&["merge", "-q", "--ff-only", ITEM], MOVED],
+            None,
+        ),
+        ("no commit of its own", false, &[MOVED], Some(ITEM)),
+        ("squashed", true, &[MOVED, SQUASH, COMMIT], None),
+        (
+            "squashed and rewritten since",
+            true,
+            &[MOVED, SQUASH, COMMIT, REWRITE, COMMIT],
+            None,
+        ),
+        (
+            "squashed, rewritten and deleted since",
+            true,
+            &[MOVED, SQUASH, COMMIT, REWRITE, COMMIT, DELETE],
+            None,
+        ),
+        (
+            "merged by a merge commit and deleted since",
+            true,
+            &[MOVED, MERGE, DELETE],
+            None,
+        ),
+    ];
+    let projects = cases.map(|(_, commits, since, _)| {
+        let dir = temp_git_project_with_commit();
+        let root = dir.path();
+        let git = |args: &[&str]| git_ok_with_identity(root, args);
+        let commit_work = |text: &str| {
+            write_file(&root.join("work.txt"), text.as_bytes());
+            git(&["add", "work.txt"]);
+            git(COMMIT);
+        };
+        git(&["branch", "-M", "main"]);
+        let start = git_out(root, &["rev-parse", "HEAD"]);
+        git(&["checkout", "-q", "-b", "later"]);
+        commit_work("later\n");
+        git(&["checkout", "-q", "-b", ITEM, "main"]);
+        if commits {
+            commit_work("work\n");
+        }
+        let landed = git_out(root, &["rev-parse", "HEAD"]);
+        git(&["checkout", "-q", "main"]);
+        for args in since {
+            git(args);
+        }
+        seed_store(root);
+        common::cli::with_run_store(root, |store| {
+            store
+                .append(
+                    rigger::conductor::STREAM,
+                    rigger::eventstore::ExpectedRevision::Any,
+                    &landed_run("main", &start, &landed),
+                )
+                .unwrap();
+        });
+        dir
+    });
+
+    let offered_from = |branch: Option<&str>| branch.map(|b| offered_to_main(b, "pr/x-r1"));
+    let offer = |state: &serde_json::Value| state.get("release_ready").cloned();
+    for (at, (case, _, _, offered)) in cases.iter().enumerate() {
+        let root = projects[at].path();
+        let status = run_rigger_ok(root, &["status"]);
+        let printed: Vec<&str> = (status.lines())
+            .skip_while(|line| !line.starts_with("release-ready:"))
+            .collect();
+        let lines = offered_from(*offered).map_or(Vec::new(), |(lines, _)| lines.to_vec());
+        assert_eq!(printed, lines, "{case}: {status}");
+
+        // The next case's project is the attached one, so each case is also judged attached, by a
+        // dash whose own project is another.
+        let next = (at + 1) % cases.len();
+        let [[own, attached]] =
+            served_own_and_attached(root, projects[next].path(), ["/api/state"]);
+        let expected = |offered: Option<&str>| offered_from(offered).map(|(_, state)| state);
+        assert_eq!(
+            [
+                offer(&common::cli::exported_state(root)),
+                offer(&own),
+                offer(&attached),
+            ],
+            [
+                expected(*offered),
+                expected(*offered),
+                expected(cases[next].3)
+            ],
+            "{case}: the exported page, the served state, and the attached state of the item {}",
+            cases[next].0
+        );
+    }
+}
+
+/// Given a run `rigger run` drove to its end on the default base `origin/main`, and a dash serving
+/// since before its work was merged, when its item is merged at `origin`, by a squash or a merge
+/// commit, then `rigger status` and that same dash offer the run until the project fetches the merge
+/// and not from then on; and given later runs on that item, one adding to the work merged, one
+/// undoing part of it and one undoing the rest, then both offer each the same way until its own
+/// merge is fetched (spec 206).
+#[cfg(unix)]
+#[test]
+fn each_run_merged_at_its_remote_is_offered_until_fetched_by_status_and_a_dash_already_serving() {
+    use common::fixtures::git_ok_with_identity;
+    const PR: &str = "origin/pr";
+    // (how the pull request is merged, what git does for it in a clone with `main` checked out: the
+    // squash takes the item's files as they are, since a three-way merge drops an undo of work
+    // `main` holds)
+    let merges: [(&str, &[&[&str]]); 2] = [
+        (
+            "a squash",
+            &[
+                &["read-tree", "-u", "--reset", PR],
+                &["commit", "-q", "-m", "land"],
+            ],
+        ),
+        (
+            "a merge commit",
+            &[&["merge", "-q", "--no-ff", "-m", "merge", PR]],
+        ),
+    ];
+    // (the run, what its worker does, the files of the work its item then holds)
+    let runs: [(&str, &str, &[&str]); 4] = [
+        (
+            "the first run",
+            "echo 'pub fn work() {}' | tee work.rs > more.rs",
+            &["more.rs", "work.rs"],
+        ),
+        (
+            "a run adding to it",
+            "echo 'pub fn next() {}' > next.rs",
+            &["more.rs", "next.rs", "work.rs"],
+        ),
+        (
+            "a run undoing part of it",
+            "rm work.rs",
+            &["more.rs", "next.rs"],
+        ),
+        ("a run undoing the rest", "rm more.rs next.rs", &[]),
+    ];
+    for (how, merge) in merges {
+        let desk = ItemDesk::new(true);
+        let root = desk.root();
+        let clone = tempfile::tempdir().unwrap();
+        let origin = desk.git(&["remote", "get-url", "origin"]);
+        let git = |args: &[&str]| git_ok_with_identity(clone.path(), args);
+        git(&["clone", "-q", &origin, "."]);
+        git(&["checkout", "-q", "-B", "main", "origin/main"]);
+
+        let port = free_loopback_port();
+        let _dash = serving_dash(root, port);
+        let said = || {
+            let status = run_rigger_ok(root, &["status"]);
+            let lines: Vec<String> = (status.lines())
+                .skip_while(|line| !line.starts_with("release-ready:"))
+                .map(str::to_string)
+                .collect();
+            let state = served_ok_json("/api/state", http_get_path(port, "/api/state"));
+            (lines, state.get("release_ready").cloned())
+        };
+        for (run, does, holds) in runs {
+            let case = format!("{how}, {run}");
+            let args = ["run", "--fresh", FOO_SPEC];
+            let arm = format!("  *\"Do the unit.\"*)\n    {does}\n    ;;\n");
+            let (out, err, ok, _fake) = run_on_arms(root, &args, desk.scratch.path(), &arm);
+            assert!(ok, "{case}: it succeeds; stderr: {err}\nstdout: {out}");
+            let held = desk.git(&[
+                "ls-tree",
+                "--name-only",
+                FOO_ITEM,
+                "more.rs",
+                "next.rs",
+                "work.rs",
+            ]);
+            assert_eq!(held.lines().collect::<Vec<_>>(), holds, "{case}: its item");
+            let (lines, state) =
+                offered_to_main(FOO_ITEM, &format!("pr/foo-{}", &desk.run()[..12]));
+            let offered = (lines.to_vec(), Some(state));
+            assert_eq!(said(), offered, "{case}: not merged");
+
+            desk.git(&["push", "-q", "origin", &format!("{FOO_ITEM}:refs/heads/pr")]);
+            git(&["fetch", "-q", "origin"]);
+            git(&["commit", "-q", "--allow-empty", "-m", "the base moves on"]);
+            for args in merge {
+                git(args);
+            }
+            git(&["push", "-q", "origin", "main"]);
+            assert_eq!(said(), offered, "{case}: merged and not fetched");
+
+            desk.git(&["fetch", "-q", "origin"]);
+            assert_eq!(said(), (Vec::new(), None), "{case}: merged and fetched");
+        }
+    }
 }
 
 /// THE DASHBOARD NAMES THE ITEM (spec 168): given two projects whose runs on one spec are done, one

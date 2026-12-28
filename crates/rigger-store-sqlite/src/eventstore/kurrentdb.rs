@@ -1072,6 +1072,12 @@ impl EventStore for Store {
         super::record_read_by_types(self, stream, types, id)
     }
 
+    /// The server indexes no event's data, so every decision of the stream is read by type and only
+    /// those that concern a question are handed back.
+    fn read_question_records(&self, stream: &str) -> Result<Vec<Event>, Error> {
+        rigger_domain::questions::question_records_by_type(self, stream)
+    }
+
     /// The newest-first read ([`Store::newest_first`]) of the identity's group stream, each link
     /// paired with the event its revision holds, ending at the newest link that holds the event
     /// it reserved ([`newest_in_group`]); the project stream itself is never read.

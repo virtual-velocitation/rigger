@@ -24,23 +24,42 @@ pub fn item_run(run: &str, spec: &str, base: &str, done: bool) -> Vec<Event> {
         base: base.to_string(),
         ..Default::default()
     };
-    let unit = [
-        (
+    started_run(start, done.then_some("abc"))
+}
+
+/// The done run `r1` of the spec at `specs/x.md` on the base `base`, whose item was at the commit
+/// `base_tip` when it started (none recorded when empty) and whose one unit `u1` landed as
+/// `commit`: the run status and the dash offer for a pull request.
+pub fn landed_run(base: &str, base_tip: &str, commit: &str) -> Vec<Event> {
+    let start = rigger::run::RunStarted {
+        run: "r1".to_string(),
+        spec: "specs/x.md".to_string(),
+        base: base.to_string(),
+        base_tip: base_tip.to_string(),
+        ..Default::default()
+    };
+    started_run(start, Some(commit))
+}
+
+/// The run `start` begins, with its one unit `u1` started, and integrated as `landed` when it
+/// names a commit.
+fn started_run(start: rigger::run::RunStarted, landed: Option<&str>) -> Vec<Event> {
+    let integrated = landed.map(|commit| {
+        ev(
+            rigger::ledger::TYPE_UNIT_INTEGRATED,
+            &format!(r#"{{"id":"u1","commit":"{commit}"}}"#),
+        )
+    });
+    [
+        start.to_event().unwrap(),
+        ev(
             rigger::ledger::TYPE_UNIT_STARTED,
             r#"{"id":"u1","agent":"worker"}"#,
         ),
-        (
-            rigger::ledger::TYPE_UNIT_INTEGRATED,
-            r#"{"id":"u1","commit":"abc"}"#,
-        ),
-    ];
-    std::iter::once(start.to_event().unwrap())
-        .chain(
-            unit[..1 + usize::from(done)]
-                .iter()
-                .map(|(t, body)| ev(t, body)),
-        )
-        .collect()
+    ]
+    .into_iter()
+    .chain(integrated)
+    .collect()
 }
 
 /// The line `rigger reset --runs` prints for closing unit `unit` of run `r1`, whose branch tip

@@ -1282,6 +1282,25 @@ pub fn append_run_events<B: AsRef<str>>(store: &dyn EventStore, events: &[(&str,
     }
 }
 
+/// Rewrite every event on `root`'s run stream that `condition` (an SQL predicate over the
+/// `events` row) selects with `set` (an SQL assignment), around the store's own write guards - a
+/// log state no seeding helper appends. Returns how many rows it rewrote.
+pub fn rewrite_run_stream(root: &Path, set: &str, condition: &str) -> usize {
+    let conn = rigger_db(root, "events.db");
+    conn.execute(
+        &format!("UPDATE events SET {set} WHERE stream = ?1 AND ({condition})"),
+        [scoped_run_stream(root)],
+    )
+    .unwrap()
+}
+
+/// Make every event on `root`'s run stream that `condition` (an SQL predicate over the `events`
+/// row) selects undecodable: its `meta` becomes a blob no read can turn back into an event, so any
+/// command that materializes one fails. Returns how many it poisoned.
+pub fn poison(root: &Path, condition: &str) -> usize {
+    rewrite_run_stream(root, "meta = X'ff'", condition)
+}
+
 /// Seed one released hold into `root`'s namespaced run stream, raised `held_ago` seconds ago and
 /// released `released_ago` seconds ago, dated by `valid_from` as a run's hold intervals read it.
 pub fn seed_released_hold(root: &Path, held_ago: u64, released_ago: u64) {
@@ -2838,6 +2857,30 @@ pub struct WorkflowFixture {
 pub fn write_workflow_fixture(root: &Path, fixture: &WorkflowFixture) {
     write_scaffold(root, &[("worker", fixture.worker)], fixture.body);
 }
+
+/// The shared cache's guard lock file's entry name under a scratch root.
+pub const CACHE_GUARD: &str = "cargo-target.lock";
+
+/// A one-unit git workflow whose stage carries an inline core gate and a deferred gate. The
+/// deferred gate runs in the run's checkout, its item's tree, and touches [`DEFERRED_GATE_RAN`]
+/// there, so a test can tell whether it ran.
+pub const DEFERRED_GATE_WORKFLOW: WorkflowFixture = WorkflowFixture {
+    worker: ISOLATED_WORKER,
+    body: r#"defaults:
+  grounder: nop
+gates:
+  ok: { run: "true", kind: core }
+  late: { run: "touch late-ran", kind: deferred }
+stages:
+  solo:
+    agent: worker
+    gates: [ok, late]
+    on_pass: merge
+"#,
+};
+
+/// The file [`DEFERRED_GATE_WORKFLOW`]'s deferred gate touches in the run's checkout.
+pub const DEFERRED_GATE_RAN: &str = "late-ran";
 
 /// `rigger validate` over `root` once `rigger init` has scaffolded it and `seed` has planted what
 /// the test examines; asserts both exit 0 (an advisory never fails validate) and returns

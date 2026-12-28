@@ -308,6 +308,9 @@ impl EventStore for InterfaceDouble {
     ) -> Result<Vec<Event>, StoreError> {
         Err(unreadable())
     }
+    fn read_question_records(&self, _stream: &str) -> Result<Vec<Event>, StoreError> {
+        Err(unreadable())
+    }
 }
 
 // ---------------------------------------------------------------------------

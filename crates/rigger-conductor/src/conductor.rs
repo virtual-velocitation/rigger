@@ -24,7 +24,7 @@ use crate::failure::{self, Signal};
 use crate::gate::{self, Gate};
 use crate::grounder::{BlastRadius, Grounder, StampedRadius};
 use crate::hooks;
-use crate::ledger::{self, RequiredItem, RunState};
+use crate::ledger::{self, deferred_gate_verdict_key, RequiredItem, RunState, REVERIFY_INFIX};
 use crate::liveness;
 use crate::playbooks::fnv1a_64;
 use crate::prompt_surface::*;
@@ -116,8 +116,8 @@ pub use crate::metrics::TYPE_BLAST_RADIUS_COMPUTED;
 /// function of the run structure (the unit id, a phase or gate token, and the remediation
 /// attempt), never wall clock or randomness, so two conductor processes compute the identical key
 /// for the identical event and the second recognizes the first's as a replay. Folds and projections
-/// ignore it (like [`contextgraph::META_ACTOR`]); only [`RunCtx::emit_keyed`] and the gate-verdict
-/// replay read it.
+/// ignore it (like [`contextgraph::META_ACTOR`]); only [`RunCtx::emit_keyed`], the gate-verdict
+/// replay and the ledger's fold of a deferred gate's verdict read it.
 pub use crate::ingest::META_REPLAY_KEY;
 
 pub use crate::metrics::META_MODEL_ALIAS;
@@ -1434,13 +1434,6 @@ pub fn recorded_gate_outcome(events: &[Event], unit: &str) -> Option<bool> {
     // The latest gate run's outcome is the AND across its gates: any failing gate => `Some(false)`.
     let (_, latest) = by_attempt.iter().next_back()?;
     Some(latest.values().all(|&pass| pass))
-}
-
-/// The replay key for a DEFERRED gate's phase-boundary verdict. A deferred gate runs
-/// once per run (not per unit/attempt), so the first step to reach the phase boundary
-/// runs it and every later re-step replays it.
-fn deferred_gate_verdict_key(gate: &str) -> String {
-    format!("deferred/gate:{gate}")
 }
 
 /// The `commit` value a standalone review-only stage records when it reaches its
@@ -10607,7 +10600,8 @@ struct StartedCriterionProbe {
 /// run's item, for the run-start orphan sweep (which reads it over every run's lifecycle after
 /// the start that run minted or adopted, so the last `RunStarted` is still the current run's),
 /// for `rigger reset --runs`' close of that run's hand-landed units, and for a reporting
-/// surface, which reads it whether or not that run is done. Empty (never
+/// surface, which reads it whether or not that run is done, to name the run's branch and to judge
+/// whether its work is merged (spec 206). Empty (never
 /// `None`) on a store with no `RunStarted` at all (a legacy pre-spec-82 log, or a bare
 /// unit test), so every comparison against it degrades to "always equal" there rather
 /// than refusing every match.
@@ -10677,7 +10671,8 @@ struct CriterionHistory {
     standing: HashMap<String, String>,
 }
 
-/// The fields [`criterion_history`] reads from a [`ledger::TYPE_UNIT_INTEGRATED`] event: the unit,
+/// The fields [`criterion_history`] and [`last_landed_commit`] read from a
+/// [`ledger::TYPE_UNIT_INTEGRATED`] event: the unit,
 /// the commit it records and, for a unit that landed with no spawn ([`RunCtx::land_if_landed`]),
 /// the earlier commit its `landed_from` carries.
 #[derive(Deserialize)]
@@ -10707,6 +10702,16 @@ impl IntegratedProbe {
             self.commit
         }
     }
+}
+
+/// The last commit a unit of the run whose events are `events` put on its run branch
+/// ([`IntegratedProbe::branch_commit`]), or `None` when none put one there.
+pub fn last_landed_commit(events: &[Event]) -> Option<String> {
+    (events.iter().rev())
+        .filter(|e| e.type_ == ledger::TYPE_UNIT_INTEGRATED)
+        .filter_map(Event::decode::<IntegratedProbe>)
+        .map(IntegratedProbe::branch_commit)
+        .find(|commit| !commit.is_empty())
 }
 
 /// The [`CriterionHistory`] of `criterion_id` under `target_spec` (a spec stem,

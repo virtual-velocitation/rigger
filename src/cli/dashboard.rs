@@ -238,6 +238,21 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
         }
     };
 
+    // Whether a done run's work is merged into its base (spec 206), judged in the selected
+    // instance's own repository, never the dash's; asked only of a run ready to merge.
+    let merged_provider = {
+        let registry_dir = registry_dir.clone();
+        let root = loc.repo_root();
+        let landings = Landings::default();
+        move |instance: Option<&str>, events: &[Event], base: &str| -> bool {
+            match dash_resolve_attach(instance, registry_dir.as_deref()) {
+                DashAttach::Local => landings.merged(&root, events, base),
+                DashAttach::Instance(inst) => landings.merged(&inst.root, events, base),
+                DashAttach::Empty => false,
+            }
+        }
+    };
+
     // Fresh projection inputs on every request. Reading (not holding an open handle) is
     // what lets the dash start before the store exists and pick the run up once it does. The
     // selected instance (spec 50, criterion 3) chooses WHICH store is opened per request: the
@@ -308,6 +323,7 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
                     run_branch: &run_branch_at(root.as_deref(), &events),
                     base: &release_base,
                     questions,
+                    merged: &|events, base| merged_provider(None, events, base),
                 },
             )?;
             std::fs::write(&path, html)?;
@@ -386,6 +402,7 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
                         listener,
                         provider,
                         state_graph_provider,
+                        merged_provider,
                         graph_provider,
                         calls_provider,
                         instances_provider,
@@ -549,8 +566,8 @@ fn exit_once_stdin_closes() {
 /// What the log of questions says of `read`'s current run: the pieces waiting for a question
 /// that holds them or going on with its answer, and the records of questions from before the run (spec 202), and the open
 /// questions about its spec, for the dash's one place that says a run is ready to merge (spec 201).
-/// `read` is the whole one-shot read of a project's run stream, every run's decisions included, and
-/// `root` that project's root.
+/// `read` is a project's run with the questions of every earlier run, and `root` that project's
+/// root.
 fn dash_questions(read: Vec<Event>, root: String) -> dash::Questions {
     dash::Questions {
         waiting: rigger::questions::waiting(&read),
@@ -559,9 +576,9 @@ fn dash_questions(read: Vec<Event>, root: String) -> dash::Questions {
     }
 }
 
-/// Read this project's run from `events_db` under `identity` through the one-shot read of the run
-/// ([`runscope::read::read_run`], spec 101), every earlier run's decisions included. An absent db
-/// is an empty run and NO file is created (the guard precedes [`Store::open`], which would
+/// Read this project's run from `events_db` under `identity` with the questions of every earlier run
+/// ([`runscope::read::read_run_with_questions`], spec 206) and none of those runs' other records. An
+/// absent db is an empty run and NO file is created (the guard precedes [`Store::open`], which would
 /// otherwise fabricate one).
 fn dash_read_run(
     events_db: &str,
@@ -576,7 +593,7 @@ fn dash_read_run(
     // against a live server (d-u2rr-observer-selection-loud, spec-19c loud-failure-surfacing).
     let sel = store_selection(None, None)?;
     Ok(with_project_store(events_db, identity, &sel, |store| {
-        runscope::read::read_run(store, conductor::STREAM)
+        runscope::read::read_run_with_questions(store, conductor::STREAM)
     })?
     .unwrap_or_default())
 }
@@ -830,8 +847,8 @@ fn instance_rigger_dir(inst: &rigger::registry::Instance) -> PathBuf {
     Path::new(&inst.root).join(RIGGER_DIR)
 }
 
-/// Read a registered instance's run ([`runscope::read::read_run`]), read-only (spec 50, criterion
-/// 3). A Local instance is opened directly as sqlite at its registered log path; a Shared instance
+/// Read a registered instance's run ([`runscope::read::read_run_with_questions`]), read-only (spec
+/// 50, criterion 3). A Local instance is opened directly as sqlite at its registered log path; a Shared instance
 /// resolves its connection through the store-resolution authority at the instance's OWN `.rigger`
 /// (the same config that lets a worker report to that shared store lets the dash read it), read
 /// under the instance's namespace identity. Best-effort: an absent, unreachable, or unreadable
@@ -851,7 +868,7 @@ fn dash_read_sqlite_stream_readonly(
 ) -> Result<Vec<Event>, Box<dyn std::error::Error>> {
     Ok(
         with_project_store(path, project, &StoreSelection::Sqlite, |store| {
-            runscope::read::read_run(store, conductor::STREAM)
+            runscope::read::read_run_with_questions(store, conductor::STREAM)
         })?
         .unwrap_or_default(),
     )
@@ -885,7 +902,7 @@ fn dash_attach_run(inst: &rigger::registry::Instance) -> Vec<Event> {
                     StoreSelection::Server(_) => {
                         let backend = resolve_store(&sel, &events_db_path)?;
                         let store = Namespaced::new(backend.as_ref(), &inst.project);
-                        runscope::read::read_run(&store, conductor::STREAM)?
+                        runscope::read::read_run_with_questions(&store, conductor::STREAM)?
                     }
                 }
             }

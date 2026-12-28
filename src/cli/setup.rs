@@ -1227,7 +1227,8 @@ const REBUILD_BATCH: usize = 10_000;
 /// and made none.
 ///
 /// On the sqlite backend, once the rebuild is paid or found not owed, setup deletes the derived
-/// events the log still holds, under the same rebuild lock ([`delete_derived_once_rebuilt`]).
+/// events the log still holds, under the same rebuild lock ([`delete_derived_once_rebuilt`]), and
+/// gives the log the indexes of its records it lacks ([`index_records_once_rebuilt`]).
 fn rebuild_owed_graph(
     site: &Site,
     loc: &StoreLocation,
@@ -1317,7 +1318,7 @@ fn rebuild_owed_graph(
             let stream = run_stream_of(&project);
             let lines = delete_derived_once_rebuilt(&store, &stream, &refuse_live)
                 .into_iter()
-                .chain(index_record_ids_once_rebuilt(&store, &refuse_live));
+                .chain(index_records_once_rebuilt(&store, &refuse_live));
             for line in lines {
                 println!("{line}");
             }
@@ -1378,39 +1379,66 @@ fn delete_derived_once_rebuilt(
     })
 }
 
-/// The record index `rigger setup` gives an event log recorded before it once the graph it rebuilt
-/// stands ([`rigger::eventstore::sqlite::Store::index_record_ids`]), answering the lines to print.
-/// It reads no liveness and touches nothing when the log holds the index, so a new log - and a
-/// project with no `events.db` - is left as it stands; otherwise it asks `refuse_live` first and
-/// holds the step lock its probe took while it indexes. A live run, or a probe or index that
-/// fails, indexes nothing and fails nothing: a record read answers the same without the index,
-/// so setup carries on with a line naming why, and the next setup with no live run indexes it.
-fn index_record_ids_once_rebuilt(
+/// An index of the log's records `rigger setup` gives an event log recorded before it: how a store
+/// answers whether it holds the index and how it is built, what it indexes, and what a read costs
+/// without it.
+type RecordIndex = (
+    fn(&rigger::eventstore::sqlite::Store) -> Result<bool, rigger::eventstore::Error>,
+    fn(&rigger::eventstore::sqlite::Store) -> Result<(), rigger::eventstore::Error>,
+    &'static str,
+    &'static str,
+);
+
+/// The indexes `rigger setup` gives an event log recorded before them once the graph it rebuilt
+/// stands: of its record ids ([`rigger::eventstore::sqlite::Store::index_record_ids`]) and of its
+/// questions ([`rigger::eventstore::sqlite::Store::index_questions`]), answering the lines to print.
+/// It reads no liveness and touches nothing for an index the log holds, so a new log - and a
+/// project with no `events.db` - is left as it stands; for each it lacks it asks `refuse_live` first
+/// and holds the step lock its probe took while it indexes. A live run, or a probe or index that
+/// fails, indexes nothing and fails nothing: a read answers the same without the index, so setup
+/// carries on with a line naming why, and the next setup with no live run indexes it.
+fn index_records_once_rebuilt(
     store: &rigger::eventstore::sqlite::Store,
     refuse_live: &dyn Fn() -> Result<Option<HeldLock>, Box<dyn std::error::Error>>,
 ) -> Vec<String> {
-    let indexed = store
-        .has_record_index()
-        .map_err(Into::into)
-        .and_then(|held| match held {
-            true => Ok(Vec::new()),
-            false => refuse_live().and_then(|_step_lock| {
-                store.index_record_ids()?;
-                Ok(vec![
-                    "rigger setup: indexed the event log's record ids".to_string()
-                ])
-            }),
-        });
-    indexed.unwrap_or_else(|e| {
-        vec![format!(
-            "rigger setup: did not index the event log's record ids - {e}; a record read scans \
-             its types until a setup with no live run indexes them"
-        )]
-    })
+    use rigger::eventstore::sqlite::Store;
+    let indexes: [RecordIndex; 2] = [
+        (
+            Store::has_record_index,
+            Store::index_record_ids,
+            "record ids",
+            "a record read scans its types",
+        ),
+        (
+            Store::has_question_index,
+            Store::index_questions,
+            "questions",
+            "a status and the dashboard scan every decision",
+        ),
+    ];
+    let line = |(held, index, what, without): RecordIndex| {
+        let indexed = || -> Result<Option<String>, Box<dyn std::error::Error>> {
+            if held(store)? {
+                return Ok(None);
+            }
+            let _step_lock = refuse_live()?;
+            index(store)?;
+            Ok(Some(format!(
+                "rigger setup: indexed the event log's {what}"
+            )))
+        };
+        indexed().unwrap_or_else(|e| {
+            Some(format!(
+                "rigger setup: did not index the event log's {what} - {e}; {without} until a setup \
+                 with no live run indexes them"
+            ))
+        })
+    };
+    indexes.into_iter().filter_map(line).collect()
 }
 
-/// What the live-run refusal of setup's delete of the derived events, and of its index of the
-/// log's record ids, says, `reasons` being what the live-writer probe names, joined: the run is
+/// What the live-run refusal of setup's delete of the derived events, and of its indexes of the
+/// log's records, says, `reasons` being what the live-writer probe names, joined: the run is
 /// live, so the step waits for it to stop.
 fn live_run_delete_refusal(reasons: &str) -> String {
     format!("the run is live ({reasons})")
@@ -2676,46 +2704,75 @@ mod tests {
     };
     use crate::test_support::{production_boundary, production_files};
 
-    /// SETUP INDEXES AN OLDER LOG'S RECORD IDS: GIVEN an event log with or without the record
-    /// index, WHEN setup's step runs with the live-run probe passing or refusing, THEN a log with
-    /// the index is left alone and the probe never asked, a log without it is indexed under a
-    /// passing probe, saying so, and under a refusing one is left unindexed with a line naming
-    /// why, failing nothing.
+    /// SETUP GIVES AN OLDER LOG THE INDEXES OF ITS RECORDS: GIVEN an event log lacking the record
+    /// index, the question index, both or neither, WHEN setup's step runs with the live-run probe
+    /// passing or refusing, THEN the probe is asked once for each index the log lacks and never for
+    /// one it holds, the log holds both under a passing probe, a line saying so of each it gained,
+    /// and under a refusing one is left as it was with a line naming why of each, failing nothing.
     #[test]
-    fn setup_indexes_an_older_log_s_record_ids_unless_the_run_is_live() {
-        // (case, whether the log holds the index, the probe's refusal, whether it holds the index
-        // after, the probes asked, the line said)
-        let rows = [
-            ("indexed", true, None, true, 0, None),
+    fn setup_indexes_an_older_log_s_records_unless_the_run_is_live() {
+        const RECORD: &str = "idx_events_record";
+        const QUESTION: &str = "idx_events_question";
+        let live = Some("the run is live (a driver)");
+        // (case, the indexes the log lacks, the probe's refusal, whether it holds the record index
+        // and the question index after, the lines said, one for each time the probe is asked)
+        type Row<'a> = (
+            &'a str,
+            &'a [&'a str],
+            Option<&'a str>,
+            (bool, bool),
+            &'a [&'a str],
+        );
+        let rows: [Row; 5] = [
+            ("indexed", &[], live, (true, true), &[]),
             (
-                "an older log, no live run",
-                false,
+                "a log from before both, no live run",
+                &[RECORD, QUESTION],
                 None,
-                true,
-                1,
-                Some("rigger setup: indexed the event log's record ids"),
+                (true, true),
+                &[
+                    "rigger setup: indexed the event log's record ids",
+                    "rigger setup: indexed the event log's questions",
+                ],
             ),
             (
-                "an older log, a live run",
-                false,
-                Some("the run is live (a driver)"),
-                false,
-                1,
-                Some(
+                "a log from before the question index, no live run",
+                &[QUESTION],
+                None,
+                (true, true),
+                &["rigger setup: indexed the event log's questions"],
+            ),
+            (
+                "a log without the record index, a live run",
+                &[RECORD],
+                live,
+                (false, true),
+                &[
                     "rigger setup: did not index the event log's record ids - the run is live (a \
                      driver); a record read scans its types until a setup with no live run \
                      indexes them",
-                ),
+                ],
+            ),
+            (
+                "a log from before the question index, a live run",
+                &[QUESTION],
+                live,
+                (true, false),
+                &[
+                    "rigger setup: did not index the event log's questions - the run is live (a \
+                     driver); a status and the dashboard scan every decision until a setup with no \
+                     live run indexes them",
+                ],
             ),
         ];
-        for (case, indexed, refusal, after, asked, said) in rows {
+        for (case, lacks, refusal, after, said) in rows {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("events.db");
             let path = path.to_str().unwrap();
             drop(rigger::eventstore::sqlite::Store::open(path).unwrap());
-            if !indexed {
+            for index in lacks {
                 (rusqlite::Connection::open(path).unwrap())
-                    .execute_batch("DROP INDEX idx_events_record")
+                    .execute_batch(&format!("DROP INDEX {index}"))
                     .unwrap();
             }
             let store = rigger::eventstore::sqlite::Store::open(path).unwrap();
@@ -2727,16 +2784,13 @@ mod tests {
                     None => Ok(None),
                 }
             };
-            let lines = index_record_ids_once_rebuilt(&store, &refuse_live);
-            assert_eq!(
-                (
-                    store.has_record_index().unwrap(),
-                    probes.get(),
-                    lines.first().map(String::as_str)
-                ),
-                (after, asked, said),
-                "{case}"
+            let lines = index_records_once_rebuilt(&store, &refuse_live);
+            let held = (
+                store.has_record_index().unwrap(),
+                store.has_question_index().unwrap(),
             );
+            assert_eq!((held, probes.get()), (after, said.len()), "{case}");
+            assert_eq!(lines, said, "{case}");
         }
     }
 

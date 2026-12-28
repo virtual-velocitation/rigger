@@ -215,6 +215,7 @@ fn run_tree_spine_crosses_the_http_state_boundary() {
             listener,
             provider,
             common::served::no_state_graph,
+            common::served::unmerged,
             graph_provider,
             calls_provider,
             instances_provider,

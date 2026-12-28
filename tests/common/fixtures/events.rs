@@ -329,7 +329,7 @@ pub fn positioned(mut events: Vec<Event>) -> Vec<Event> {
 /// but the stream read, for a decorator that intercepts `read_stream`; `(append)` expands the
 /// append alone, forwarded the same way, for a decorator that intercepts reads instead; `(typed)`
 /// expands the typed stream read alone, for a decorator that intercepts the boundary lookup ahead
-/// of it; and `(record)` expands the record-id read alone.
+/// of it; and `(record)` expands the record-id read and the read of the records of questions.
 #[macro_export]
 macro_rules! delegate_event_store_reads {
     (append) => {
@@ -367,6 +367,12 @@ macro_rules! delegate_event_store_reads {
             id: &str,
         ) -> Result<Vec<rigger::eventstore::Event>, rigger::eventstore::Error> {
             self.inner.read_by_record_id(stream, types, id)
+        }
+        fn read_question_records(
+            &self,
+            stream: &str,
+        ) -> Result<Vec<rigger::eventstore::Event>, rigger::eventstore::Error> {
+            self.inner.read_question_records(stream)
         }
     };
     (typed) => {
@@ -555,6 +561,9 @@ impl EventStore for SilentStore {
     ) -> Result<Vec<Event>, Error> {
         Ok(Vec::new())
     }
+    fn read_question_records(&self, _stream: &str) -> Result<Vec<Event>, Error> {
+        Ok(Vec::new())
+    }
 }
 
 /// The interface methods a double REFUSES, each panicking with `$why` and what the caller tried -
@@ -644,6 +653,11 @@ macro_rules! refuse_event_store_calls {
             panic!(concat!($why, ": nothing reads a record by id"))
         }
     };
+    (@ $why:literal read_question_records) => {
+        fn read_question_records(&self, _: &str) -> Result<Vec<Event>, Error> {
+            panic!(concat!($why, ": nothing reads the records of questions"))
+        }
+    };
 }
 
 /// A store whose ONLY reachable interface method is the group lookup (spec 101): it answers every group
@@ -686,6 +700,7 @@ impl EventStore for GroupLookupOnly {
         read_stream_positions,
         read_stream_batched,
         read_by_record_id,
+        read_question_records,
     );
     fn latest_in_group(&self, stream: &str, group: &str) -> Result<Option<GroupHead>, Error> {
         self.asked
@@ -727,6 +742,7 @@ impl EventStore for ReadsFailWhenArmed<'_> {
         read_stream_batched,
         latest_in_group,
         read_by_record_id,
+        read_question_records,
     );
     crate::delegate_event_store_reads!(append);
     fn last_position(&self, stream: &str, event_type: &str) -> Result<Option<Revision>, Error> {
@@ -746,8 +762,8 @@ impl EventStore for ReadsFailWhenArmed<'_> {
 
 /// A read-only store over ONE hand-built stream, for a use case tested where no backend is in
 /// reach: its events are stamped in the order given as the sqlite store stamps an append to an
-/// empty log, per-stream revisions from 0 and log positions from 1, and only the boundary lookup
-/// and the typed read answer, as the interface words them. Every other method panics, and another
+/// empty log, per-stream revisions from 0 and log positions from 1, and only the boundary lookup,
+/// the typed read and the read of the records of questions answer, as the interface words them. Every other method panics, and another
 /// stream holds nothing.
 pub struct HandBuiltLog {
     stream: String,
@@ -780,7 +796,7 @@ impl HandBuiltLog {
 
 impl EventStore for HandBuiltLog {
     refuse_event_store_calls!(
-        "only the boundary lookup and the typed read are reachable":
+        "only the boundary lookup, the typed read and the read of question records are reachable":
         append,
         read_stream,
         read_all,
@@ -793,6 +809,9 @@ impl EventStore for HandBuiltLog {
         latest_in_group,
         read_by_record_id,
     );
+    fn read_question_records(&self, stream: &str) -> Result<Vec<Event>, Error> {
+        rigger_domain::questions::question_records_by_type(self, stream)
+    }
     fn last_position(&self, stream: &str, event_type: &str) -> Result<Option<Revision>, Error> {
         Ok(self
             .of(stream)
@@ -1012,6 +1031,11 @@ pub enum CountedRead {
         id: String,
         materialized: usize,
     },
+    /// A read of the records of questions: how many events it handed back.
+    QuestionRecords {
+        stream: String,
+        materialized: usize,
+    },
 }
 
 /// One group lookup of each of `identities` on `stream`, in order: what a counting store saw of
@@ -1034,7 +1058,8 @@ impl CountedRead {
             | CountedRead::All { materialized, .. }
             | CountedRead::AllPage { materialized, .. }
             | CountedRead::Typed { materialized, .. }
-            | CountedRead::Record { materialized, .. } => *materialized,
+            | CountedRead::Record { materialized, .. }
+            | CountedRead::QuestionRecords { materialized, .. } => *materialized,
             CountedRead::SubscribeStream { delivered, .. }
             | CountedRead::SubscribeAll { delivered, .. } => *delivered,
             CountedRead::StreamBatched { batches, .. } => batches.iter().sum(),
@@ -1053,7 +1078,8 @@ impl CountedRead {
             | CountedRead::All { materialized, .. }
             | CountedRead::AllPage { materialized, .. }
             | CountedRead::Typed { materialized, .. }
-            | CountedRead::Record { materialized, .. } => *materialized = 0,
+            | CountedRead::Record { materialized, .. }
+            | CountedRead::QuestionRecords { materialized, .. } => *materialized = 0,
             CountedRead::SubscribeStream { delivered, .. }
             | CountedRead::SubscribeAll { delivered, .. } => *delivered = 0,
             CountedRead::LastPosition { .. }
@@ -1073,7 +1099,8 @@ impl CountedRead {
             | CountedRead::All { materialized, .. }
             | CountedRead::AllPage { materialized, .. }
             | CountedRead::Typed { materialized, .. }
-            | CountedRead::Record { materialized, .. } => *materialized += n,
+            | CountedRead::Record { materialized, .. }
+            | CountedRead::QuestionRecords { materialized, .. } => *materialized += n,
             CountedRead::SubscribeStream { delivered, .. }
             | CountedRead::SubscribeAll { delivered, .. } => *delivered += n,
             CountedRead::StreamPositions { handed, .. } => *handed += n,
@@ -1387,6 +1414,14 @@ impl EventStore for ReadCountingStore<'_> {
         let events = self.inner.read_by_record_id(stream, types, id)?;
         Ok(self.handed_back(at, events))
     }
+    fn read_question_records(&self, stream: &str) -> Result<Vec<Event>, Error> {
+        let at = self.record(CountedRead::QuestionRecords {
+            stream: stream.to_string(),
+            materialized: 0,
+        })?;
+        let events = self.inner.read_question_records(stream)?;
+        Ok(self.handed_back(at, events))
+    }
 }
 
 /// The perception types a read of the run refuses at the store - the five
@@ -1459,6 +1494,21 @@ impl OneShotFixture {
         calls
     }
 
+    /// The three calls ONE read of the run with every run's questions makes on `stream` (spec 206):
+    /// [`Self::read_current`]'s two, with the read of the records of questions between them,
+    /// handing back `questions` of them.
+    pub fn read_with_questions(&self, stream: &str, questions: usize) -> Vec<CountedRead> {
+        let mut calls = self.read_current(stream);
+        calls.insert(
+            1,
+            CountedRead::QuestionRecords {
+                stream: stream.to_string(),
+                materialized: questions,
+            },
+        );
+        calls
+    }
+
     /// `reads` split into reads of the run on `stream`, compared uncounted: how many are
     /// [`Self::read`] and how many are [`Self::read_current`], in any order. `None` when a call
     /// fits no read.
@@ -1522,6 +1572,15 @@ pub fn entry_of_a_batch(
         excluded,
     }
     .event(n)
+}
+
+/// `plain` decisions, lessons and findings that concern no question, one of each a time.
+pub fn plain_records(plain: usize) -> Vec<Event> {
+    let one = |_| {
+        ["DecisionMade", "LessonLearned", "ReviewFinding"]
+            .map(|t| ev(t, r#"{"id":"plain","summary":"go on"}"#))
+    };
+    (0..plain).flat_map(one).collect()
 }
 
 /// `n` notes of a superseded run, the bulk of a long-lived log that no one-shot read carries.

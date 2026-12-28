@@ -245,6 +245,11 @@ impl EventStore for Namespaced<'_> {
             .read_by_record_id(&self.scoped(stream), types, id)?;
         Ok(self.strip(events))
     }
+
+    fn read_question_records(&self, stream: &str) -> Result<Vec<Event>, Error> {
+        let events = self.inner.read_question_records(&self.scoped(stream))?;
+        Ok(self.strip(events))
+    }
 }
 
 /// Wrap a subscription so each delivered event has the namespace prefix stripped
