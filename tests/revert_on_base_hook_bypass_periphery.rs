@@ -41,15 +41,23 @@
 //! `Err` with a bare `?`), never a silent hang or a differently-shaped failure - confirming the
 //! assertion is load-bearing; restoring the fix verbatim (`git diff` on `src/` clean) returns it
 //! to green.
+//!
+//! The same path also covers a compensation with nothing left to undo (spec 208): the later unit
+//! took the wrong unit's file out itself, so the revert would record no change, and an untracked
+//! file or an unstaged edit in the run's checkout beside it does not make that an error.
 
 use crate::common;
 
 use common::fixtures::review_panel;
 use common::fixtures::test_spawn_host;
+use common::fixtures::{git_ok, git_out, temp_git_project_with_commit};
 use common::fixtures::{repo_with_refusing_hook, workflow_cfg};
-use rigger::conductor::{run, AgentDriver, AgentResult, Deps, Error, SpawnOpts};
+use rigger::conductor::{
+    run, AgentDriver, AgentResult, Deps, Error, SpawnOpts, META_COMPENSATED, STREAM,
+};
 use rigger::config::{AgentDef, Stage};
 use rigger::eventstore::sqlite::Store;
+use rigger::eventstore::{Direction, Event, EventStore};
 use rigger::ledger;
 use serde_json::Value;
 use std::path::Path;
@@ -73,7 +81,10 @@ fn mk_stage(name: &str, needs: Vec<String>) -> Stage {
 /// its OWN work but names already-integrated unit-a as the compensation target - the seeded
 /// two-unit contradiction that drives `RunCtx::drain_compensations` -> `Worktree::revert_on_base`
 /// for real.
-struct CompDriver;
+struct CompDriver {
+    /// What unit-b's implementer does beside its own file, handed its worktree.
+    unit_b_also: Box<dyn Fn(&Path) + Send + Sync>,
+}
 
 impl AgentDriver for CompDriver {
     fn spawn(
@@ -91,6 +102,9 @@ impl AgentDriver for CompDriver {
                     _ => ("b.rs", "fn b() {}\n"),
                 };
                 std::fs::write(Path::new(&opts.dir).join(file), content).unwrap();
+                if unit == "unit-b" {
+                    (self.unit_b_also)(Path::new(&opts.dir));
+                }
             }
             return Ok(AgentResult::default());
         }
@@ -114,10 +128,12 @@ impl AgentDriver for CompDriver {
     }
 }
 
-#[test]
-fn a_compensation_revert_bypasses_an_installed_refusing_hook() {
-    let (repo, repo_path) = repo_with_refusing_hook();
-
+/// Drive the two units over the repository at `repo_path`, and answer how the run ended with the
+/// events it recorded.
+fn run_compensation(
+    repo_path: &str,
+    driver: &CompDriver,
+) -> (Result<ledger::RunState, Error>, Vec<Event>) {
     // unit-b needs unit-a, so unit-a integrates FIRST and unit-b's review can then prove that
     // already-integrated unit-a wrong (the ordering `drain_compensations` requires).
     let cfg = workflow_cfg(
@@ -130,13 +146,12 @@ fn a_compensation_revert_bypasses_an_installed_refusing_hook() {
     );
 
     let store = Store::open(":memory:").unwrap();
-    let driver = CompDriver;
     let deps = Deps {
         store: &store,
-        driver: &driver,
+        driver,
         gates: &rigger::gate::ExecRunner,
-        run_branch: common::fixtures::branch_of(&repo_path),
-        repo: repo_path.clone(),
+        run_branch: common::fixtures::branch_of(repo_path),
+        repo: repo_path.to_string(),
         grounder: None,
         graph: None,
         criteria: Vec::new(),
@@ -147,7 +162,21 @@ fn a_compensation_revert_bypasses_an_installed_refusing_hook() {
         context: None,
     };
 
-    let rs = run(&cfg, &deps).expect(
+    let ended = run(&cfg, &deps);
+    let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
+    (ended, events)
+}
+
+#[test]
+fn a_compensation_revert_bypasses_an_installed_refusing_hook() {
+    let (repo, repo_path) = repo_with_refusing_hook();
+
+    let driver = CompDriver {
+        unit_b_also: Box::new(|_| {}),
+    };
+    let (ended, _) = run_compensation(&repo_path, &driver);
+
+    let rs = ended.expect(
         "the compensation revert's own commit must go through the installed refusing hook - a \
          hook refusal here would surface as a run Err (drain_compensations propagates \
          revert_on_base's Err with a bare ?), never a silent hang",
@@ -189,4 +218,68 @@ fn a_compensation_revert_bypasses_an_installed_refusing_hook() {
     );
 
     drop(repo);
+}
+
+/// GIVEN unit-b lands taking unit-a's file out, and the run's checkout holds work of its own that
+/// no commit records, WHEN unit-b's review proves unit-a wrong, THEN the run records unit-a's
+/// compensation, makes no commit for it, leaves the other work as it was and lands unit-a again.
+#[test]
+fn a_compensation_with_nothing_left_to_undo_is_no_error_beside_other_work_in_the_checkout() {
+    // (the work beside the compensation: the file, its text, the checkout's status with it)
+    for (file, text, status) in [
+        ("stray.txt", "stray\n", "?? stray.txt"),
+        ("base.txt", "edited\n", "M base.txt"),
+    ] {
+        let repo = temp_git_project_with_commit();
+        let repo_path = repo.path().to_str().unwrap().to_string();
+        std::fs::write(repo.path().join("base.txt"), "base\n").unwrap();
+        git_ok(&repo_path, &["add", "base.txt"]);
+        git_ok(&repo_path, &["commit", "-q", "-m", "base"]);
+        let beside = repo.path().join(file);
+        let driver = CompDriver {
+            unit_b_also: Box::new({
+                let beside = beside.clone();
+                move |worktree| {
+                    std::fs::remove_file(worktree.join("a.rs")).unwrap();
+                    std::fs::write(&beside, text).unwrap();
+                }
+            }),
+        };
+
+        let (ended, events) = run_compensation(&repo_path, &driver);
+        let rs = ended.unwrap_or_else(|e| panic!("{file}: nothing to undo is no error: {}", e.0));
+
+        for unit in ["unit-a", "unit-b"] {
+            assert_eq!(
+                rs.units[unit].status,
+                ledger::Status::Integrated,
+                "{file}: {unit}"
+            );
+        }
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| e.type_ == ledger::TYPE_UNIT_FAILED
+                    && e.meta.contains_key(META_COMPENSATED))
+                .count(),
+            1,
+            "{file}: unit-a's compensation is recorded once"
+        );
+        let subjects = git_out(&repo_path, &["log", "--pretty=%s"]);
+        assert!(
+            !subjects.contains("compensate unit-a"),
+            "{file}: a revert that would record no change makes no commit:\n{subjects}"
+        );
+        assert_eq!(
+            git_out(&repo_path, &["status", "--porcelain"]),
+            status,
+            "{file}: the other work stays"
+        );
+        assert_eq!(std::fs::read_to_string(&beside).unwrap(), text, "{file}");
+        assert_eq!(
+            std::fs::read_to_string(repo.path().join("a.rs")).unwrap(),
+            "fn a() {}\n",
+            "{file}: unit-a lands again"
+        );
+    }
 }
