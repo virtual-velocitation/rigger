@@ -10612,11 +10612,12 @@ pub fn current_run_item(events: &[Event]) -> String {
 /// its own run's spec is `this_unit`'s, the one `own` started on, for the reason
 /// [`criterion_history`] gives.
 ///
-/// OF THIS CLONE (spec 215): a unit's branch stands in the clone that started it, so another
-/// clone's unfinished attempt is passed over ([`is_of_this_clone`]). One it landed is not: it
-/// settles the criterion for every clone.
+/// OF THIS CLONE (spec 215): a unit's branch stands in the clone that started it, so this clone's
+/// attempts alone are looked at ([`is_of_this_clone`]). Another clone's landing of the criterion on
+/// this run's branch settles it too, which the caller asks first
+/// ([`RunCtx::landing_on_run_branch`]).
 ///
-/// The candidate is the most recent start [`criterion_history`] walks for this criterion under
+/// The candidate is the most recent of those starts [`criterion_history`] walks for this criterion under
 /// this spec (deliberately over the WHOLE stream, not [`crate::run::current_run`] - a prior run's
 /// `UnitStarted` lives BEFORE the current run's boundary by construction, and that is exactly the
 /// history this looks for), returned only when it is not standing integrated at the end of the
@@ -10647,10 +10648,10 @@ fn prior_criterion_unit(
         criterion_id,
         &current_run_spec(own),
     );
-    let candidate = history.starts.iter().rfind(|start| {
-        start.unit != this_unit
-            && (is_of_this_clone(start.event, own) || history.landed(start).is_some())
-    })?;
+    let candidate = history
+        .starts
+        .iter()
+        .rfind(|start| start.unit != this_unit && is_of_this_clone(start.event, own))?;
     history
         .landed(candidate)
         .is_none()
@@ -10661,9 +10662,12 @@ fn prior_criterion_unit(
 /// ([`crate::run::stamp::is_from`]): every record is where that run's start names no clone, as one
 /// from before the stamps does not.
 fn is_of_this_clone(record: &Event, own: &[Event]) -> bool {
-    crate::run::current_run_start(own)
-        .and_then(crate::run::stamp::clone_of)
-        .is_none_or(|clone| crate::run::stamp::is_from(record, clone))
+    this_clone(own).is_none_or(|clone| crate::run::stamp::is_from(record, clone))
+}
+
+/// The clone the run whose records are `own` was started from, `None` where its start names none.
+fn this_clone(own: &[Event]) -> Option<(&str, &str)> {
+    crate::run::current_run_start(own).and_then(crate::run::stamp::clone_of)
 }
 
 /// Each of `events` with the id of the run it belongs to ([`crate::run::live::run_of_each`]) and the
@@ -10686,7 +10690,7 @@ fn with_their_runs(events: &[Event]) -> impl Iterator<Item = (&Event, String, St
 
 /// One criterion's lifecycle under one spec, across every run [`criterion_history`] folds: the
 /// ONE fold both [`prior_criterion_unit`] (which abandoned attempt a fresh unit adopts) and
-/// [`landed_criterion_unit`] (whether an earlier run already landed the criterion) read, so the
+/// [`criterion_landings`] (which earlier runs already landed the criterion) read, so the
 /// two can never disagree on which attempts integrated.
 struct CriterionHistory<'e> {
     /// Every `UnitStarted` that served the criterion under the target spec, in log order.
@@ -10832,7 +10836,7 @@ fn criterion_history<'e>(
     history
 }
 
-/// An earlier run's landing of a criterion ([`landed_criterion_unit`]).
+/// An earlier run's landing of a criterion ([`criterion_landings`]).
 struct LandedCriterion {
     /// The attempt's most recent unit, the one a new unit's `landed_from` names.
     unit: String,
@@ -10843,35 +10847,37 @@ struct LandedCriterion {
     commits: Vec<String>,
 }
 
-/// The earlier landing `this_unit` rests on when an EARLIER run of this run's spec already landed
-/// `criterion_id` in the log - so the unit reaches Integrated with no spawn
-/// ([`RunCtx::land_if_landed`]) once its commits are on this run's branch ([`on_run_branch`]) -
-/// or `None`, and it takes the full lifecycle.
+/// The landings of `criterion_id` by EARLIER runs of this run's spec that `this_unit` may rest on,
+/// newest first: it reaches Integrated with no spawn ([`RunCtx::land_if_landed`]) on the first whose
+/// commits are on this run's branch ([`on_run_branch`]), and with none it takes the full lifecycle.
 ///
 /// `events` are every run's lifecycle events ([`crate::run::read::ADOPTION_TYPES`]) and `own` those of
 /// the run driven ([`crate::run::live::records_of`]); only the records of the OTHER runs are folded
-/// ([`criterion_history`]), those of every clone, since a landing counts wherever it was made once
-/// its commits are on this run's branch - never the whole
+/// ([`criterion_history`]) - never the whole
 /// stream minus `this_unit` by id: a planner mints the same slug for the same criterion text in
-/// every run, so excluding by id would hide the very integrate this looks for. The latest attempt
-/// decides, as it does for [`prior_criterion_unit`]: the run of the most recent start that served
-/// the criterion under this spec is its latest attempt, and the criterion is landed only when
-/// every unit of that attempt (each part of a split) stands integrated - one a compensation
-/// reverted, or one that never integrated, leaves it open. The unit named is that attempt's most
-/// recent start, beside the commit of every unit of the attempt.
+/// every run, so excluding by id would hide the very integrate this looks for.
+///
+/// EACH CLONE'S LATEST ATTEMPT DECIDES FOR IT (spec 215), as this clone's does for
+/// [`prior_criterion_unit`]: a clone's latest attempt is the run of its most recent start that served
+/// the criterion under this spec, and no attempt of another clone's decides over it, since each lands
+/// on its own run branch. An attempt that names no clone, as one from before the stamps, counts as
+/// this clone's, and one that starts after another clone's attempt decides over that too. An attempt is
+/// a landing only when every unit of it (each part of a split) stands integrated - one a
+/// compensation reverted, or one that never integrated, leaves it open. The unit named is that
+/// attempt's most recent start, beside the commit of every unit of the attempt.
 ///
 /// Never landed: an empty `criterion_id` (the plan, plan-critique and check-in stages), an empty
 /// spec identity (a run that recorded no spec cannot be shown to be the same spec), and a unit
 /// that already started in the current run (it is on its own path).
-fn landed_criterion_unit(
+fn criterion_landings(
     events: &[Event],
     own: &[Event],
     criterion_id: &str,
     this_unit: &str,
-) -> Option<LandedCriterion> {
+) -> Vec<LandedCriterion> {
     let spec = current_run_spec(own);
     if criterion_id.is_empty() || spec.is_empty() {
-        return None;
+        return Vec::new();
     }
     let started_here = own.iter().any(|e| {
         e.type_ == ledger::TYPE_UNIT_STARTED
@@ -10879,21 +10885,32 @@ fn landed_criterion_unit(
                 .is_ok_and(|u| u.id == this_unit)
     });
     if started_here {
-        return None;
+        return Vec::new();
     }
-    let this_run = crate::run::current_run_id(own)?;
+    let this_run = crate::run::current_run_id(own).unwrap_or_default();
     let others = with_their_runs(events).filter(|(_, run, _)| *run != this_run);
     let history = criterion_history(others, criterion_id, &spec);
-    let latest = history.starts.last()?;
-    let attempt = history.starts.iter().filter(|s| s.run == latest.run);
-    let commits = attempt
-        .map(|start| history.landed(start).cloned())
-        .collect::<Option<Vec<String>>>()?;
-    Some(LandedCriterion {
-        unit: latest.unit.clone(),
-        run: latest.run.clone(),
-        commits,
-    })
+    // Whether a later start is of the clone `start` is of, whose latest attempt is then not `start`'s.
+    let superseded = |start: &CriterionStart, later: &[CriterionStart]| {
+        let clone = crate::run::stamp::clone_of(start.event).or(this_clone(own));
+        let of_it = |e: &Event| clone.is_none_or(|clone| crate::run::stamp::is_from(e, clone));
+        later.iter().any(|later| of_it(later.event))
+    };
+    let starts = history.starts.iter().enumerate().rev();
+    starts
+        .filter(|(at, start)| !superseded(start, &history.starts[at + 1..]))
+        .filter_map(|(_, latest)| {
+            let attempt = history.starts.iter().filter(|s| s.run == latest.run);
+            let commits = attempt
+                .map(|start| history.landed(start).cloned())
+                .collect::<Option<Vec<String>>>()?;
+            Some(LandedCriterion {
+                unit: latest.unit.clone(),
+                run: latest.run.clone(),
+                commits,
+            })
+        })
+        .collect()
 }
 
 /// Whether every one of `commits` is in the history of the branch checked out in `repo`: the run

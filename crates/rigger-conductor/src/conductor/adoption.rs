@@ -29,7 +29,7 @@ impl RunCtx<'_> {
 
     /// Every run's lifecycle events, read by type ([`crate::run::read::ADOPTION_TYPES`]): the
     /// history the cross-run criterion reads ([`prior_criterion_unit`], [`recorded_adoption`],
-    /// [`landed_criterion_unit`]) fold, and never a prior run's other events (spec 101).
+    /// [`criterion_landings`]) fold, and never a prior run's other events (spec 101).
     pub(super) fn read_lifecycle(&self) -> Result<Vec<Event>, Error> {
         self.deps
             .store
@@ -42,8 +42,8 @@ impl RunCtx<'_> {
     }
 
     /// Land stage `st` with no spawn when an earlier run of this run's spec already integrated
-    /// its criterion ([`landed_criterion_unit`]) and every commit of that attempt is on the
-    /// branch this run integrates into ([`on_run_branch`]): record its `UnitStarted` and a
+    /// its criterion and every commit of that attempt is on the branch this run integrates into
+    /// ([`Self::landing_on_run_branch`]): record its `UnitStarted` and a
     /// `UnitIntegrated` whose commit is [`REVIEW_ONLY_NO_ARTIFACT`] - no worktree, implementer,
     /// gates, review or merge, the way a producer stage integrates - and whose `landed_from`
     /// names the earlier unit, its run, this run's spec path and that unit's commit, which a
@@ -67,12 +67,9 @@ impl RunCtx<'_> {
         }
         let events = lifecycle.as_deref().unwrap_or_default();
         let own = crate::run::live::records_of(events, &self.run_id);
-        let Some(landed) = landed_criterion_unit(events, &own, &st.criterion_id, &st.name) else {
+        let Some(landed) = self.landing_on_run_branch(events, &own, st) else {
             return Ok(false);
         };
-        if !on_run_branch(&self.deps.repo, &landed.commits) {
-            return Ok(false);
-        }
         let name = st.name.as_str();
         self.emit_keyed_together(vec![
             (
@@ -96,6 +93,21 @@ impl RunCtx<'_> {
             ),
         ])?;
         Ok(true)
+    }
+
+    /// The newest landing of `st`'s criterion by an earlier run of this run's spec
+    /// ([`criterion_landings`]), this clone's or another's, whose every commit is on the branch this
+    /// run integrates into ([`on_run_branch`]): what a unit lands on with no spawn, and what no older
+    /// abandoned work is adopted over.
+    fn landing_on_run_branch(
+        &self,
+        events: &[Event],
+        own: &[Event],
+        st: &Stage,
+    ) -> Option<LandedCriterion> {
+        criterion_landings(events, own, &st.criterion_id, &st.name)
+            .into_iter()
+            .find(|landing| on_run_branch(&self.deps.repo, &landing.commits))
     }
 
     /// ADOPTION KEYS ON THE CRITERION (spec 88, decided; round 4 corrects the crash
@@ -244,7 +256,9 @@ impl RunCtx<'_> {
     ///
     /// ANOTHER CLONE'S RECORDS DECIDE NOTHING HERE (spec 215): on a record several clones share, whose
     /// this unit's branch is, what was adopted and what was set aside are read from the records of
-    /// this run's clone ([`is_of_this_clone`]), and which spec this run is of from the run's own.
+    /// this run's clone ([`is_of_this_clone`]), and which spec this run is of from the run's own. The
+    /// one exception is a landing: a criterion any clone's run landed on this run's branch is settled,
+    /// so no older work is adopted over it ([`Self::landing_on_run_branch`]).
     ///
     /// A GROUP'S LANES GO THE SAME WAY: a group left waiting on a question, or cut off, leaves a
     /// branch for each lane past its first, which no start records. Where the earlier unit of this
@@ -376,6 +390,9 @@ impl RunCtx<'_> {
         // No branch of this name and no adoption of this exact triple: a kept ref of this
         // name is no lineage this unit continues, so it is set aside as above.
         git_step(worktree::set_kept_aside(&self.deps.repo, &branch))?;
+        if self.landing_on_run_branch(&events, &own, st).is_some() {
+            return Ok(None);
+        }
         let Some(prior) = prior_criterion_unit(&events, &own, &st.criterion_id, &st.name) else {
             return Ok(None);
         };

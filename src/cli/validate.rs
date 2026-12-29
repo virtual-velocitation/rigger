@@ -852,10 +852,11 @@ fn read_run_units_or_why(
         Err(e) => return Ok(Err(format!("the run log cannot be opened: {e}"))),
     };
     let store = Namespaced::new(backend.as_ref(), &loc.identity()?);
-    Ok(store
-        .read_stream(conductor::STREAM, 0, Direction::Forward)
-        .map(|events| current_run_units(&runscope::live::own_records(&events, &clone_stamp(loc))))
-        .map_err(|e| format!("the run log cannot be read: {e}")))
+    Ok(
+        runscope::read::read_own_run(&store, conductor::STREAM, &clone_stamp(loc))
+            .map(|own| current_run_units(&own))
+            .map_err(|e| format!("the run log cannot be read: {e}")),
+    )
 }
 
 /// `rigger validate`'s unconditional FOOTPRINT report (spec 77 criterion 6): one line per
