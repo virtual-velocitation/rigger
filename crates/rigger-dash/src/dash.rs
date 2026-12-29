@@ -71,6 +71,7 @@ use rigger_domain::composed::Label;
 use rigger_domain::obligations::{self, Obligation};
 use rigger_domain::questions;
 use rigger_domain::run::list::{runs_of, Archive, Count, SetOut};
+use rigger_domain::run::opened::account::{account, Plan, Stood};
 use rigger_domain::run::opened::story::{story_of, Told};
 use rigger_domain::run::opened::OpenedRun;
 /// The handle a child's process tree is ended through, re-exported from `rigger-process` under its
@@ -1429,6 +1430,49 @@ impl OpenedRunView {
         OpenedRunView {
             latest: run.latest,
             list: RunsView::of(&run.events, run.archive.clone()),
+        }
+    }
+}
+
+/// The `/api/console/run/account` body (spec 301): the short account of an open run
+/// ([`rigger_domain::run::opened::account`]), beside whether it is the project's latest run and what
+/// stands of the archive.
+#[derive(Debug, Serialize)]
+pub struct AccountView {
+    pub latest: bool,
+    pub archive: Archive,
+    pub asked: SetOut,
+    pub plan: Plan,
+    /// How many of the run's records do not decode, so that the account leaves them out.
+    pub unread: usize,
+    pub pieces: Vec<PieceView>,
+}
+
+/// One piece of [`AccountView`], its time in Unix seconds, `null` where nothing moved it.
+#[derive(Debug, Serialize)]
+pub struct PieceView {
+    pub id: String,
+    pub own_step: bool,
+    pub stood: Stood,
+    pub at: Option<u64>,
+}
+
+impl AccountView {
+    pub fn of(run: &OpenedRun) -> Self {
+        let account = account(run);
+        let pieces = account.pieces.into_iter().map(|piece| PieceView {
+            id: piece.id,
+            own_step: piece.own_step,
+            stood: piece.stood,
+            at: piece.at.map(unix_seconds),
+        });
+        AccountView {
+            latest: run.latest,
+            archive: run.archive.clone(),
+            asked: account.asked,
+            plan: account.plan,
+            unread: account.unread,
+            pieces: pieces.collect(),
         }
     }
 }
@@ -3958,7 +4002,7 @@ fn report_error(
 /// stream reads the runs before the current one. `owed_provider` reads what is owed across them
 /// (spec 213) the same way, consulted ONLY on a `/api/console/owed` request. `run_provider` reads the
 /// one run of that project with the id it is handed (spec 301), or none, consulted ONLY on a request
-/// about one run (`/api/console/run`, and each path under it).
+/// about one run (`/api/console/run` and the paths under it).
 ///
 /// `run_branch` answers a run's branch from the repository root its inputs were read at
 /// ([`DashInputs`]' last element) and its events (the first). A route that reads the branch -
@@ -4060,9 +4104,9 @@ fn is_loopback_host(value: &str) -> bool {
 /// absent, the dash's own local project. `/api/instances` is served from the separate
 /// `instances_provider` (the registry landing) and needs no store read at all. `/api/console/runs` is
 /// answered from `runs_provider` alone, `/api/console/owed` from `owed_provider` alone, and
-/// `/api/console/run` and each path under it from `run_provider` alone, before `provider` is consulted: the lists of the
-/// dash's own project's runs and of what is owed across them, and one of those runs, whatever
-/// instance the request names.
+/// `/api/console/run` and the paths under it from `run_provider` alone, before `provider` is
+/// consulted: the lists of the dash's own project's runs and of what is owed across them, and one of
+/// those runs, whatever instance the request names.
 ///
 /// `run_branch` is called once, for `/api/state`, over the root and the run events the one
 /// `provider` call answered ([`serve_on`]). That route, and any later one acting on the branch,
@@ -4230,6 +4274,8 @@ where
                 Response::listed(owed_provider())
             } else if method == "GET" && path == "/api/console/run" {
                 about_run(&target, run_provider, OpenedRunView::of)
+            } else if method == "GET" && path == "/api/console/run/account" {
+                about_run(&target, run_provider, AccountView::of)
             } else if method == "GET" && path == "/api/console/run/story" {
                 about_run(&target, run_provider, RunStoryView::of)
             } else if method == "GET" && target.starts_with("/api/") {

@@ -284,6 +284,10 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                latest and whether the archive was read, or a 404
                                                when no run has the id, asked for only while the
                                                Briefing shows that run
+   GET /api/console/run/account?id=     --->  that run's short account, asked for and missing as
+                                               the row above: what was asked, whether its plan is
+                                               on record, each piece with where it stood last and
+                                               when, and how many of its records do not decode
    GET /api/console/run/story?id=       --->  what happened in that run, in order: its plan, each
                                                step of a piece, each failed check, rejecting review,
                                                hold and release, with its time, how many of its
@@ -482,13 +486,20 @@ scrubber does not move it. Beside an earlier run it says when the episode archiv
 run's checks, holds and plan are kept, is missing or could not be read. An address that names no
 run of the project says so there, as does a run that could not be read, with why.
 
-Below its heading an open run tells its story, in order and in words, each line with its time in the
+Under the heading stands the run's short account, from the facts it recorded: what was asked (the
+spec it started from, else its criteria), then each piece the heading counts, with where it stood
+last and when. A step the run plans in is named as the run's own. It says that no closing account
+was written, that the plan is not recorded or could not be read where that is so, and how many of
+the run's records could not be read. It is asked for by itself, so it shows or says why it cannot
+be read whatever the heading does.
+
+Below the account an open run tells its story, in order and in words, each line with its time in the
 reader's own zone: the plan and each later change of its pieces; a piece starting, landing, each
 failed attempt of it, its being handed to a person, waiting for an answer, resumed and going on; a
 check that failed; a review that rejected; a hold, with who and the reason given or that none was;
 and a release, with who. It says so beside the story when the plan is not recorded and how many
 records could not be read, and in its place why it could not be read. Of this section the tab draws
-the two lists, the open run's heading, its story and those words alone today.
+the two lists, the open run's heading, account and story, and those words alone today.
 
 #### 6.7 Fleet
 
