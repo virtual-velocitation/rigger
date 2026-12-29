@@ -140,6 +140,10 @@ pub fn session_containment() -> &'static rigger::child_tree::Containment {
 /// `rigger gate` would ask that driver instead of the fixture's own. A test that drives the
 /// address re-sets it with `.env(...)`, which wins.
 ///
+/// Also strips an ambient [`rigger::worktree::SCRATCH_ROOT_ENV`]: a suite run from inside a live
+/// run inherits that run's scratch root, so a fixture would create, and sweep, directories in it.
+/// A test that drives the root re-sets it with `.env(...)`, which wins.
+///
 /// Also pins [`KEEP_AWAKE_ENV`] to a recording fake writing under [`test_cache_home`] (spec
 /// 105, KEEP-AWAKE): a `rigger run` left on the OS adapter would hold the
 /// operator's real machine awake, or print the keep-awake unavailable line on a host lacking the
@@ -162,7 +166,7 @@ pub fn rigger_courier() -> Command {
 }
 
 /// Applies [`rigger_courier`]'s own env hygiene (the `STORE_FENCE_ENV`/`KURRENTDB_CONN`/
-/// `SPAWN_ENV`/`GATE_SOCKET_ENV` strip and the `XDG_CACHE_HOME`, git configuration, keep-awake,
+/// `SPAWN_ENV`/`GATE_SOCKET_ENV`/`SCRATCH_ROOT_ENV` strip and the `XDG_CACHE_HOME`, git configuration, keep-awake,
 /// relaunch and login-start pins - see that function's doc
 /// comment for the full WHY)
 /// to an ALREADY-CONSTRUCTED `Command`, for the one class of call site `rigger_courier`
@@ -186,6 +190,7 @@ pub fn rigger_courier() -> Command {
 pub fn unfenced(cmd: &mut Command) -> &mut Command {
     outside_a_run(cmd);
     cmd.env_remove("KURRENTDB_CONN");
+    cmd.env_remove(rigger::worktree::SCRATCH_ROOT_ENV);
     cmd.envs(fixtures::NO_MACHINE_GIT_CONFIG);
     cmd.env("XDG_CACHE_HOME", test_cache_home());
     let record = test_cache_home().join("keep-awake");
