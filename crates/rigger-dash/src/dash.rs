@@ -71,6 +71,7 @@ use rigger_domain::composed::Label;
 use rigger_domain::obligations::{self, Obligation};
 use rigger_domain::questions;
 use rigger_domain::run::list::{runs_of, Archive, Count, SetOut};
+use rigger_domain::run::opened::account::{account, Plan, Stood};
 use rigger_domain::run::opened::OpenedRun;
 /// The handle a child's process tree is ended through, re-exported from `rigger-process` under its
 /// historical path.
@@ -1428,6 +1429,49 @@ impl OpenedRunView {
         OpenedRunView {
             latest: run.latest,
             list: RunsView::of(&run.events, run.archive.clone()),
+        }
+    }
+}
+
+/// The `/api/console/run/account` body (spec 301): the short account of an open run
+/// ([`rigger_domain::run::opened::account`]), beside whether it is the project's latest run and what
+/// stands of the archive.
+#[derive(Debug, Serialize)]
+pub struct AccountView {
+    pub latest: bool,
+    pub archive: Archive,
+    pub asked: SetOut,
+    pub plan: Plan,
+    /// How many of the run's records do not decode, so that the account leaves them out.
+    pub unread: usize,
+    pub pieces: Vec<PieceView>,
+}
+
+/// One piece of [`AccountView`], its time in Unix seconds, `null` where nothing moved it.
+#[derive(Debug, Serialize)]
+pub struct PieceView {
+    pub id: String,
+    pub own_step: bool,
+    pub stood: Stood,
+    pub at: Option<u64>,
+}
+
+impl AccountView {
+    pub fn of(run: &OpenedRun) -> Self {
+        let account = account(run);
+        let pieces = account.pieces.into_iter().map(|piece| PieceView {
+            id: piece.id,
+            own_step: piece.own_step,
+            stood: piece.stood,
+            at: piece.at.map(unix_seconds),
+        });
+        AccountView {
+            latest: run.latest,
+            archive: run.archive.clone(),
+            asked: account.asked,
+            plan: account.plan,
+            unread: account.unread,
+            pieces: pieces.collect(),
         }
     }
 }

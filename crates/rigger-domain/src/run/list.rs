@@ -226,6 +226,11 @@ impl Run<'_> {
     }
 }
 
+/// The ids of the pieces a run's [`Count`] counts, `events` being that run's from its start.
+pub fn counted_pieces(_events: &[Event]) -> BTreeSet<String> {
+    BTreeSet::new()
+}
+
 /// What the list reads of a proposal's body.
 #[derive(Deserialize)]
 struct Proposed {

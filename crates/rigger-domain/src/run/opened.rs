@@ -9,6 +9,8 @@ use crate::retention::PERCEPTION_TYPES;
 use super::list::Archive;
 use super::{RunStarted, META_RUN_ID, TYPE_RUN_STARTED};
 
+pub mod account;
+
 /// The most events one page of a run's read holds.
 const PAGE: usize = 1024;
 
@@ -106,7 +108,7 @@ mod tests {
     }
 
     /// A record of `type_` naming the unit `id`.
-    fn of(type_: &str, id: &str) -> Event {
+    pub(in crate::run::opened) fn of(type_: &str, id: &str) -> Event {
         ev_at(0, type_, json!({ "id": id }))
     }
 
