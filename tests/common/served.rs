@@ -203,9 +203,10 @@ fn get_raw_reading(
 /// a content failure no connect-error retry can see, reddening only on a loaded machine. Owning
 /// the port from `bind` through `serve_on` closes that window by construction: a response returned
 /// here is always this attempt's own server's.
-pub fn try_fetch_over<G>(path: &str, graph_provider: G, poll_graph: Graph) -> Option<String>
+pub fn try_fetch_over<G, R>(path: &str, graph_provider: G, poll_graph: Graph) -> Option<String>
 where
-    G: Fn(Option<&str>, rigger::code_view::Tests, f64) -> Graph + Send + 'static,
+    G: Fn(Option<&str>, rigger::code_view::Tests, f64) -> R + Send + 'static,
+    R: Into<GraphRead>,
 {
     let listener = TcpListener::bind(("127.0.0.1", 0)).ok()?;
     let addr = listener.local_addr().ok()?;
