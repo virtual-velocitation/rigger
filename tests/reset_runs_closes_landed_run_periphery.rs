@@ -203,10 +203,22 @@ fn reset_runs_over(
     (before, run_log(root), out)
 }
 
-/// Cuts [`ITEM`] at `root`'s HEAD, checks it out at its tree under `scratch_root` - named for the
-/// main checkout of `root`'s repository, as the reap names it - and records `item`'s run of
-/// [`ITEM_SPEC`] in `root`'s store, its base stamped as the conductor stamps it.
+/// Cuts [`ITEM`] at `root`'s HEAD, checks it out at its tree under `scratch_root` ([`cut_item`]) and
+/// records `item`'s run of [`ITEM_SPEC`] in `root`'s store, its base stamped as the conductor stamps
+/// it.
 fn stand_up_item(root: &Path, scratch_root: &str, item: ItemRun) {
+    cut_item(root, scratch_root);
+    let run = item_run("r1", ITEM_SPEC, item.base, item.done);
+    with_run_store(root, |store| {
+        store
+            .append(rigger::conductor::STREAM, ExpectedRevision::Any, &run)
+            .unwrap()
+    });
+}
+
+/// Cuts [`ITEM`] at `root`'s HEAD and checks it out at its tree under `scratch_root`, named for the
+/// main checkout of `root`'s repository, as the reap names it.
+fn cut_item(root: &Path, scratch_root: &str) {
     let common = git_out(
         root,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -218,12 +230,6 @@ fn stand_up_item(root: &Path, scratch_root: &str, item: ItemRun) {
     );
     git_ok(root, &["branch", ITEM]);
     git_ok(root, &["worktree", "add", "-q", &tree, ITEM]);
-    let run = item_run("r1", ITEM_SPEC, item.base, item.done);
-    with_run_store(root, |store| {
-        store
-            .append(rigger::conductor::STREAM, ExpectedRevision::Any, &run)
-            .unwrap()
-    });
 }
 
 /// Whether `root`'s repository still has [`ITEM`], and still has a tree checked out on it.
@@ -1035,6 +1041,54 @@ fn reset_runs_deletes_an_item_its_done_run_landed_and_keeps_every_other() {
             close_lines(&out),
             Vec::<&str>::new(),
             "{row}: the close records nothing"
+        );
+    }
+}
+
+/// THE ITEM OF A LIVE RUN STAYS (spec 215): given this clone's run of [`ITEM_SPEC`] and a run of another
+/// clone whose unit has the same name, their records interleaved, when `rigger reset --runs` runs
+/// here, then the item goes with its tree only where this clone's own run landed the unit; where the
+/// other's alone did, though last on the record, both stay and the line says this run is not done.
+#[test]
+fn reset_runs_keeps_the_item_of_an_open_run_whose_unit_another_clones_run_landed() {
+    const OF_ANOTHER: [&str; 4] = ["r2", "/work/b", "host-b", "console"];
+    for ours_landed in [false, true] {
+        let dir = temp_git_project_with_commit();
+        let root = dir.path();
+        git_ok(root, &["checkout", "-q", "-b", "rigger-run"]);
+        init_event_log(root);
+        let scratch = tempfile::tempdir().unwrap();
+        cut_item(root, scratch.path().to_str().unwrap());
+        let ((clone, directory), host) = (clone_at(root), this_host());
+        let ours = ["r1", &clone, &host, &directory];
+        let mut mine = item_run("r1", ITEM_SPEC, "rigger-run", ours_landed).into_iter();
+        let mut theirs = item_run("r2", "specs/y.md", "rigger-run", !ours_landed).into_iter();
+        for _ in 0..3 {
+            for (event, whose) in [(mine.next(), ours), (theirs.next(), OF_ANOTHER)] {
+                if let Some(event) = event {
+                    seed_on_the_run(root, stamped(event, whose));
+                }
+            }
+        }
+
+        let (_, _, out) = reset_runs_over(
+            root,
+            &[],
+            Around {
+                scratch: Some(scratch.path()),
+                ..QUIET
+            },
+        );
+
+        let line = if ours_landed {
+            item_deleted_line(ITEM, &git_out(root, &["rev-parse", "rigger-run"]))
+        } else {
+            item_kept_line(ITEM, "run r1 is not done")
+        };
+        assert_eq!(
+            (reap_lines(&out), item_and_tree(root)),
+            (vec![line], (!ours_landed, !ours_landed)),
+            "this clone's run landed: {ours_landed}; stdout:\n{out}"
         );
     }
 }

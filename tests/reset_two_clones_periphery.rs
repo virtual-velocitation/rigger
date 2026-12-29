@@ -4,7 +4,8 @@
 //! The problem: a run is not the stretch of the record from its start to the next one once two clones
 //! append to it, so a reset that cuts the record at a place moves the mechanics of a run another
 //! clone has at work, and drops its decisions from the graph. `rigger reset --runs` takes the rows of
-//! the runs that ended alone, by the run each names; `rigger reset --derived` refuses while any
+//! the runs that ended alone, by the run each names; a graph `rigger setup` rebuilds keeps the same
+//! decisions; `rigger reset --derived` refuses while any
 //! run on the record is live, its driver alive or dead.
 //!
 //! The two clones here are two git projects of one identity whose `.rigger/events.db` is one file,
@@ -18,10 +19,10 @@
 use crate::common;
 
 use common::cli::{
-    clone_at, pin_identity, provenance_nodes, read_run_events, refusal_line, rigger_file,
-    run_rigger_envs, run_stream_identity, seed_on_the_run, seed_rigger_dir, stamped, temp_project,
-    temp_store_project, this_host, DriverTraces, LOG_LEFT_AS_IT_STANDS_LINE,
-    NOTHING_TO_DELETE_LINE, SPAWN,
+    clone_at, lose_graph, menus_runs_prune, pin_identity, provenance_nodes, read_run_events,
+    refusal_line, rigger_file, run_rigger_envs, run_stream_identity, runs_prunable,
+    seed_on_the_run, seed_rigger_dir, setup_ok, stamped, temp_project, temp_store_project,
+    this_host, DriverTraces, LOG_LEFT_AS_IT_STANDS_LINE, NOTHING_TO_DELETE_LINE, SPAWN,
 };
 use common::episodes::moved;
 use common::fixtures::{ev, folds, owned_ids, run_started};
@@ -242,6 +243,49 @@ fn a_reset_in_either_clone_takes_the_ended_runs_alone() {
                 "{case}: the moved line, the archive's rows, the log's and the graph's decisions"
             );
         }
+    }
+}
+
+/// A REBUILD KEEPS WHAT A RESET KEEPS: given a record two clones share, one clone's run followed by its
+/// next while the other's records go on after that start, and no reset run, when either clone's graph
+/// is lost and `rigger setup` rebuilds it from the record, then it holds the decisions of each
+/// clone's newest run and none of the run that was followed, so the reset menu, which counted that
+/// run's one decision before, counts nothing after.
+#[test]
+fn a_graph_rebuilt_in_either_clone_drops_the_followed_runs_decisions_alone() {
+    for from in [0, 1] {
+        let clones = Clones::sharing(|two| {
+            let [.., decided] = two.round("a-1", At::A);
+            let [.., theirs_decided] = two.round("b-1", At::B);
+            let [.., decided_next] = two.round("a-2", At::A);
+            vec![
+                two.start("a-1", At::A),
+                two.start("b-1", At::B),
+                two.start("a-2", At::A),
+                theirs_decided,
+                decided,
+                decided_next,
+            ]
+        });
+        let root = clones.roots()[from];
+        let graph = rigger_file(root, "graph.db");
+        folds(
+            &Projector::open(graph.to_str().unwrap(), &run_stream_identity(root)).unwrap(),
+            &read_run_events(root),
+        );
+        let before = (provenance_nodes(root), menus_runs_prune(root));
+
+        lose_graph(root);
+        let out = setup_ok(root, &[]);
+
+        assert_eq!(
+            [before, (provenance_nodes(root), menus_runs_prune(root))],
+            [
+                (owned_ids(&["d-a-1", "d-a-2", "d-b-1"]), runs_prunable(1, 0)),
+                (owned_ids(&["d-a-2", "d-b-1"]), runs_prunable(0, 0)),
+            ],
+            "from clone {from}: the graph and the menu, before and after the rebuild; stdout: {out}"
+        );
     }
 }
 

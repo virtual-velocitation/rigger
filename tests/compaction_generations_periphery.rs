@@ -68,6 +68,8 @@ use common::cli::idle_window_secs;
 use common::cli::insert_node;
 use common::cli::keyed;
 use common::cli::log_and_graph_files;
+use common::cli::lose_graph;
+use common::cli::menus_runs_prune;
 use common::cli::named_marker_age;
 use common::cli::no_progress;
 use common::cli::one_unanswered_spawn;
@@ -84,6 +86,7 @@ use common::cli::run_log_head;
 use common::cli::run_rigger;
 use common::cli::run_rigger_envs;
 use common::cli::run_stream_identity;
+use common::cli::runs_prunable;
 use common::cli::seed_owned;
 use common::cli::stopping_at_the_grounder;
 use common::cli::temp_store_project;
@@ -4893,19 +4896,6 @@ fn closed_run_store(root: &Path) {
     );
 }
 
-/// Replace the `graph.db` of `root` with an empty one, which owes its rebuild from the log.
-fn lose_graph(root: &Path) {
-    let graph_db = rigger_file(root, "graph.db");
-    std::fs::remove_file(&graph_db).unwrap();
-    drop(
-        rigger::contextgraph::sqlite::Projector::open(
-            graph_db.to_str().unwrap(),
-            &run_stream_identity(root),
-        )
-        .unwrap(),
-    );
-}
-
 /// What `rigger setup` printed of `out` right after it said it rebuilt `graph.db`, if it did.
 fn after_rebuilt(out: &str) -> Option<String> {
     out.lines()
@@ -6136,24 +6126,6 @@ fn fold_run_events(root: &Path, events: &[(&str, &str)]) {
             assert_eq!(done.fold, Fold::Folded, "the {ty} folds as it lands");
         }
     });
-}
-
-/// The reset menu's `--runs` line counting `nodes` dead-run nodes and `edges` superseded edges.
-fn runs_prunable(nodes: usize, edges: usize) -> String {
-    format!(
-        "--runs: {nodes} dead-run node(s) and {edges} superseded edge(s) prunable from the context \
-         graph; rerun `rigger reset --runs` to reclaim them"
-    )
-}
-
-/// The `--runs` line of the `rigger reset` menu of `root`: what the context graph holds to prune.
-fn menus_runs_prune(root: &Path) -> String {
-    let (out, err, ok) = run_rigger(root, &["reset"]);
-    assert!(ok, "the reset menu answers; stdout: {out} stderr: {err}");
-    out.lines()
-        .find(|l| l.starts_with("--runs:"))
-        .unwrap_or_else(|| panic!("the menu names --runs; stdout: {out}"))
-        .to_string()
 }
 
 /// The whole graph the `graph.db` of `root` holds - every node and edge - as JSON.
