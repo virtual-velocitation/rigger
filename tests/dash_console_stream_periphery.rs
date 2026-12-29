@@ -32,7 +32,7 @@
 mod common;
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -40,52 +40,14 @@ use std::time::{Duration, Instant, SystemTime};
 use serial_test::serial;
 
 use common::fixtures::ev;
+use common::served::{
+    open_stream, open_stream_with_progress_since, open_stream_with_query,
+    open_stream_with_query_and_headers, read_frame, send_stream_request,
+};
 use rigger::contextgraph::{CallGraph, Direction, Graph};
 use rigger::dash::{self, DashInputs, InstanceView};
 use rigger::eventstore::Event;
 use rigger::run::{META_BASE, META_RUN_ID};
-
-/// One SSE frame as this test reads it off the wire: the `event:` name, the optional `id:`
-/// line (only the server's `event` frames carry one - `adj-u94c3-verdict-reject-stream-
-/// reconnect-duplicate-events`'s fix, the one signal a real `EventSource` needs to send a
-/// meaningful `Last-Event-ID` on its own native reconnect) and the `data:` line's raw text
-/// (never re-parsed here beyond what a real `EventSource` client itself would see).
-#[derive(Debug)]
-struct Frame {
-    event: String,
-    id: Option<String>,
-    data: String,
-}
-
-/// Read exactly one SSE frame (`event: <name>\nid: <id>\ndata: <json>\n\n`, the `id:` line
-/// optional) off `r`, or `None` on EOF.
-fn read_frame(r: &mut impl BufRead) -> Option<Frame> {
-    let mut event = None;
-    let mut id = None;
-    let mut data = None;
-    loop {
-        let mut line = String::new();
-        if r.read_line(&mut line).ok()? == 0 {
-            return None; // EOF mid-frame: the connection closed.
-        }
-        let line = line.trim_end_matches(['\r', '\n']);
-        if line.is_empty() {
-            break;
-        }
-        if let Some(v) = line.strip_prefix("event: ") {
-            event = Some(v.to_string());
-        } else if let Some(v) = line.strip_prefix("id: ") {
-            id = Some(v.to_string());
-        } else if let Some(v) = line.strip_prefix("data: ") {
-            data = Some(v.to_string());
-        }
-    }
-    Some(Frame {
-        event: event.unwrap_or_default(),
-        id,
-        data: data.unwrap_or_default(),
-    })
-}
 
 /// A fake store the test can append to between reads: `events`/`progress`/`liveness` are
 /// shared with the `provider` closure `serve_test_dash` builds, so pushing onto them is
@@ -197,101 +159,6 @@ fn serve_multi_instance_dash(
             ))
         },
     )
-}
-
-/// Open a `GET /api/console/stream?since=<since>` connection and hand back a buffered reader
-/// positioned right after the response headers, having asserted the framing headers a real
-/// `EventSource` cares about.
-fn open_stream(addr: std::net::SocketAddr, since: u64) -> BufReader<TcpStream> {
-    open_stream_with_progress_since(addr, since, 0)
-}
-
-/// Like [`open_stream`], but also names `progress_since` - the snapshot's own
-/// `progress_head` cursor a real client threads through so the stream's progress floor is
-/// fixed at connect time from it, never from whatever the stream's own first live poll
-/// happens to observe (`adj-u94c2-verdict-reject-progress-floor-race`).
-fn open_stream_with_progress_since(
-    addr: std::net::SocketAddr,
-    since: u64,
-    progress_since: u64,
-) -> BufReader<TcpStream> {
-    open_stream_with_query(
-        addr,
-        &format!("since={since}&progress_since={progress_since}"),
-    )
-}
-
-/// Open a `GET /api/console/stream?<query>` connection with an arbitrary raw query string
-/// (e.g. to name `instance=` alongside `since=`/`progress_since=`), asserting the same
-/// framing headers [`open_stream`] does. The one place this file builds the stream request,
-/// so `open_stream`/`open_stream_with_progress_since` and any test naming its own extra
-/// param share this exact header handling rather than each re-implementing it.
-fn open_stream_with_query(addr: std::net::SocketAddr, query: &str) -> BufReader<TcpStream> {
-    open_stream_with_query_and_headers(addr, query, &[])
-}
-
-/// Connect to `GET /api/console/stream?<query>` and read back the raw status line and a
-/// `BufReader` positioned right after the response headers - the one place this file
-/// builds the stream request, so every opener below (200-asserting or not) shares this
-/// exact connect/write/status-line handling rather than re-implementing it.
-fn send_stream_request(
-    addr: std::net::SocketAddr,
-    query: &str,
-    extra_headers: &[(&str, &str)],
-) -> (String, BufReader<TcpStream>) {
-    let mut client = TcpStream::connect(addr).expect("connect to the served dash");
-    client
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .expect("set a read timeout on the client");
-    let mut req = format!("GET /api/console/stream?{query} HTTP/1.1\r\nHost: localhost\r\n");
-    for (name, value) in extra_headers {
-        req.push_str(&format!("{name}: {value}\r\n"));
-    }
-    req.push_str("\r\n");
-    client.write_all(req.as_bytes()).expect("write the request");
-    let mut reader = BufReader::new(client);
-
-    let mut status = String::new();
-    reader.read_line(&mut status).expect("read the status line");
-    (status.trim_end_matches(['\r', '\n']).to_string(), reader)
-}
-
-/// Like [`open_stream_with_query`], but also names extra request headers (e.g. a real
-/// `EventSource`'s own native `Last-Event-ID` on its automatic reconnect - never a value a
-/// test picks in place of the server's own `id:` line). Asserts the framing headers a real
-/// `EventSource` cares about: every stream this file opens through here is expected to
-/// answer 200; a case that is not (the retained-window guard's `410`) reads the status
-/// line directly through [`send_stream_request`]/[`open_stream_status_line`] instead.
-fn open_stream_with_query_and_headers(
-    addr: std::net::SocketAddr,
-    query: &str,
-    extra_headers: &[(&str, &str)],
-) -> BufReader<TcpStream> {
-    let (status, mut reader) = send_stream_request(addr, query, extra_headers);
-    assert!(
-        status.starts_with("HTTP/1.1 200"),
-        "the stream must answer 200: {status}"
-    );
-    let mut content_type = None;
-    loop {
-        let mut line = String::new();
-        reader.read_line(&mut line).expect("read a header line");
-        let line = line.trim_end_matches(['\r', '\n']);
-        if line.is_empty() {
-            break;
-        }
-        if let Some((k, v)) = line.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("content-type") {
-                content_type = Some(v.trim().to_string());
-            }
-        }
-    }
-    assert_eq!(
-        content_type.as_deref(),
-        Some("text/event-stream"),
-        "the stream's Content-Type must be text/event-stream"
-    );
-    reader
 }
 
 /// THE STREAM's type filter + delivery latency: a console event appended AFTER the

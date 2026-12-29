@@ -10,7 +10,7 @@ use crate::console_page::{dash_over, drive_page, json_at};
 
 use common::cli::{run_rigger_ok, seed_run_events, start_run, temp_store_project};
 use common::fixtures::{a_harm, a_question, claiming, on_piece, raising, waiting_on};
-use common::served::{page_blocks, served_console_body};
+use common::served::{open_stream, page_blocks, read_frame, served_console_body};
 use rigger::blocker::REJECT_RECURRENCE_DIAGNOSE_THRESHOLD;
 use rigger::console::{self, VIEWS};
 use rigger::contextgraph::TYPE_DECISION_MADE;
@@ -55,6 +55,16 @@ fn needs_you_of_status(root: &Path) -> Vec<String> {
         .collect()
 }
 
+/// What `rigger status` lists for `needs`, and what the page says in its list's place, null for a
+/// list that names something.
+fn as_status_and_page_say(needs: &[String]) -> (Vec<String>, Value) {
+    if needs.is_empty() {
+        let nothing = "Nothing needs a human right now. Walk away - you will be tapped.";
+        return (vec![nothing.to_string()], json!("Nothing needs you"));
+    }
+    (needs.to_vec(), Value::Null)
+}
+
 /// The dock after each record of what a snapshot sends, `[position, entries]`, the first after none:
 /// [`console::fold`] over the records of questions from before the run and then the run's.
 fn folds_of(snapshot: &Value) -> Value {
@@ -84,9 +94,14 @@ fn drive_over_the_project(root: &Path, drive: &str, claim: &str) {
     let state = tempfile::tempdir().unwrap();
     let (_dash, served) = dash_over(root, state.path());
     let snapshot = json_at(&served, "/api/console/snapshot");
+    drive_over_the_snapshot(&snapshot, &folds_of(&snapshot), drive, claim);
+}
+
+/// Run `drive` over [`NEEDS`] and [`CORE_OVER_FOLDS`], whose folds are `folds`, against the console
+/// page handed `snapshot`; `claim` is what it proves.
+fn drive_over_the_snapshot(snapshot: &Value, folds: &Value, drive: &str, claim: &str) {
     let drive = format!(
-        "{NEEDS} const FOLDS = {}; {CORE_OVER_FOLDS} Object.assign(SNAPSHOT, {snapshot}); {drive}",
-        folds_of(&snapshot),
+        "{NEEDS} const FOLDS = {folds}; {CORE_OVER_FOLDS} Object.assign(SNAPSHOT, {snapshot}); {drive}"
     );
     drive_page("", "UTC", true, &drive, claim);
 }
@@ -161,15 +176,7 @@ fn every_view_lists_what_rigger_status_lists_wherever_the_slider_is() {
         let project = temp_store_project();
         let root = project.path();
         seed(root);
-        let (listed, said) = match needs.is_empty() {
-            true => (
-                vec![
-                    "Nothing needs a human right now. Walk away - you will be tapped.".to_string(),
-                ],
-                json!("Nothing needs you"),
-            ),
-            false => (needs.clone(), Value::Null),
-        };
+        let (listed, said) = as_status_and_page_say(&needs);
         assert_eq!(needs_you_of_status(root), listed, "{case}: rigger status");
         let drive = format!(
             r#"
@@ -220,6 +227,87 @@ fn the_list_follows_what_is_recorded_while_the_slider_is_back() {
         record(resumed); needs([], "Nothing needs you", null, "the piece is resumed");
     "#;
     drive_over_the_project(root, drive, "the list follows the record, not the slider");
+}
+
+/// GIVEN the console opened on a run that needs nobody, its slider stepped back, WHEN a piece is
+/// given up on, then held by a question asked before the run, the run is held and released by the
+/// operator, and a new run starts, THEN after each record the built dash's own stream sends, the
+/// list is what `rigger status` lists at that moment.
+#[test]
+fn the_list_is_what_rigger_status_lists_after_each_record_the_dash_streams() {
+    let project = temp_store_project();
+    let root = project.path();
+    let asked = raising("q-1", "wait?", &a_question()).to_string();
+    seed_run_events(root, &[(TYPE_DECISION_MADE, &asked)]);
+    start_run(root, "r1", "specs/x.md");
+    seed_run_events(root, &[(TYPE_UNIT_STARTED, r#"{"id":"u-waits"}"#)]);
+
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let snapshot = json_at(&served, "/api/console/snapshot");
+    let since = snapshot["head"].as_u64().unwrap();
+    let mut stream = open_stream(served.parse().unwrap(), since);
+
+    let waits = format!("u-waits: {}", waiting_on("q-1"));
+    let held = "run: held - operator - a deploy".to_string();
+    // (what is recorded, how, what needs a person then)
+    type Step = (&'static str, fn(&Path), Vec<String>);
+    let steps: [Step; 5] = [
+        (
+            "a piece is given up on",
+            |root| seed_run_events(root, &[(TYPE_UNIT_ESCALATED, r#"{"id":"u-waits"}"#)]),
+            vec!["u-waits: escalated after exhausting remediation".to_string()],
+        ),
+        (
+            "a question from before the run holds it",
+            |root| {
+                let claim = claiming("c-1", "q-1", on_piece(a_harm(), "u-waits")).to_string();
+                seed_run_events(root, &[(TYPE_DECISION_MADE, &claim)]);
+            },
+            vec![waits.clone()],
+        ),
+        (
+            "the operator holds the run",
+            |root| drop(run_rigger_ok(root, &["hold", "--reason", "a deploy"])),
+            vec![held, waits.clone()],
+        ),
+        (
+            "the operator releases it",
+            |root| drop(run_rigger_ok(root, &["release"])),
+            vec![waits],
+        ),
+        (
+            "a new run starts",
+            |root| start_run(root, "r2", "specs/y.md"),
+            vec![],
+        ),
+    ];
+
+    let mut recorded = snapshot.clone();
+    let mut drive = String::from("await settle(); slide(SNAPSHOT.events[0].position);\n");
+    for (step, record, needs) in steps {
+        record(root);
+        let (listed, said) = as_status_and_page_say(&needs);
+        assert_eq!(needs_you_of_status(root), listed, "{step}: rigger status");
+        let event: Value = loop {
+            let frame = read_frame(&mut stream).expect("the dash streams the record");
+            if frame.event == "event" {
+                break serde_json::from_str(&frame.data).unwrap();
+            }
+        };
+        drive += &format!(
+            "record({event}); needs({}, {said}, null, {});\n",
+            json!(needs),
+            json!(step),
+        );
+        recorded["events"].as_array_mut().unwrap().push(event);
+    }
+    drive_over_the_snapshot(
+        &snapshot,
+        &folds_of(&recorded),
+        &drive,
+        "the list is rigger status's after each record the dash streams",
+    );
 }
 
 /// WHAT CANNOT BE TOLD IS NEVER "NOTHING NEEDS YOU": while the page loads; when its core or its
