@@ -100,7 +100,8 @@ fn a_read_that_fails_says_why_and_a_late_answer_is_dropped() {
 
 /// TODAY, WHATEVER THE SLIDER SHOWS: stepped back, the line stands as read and the view says that
 /// it is today's; live again, it says nothing of it. The slider asks for nothing, and a view that
-/// is not shown asks for nothing.
+/// is not shown asks for nothing, but says it as soon as it is opened at a moment stepped back to
+/// while it was hidden.
 #[test]
 fn the_line_shows_today_while_the_slider_is_back_and_says_so() {
     let drive = format!(
@@ -116,6 +117,11 @@ fn the_line_shows_today_while_the_slider_is_back_and_says_so() {
           "stepped back");
         slide(5); await settle(); cursor("LIVE . event 5/5", "live again");
         same([today(), line(), askedSystem.length], [null, stood, count], "live again");
+        const SAID = "The code is described as it stands today, not as at the moment the slider shows.";
+        for (const [to, want, what] of [[1, SAID, "opened stepped back"], [5, null, "opened live again"]]) {{
+          tab("agents"); slide(to); await settle(); await ask(true, answered({{ rust: 1 }}));
+          same([today(), line()], [want, stood], what);
+        }}
         "##
     );
     let claim = "the line shows today whatever the slider shows";
@@ -247,4 +253,35 @@ fn the_built_dash_answers_the_files_by_language_and_what_its_read_says() {
     );
     let claim = "the page reads the built dash's answer";
     drive_page("#/map", "UTC", true, &drive, claim);
+}
+
+/// The built dash counts a file of a language the project's workflow declares an extractor for
+/// under the declared name, beside a bundled one.
+#[cfg(feature = "symbols")]
+#[test]
+fn the_built_dash_counts_a_declared_language_under_its_declared_name() {
+    use common::cli::{rebuilt_graph, temp_project, write_scaffold};
+    use common::fixtures::{answer_defining, workflow_declaring_extractors, StubExtractor};
+
+    let project = temp_project();
+    let root = &project.path().canonicalize().unwrap();
+    let kept = tempfile::tempdir().unwrap();
+    let stub = StubExtractor::new(kept.path());
+    stub.answers("src/z.zig", &answer_defining("src/z.zig", "z"));
+    write_scaffold(
+        root,
+        &[],
+        &workflow_declaring_extractors(&stub.declaring("zig", "[zig]")),
+    );
+    rebuilt_graph(
+        root,
+        &[("src/a.rs", "pub fn a() {}\n"), ("src/z.zig", "z\n")],
+    );
+
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    assert_eq!(
+        json_at(&served, SYSTEM)["languages"],
+        json!({"rust": 1, "zig": 1})
+    );
 }
