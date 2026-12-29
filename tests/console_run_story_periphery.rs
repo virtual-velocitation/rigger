@@ -1,17 +1,21 @@
 //! Periphery tests for spec 301: an open run shows its story. The built binary's dash is asked for
 //! the story of a run by its id over a real project, before and after `rigger reset --runs` moved
 //! the earlier runs' checks, holds and plans to the episode archive, with that archive gone or
-//! unreadable, and for an id no run has; and the served page's own script is run under node, over
-//! the stand-in browser of `console_page`, opened from a run's address alone, for the words a
-//! person reads of each step, what is said beside them, and when the page asks.
+//! unreadable, and for an id no run has, and of a run it drove itself; and the served page's own
+//! script is run under node, over the stand-in browser of `console_page`, opened from a run's
+//! address alone, for the words a person reads of each step, what is said beside them, and when the
+//! page asks.
 
 use crate::common;
 use crate::console_page::{dash_over, drive_page, json_at};
 
-use common::cli::{rigger_file, run_rigger_envs, seed_run_events, temp_project};
+use common::cli::{
+    current_run_id_of, rigger_file, run_on_arms, run_rigger_envs, run_rigger_ok, seed_run_events,
+    temp_project, write_scaffold, ISOLATED_WORKER,
+};
 use common::fixtures::{
-    a_question, at, ev, ev_value, raising, run_started, unreadable_archive, NOT_A_DATABASE,
-    NOT_A_DATABASE_BYTES,
+    a_question, at, commit_definitions, ev, ev_value, raising, run_started,
+    temp_git_project_with_commit, unreadable_archive, NOT_A_DATABASE, NOT_A_DATABASE_BYTES,
 };
 use common::served::{body_of, get_raw_reading_run, http_probe, split_response};
 use rigger::eventstore::{Event, META_REPLAY_KEY};
@@ -121,6 +125,82 @@ fn the_built_dash_tells_a_runs_story_from_the_log_and_its_archive() {
     let reason = unreadable_archive(archive.canonicalize().unwrap().display(), NOT_A_DATABASE);
     let unreadable = json!({"state": "unreadable", "reason": reason});
     told(unreadable, &without, false, "unreadable");
+}
+
+/// One piece whose check `lines` fails until its work holds two lines, whose review `judge` rules,
+/// with two attempts, and whose check `late` fails once no piece is left to work on.
+const TWICE_FAILING_WORKFLOW: &str = r#"defaults:
+  grounder: nop
+  max_retries: 2
+gates:
+  lines: { run: 'test "$(wc -l < work.rs)" -ge 2', kind: core }
+  late: { run: "false", kind: deferred }
+stages:
+  solo:
+    agent: worker
+    gates: [lines, late]
+    on_pass: merge
+    review:
+      adjudicator: judge
+"#;
+
+/// THE STORY READS WHAT A RUN ITSELF RECORDS: GIVEN a run the built binary drove over a git
+/// project, its piece failing a check and then its review, and its own last check failing, WHEN an
+/// operator resumes the piece, holds the run with a reason and with none, releases it, and drives
+/// it on until the piece lands, THEN the built dash tells each of those steps once, in order, and
+/// none of the progress between them.
+#[test]
+fn the_story_of_a_run_rigger_drove_tells_each_step_it_recorded() {
+    let project = temp_git_project_with_commit();
+    let root = project.path();
+    let judge = "---\nid: judge\nmodel: sonnet\ntools: [Read]\n---\nAdjudicate it.\n";
+    let agents = [("worker", ISOLATED_WORKER), ("judge", judge)];
+    write_scaffold(root, &agents, TWICE_FAILING_WORKFLOW);
+    commit_definitions(root);
+    let since = now();
+    let drive = |verdict: &str| {
+        let arms = format!(
+            "  *\"Do the unit.\"*)\n    echo \"pub fn work() {{}}\" >> work.rs\n    ;;\n  \
+             *\"Adjudicate it.\"*)\n    echo '{verdict}'\n    ;;\n"
+        );
+        let scratch = common::default_scratch_root(root);
+        run_on_arms(root, &["run"], &scratch, &arms)
+    };
+    let (out, err, ok, _fake) = drive(
+        r#"{"verdict":"reject","required":[{"finding":"f","path":"work.rs","correctness":true}]}"#,
+    );
+    assert!(ok, "the run ends with its piece handed over: {out}\n{err}");
+    run_rigger_ok(root, &["resume-unit", "solo", "--attempts", "1"]);
+    run_rigger_ok(root, &["hold", "--reason", "lunch"]);
+    run_rigger_ok(root, &["hold", "--reason", ""]);
+    run_rigger_ok(root, &["release"]);
+    // What this drive exits with is the failed check's to say, and not the story's.
+    let (out, err, _, _fake) = drive(r#"{"verdict":"approve"}"#);
+
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let run = current_run_id_of(root).expect("the run has an id");
+    let failed = |attempt: u32, last: bool| json!({"kind": "failed", "piece": "solo", "attempt": attempt, "of": 2, "last": last, "answered": false});
+    let held = |reason: Value| json!({"kind": "held", "by": "operator", "reason": reason});
+    let story = json!({
+        "latest": true, "archive": {"state": "absent"}, "plan_recorded": true, "unread": 0,
+        "lines": [
+            {"kind": "planned", "pieces": ["solo"]},
+            {"kind": "started", "piece": "solo"},
+            {"kind": "check-failed", "check": "lines", "piece": "solo", "at_end": false},
+            failed(1, false),
+            {"kind": "rejected", "piece": "solo", "fault": false},
+            failed(2, true),
+            {"kind": "handed-over", "piece": "solo", "reason": null},
+            {"kind": "check-failed", "check": "late", "piece": null, "at_end": true},
+            {"kind": "resumed", "piece": "solo", "by": "operator", "attempts": 1},
+            held(json!("lunch")),
+            held(Value::Null),
+            {"kind": "released", "by": "operator"},
+            {"kind": "landed", "piece": "solo"},
+        ],
+    });
+    assert_eq!(story_at(&served, &run, since), story, "{out}\n{err}");
 }
 
 /// The story's route, answered for the run `r`, `run` being what its read answers: the status line
