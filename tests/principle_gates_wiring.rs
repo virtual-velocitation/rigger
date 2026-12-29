@@ -8,6 +8,8 @@
 //! but never listed on a stage, fails.
 
 use crate::common;
+#[cfg(unix)]
+use common::cli::ambient_tools_bin;
 use common::cli::{cargo_project, loaded_config, run_rigger};
 use common::fixtures::{
     container_labels_and_host_ports, with_kurrentdb_container, TEST_CONTAINER_LABEL,
@@ -19,11 +21,15 @@ use common::repo::{
     repo_root, run_gate_script, run_gate_script_exit, run_sh, sh_command, stub_path,
 };
 #[cfg(unix)]
-use common::shell_outcome;
+use common::{shell_exit, shell_outcome};
+#[cfg(unix)]
+use rigger::failure::{FailureClass, Signal, Taxonomy};
 use rigger::spawn::RUN_BRANCH_ENV;
 #[cfg(unix)]
 use std::collections::BTreeMap;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
+#[cfg(unix)]
+use std::ffi::OsString;
 use std::path::Path;
 #[cfg(unix)]
 use std::process::Command;
@@ -712,82 +718,166 @@ fn labelled_listing() -> String {
     .concat()
 }
 
-/// Sources the shipped container runtime snippet as a gate does, with XDG_RUNTIME_DIR naming
-/// the scratch directory the snippet runs in ([`source_container_snippet_with`]).
-// Unix only: the stand-in podman socket is a unix socket.
+/// The tools the container runtime snippet and its stand-in CLI run.
 #[cfg(unix)]
-fn source_container_snippet(
-    runtime: bool,
-    cli: bool,
-    max_age: Option<&str>,
-) -> (String, Vec<String>, BTreeMap<String, String>) {
-    source_container_snippet_with(|work| Some(work.into()), runtime, cli, max_age)
+const SNIPPET_TOOLS: &[&str] = &["cat", "date", "id", "mktemp", "rm", "sleep", "timeout"];
+
+/// The machine the container runtime snippet is sourced on, standing in a scratch directory: the
+/// snippet's PATH holds its own tools and `clis` alone, and the machine-wide `/run/user` and
+/// `/var/run/docker.sock` it names are that directory's, so no container runtime of the machine the
+/// tests run on is ever read.
+#[cfg(unix)]
+struct SnippetHost<'a> {
+    /// What XDG_RUNTIME_DIR is set to.
+    runtime_dir: RuntimeDirOf,
+    /// The files that stand for a runtime's sockets, relative to the scratch directory.
+    sockets: &'a [&'a str],
+    /// The container CLIs on PATH, each the stand-in `tests/fixtures/recording-podman.sh`, whose
+    /// labelled test containers are `fresh` (5 s old) and `old` (an hour old).
+    clis: &'a [&'a str],
+    /// The stand-in's fault, as its header spells one.
+    fault: &'a str,
+    /// What else the caller's environment sets: DOCKER_HOST, RIGGER_TEST_CONTAINER_MAX_AGE_S and
+    /// RIGGER_TEST_CONTAINER_RUNTIME_LIMIT_S are unset unless named here.
+    env: &'a [(&'a str, &'a str)],
+}
+
+/// The podman socket under the scratch directory XDG_RUNTIME_DIR names.
+#[cfg(unix)]
+const PODMAN_SOCKET: &str = "podman/podman.sock";
+
+/// The stand-in for the machine-wide docker socket, the first place testcontainers looks.
+#[cfg(unix)]
+const DOCKER_SOCKET: &str = "var/run/docker.sock";
+
+/// A machine whose podman answers on its socket and whose snippet reads the caller's defaults.
+#[cfg(unix)]
+const PODMAN_HOST: SnippetHost = SnippetHost {
+    runtime_dir: |work| Some(work.into()),
+    sockets: &[PODMAN_SOCKET],
+    clis: &["podman"],
+    fault: "",
+    env: &[],
+};
+
+/// What sourcing the container runtime snippet did.
+#[cfg(unix)]
+struct Sourced {
+    /// Whether it sourced cleanly, so the gate goes on to its tests.
+    clean: bool,
+    /// Its output, the scratch directory spelled `{work}`.
+    out: String,
+    /// One line per call of a container CLI, its argv.
+    calls: Vec<String>,
+    /// The CLI and the socket each call was sent to, the scratch directory spelled `{work}`.
+    sent: Vec<String>,
+    /// The environment it leaves exported to the tests the gate runs next (empty unless `clean`).
+    exported: BTreeMap<String, String>,
+    took: std::time::Duration,
 }
 
 /// What a row sets XDG_RUNTIME_DIR to, given the scratch directory the snippet runs in: `None`
 /// leaves it unset.
+#[cfg(unix)]
 type RuntimeDirOf = fn(&Path) -> Option<OsString>;
 
-/// Sources the shipped container runtime snippet as a gate does, from a scratch working
-/// directory holding a podman socket at `podman/podman.sock` when `runtime`, with
-/// XDG_RUNTIME_DIR set to what `runtime_dir` makes of that directory (unset for `None`), and,
-/// when `cli`, a stand-in `podman` on PATH whose labelled test containers are `fresh` (5 s old)
-/// and `old` (an hour old); without `cli` the PATH holds no container CLI at all. `max_age` sets
-/// RIGGER_TEST_CONTAINER_MAX_AGE_S. Neither DOCKER_HOST nor the test runner's cap
-/// RIGGER_TEST_AS_BYTES reaches the snippet. The snippet must source cleanly; returns its output,
-/// one line per `podman` call, and the environment it leaves exported to the tests the gate runs
-/// next.
-// Unix only: the stand-in podman socket is a unix socket.
+/// The shipped snippet with the machine-wide paths it names moved under `work`.
 #[cfg(unix)]
-fn source_container_snippet_with(
-    runtime_dir: RuntimeDirOf,
-    runtime: bool,
-    cli: bool,
-    max_age: Option<&str>,
-) -> (String, Vec<String>, BTreeMap<String, String>) {
-    let work = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(work.path().join("podman")).unwrap();
-    let _socket = runtime.then(|| {
-        std::os::unix::net::UnixListener::bind(work.path().join("podman/podman.sock")).unwrap()
-    });
-    let log = work.path().join("podman.log");
-    let exported = work.path().join("exported.env");
-    let mut cmd = Command::new("/bin/sh");
-    cmd.arg("-c")
-        .arg(". \"$0\" && /usr/bin/env -0 > \"$1\"")
-        .arg(repo_root().join(CONTAINER_SNIPPET))
-        .arg(&exported)
-        .env(
-            "PATH",
-            stub_path(work.path(), "podman", cli.then_some("recording-podman.sh")),
-        )
-        .current_dir(work.path())
-        .env("RECORDING_PODMAN_LOG", &log)
-        .env("RECORDING_PODMAN_CONTAINERS", "fresh:5 old:3600")
-        .env_remove("DOCKER_HOST")
-        .env_remove("RIGGER_TEST_AS_BYTES");
-    match max_age {
-        Some(age) => cmd.env("RIGGER_TEST_CONTAINER_MAX_AGE_S", age),
-        None => cmd.env_remove("RIGGER_TEST_CONTAINER_MAX_AGE_S"),
-    };
-    match runtime_dir(work.path()) {
-        Some(dir) => cmd.env("XDG_RUNTIME_DIR", dir),
-        None => cmd.env_remove("XDG_RUNTIME_DIR"),
-    };
-    let (sourced, out) = shell_outcome(&cmd.output().unwrap());
-    assert!(sourced, "the snippet must source cleanly: {out}");
-    let calls = std::fs::read_to_string(&log)
-        .unwrap_or_default()
-        .lines()
-        .map(str::to_string)
-        .collect();
-    let exported = std::fs::read_to_string(&exported)
+fn snippet_under(work: &Path) -> String {
+    let work = work.display();
+    std::fs::read_to_string(repo_root().join(CONTAINER_SNIPPET))
         .unwrap()
-        .split('\0')
-        .filter_map(|var| var.split_once('='))
-        .map(|(name, value)| (name.to_string(), value.to_string()))
-        .collect();
-    (out, calls, exported)
+        .replace("/run/user/", &format!("{work}/run/user/"))
+        .replace("/var/run/docker.sock", &format!("{work}/{DOCKER_SOCKET}"))
+}
+
+#[cfg(unix)]
+impl SnippetHost<'_> {
+    /// `/bin/sh` on this machine, standing in `work`, with `args` to run.
+    fn sh(&self, work: &Path, args: &[&OsStr]) -> Command {
+        let bin = ambient_tools_bin(&work.join("bin"), SNIPPET_TOOLS);
+        for cli in self.clis {
+            let stand_in = repo_root().join("tests/fixtures/recording-podman.sh");
+            std::os::unix::fs::symlink(stand_in, bin.join(cli)).unwrap();
+        }
+        for socket in self.sockets {
+            let at = work.join(socket);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            // The bound file outlives its listener, so the stand-in CLI alone says who answers.
+            drop(std::os::unix::net::UnixListener::bind(at).unwrap());
+        }
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(args)
+            .current_dir(work)
+            .env("PATH", &bin)
+            .env("HOME", work.join("home"))
+            .env("RECORDING_PODMAN_LOG", work.join("podman.log"))
+            .env("RECORDING_PODMAN_CONTAINERS", "fresh:5 old:3600")
+            .env("RECORDING_PODMAN_FAULT", self.fault);
+        for unset in [
+            "DOCKER_HOST",
+            "CONTAINER_HOST",
+            "XDG_RUNTIME_DIR",
+            "RIGGER_TEST_AS_BYTES",
+            "RIGGER_TEST_CONTAINER_MAX_AGE_S",
+            "RIGGER_TEST_CONTAINER_RUNTIME_LIMIT_S",
+        ] {
+            cmd.env_remove(unset);
+        }
+        cmd.envs(self.env.iter().copied());
+        if let Some(dir) = (self.runtime_dir)(work) {
+            cmd.env("XDG_RUNTIME_DIR", dir);
+        }
+        cmd
+    }
+
+    /// Sources the snippet on this machine as a gate does.
+    fn source(&self) -> Sourced {
+        let work = tempfile::tempdir().unwrap();
+        let work = work.path();
+        let snippet = work.join("container-env.sh");
+        std::fs::write(&snippet, snippet_under(work)).unwrap();
+        let exported = work.join("exported.env");
+        let mut sh = self.sh(
+            work,
+            &[
+                "-c".as_ref(),
+                ". \"$0\" && /usr/bin/env -0 > \"$1\"".as_ref(),
+                snippet.as_ref(),
+                exported.as_ref(),
+            ],
+        );
+        let started = std::time::Instant::now();
+        let (clean, out) = shell_outcome(&sh.output().unwrap());
+        let took = started.elapsed();
+        let read = |path: &Path| std::fs::read_to_string(path).unwrap_or_default();
+        let spelled = |text: String| text.replace(work.to_str().unwrap(), "{work}");
+        let lines = |text: String| text.lines().map(str::to_string).collect();
+        Sourced {
+            clean,
+            out: spelled(out),
+            calls: lines(read(&work.join("podman.log"))),
+            sent: lines(spelled(read(&work.join("podman.log.sent")))),
+            exported: read(&exported)
+                .split('\0')
+                .filter_map(|var| var.split_once('='))
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .collect(),
+            took,
+        }
+    }
+
+    /// [`Self::source`] where the snippet must source cleanly. Returns its output, one line per
+    /// CLI call, and the environment it leaves exported.
+    fn source_cleanly(&self) -> (String, Vec<String>, BTreeMap<String, String>) {
+        let sourced = self.source();
+        assert!(
+            sourced.clean,
+            "the snippet must source cleanly: {}",
+            sourced.out
+        );
+        (sourced.out, sourced.calls, sourced.exported)
+    }
 }
 
 /// Having found the podman socket, the snippet exports DOCKER_HOST at it and leaves the test
@@ -798,7 +888,7 @@ fn source_container_snippet_with(
 #[cfg(unix)]
 #[test]
 fn the_container_snippet_exports_the_found_socket_and_leaves_the_test_runner_cap_alone() {
-    let (out, _, exported) = source_container_snippet(true, true, None);
+    let (out, _, exported) = PODMAN_HOST.source_cleanly();
     let socket = format!("unix://{}/podman/podman.sock", exported["XDG_RUNTIME_DIR"]);
     assert_eq!(exported.get("DOCKER_HOST"), Some(&socket), "{out}");
     assert_eq!(exported.get("RIGGER_TEST_AS_BYTES"), None, "{out}");
@@ -814,33 +904,34 @@ fn the_container_snippet_exports_the_found_socket_and_leaves_the_test_runner_cap
 fn the_container_snippet_honours_only_an_absolute_runtime_dir() {
     let uid = Command::new("id").arg("-u").output().unwrap().stdout;
     let fallback = format!(
-        "/run/user/{}/podman/podman.sock",
+        "run/user/{}/podman/podman.sock",
         String::from_utf8_lossy(&uid).trim()
     );
-    let fallback_host = Path::new(&fallback)
-        .exists()
-        .then(|| format!("unix://{fallback}"));
-    let rows: [(&str, RuntimeDirOf, bool); 5] = [
-        ("absolute", |work| Some(work.into()), true),
-        ("unset", |_| None, false),
-        ("empty", |_| Some("".into()), false),
-        ("relative", |_| Some(".".into()), false),
-        ("dot-relative", |_| Some("./".into()), false),
+    let rows: [(&str, RuntimeDirOf, &str); 5] = [
+        ("absolute", |work| Some(work.into()), PODMAN_SOCKET),
+        ("unset", |_| None, &fallback),
+        ("empty", |_| Some("".into()), &fallback),
+        ("relative", |_| Some(".".into()), &fallback),
+        ("dot-relative", |_| Some("./".into()), &fallback),
     ];
-    for (row, runtime_dir, honoured) in rows {
-        let (out, _, exported) = source_container_snippet_with(runtime_dir, true, true, None);
-        let expected = if honoured {
-            Some(format!(
-                "unix://{}/podman/podman.sock",
-                exported["XDG_RUNTIME_DIR"]
-            ))
-        } else {
-            fallback_host.clone()
-        };
+    for (row, runtime_dir, found) in rows {
+        let sourced = SnippetHost {
+            runtime_dir,
+            sockets: &[PODMAN_SOCKET, &fallback],
+            ..PODMAN_HOST
+        }
+        .source();
+        assert!(sourced.clean, "{row}: {}", sourced.out);
         assert_eq!(
-            exported.get("DOCKER_HOST"),
-            expected.as_ref(),
-            "{row}: {out}"
+            sourced.sent[0],
+            format!("podman unix://{{work}}/{found}"),
+            "{row}: {}",
+            sourced.out
+        );
+        assert!(
+            sourced.exported["DOCKER_HOST"].ends_with(&format!("/{found}")),
+            "{row}: {:?}",
+            sourced.exported
         );
     }
 }
@@ -851,7 +942,7 @@ fn the_container_snippet_honours_only_an_absolute_runtime_dir() {
 #[cfg(unix)]
 #[test]
 fn the_container_snippet_removes_only_the_labelled_test_containers_past_their_age() {
-    let (out, calls, _) = source_container_snippet(true, true, None);
+    let (out, calls, _) = PODMAN_HOST.source_cleanly();
     assert_eq!(calls, [labelled_listing().as_str(), "rm -f old"], "{out}");
 }
 
@@ -860,7 +951,11 @@ fn the_container_snippet_removes_only_the_labelled_test_containers_past_their_ag
 #[cfg(unix)]
 #[test]
 fn the_container_snippet_removes_every_labelled_test_container_at_a_zero_max_age() {
-    let (out, calls, _) = source_container_snippet(true, true, Some("0"));
+    let (out, calls, _) = SnippetHost {
+        env: &[("RIGGER_TEST_CONTAINER_MAX_AGE_S", "0")],
+        ..PODMAN_HOST
+    }
+    .source_cleanly();
     assert_eq!(
         calls,
         [labelled_listing().as_str(), "rm -f fresh", "rm -f old"],
@@ -896,23 +991,288 @@ fn the_kurrentdb_fixture_labels_its_container_for_the_snippet() {
     });
 }
 
-/// With no runtime found the snippet lists and removes nothing.
-// Unix only: the stand-in podman socket is a unix socket.
+/// What podman 4.9.3 prints for a socket nothing listens behind.
 #[cfg(unix)]
-#[test]
-fn the_container_snippet_removes_nothing_when_it_finds_no_runtime() {
-    let (out, calls, _) = source_container_snippet(false, true, Some("0"));
-    assert!(calls.is_empty(), "{out}{calls:?}");
+const PODMAN_REFUSED: &str = "say Cannot connect to Podman. Please verify your connection to the \
+     Linux system using `podman system connection list`\nError: unable to connect to Podman \
+     socket: Get \"http://d/v4.9.3/libpod/_ping\": dial unix: connect: no such file or directory";
+
+/// What podman 4.9.3 prints for a docker service that answers on the socket: that it could not
+/// connect to podman, and the answer it got.
+#[cfg(unix)]
+const PODMAN_MET_DOCKER: &str = "say Cannot connect to Podman. Please verify your connection to \
+     the Linux system using `podman system connection list`\nError: unable to connect to Podman \
+     socket: ping response was 404";
+
+/// The snippet's one line for a runtime `cli` that did not answer, `why` saying how.
+#[cfg(unix)]
+fn unanswered(cli: &str, why: &str) -> String {
+    format!(
+        "container-env: {cli} did not answer (resource temporarily unavailable): {why}, so no \
+         test was started\n"
+    )
 }
 
-/// A runtime with neither a podman nor a docker CLI on PATH costs one line of output, never
-/// a failed gate.
-// Unix only: the stand-in podman socket is a unix socket.
+/// On `host` the snippet fails its gate within a minute with exactly the line `expected`, one the
+/// shipped taxonomy reads as an infrastructure cause, after the container CLI calls `calls`.
+#[cfg(unix)]
+fn the_gate_stops_unanswered(host: SnippetHost, calls: &[&str], expected: String) {
+    let sourced = host.source();
+    assert_eq!((sourced.clean, &sourced.out), (false, &expected));
+    assert_eq!(sourced.calls, calls);
+    assert!(
+        sourced.took < std::time::Duration::from_secs(60),
+        "took {:?}",
+        sourced.took
+    );
+    let taxonomy = Taxonomy::default();
+    let rule = taxonomy.classify(&Signal {
+        exit_status: Some(1),
+        ..Signal::from_output(sourced.out)
+    });
+    assert_eq!(rule.unwrap().class, FailureClass::Infra);
+}
+
+/// The limit a hanging row sets, so it does not wait out the default.
+#[cfg(unix)]
+const LIMIT_1: (&str, &str) = ("RIGGER_TEST_CONTAINER_RUNTIME_LIMIT_S", "1");
+
+// GIVEN a machine whose container runtime does not answer the snippet's calls, or that has one
+// installed and no socket a test could reach it by, WHEN a gate sources the snippet, THEN the gate
+// fails within a minute with one line naming the runtime, which reads as an infrastructure cause.
+// The first call that is not answered ends it.
+#[cfg(unix)]
+rigger::test_cases! {
+    the_gate_stops_when_the_listing_hangs_past_the_default_limit: the_gate_stops_unanswered(
+        SnippetHost { fault: "ps hang", ..PODMAN_HOST },
+        &[&labelled_listing()],
+        unanswered("podman", "`podman ps` took more than 20 s"),
+    );
+    the_gate_stops_when_a_hung_cli_and_its_child_ignore_being_ended: the_gate_stops_unanswered(
+        SnippetHost { fault: "ps ignore", env: &[LIMIT_1], ..PODMAN_HOST },
+        &[&labelled_listing()],
+        unanswered("podman", "`podman ps` took more than 1 s"),
+    );
+    the_gate_stops_at_the_first_removal_that_hangs: the_gate_stops_unanswered(
+        SnippetHost {
+            fault: "rm hang",
+            env: &[LIMIT_1, ("RIGGER_TEST_CONTAINER_MAX_AGE_S", "0")],
+            ..PODMAN_HOST
+        },
+        &[&labelled_listing(), "rm -f fresh"],
+        unanswered("podman", "`podman rm` took more than 1 s"),
+    );
+    the_gate_stops_when_a_removal_cannot_connect: the_gate_stops_unanswered(
+        SnippetHost { fault: &format!("rm {PODMAN_REFUSED}"), ..PODMAN_HOST },
+        &[&labelled_listing(), "rm -f old"],
+        unanswered(
+            "podman",
+            "`podman rm` could not connect to unix://{work}/podman/podman.sock",
+        ),
+    );
+    the_gate_stops_when_podmans_socket_file_has_no_service: the_gate_stops_unanswered(
+        SnippetHost { fault: &format!("ps {PODMAN_REFUSED}"), ..PODMAN_HOST },
+        &[&labelled_listing()],
+        unanswered(
+            "podman",
+            "`podman ps` could not connect to unix://{work}/podman/podman.sock",
+        ),
+    );
+    the_gate_stops_when_podman_is_installed_and_has_no_socket: the_gate_stops_unanswered(
+        SnippetHost { sockets: &[], ..PODMAN_HOST },
+        &[],
+        unanswered(
+            "podman",
+            "it is installed and there is no socket at {work}/podman/podman.sock, nor where \
+             testcontainers looks for docker's",
+        ),
+    );
+    the_gate_stops_when_docker_is_installed_and_has_no_socket: the_gate_stops_unanswered(
+        SnippetHost { sockets: &[], clis: &["docker"], ..PODMAN_HOST },
+        &[],
+        unanswered(
+            "docker",
+            "it is installed and there is no socket at {work}/podman/podman.sock, nor where \
+             testcontainers looks for docker's",
+        ),
+    );
+    the_gate_stops_when_dockers_socket_file_has_no_service: the_gate_stops_unanswered(
+        SnippetHost {
+            sockets: &[DOCKER_SOCKET],
+            clis: &["docker", "podman"],
+            fault: "ps say Cannot connect to the Docker daemon at unix:///var/run/docker.sock. \
+                    Is the docker daemon running?",
+            ..PODMAN_HOST
+        },
+        &[&labelled_listing()],
+        unanswered(
+            "docker",
+            "`docker ps` could not connect to unix://{work}/var/run/docker.sock",
+        ),
+    );
+    the_gate_stops_when_podman_finds_no_service_behind_a_leftover_docker_socket:
+        the_gate_stops_unanswered(
+            SnippetHost {
+                sockets: &["home/.docker/desktop/docker.sock"],
+                fault: &format!("ps {PODMAN_REFUSED}"),
+                ..PODMAN_HOST
+            },
+            &[&labelled_listing()],
+            unanswered(
+                "podman",
+                "`podman ps` could not connect to unix://{work}/home/.docker/desktop/docker.sock",
+            ),
+        );
+}
+
+/// On `host` the snippet sources cleanly with exactly the output `out`, after the container CLI
+/// calls `calls`, and exports a DOCKER_HOST ending in `docker_host` (none for `None`).
+#[cfg(unix)]
+fn the_gate_goes_on(host: SnippetHost, calls: &[&str], out: &str, docker_host: Option<&str>) {
+    let sourced = host.source();
+    assert_eq!((sourced.clean, sourced.out.as_str()), (true, out));
+    assert_eq!(sourced.calls, calls);
+    let exported = sourced.exported.get("DOCKER_HOST");
+    assert_eq!(exported.is_some(), docker_host.is_some(), "{exported:?}");
+    if let (Some(exported), Some(docker_host)) = (exported, docker_host) {
+        assert!(exported.ends_with(docker_host), "{exported}");
+    }
+}
+
+// GIVEN a machine with no container runtime installed, one whose runtime answers, slowly or with a
+// failure, one whose tests reach docker by themselves, or a caller that set DOCKER_HOST, WHEN a
+// gate sources the snippet, THEN it goes on to its tests. A docker service is only asked: nothing
+// is removed there and DOCKER_HOST stays unset.
+#[cfg(unix)]
+rigger::test_cases! {
+    the_gate_goes_on_silently_with_no_runtime_installed:
+        the_gate_goes_on(SnippetHost { sockets: &[], clis: &[], ..PODMAN_HOST }, &[], "", None);
+    the_gate_goes_on_silently_with_a_docker_socket_and_no_cli: the_gate_goes_on(
+        SnippetHost { sockets: &[DOCKER_SOCKET], clis: &[], ..PODMAN_HOST },
+        &[],
+        "",
+        None,
+    );
+    /// A runtime with neither a podman nor a docker CLI on PATH costs one line of output.
+    the_gate_goes_on_past_a_podman_socket_with_no_cli: the_gate_goes_on(
+        SnippetHost { clis: &[], ..PODMAN_HOST },
+        &[],
+        "container-env: no podman or docker CLI on PATH, so no leftover test container is \
+         removed\n",
+        Some("/podman/podman.sock"),
+    );
+    the_gate_goes_on_when_the_listing_is_slow_within_the_limit: the_gate_goes_on(
+        SnippetHost { fault: "ps slow", ..PODMAN_HOST },
+        &[&labelled_listing(), "rm -f old"],
+        "container-env: removed leftover test container old (3600 s old)\n",
+        Some("/podman/podman.sock"),
+    );
+    the_gate_goes_on_when_the_listing_fails_for_another_reason: the_gate_goes_on(
+        SnippetHost { fault: "ps say Error: invalid filter", ..PODMAN_HOST },
+        &[&labelled_listing()],
+        "Error: invalid filter\n",
+        Some("/podman/podman.sock"),
+    );
+    the_gate_goes_on_when_each_removal_fails_for_another_reason: the_gate_goes_on(
+        SnippetHost {
+            fault: "rm say Error: no such container",
+            env: &[("RIGGER_TEST_CONTAINER_MAX_AGE_S", "0")],
+            ..PODMAN_HOST
+        },
+        &[&labelled_listing(), "rm -f fresh", "rm -f old"],
+        "",
+        Some("/podman/podman.sock"),
+    );
+    the_gate_goes_on_when_docker_answers_and_podman_has_no_socket: the_gate_goes_on(
+        SnippetHost {
+            sockets: &[DOCKER_SOCKET],
+            clis: &["docker", "podman"],
+            ..PODMAN_HOST
+        },
+        &[&labelled_listing()],
+        "",
+        None,
+    );
+    the_gate_goes_on_when_podman_meets_a_docker_service_that_answers: the_gate_goes_on(
+        SnippetHost {
+            sockets: &[DOCKER_SOCKET],
+            fault: &format!("ps {PODMAN_MET_DOCKER}"),
+            ..PODMAN_HOST
+        },
+        &[&labelled_listing()],
+        &format!("{}\n", PODMAN_MET_DOCKER.strip_prefix("say ").unwrap()),
+        None,
+    );
+    the_gate_asks_nothing_when_the_caller_set_docker_host: the_gate_goes_on(
+        SnippetHost {
+            fault: "ps hang",
+            env: &[("DOCKER_HOST", "tcp://callers:2375")],
+            ..PODMAN_HOST
+        },
+        &[],
+        "",
+        Some("tcp://callers:2375"),
+    );
+}
+
+/// With no podman socket the snippet asks the docker socket testcontainers would use: the first
+/// that exists of the four it looks for, in its order.
 #[cfg(unix)]
 #[test]
-fn the_container_snippet_goes_on_without_a_container_cli() {
-    let (out, _, _) = source_container_snippet(true, false, Some("0"));
-    assert_eq!(out.lines().count(), 1, "{out}");
+fn the_container_snippet_asks_the_docker_socket_testcontainers_would_use() {
+    let looked_for = [
+        DOCKER_SOCKET,
+        ".docker/run/docker.sock",
+        "home/.docker/run/docker.sock",
+        "home/.docker/desktop/docker.sock",
+    ];
+    for (nth, first) in looked_for.iter().enumerate() {
+        let sourced = SnippetHost {
+            sockets: &looked_for[nth..],
+            clis: &["docker"],
+            ..PODMAN_HOST
+        }
+        .source();
+        assert_eq!(
+            (sourced.clean, sourced.sent),
+            (true, vec![format!("docker unix://{{work}}/{first}")]),
+            "{}",
+            sourced.out
+        );
+    }
+}
+
+/// The test gate whose container runtime does not answer ends red with the snippet's one line, and
+/// `cargo` never starts.
+#[cfg(unix)]
+#[test]
+fn the_test_gate_starts_no_test_when_the_container_runtime_does_not_answer() {
+    let work = tempfile::tempdir().unwrap();
+    let work = work.path();
+    let tree = tree_with_snippet(work, &snippet_under(work));
+    let dump = work.join("cargo.dump");
+    let script = repo_root().join(".rigger/gates/test.sh");
+    let host = SnippetHost {
+        fault: "ps hang",
+        env: &[LIMIT_1],
+        ..PODMAN_HOST
+    };
+    let mut gate = host.sh(work, &[script.as_ref()]);
+    std::os::unix::fs::symlink(
+        repo_root().join("tests/fixtures/recording-cargo.sh"),
+        work.join("bin/cargo"),
+    )
+    .unwrap();
+    gate.current_dir(tree)
+        .env("RECORDING_CARGO_DUMP_FILE", &dump);
+    assert_eq!(
+        shell_exit(&gate.output().unwrap()),
+        (
+            Some(1),
+            unanswered("podman", "`podman ps` took more than 1 s")
+        )
+    );
+    assert!(!dump.exists(), "cargo must not run");
 }
 
 /// `.rigger/gates/test.sh` run in the worktree `tree` - the gate's working directory - with a
