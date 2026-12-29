@@ -88,6 +88,7 @@ mod console_owed_list_periphery;
 mod console_palette_periphery;
 mod console_position_model_periphery;
 mod console_run_opens_periphery;
+mod console_run_story_periphery;
 mod console_runs_list_periphery;
 mod console_shell_periphery;
 mod console_status_periphery;

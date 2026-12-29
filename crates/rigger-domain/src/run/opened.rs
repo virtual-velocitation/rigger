@@ -9,6 +9,8 @@ use crate::retention::PERCEPTION_TYPES;
 use super::list::Archive;
 use super::{RunStarted, META_RUN_ID, TYPE_RUN_STARTED};
 
+pub mod story;
+
 /// The most events one page of a run's read holds.
 const PAGE: usize = 1024;
 

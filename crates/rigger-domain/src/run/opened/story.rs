@@ -1,0 +1,574 @@
+//! THE STORY OF AN OPEN RUN (spec 301): what happened in it, in log order, one [`Line`] for each
+//! record that tells a step of it, with the time it happened. What a run records besides, its
+//! routine progress, its decisions and each finding, is no line of it.
+
+use std::time::SystemTime;
+
+use serde::Serialize;
+
+use crate::contextgraph::TYPE_GATE_VERDICT;
+use crate::eventstore::Event;
+use crate::ledger::{
+    TYPE_DAG_RECORDED, TYPE_DEFERRED_GATE_FAILED, TYPE_MANUAL_REVIEW, TYPE_UNIT_ESCALATED,
+    TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_RESUMED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
+};
+use crate::run::{TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED};
+use crate::spawn::TYPE_SPAWN_RESULT;
+
+/// The run-stream types the story is told from, and so the only ones a new event of can change it:
+/// of a start it takes only which run is the latest.
+pub const STORY_TYPES: [&str; 14] = [
+    TYPE_RUN_STARTED,
+    TYPE_DAG_RECORDED,
+    TYPE_UNIT_STARTED,
+    TYPE_UNIT_INTEGRATED,
+    TYPE_UNIT_FAILED,
+    TYPE_UNIT_ESCALATED,
+    TYPE_UNIT_RESUMED,
+    TYPE_UNIT_STATUS,
+    TYPE_MANUAL_REVIEW,
+    TYPE_GATE_VERDICT,
+    TYPE_DEFERRED_GATE_FAILED,
+    TYPE_SPAWN_RESULT,
+    TYPE_RUN_HELD,
+    TYPE_RUN_RELEASED,
+];
+
+/// What a run's records tell of what happened in it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Story {
+    /// In log order.
+    pub lines: Vec<Line>,
+    /// Whether the run has a record of its plan, one that does not decode included.
+    pub plan_recorded: bool,
+    /// How many of its records of [`STORY_TYPES`] do not decode, which no line tells.
+    pub unread: usize,
+}
+
+/// One step of a [`Story`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    pub at: SystemTime,
+    pub told: Told,
+}
+
+/// What one line tells.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum Told {
+    /// The run's first plan, by its pieces.
+    Planned {
+        pieces: Vec<String>,
+    },
+    /// A later plan of other pieces, by those it added and those it dropped.
+    Replanned {
+        added: Vec<String>,
+        dropped: Vec<String>,
+    },
+    Started {
+        piece: String,
+    },
+    Landed {
+        piece: String,
+    },
+    /// An attempt failed: the `attempt`th counted against the piece, `None` for one not counted, of
+    /// the most it has, `None` where that is not recorded; whether it was the `last`; and whether it
+    /// was the one an answer gave it, which is never counted.
+    Failed {
+        piece: String,
+        attempt: Option<u32>,
+        of: Option<u32>,
+        last: bool,
+        answered: bool,
+    },
+    /// Rigger is done with the piece until a person acts, for the reason it recorded, if any.
+    HandedOver {
+        piece: String,
+        reason: Option<String>,
+    },
+    /// The piece stopped for its questions, `left` those no answer stood for yet.
+    Waits {
+        piece: String,
+        left: Vec<String>,
+    },
+    /// The piece is paused until a person reviews it, as its workflow asks.
+    AwaitsReview {
+        piece: String,
+    },
+    /// `by` gave the piece `attempts` more.
+    Resumed {
+        piece: String,
+        by: String,
+        attempts: u32,
+    },
+    /// The piece went on once its questions were answered.
+    WentOn {
+        piece: String,
+    },
+    /// A check failed: on a piece, `None` where its record names none, or at the run's end.
+    CheckFailed {
+        check: String,
+        piece: Option<String>,
+        at_end: bool,
+    },
+    /// The ruling of a piece's review rejected it, blaming a fault outside its work or not.
+    Rejected {
+        piece: String,
+        fault: bool,
+    },
+    /// The run was held, `reason` `None` where none was given.
+    Held {
+        by: String,
+        reason: Option<String>,
+    },
+    Released {
+        by: String,
+    },
+}
+
+/// The story `events` tell, one run's in log order from its start.
+pub fn story_of(_events: &[Event]) -> Story {
+    Story::default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::eventstore::META_REPLAY_KEY;
+    use crate::ledger::STATUS_ANSWERED;
+    use crate::spawn::{SpawnEvent, SpawnResult, META_SPAWN};
+    use crate::test_support::{a_question, at, ev, ev_at, raising, run_started};
+    use serde_json::{json, Value};
+
+    /// A case's name, a run's records, and the lines they tell, each with the second it is dated at.
+    type Case = (&'static str, Vec<Event>, Vec<(u64, Told)>);
+
+    /// `events` past a start of the run `r`, all dated at 0, 1, 2, ... seconds.
+    fn a_run(events: Vec<Event>) -> Vec<Event> {
+        let mut run = vec![run_started("r", &[])];
+        run.extend(events);
+        for (second, e) in (0..).zip(&mut run) {
+            e.valid_from = at(second);
+        }
+        run
+    }
+
+    /// The lines `told` make, each at the second it is dated.
+    fn lines(told: Vec<(u64, Told)>) -> Vec<Line> {
+        let line = |(second, told)| Line {
+            at: at(second),
+            told,
+        };
+        told.into_iter().map(line).collect()
+    }
+
+    fn record(type_: &str, body: Value) -> Event {
+        ev_at(0, type_, body)
+    }
+
+    /// A record of `type_` naming the piece `u`.
+    fn of_u(type_: &str) -> Event {
+        record(type_, json!({"id": "u"}))
+    }
+
+    fn plan(units: &[&str]) -> Event {
+        record(TYPE_DAG_RECORDED, json!({ "units": units }))
+    }
+
+    /// The attempt numbered `attempt` of `u` failed, `attempts` counted against it, of `max`.
+    fn failed(attempt: u32, attempts: u32, max: u32) -> Event {
+        let body = json!({"id": "u", "attempt": attempt, "attempts": attempts, "max_retries": max});
+        record(TYPE_UNIT_FAILED, body)
+    }
+
+    /// The verdict of `check` recorded under `key`.
+    fn verdict(key: &str, check: &str, pass: bool) -> Event {
+        let body = json!({"gate": check, "pass": pass});
+        record(TYPE_GATE_VERDICT, body).with_meta(META_REPLAY_KEY, key)
+    }
+
+    /// The result `output` of the spawn `id`.
+    fn result(id: &str, output: &str) -> Event {
+        SpawnResult::ok(id, output).to_event().unwrap()
+    }
+
+    fn held(by: &str, cause: &str, detail: &str, action: &str) -> Event {
+        let body = json!({"by": by, "cause": cause, "detail": detail, "action": action});
+        record(TYPE_RUN_HELD, body)
+    }
+
+    fn decision(id: &str, key: &str, value: Value) -> Event {
+        record(
+            "DecisionMade",
+            json!({"id": id, "summary": "s", key: value}),
+        )
+    }
+
+    /// The claim `id` of the spawn `spawn` that the question `question` holds its piece.
+    fn claim(id: &str, question: &str, spawn: &str) -> Event {
+        let claim = json!({"question": question, "ground": "harm", "harm": "lost data"});
+        decision(id, "claim", claim).with_meta(META_SPAWN, spawn)
+    }
+
+    /// The question `id`, asked at the terminal.
+    fn question(id: &str) -> Event {
+        record("DecisionMade", raising(id, "wait?", &a_question()))
+    }
+
+    /// An answer to the question `question`, given at the terminal.
+    fn answer(question: &str) -> Event {
+        decision(
+            "a",
+            "answer",
+            json!({"question": question, "says": "go on"}),
+        )
+    }
+
+    fn names(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|id| id.to_string()).collect()
+    }
+
+    fn u() -> String {
+        "u".to_string()
+    }
+
+    fn u_failed(attempt: Option<u32>, of: Option<u32>, last: bool, answered: bool) -> Told {
+        Told::Failed {
+            piece: u(),
+            attempt,
+            of,
+            last,
+            answered,
+        }
+    }
+
+    fn handed_over(reason: Option<&str>) -> Told {
+        Told::HandedOver {
+            piece: u(),
+            reason: reason.map(str::to_string),
+        }
+    }
+
+    fn check_failed(check: &str, piece: Option<&str>, at_end: bool) -> Told {
+        Told::CheckFailed {
+            check: check.to_string(),
+            piece: piece.map(str::to_string),
+            at_end,
+        }
+    }
+
+    fn was_held(by: &str, reason: Option<&str>) -> Told {
+        Told::Held {
+            by: by.to_string(),
+            reason: reason.map(str::to_string),
+        }
+    }
+
+    const REJECT: &str = r#"{"verdict":"reject"}"#;
+    const BUILDER: &str = "u/implementer#0";
+    const JUDGE: &str = "u/adjudicator#0";
+
+    /// WHAT EACH RECORD TELLS, in the order of the log and at the time of the record that tells it,
+    /// and which records tell nothing.
+    #[test]
+    fn each_step_of_a_run_is_one_line_in_order_with_its_time() {
+        let planned = |pieces: &[&str]| Told::Planned {
+            pieces: names(pieces),
+        };
+        let replanned = |added: &[&str], dropped: &[&str]| Told::Replanned {
+            added: names(added),
+            dropped: names(dropped),
+        };
+        let rejected = |fault| Told::Rejected { piece: u(), fault };
+        // (the case, the records past the run's start, dated 1, 2, ..., the lines they tell)
+        let cases: Vec<Case> = vec![
+            ("nothing past the start", vec![], vec![]),
+            (
+                "a piece from its plan to its landing, routine progress left out",
+                vec![
+                    record("DecisionMade", json!({"id": "d", "summary": "s"})),
+                    plan(&["u", "v"]),
+                    record("SpawnRequested", json!({ "id": BUILDER })),
+                    of_u(TYPE_UNIT_STARTED),
+                    record(TYPE_UNIT_STATUS, json!({"id": "u", "status": "green"})),
+                    result(BUILDER, REJECT),
+                    verdict("u/gate:test#0", "test", true),
+                    record("ReviewFinding", json!({"id": "f", "summary": "s"})),
+                    result("u/lens:sdet#0", REJECT),
+                    result(JUDGE, r#"{"verdict":"Approve"}"#),
+                    of_u(TYPE_UNIT_INTEGRATED),
+                ],
+                vec![
+                    (2, planned(&["u", "v"])),
+                    (4, Told::Started { piece: u() }),
+                    (11, Told::Landed { piece: u() }),
+                ],
+            ),
+            (
+                "a later plan tells the pieces it added and dropped, and nothing with none",
+                vec![
+                    plan(&["a", "b"]),
+                    record(
+                        TYPE_DAG_RECORDED,
+                        json!({"units": ["b", "a"], "needs": {"b": ["a"]}, "deferred": ["scan"]}),
+                    ),
+                    plan(&["a", "b", "c"]),
+                    plan(&["c", "d"]),
+                    plan(&["c"]),
+                ],
+                vec![
+                    (1, planned(&["a", "b"])),
+                    (3, replanned(&["c"], &[])),
+                    (4, replanned(&["d"], &["a", "b"])),
+                    (5, replanned(&[], &["d"])),
+                ],
+            ),
+            (
+                "a plan of no piece is a plan",
+                vec![plan(&[]), plan(&["a"])],
+                vec![(1, planned(&[])), (2, replanned(&["a"], &[]))],
+            ),
+            (
+                "each failed attempt, the last of them, and the person it is handed to",
+                vec![failed(0, 1, 2), failed(1, 2, 2), of_u(TYPE_UNIT_ESCALATED)],
+                vec![
+                    (1, u_failed(Some(1), Some(2), false, false)),
+                    (2, u_failed(Some(2), Some(2), true, false)),
+                    (3, handed_over(None)),
+                ],
+            ),
+            (
+                "a failure that records neither its number nor its bound",
+                vec![
+                    of_u(TYPE_UNIT_FAILED),
+                    record(TYPE_UNIT_FAILED, json!({"id": "u", "attempts": 1})),
+                ],
+                vec![
+                    (1, u_failed(None, None, false, false)),
+                    (2, u_failed(Some(1), None, false, false)),
+                ],
+            ),
+            (
+                "a piece resumed by a person, and failing the first attempt that gave it",
+                vec![
+                    failed(0, 1, 1),
+                    record(
+                        TYPE_UNIT_RESUMED,
+                        json!({"unit": "u", "attempts_granted": 2, "by": "operator"}),
+                    ),
+                    failed(1, 2, 3),
+                ],
+                vec![
+                    (1, u_failed(Some(1), Some(1), true, false)),
+                    (
+                        2,
+                        Told::Resumed {
+                            piece: u(),
+                            by: "operator".to_string(),
+                            attempts: 2,
+                        },
+                    ),
+                    (3, u_failed(Some(2), Some(3), false, false)),
+                ],
+            ),
+            (
+                "a piece handed over for a reason its record gives, and one its workflow pauses",
+                vec![
+                    record(
+                        TYPE_UNIT_ESCALATED,
+                        json!({"id": "u", "reason": "the spec"}),
+                    ),
+                    record(TYPE_MANUAL_REVIEW, json!({"id": "u", "unit": "u"})),
+                ],
+                vec![
+                    (1, handed_over(Some("the spec"))),
+                    (2, Told::AwaitsReview { piece: u() }),
+                ],
+            ),
+            (
+                "each check that failed, by the piece its record names, and no skipped one",
+                vec![
+                    verdict("u/gate:test#0", "test", false),
+                    verdict("u/postmerge-gate:lint#1~retry1", "lint", false),
+                    record(TYPE_GATE_VERDICT, json!({"gate": "old", "pass": false})),
+                    record(
+                        TYPE_GATE_VERDICT,
+                        json!({"gate": "skip", "pass": false, "skipped": true}),
+                    ),
+                    record(
+                        TYPE_GATE_VERDICT,
+                        json!({"gate": "book", "pass": false, "artifact": "a.rs"}),
+                    ),
+                ],
+                vec![
+                    (1, check_failed("test", Some("u"), false)),
+                    (2, check_failed("lint", Some("u"), false)),
+                    (3, check_failed("old", None, false)),
+                ],
+            ),
+            (
+                "a check that failed at the run's end is told once, from either of its records",
+                vec![
+                    verdict("deferred/gate:scan", "scan", false),
+                    record(TYPE_DEFERRED_GATE_FAILED, json!({"gate": "scan"})),
+                    record(TYPE_DEFERRED_GATE_FAILED, json!({"gate": "size"})),
+                    verdict("deferred/gate:late#0", "late", false),
+                ],
+                vec![
+                    (1, check_failed("scan", None, true)),
+                    (3, check_failed("size", None, true)),
+                    (4, check_failed("late", Some("deferred"), false)),
+                ],
+            ),
+            (
+                "a review is told by its ruling alone, once it gave one and rejected",
+                vec![
+                    result(JUDGE, &format!("why\n{REJECT}")),
+                    result(JUDGE, r#"{"verdict":"reject","cause":"infra-fault"}"#),
+                    result(JUDGE, "no verdict"),
+                    result(JUDGE, r#"{"upheld":["f"]}"#),
+                    SpawnResult {
+                        output: REJECT.to_string(),
+                        ..SpawnResult::failed(JUDGE, "killed")
+                    }
+                    .to_event()
+                    .unwrap(),
+                ],
+                vec![(1, rejected(false)), (2, rejected(true))],
+            ),
+            (
+                "each hold with who and why, one recorded again its own line, and the release",
+                vec![
+                    held("operator", "operator", "", "lunch"),
+                    held("operator", "operator", "", " "),
+                    held("host", "rate-limit", "429\nmore", "wait"),
+                    held("", "", "", ""),
+                    record(TYPE_RUN_RELEASED, json!({"by": "probe", "held_for_s": 3})),
+                ],
+                vec![
+                    (1, was_held("operator", Some("lunch"))),
+                    (2, was_held("operator", None)),
+                    (3, was_held("host", Some("rate-limit: 429 - wait"))),
+                    (4, was_held("", None)),
+                    (
+                        5,
+                        Told::Released {
+                            by: "probe".to_string(),
+                        },
+                    ),
+                ],
+            ),
+        ];
+        for (case, events, told) in cases {
+            let story = story_of(&a_run(events));
+            assert_eq!((story.lines, story.unread), (lines(told), 0), "{case}");
+        }
+    }
+
+    /// A PIECE THAT STOPPED FOR A QUESTION waits for its answer, by the questions no answer stands
+    /// for as it stopped, wherever they were asked; one no claim holds as it stopped is handed to a
+    /// person. Once answered it goes on, at an attempt that is not counted against it.
+    #[test]
+    fn a_piece_that_waits_for_an_answer_is_told_from_one_handed_to_a_person() {
+        let stopped = || of_u(TYPE_UNIT_ESCALATED);
+        let waits = |left: &[&str]| Told::Waits {
+            piece: u(),
+            left: names(left),
+        };
+        let went_on = json!({"id": "u", "status": STATUS_ANSWERED, "attempt": 1});
+        // (the case, the records past the piece's start, dated 2, 3, ..., the lines they tell)
+        let cases: Vec<Case> = vec![
+            (
+                "a question asked in the run",
+                vec![question("q"), claim("c", "q", BUILDER), stopped()],
+                vec![(4, waits(&["q"]))],
+            ),
+            (
+                "a question asked before the run",
+                vec![claim("c", "q", BUILDER), stopped()],
+                vec![(3, waits(&["q"]))],
+            ),
+            (
+                "two questions, one asked before the run and answered in it",
+                vec![
+                    question("q"),
+                    claim("c", "q", BUILDER),
+                    claim("d", "p", BUILDER),
+                    answer("p"),
+                    stopped(),
+                ],
+                vec![(6, waits(&["q"]))],
+            ),
+            (
+                "its one question answered as it stopped",
+                vec![
+                    question("q"),
+                    claim("c", "q", BUILDER),
+                    answer("q"),
+                    stopped(),
+                ],
+                vec![(5, waits(&[]))],
+            ),
+            (
+                "a claim on another piece",
+                vec![question("q"), claim("c", "q", "v/implementer#0"), stopped()],
+                vec![(4, handed_over(None))],
+            ),
+            (
+                "a claim made only once it had stopped",
+                vec![question("q"), stopped(), claim("c", "q", BUILDER)],
+                vec![(3, handed_over(None))],
+            ),
+            (
+                "one that went on once answered, failed that attempt, and then its last",
+                vec![
+                    question("q"),
+                    claim("c", "q", BUILDER),
+                    stopped(),
+                    answer("q"),
+                    record(TYPE_UNIT_STATUS, went_on),
+                    failed(1, 0, 1),
+                    failed(2, 1, 1),
+                    stopped(),
+                ],
+                vec![
+                    (4, waits(&["q"])),
+                    (6, Told::WentOn { piece: u() }),
+                    (7, u_failed(None, Some(1), false, true)),
+                    (8, u_failed(Some(1), Some(1), true, false)),
+                    (9, handed_over(None)),
+                ],
+            ),
+        ];
+        for (case, events, told) in cases {
+            let story = story_of(&a_run([vec![of_u(TYPE_UNIT_STARTED)], events].concat()));
+            let told = [vec![(1, Told::Started { piece: u() })], told].concat();
+            assert_eq!((story.lines, story.unread), (lines(told), 0), "{case}");
+        }
+    }
+
+    /// A RECORD THAT DOES NOT DECODE costs its own line alone and is counted, when it is of a type
+    /// the story is told from; and a plan is on record though its record does not decode.
+    #[test]
+    fn a_record_that_does_not_decode_is_counted_and_the_rest_is_told() {
+        for type_ in STORY_TYPES {
+            let story = story_of(&a_run(vec![
+                of_u(TYPE_UNIT_STARTED),
+                ev(type_, "{"),
+                ev("DecisionMade", "{"),
+                of_u(TYPE_UNIT_INTEGRATED),
+            ]));
+            let told = vec![
+                (1, Told::Started { piece: u() }),
+                (4, Told::Landed { piece: u() }),
+            ];
+            let told = Story {
+                lines: lines(told),
+                plan_recorded: type_ == TYPE_DAG_RECORDED,
+                unread: 1,
+            };
+            assert_eq!(story, told, "{type_}");
+        }
+        assert!(story_of(&a_run(vec![plan(&["a"])])).plan_recorded);
+    }
+}
