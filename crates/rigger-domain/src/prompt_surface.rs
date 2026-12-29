@@ -13,7 +13,8 @@
 //! of a claim on one, a question's line with its parts, its answers and its claims and what any
 //! answer to one that holds a piece does, what a claimant is told of its claim, what whoever answers
 //! is told of the pieces the answer was waited for by, a question's line where what is owed is listed, what an agent is told of
-//! the questions already asked about its spec, and the watch's open-question signal name with its
+//! the questions already asked about its spec, what an agent at work is told of what the operator
+//! records after its session began, and the watch's open-question signal name with its
 //! response. It is pure and compiles in the `core` lane.
 
 /// One sentence group of one class on one surface: `surface` names the renderer that prints it,
@@ -537,6 +538,19 @@ pub const QUESTIONS_ASKED_STANDS: &str = "The answer that stands: \"{says}\".";
 /// FRAMING: the opening of a [`QUESTIONS_ASKED_ROW`] whose question no answer stands for (spec 201).
 pub const QUESTIONS_ASKED_OPEN: &str = "No answer stands.";
 
+/// FRAMING: the lead-in to what the operator recorded after an agent's session began (spec 211), a
+/// [`QUESTIONS_ASKED_ROW`] for each answer and a [`TELLING_DECISION`] for each decision after it. It
+/// says the words are rigger's and whose records they tell, since an agent does not act on words of
+/// unknown origin beside a tool's result.
+pub const TELLING: &str = "From rigger: the operator of this run has recorded what follows since \
+     your session began. It is on the run's log and is told to you once. Work and judge by it from \
+     here on, in place of anything earlier it contradicts.";
+
+/// FRAMING: one decision the operator recorded that governs the run's spec, after [`TELLING`]: its id
+/// in `{id}`, when it was recorded in UTC in `{at}` and its data as the log holds it in `{record}`.
+pub const TELLING_DECISION: &str = "\n- The operator's decision {id}, which governs this run's \
+     spec, as recorded at {at}: {record}";
+
 /// CONTRACT: the lead-in to the claims a final verdict decides (spec 202), the piece they are for in
 /// `{piece}`, a [`CLAIMS_TO_DECIDE_ROW`] for each question after it: the lists of claim ids the
 /// verdict line carries, apart from the findings and the work, and what each does.
@@ -679,6 +693,12 @@ pub fn prompt_groups() -> &'static [Group] {
             QUESTIONS_ASKED_OPEN,
         ],
         "questions::to_decide" => [CLAIMS_TO_DECIDE, CLAIMS_TO_DECIDE_ROW],
+        "telling::words" => [
+            TELLING,
+            QUESTIONS_ASKED_ROW,
+            QUESTIONS_ASKED_STANDS,
+            TELLING_DECISION,
+        ],
     ]
 }
 
@@ -781,6 +801,8 @@ mod tests {
         ("QUESTION_REFUSED_LACKS", "FRAMING"),
         ("QUESTION_REFUSED_REPLACES", "FRAMING"),
         ("QUESTION_REFUSED_RULES", "FRAMING"),
+        ("TELLING", "FRAMING"),
+        ("TELLING_DECISION", "FRAMING"),
         ("UNDER_WAY_CHECKS", "FRAMING"),
         ("UNDER_WAY_LAST_CHECKS", "FRAMING"),
         ("UNDER_WAY_REVIEW", "FRAMING"),

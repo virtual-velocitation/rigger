@@ -703,13 +703,20 @@ fn string_entries(value: &Value) -> impl Iterator<Item = &str> {
         .filter_map(Value::as_str)
 }
 
+/// Whether the `DecisionMade` data `decision` governs the spec at `spec`: one of its `governs`, read
+/// as the id it names ([`referenced_id`], so a citation of lines of the spec names the spec), and
+/// `spec` name one spec of the project at `root` ([`spec_name`]).
+pub fn governs_spec(decision: &Value, spec: &str, root: &Path) -> bool {
+    let spec = spec_name(root, spec);
+    string_entries(&decision["governs"])
+        .any(|governed| spec_name(root, referenced_id(governed)) == spec)
+}
+
 /// The open BLOCKING findings of `critique` (spec 112, A NEW RUN IS REFUSED UNTIL ITS CRITIQUE IS
 /// CLEAN): the ids of the union's BLOCKING findings, in pass and finding order, minus every id
 /// named in the `resolves` of a `DecisionMade` among `decisions` that the store recorded after the
-/// result of the pass that minted the id (a greater position) and whose `governs` names `spec` -
-/// the spec path already made repo-relative - once each entry is read as the id it names
-/// ([`referenced_id`], so a citation of lines of the spec names the spec) and normalized against
-/// `root` like the spec path ([`normalize_spec_path`]). An id the critique does not hold is
+/// result of the pass that minted the id (a greater position) and which governs `spec`
+/// ([`governs_spec`]). An id the critique does not hold is
 /// ignored, and supersession is not read: a recorded resolution stands until the text changes.
 pub fn open_findings(
     critique: &Critique,
@@ -721,11 +728,7 @@ pub fn open_findings(
         .iter()
         .filter(|event| event.type_ == TYPE_DECISION_MADE)
         .filter_map(|event| Some((event.position, event.decode::<Value>()?)))
-        .filter(|(_, decision)| {
-            string_entries(&decision["governs"]).any(|governed| {
-                normalize_spec_path(root, referenced_id(governed)).as_deref() == Some(spec)
-            })
-        })
+        .filter(|(_, decision)| governs_spec(decision, spec, root))
         .flat_map(|(position, decision)| {
             string_entries(&decision["resolves"])
                 .map(|id| (position, id.to_string()))

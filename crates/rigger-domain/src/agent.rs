@@ -265,6 +265,12 @@ pub struct SpawnOpts {
     /// else it sends it, whether it resumes or relaunches the session; the full `prompt` ends with
     /// them already, so a fresh launch ignores this. Empty tells nothing.
     pub questions: String,
+    /// The run stream's revision [`questions`](Self::questions) were read past (spec 211): that of
+    /// the newest decision then, and [`NO_STREAM`](crate::eventstore::NO_STREAM) with none, so an
+    /// answer recorded later has a greater one and the agent was not told it. A host that can tell
+    /// a session at work records it on the launch. `None` for a spawn of no run started from a
+    /// spec.
+    pub told_up_to: Option<crate::eventstore::Revision>,
     /// What the conductor takes from this spawn's worktree ([`dir`](Self::dir)) once its session
     /// ends. Set at the conductor's writing spawn sites alone; [`TreeDuty::None`] everywhere
     /// else. A session host that installs per-spawn hooks gives a spawn with a duty a `Stop` hook
@@ -332,6 +338,7 @@ impl SpawnOpts {
             resume_task: String::new(),
             relaunch_task: String::new(),
             questions: String::new(),
+            told_up_to: None,
             tree_duty: TreeDuty::None,
         }
     }

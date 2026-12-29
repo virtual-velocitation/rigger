@@ -11,6 +11,7 @@
 //! the `RunStarted`/`RunStart` shapes); this module only ever appends what `run` already
 //! knows how to serialize.
 
+use std::path::Path;
 use std::time::SystemTime;
 
 use rigger_domain::agent::{
@@ -19,13 +20,15 @@ use rigger_domain::agent::{
 };
 use rigger_domain::hold_probe::is_for_answers;
 use rigger_domain::ledger::{holds, item_branch, project, spec_stem, Hold, RunState};
+use rigger_domain::progress::AtWork;
+use rigger_domain::telling::{self, Due};
 
 use crate::contextgraph::TYPE_DECISION_MADE;
 use crate::eventstore::{
     Error, Event, EventStore, ExpectedRevision, Position, Revision, TypeSelection,
 };
 use crate::retention::PERCEPTION_TYPES;
-use crate::run::read::{fold_holds, read_run, read_run_at_head, HOLD_TYPES};
+use crate::run::read::{fold_holds, merged_by_position, read_run, read_run_at_head, HOLD_TYPES};
 use crate::run::{
     adopted_run, current_run, current_run_id, effective_definition, fault_detail, RunHeld,
     RunReleased, RunStart, RunStarted, HOLD_BY_CONDUCTOR, HOLD_BY_HOST, HOLD_BY_OPERATOR,
@@ -623,6 +626,42 @@ pub(crate) fn append_at_head(
     }
 }
 
+/// TELL THE SESSION AT WORK `at`, of `spawn`, what the operator recorded since it began (spec 211), in
+/// the run started from the spec at `spec`, a path in the project at `root`: answers what it is to
+/// be told now ([`telling::due`]), having recorded that it was ([`telling::entry`]). Both are
+/// decided in one compare-and-append ([`append_at_head`]), so of calls made at once one tells a
+/// record.
+///
+/// It is asked before every tool call of every session, and nearly every time nothing is due, so it
+/// first decides over the decisions recorded since the session began alone, with the records that
+/// concern a question only while one of them is an answer still to be told, and reads the run only
+/// once something is due.
+pub fn tell(
+    store: &dyn EventStore,
+    spawn: &str,
+    at: &AtWork,
+    spec: &str,
+    root: &Path,
+) -> Result<Vec<Due>, Error> {
+    let decisions = TypeSelection::Only(&[TYPE_DECISION_MADE]);
+    let mut since = store.read_stream_typed(STREAM, at.began_at, decisions)?;
+    if telling::holds_an_untold_answer(&since, at) {
+        since = merged_by_position(store.read_question_records(STREAM)?, since);
+    }
+    let mut due = telling::due(&since, at, spec, root);
+    if due.is_empty() {
+        return Ok(due);
+    }
+    let mut read_so_far: Vec<Event> = Vec::new();
+    let landed = TypeSelection::Except(&PERCEPTION_TYPES);
+    append_at_head(store, landed, "what a session at work was told", |read| {
+        accumulate(&mut read_so_far, read);
+        due = telling::due(&read_so_far, at, spec, root);
+        Ok(telling::entry(&due, spawn, at))
+    })?;
+    Ok(due)
+}
+
 /// The current run's hold as one read of [`append_on_hold`] folds it.
 struct HoldRead {
     /// The hold open now, `None` when the run is unheld.
@@ -702,8 +741,8 @@ mod tests {
         TYPE_RUN_HELD,
     };
     use crate::test_support::{
-        ev, insert_pre_ledger_rows, payloads_of_type, seed_one_shot_fixture, types_of, LandsBehind,
-        ReadCountingStore,
+        answering, asking_about, ev, insert_pre_ledger_rows, payloads_of_type,
+        seed_one_shot_fixture, types_of, CountedRead, LandsBehind, ReadCountingStore,
     };
     use rigger_domain::agent::API_UNSTABLE;
     use rigger_domain::retention::PERCEPTION_TYPES;
@@ -1312,6 +1351,122 @@ mod tests {
             let causes: Vec<String> = holds(&inner).into_iter().map(|h| h.cause).collect();
             assert_eq!(causes, expected, "{name}");
         }
+    }
+
+    /// The session `s` of `u/implementer#0`, launched when the newest decision was at `revision`.
+    fn working_since(revision: Revision) -> AtWork {
+        AtWork {
+            session: "s".to_string(),
+            sessions: vec!["s".to_string()],
+            launched_at: revision,
+            began_at: revision,
+        }
+    }
+
+    /// The ids [`tell`] tells the session `at` from `store`, for a run on `specs/run.md`.
+    fn told(store: &dyn EventStore, at: &AtWork) -> Vec<String> {
+        let due = tell(
+            store,
+            "u/implementer#0",
+            at,
+            "specs/run.md",
+            Path::new("/p"),
+        )
+        .unwrap();
+        due.into_iter().map(|due| due.id).collect()
+    }
+
+    /// The `DecisionMade` of `payload`.
+    fn decision(payload: serde_json::Value) -> Event {
+        Event::new(TYPE_DECISION_MADE, payload.to_string().into_bytes())
+    }
+
+    /// The ruling `id` on the run's spec.
+    fn ruling(id: &str) -> Event {
+        decision(serde_json::json!({"id": id, "governs": ["specs/run.md"]}))
+    }
+
+    /// A CALL WITH NOTHING DUE READS LITTLE AND RECORDS NOTHING (spec 211): the decisions since the
+    /// session began, none older, with the questions' records only beside an answer it was not told,
+    /// here one about another spec, and never the run.
+    #[test]
+    fn a_session_with_nothing_due_reads_the_decisions_since_it_began_alone() {
+        let decisions = |materialized| CountedRead::Typed {
+            stream: STREAM.to_string(),
+            from: 2,
+            only: true,
+            types: vec![TYPE_DECISION_MADE.to_string()],
+            materialized,
+        };
+        let questions = CountedRead::QuestionRecords {
+            stream: STREAM.to_string(),
+            materialized: 2,
+        };
+        // (the decision recorded since the session began, the reads of one call)
+        let rows = [
+            (None, vec![decisions(1)]),
+            (
+                Some(decision(serde_json::json!({"id": "d"}))),
+                vec![decisions(2)],
+            ),
+            (
+                Some(decision(answering("a", "q", "wait"))),
+                vec![decisions(2), questions],
+            ),
+        ];
+        for (since, reads) in rows {
+            let asked = decision(asking_about("q", "specs/other.md"));
+            let inner = run_holding(vec![asked, ruling("d-old")]);
+            if let Some(since) = &since {
+                (inner.append(STREAM, ExpectedRevision::Any, std::slice::from_ref(since))).unwrap();
+            }
+            let before = stream(&inner);
+            let store = ReadCountingStore::new(&inner);
+            assert!(told(&store, &working_since(2)).is_empty(), "{since:?}");
+            assert_eq!(store.reads(), reads, "{since:?}");
+            assert_eq!(stream(&inner), before, "{since:?}");
+        }
+    }
+
+    /// WHAT LANDS BETWEEN A CALL'S READ AND ITS ENTRY IS DECIDED AGAIN: a second ruling is told with
+    /// the first, in one entry, and the entry of a concurrent call of the session leaves nothing
+    /// to tell and no second entry.
+    #[test]
+    fn a_record_landing_behind_a_calls_read_is_told_once() {
+        let at = working_since(0);
+        let of_a_twin = run_holding(vec![ruling("d-1")]);
+        assert_eq!(told(&of_a_twin, &at), ["d-1"]);
+        let twin = stream(&of_a_twin).pop().unwrap();
+        // (what lands behind the read of the run, what the call tells, the entries then recorded)
+        let rows = [
+            (ruling("d-2"), vec!["d-1", "d-2"], 1),
+            (twin, vec![], 1),
+            (ev("RunNote", "{}"), vec!["d-1"], 1),
+        ];
+        for (landing, expected, entries) in rows {
+            let case = format!("{} landing", String::from_utf8_lossy(&landing.data));
+            let inner = run_holding(vec![ruling("d-1")]);
+            // The first read decides there is something due, and the read of the run is the next
+            // three.
+            let store = ReadCountingStore::new(&inner).interleaving(3, STREAM, vec![landing]);
+            assert_eq!(told(&store, &at), expected, "{case}");
+            let recorded = stream(&inner);
+            let recorded = recorded.iter().filter(|event| telling::is_a_telling(event));
+            assert_eq!(recorded.count(), entries, "{case}");
+            assert!(told(&inner, &at).is_empty(), "{case}: told once");
+        }
+    }
+
+    /// A session launched while the log held no decision is told the first one there is, on a log
+    /// with nothing before it too.
+    #[test]
+    fn a_session_begun_on_a_log_with_no_decision_is_told_the_first() {
+        let store = Store::open(":memory:").unwrap();
+        let at = working_since(crate::eventstore::NO_STREAM);
+        assert!(told(&store, &at).is_empty());
+        (store.append(STREAM, ExpectedRevision::NoStream, &[ruling("d-1")])).unwrap();
+        assert_eq!(told(&store, &at), ["d-1"]);
+        assert!(told(&store, &at).is_empty());
     }
 
     /// A hold-writer's lost append is an error the caller sees, never a hold it reports recorded.

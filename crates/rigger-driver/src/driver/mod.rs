@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use crate::agent::{task_of, Error, SpawnHost, SpawnOpts};
 use crate::config::AgentDef;
 use crate::hooks;
-use crate::progress::SpawnLaunched;
+use crate::progress::{chain_of, SpawnLaunched};
 use crate::prompt_surface::{PROGRESS_FRAME, PROGRESS_LINE};
 use rigger_domain::prompt_surface::fill;
 
@@ -168,34 +168,17 @@ pub struct LaunchSession {
 }
 
 /// Whether the launch `launched` records carried the resume task of a spawn resuming `named`
-/// (spec 105, RESUME BY SESSION), read along its chain of sessions over `records`, the spawn's
-/// launch records in this run. A record whose session or `resumed_from` is a non-empty `named`
-/// carried it. One whose `resumed_from` names another session carried it when the open record of
-/// the launch that ran as that session did, since each record names only the session it
-/// continued, so a third relaunch reads back through two; a launch runs as the session its open
-/// record names, or as the one its close names when its `system/init` named another. A fresh
-/// launch's record, the fallback's among them, and one whose `resumed_from` names a session no
-/// launch ran as did not. The walk takes at most one step a record, so a cycle among them ends it
-/// uncarried.
+/// (spec 105, RESUME BY SESSION), read along its chain of sessions ([`chain_of`]) over `records`,
+/// the spawn's launch records in this run. A record whose session or `resumed_from` is a non-empty
+/// `named` carried it. One whose `resumed_from` names another session carried it when the open
+/// record of the launch that ran as that session did. A fresh launch's record, the fallback's among
+/// them, and one whose `resumed_from` names a session no launch ran as did not, and a cycle among
+/// them ends uncarried.
 fn carried_resume_task(launched: &SpawnLaunched, records: &[SpawnLaunched], named: &str) -> bool {
-    let continued = |record: &SpawnLaunched| {
-        let session = record
-            .resumed_from
-            .as_deref()
-            .filter(|session| !session.is_empty())?;
-        let ran = records
-            .iter()
-            .find(|earlier| earlier.session_id == session)?;
-        records
-            .iter()
-            .find(|earlier| earlier.is_open() && earlier.launch == ran.launch)
-    };
     !named.is_empty()
-        && std::iter::successors(Some(launched), |record| continued(record))
-            .take(records.len() + 1)
-            .any(|record| {
-                record.session_id == named || record.resumed_from.as_deref() == Some(named)
-            })
+        && chain_of(launched, records).any(|record| {
+            record.session_id == named || record.resumed_from.as_deref() == Some(named)
+        })
 }
 
 impl LaunchSession {

@@ -79,6 +79,9 @@ pub mod sleep_hold;
 pub mod spawn;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod spec;
+/// What an agent at work is told of what the operator records (spec 211).
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub mod telling;
 pub mod test_view;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod watch;

@@ -6,15 +6,15 @@
 //! module is the other half: `record`, the typed writers beside it and the [`append_stamped`]
 //! they share, the functions that append to a `&dyn EventStore`, with [`launch_records`],
 //! [`latest_launch_records`], [`latest_launch`] and [`next_launch`], the reads a launch decides
-//! on, split into their own file
+//! on, and [`at_work`], the one a session at work is told by, split into their own file
 //! (never a function-by-function `#[cfg]` inside `progress.rs`) so the pure half can compile for
 //! `wasm32-unknown-unknown`.
 
-use crate::eventstore::{Error, EventStore, ExpectedRevision, Position, TypeSelection};
+use crate::eventstore::{Error, Event, EventStore, ExpectedRevision, Position, TypeSelection};
 use crate::progress::{
-    latest_launch_of, launch_records_of, next_launch_after, stop_check_unanswered_since_launch,
-    stop_holds_since_launch, stream_of, AgentProgress, RunStamped, SpawnLaunched, StopFailure,
-    TYPE_AGENT_PROGRESS, TYPE_SPAWN_LAUNCHED,
+    self, latest_launch_of, launch_records_of, next_launch_after,
+    stop_check_unanswered_since_launch, stop_holds_since_launch, stream_of, AgentProgress,
+    RunStamped, SpawnLaunched, StopFailure, TYPE_AGENT_PROGRESS, TYPE_SPAWN_LAUNCHED,
 };
 
 /// Record one progress report to the progress `store`, stamped with `run_id`. Append-only
@@ -99,12 +99,24 @@ pub fn launch_records(
     run_id: &str,
     spawn: &str,
 ) -> Result<Vec<SpawnLaunched>, Error> {
-    let recorded = store.read_stream_typed(
-        &stream_of(run_id),
-        0,
-        TypeSelection::Only(&[TYPE_SPAWN_LAUNCHED]),
-    )?;
-    Ok(launch_records_of(&recorded, spawn))
+    Ok(launch_records_of(&run_launches(store, run_id)?, spawn))
+}
+
+/// The session at work for `spawn` in the run `run_id`: [`progress::at_work`] over the run's launch
+/// records, every spawn's, since a session may continue another spawn's.
+pub fn at_work(
+    store: &dyn EventStore,
+    run_id: &str,
+    spawn: &str,
+) -> Result<Option<progress::AtWork>, Error> {
+    Ok(progress::at_work(&run_launches(store, run_id)?, spawn))
+}
+
+/// Every [`SpawnLaunched`] event of the run `run_id`, in stream order, and no other record of its
+/// progress stream.
+fn run_launches(store: &dyn EventStore, run_id: &str) -> Result<Vec<Event>, Error> {
+    let launches = TypeSelection::Only(&[TYPE_SPAWN_LAUNCHED]);
+    store.read_stream_typed(&stream_of(run_id), 0, launches)
 }
 
 /// How many times `rigger hook stop` held the latest session of `spawn` in the run `run_id` from
@@ -138,11 +150,10 @@ fn launches_and_lines(
     store: &dyn EventStore,
     run_id: &str,
     spawn: &str,
-) -> Result<Vec<crate::eventstore::Event>, Error> {
-    let stream = stream_of(run_id);
-    let mut recorded =
-        store.read_stream_typed(&stream, 0, TypeSelection::Only(&[TYPE_SPAWN_LAUNCHED]))?;
-    recorded.extend(store.read_by_record_id(&stream, &[TYPE_AGENT_PROGRESS], spawn)?);
+) -> Result<Vec<Event>, Error> {
+    let mut recorded = run_launches(store, run_id)?;
+    let lines = store.read_by_record_id(&stream_of(run_id), &[TYPE_AGENT_PROGRESS], spawn)?;
+    recorded.extend(lines);
     recorded.sort_by_key(|e| e.position);
     Ok(recorded)
 }

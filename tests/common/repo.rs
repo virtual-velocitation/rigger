@@ -306,7 +306,8 @@ fn timed_exec_hook(argv: &[String], timeout: Option<u32>) -> serde_json::Value {
 
 /// A launch's `settings` carry its per-spawn hooks, each in exec form ([`exec_hook`]), as is the
 /// session's grep guard: under `PreToolUse` the write guard running
-/// `bin` with `roots` in order, then the session's grep guard exactly when `grep_guard` (the
+/// `bin` with `roots` in order, then, for every tool, the hook telling the agent at work what the
+/// operator records, with its timeout, then the session's grep guard exactly when `grep_guard` (the
 /// workflow's `defaults.grep_guard`) declares it; under `StopFailure` one entry per category
 /// running `bin` for `spawn`, in category order; and under `Stop` the one `hook stop` asking of
 /// the tree at the `dir` of `stop` for `spawn` by the duty words `stop` names after it
@@ -325,23 +326,32 @@ pub fn assert_carries_spawn_hooks(
     for root in roots {
         guard.extend(words(&["--root", root]));
     }
-    let mut pre_tool_use = vec![("Edit|MultiEdit|Write|NotebookEdit".to_string(), guard)];
+    let mut pre_tool_use = vec![
+        ("Edit|MultiEdit|Write|NotebookEdit".to_string(), guard),
+        (String::new(), words(&[bin, "hook", "tell"])),
+    ];
     if grep_guard {
         pre_tool_use.push(grep_guard_hook());
     }
     assert_eq!(
         hook_words(settings, "PreToolUse"),
         pre_tool_use,
-        "the write guard, then the session's grep guard when declared ({grep_guard}): {settings}"
+        "the write guard, the telling, then the session's grep guard when declared \
+         ({grep_guard}): {settings}"
     );
     assert_eq!(
         settings["hooks"]["PreToolUse"][0]["hooks"][0],
         timed_exec_hook(&pre_tool_use[0].1, None),
         "the write guard in exec form: {settings}"
     );
+    assert_eq!(
+        settings["hooks"]["PreToolUse"][1]["hooks"][0],
+        timed_exec_hook(&pre_tool_use[1].1, Some(60)),
+        "the telling in exec form, with its timeout: {settings}"
+    );
     if grep_guard {
         assert_eq!(
-            settings["hooks"]["PreToolUse"][1]["hooks"][0],
+            settings["hooks"]["PreToolUse"][2]["hooks"][0],
             exec_hook(&["rigger", "grep-guard"]),
             "the session's grep guard in exec form: {settings}"
         );

@@ -17,8 +17,10 @@
 //! ([`failed_closes_since`]), times a session's silence from its [`ApiRetry`] and
 //! [`SupervisorBeat`] records, and a supervisor's start closes every launch it holds open
 //! ([`open_launches`]) - never in a run-stream fold, so the isolation that keeps replay
-//! byte-identical is preserved. A close carries the run stream's revision its writer last read,
-//! the one order a progress record takes against a run-stream event.
+//! byte-identical is preserved. A launch's records carry a revision of the run stream, the one
+//! order a progress record takes against a run-stream event: a close the one its writer last read,
+//! and an open record the one the launch was told the run's questions up to, by which a session at
+//! work is told of what the operator records after it ([`at_work`]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, SystemTime};
@@ -203,10 +205,13 @@ pub struct SpawnLaunched {
     /// and the start-up reconciliation's, which carry no class.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub class: Option<String>,
-    /// The run stream's revision the host last read when it wrote this close, `None` on an
-    /// open record, on a close written before spec 105, when the host holds no sink to read
-    /// it from and when that read failed. [`failed_closes_since`] orders a close against a
-    /// `RunReleased` by it, an unstamped close by the last stamp before it.
+    /// On a close, the run stream's revision the host last read when it wrote it, `None` when
+    /// written before spec 105, when the host holds no sink to read it from and when that read
+    /// failed. [`failed_closes_since`] orders a close against a `RunReleased` by it, an unstamped
+    /// close by the last stamp before it. On an open record, the revision the launch was told the
+    /// run's questions up to ([`SpawnOpts::told_up_to`](crate::agent::SpawnOpts::told_up_to), spec
+    /// 211), `None` when written before that spec and for a spawn of no run started from a spec:
+    /// [`at_work`] orders what the operator records against the session by it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<Revision>,
     /// The directory the host launched the session in, empty on a close, on an open record
@@ -397,6 +402,62 @@ pub fn latest_launch_of(records: &[SpawnLaunched]) -> Vec<SpawnLaunched> {
         .filter(|record| Some(record.launch) == latest)
         .cloned()
         .collect()
+}
+
+/// `launched`, a launch's open record, then the open record of each launch whose session it continues,
+/// newest first, along the chain of sessions `records` hold. A record names only the session it
+/// continued, so a third relaunch reads back through two; a launch runs as the session its open
+/// record names, or as the one its close names when its `system/init` named another. The walk takes
+/// at most one step a record, so a cycle among them ends it. PURE.
+pub fn chain_of<'a>(
+    launched: &'a SpawnLaunched,
+    records: &'a [SpawnLaunched],
+) -> impl Iterator<Item = &'a SpawnLaunched> {
+    let continued = |record: &&SpawnLaunched| {
+        let session = (record.resumed_from.as_deref()).filter(|session| !session.is_empty())?;
+        let ran = (records.iter()).find(|earlier| earlier.session_id == session)?;
+        records.iter().find(|earlier| {
+            earlier.is_open() && (&earlier.spawn, earlier.launch) == (&ran.spawn, ran.launch)
+        })
+    };
+    std::iter::successors(Some(launched), continued).take(records.len() + 1)
+}
+
+/// The session at work for a spawn (spec 211), and where it began on the run's log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AtWork {
+    /// The session, as its launch's open record names it.
+    pub session: String,
+    /// That session and each it continues, whose words it holds.
+    pub sessions: Vec<String>,
+    /// The run stream's revision its launch was told the questions up to.
+    pub launched_at: Revision,
+    /// The revision the first of [`sessions`](Self::sessions) began at: no later than
+    /// [`launched_at`](Self::launched_at).
+    pub began_at: Revision,
+}
+
+/// THE SESSION AT WORK for `spawn` among `progress_events`, one run's records: that of its latest
+/// launch while it is open, with the sessions that one continues, whichever spawn ran them
+/// ([`chain_of`]). `None` when the spawn has no open launch, and when that launch's record does not
+/// say what it was told up to ([`SpawnLaunched::revision`]). PURE.
+pub fn at_work(progress_events: &[Event], spawn: &str) -> Option<AtWork> {
+    let records: Vec<SpawnLaunched> = decoded_launches(progress_events)
+        .map(|(_, record)| record)
+        .collect();
+    let latest = latest_launch_of(&launch_records_of(progress_events, spawn));
+    let launched = latest.first()?;
+    if !latest.iter().all(SpawnLaunched::is_open) {
+        return None;
+    }
+    let launched_at = launched.revision?;
+    let chain: Vec<&SpawnLaunched> = chain_of(launched, &records).collect();
+    Some(AtWork {
+        session: launched.session_id.clone(),
+        sessions: chain.iter().map(|r| r.session_id.clone()).collect(),
+        launched_at,
+        began_at: (chain.iter().filter_map(|r| r.revision)).fold(launched_at, Revision::min),
+    })
 }
 
 /// The ordinal of the launch after `latest`, the last record of one spawn's latest launch in one
@@ -946,6 +1007,116 @@ mod tests {
         let back: SpawnLaunched = serde_json::from_slice(&ev.data).unwrap();
         assert_eq!(back.resumed_from.as_deref(), Some("old-session"));
         assert_eq!(back.launch, 1);
+    }
+
+    /// THE SESSION AT WORK (spec 211): that of the spawn's latest launch while it is open, told the
+    /// questions up to the revision its open record holds, with each session it continues, another
+    /// spawn's included, begun at the oldest revision among them. None for a spawn that launched
+    /// nothing, whose latest launch closed, or whose open record holds no revision.
+    #[test]
+    fn the_session_at_work_is_the_open_latest_launchs_with_each_it_continues() {
+        const SPAWN: &str = "u/implementer#1";
+        let open =
+            |spawn: &str, launch, session: &str, from: Option<&str>, revision| SpawnLaunched {
+                spawn: spawn.to_string(),
+                launch,
+                session_id: session.to_string(),
+                resumed_from: from.map(str::to_string),
+                revision,
+                ..SpawnLaunched::default()
+            };
+        let closed = |spawn: &str, launch, session: &str| {
+            let close = SpawnLaunched::closed(spawn, launch, session, ENDED_INTERRUPTED, "");
+            SpawnLaunched {
+                revision: Some(1),
+                ..close
+            }
+        };
+        let at = |sessions: &[&str], launched_at, began_at| {
+            Some(AtWork {
+                session: sessions[0].to_string(),
+                sessions: sessions.iter().map(|s| s.to_string()).collect(),
+                launched_at,
+                began_at,
+            })
+        };
+        let prior = "u/implementer#0";
+        // (the case, the launch records, the session at work)
+        let rows = [
+            ("no launch", vec![], None),
+            (
+                "another spawn's launch alone",
+                vec![open(prior, 0, "a", None, Some(3))],
+                None,
+            ),
+            (
+                "one open launch",
+                vec![open(SPAWN, 0, "a", None, Some(3))],
+                at(&["a"], 3, 3),
+            ),
+            (
+                "its close, whose own revision is no mark",
+                vec![open(SPAWN, 0, "a", None, Some(3)), closed(SPAWN, 0, "a")],
+                None,
+            ),
+            (
+                "an open record that holds no revision",
+                vec![open(SPAWN, 0, "a", None, None)],
+                None,
+            ),
+            (
+                "a relaunch that starts afresh",
+                vec![
+                    open(SPAWN, 0, "a", None, Some(3)),
+                    closed(SPAWN, 0, "a"),
+                    open(SPAWN, 1, "b", None, Some(7)),
+                ],
+                at(&["b"], 7, 7),
+            ),
+            (
+                "a fork of a fork of another spawn's session",
+                vec![
+                    open(prior, 0, "a", None, Some(3)),
+                    closed(prior, 0, "a"),
+                    open(SPAWN, 0, "b", Some("a"), Some(5)),
+                    closed(SPAWN, 0, "b"),
+                    open(SPAWN, 1, "c", Some("b"), Some(7)),
+                ],
+                at(&["c", "b", "a"], 7, 3),
+            ),
+            (
+                "a session it continues that holds no revision",
+                vec![
+                    open(prior, 0, "a", None, None),
+                    closed(prior, 0, "a"),
+                    open(SPAWN, 0, "b", Some("a"), Some(5)),
+                ],
+                at(&["b", "a"], 5, 5),
+            ),
+            (
+                "a session continued under its own id",
+                vec![
+                    open(prior, 0, "a", None, Some(3)),
+                    closed(prior, 0, "a"),
+                    open(SPAWN, 0, "a", Some("a"), Some(5)),
+                ],
+                at(&["a", "a"], 5, 3),
+            ),
+            (
+                "two that name each other, walked once a record",
+                vec![
+                    open(prior, 0, "a", Some("b"), Some(3)),
+                    open(SPAWN, 0, "b", Some("a"), Some(5)),
+                ],
+                at(&["b", "a", "b"], 5, 3),
+            ),
+        ];
+        for (case, records, expected) in rows {
+            let events: Vec<Event> = (records.iter())
+                .map(|record| record.to_stamped_event("run-1").unwrap())
+                .collect();
+            assert_eq!(at_work(&events, SPAWN), expected, "{case}");
+        }
     }
 
     // ---- ended/class closing (spec 104 criteria 5/6) ----

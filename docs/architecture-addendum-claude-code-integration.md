@@ -154,6 +154,17 @@ runs each once.
 - `PreToolUse` on `Edit|MultiEdit|Write|NotebookEdit` runs `rigger guard-write --root <dir>...`,
   rooted at the spawn's `dir` (the session's cwd when `dir` is empty) and its scratch
   container. A target outside every root is denied with a reason naming the first root.
+- `PreToolUse` on every tool runs `rigger hook tell` with a 60-second timeout: it gives the
+  session what the operator recorded about the run's spec since it began, each once: an answer to
+  a question about it, and a decision that governs it. Where a session began is the run log's
+  revision its launch was told the questions up to, which the launch's open `SpawnLaunched`
+  records. What was told is itself a `DecisionMade` of the spawn, `told-<session>-<position>`,
+  naming the session and each record, appended before the words are handed over; the hook waits on
+  no graph, which takes the entry in with the next record of the run that is folded. The words are
+  added beside the call (`additionalContext`); past the 10,000 characters the host shows whole,
+  the hook refuses that one call with the words as its reason, which the host shows whole at any
+  length, and the session makes the call again. A call with nothing to tell, a subagent's call and
+  any error leave the call as it was.
 - `StopFailure`, one entry per error category, runs `rigger hook stop-failure --spawn <id>
   --class <category>`: the category that ended a turn is recorded even when the stream's
   last line is lost.

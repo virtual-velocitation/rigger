@@ -394,7 +394,7 @@ impl Driver<'_> {
                 started,
                 ended: None,
                 class: None,
-                revision: None,
+                revision: opts.told_up_to,
                 dir: opts.dir.clone(),
                 model: model.clone(),
                 fallback_model: agent.fallback_model.clone(),
@@ -2282,8 +2282,8 @@ fn stream_json_args() -> Vec<String> {
 /// continue the one the spawn names ([`LaunchSession`], shared with the cli host).
 ///
 /// `--settings` carries the hooks bound to this spawn ([`hooks::install_spawn_hooks`]) ahead of
-/// the session's own: the write guard rooted at `write_roots` and the `StopFailure` entries, both
-/// running `rigger_bin`.
+/// the session's own: the write guard rooted at `write_roots`, the hook that tells the session what
+/// the operator records while it works and the `StopFailure` entries, all running `rigger_bin`.
 ///
 /// `--json-schema` (verdict personas, §4.5) is deliberately out of this criterion's scope
 /// (the Done-when text names session id, stream-json, persona, model, tools, permission
@@ -2749,13 +2749,11 @@ mod tests {
         // The spawn's inner hook running `/custom/rigger` with `args` in exec form.
         let exec = |args: &[&str]| exec_hook(&[["/custom/rigger"].as_slice(), args].concat());
         let write_guard = exec(&["guard-write", "--root", "/wt", "--root", "/scratch/s"]);
-        for (grep_guard, pre_tool_use) in [
-            (false, vec![write_guard.clone()]),
-            (
-                true,
-                vec![write_guard.clone(), exec_hook(&["rigger", "grep-guard"])],
-            ),
-        ] {
+        let mut tell = exec(&["hook", "tell"]);
+        tell["timeout"] = serde_json::json!(60);
+        let spawns = vec![write_guard, tell];
+        let grep_guarded = [&spawns[..], &[exec_hook(&["rigger", "grep-guard"])]].concat();
+        for (grep_guard, pre_tool_use) in [(false, spawns), (true, grep_guarded)] {
             let mut o = opts("u/implementer#0");
             o.settings_json = "{\"model\":\"opus\"}".to_string();
             o.host.grep_guard = grep_guard;
@@ -3814,6 +3812,7 @@ mod tests {
         let mut o = opts("u/implementer#1");
         o.resumed_from = "sess-prior".to_string();
         o.resume_task = "fix exactly these".to_string();
+        o.told_up_to = Some(41);
 
         let mut launch = driver
             .launch(&AgentDef::default(), "the full task", &o, &store)
@@ -3834,6 +3833,7 @@ mod tests {
         let sl: SpawnLaunched = serde_json::from_slice(&recorded[0].data).unwrap();
         assert_eq!(sl.session_id, "sess-prior");
         assert_eq!(sl.resumed_from.as_deref(), Some("sess-prior"));
+        assert_eq!(sl.revision, Some(41), "what the launch was told up to");
         let stdin_line = lines
             .iter()
             .find(|l| l.starts_with("STDIN="))

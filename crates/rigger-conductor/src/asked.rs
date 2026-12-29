@@ -8,14 +8,17 @@
 //! session starts, is continued, or is relaunched once a hold is released, never when the conductor
 //! wrote the task, which a hold may precede by hours and a rerun of the spawn reuses. The task is
 //! told of them last, and the options carry them for a host to tell a session it continues
-//! ([`SpawnOpts::questions`]).
+//! ([`SpawnOpts::questions`]). They carry too the point on the run's log the questions were read past
+//! ([`SpawnOpts::told_up_to`]), from which a session at work is told of a later answer (spec 211).
 
 use rigger_domain::agent::{store_fault, task_of, AgentDriver, AgentResult, Error, SpawnOpts};
 use rigger_domain::questions;
 use serde_json::Value;
 
 use crate::config::AgentDef;
-use crate::eventstore::EventStore;
+use crate::contextgraph::TYPE_DECISION_MADE;
+use crate::eventstore::{EventStore, NO_STREAM};
+use crate::run::STREAM;
 
 /// An [`AgentDriver`] that tells each launch of `inner` the questions already asked about the
 /// run's spec ([`SpawnHost::spec`](rigger_domain::agent::SpawnHost::spec)), with the answer that
@@ -33,8 +36,9 @@ impl<'a> AskedDriver<'a> {
 }
 
 impl AgentDriver for AskedDriver<'_> {
-    /// Launch `inner` with the questions about the run's spec read now. A read that fails is a
-    /// store fault, since no launch ran.
+    /// Launch `inner` with the questions about the run's spec read now, and the revision of the
+    /// newest decision of that one read, so an answer is told by it or recorded past it, never both
+    /// and never neither. A read that fails is a store fault, since no launch ran.
     fn spawn(
         &self,
         agent: &AgentDef,
@@ -42,21 +46,22 @@ impl AgentDriver for AskedDriver<'_> {
         opts: &SpawnOpts,
         emit: &dyn Fn(&str, Value) -> Result<(), Error>,
     ) -> Result<AgentResult, Error> {
-        let asked = match &opts.host.spec {
-            Some(spec) => {
-                let read = questions::read_about(self.store, &spec.recorded, &spec.root);
-                questions::told(&read.map_err(|e| store_fault(Error::from(e)))?)
-            }
-            None => String::new(),
-        };
-        if asked.is_empty() {
+        let Some(spec) = &opts.host.spec else {
             return self.inner.spawn(agent, prompt, opts, emit);
-        }
-        let prompt = task_of([prompt, &asked]);
+        };
+        let read = questions::read_log(self.store, STREAM);
+        let read = read.map_err(|e| store_fault(Error::from(e)))?;
+        let newest = read.iter().rfind(|e| e.type_ == TYPE_DECISION_MADE);
+        let asked = questions::about(questions::asked(&read), &spec.recorded, &spec.root);
         let told = SpawnOpts {
-            questions: asked,
+            told_up_to: Some(newest.map_or(NO_STREAM, |decision| decision.revision)),
+            questions: questions::told(&asked),
             ..opts.clone()
         };
+        if told.questions.is_empty() {
+            return self.inner.spawn(agent, prompt, &told, emit);
+        }
+        let prompt = task_of([prompt, &told.questions]);
         self.inner.spawn(agent, &prompt, &told, emit)
     }
 }
@@ -77,21 +82,22 @@ mod tests {
     use super::AskedDriver;
     use crate::config::AgentDef;
     use crate::eventstore::sqlite::Store;
-    use crate::eventstore::{Direction, Event, EventStore, ExpectedRevision};
+    use crate::eventstore::{Direction, Event, EventStore, ExpectedRevision, Revision, NO_STREAM};
     use crate::run::STREAM;
     use crate::test_support::{
         a_harm, agent, already_asked, answering, append_decisions, asking_about, claiming,
         implementer_opts, no_emit, not_knowing, test_spawn_host, told_line, what_an_answer_does,
-        ReadsFailWhenArmed,
+        ReadCountingStore, ReadsFailWhenArmed,
     };
 
     /// What one launch was handed: its prompt, then its options' `questions`, `resumed_from`,
     /// `resume_task`, `relaunch_task` and `id`.
     type Handed = (String, [String; 5]);
 
-    /// A host that records what each launch is handed and answers `launched`.
+    /// A host that records what each launch is handed, and apart from it the revision it was told
+    /// the questions up to, and answers `launched`.
     #[derive(Default)]
-    struct Host(Mutex<Vec<Handed>>);
+    struct Host(Mutex<Vec<Handed>>, Mutex<Vec<Option<Revision>>>);
 
     impl AgentDriver for Host {
         fn spawn(
@@ -110,6 +116,7 @@ mod tests {
             ]
             .map(String::clone);
             self.0.lock().unwrap().push((prompt.to_string(), carried));
+            self.1.lock().unwrap().push(opts.told_up_to);
             Ok(AgentResult {
                 output: "launched".to_string(),
                 ..AgentResult::default()
@@ -358,6 +365,72 @@ mod tests {
                 (format!("the prompt\n\n{told}"), told),
                 "after {case}"
             );
+        }
+    }
+
+    /// EACH LAUNCH CARRIES THE REVISION OF THE NEWEST DECISION ITS QUESTIONS WERE READ WITH (spec
+    /// 211), past which a session at work is told of an answer: of any decision, whatever else
+    /// follows it on the log, the one before the first of a log with none, and nothing for a run
+    /// with no spec.
+    #[test]
+    fn each_launch_carries_the_newest_decision_its_questions_were_read_with() {
+        let store = Store::open(":memory:").unwrap();
+        let host = Host::default();
+        let driver = AskedDriver::new(&host, &store);
+        let mark = |spec| {
+            let launched = driver.spawn(&agent("worker"), "", &continuing(spec), &no_emit);
+            assert_eq!(launched.unwrap().output, "launched");
+            host.1.lock().unwrap().pop().unwrap()
+        };
+        let spec = Some("specs/run.md");
+        assert_eq!(mark(spec), Some(NO_STREAM), "an empty log");
+        append(&store, "RunNote", json!({}), None);
+        assert_eq!(mark(spec), Some(NO_STREAM), "a log with no decision");
+        ask(&store, "q-0", "specs/run.md");
+        append_decisions(&store, STREAM, [json!({"id": "d-0"})]);
+        append(&store, "RunNote", json!({}), None);
+        assert_eq!(mark(spec), Some(2), "a decision that is no question");
+        assert_eq!(mark(None), None, "no spec");
+    }
+
+    /// AN ANSWER RECORDED AS A LAUNCH READS IS TOLD BY IT OR RECORDED PAST ITS MARK, never both and
+    /// never neither, behind whichever of its reads the answer lands, with a claim on the question,
+    /// which the run is read for, and with none.
+    #[test]
+    fn an_answer_landing_behind_a_launchs_read_is_told_or_past_its_mark() {
+        const ANSWER: Revision = 3;
+        // (whether a claim stands on the question, whether the answer is told behind each read)
+        let rows: [(bool, &[bool]); 2] = [(false, &[false]), (true, &[true, true, true, false])];
+        for (claimed, told_behind) in rows {
+            for (at, told) in told_behind.iter().enumerate() {
+                let inner = Store::open(":memory:").unwrap();
+                append(&inner, crate::run::TYPE_RUN_STARTED, json!({}), None);
+                ask(&inner, "q-0", "specs/run.md");
+                let second = match claimed {
+                    true => claiming("c-1", "q-0", a_harm()),
+                    false => json!({"id": "d-0"}),
+                };
+                append_decisions(&inner, STREAM, [second]);
+                let store = ReadCountingStore::new(&inner);
+                store.after_call(at, |log| {
+                    let answer = answering("a-1", "q-0", "hold it").to_string().into_bytes();
+                    let answer = Event::new(crate::contextgraph::TYPE_DECISION_MADE, answer);
+                    log.append(STREAM, ExpectedRevision::Any, &[answer])
+                        .unwrap();
+                });
+                let host = Host::default();
+                let opts = continuing(Some("specs/run.md"));
+                AskedDriver::new(&host, &store)
+                    .spawn(&agent("worker"), "", &opts, &no_emit)
+                    .unwrap();
+
+                let case = format!("claimed {claimed}, behind read {at}");
+                assert_eq!(store.reads().len(), told_behind.len(), "{case}: the reads");
+                let (prompt, _) = host.0.lock().unwrap().pop().unwrap();
+                assert_eq!(prompt.contains("hold it"), *told, "{case}: {prompt}");
+                let mark = if *told { ANSWER } else { ANSWER - 1 };
+                assert_eq!(*host.1.lock().unwrap(), [Some(mark)], "{case}");
+            }
         }
     }
 

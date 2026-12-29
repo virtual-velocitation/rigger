@@ -89,6 +89,18 @@ pub const STOP_HOOK_UNCOMMITTED: &str = "This session cannot end yet. Once it en
      output never lands, so leave it out of the commit - it may be taken out of the tree; then end \
      as your task asks.";
 
+/// FRAMING: `rigger hook tell`'s refusal of a call whose words are longer than the host adds whole
+/// beside a result: the words in `{words}`, and that the call is only to be made again.
+pub const TELL_HOOK_REFUSAL: &str = "This call was not run, only because the words below are too \
+     long to come beside its result. Read them, then make the call again.\n\n{words}";
+
+/// FRAMING: what `rigger hook tell` adds beside a [`TELL_HOOK_REFUSAL`], since the session is shown one
+/// refusal of a call and another hook's may be it: the ids of the records it tells in `{ids}` and
+/// how to read each.
+pub const TELL_HOOK_REFUSED: &str = "rigger refused this call to give you what the operator has \
+     recorded since your session began: {ids}. If the refusal you see does not hold it, read each \
+     id with the rigger_graph tool's `show`. Then make the call again.";
+
 /// FRAMING: the instructions-in-force line after the domain's `INSTRUCTIONS_HEADING`: the
 /// built-ins in force in `{builtin}`, and in `{extra}` the operator file count
 /// ([`PRIME_OPERATOR_FILES`]) when an operator file is in force.
@@ -151,7 +163,8 @@ pub const OWED_BOUND_UNREADABLE: &str =
 
 /// This crate's groups by surface, each named by its renderer and in render order: the
 /// discipline docs' grep-guard message, the two guards' deny reasons, `rigger guard-write`'s
-/// exit-2 prefix and refusals, `rigger hook stop`'s reason, `rigger prime`'s fixed texts, its
+/// exit-2 prefix and refusals, `rigger hook stop`'s reason, `rigger hook tell`'s refusal and the note
+/// beside it, `rigger prime`'s fixed texts, its
 /// count line ([`PRIME_OBLIGATIONS`] with the slot-filling [`PRIME_OBLIGATIONS_OVERDUE`] and
 /// [`PRIME_QUESTIONS`], or [`NOTHING_OWED`]) ahead of its in-force line, the slot-filling
 /// [`PRIME_OPERATOR_FILES`] included, its seat line after it ([`PRIME_SEAT_IN_FORCE`] or
@@ -171,6 +184,7 @@ pub fn prompt_groups() -> &'static [Group] {
             GUARD_WRITE_PAYLOAD_UNREADABLE,
         ],
         "guard::stop_hook_reason" => [STOP_HOOK_HELD, STOP_HOOK_UNCOMMITTED],
+        "guard::tell_output" => [TELL_HOOK_REFUSAL, TELL_HOOK_REFUSED],
         "prime::cmd_prime" => [
             PRIME_OBLIGATIONS,
             PRIME_OBLIGATIONS_OVERDUE,

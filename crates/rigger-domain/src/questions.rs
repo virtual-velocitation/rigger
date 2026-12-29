@@ -123,10 +123,11 @@ pub struct Asked {
 
 /// One answer to a question: its id, what it `says`, one of the question's choices or the
 /// answerer's own words as given, `None` for an "I don't know", who answered, the `by` it gives or
-/// [`QUESTION_NO_NAME`], and when.
+/// [`QUESTION_NO_NAME`], when, and the log position of its record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Answer {
     pub id: String,
+    pub position: Position,
     pub says: Option<String>,
     pub by: String,
     pub at: SystemTime,
@@ -905,7 +906,7 @@ pub fn read_about(
 
 /// Those of `questions` about the spec at `spec` ([`is_about`]), in order.
 #[cfg(any(feature = "store", not(feature = "core")))]
-fn about(mut questions: Vec<Asked>, spec: &str, root: &Path) -> Vec<Asked> {
+pub fn about(mut questions: Vec<Asked>, spec: &str, root: &Path) -> Vec<Asked> {
     questions.retain(|asked| is_about(asked, spec, root));
     questions
 }
@@ -936,6 +937,14 @@ pub fn question_records_by_type(
     let mut decisions = crate::run::read_decisions(store, stream)?;
     decisions.retain(concerns_a_question);
     Ok(decisions)
+}
+
+/// Whether `event` is an answer that says something, and so settles its question.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub(crate) fn settles(event: &Event) -> bool {
+    payload(event)
+        .and_then(|payload| read_answer(event, &payload))
+        .is_some_and(|(_, answer)| answer.says.is_some())
 }
 
 /// The id of the question the `DecisionMade` `event` of `payload` claims on, and its `claim`: the
@@ -1307,8 +1316,9 @@ pub fn told(asked: &[Asked]) -> String {
     QUESTIONS_ASKED.to_string() + &asked.iter().map(told_row).collect::<String>()
 }
 
-/// The [`QUESTIONS_ASKED_ROW`] of `question`, as [`told`] says it.
-fn told_row(question: &Asked) -> String {
+/// The [`QUESTIONS_ASKED_ROW`] of `question`, as [`told`] says it, and as an agent already at work is
+/// told of an answer to it ([`crate::telling`]).
+pub(crate) fn told_row(question: &Asked) -> String {
     let says = question.standing().and_then(|answer| answer.says.as_ref());
     let stands = says.map_or_else(
         || QUESTIONS_ASKED_OPEN.to_string(),
@@ -1593,6 +1603,7 @@ fn read_answer(event: &Event, payload: &Value) -> Option<(String, Answer)> {
     let (question, says) = parse_answer(carried(payload, ANSWER_KEY)?).ok()?;
     let answer = Answer {
         id: said(payload, "id")?,
+        position: event.position,
         says,
         by: name(payload),
         at: event.recorded_at,
@@ -1613,7 +1624,7 @@ fn carried<'a>(object: &'a Value, key: &str) -> Option<&'a Value> {
 }
 
 /// The spawn stamped on `event`; `None` for an unstamped one, the terminal's.
-fn stamp(event: &Event) -> Option<&str> {
+pub(crate) fn stamp(event: &Event) -> Option<&str> {
     let spawn = event.meta.get(META_SPAWN)?;
     (!spawn.is_empty()).then_some(spawn)
 }
@@ -2123,6 +2134,7 @@ mod tests {
             says: says.map(str::to_string),
             by: by.to_string(),
             at: at(secs),
+            position: secs,
         };
         let nameless = "no name given";
         let restated = (raising(QUESTION_ID, "wait longer?", &a_question()), None);

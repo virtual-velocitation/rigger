@@ -14,7 +14,7 @@ use crate::contextgraph::query::referenced_id;
 use crate::eventstore::{self, Event, EventStore, Position};
 use crate::run;
 use crate::spawn::{review_step_of, spawn_role, unit_of, META_SPAWN};
-use rigger_domain::{obligations, questions};
+use rigger_domain::{obligations, questions, telling};
 
 /// A peer's decision, as the side-car surfaces it to an agent.
 #[derive(Clone, Debug, Deserialize)]
@@ -318,9 +318,12 @@ fn is_ceremony(e: &Event) -> bool {
 /// ([`obligations::is_obligation`], spec 138), which is the operator's ledger, and a question about
 /// a spec, an answer to one or a claim on one ([`questions::concerns_a_question`], spec 201): a
 /// question's recommendation would read as a ruling, and an answer or a claim reads with its
-/// question. The one rule the peer reads and `rigger prime` leave a record out by.
+/// question; and the entry saying what a session at work was told ([`telling::is_a_telling`], spec
+/// 211), which rules nothing. The one rule the peer reads and `rigger prime` leave a record out by.
 pub fn is_listed(e: &Event) -> bool {
-    !obligations::is_obligation(e) && !questions::concerns_a_question(e)
+    !obligations::is_obligation(e)
+        && !questions::concerns_a_question(e)
+        && !telling::is_a_telling(e)
 }
 
 /// `site` with the question its id raised, answered or claimed on among the records `seen`
