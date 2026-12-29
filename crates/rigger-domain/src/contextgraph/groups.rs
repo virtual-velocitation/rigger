@@ -244,9 +244,9 @@ fn part(graph: &Graph, reading: &Reading, key: &str, node: &Node) -> Part {
 mod tests {
     use super::*;
     use crate::contextgraph::{
-        Edge, KIND_COMMUNITY, KIND_CONCEPT, KIND_DECISION, KIND_DESIGN_DOC, KIND_FILE, REL_CALLS,
-        REL_GOVERNS, REL_IN_COMMUNITY, REL_REALIZES, REL_REFERENCES, REL_SPECIFIES, TIER_EXTRACTED,
-        TIER_INFERRED,
+        Edge, KIND_ARTIFACT, KIND_COMMUNITY, KIND_CONCEPT, KIND_DECISION, KIND_DESIGN_DOC,
+        KIND_FILE, REL_CALLS, REL_GOVERNS, REL_IN_COMMUNITY, REL_REALIZES, REL_REFERENCES,
+        REL_SPECIFIES, TIER_EXTRACTED, TIER_INFERRED,
     };
     use crate::test_support::{edge, edge_valid_to, kinded_def_node, node_with_attrs, plain};
     use serde_json::{json, Value};
@@ -255,7 +255,9 @@ mod tests {
     /// each other, `help` by a name that is no definition of its own file (`%run`); `%gone` and
     /// `%only` are names no definition answers to, the second alone in its community; `lone` is in
     /// no community and `idle` proves nothing; one call no longer stands. Of the concepts' members
-    /// `src/a.rs` is in both, which are of one size, and the second concept has no title.
+    /// `src/a.rs` is in the first two, which are of one size, and the second concept has no title;
+    /// the third holds one decision and three pieces of text the design cites that the graph holds
+    /// nothing for, and the fourth holds such a citation alone.
     fn graph() -> Graph {
         let test = |id: &str| {
             let mut node = kinded_def_node(id, "function");
@@ -277,11 +279,18 @@ mod tests {
                 plain("src/a.rs", KIND_FILE),
                 node_with_attrs("docs/d.md", KIND_DESIGN_DOC, &[("title", "The design")]),
                 node_with_attrs("d1", KIND_DECISION, &[("summary", "why it runs")]),
+                plain("d2", KIND_DECISION),
+                plain("src/a.rs:12", KIND_ARTIFACT),
+                plain("src/a.rs:14-20", KIND_ARTIFACT),
+                plain("notes/gone.md", KIND_ARTIFACT),
+                plain("notes/alone.md", KIND_ARTIFACT),
                 node_with_attrs("community/1/0", KIND_COMMUNITY, &[("label", "run")]),
                 node_with_attrs("community/1/1", KIND_COMMUNITY, &[("label", "help")]),
                 node_with_attrs("community/1/2", KIND_COMMUNITY, &[("label", "only")]),
                 node_with_attrs("concept/1/0", KIND_CONCEPT, &[("label", "The design")]),
                 plain("concept/1/1", KIND_CONCEPT),
+                node_with_attrs("concept/1/2", KIND_CONCEPT, &[("label", "Cited")]),
+                node_with_attrs("concept/1/3", KIND_CONCEPT, &[("label", "Alone")]),
             ],
             edges: vec![
                 link("src/a.rs::run", "community/1/0", REL_IN_COMMUNITY),
@@ -294,6 +303,14 @@ mod tests {
                 link("src/a.rs", "concept/1/0", REL_REALIZES),
                 link("src/a.rs", "concept/1/1", REL_REALIZES),
                 link("d1", "concept/1/1", REL_REALIZES),
+                link("d2", "concept/1/2", REL_REALIZES),
+                link("src/a.rs:12", "concept/1/2", REL_REALIZES),
+                link("src/a.rs:14-20", "concept/1/2", REL_REALIZES),
+                link("notes/gone.md", "concept/1/2", REL_REALIZES),
+                link("notes/alone.md", "concept/1/3", REL_REALIZES),
+                link("docs/d.md", "src/a.rs:12", REL_SPECIFIES),
+                link("docs/d.md", "notes/gone.md", REL_SPECIFIES),
+                link("docs/d.md", "notes/alone.md", REL_SPECIFIES),
                 link("src/a.rs::run", "src/b.rs::help", REL_CALLS),
                 link("src/b.rs::help", "src/b.rs::%run", REL_CALLS),
                 link("src/b.rs::help", "src/c.rs::%only", REL_CALLS),
@@ -328,8 +345,8 @@ mod tests {
     /// Each reading, with the tests shown and left out: its groups, the largest first and then by
     /// name, each with its name and how many parts and tests it has; the links between them, the
     /// most first; and how many definitions are in none. A name no definition answers to is no part
-    /// and makes no group, though what uses it links the groups; a call that no longer stands links
-    /// none.
+    /// and makes no group, though what uses it links the groups, and neither is a citation the graph
+    /// holds nothing for, whose links count the same; a call that no longer stands links none.
     #[test]
     fn the_code_reads_as_groups_with_their_parts_and_the_links_between_them() {
         let group = |key: &str, name: &str, parts: usize, tests: usize| json!({"key": key, "name": name, "parts": parts, "tests": tests});
@@ -343,6 +360,7 @@ mod tests {
         let (a, b, t) = (["src/a.rs"; 2], ["src/b.rs"; 2], ["tests/t.rs"; 2]);
         let (run, help) = (["community/1/0", "run"], ["community/1/1", "help"]);
         let (design, untitled) = (["concept/1/0", "The design"], ["concept/1/1"; 2]);
+        let cited = ["concept/1/2", "Cited"];
         // (the reading, whether its tests are shown, its groups, its links, what is in no group)
         type Case = (&'static str, bool, Vec<Value>, Vec<Value>, [usize; 2]);
         let cases: [Case; 6] = [
@@ -388,9 +406,10 @@ mod tests {
                 true,
                 vec![
                     group(design[0], design[1], 2, 1),
+                    group(cited[0], cited[1], 1, 0),
                     group(untitled[0], untitled[1], 1, 0),
                 ],
-                vec![link(design, untitled, 1)],
+                vec![link(design, cited, 2), link(design, untitled, 1)],
                 [4, 1],
             ),
             (
@@ -398,9 +417,10 @@ mod tests {
                 false,
                 vec![
                     group(design[0], design[1], 2, 0),
+                    group(cited[0], cited[1], 1, 0),
                     group(untitled[0], untitled[1], 1, 0),
                 ],
-                vec![link(design, untitled, 1)],
+                vec![link(design, cited, 2), link(design, untitled, 1)],
                 [4, 0],
             ),
         ];
@@ -452,7 +472,7 @@ mod tests {
             Vec<Value>,
             Vec<Value>,
         );
-        let cases: [Case; 6] = [
+        let cases: [Case; 8] = [
             (
                 "code",
                 "community/1/0",
@@ -491,6 +511,14 @@ mod tests {
                 vec![row("d1", "why it runs", "decision", &[])],
                 vec![],
             ),
+            (
+                "concepts",
+                "concept/1/2",
+                "Cited",
+                vec![row("d2", "d2", "decision", &[])],
+                vec![],
+            ),
+            ("concepts", "concept/1/3", "Alone", vec![], vec![]),
             ("code", "community/1/2", "only", vec![], vec![]),
         ];
         for (name, key, called, parts, tests) in cases {

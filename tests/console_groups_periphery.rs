@@ -196,12 +196,12 @@ fn built_dash(
 }
 
 /// Code whose tests stand in a file of their own and inside a source file, one of them calling
-/// nothing, and one design document that names one source file.
+/// nothing, and one design document that names one source file, a function of it and a line of it.
 #[cfg(feature = "symbols")]
 const PROVED: &[(&str, &str)] = &[
     (
         "docs/run-design.md",
-        "# How it runs\n\nThe code is `src/a.rs`, and `src/a.rs::run` starts it.\n",
+        "# How it runs\n\nThe code is `src/a.rs`, and `src/a.rs::run` starts it, at `src/a.rs:2`.\n",
     ),
     (
         "src/a.rs",
@@ -572,11 +572,12 @@ fn the_knowledge_view_draws_the_groups_of_a_real_project() {
 }
 
 /// GIVEN a project whose tests call its code, from a file of their own and from inside a source
-/// file, one of them calling nothing, WHEN its owner has the built dash read it each way, with the
+/// file, one of them calling nothing, and whose document cites a line, which the graph holds
+/// nothing for, WHEN its owner has the built dash read it each way, with the
 /// tests left out and shown, and opens every group, THEN each group opens on as many parts and tests
 /// as it says it holds; showing the tests changes no group's count of parts; the tests then shown,
 /// those in no group among them, are as many as were left out; and by code and by concept each group
-/// has the tests `/api/graph` counts for it.
+/// has the tests `/api/graph` counts for it. A citation the graph holds nothing for is no part.
 #[cfg(feature = "symbols")]
 #[test]
 fn every_group_of_a_real_project_opens_on_what_it_says_it_holds() {
