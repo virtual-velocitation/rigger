@@ -302,6 +302,10 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
    GET /api/console/run/feed/words?id=&at=
                                         --->  all the words of that run's record at the position
                                                `at`, asked for when a line cut to fit is opened
+   GET /api/console/workflow            --->  the workflow the dash's own project declares today:
+                                               each stage with its needs and whether it is the one
+                                               that fans out, or why it could not be read, asked for
+                                               when the Theater is shown and when a run starts
    GET /api/console/transcript?spawn=   --->  the spawn's recorded turns (paged by index)
    GET /api/graph?payload=map           --->  the whole graph for the map (entities, kinds,
                                                files, typed edges, communities, concepts,
@@ -368,6 +372,15 @@ Fold inputs: `UnitStarted`/`UnitProposed` (lanes, needs), `SpawnRequested`/`Spaw
 text), `GateVerdict` (the gate badges), `UnitFailed` with cause `reject` and the adjudicator's
 verdict record (the round pile), `UnitIntegrated` (merged), `UnitEscalated` (the lane turns
 critical), `StepTaken` (the drive lane).
+
+Of this section the tab draws the run's pieces alone today, in the workflow the project declares
+today: its stages in the order their needs give, a piece named for a stage in that stage and
+every other piece in the stage that fans out, each with its state in the words `rigger status`
+uses and the attempt it is at, a planned piece that has not started among them, at the moment the
+slider shows. A run does not record the workflow it set out with, so the tab says that the
+project's is drawn as it stands today. The pieces no stage of it holds stand after the stages.
+Where the workflow cannot be read the tab says why and lists the pieces with their states, and with
+no run it says so.
 
 #### 6.2 Agents
 

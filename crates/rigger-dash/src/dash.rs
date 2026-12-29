@@ -77,6 +77,7 @@ use rigger_domain::run::opened::account::{account, Plan, Stood};
 use rigger_domain::run::opened::feed::{self, FeedLine};
 use rigger_domain::run::opened::story::{story_of, Told};
 use rigger_domain::run::opened::OpenedRun;
+use rigger_domain::wave::{first_stage_named, is_fan_out_template};
 /// The handle a child's process tree is ended through, re-exported from `rigger-process` under its
 /// historical path.
 pub use rigger_process::child_tree::ReapedChild;
@@ -1419,15 +1420,24 @@ impl RunsView {
 }
 
 /// The `/api/console/workflow` body (spec 302): the workflow the project declares, as much of it as
-/// the Theater draws a run in, by name.
-#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+/// the Theater draws a run in, its stages in the order of their names.
+#[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct WorkflowView {
     pub stages: Vec<DeclaredStage>,
 }
 
 impl WorkflowView {
-    pub fn of(_workflow: &Workflow) -> Self {
-        WorkflowView::default()
+    /// `workflow`, the stage that fans out being the one the conductor expands into pieces.
+    pub fn of(workflow: &Workflow) -> Self {
+        let template = first_stage_named(&workflow.stages, is_fan_out_template);
+        let stages = (workflow.stages.iter())
+            .map(|(name, stage)| DeclaredStage {
+                name: name.clone(),
+                needs: stage.needs.clone(),
+                fans_out: template.as_ref() == Some(name),
+            })
+            .collect();
+        WorkflowView { stages }
     }
 }
 
@@ -3413,11 +3423,13 @@ impl Response {
     }
     /// The JSON of the list or the run `read` answers, or why the store it reads could not be read.
     fn listed<T: Serialize>(read: Result<T, String>) -> Self {
-        let body = read.and_then(|list| serde_json::to_string(&list).map_err(|e| e.to_string()));
-        match body {
-            Ok(body) => Response::rendered(200, JSON_CONTENT_TYPE, body),
-            Err(e) => Response::store_unread(&e),
-        }
+        Self::json_of(read).unwrap_or_else(|e| Self::store_unread(&e))
+    }
+    /// The JSON of what `read` answers, or why there is none.
+    fn json_of<T: Serialize>(read: Result<T, String>) -> Result<Self, String> {
+        let body =
+            read.and_then(|answer| serde_json::to_string(&answer).map_err(|e| e.to_string()));
+        body.map(|body| Self::rendered(200, JSON_CONTENT_TYPE, body))
     }
     /// A binary asset served verbatim (spec 93 criterion 3: `/console/core.wasm` as
     /// `application/wasm`). Takes a `&'static [u8]` (an embedded artifact, never a runtime-
@@ -4059,7 +4071,9 @@ fn report_error(
 /// stream reads the runs before the current one. `owed_provider` reads what is owed across them
 /// (spec 213) the same way, consulted ONLY on a `/api/console/owed` request. `run_provider` reads the
 /// one run of that project with the id it is handed (spec 301), or none, consulted ONLY on a request
-/// about one run (`/api/console/run` and the paths under it).
+/// about one run (`/api/console/run` and the paths under it). `workflow_provider` reads the workflow
+/// the project declares today (spec 302), or why there is none to read, consulted ONLY on a
+/// `/api/console/workflow` request.
 ///
 /// `run_branch` answers a run's branch from the repository root its inputs were read at
 /// ([`DashInputs`]' last element) and its events (the first). A route that reads the branch -
@@ -4163,10 +4177,11 @@ fn is_loopback_host(value: &str) -> bool {
 /// selector (spec 50, criterion 3): present, they open that registered instance's stores;
 /// absent, the dash's own local project. `/api/instances` is served from the separate
 /// `instances_provider` (the registry landing) and needs no store read at all. `/api/console/runs` is
-/// answered from `runs_provider` alone, `/api/console/owed` from `owed_provider` alone, and
-/// `/api/console/run` and the paths under it from `run_provider` alone, before `provider` is
-/// consulted: the lists of the dash's own project's runs and of what is owed across them, and one of
-/// those runs, whatever instance the request names.
+/// answered from `runs_provider` alone, `/api/console/owed` from `owed_provider` alone,
+/// `/api/console/run` and the paths under it from `run_provider` alone, and
+/// `/api/console/workflow` from `workflow_provider` alone, before `provider` is consulted: the lists
+/// of the dash's own project's runs and of what is owed across them, one of those runs, and that
+/// project's workflow, whatever instance the request names.
 ///
 /// `run_branch` is called once, for `/api/state`, over the root and the run events the one
 /// `provider` call answered ([`serve_on`]). That route, and any later one acting on the branch,
@@ -4334,6 +4349,9 @@ where
                 Response::listed(runs_provider())
             } else if method == "GET" && path == "/api/console/owed" {
                 Response::listed(owed_provider())
+            } else if method == "GET" && path == "/api/console/workflow" {
+                Response::json_of(workflow_provider())
+                    .unwrap_or_else(|why| Response::text(500, &why))
             } else if method == "GET" && path == "/api/console/run" {
                 about_run(&target, run_provider, OpenedRunView::of)
             } else if method == "GET" && path == "/api/console/run/account" {

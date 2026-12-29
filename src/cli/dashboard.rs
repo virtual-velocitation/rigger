@@ -280,7 +280,15 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
         move |id: &str| dash_read_opened_run(&events_db, &identity, id).map_err(|e| e.to_string())
     };
 
-    let workflow_provider = || Err("the workflow is not read".to_string());
+    // The workflow that project declares today (spec 302), read only when it is asked for.
+    let workflow_provider = {
+        let root = loc.repo_root();
+        move || match config_store::load_project_workflow(Path::new(&root)) {
+            Ok(Some(workflow)) => Ok(dash::WorkflowView::of(&workflow)),
+            Ok(None) => Err("there is no .rigger/workflow.yml in this project".to_string()),
+            Err(why) => Err(why.0),
+        }
+    };
 
     // Fresh projection inputs on every request. Reading (not holding an open handle) is
     // what lets the dash start before the store exists and pick the run up once it does. The
