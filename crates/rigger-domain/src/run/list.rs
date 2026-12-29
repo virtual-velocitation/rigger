@@ -88,7 +88,10 @@ pub struct RunRow {
 /// The runs `events` holds, latest first, `archive` being what stands of the archive that read was
 /// joined with. `events` are in log order, each run's the ones from its start to the next. A run
 /// id that started more than once is one row at its first start, and what precedes every start
-/// belongs to no run. A record that does not decode costs its own run's row alone.
+/// belongs to no run. A record that does not decode costs its own run's row alone: a start that
+/// does not decode opens a row here, where [`run_attribution`](super::run_attribution) and
+/// [`metrics::project`](crate::metrics::project) pass over it and leave what follows to the run
+/// before.
 pub fn runs_of(events: &[Event], archive: &Archive) -> Vec<RunRow> {
     let mut runs: Vec<Run> = Vec::new();
     let mut current = None;
@@ -174,13 +177,14 @@ impl Run<'_> {
     }
 
     /// The units the run's proposals leave planned: for each criterion, those the last planning
-    /// pass to serve it proposed, whatever the order they were logged in. A pass is the spawn that proposed, the passes
-    /// in the order each first proposed, and an unstamped proposal is of none, before them all. A
-    /// proposal naming no criterion of the run is replaced by none; one naming no criterion at all
-    /// in a run that has some was refused, and one that does not decode was never taken.
+    /// pass to serve it proposed, whatever the order they were logged in. A pass is the spawn that
+    /// proposed, else the `episode` the proposal's body names, the passes in the order each first
+    /// proposed; a proposal with neither is of none, before them all. A proposal naming no
+    /// criterion of the run is replaced by none; one naming no criterion at all in a run that has
+    /// some was refused, and one that does not decode was never taken.
     fn proposed(&self) -> BTreeSet<String> {
         let criteria = self.started.as_ref().map_or(&[][..], |s| &s.criteria);
-        let mut passes: HashMap<&str, usize> = HashMap::new();
+        let mut passes: HashMap<String, usize> = HashMap::new();
         let mut units: HashMap<String, (Option<usize>, Option<usize>)> = HashMap::new();
         for e in self
             .records
@@ -190,9 +194,10 @@ impl Run<'_> {
             let Some(unit) = e.decode::<Proposed>().filter(|unit| !unit.id.is_empty()) else {
                 continue;
             };
-            let pass = stamp(e).map(|spawn| {
+            let episode = stamp(e).unwrap_or(&unit.episode);
+            let pass = (!episode.is_empty()).then(|| {
                 let next = passes.len();
-                *passes.entry(spawn).or_insert(next)
+                *passes.entry(episode.to_string()).or_insert(next)
             });
             if let Some((_, last)) = units.get_mut(&unit.id) {
                 *last = pass;
@@ -227,6 +232,9 @@ struct Proposed {
     criterion: String,
     #[serde(default)]
     criterion_id: String,
+    /// The planning pass it names, read where no spawn is stamped on it.
+    #[serde(default)]
+    episode: String,
 }
 
 #[cfg(test)]
