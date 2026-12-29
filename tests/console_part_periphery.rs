@@ -36,7 +36,7 @@ fn about(id: &str) -> String {
 
 /// A crate whose documented `draw_all` calls `helper` twice, `shared`, which `src/a.rs` and
 /// `src/b.rs` both define, `vanish`, which nothing does, and `Canvas::made`; whose `helper` six
-/// product functions and one test call; and whose `Display` for `Canvas<'_>` is written in an id
+/// product functions and one test call; whose `Display` for `Canvas<'_>` is written in an id
 /// that holds spaces and angle brackets; and whose test file holds a documented helper, one that is
 /// not and a documented test.
 const CRATE: [(&str, &str); 5] = [
@@ -184,6 +184,9 @@ fn the_built_dash_answers_a_part_by_its_id() {
     // (the part, what is said of its comment)
     for (id, comment) in [
         (FMT, json!({"read": "none"})),
+        ("src/lib.rs::Canvas", json!({"read": "none"})),
+        ("src/lib.rs::Canvas.name", json!({"read": "none"})),
+        ("src/lib.rs::impl Canvas<'a>", json!({"read": "none"})),
         (
             "tests/it.rs::drawn",
             json!({"read": "carried", "text": "Draws once."}),
