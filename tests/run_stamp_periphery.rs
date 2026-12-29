@@ -787,14 +787,17 @@ fn a_clone_resumes_and_lands_its_own_run_beside_a_newer_one_of_another_clone() {
     }
 }
 
-/// What a person at this clone's terminal is told, as (stdout, stderr, whether it succeeded), by the
-/// status in each form, a hold and two releases, and whose each record they leave is: over a record
-/// holding this clone's run, begun `ours_first` or last, or none, and, `beside` it, another clone's
-/// live one, held, with an agent at work on its unit of the same name.
+/// What one command tells the person who runs it: its stdout, its stderr and whether it succeeded.
+type Told = (String, String, bool);
+
+/// What a person at this clone's terminal is told by the status in each form, a hold and two
+/// releases, and whose each record they leave is: over a record holding this clone's run, begun
+/// `ours_first` or last, or none, and, `beside` it, another clone's live one, held, with an agent at
+/// work on its unit of the same name.
 fn told_at_a_terminal(
     ours_first: Option<bool>,
     beside: bool,
-) -> (Vec<(String, String, bool)>, Vec<(String, String)>) {
+) -> (Vec<Told>, Vec<(String, String)>) {
     let dir = temp_store_project();
     let root = dir.path();
     let (clone, host) = (clone_at(root).0, this_host());
