@@ -468,6 +468,7 @@ const ALLOW_LIST: &[Allowed] = &[
             "start from a commit that carries the change or undo it at th",
             "{cmd}: the main checkout's uncommitted definition edit of {p",
             "# Rigger: no runs recorded yet (run `rigger run` to start a",
+            "# Rigger: this clone has started no run yet (run `rigger run",
             "{:.1}% of grounded units stay co-schedulable (wave-paralleli",
             "partition not declared: no stage asks for by-blast-radius, s",
             "; {} of {} grounded units name no code (an empty radius runs",

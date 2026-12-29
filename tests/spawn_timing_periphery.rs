@@ -36,8 +36,9 @@
 //!
 //! A second cross-module seam landed after a review reject on the first cut of this
 //! criterion (adjudication `adj-u61c9-verdict-reject-untruthful-duration-aggregates`):
-//! pairing now keys on `(run WINDOW, spawn id)`, where the window advances on every
-//! `crate::run::TYPE_RUN_STARTED` this fold observes - a genuinely NEW cross-module seam
+//! pairing keys on `(run, spawn id)`, the run being the one each event belongs to
+//! (`rigger::run::live::run_of_each`): the one it names, else the one it stands in, since the last
+//! `TYPE_RUN_STARTED` before it - a cross-module seam
 //! `metrics::project` did not consume before that fix. The implementer's own regression
 //! tests for it (`src/metrics.rs mod tests::spawn_timing_never_pairs_a_cross_run_id_collision`
 //! and neighbors) are pure in-memory folds with hand-set `recorded_at` and a hand-built
@@ -176,7 +177,7 @@ fn spawn_timing_pairs_real_writer_events_through_a_real_store_by_role() {
     );
 }
 
-/// The run-windowed pairing key (`adj-u61c9-verdict-reject-untruthful-duration-aggregates`'s
+/// The run in the pairing key (`adj-u61c9-verdict-reject-untruthful-duration-aggregates`'s
 /// fix) through a REAL store: a spawn id reused across two `TYPE_RUN_STARTED` boundaries must
 /// never let a later window's result pair with an earlier window's dangling request. Asserted
 /// STRUCTURALLY (which bucket each event lands in), not by duration magnitude, so the test is
@@ -185,11 +186,11 @@ fn spawn_timing_pairs_real_writer_events_through_a_real_store_by_role() {
 #[test]
 fn spawn_timing_never_pairs_a_request_and_result_from_different_run_windows() {
     // A well-formed body (matching what `crate::run::RunStarted::to_event` actually
-    // serializes in production), NOT an empty placeholder - `metrics::project`'s window
-    // advance now decodes this body (mirroring `crate::run::run_attribution`, see
+    // serializes in production), NOT an empty placeholder - the walk that says which run an
+    // event stands in decodes this body (see
     // `arch-u61c9-r2-runstarted-window-diverges-from-run-attribution`), so a marker event
-    // must be genuinely well-formed for the window to advance, exactly as it must be in
-    // real production data.
+    // must be genuinely well-formed to begin a run, exactly as it must be in real production
+    // data.
     let run_started = |run: &str| {
         rigger::eventstore::Event::new(
             rigger::run::TYPE_RUN_STARTED,

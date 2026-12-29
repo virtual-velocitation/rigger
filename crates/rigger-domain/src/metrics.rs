@@ -111,7 +111,9 @@ use crate::ledger::{
     STATUS_ANSWERED, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
     TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
 };
-use crate::run::META_RUN_ID;
+use crate::run::live::run_of_each;
+use crate::run::stamp::clone_of;
+use crate::run::{META_RUN_ID, TYPE_RUN_STARTED};
 use crate::spawn::{
     review_step_of, spawn_role, ReviewKind, SpawnEvent, SpawnRequest, SpawnResult,
     TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT,
@@ -338,12 +340,12 @@ pub struct Metrics {
     /// ROLE token ([`spawn_role`], e.g. `"implementer"`, `"adversary"`, `"lens:sdet"`) - the SAME
     /// per-agent breakdown the review-tier cost fold uses, but covering EVERY recorded spawn
     /// role, not only the review tiers. Each recorded [`TYPE_SPAWN_REQUESTED`] is paired with its
-    /// [`TYPE_SPAWN_RESULT`] by `(run WINDOW, spawn id)` - NEVER by the bare spawn id, since
+    /// [`TYPE_SPAWN_RESULT`] by `(run, spawn id)` - NEVER by the bare spawn id, since
     /// [`crate::spawn::spawn_id`] carries no run component and this project namespace routinely
-    /// reuses spawn ids across independent runs (a re-proposed or relaunched unit). The window is
-    /// the run each event falls into by STREAM POSITION (which [`crate::run::TYPE_RUN_STARTED`]
-    /// boundary precedes it), not event metadata - so the key works whether or not either event
-    /// carries a run-id stamp. A request with no same-window recorded result (a dead worker) - or
+    /// reuses spawn ids across independent runs (a re-proposed or relaunched unit). The run is the
+    /// one each event belongs to ([`run_of_each`]): the run it names, else the one it stands in,
+    /// so a request that names its run pairs with a result from before the stamps that names
+    /// none. A request with no recorded result in its run (a dead worker) - or
     /// whose paired result yields a non-positive duration (see
     /// [`unpaired_spawns`](Metrics::unpaired_spawns)) - contributes to no entry here and is
     /// counted there instead: a fabricated, cross-run, or zero-or-negative duration never enters a
@@ -351,9 +353,9 @@ pub struct Metrics {
     pub spawn_timing: BTreeMap<String, SpawnTiming>,
     /// Recorded spawn requests excluded from every [`spawn_timing`](Metrics::spawn_timing)
     /// aggregate (spec 61, SPAWN TIMING), for either of two reasons:
-    ///   - **no matching result** on this slice in the SAME run window - a dead/unanswered
-    ///     worker (or a request whose only same-id result belongs to a DIFFERENT window, which
-    ///     the `(run window, spawn id)` pairing key makes unpairable by construction - a
+    ///   - **no matching result** on this slice in the SAME run - a dead/unanswered
+    ///     worker (or a request whose only same-id result belongs to a DIFFERENT run, which
+    ///     the `(run, spawn id)` pairing key makes unpairable by construction - a
     ///     cross-run id collision can never synthesize a bogus duration under `rigger stats
     ///     --all`);
     ///   - **a paired result with a non-positive duration** - SUSPECT, not a real measurement:
@@ -661,9 +663,12 @@ struct UnitFold {
 /// Fold an ordered event slice into the operator [`Metrics`], mirroring
 /// [`crate::ledger::project`]. Pure and replay-safe: unknown event types and
 /// malformed payloads are ignored, so the same shared log feeds this read-model
-/// alongside the ledger and the context graph.
+/// alongside the ledger and the context graph. `events` may hold any number of runs, live at once
+/// or one after another: each record is folded into the run it belongs to ([`run_of_each`]).
 pub fn project(events: &[Event]) -> Metrics {
-    let mut units: BTreeMap<String, UnitFold> = BTreeMap::new();
+    // The run a unit or a spawn is of, and its id within that run.
+    type OfRun = (Option<String>, String);
+    let mut units: BTreeMap<OfRun, UnitFold> = BTreeMap::new();
     let mut metrics = Metrics::default();
 
     // Review-quality accumulators (spec 11, unit 1), resolved into `metrics.review_quality`
@@ -681,49 +686,34 @@ pub fn project(events: &[Event]) -> Metrics {
     let mut rejections_by_cause: BTreeMap<String, u64> = BTreeMap::new();
     // per-unit rejection cause stashed by the adjudicator verdict, consumed by the
     // matching review-reject `UnitFailed` (the verdict precedes the failure in-stream).
-    let mut pending_cause: BTreeMap<String, String> = BTreeMap::new();
+    let mut pending_cause: BTreeMap<OfRun, String> = BTreeMap::new();
     // review spawns recorded per tier (the cost side of cost-per-upheld).
     let mut tier_spawns: BTreeMap<String, u64> = BTreeMap::new();
     // per-unit LATEST safe-superset radius (spec 16 unit 3), for the
     // runtime parallelism-retention metric. Latest-per-unit so a remediation attempt's re-record
     // supersedes the prior attempt's radius rather than double-counting the same unit.
-    let mut blast_radii: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    // spec 61 SPAWN TIMING: keyed by (run WINDOW, spawn id) - NEVER by spawn id alone.
-    // spawn::spawn_id ("{unit}/{role}#{attempt}") carries no run component, and this project
-    // namespace routinely reuses spawn ids across independent runs (a re-proposed/relaunched
-    // unit); folding the WHOLE stream (`rigger stats --all`) over a bare-id key would let an
-    // unrelated run-A request pair with an unrelated run-B result and synthesize a fabricated
-    // duration (adv-u61c9-all-mode-cross-run-id-collision-synthesizes-bogus-duration).
-    //
-    // The window is derived STRUCTURALLY from `events`' own [`crate::run::TYPE_RUN_STARTED`]
-    // boundaries (`window_starts` below), mirroring [`crate::run::run_attribution`]'s window
-    // fold - NOT from each event's own META_RUN_ID metadata. That distinction is load-bearing:
-    // a TYPE_SPAWN_REQUESTED always carries META_RUN_ID (RunCtx's append chokepoint and
-    // `spawn_store::park_in_run` both stamp it), but a TYPE_SPAWN_RESULT recorded before spec 215,
-    // or by `rigger result` at a terminal, carries none - keying on
-    // metadata would make every such request's real run id fail to match its own result's empty
-    // one, silently reporting every genuinely-answered spawn as unpaired in production. Keying
-    // on stream POSITION instead needs no metadata on either side: it groups every event -
-    // request or result, stamped or not - by which `RunStarted` most recently preceded it in
-    // THIS slice, so a same-id collision across two runs is still unpairable by construction
-    // (their windows differ) while an ordinary same-run pairing (the common case) is unaffected
-    // regardless of which writer produced either event. A store with no `RunStarted` at all (a
-    // legacy store, or this fold's own pure unit tests) has exactly one window (generation 0),
-    // so it folds exactly as before this feature; the default (non-`--all`) `rigger stats` path
-    // is unaffected either way, since its scoped slice ([`crate::run::current_run`]) opens with
-    // at most one `RunStarted` and so never crosses a second window.
+    let mut blast_radii: BTreeMap<OfRun, Vec<String>> = BTreeMap::new();
+    // Any number of runs may be in `events` at once (`rigger stats --all`), their records interleaved
+    // and their units and spawns named alike, so a spawn is keyed by its run ([`run_of_each`]) and its
+    // id, and never by the id alone, which would pair one run's request with another's result.
     //
     // Value semantics per key: the request's FIRST sighting wins (the true request moment; a
     // re-park is an idempotency violation the replay driver prevents) and the result's LATEST
-    // recorded time wins, read per window after the pass through spawn's one later-wins pick (a
+    // recorded time wins, read per run after the pass through spawn's one later-wins pick (a
     // corrected re-record supersedes the earlier one). Paired by key after that.
-    type SpawnKey = (u64, String); // (run generation/window, spawn id)
-                                   // The index in `events` each run window opens at: the first at 0, each later one at the
-                                   // `RunStarted` that opens it. A window's generation is its index in this list.
-    let mut window_starts: Vec<usize> = vec![0];
-    let mut spawn_requested_at: BTreeMap<SpawnKey, SystemTime> = BTreeMap::new();
+    let mut spawn_requested_at: BTreeMap<OfRun, SystemTime> = BTreeMap::new();
+    let mut spawn_results: BTreeMap<Option<String>, Vec<&Event>> = BTreeMap::new();
+    // A unit is keyed the same way where its run's start names a clone. The runs from before the
+    // stamps share one count of each unit id, as they always have.
+    let runs: Vec<Option<String>> = run_of_each(events).collect();
+    let stamped: BTreeSet<&String> = (events.iter().zip(&runs))
+        .filter(|(e, _)| e.type_ == TYPE_RUN_STARTED && clone_of(e).is_some())
+        .filter_map(|(_, run)| run.as_ref())
+        .collect();
 
-    for (i, e) in events.iter().enumerate() {
+    for (e, run) in events.iter().zip(&runs) {
+        let unit_key =
+            |id: String| -> OfRun { (run.clone().filter(|run| stamped.contains(run)), id) };
         match e.type_.as_str() {
             TYPE_UNIT_STARTED => {
                 // The conductor emits UnitStarted with `id` and `agent`; on resume
@@ -732,7 +722,7 @@ pub fn project(events: &[Event]) -> Metrics {
                 let Some(id) = field_str(e, "id") else {
                     continue;
                 };
-                let u = units.entry(id).or_default();
+                let u = units.entry(unit_key(id)).or_default();
                 if !u.started {
                     u.started = true;
                     // Empty agent is the necessary (lossy) marker of a fan-out /
@@ -748,7 +738,7 @@ pub fn project(events: &[Event]) -> Metrics {
                 let Some(status) = field_str(e, "status") else {
                     continue;
                 };
-                let u = units.entry(id).or_default();
+                let u = units.entry(unit_key(id)).or_default();
                 match status.as_str() {
                     // Per-unit review: `verified` means gates passed and the
                     // adjudicator is about to run; arm the reject detector so a
@@ -798,7 +788,8 @@ pub fn project(events: &[Event]) -> Metrics {
                 let Some(id) = field_str(e, "id") else {
                     continue;
                 };
-                let u = units.entry(id.clone()).or_default();
+                let key = unit_key(id);
+                let u = units.entry(key.clone()).or_default();
                 u.failed = true;
                 // Classify the failure as a review reject on either review path,
                 // gated on a started unit so review_reject stays a subset of
@@ -818,7 +809,7 @@ pub fn project(events: &[Event]) -> Metrics {
                     // Attribute the reject to the cause the adjudicator's verdict stashed
                     // for this unit (cause-split rejection rate); carry it so an escalation
                     // of this unit can inherit its final cause.
-                    if let Some(cause) = pending_cause.remove(&id) {
+                    if let Some(cause) = pending_cause.remove(&key) {
                         *rejections_by_cause.entry(cause.clone()).or_default() += 1;
                         u.last_reject_cause = Some(cause);
                     }
@@ -831,7 +822,7 @@ pub fn project(events: &[Event]) -> Metrics {
                 let Some(id) = field_str(e, "id") else {
                     continue;
                 };
-                let u = units.entry(id).or_default();
+                let u = units.entry(unit_key(id)).or_default();
                 if !u.escalated {
                     u.escalated = true;
                     metrics.units_escalated += 1;
@@ -850,7 +841,7 @@ pub fn project(events: &[Event]) -> Metrics {
                 let Some(id) = field_str(e, "id") else {
                     continue;
                 };
-                units.entry(id).or_default().integrated = true;
+                units.entry(unit_key(id)).or_default().integrated = true;
             }
             TYPE_GATE_VERDICT => {
                 // Decode only the three fields this read-model needs. Artifact-tagged
@@ -905,34 +896,20 @@ pub fn project(events: &[Event]) -> Metrics {
                 finding_about.insert(id.clone(), about);
                 finding_actor.insert(id, actor);
             }
-            crate::run::TYPE_RUN_STARTED if e.decode::<crate::run::RunStarted>().is_some() => {
-                // spec 61 SPAWN TIMING: advance the run WINDOW every fold in this module keys
-                // its spawn-pairing state by (see the declaration above) - every event from
-                // here onward, until the next boundary, belongs to this new window. Mirrors
-                // `crate::run::run_attribution`'s identical forward fold over the same event
-                // type, so both derivations agree on where one run ends and the next begins -
-                // which requires gating the advance on a SUCCESSFUL decode of the body, exactly
-                // as `run_attribution` does (both decode through the one `Event::decode`). A
-                // malformed/legacy body
-                // is simply ignored, like every other fold here, so the two derivations of
-                // "where one run ends and the next begins" can never silently disagree.
-                window_starts.push(i);
-            }
             TYPE_SPAWN_REQUESTED => {
                 // spec 61 SPAWN TIMING: the park time of a recorded spawn request. First
                 // sighting wins - the true request moment - so a malformed re-park (an
                 // idempotency violation the replay driver is responsible for preventing)
-                // cannot silently shift an already-folded spawn's start time. Keyed by
-                // (run window, spawn id) - see the declaration above - so this request can
-                // only ever pair with a result recorded in the SAME window.
+                // cannot silently shift an already-folded spawn's start time.
                 let Ok(req) = SpawnRequest::from_event(e) else {
                     continue;
                 };
                 spawn_requested_at
-                    .entry((window_starts.len() as u64 - 1, req.id))
+                    .entry((run.clone(), req.id))
                     .or_insert(e.recorded_at);
             }
             TYPE_SPAWN_RESULT => {
+                spawn_results.entry(run.clone()).or_default().push(e);
                 // A recorded review spawn: count it under its tier (cost side), and - for
                 // the adjudicator - parse the grown verdict JSON for the findings it upheld
                 // and the rejection cause (spec 11's already-durably-logged raw output).
@@ -958,7 +935,7 @@ pub fn project(events: &[Event]) -> Metrics {
                     // matching review-reject UnitFailed, keyed by this spawn's unit.
                     if let Some(cause) = adj.cause {
                         let unit = res.id.split('/').next().unwrap_or(&res.id).to_string();
-                        pending_cause.insert(unit, cause);
+                        pending_cause.insert(unit_key(unit), cause);
                     }
                 }
             }
@@ -968,7 +945,7 @@ pub fn project(events: &[Event]) -> Metrics {
                 // read-model reacts to it. A `serialize` key an older log carries is ignored: only
                 // an overlap keeps two units apart.
                 if let Some((id, safe)) = recorded_radius(e) {
-                    blast_radii.insert(id, safe);
+                    blast_radii.insert(unit_key(id), safe);
                 }
                 let value = serde_json::from_slice::<serde_json::Value>(&e.data).ok();
                 if let Some(p) = value.and_then(|v| v.get("partitioned")?.as_bool()) {
@@ -990,23 +967,22 @@ pub fn project(events: &[Event]) -> Metrics {
     metrics.grounded_units = radii.len() as u64;
     metrics.empty_radii = radii.iter().filter(|r| r.is_empty()).count() as u64;
 
-    // spec 61 SPAWN TIMING: every spawn's LATEST result time per run window, whatever its role
-    // (the implementer included, not just the review tiers), through spawn's one later-wins pick
-    // over the window's own events, so a result pairs only with a request of the SAME window.
-    let mut spawn_result_at: BTreeMap<SpawnKey, SystemTime> = BTreeMap::new();
-    let window_ends = window_starts.iter().skip(1).copied().chain([events.len()]);
-    for (window, (start, end)) in window_starts.iter().copied().zip(window_ends).enumerate() {
-        for (id, e) in crate::spawn::latest_results_lenient(&events[start..end]) {
-            spawn_result_at.insert((window as u64, id), e.recorded_at);
+    // spec 61 SPAWN TIMING: every spawn's LATEST result time in its run, whatever its role (the
+    // implementer included, not just the review tiers), through spawn's one later-wins pick over
+    // that run's own results.
+    let mut spawn_result_at: BTreeMap<OfRun, SystemTime> = BTreeMap::new();
+    for (run, results) in spawn_results {
+        for (id, e) in crate::spawn::latest_results_lenient(results) {
+            spawn_result_at.insert((run.clone(), id), e.recorded_at);
         }
     }
 
     // ---- Finalize the spec-61 SPAWN TIMING fold: pair each recorded request with its result by
-    // (run window, spawn id), bucketed per spawn ROLE. Two cases fall through to `unpaired_spawns`
+    // (run, spawn id), bucketed per spawn ROLE. Two cases fall through to `unpaired_spawns`
     // rather than a real aggregate entry, both SUSPECT rather than a genuine measurement:
-    //   - no same-window result at all (dead worker, OR the only same-id result belongs to a
-    //     different window - a cross-run collision the composite key already made unpairable);
-    //   - a same-window result whose `duration_since` is non-positive: either an EXACT zero (the
+    //   - no result of its run at all (dead worker, OR the only same-id result is another run's,
+    //     which the composite key made unpairable);
+    //   - a result of its run whose `duration_since` is non-positive: either an EXACT zero (the
     //     request and result landed in the same store-append batch, which stamps one
     //     `recorded_at` per batch) or an `Err` (the result recorded BEFORE its request - clock
     //     skew / a replayed re-record). Neither is a real wall-clock duration, so neither may
@@ -2241,14 +2217,13 @@ mod tests {
     crate::test_cases! {
         /// PRIMARY BLOCKER regression (adv-u61c9-all-mode-cross-run-id-collision-synthesizes-bogus-duration):
         /// `spawn::spawn_id` carries no run component, and `rigger stats --all` folds the WHOLE
-        /// event stream unscoped by any `RunStarted` boundary - so a textual spawn id can be
+        /// event stream, every run's records in it - so a textual spawn id can be
         /// reused across two independent runs (a re-proposed/relaunched unit is the ordinary shape
-        /// of this system, not a contrived edge case). Before the run-windowed pairing key, an
+        /// of this system, not a contrived edge case). Before the run-keyed pairing, an
         /// unanswered run-A request would pair with an unrelated run-B result sharing the same id
-        /// and synthesize a fabricated duration with no relation to any real spawn. Neither event
-        /// carries any run-id METADATA here - proving the window is derived from the stream's OWN
-        /// `RunStarted` boundaries, not from a stamp a real `SpawnResult` (recorded via `rigger
-        /// result`, a separate process) never carries in production.
+        /// and synthesize a fabricated duration with no relation to any real spawn. Neither spawn
+        /// event names its run here, as none did before the stamps, so each is of the run it stands
+        /// in: the one the last `RunStarted` before it began.
         spawn_timing_never_pairs_a_cross_run_id_collision: assert_folds_one_unpaired_spawn(
             vec![
                 run_started("run-a"),
@@ -2275,9 +2250,9 @@ mod tests {
 
     /// A spawn id legitimately reused across two INDEPENDENT runs (the exact scenario the
     /// collision guard above must not over-exclude) still measures each run's OWN duration
-    /// correctly - the run-windowed key excludes only a MISMATCHED cross-run pairing, never a
-    /// same id recurring validly within its own run. Again, no event here carries any run-id
-    /// metadata - the window comes purely from the `RunStarted` boundaries in the stream.
+    /// correctly - the run in the key excludes only a MISMATCHED cross-run pairing, never a
+    /// same id recurring validly within its own run. Again, no spawn event here names its run, so
+    /// each is of the run it stands in.
     #[test]
     fn spawn_timing_pairs_a_reused_spawn_id_independently_per_run() {
         let events = vec![
@@ -2383,11 +2358,10 @@ mod tests {
 
     /// PRODUCTION-SHAPE regression: a `TYPE_SPAWN_REQUESTED` carries `META_RUN_ID` (stamped by
     /// RunCtx's append chokepoint or `spawn_store::park_in_run`) but its `TYPE_SPAWN_RESULT` carries
-    /// NONE - what every result recorded before spec 215 carries, and what `rigger result <id>` at a
-    /// terminal, outside any run's session, still produces. Keying the pairing fold on event
-    /// METADATA instead of stream position would make this production shape unpairable - every
-    /// genuinely-answered spawn would misreport as a dead worker. The window-based key must
-    /// still pair them, since it never reads either event's own metadata.
+    /// NONE - what every result recorded before spec 215 carries. Keying the pairing fold on what
+    /// each event NAMES alone would make this shape unpairable - every genuinely-answered spawn
+    /// would misreport as a dead worker. A result that names nothing is of the run it stands in, so
+    /// the two still pair.
     #[test]
     fn spawn_timing_pairs_a_request_with_run_id_metadata_against_a_result_with_none() {
         let events = vec![
@@ -2405,14 +2379,12 @@ mod tests {
         assert_eq!(m.unpaired_spawns, 0);
     }
 
-    /// REGRESSION (arch-u61c9-r2-runstarted-window-diverges-from-run-attribution): the window
-    /// boundary this fold advances on MUST agree with `crate::run::run_attribution`'s identical
-    /// forward fold over the same `TYPE_RUN_STARTED` events, since both derive "where one run
-    /// ends and the next begins" from the same stream. `run_attribution` only advances its
-    /// window when `Event::decode::<RunStarted>` successfully decodes the body (`src/run.rs:220`,
-    /// `if let Some(rs) = ...`) - a malformed/legacy-shaped body is simply ignored, like every
-    /// other fold in this crate. A boundary-advance keyed on the event TYPE alone, without
-    /// attempting the decode, would silently split a request/result pair that
+    /// REGRESSION (arch-u61c9-r2-runstarted-window-diverges-from-run-attribution): the run a record
+    /// that names none stands in MUST be the one `crate::run::run_attribution` reads, since both
+    /// derive "where one run ends and the next begins" from the same stream; both take it from
+    /// `crate::run`'s one walk, which only advances on a `RunStarted` whose body decodes - a
+    /// malformed/legacy-shaped one is simply ignored, like every other fold in this crate. An
+    /// advance keyed on the event TYPE alone would silently split a request/result pair that
     /// `run_attribution` (and every other run-scoped reader) still treats as one run - exactly
     /// the class of silent cross-window misattribution this criterion was already rejected
     /// once for (`adj-u61c9-verdict-reject-untruthful-duration-aggregates`).

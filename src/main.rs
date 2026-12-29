@@ -234,10 +234,12 @@ rigger graph communities    print the code store's coupling communities, read-on
 [--resolution <r>]          (stored at the default r=1.0; any other r is computed)\n  \
 rigger graph concepts       print the code store's intent-layer concepts, read-only\n                              \
 [--resolution <r>]          (stored at the default r=1.0; any other r is computed)\n  \
-rigger stats                print the run's operator metrics: first-pass yield,\n                              \
-per-gate remediation counts, escalation rate, and\n                              \
-review approve/reject counts. --canary reports the\n                              \
-latest canary run's judge-the-judges recall scorecard\n  \
+rigger stats                print the operator metrics of this clone's own run:\n                              \
+first-pass yield, per-gate remediation counts,\n                              \
+escalation rate, and review approve/reject counts.\n                              \
+--all reports every run on the record. --canary\n                              \
+reports the latest canary run's judge-the-judges\n                              \
+recall scorecard\n  \
 rigger canary               run the review panel against the seeded-defect corpus\n            \
 [--corpus <dir>]         (default ./canaries) and score per-tier catch rate,\n                              \
 adjudicator correctness, and verdict stability under\n                              \

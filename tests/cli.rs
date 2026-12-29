@@ -21686,8 +21686,8 @@ fn stats_and_replay_answer_the_same() {
 /// spec 143, THE READERS, at the binary: `rigger stats --all` beside no archive creates none, and
 /// a `.rigger/episodes.db` that is no database fails the two readers that merge the archive,
 /// `rigger stats --all` and `rigger replay`, each with nothing on stdout and its last stderr line
-/// naming the file and how to read the log alone, while `rigger stats`, which folds the latest run
-/// only, answers as it did before the file was there.
+/// naming the file and how to read the log alone, while `rigger stats` of a run none has followed,
+/// whose episodes are never moved, answers as it did before the file was there.
 #[test]
 fn an_unreadable_episode_archive_fails_the_readers_that_merge_it_and_names_it() {
     let dir = temp_repoless_project();
@@ -21717,7 +21717,7 @@ fn an_unreadable_episode_archive_fails_the_readers_that_merge_it_and_names_it() 
     // (row, the command, its stdout and the line its stderr ends with when it fails)
     let cases = [
         (
-            "stats folds the latest run only",
+            "stats of the newest run reads the log alone",
             &["stats"] as &[&str],
             (latest.as_str(), None),
         ),

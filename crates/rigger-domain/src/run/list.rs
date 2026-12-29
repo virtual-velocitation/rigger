@@ -16,6 +16,7 @@ use crate::ledger::{
 use crate::questions::stamp;
 use crate::wave::served_criterion;
 
+use super::live::said_run;
 use super::{RunStarted, META_RUN_ID, TYPE_RUN_STARTED};
 
 /// The run-stream types the list folds, and so the only ones a new event of can change a row: the
@@ -86,18 +87,26 @@ pub struct RunRow {
 }
 
 /// The runs `events` holds, latest first, `archive` being what stands of the archive that read was
-/// joined with. `events` are in log order, each run's the ones from its start to the next. A run
-/// id that started more than once is one row at its first start, and what precedes every start
-/// belongs to no run. A record that does not decode costs its own run's row alone: a start that
-/// does not decode opens a row here, where [`run_attribution`](super::run_attribution) and
-/// [`metrics::project`](crate::metrics::project) pass over it and leave what follows to the run
-/// before.
+/// joined with. `events` are in log order, and each run's are those that say they are of it
+/// (`said_run`), any number of runs being live at once, with those that say of no run and no clone,
+/// from before the stamps, which stand from its start to the next. A run id that started more than
+/// once is one row at its first start, and a record that says nothing before every start, one of
+/// the project's own and one of a run whose start is not here are of no row. A record that does not
+/// decode costs its own run's row alone: a start that does not decode opens a row here, where
+/// [`run_attribution`](super::run_attribution) and [`run_of_each`](super::live::run_of_each) pass
+/// over it and leave what stands after it to the run before.
 pub fn runs_of(events: &[Event], archive: &Archive) -> Vec<RunRow> {
     let mut runs: Vec<Run> = Vec::new();
     let mut current = None;
     for e in events {
         if e.type_ != TYPE_RUN_STARTED {
-            if let Some(at) = current {
+            let of = match said_run(e) {
+                Some(said) => {
+                    (runs.iter()).rposition(|run| said.is_some() && run.id.as_deref() == said)
+                }
+                None => current,
+            };
+            if let Some(at) = of {
                 let run: &mut Run = &mut runs[at];
                 run.records.push(e);
             }

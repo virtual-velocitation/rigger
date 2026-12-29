@@ -2847,10 +2847,11 @@ fn refuse_an_uncommitted_definition(
 }
 
 /// The pure read-model core of `rigger stats`: open the embedded `events.db` at `path`,
-/// read `project`'s `run` stream through the per-project [`Namespaced`] decorator (with `all`,
-/// merged with the episode archive beside it, [`with_archived_episodes`]), and
-/// fold it into the printable metric lines - returning `None` for the two "no runs yet"
-/// edges so [`cmd_stats`] prints one clear message for both (decision `d-stats-read-seam`).
+/// read `project`'s `run` stream through the per-project [`Namespaced`] decorator, and fold the
+/// records of the own run of the clone `clone` names ([`runscope::live::own_records`]), or with
+/// `all` every run's, into the printable metric lines - returning `None` for the two "no runs yet"
+/// edges so [`cmd_stats`] prints one clear message for both (decision `d-stats-read-seam`), and
+/// [`NO_OWN_RUN_MESSAGE`] for a clone that has started none of the runs on the record.
 ///
 /// Split out from [`cmd_stats`] so the namespace-scoped read and its empty/absent edges
 /// are unit-testable against any backing file and project name, without depending on the
@@ -2870,30 +2871,35 @@ fn stats_lines(
     project: &str,
     all: bool,
     sel: &StoreSelection,
+    clone: &Stamp,
 ) -> Result<Option<Vec<String>>, Box<dyn std::error::Error>> {
-    // The conductor projects its run state from STREAM read forward from revision 0
-    // (inclusive); read the same stream the same way so the metrics fold sees exactly
-    // the run the conductor drove, scoped to this project's namespace.
     let events = read_project_stream(path, project, conductor::STREAM, sel)?.unwrap_or_default();
     if events.is_empty() {
         return Ok(None);
     }
 
-    // Default to the LATEST run's slice; `--all` folds the whole stream for the
-    // historical aggregate (spec 06, unit 1), the earlier runs' episodes `reset --runs` moved
-    // to the archive included (spec 143). `metrics::project` stays a pure fold over
-    // whichever slice it is handed - the run choice lives here, at the read boundary.
-    let events = if all {
+    // `reset --runs` moves the episodes of runs before the newest to the archive (spec 143), so a
+    // read of every run takes them from there, and so does one of a run another has followed.
+    let followed = || {
+        let newest = events
+            .iter()
+            .rfind(|e| e.type_ == runscope::TYPE_RUN_STARTED);
+        runscope::live::own_run(&events, clone).is_some_and(|own| Some(own) != newest)
+    };
+    let events = if all || followed() {
         with_archived_episodes(path, sel, events)?
     } else {
         events
     };
     let scoped = if all {
-        &events[..]
+        events
     } else {
-        runscope::current_run(&events)
+        runscope::live::own_records(&events, clone)
     };
-    Ok(Some(format_stats(&metrics::project(scoped))))
+    if scoped.is_empty() {
+        return Ok(Some(vec![NO_OWN_RUN_MESSAGE.to_string()]));
+    }
+    Ok(Some(format_stats(&metrics::project(&scoped))))
 }
 
 /// The message printed when there is no run to report on - either the project has
@@ -2901,6 +2907,11 @@ fn stats_lines(
 /// edges in [`cmd_stats`] stay in lock-step.
 const NO_RUNS_MESSAGE: &str =
     "# Rigger: no runs recorded yet (run `rigger run` to start a run, then `rigger stats`).";
+
+/// What `rigger stats` prints in a clone that has started none of the runs on the record.
+const NO_OWN_RUN_MESSAGE: &str =
+    "# Rigger: this clone has started no run yet (run `rigger run` to start one, then `rigger \
+     stats`; `rigger stats --all` reports every run on the record).";
 
 /// The operator-facing parallelism-retention line for a run (spec 17 criterion 4c), or `None`
 /// when the metric was NOT measured: [`parallelism_retention`](Metrics::parallelism_retention) is
@@ -2993,8 +3004,8 @@ fn format_stats(m: &Metrics) -> Vec<String> {
 
 /// Render the spec-61 SPAWN TIMING panel: per-agent (spawn-role) wall-clock duration
 /// aggregates - count, total, and mean - derived from pairing each recorded spawn request
-/// with its result by `(run window, spawn id)`, plus how many recorded requests were
-/// excluded: a dead worker (no same-window result), or a paired result whose duration was
+/// with its result by `(run, spawn id)`, plus how many recorded requests were
+/// excluded: a dead worker (no result in its run), or a paired result whose duration was
 /// non-positive (suspect - a same-batch append or clock skew) - either way excluded from
 /// every aggregate above and reported here as its own count.
 fn append_spawn_timing(lines: &mut Vec<String>, m: &Metrics) {
@@ -13613,6 +13624,11 @@ mod tests {
         assert!(NO_RUNS_MESSAGE.contains("no runs"), "{NO_RUNS_MESSAGE}");
     }
 
+    /// The clone the `stats_lines` reads here are made from. No log they read names one.
+    fn a_clone() -> Stamp {
+        Stamp::of_clone("/work/a", "host", None)
+    }
+
     /// Append `events` to `project`'s namespaced `run` stream in the sqlite db at
     /// `path` - the exact stream and namespace the conductor writes its run to, so a
     /// `stats_lines` read sees them exactly as it would a real run. Returns nothing;
@@ -13649,7 +13665,7 @@ mod tests {
         /// signal) and - critically - does NOT create the file. Opening would create it
         /// and mask a never-run project as an empty one, so the guard must precede the open.
         stats_lines_absent_db_returns_none_and_creates_no_file: assert_absent_db_reads_none(
-            |path| stats_lines(path, "proj-x", false, &StoreSelection::Sqlite),
+            |path| stats_lines(path, "proj-x", false, &StoreSelection::Sqlite, &a_clone()),
             "stats_lines",
             "no runs",
         );
@@ -13810,8 +13826,14 @@ mod tests {
         seed_run(path_str, "proj-me", &[]);
         assert!(path.exists(), "the db file must exist for this edge");
 
-        let out = stats_lines(path_str, "proj-me", false, &StoreSelection::Sqlite)
-            .expect("empty run stream is not an error");
+        let out = stats_lines(
+            path_str,
+            "proj-me",
+            false,
+            &StoreSelection::Sqlite,
+            &a_clone(),
+        )
+        .expect("empty run stream is not an error");
         assert!(
             out.is_none(),
             "an existing db with an empty run stream must read as no runs (None)"
@@ -13838,8 +13860,14 @@ mod tests {
         );
 
         // proj-me, reading the same file, sees its OWN (empty) namespace - no runs.
-        let mine = stats_lines(path_str, "proj-me", false, &StoreSelection::Sqlite)
-            .expect("read is not an error");
+        let mine = stats_lines(
+            path_str,
+            "proj-me",
+            false,
+            &StoreSelection::Sqlite,
+            &a_clone(),
+        )
+        .expect("read is not an error");
         assert!(
             mine.is_none(),
             "stats must be namespace-scoped: another project's run must not leak in"
@@ -13847,8 +13875,14 @@ mod tests {
 
         // Sanity: the other project's run IS visible to it, so the data really is there
         // and the None above is the namespace boundary, not a read failure.
-        let theirs = stats_lines(path_str, "proj-other", false, &StoreSelection::Sqlite)
-            .expect("read is not an error");
+        let theirs = stats_lines(
+            path_str,
+            "proj-other",
+            false,
+            &StoreSelection::Sqlite,
+            &a_clone(),
+        )
+        .expect("read is not an error");
         assert!(
             theirs.is_some(),
             "the project that owns the run must see its stats"
@@ -13875,9 +13909,15 @@ mod tests {
             ],
         );
 
-        let lines = stats_lines(path_str, "proj-me", false, &StoreSelection::Sqlite)
-            .expect("read is not an error")
-            .expect("a populated run must render lines, not None");
+        let lines = stats_lines(
+            path_str,
+            "proj-me",
+            false,
+            &StoreSelection::Sqlite,
+            &a_clone(),
+        )
+        .expect("read is not an error")
+        .expect("a populated run must render lines, not None");
         let out = lines.join("\n");
         assert!(
             out.contains("run stats:"),
@@ -13954,9 +13994,15 @@ mod tests {
             ],
         );
 
-        let lines = stats_lines(path_str, "proj-me", false, &StoreSelection::Sqlite)
-            .expect("read is not an error")
-            .expect("a populated run must render lines, not None");
+        let lines = stats_lines(
+            path_str,
+            "proj-me",
+            false,
+            &StoreSelection::Sqlite,
+            &a_clone(),
+        )
+        .expect("read is not an error")
+        .expect("a populated run must render lines, not None");
         let out = lines.join("\n");
         assert!(
             !out.contains("implementer"),
