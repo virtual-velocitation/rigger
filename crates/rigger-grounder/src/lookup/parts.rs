@@ -5,7 +5,8 @@
 use serde::Serialize;
 
 use super::graph::{self, Entity, TermGraph};
-use crate::contextgraph::{place_text, query::split_id, ContextGraph, KIND_FILE};
+use crate::contextgraph::query::{node_file, split_id};
+use crate::contextgraph::{place_text, ContextGraph};
 use rigger_domain::code_view::Tests;
 
 /// What the graph half answers of a list of words.
@@ -38,8 +39,8 @@ pub struct Part {
     /// Its name within the file its id names, the whole id where that names none.
     pub name: String,
     pub kind: String,
-    /// Where it is defined ([`place_text`]), a file at itself; `None` when the graph records no
-    /// place.
+    /// Where it is defined ([`place_text`]), a file or a whole document at itself; `None` when its
+    /// kind names no file ([`node_file`]).
     pub at: Option<String>,
 }
 
@@ -75,7 +76,8 @@ fn part(entity: Entity) -> Part {
     let site = entity.site;
     let at = match site.file {
         Some((file, line)) => Some(place_text(&file, line)),
-        None => (site.kind == KIND_FILE).then(|| site.id.clone()),
+        // The site leaves out a file that is the node itself.
+        None => node_file(&site.kind, &site.id).map(str::to_string),
     };
     Part {
         name: split_id(&site.id).1.unwrap_or(&site.id).to_string(),
