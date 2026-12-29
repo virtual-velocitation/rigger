@@ -192,6 +192,7 @@ where
             graph_provider,
             calls_provider,
             instances_provider,
+            common::served::runs_unread,
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",

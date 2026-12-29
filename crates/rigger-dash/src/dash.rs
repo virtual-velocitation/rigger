@@ -69,6 +69,7 @@ use crate::{blocker, ledger, metrics, run, spawn};
 use rigger_domain::code_view::Tests;
 use rigger_domain::composed::Label;
 use rigger_domain::questions;
+use rigger_domain::run::list::{runs_of, Archive, Count, SetOut};
 /// The handle a child's process tree is ended through, re-exported from `rigger-process` under its
 /// historical path.
 pub use rigger_process::child_tree::ReapedChild;
@@ -1359,6 +1360,39 @@ pub struct ConsoleSnapshotView {
     /// poll happens to observe, or a line recorded between this snapshot and that poll is
     /// silently lost).
     pub progress_head: Position,
+}
+
+/// The `/api/console/runs` body (spec 212): the project's runs, latest first, and what stands of
+/// the episode archive their plans were read from.
+#[derive(Debug, Serialize)]
+pub struct RunsView {
+    pub archive: Archive,
+    pub runs: Vec<RunRowView>,
+}
+
+/// One run of [`RunsView`]: a [`RunRow`](rigger_domain::run::list::RunRow) whose start is in Unix
+/// seconds, which the page reads out in its reader's own zone.
+#[derive(Debug, Serialize)]
+pub struct RunRowView {
+    pub set_out: SetOut,
+    pub started: u64,
+    pub count: Count,
+}
+
+impl RunsView {
+    /// The runs `events` holds, `archive` being what stands of the archive that read was joined
+    /// with.
+    pub fn of(events: &[Event], archive: Archive) -> Self {
+        let runs = runs_of(events, &archive).into_iter().map(|row| RunRowView {
+            set_out: row.set_out,
+            started: unix_seconds(row.started),
+            count: row.count,
+        });
+        RunsView {
+            runs: runs.collect(),
+            archive,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3145,6 +3179,10 @@ impl Response {
             body.as_bytes().to_vec(),
         )
     }
+    /// The answer of a request whose read of the store failed with `e`.
+    fn store_unread(e: &str) -> Self {
+        Self::text(500, &format!("dash: reading the store failed: {e}"))
+    }
     /// A binary asset served verbatim (spec 93 criterion 3: `/console/core.wasm` as
     /// `application/wasm`). Takes a `&'static [u8]` (an embedded artifact, never a runtime-
     /// generated buffer) so the single `.to_vec()` copy this hand-rolled responder needs is
@@ -3619,12 +3657,7 @@ fn graph_route<E: std::ops::Deref<Target = [Event]>>(
                 Some(seeds) => seeds,
                 None => match run_events() {
                     Ok(events) => unit_content_seeds(&events, graph, &seed),
-                    Err(e) => {
-                        return Response::text(
-                            500,
-                            &format!("dash: reading the store failed: {e}"),
-                        );
-                    }
+                    Err(e) => return Response::store_unread(&e),
                 },
             };
             let hits = withheld_reached(graph, withheld, &seeds, depth);
@@ -3750,8 +3783,8 @@ fn report_error(
 /// short-circuit is seen BEFORE this accept loop), then hands the bound listener here.
 ///
 /// The graph is read by need (spec 45, criterion 1): `provider` yields the cheap run-scoped
-/// inputs (events, progress, liveness) every `/api/*` request rides - including the 1.5s state
-/// poll and every console stream poll - what the log of questions says of the run, and the
+/// inputs (events, progress, liveness) every `/api/*` request rides but those another provider
+/// answers alone - including the 1.5s state poll and every console stream poll - what the log of questions says of the run, and the
 /// repository root they were read at, while `state_graph_provider` draws the run-seeded graph
 /// from those events for `/api/state` alone, `merged_provider` says for `/api/state` whether a done
 /// run's work is merged into its base, and `graph_provider` opens the projection and reads
@@ -3770,13 +3803,17 @@ fn report_error(
 /// local project (backward compatible). The `instances_provider` reads the machine-global
 /// registry for the `/api/instances` landing list.
 ///
+/// `runs_provider` reads every run of the dash's own project for the console's list (spec 212),
+/// consulted ONLY on a `/api/console/runs` request, which reads nothing else: no poll and no
+/// stream reads the runs before the current one.
+///
 /// `run_branch` answers a run's branch from the repository root its inputs were read at
 /// ([`DashInputs`]' last element) and its events (the first). A route that reads the branch -
 /// `/api/state`, and any later one acting on it - calls it over the root and the run events of its
 /// own one `provider` call, never a second resolve of the attach, which could answer another root
 /// or none. No route that reads the branch is handed `""` for it.
 #[allow(clippy::too_many_arguments)]
-pub fn serve_on<F, S, M, G, R, H, I, C, B>(
+pub fn serve_on<F, S, M, G, R, H, L, I, C, B>(
     listener: TcpListener,
     provider: F,
     state_graph_provider: S,
@@ -3784,6 +3821,7 @@ pub fn serve_on<F, S, M, G, R, H, I, C, B>(
     graph_provider: G,
     calls_provider: I,
     instances_provider: H,
+    runs_provider: L,
     configured_max_retries: u32,
     run_branch: B,
     base: &str,
@@ -3795,6 +3833,7 @@ where
     G: Fn(Option<&str>, Tests, f64) -> R,
     R: Into<GraphRead>,
     H: Fn() -> Vec<InstanceView>,
+    L: Fn() -> Result<RunsView, String>,
     I: Fn(Option<&str>, &[String], Direction, i64, &str, Tests) -> C,
     C: Into<CallsRead>,
     B: Fn(Option<&str>, &[Event]) -> String,
@@ -3815,6 +3854,7 @@ where
                     &graph_provider,
                     &calls_provider,
                     &instances_provider,
+                    &runs_provider,
                     configured_max_retries,
                     &run_branch,
                     base,
@@ -3859,14 +3899,16 @@ fn is_loopback_host(value: &str) -> bool {
 /// Which STORE the run/graph providers read is chosen HERE from the request's `?instance=<id>`
 /// selector (spec 50, criterion 3): present, they open that registered instance's stores;
 /// absent, the dash's own local project. `/api/instances` is served from the separate
-/// `instances_provider` (the registry landing) and needs no store read at all.
+/// `instances_provider` (the registry landing) and needs no store read at all. `/api/console/runs` is
+/// answered from `runs_provider` alone, before `provider` is consulted: the list of the dash's own
+/// project's runs, whatever instance the request names.
 ///
 /// `run_branch` is called once, for `/api/state`, over the root and the run events the one
 /// `provider` call answered ([`serve_on`]). That route, and any later one acting on the branch,
 /// never resolves the attach again for it and is never handed `""`, which the other arms that
 /// hand a branch hand, to routes that read none.
 #[allow(clippy::too_many_arguments)]
-fn handle_conn<F, S, M, G, R, H, I, C, B>(
+fn handle_conn<F, S, M, G, R, H, L, I, C, B>(
     stream: TcpStream,
     provider: &Arc<F>,
     state_graph_provider: &S,
@@ -3874,6 +3916,7 @@ fn handle_conn<F, S, M, G, R, H, I, C, B>(
     graph_provider: &G,
     calls_provider: &I,
     instances_provider: &H,
+    runs_provider: &L,
     configured_max_retries: u32,
     run_branch: B,
     base: &str,
@@ -3885,6 +3928,7 @@ where
     G: Fn(Option<&str>, Tests, f64) -> R,
     R: Into<GraphRead>,
     H: Fn() -> Vec<InstanceView>,
+    L: Fn() -> Result<RunsView, String>,
     I: Fn(Option<&str>, &[String], Direction, i64, &str, Tests) -> C,
     C: Into<CallsRead>,
     B: Fn(Option<&str>, &[Event]) -> String,
@@ -4014,6 +4058,14 @@ where
                     base,
                     &instances,
                 )
+            } else if method == "GET" && path == "/api/console/runs" {
+                // Every run of the project, answered before the arm below reads the current one.
+                let listed = runs_provider()
+                    .and_then(|runs| serde_json::to_string(&runs).map_err(|e| e.to_string()));
+                match listed {
+                    Ok(body) => Response::rendered(200, JSON_CONTENT_TYPE, body),
+                    Err(e) => Response::store_unread(&e),
+                }
             } else if method == "GET" && target.starts_with("/api/") {
                 // The DIRECTED-CALL views (spec 52 c4) dispatch to the store-side traversal through
                 // the SAME lazy provider - checked BEFORE the polled read so a `view=calls` request
@@ -4093,9 +4145,7 @@ where
                             drawn = read.graph;
                             answer
                         }
-                        Err(e) => {
-                            Response::text(500, &format!("dash: reading the store failed: {e}"))
-                        }
+                        Err(e) => Response::store_unread(&e),
                     }
                 }
             } else {
@@ -5011,6 +5061,7 @@ mod tests {
                 graph_provider,
                 calls_provider,
                 instances_provider,
+                runs_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -11021,6 +11072,7 @@ mod tests {
                 &graph_provider,
                 &calls_provider,
                 &instances_provider,
+                &runs_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -11058,6 +11110,11 @@ mod tests {
         false
     }
 
+    /// A runs provider no request but the runs list's may consult.
+    fn runs_unread() -> Result<RunsView, String> {
+        panic!("only the runs list reads the runs")
+    }
+
     /// The status a dash whose run read fails answers to the request head `head`, sent whole.
     fn status_answering(head: &[u8]) -> Option<u16> {
         use std::io::{Read, Write};
@@ -11085,6 +11142,7 @@ mod tests {
                 &graph_provider,
                 &calls_provider,
                 &instances_provider,
+                &runs_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -11176,6 +11234,7 @@ mod tests {
                     &graph_provider,
                     &calls_provider,
                     &instances_provider,
+                    &runs_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11316,6 +11375,7 @@ mod tests {
                     &graph_provider,
                     &calls_provider,
                     &Vec::new,
+                    &runs_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11422,6 +11482,7 @@ mod tests {
                     &graph_provider,
                     &calls_provider,
                     &Vec::new,
+                    &runs_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11519,6 +11580,7 @@ mod tests {
                     &graph_provider,
                     &calls_provider,
                     &Vec::new,
+                    &runs_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11610,6 +11672,7 @@ mod tests {
                 &graph_provider,
                 &calls_provider,
                 &instances_provider,
+                &runs_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -11698,6 +11761,7 @@ mod tests {
                     &graph_provider,
                     &calls_provider,
                     &instances_provider,
+                    &runs_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11835,6 +11899,7 @@ mod tests {
                         &graph_provider,
                         &calls_provider,
                         &instances_provider,
+                        &runs_unread,
                         3,
                         |_, _| "rigger-run".to_string(),
                         "origin/main",
@@ -11909,6 +11974,7 @@ mod tests {
             &graph_provider,
             &calls_provider,
             &Vec::new,
+            &runs_unread,
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",

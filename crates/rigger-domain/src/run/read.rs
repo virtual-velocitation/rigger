@@ -110,7 +110,8 @@ pub fn read_records(store: &dyn EventStore, stream: &str, id: &str) -> Result<Ve
 /// Two reads of one stream merged into one, in position order with one event per position:
 /// where both hold a position, `preferred`'s copy is kept. [`read_run`] and
 /// [`read_run_with_questions`] merge what they carry over with the run slice through it, and `rigger
-/// replay` and `rigger stats --all` the log's read (preferred) with the episode archive's, so a row both files hold after a move stopped
+/// replay`, `rigger stats --all` and the console's list of runs ([`crate::run::list`]) the log's
+/// read (preferred) with the episode archive's, so a row both files hold after a move stopped
 /// between its two commits is read once.
 pub fn merged_by_position(preferred: Vec<Event>, other: Vec<Event>) -> Vec<Event> {
     let mut events = preferred;

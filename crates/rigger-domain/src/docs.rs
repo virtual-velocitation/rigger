@@ -1164,9 +1164,9 @@ fn render_reset_store_skill(_ctx: &DocsContext) -> String {
             "- `episodes.db` - the episode archive: the mechanics of the runs before the current \
              one, which `rigger reset --runs` moved there out of `events.db`. Nothing in rigger \
              deletes it: once you no longer want those runs' mechanics, delete it whole, \
-             `episodes.db` with its `episodes.db-wal` and `episodes.db-shm`; `rigger replay` and \
-             `rigger stats --all` read those runs' mechanics from it, and once it is deleted \
-             they read `events.db` alone. It is valid only \
+             `episodes.db` with its `episodes.db-wal` and `episodes.db-shm`; `rigger replay`, \
+             `rigger stats --all` and the console's list of runs read those runs' mechanics from \
+             it, and once it is deleted they read `events.db` alone. It is valid only \
              beside the log that wrote it: whoever deletes `events.db` deletes it too, and \
              whoever restores `events.db` from a backup first moves `episodes.db`, \
              `episodes.db-wal` and `episodes.db-shm` aside.",

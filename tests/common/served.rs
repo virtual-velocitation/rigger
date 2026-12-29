@@ -4,11 +4,12 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::process::Command;
+use std::ops::ControlFlow;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use rigger::contextgraph::{CallGraph, Direction, Graph};
-use rigger::dash::{self, route, DashInputs, GraphRead, InstanceView, Response};
+use rigger::dash::{self, route, DashInputs, GraphRead, InstanceView, Response, RunsView};
 use rigger::eventstore::Event;
 
 /// A state graph provider that draws no run-seeded graph.
@@ -19,6 +20,11 @@ pub fn no_state_graph(_: Option<&str>, _: &[Event]) -> GraphRead {
 /// A merged provider for which no run is merged into its base.
 pub fn unmerged(_: Option<&str>, _: &[Event], _: &str) -> bool {
     false
+}
+
+/// A runs provider no request but the runs list's may consult.
+pub fn runs_unread() -> Result<RunsView, String> {
+    panic!("only the runs list reads the runs")
 }
 
 /// `GET target` through the in-process dash router over `graph` (no events, no liveness),
@@ -51,6 +57,14 @@ pub fn served_json(graph: &Graph, target: &str) -> serde_json::Value {
 /// The raw bytes of `GET target` against a real dash served on an ephemeral loopback port
 /// whose providers all panic - the routes under test read no store, graph or registry.
 pub fn get_raw(target: &str) -> Vec<u8> {
+    get_raw_reading_runs(target, runs_unread)
+}
+
+/// [`get_raw`] against a dash whose runs provider alone answers, with `runs`.
+pub fn get_raw_reading_runs(
+    target: &str,
+    runs: impl Fn() -> Result<RunsView, String> + Send + 'static,
+) -> Vec<u8> {
     let provider = |_instance: Option<&str>| -> Result<DashInputs, String> {
         panic!("the served route reads no run-scoped store input")
     };
@@ -87,6 +101,7 @@ pub fn get_raw(target: &str) -> Vec<u8> {
             graph_provider,
             calls_provider,
             instances_provider,
+            runs,
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",
@@ -161,6 +176,7 @@ where
             graph_provider,
             calls_provider,
             instances_provider,
+            runs_unread,
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",
@@ -338,6 +354,39 @@ pub fn http_probe(hostport: &str, path: &str) -> Option<String> {
     }
 }
 
+/// The arguments of a `rigger dash` on an ephemeral loopback port, which prints the address it
+/// bound and ends once its stdin closes.
+pub const EPHEMERAL_DASH: [&str; 4] = ["dash", "--port-from", "0", "--exit-on-stdin-close"];
+
+/// How long a started dash has to report the address it serves at.
+const DASH_READY: Duration = Duration::from_secs(30);
+
+/// Start `dash`, a `rigger dash` with [`EPHEMERAL_DASH`]'s arguments, and answer the guard that
+/// owns it from its spawn, ending it when dropped, with the `host:port` it reports serving at.
+pub fn started_dash(mut dash: Command) -> (dash::ReapedChild, String) {
+    let child = dash
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn rigger dash");
+    let mut dash = dash::ReapedChild::new(child);
+    let mut served = None;
+    dash.read_lines_until(Instant::now() + DASH_READY, |line| {
+        match line.strip_prefix("http://") {
+            Some(at) => {
+                served = Some(at.trim_end_matches('/').to_string());
+                ControlFlow::Break(())
+            }
+            None => ControlFlow::Continue(()),
+        }
+    });
+    (
+        dash,
+        served.expect("the dash never reported the address it serves at"),
+    )
+}
+
 /// Connect to a dash server that is still starting, retrying for up to four seconds.
 pub fn connect_with_retry(addr: SocketAddr) -> TcpStream {
     for _ in 0..200 {
@@ -391,6 +440,11 @@ pub fn node_harness_passes(harness_src: &str, ok_token: &str) {
 
 /// [`node_harness_passes`] whose failure reports `claim` - what the harness proves.
 pub fn node_harness_claims(harness_src: &str, ok_token: &str, claim: &str) {
+    node_harness_claims_on(&dash::live_page(), harness_src, ok_token, claim);
+}
+
+/// [`node_harness_claims`] against `page`'s script.
+pub fn node_harness_claims_on(page: &str, harness_src: &str, ok_token: &str, claim: &str) {
     if !super::fixtures::tool_available("node", "--version") {
         eprintln!(
             "SKIP: no `node` runtime on PATH. This runtime guard needs node (present on dev \
@@ -398,7 +452,7 @@ pub fn node_harness_claims(harness_src: &str, ok_token: &str, claim: &str) {
         );
         return;
     }
-    run_node_harness(harness_src, ok_token, claim);
+    run_node_harness_on(page, harness_src, ok_token, claim);
 }
 
 /// What a served-page runtime harness proves unless its caller names more.
@@ -408,7 +462,12 @@ pub const SERVED_CLIENT_SEAM: &str = "the runtime harness must drive the served 
 /// `ok_token` - the sentinel that proves the driver ran to its end; a failure reports `claim`,
 /// what the harness proves.
 pub fn run_node_harness(harness_src: &str, ok_token: &str, claim: &str) {
-    let (ok, stdout, stderr) = run_page_harness(&dash::live_page(), harness_src);
+    run_node_harness_on(&dash::live_page(), harness_src, ok_token, claim);
+}
+
+/// [`run_node_harness`] against `page`'s script.
+fn run_node_harness_on(page: &str, harness_src: &str, ok_token: &str, claim: &str) {
+    let (ok, stdout, stderr) = run_page_harness(page, harness_src);
     assert!(
         ok,
         "{claim}, but node failed:\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}"

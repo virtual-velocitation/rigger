@@ -1,6 +1,7 @@
 use super::*;
 use rigger_domain::code_view::{Tests, ViewFilter};
 use rigger_domain::composed::{Label, WholeMemo};
+use rigger_domain::run::list::read_runs;
 use std::sync::Arc;
 
 /// Env override (milliseconds) for the self-reap watcher's poll interval (spec 39, criterion 3),
@@ -257,6 +258,13 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
         }
     };
 
+    // The console's list of the dash's own project's runs (spec 212), read only when it is asked
+    // for.
+    let runs_provider = {
+        let (events_db, identity) = (events_db.clone(), identity.clone());
+        move || dash_read_runs(&events_db, &identity).map_err(|e| e.to_string())
+    };
+
     // Fresh projection inputs on every request. Reading (not holding an open handle) is
     // what lets the dash start before the store exists and pick the run up once it does. The
     // selected instance (spec 50, criterion 3) chooses WHICH store is opened per request: the
@@ -410,6 +418,7 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
                         graph_provider,
                         calls_provider,
                         instances_provider,
+                        runs_provider,
                         max_retries,
                         run_branch_at,
                         &release_base,
@@ -600,6 +609,21 @@ fn dash_read_run(
         runscope::read::read_run_with_questions(store, conductor::STREAM)
     })?
     .unwrap_or_default())
+}
+
+/// Every run of this project, for the console's list (spec 212): the records the list folds, by
+/// type, from the log at `events_db` under `identity` and from the episode archive beside it, whose
+/// state the list says. An archive that cannot be read leaves the list what the log holds. An
+/// absent log is no runs, and no file is created ([`with_project_store`]).
+fn dash_read_runs(
+    events_db: &str,
+    identity: &str,
+) -> Result<dash::RunsView, Box<dyn std::error::Error>> {
+    let sel = store_selection(None, None)?;
+    let read = |store: &dyn EventStore| read_runs(store, conductor::STREAM);
+    let live = with_project_store(events_db, identity, &sel, read)?.unwrap_or_default();
+    let (events, archive) = joined_with_archive(events_db, &sel, live, read);
+    Ok(dash::RunsView::of(&events, archive))
 }
 
 /// The decisions and findings within two hops of the run's own and of the files they name (seeds

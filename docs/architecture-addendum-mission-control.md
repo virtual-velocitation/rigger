@@ -96,7 +96,7 @@ what needs me" on every view.
 | Courtroom  | Why was this round approved or rejected?                  | findings, stances, verdicts, rulings per round |
 | Knowledge  | What does the code look like, and what is changing?       | the graph, plus the run's blast radius         |
 | Plan       | How far along is the run, and how fast is it going?       | the unit DAG, gates, durations, rounds, tokens |
-| Briefing   | Tell me where things stand, in prose.                     | the whole fold, rendered as sentences          |
+| Briefing   | Tell me where things stand, in prose, and what ran before. | the whole fold, rendered as sentences; every run's own records |
 
 ### 2. Everything is a fold of the log, at a position
 
@@ -271,6 +271,9 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                `usage` frame per spawn as its totals grow,
                                                `liveness` every 5 s, `attention` when an
                                                entry first appears, `heartbeat` every 15 s
+   GET /api/console/runs                --->  every run of the dash's own project, latest first,
+                                               and whether the episode archive was read, asked
+                                               for only while the Briefing is shown
    GET /api/console/transcript?spawn=   --->  the spawn's recorded turns (paged by index)
    GET /api/graph?payload=map           --->  the whole graph for the map (entities, kinds,
                                                files, typed edges, communities, concepts,
@@ -285,7 +288,8 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
    POST /api/actions/ruling             --->  guarded action (section 7)
 ```
 
-The server does no folding for the console page. Its job is to hand the page the raw
+The server does no folding for the console page but its list of runs, which spans records the
+page is never sent. Its job is to hand the page the raw
 materials (events, progress, usage, transcripts on demand, ages, the graph payload, code
 windows) and to keep the stream open. Transcripts are large, so the snapshot carries only
 per-spawn usage totals and turn counts; the Agents view fetches a spawn's turns when it is
@@ -437,6 +441,15 @@ and why (the first sentence of each rejecting ruling), Decisions taken, What hap
 same steps the dock shows), and, on a done run, the release commands `ledger::ReleaseReady`
 already produces for `rigger status`. Every sentence is assembled from recorded text; the page
 adds no adjectives.
+
+The tab lists the project's runs, latest first: what each set out to do (the spec it started
+from, else its criteria with the spec said to be not recorded), when it started in the reader's
+own zone, and how many pieces landed of how many were planned, counted as the statusline counts
+them. A run whose plan is not in the log reads it from the episode archive; a plan that no record
+holds is said to be not recorded, and one in an archive that cannot be read is said to be
+unreadable. The list follows the live run and is as of today wherever the time scrubber stands,
+which the tab then says. In the list's place it says that there are no runs yet, or why they
+could not be read. Of this section the tab draws the list and those words alone today.
 
 #### 6.7 Fleet
 

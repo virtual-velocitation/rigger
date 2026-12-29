@@ -84,6 +84,7 @@ mod console_map_kind_colour_periphery;
 mod console_map_legend_wire_shape_periphery;
 mod console_palette_periphery;
 mod console_position_model_periphery;
+mod console_runs_list_periphery;
 mod console_shell_periphery;
 mod console_status_periphery;
 mod console_wasm_build_periphery;

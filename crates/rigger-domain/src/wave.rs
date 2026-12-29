@@ -60,6 +60,41 @@ pub fn criterion_stable_id(position: usize, criterion: &str) -> String {
     )
 }
 
+/// The index in `criteria` of the criterion a proposal carrying the text `coverage` and echoing
+/// `criterion_id` serves: the one whose stable id it echoes ([`criterion_stable_id`]), else the
+/// longest one its text opens with ([`criterion_remainder`]). `None` for an empty text and for one
+/// that maps to no criterion.
+pub fn served_criterion(criteria: &[String], coverage: &str, criterion_id: &str) -> Option<usize> {
+    if coverage.trim().is_empty() {
+        return None;
+    }
+    let echoed_id = normalize_criterion_id(criterion_id);
+    let numbered = || criteria.iter().enumerate();
+    numbered()
+        .find(|(i, c)| !echoed_id.is_empty() && echoed_id == criterion_stable_id(i + 1, c))
+        .or_else(|| {
+            numbered()
+                .filter(|(_, c)| criterion_remainder(c, coverage).is_some())
+                .min_by_key(|(_, c)| std::cmp::Reverse(normalize_ws(c).len()))
+        })
+        .map(|(i, _)| i)
+}
+
+/// Normalize a planner-echoed `criterion_id` for the supersede match. The acceptance
+/// criteria are DISPLAYED to the planner as `- [<id>] <text>` (the plan protocol), so a
+/// planner that echoes "the id shown next to that criterion" naturally copies the
+/// surrounding display brackets and emits `[c<pos>-<hex>]`, while the baseline stores
+/// (and [`criterion_stable_id`] derives) the UN-bracketed `c<pos>-<hex>`. Strip the
+/// surrounding brackets and incidental whitespace so the matcher tolerates the exact
+/// form the display invites: a compliant echo then supersedes its one baseline instead
+/// of re-opening the paraphrase duplicate this unit exists to kill (spec 18 §3.3). A
+/// stable id never contains `[`/`]`, so trimming them from both ends is loss-free, and
+/// `render_plan_protocol` tells the planner the brackets are display delimiters, so the prompt
+/// and the matcher agree that either form (with or without brackets) resolves.
+fn normalize_criterion_id(id: &str) -> &str {
+    id.trim().trim_matches(|c| c == '[' || c == ']').trim()
+}
+
 /// The rule-6 blast-radius conflicts in a proposed decomposition (Unit 1, spec 10;
 /// `docs/handbook/authoring-loops.md` rule 6: "criteria that share a blast radius
 /// belong in ONE unit"). `units` pairs each fan-out unit's id with the distinct
@@ -620,6 +655,34 @@ mod tests {
                 ..Default::default()
             },
         )
+    }
+
+    /// THE CRITERION A PROPOSAL SERVES: the echoed id first, with or without its display
+    /// brackets, whatever the text says; else the longest criterion the text opens with; none for
+    /// an empty text, whatever it echoes, and for a text that opens with none.
+    #[test]
+    fn a_proposal_serves_the_criterion_it_echoes_else_the_longest_its_text_opens_with() {
+        let criteria = ["the page lists", "the page lists runs"].map(String::from);
+        let [first, second] = [0, 1].map(|i| criterion_stable_id(i + 1, &criteria[i]));
+        let bracketed = format!(" [{second}] ");
+        let cases: [(&str, &str, Option<usize>); 9] = [
+            ("a paraphrase", &first, Some(0)),
+            ("a paraphrase", &bracketed, Some(1)),
+            ("the page lists runs", &first, Some(0)),
+            ("the page lists runs", "", Some(1)),
+            ("the page\n  lists runs, its half", "c9-0", Some(0)),
+            ("the page lists runs and more", "", Some(1)),
+            ("the page listsruns", "", None),
+            ("a paraphrase", "", None),
+            ("  ", &first, None),
+        ];
+        for (text, id, serves) in cases {
+            assert_eq!(
+                served_criterion(&criteria, text, id),
+                serves,
+                "{text:?}, {id:?}"
+            );
+        }
     }
 
     #[test]

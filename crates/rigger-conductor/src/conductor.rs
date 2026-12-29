@@ -52,7 +52,7 @@ use rigger_domain::review::{path_is_high_risk, TIER_FULL, TIER_LIGHT};
 use rigger_domain::wave::{
     baseline_units, coverage_gap, criterion_remainder, criterion_stable_id, critique_gate_name,
     fan_out_lenses, first_stage_named, inherited_shape, is_check_in, is_fan_out,
-    is_fan_out_template, is_producer, planning_stages, units_needed, wave_ready,
+    is_fan_out_template, is_producer, planning_stages, served_criterion, units_needed, wave_ready,
 };
 pub use rigger_domain::wave::{blast_radius_conflicts, normalize_ws, ungated_fan_out_templates};
 // The agent-host interface, moved inward to `rigger-domain` (workspace split) so the driver adapters
@@ -3016,7 +3016,7 @@ struct UnitProposed {
     /// The STABLE id of the baseline criterion this proposal serves (spec 18 §3.3),
     /// echoed from the id `render_plan_protocol` shows next to each criterion. The criteria are
     /// displayed as `- [<id>] <text>`, so the surrounding display brackets are stripped
-    /// ([`normalize_criterion_id`]) before matching - a compliant echo resolves whether
+    /// ([`served_criterion`]) before matching - a compliant echo resolves whether
     /// or not it kept the brackets. When it matches a baseline's
     /// [`Stage::criterion_id`](crate::config::Stage::criterion_id), `harvest_proposed`
     /// resolves the proposal to that criterion and supersedes its baseline even when
@@ -8819,21 +8819,6 @@ fn union_gates(base: &[String], additional: &[String]) -> Vec<String> {
         }
     }
     gates
-}
-
-/// Normalize a planner-echoed `criterion_id` for the supersede match. The acceptance
-/// criteria are DISPLAYED to the planner as `- [<id>] <text>` (`plan_protocol`), so a
-/// planner that echoes "the id shown next to that criterion" naturally copies the
-/// surrounding display brackets and emits `[c<pos>-<hex>]`, while the baseline stores
-/// (and [`criterion_stable_id`] derives) the UN-bracketed `c<pos>-<hex>`. Strip the
-/// surrounding brackets and incidental whitespace so the matcher tolerates the exact
-/// form the display invites: a compliant echo then supersedes its one baseline instead
-/// of re-opening the paraphrase duplicate this unit exists to kill (spec 18 §3.3). A
-/// stable id never contains `[`/`]`, so trimming them from both ends is loss-free, and
-/// `render_plan_protocol` tells the planner the brackets are display delimiters, so the prompt
-/// and the matcher agree that either form (with or without brackets) resolves.
-fn normalize_criterion_id(id: &str) -> &str {
-    id.trim().trim_matches(|c| c == '[' || c == ']').trim()
 }
 
 /// The evidence map folded into a unit's `verified` status (item 4): the gates that
