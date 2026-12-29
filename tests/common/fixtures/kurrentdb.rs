@@ -4,6 +4,9 @@
 
 use rigger::eventstore::kurrentdb::Store;
 use std::collections::HashMap;
+use std::fs::File;
+use std::io::ErrorKind;
+use std::path::Path;
 use std::time::{Duration, Instant};
 use testcontainers::bollard::errors::Error as BollardError;
 use testcontainers::bollard::models::PortBinding;
@@ -33,6 +36,50 @@ pub const START_ATTEMPTS: u32 = 3;
 /// How long [`start_kurrentdb`] waits after a start whose image pull broke in transit before it
 /// starts again.
 pub const START_RETRY_BACKOFF: Duration = Duration::from_secs(5);
+
+/// The lock file whose holder is the one test on the machine that is starting a container
+/// ([`in_turn`]). It is a constant, never a directory read from the environment: the test runner
+/// gives a test binary its own temporary and cache directories, and every clone, gate and test
+/// binary must wait on the same file.
+pub const START_TURN: &str = if cfg!(windows) {
+    r"C:\ProgramData\rigger-test-container-start.lock"
+} else {
+    "/tmp/rigger-test-container-start.lock"
+};
+
+/// What `start` returns, run while this call alone holds the lock on the file `turn`. It waits for
+/// the starts before it however long they take, and the OS gives the turn up when `start` returns,
+/// panics or its process ends. A child process forked meanwhile keeps the lock until it execs,
+/// which only makes the next start wait that much longer.
+pub fn in_turn<T>(turn: &Path, start: impl FnOnce() -> T) -> T {
+    let _held = turn_file(turn)
+        .and_then(|file| file.lock().map(|()| file))
+        .unwrap_or_else(|e| panic!("no turn to start a container on {}: {e}", turn.display()));
+    start()
+}
+
+/// The lock file `turn`, made when absent and then readable by every user. It is opened only to
+/// read, and asked to be created only when absent, since in a shared temporary directory Linux
+/// refuses both a write to and a creating open of a file another user made.
+fn turn_file(turn: &Path) -> std::io::Result<File> {
+    match File::open(turn) {
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        opened => return opened,
+    }
+    match File::create_new(turn) {
+        #[cfg(unix)]
+        Ok(made) => {
+            use std::os::unix::fs::PermissionsExt;
+            made.set_permissions(std::fs::Permissions::from_mode(0o444))?;
+        }
+        #[cfg(not(unix))]
+        Ok(_) => {}
+        // Another start made it first.
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    File::open(turn)
+}
 
 /// What a failed container start means for the test that asked for the server.
 #[derive(Debug, PartialEq, Eq)]
@@ -168,7 +215,9 @@ pub fn container_labels_and_host_ports(
 /// the adapter already accepts. The host side of the port is whichever one the container
 /// runtime picks, read back from the container, so runs that overlap (a mutation sweep's
 /// parallel copies, two units testing at once, two tests of one binary) never compete for
-/// one. Starts the container again, up to [`START_ATTEMPTS`] times, while its image pull breaks
+/// one. Each start waits for the machine's one turn ([`in_turn`]) and gives it up as the start
+/// returns, so the servers start one at a time and then run side by side. Starts the container
+/// again, up to [`START_ATTEMPTS`] times, while its image pull breaks
 /// in transit. Returns `None` - after saying why on stderr, so the caller skips cleanly - when no
 /// container runtime is reachable, and panics with the error on any other failed start
 /// ([`start_failure`]).
@@ -201,7 +250,7 @@ fn start_kurrentdb(rt: &tokio::runtime::Runtime) -> Option<(ContainerAsync<Gener
     let mut attempt = 1;
     let container = loop {
         let image = request();
-        let e = match rt.block_on(image.start()) {
+        let e = match in_turn(Path::new(START_TURN), || rt.block_on(image.start())) {
             Ok(c) => break c,
             Err(e) => e,
         };

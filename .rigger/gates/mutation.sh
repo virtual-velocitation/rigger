@@ -23,7 +23,9 @@
 # mutated packages in its baseline, while each mutant also runs the root package's suite, so a
 # multiple of the baseline says nothing about it (measured 2026-09-28: a rigger-domain-only
 # baseline took 0 s, and the auto-set 20 s bound then timed out both mutants of the smoke run
-# before their root-suite test run could report the catch). nextest ends any single hung test at 240 s (.config/nextest.toml).
+# before their root-suite test run could report the catch). nextest ends no single
+# test itself: a limit on one test would count its wait to start a container
+# (.config/nextest.toml).
 # A phase ENDED BY A SIGNAL (gap 100) is judged from the mutant's log, because cargo-mutants
 # 27.1 exits 0 over it (measured 2026-09-28 in a 1 GiB scope, a real reaper each time: a test
 # phase ended on signal 9 and a build phase ended on signal 9 both filed as "Failure" - the
@@ -40,7 +42,7 @@
 #
 # SWEEP SHAPE (2026-09-16, 45 s per mutant and 5.4 h per pass measured on spec 92's 433-mutant
 # check-in). The tests run under nextest (.config/nextest.toml): every binary at once, stop at
-# the first failure, a hung test dies at the per-test bound. `env -u CARGO_TARGET_DIR` gives
+# the first failure. `env -u CARGO_TARGET_DIR` gives
 # each mutant copy its own build dir (one shared target serialized every copy on cargo's lock
 # and left the cache holding mutated artifacts); `--cargo-arg=--target-dir=target` pins it
 # INSIDE the copy, so a .cargo/config.toml in a parent directory (a scratch root an older
