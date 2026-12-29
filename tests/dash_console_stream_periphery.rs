@@ -990,6 +990,54 @@ fn the_snapshot_carries_the_records_of_questions_from_before_the_run_in_the_feed
     }
 }
 
+/// THE STREAM CARRIES WHAT OTHER RUNS RECORD OF QUESTIONS (spec 215): given a run whose log holds,
+/// beside its own events, another clone's answer recorded since the page's cursor and one from before
+/// it, when a tab reads the stream, then the answer since reaches it in its place among the run's own
+/// frames, saying whose it is and resumable by its position as each of them is, once, and the one
+/// before the cursor never does.
+#[test]
+#[serial(dash_console_stream_periphery)]
+fn another_runs_answer_recorded_since_the_cursor_reaches_a_tab_among_the_runs_own_events() {
+    let at = |event: Event, position: u64| Event { position, ..event };
+    let theirs = move |id: &str, position: u64| {
+        let answer = ev("DecisionMade", &format!(r#"{{"id":"{id}"}}"#));
+        let whose = ["run-b", "/work/b", "host-b", "console"];
+        at(common::fixtures::stamped(answer, whose), position)
+    };
+    let own = vec![
+        at(ev("RunStarted", r#"{"run":"r1","spec":"s"}"#), 1),
+        at(ev("UnitStarted", r#"{"id":"u1"}"#), 3),
+        at(ev("UnitEscalated", r#"{"id":"u1"}"#), 5),
+    ];
+    let addr = serve_dash_with_provider(move |_: Option<&str>| {
+        let questions = dash::Questions {
+            asked_before: vec![theirs("a-before", 2), theirs("a-since", 4)],
+            ..dash::Questions::none()
+        };
+        Ok((own.clone(), Vec::new(), HashMap::new(), questions, None))
+    });
+    let mut stream = open_stream(addr, 2);
+    let frames = [(); 3].map(|()| read_frame(&mut stream).expect("a frame must arrive"));
+    let frames = frames.map(|frame| {
+        let data: serde_json::Value = serde_json::from_str(&frame.data).expect("JSON");
+        let said = ["type", "position", "run", "clone", "host"].map(|key| data[key].clone());
+        (frame.event, frame.id, serde_json::json!(said))
+    });
+    let expected = [
+        ("3", serde_json::json!(["UnitStarted", 3, null, null, null])),
+        (
+            "4",
+            serde_json::json!(["DecisionMade", 4, "run-b", "/work/b", "host-b"]),
+        ),
+        (
+            "5",
+            serde_json::json!(["UnitEscalated", 5, null, null, null]),
+        ),
+    ];
+    let expected = expected.map(|(id, said)| ("event".to_string(), Some(id.to_string()), said));
+    assert_eq!(frames, expected);
+}
+
 /// A live spawn's liveness map arrives PROMPTLY as its own `liveness` frame naming its ages -
 /// on the very first poll after connect (the stream backdates its own cadence clock so a
 /// live agent's staleness is never held back behind a full interval), never folded into an

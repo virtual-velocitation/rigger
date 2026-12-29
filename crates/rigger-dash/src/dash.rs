@@ -7458,6 +7458,34 @@ mod tests {
         }
     }
 
+    /// `console_event_wire` carries whose a record is (spec 215): its run, its clone and its host, each
+    /// a record names, which console-core's `WireEvent` restores so the page's fold tells another run's
+    /// question, answer or claim from the run's own, and none a record does not.
+    #[test]
+    fn console_event_wire_carries_the_run_the_clone_and_the_host_a_record_names() {
+        let decided = || ev(crate::contextgraph::TYPE_DECISION_MADE, r#"{"id":"c-1"}"#);
+        let of_a_run = crate::test_support::stamped(decided(), ["r1", "/work/a", "host", "engine"]);
+        let of_a_clone = decided().with_meta(run::stamp::META_CLONE, "/work/a");
+        for (case, e, want) in [
+            (
+                "of a run",
+                of_a_run,
+                [Some("r1"), Some("/work/a"), Some("host")],
+            ),
+            (
+                "of a clone alone",
+                of_a_clone,
+                [None, Some("/work/a"), None],
+            ),
+            ("from before the stamps", decided(), [None; 3]),
+        ] {
+            let v = console_event_wire(&e);
+            let said = ["run", "clone", "host"].map(|key| v.get(key).cloned());
+            let want = want.map(|value| value.map(|value| serde_json::json!(value)));
+            assert_eq!(said, want, "{case}: {v}");
+        }
+    }
+
     /// `console_event_wire`'s documented degrade-not-fail sentinel: a body that is not valid
     /// JSON (never produced by this codebase's own writers, but never trusted blindly either)
     /// yields `data: null` rather than panicking or dropping the frame.

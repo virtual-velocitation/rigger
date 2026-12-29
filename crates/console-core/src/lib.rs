@@ -2003,6 +2003,95 @@ mod dispatch_tests {
         }
     }
 
+    /// A PAGE FOLDS WHAT OTHER RUNS RECORDED OF QUESTIONS IN ITS PLACE ON THE LOG (spec 215): given a
+    /// builder's claim that holds `u` for a question asked in the run, and what another clone's run, its
+    /// `u` and that one's builder of one name with this run's, recorded since, given with the snapshot or
+    /// pushed as it lands, then its answer answers the question from its own position on and not at one
+    /// before it, however often it is given, and its claim holds nothing of this run.
+    #[test]
+    fn the_page_reads_another_runs_answer_from_its_place_on_and_its_claim_as_that_runs() {
+        let of_a = r#""run":"r1","clone":"/work/a","host":"host""#;
+        let of_b = r#""run":"r2","clone":"/work/b","host":"host""#;
+        let claim = |id: &str, position: u64, of: &str| {
+            format!(
+                r#"{{"type":"DecisionMade","position":{position},"spawn":"u/implementer#0",{of},
+                "data":{{"id":"{id}","claim":{{"question":"q-1","ground":"harm","harm":"rows go"}}}}}}"#
+            )
+        };
+        let question = format!(
+            r#"{{"type":"DecisionMade","position":3,{of_a},"data":{{"id":"q-1","summary":"wait?",
+            "question":{{"spec":"specs/x.md","quote":"holds no work","recommends":"go on",
+            "choices":[{{"choice":"wait","leads_to":"the piece stops"}},
+                       {{"choice":"go on","leads_to":"the piece lands"}}]}}}}}}"#
+        );
+        let started =
+            format!(r#"{{"type":"RunStarted","data":{{"run":"r1"}},"position":1,{of_a}}}"#);
+        let unit = r#"{"type":"UnitStarted","data":{"id":"u"},"position":2}"#;
+        let escalated = r#"{"type":"UnitEscalated","data":{"id":"u"},"position":6}"#;
+        let answer = format!(
+            r#"{{"type":"DecisionMade","position":7,{of_b},
+            "data":{{"id":"a-1","answer":{{"question":"q-1","says":"go on"}}}}}}"#
+        );
+        let waits = "u: handed back for question q-1 (left: q-1); any answer sends it back to be \
+                     worked on once every question that holds it has one, and dropping it means \
+                     changing the spec and starting a new run";
+        let answered =
+            "u: handed back for question q-1 (left: none), answered by no name given (q-1)";
+        let plainly = "u: escalated (awaiting a human)";
+        let (ours, theirs) = (claim("c-a", 4, of_a), claim("c-b", 5, of_b));
+        // (the case, the claims of the run, what the snapshot gives of other runs, what is pushed, how
+        // the piece reads at the head and at the position before the last)
+        let rows = [
+            (
+                "answered in the snapshot",
+                &*ours,
+                &*answer,
+                "",
+                answered,
+                waits,
+            ),
+            ("answered since", &*ours, "", &*answer, answered, waits),
+            (
+                "answered in both",
+                &*ours,
+                &*answer,
+                &*answer,
+                answered,
+                waits,
+            ),
+            (
+                "claimed by the other alone",
+                "",
+                &*theirs,
+                "",
+                plainly,
+                plainly,
+            ),
+        ];
+        for (case, claims, given, pushed, head, before) in rows {
+            let feed = [&*started, unit, &*question, claims, escalated];
+            let feed: Vec<&str> = feed.into_iter().filter(|event| !event.is_empty()).collect();
+            let input = format!(
+                r#"{{"events":[{}],"asked_before":[{given}]}}"#,
+                feed.join(",")
+            );
+            let mut s = ConsoleSession::new();
+            let mut v = call(&mut s, "fold_reset", &input);
+            if !pushed.is_empty() {
+                v = call(&mut s, "fold_push", pushed);
+            }
+            assert_eq!(v["blockers"], serde_json::json!([head]), "{case}: {v}");
+            for (at, reads) in [(7, head), (6, before)] {
+                let v = call(&mut s, "fold_at", &format!(r#"{{"position":{at}}}"#));
+                assert_eq!(
+                    v["blockers"],
+                    serde_json::json!([reads]),
+                    "{case}, at {at}: {v}"
+                );
+            }
+        }
+    }
+
     /// `scrub_track` on a completely fresh session (no `fold_reset` yet) answers an empty
     /// track, never an error - mirroring `map_legend`'s "needs nothing loaded" shape rather
     /// than the map ops' "call the loader first" error contract, since an empty event log

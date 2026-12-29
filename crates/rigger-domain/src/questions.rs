@@ -1764,8 +1764,8 @@ mod tests {
         a_harm, a_question, already_asked, an_owed, an_unclear, answer_held_id_rows, answer_rows,
         answering, asking_about, at, broken_answer, claim_rows, claiming, claiming_an_answer,
         ev_at, ev_value, ground_rows, held_id_rows, named, not_knowing, obligation, on_piece,
-        question_rows, raising, run_started, stamped, told_line, waiting_hold, what_an_answer_does,
-        ANSWER_ID, AS_SPACES, BREAKS_AND_CONTROLS, CLAIM_ID, QUESTION_ID,
+        positioned, question_rows, raising, run_started, stamped, told_line, waiting_hold,
+        what_an_answer_does, ANSWER_ID, AS_SPACES, BREAKS_AND_CONTROLS, CLAIM_ID, QUESTION_ID,
     };
     use serde_json::json;
     use std::time::Duration;
@@ -5322,6 +5322,79 @@ mod tests {
                 let with = brought.map(|(cause, secs)| (cause.map(str::to_string), at(secs)));
                 assert_eq!((said, handed), (expected, with), "{case}");
             }
+        }
+    }
+
+    /// AN ANSWER TO ANOTHER CLONE'S CLAIM SAYS WHOSE THE PIECE IS (spec 215): given a claim made in a run
+    /// of another clone, when a person answers its question where this clone's run began after it or this
+    /// clone has started none, then they are told the run, its clone and what sets the piece going there,
+    /// and nothing is brought back; of a claim of this clone's own earlier run, or of one from before the
+    /// stamps, that nothing sets its piece going.
+    #[test]
+    fn an_answer_to_another_clones_claim_says_whose_it_is_and_brings_nothing_back() {
+        let of = |run: &str, clone: &str, event: Event| stamped(event, [run, clone, "host", "me"]);
+        let start = |run: &str, clone: &str| of(run, clone, run_started(run, &[]));
+        let ask = || decided(raising(QUESTION_ID, "wait?", &a_question()), None);
+        let claim = || claimed(a_harm(), Some("u1/implementer#0"));
+        let theirs = "claim c-x is on u1 of run b-1 in the clone /work/b: nothing here sets it going, \
+                      and while that run is live its own driver does, after `rigger release` there if \
+                      the run is held";
+        let earlier =
+            "another run has started since claim c-x was made, so nothing sets that run's u1 \
+                       going";
+        let rows = [
+            (
+                "another clone's, this clone's run begun since",
+                vec![
+                    ask(),
+                    of("b-1", "/work/b", claim()),
+                    start("a-1", "/work/a"),
+                ],
+                theirs,
+            ),
+            (
+                "another clone's, this clone having started none",
+                vec![ask(), of("b-1", "/work/b", claim())],
+                theirs,
+            ),
+            (
+                "another clone's, the newest run from before the stamps",
+                vec![
+                    ask(),
+                    of("b-1", "/work/b", claim()),
+                    run_started("old", &[]),
+                ],
+                theirs,
+            ),
+            (
+                "this clone's own earlier run's",
+                vec![
+                    ask(),
+                    of("a-1", "/work/a", claim()),
+                    start("a-2", "/work/a"),
+                ],
+                earlier,
+            ),
+            (
+                "one from before the stamps",
+                vec![
+                    run_started("old", &[]),
+                    ask(),
+                    claim(),
+                    start("a-1", "/work/a"),
+                ],
+                earlier,
+            ),
+        ];
+        let answer = answering(ANSWER_ID, QUESTION_ID, "wait");
+        for (case, mut log, told) in rows {
+            log.push(decided(answer.clone(), None));
+            let log = positioned(log);
+            let at = log.last().unwrap().position;
+            let never = |_: &RunState, _: SystemTime| panic!("{case}: nothing is brought back");
+            let said = answered_so(&answer, at, || Ok(log), || false, never);
+            let told = format!("the answer to q-x is taken: {told}");
+            assert_eq!(said, Some(told), "{case}");
         }
     }
 

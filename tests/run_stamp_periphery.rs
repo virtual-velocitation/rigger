@@ -6,8 +6,9 @@
 //! a person records at a terminal is read the same way, over a record two clones share.
 //!
 //! Beside it, criterion 2 (EACH ITS OWN): over a record another clone's run is live on, that this
-//! clone's driver, `rigger status`, `rigger hold` and `rigger release` see and act on its own run
-//! alone.
+//! clone's driver, `rigger status`, `rigger hold`, `rigger release` and `rigger watch` see and act on
+//! its own run alone, and that its agents' tools and what is owed read what the runs share. The
+//! dashboard, and an answer that frees another run's piece, are read in `tests/cli.rs`.
 //!
 //! NOT OWNED HERE: a critique's records (`tests/spec_critique_periphery.rs`), a canary's
 //! (`tests/cli.rs`) and the units a reset closes
@@ -16,18 +17,19 @@
 use crate::common;
 use common::cli::{
     a_run_ended_mid_unit, clone_at, edit_worker_prompt, emit_decision, emit_unit_proposed,
-    handed_over, hold_step_lock, init_event_log, pin_identity, progress_events, read_run_events,
-    release_the_unit, rigger_command, run_on_arms_beside_with, run_rigger, run_rigger_envs_ok,
-    seed_on_the_run, spawn_launches, stamps, temp_store_project, this_host, unit_started,
-    widget_unit, write_spec_project, write_workflow_fixture, HOLDING_WORKER_ARM, ISOLATED_WORKER,
-    NO_SPEC_ITEM, ORCHESTRATOR, REVIEWLESS_GIT_UNIT_WORKFLOW,
+    handed_over, hold_step_lock, init_event_log, pin_identity, printed_of_questions,
+    progress_events, question_lines, read_run_events, release_the_unit, rigger_command,
+    run_on_arms_beside_with, run_rigger, run_rigger_envs_ok, run_rigger_ok, seed_on_the_run,
+    spawn_launches, stamps, temp_store_project, this_host, unit_started, widget_unit,
+    write_spec_project, write_workflow_fixture, HOLDING_WORKER_ARM, ISOLATED_WORKER, NO_SPEC_ITEM,
+    ORCHESTRATOR, REVIEWLESS_GIT_UNIT_WORKFLOW,
 };
 use common::fixtures::{
-    a_harm, a_question, answering, claiming, commit_definitions, held_event, linked_worktree,
-    on_piece, raising, run_held_event, stamped, temp_git_project_with_commit, waiting_hold, STAMPS,
-    WIDGET_CRITERION,
+    a_harm, a_question, answering, asking_about, claiming, commit_definitions, decision, ev_value,
+    held_event, lens_finding, linked_worktree, on_piece, raising, run_held_event, stamped,
+    temp_git_project_with_commit, waiting_hold, STAMPS, WIDGET_CRITERION,
 };
-use common::mcp::McpSession;
+use common::mcp::{peer_listing, peer_surfaces, McpSession};
 
 use std::path::Path;
 
@@ -35,6 +37,7 @@ use rigger::driver::replay::spawn_scratch_path;
 use rigger::eventstore::Event;
 use rigger::progress::{SpawnLaunched, ENDED_INTERRUPTED};
 use rigger::run::{META_RUN_ID, TYPE_RUN_STARTED};
+use rigger::spawn::META_SPAWN;
 use serde_json::json;
 
 const SPEC: &str = "specs/x.md";
@@ -790,8 +793,8 @@ fn a_clone_resumes_and_lands_its_own_run_beside_a_newer_one_of_another_clone() {
 /// What one command tells the person who runs it: its stdout, its stderr and whether it succeeded.
 type Told = (String, String, bool);
 
-/// What a person at this clone's terminal is told by the status in each form, a hold and two
-/// releases, and whose each record they leave is: over a record holding this clone's run, begun
+/// What a person at this clone's terminal is told by the status in each form, a hold, two releases
+/// and a watch, and whose each record they leave is: over a record holding this clone's run, begun
 /// `ours_first` or last, or none, and, `beside` it, another clone's live one, held, with an agent at
 /// work on its unit of the same name.
 fn told_at_a_terminal(
@@ -830,13 +833,14 @@ fn told_at_a_terminal(
         seed_on_the_run(root, event);
     }
     let before = read_run_events(root).len();
-    let asks: [&[&str]; 6] = [
+    let asks: [&[&str]; 7] = [
         &["status"],
         &["status", "--line"],
         &["status", "--json"],
         &["hold", "--reason", "look"],
         &["release"],
         &["release"],
+        &["watch", "--once"],
     ];
     let told = asks.map(|argv| run_rigger(root, argv)).to_vec();
     let left = read_run_events(root).split_off(before);
@@ -849,7 +853,7 @@ fn told_at_a_terminal(
 
 /// A CLONE'S COMMANDS SEE AND ACT ON ITS OWN RUN ALONE (criterion 2): given another clone's run live
 /// on this clone's record, when a person in this clone, whose own run began before it, after it or
-/// never, reads the status, holds and releases, then each command says what it says with this
+/// never, reads the status, holds, releases and watches, then each command says what it says with this
 /// clone's own records alone on the record, and what it records is of this clone's run.
 #[test]
 fn a_clones_status_hold_and_release_are_of_its_own_run_alone() {
@@ -999,4 +1003,162 @@ fn a_result_and_a_resume_at_a_terminal_are_of_this_clones_own_agent_and_unit() {
         let said: serde_json::Value = serde_json::from_slice(&event.data).unwrap();
         assert_eq!(said, body, "{argv:?}");
     }
+}
+
+/// THE PEERS OF A RUN ARE THE OTHER LIVE RUNS' TOO (criterion 2): given another clone's run that
+/// recorded a finding and a decision before this clone's run began, when a person here lists the peers
+/// and an agent asks its tool, then while the other run is live its finding reads LIVE and both rank
+/// with this run's records, above an earlier run's of this clone; and once that run is done, its clone
+/// began another or its clone is gone from this machine, they read as an earlier run's: the finding
+/// HISTORICAL, and the decision, the project's, LIVE below this run's.
+#[test]
+fn a_finding_of_another_live_run_reads_live_and_one_of_a_run_that_ended_does_not() {
+    let elsewhere = tempfile::tempdir().unwrap();
+    let (standing, _) = clone_at(elsewhere.path());
+    let gone = elsewhere.path().join("gone");
+    let gone = gone.to_str().unwrap();
+    let host = this_host();
+    let theirs = |clone, host| ["run-b", clone, host, "console"];
+    let on = |whose| vec![of_u1("UnitStarted", whose)];
+    let landed = vec![of_u1("UnitStarted", OF_B), of_u1("UnitIntegrated", OF_B)];
+    /// A row: the case, whose the finding is, what its run left since, whether it reads LIVE.
+    type Row<'a> = (&'a str, [&'a str; 4], Vec<Event>, bool);
+    let rows: [Row; 6] = [
+        ("live on another machine", OF_B, on(OF_B), true),
+        (
+            "live in another clone of this machine",
+            theirs(&standing, &host),
+            vec![],
+            true,
+        ),
+        ("done", OF_B, landed, false),
+        (
+            "its clone began another run",
+            OF_B,
+            vec![started(["run-b2", OF_B[1], OF_B[2], OF_B[3]])],
+            false,
+        ),
+        ("its clone gone", theirs(gone, &host), vec![], false),
+        (
+            "this clone's own earlier run",
+            ["run-b", "", "", ""],
+            vec![],
+            false,
+        ),
+    ];
+    for (case, whose, since, live) in rows {
+        let dir = temp_store_project();
+        let root = dir.path();
+        let (clone, _) = clone_at(root);
+        let of_a = of_this_clone("run-a", &clone, &host);
+        let whose = match whose[1] {
+            "" => of_this_clone(whose[0], &clone, &host),
+            _ => whose,
+        };
+        let ruled = |id: &str| decision(json!({"id": id, "summary": "s"}));
+        let earlier = of_this_clone("run-a0", &clone, &host);
+        let log = [
+            vec![
+                started(whose),
+                stamped(lens_finding("f-b"), whose),
+                stamped(ruled("d-b"), whose),
+            ],
+            since,
+            vec![started(earlier), stamped(ruled("d-a0"), earlier)],
+            vec![started(of_a), stamped(lens_finding("f-a"), of_a)],
+        ];
+        for event in log.concat() {
+            seed_on_the_run(root, event);
+        }
+        let ours = "finding f-a | LIVE | by lens | s";
+        let (of_theirs, of_an_earlier) = ("decision d-b | LIVE | s", "decision d-a0 | LIVE | s");
+        let lines = match live {
+            true => [
+                ours,
+                of_theirs,
+                "finding f-b | LIVE | by lens | s",
+                of_an_earlier,
+            ],
+            false => [
+                ours,
+                of_an_earlier,
+                of_theirs,
+                "finding f-b | HISTORICAL: recorded before this run | by lens | s",
+            ],
+        };
+        assert_eq!(peer_surfaces(root, &[]), peer_listing(&lines), "{case}");
+    }
+}
+
+/// AN AGENT'S OWN UNIT IS ITS RUN'S (criterion 2): given two live runs whose units and agents have one
+/// name, when an agent of the older asks its tool for the peers, then what its own unit recorded comes
+/// first, and what the other run's unit of that name recorded ranks with what any other unit did, the
+/// newest first.
+#[test]
+fn the_records_of_another_runs_unit_of_the_same_name_do_not_rank_as_the_agents_own() {
+    let dir = a_newer_run_of_another_clone();
+    let root = dir.path();
+    let of_a = HANDED_BY_A_STAMPS.map(Option::unwrap);
+    for (id, spawn, whose) in [
+        ("d-own", OF_A_SPAWN, of_a),
+        ("d-theirs", OF_A_SPAWN, OF_B),
+        ("d-beside", "u2/implementer#0", of_a),
+    ] {
+        let ruled = decision(json!({"id": id, "summary": "s"}));
+        seed_on_the_run(root, stamped(ruled.with_meta(META_SPAWN, spawn), whose));
+    }
+    let args = ["mcp", "--spawn", OF_A_SPAWN];
+    let mut server = McpSession::from_command(rigger_command(root, &args, &HANDED_BY_A, root));
+    let answer = server.peers(&[]);
+    let ranked = ["d-own", "d-beside", "d-theirs"].map(|id| format!("decision {id} | LIVE | s"));
+    assert_eq!(
+        answer["result"]["structuredContent"],
+        json!({"records": ranked}),
+        "{answer}"
+    );
+}
+
+/// WHAT IS OWED IS THE RECORD'S, WHAT STATUS ASKS IS THE RUN'S (criterion 2): given this clone's run
+/// done, and another clone's newer live run on another spec, each with an obligation and a question
+/// about its own spec, when a person here asks what is owed and reads the status, then `rigger owed`
+/// lists both obligations and both questions, whoever recorded them, and the status hands over this
+/// clone's run with the question about its own spec alone.
+#[test]
+fn owed_lists_every_runs_and_status_the_questions_of_its_own_clones_run() {
+    let dir = temp_store_project();
+    let root = dir.path();
+    let (clone, host) = (clone_at(root).0, this_host());
+    let of_a = of_this_clone("run-a", &clone, &host);
+    let start = |whose: [&str; 4], spec: &str| {
+        let body = json!({"run": whose[0], "criteria": [], "spec": spec});
+        stamped(ev_value(TYPE_RUN_STARTED, body), whose)
+    };
+    let owes = |id: &str| {
+        let owed = json!({"owner": "me", "reason": "r", "closes": "c"});
+        decision(json!({"id": id, "summary": "later", "owed": owed}))
+    };
+    for event in [
+        start(of_a, SPEC),
+        of_u1("UnitStarted", of_a),
+        start(OF_B, "specs/y.md"),
+        stamped(owes("o-a"), of_a),
+        stamped(owes("o-b"), OF_B),
+        stamped(decision(asking_about("q-a", SPEC)), of_a),
+        stamped(decision(asking_about("q-b", "specs/y.md")), OF_B),
+        of_u1("UnitStarted", OF_B),
+        of_u1("UnitIntegrated", of_a),
+    ] {
+        seed_on_the_run(root, event);
+    }
+    let owed = run_rigger_ok(root, &["owed"]);
+    let id = |line: &str| {
+        let ids = ["o-a", "o-b", "q-a", "q-b"];
+        ids.into_iter().find(|id| line.contains(id))
+    };
+    let listed: Vec<&str> = owed.lines().filter_map(id).collect();
+    assert_eq!(listed, ["o-a", "o-b", "q-a", "q-b"], "{owed}");
+
+    let status = run_rigger_ok(root, &["status"]);
+    let asked = question_lines(root, &["q-a"]);
+    assert_eq!(printed_of_questions(&status), Some(Some(asked)), "{status}");
 }

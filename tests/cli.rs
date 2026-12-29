@@ -9621,6 +9621,125 @@ fn an_answer_brings_its_run_back_or_says_why_it_starts_nothing_and_what_will() {
     );
 }
 
+/// AN ANSWER STARTS NOTHING OF ANOTHER CLONE'S (spec 215): given this clone's run, whose driver died,
+/// and another clone's live run on the same record, begun after it or before it, each with a unit
+/// `solo`, the other's waiting for its question under a hold, when a person here answers that question,
+/// then the answer alone is recorded, no hold is released, no driver is relaunched, this clone's own
+/// dead one included, and whoever answered is told whose the piece is and what sets it going there.
+#[test]
+fn an_answer_to_another_clones_question_records_the_answer_and_starts_nothing() {
+    use common::cli::{clone_at, read_run_events, seed_on_the_run, stamps, this_host};
+    use common::fixtures::{
+        a_harm, a_question, answering, claiming, decision, ev_value, raising, run_held_event,
+        stamped, waiting_hold,
+    };
+    use serde_json::json;
+    let start = |whose: [&str; 4]| {
+        let body = json!({"run": whose[0], "criteria": []});
+        stamped(ev_value("RunStarted", body), whose)
+    };
+    for theirs_is_newest in [true, false] {
+        let (dir, record, own) = a_project_whose_driver_died();
+        let root = dir.path();
+        let theirs = ["run-b", "/work/other", "host-b", "console"];
+        let of_solo = |type_: &str| ev_value(type_, json!({"id": "solo"}));
+        let claim = decision(claiming("c-1", "q-1", a_harm()));
+        let waits = [
+            of_solo("UnitStarted"),
+            decision(raising("q-1", "wait?", &a_question())),
+            claim.with_meta(rigger::spawn::META_SPAWN, "solo/implementer#0"),
+            of_solo("UnitEscalated"),
+            run_held_event(&waiting_hold("q-1 (holds solo)", "")),
+        ];
+        seed_on_the_run(root, start(theirs));
+        for event in waits {
+            seed_on_the_run(root, stamped(event, theirs));
+        }
+        let mut ours = own;
+        if !theirs_is_newest {
+            ours = "run-a2".to_string();
+            let (clone, host) = (clone_at(root).0, this_host());
+            seed_on_the_run(root, start([&ours, &clone, &host, "engine"]));
+        }
+        let before = read_run_events(root).len();
+        let answer = answering("a-1", "q-1", "go on").to_string();
+        let answered = invoke_over_record(root, &record, &["emit", "DecisionMade", &answer], &[]);
+        let told = "the answer to q-1 is taken: claim c-1 is on solo of run run-b in the clone \
+                    /work/other: nothing here sets it going, and while that run is live its own \
+                    driver does, after `rigger release` there if the run is held";
+        assert_eq!(answered.out.lines().last(), Some(told), "{}", answered.err);
+        assert_eq!(
+            (answered.relaunches, &*answered.err, answered.left),
+            (vec![], "", record),
+            "theirs is newest: {theirs_is_newest}"
+        );
+        let left = read_run_events(root).split_off(before);
+        let left: Vec<_> = (left.iter())
+            .map(|event| (&*event.type_, stamps(event)[0]))
+            .collect();
+        assert_eq!(left, [("DecisionMade", Some(&*ours))]);
+    }
+}
+
+/// AN ANSWER GIVEN IN ANOTHER CLONE SETS THIS CLONE'S PIECE GOING HERE (spec 215): given this clone's
+/// run, held with `solo` waiting for its question, when the answer lands from another clone, on whose
+/// own newer run a unit `solo` is at work, then this clone reads the piece as answered and by whom, its
+/// release brings its own run back, and that run builds `solo` once more and lands it, charged nothing.
+#[cfg(unix)]
+#[test]
+fn an_answer_from_another_clone_sets_this_clones_piece_going_at_its_own_driver() {
+    use common::cli::{current_run_id_of, read_run_events, seed_on_the_run, stamps};
+    use common::fixtures::{
+        a_harm, answering, claiming, decision, ev_value, stamped, waiting_hold, ANSWER_ID,
+        QUESTION_ID,
+    };
+    use rigger::ledger::{TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
+    use serde_json::json;
+    let project = reviewed_solo_project(1, "true");
+    let root = project.path();
+    let claim = [claiming("c-up", QUESTION_ID, a_harm())];
+    let arms = solo_arms(
+        &[
+            claiming_arm("solo/implementer#0", &claim, &writes_work()),
+            builder_arm("solo/implementer#1", ":"),
+            reviewed_arms(1, r#"{"verdict":"approve"}"#),
+        ]
+        .concat(),
+    );
+    let scratch = tempfile::tempdir().unwrap();
+    let (out, err, ok, _fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
+    let hold = waiting_hold("q-x (holds solo)", "");
+    let shown = format!("waiting-for-answers - {}", hold.action);
+    let ran = (ok, how_the_run_ended(&out).join("\n"), err);
+    let record = ends_held_for(root, ran, "the orchestrator", &shown, &[hold]);
+    let run = current_run_id_of(root).unwrap();
+
+    let theirs = ["run-b", "/work/other", "host-b", "console"];
+    for event in [
+        ev_value("RunStarted", json!({"run": "run-b", "criteria": []})),
+        ev_value("UnitStarted", json!({"id": "solo"})),
+        decision(answering(ANSWER_ID, QUESTION_ID, "keep the rows")),
+    ] {
+        seed_on_the_run(root, stamped(event, theirs));
+    }
+    let status = run_rigger_ok(root, &["status"]);
+    let line = "  solo: handed back for question q-x (left: none), answered by no name given (q-x)";
+    assert!(status.lines().any(|shown| shown == line), "{status}");
+
+    let released = invoke_over_record(root, &record, &["release"], &[]);
+    assert_eq!(released.relaunches, [relaunch_line(&record)]);
+    let args = ["run", "--adopt", &run];
+    let (out, err, ok, _fake) = run_on_arms(root, &args, scratch.path(), &arms);
+    let output = format!("stderr:\n{err}\nstdout:\n{out}");
+    assert!(ok, "{output}");
+    let ended: Vec<_> = (read_run_events(root).iter())
+        .filter(|event| [TYPE_UNIT_INTEGRATED, TYPE_UNIT_FAILED].contains(&&*event.type_))
+        .map(|event| (event.type_.clone(), stamps(event)[0].map(String::from)))
+        .collect();
+    let landed = (TYPE_UNIT_INTEGRATED.to_string(), Some(run));
+    assert_eq!(ended, [landed], "{output}");
+}
+
 /// AN ANSWER OR A RELEASE THAT LANDS AS A HELD DRIVER ENDS LEAVES NOTHING MORE TO DO (spec 202): given
 /// a run left waiting for the question q-x, whose driver has said that the run is held and has not let
 /// go of the step lock, when the operator answers q-x or releases the hold, which starts nothing while
@@ -34346,6 +34465,90 @@ fn while_serving_own_and_attached<T>(
         let attached = format!("{view}?instance={}", instance.id());
         [view.to_string(), attached].map(|view| served_ok_json(&view, http_get_path(port, &view)))
     })
+}
+
+/// THE DASHBOARD IS OF THE RUN OF ITS CLONE (spec 215): given two projects, each with its clone's run
+/// begun before another clone's live one, after it or never, its `u1` handed back and the other's at
+/// work beside a `u2`, when one `rigger dash` serves the state and the console's snapshot of its own
+/// project and of the other attached as an instance, and `rigger dash --export` writes its own, then
+/// each shows that clone's run alone, and no run where the clone has started none.
+#[test]
+fn a_dashboard_shows_the_run_of_the_clone_it_is_of_beside_another_clones() {
+    use common::cli::{clone_at, exported_state, seed_on_the_run, this_host};
+    use common::fixtures::{ev_value, stamped};
+    use serde_json::{json, Value};
+    let of = |whose: [&str; 4], type_: &str, body: Value| stamped(ev_value(type_, body), whose);
+    let project = |run: &str, ours_first: Option<bool>| {
+        let dir = temp_store_project();
+        let root = dir.path();
+        let (clone, host) = (clone_at(root).0, this_host());
+        let ours = [run, &clone, &host, "engine"];
+        let theirs = ["run-b", "/work/other", "host-b", "console"];
+        let u1 = || json!({"id": "u1"});
+        let mut runs = [
+            vec![
+                of(ours, "RunStarted", json!({"run": run, "criteria": []})),
+                of(ours, "UnitStarted", u1()),
+                of(ours, "UnitEscalated", u1()),
+            ],
+            vec![
+                of(
+                    theirs,
+                    "RunStarted",
+                    json!({"run": "run-b", "criteria": []}),
+                ),
+                of(theirs, "UnitStarted", u1()),
+                of(theirs, "UnitStarted", json!({"id": "u2"})),
+            ],
+        ];
+        match ours_first {
+            Some(true) => (),
+            Some(false) => runs.reverse(),
+            None => runs[0].clear(),
+        }
+        for event in runs.concat() {
+            seed_on_the_run(root, event);
+        }
+        dir
+    };
+    let units = |state: &Value| -> Value {
+        let units = state["run"]["units"].as_array().unwrap().iter();
+        units
+            .map(|unit| json!([unit["id"], unit["status"]]))
+            .collect()
+    };
+    let feed = |snapshot: &Value| -> Value {
+        let events = snapshot["events"].as_array().unwrap().iter();
+        let types: Value = events.map(|event| event["type"].clone()).collect();
+        json!([snapshot["run_id"], types])
+    };
+    for ours_first in [Some(true), Some(false), None] {
+        let (own, attached) = (
+            project("run-own", ours_first),
+            project("run-at", ours_first),
+        );
+        let views = ["/api/state", "/api/console/snapshot"];
+        let [states, snapshots] = served_own_and_attached(own.path(), attached.path(), views);
+        let handed_back = match ours_first {
+            Some(_) => json!([["u1", "escalated"]]),
+            None => json!([]),
+        };
+        let [state, attached] = &states;
+        for (place, state) in [
+            ("the exported page", &exported_state(own.path())),
+            ("the served state", state),
+            ("the attached instance's state", attached),
+        ] {
+            assert_eq!(units(state), handed_back, "{place}, {ours_first:?}");
+        }
+        for (run, snapshot) in ["run-own", "run-at"].into_iter().zip(&snapshots) {
+            let of_the_clone = match ours_first {
+                Some(_) => json!([run, ["RunStarted", "UnitStarted", "UnitEscalated"]]),
+                None => json!(["", []]),
+            };
+            assert_eq!(feed(snapshot), of_the_clone, "{ours_first:?}");
+        }
+    }
 }
 
 /// THE STATE ANSWERS EARLIER RUNS' RECORDS ABOUT THE CODE ITS RUN TOUCHES (spec 191), driven through
