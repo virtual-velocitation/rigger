@@ -52,13 +52,12 @@ Stay inside your unit's blast-radius.
 ## Hand-over checks in this project
 
 This project's anchors for the built-in hand-over rules. The implement stage's gates
-(`.rigger/workflow.yml`) are fmt, clippy, clippy-no-default, build, test, lane-core, style,
-no-os-kill, no-new-event-type, boundary and red-before-green. The workflow's gates run that
-full battery on your committed result and are the authority: you do not run the whole suite,
-the other lanes, the boundary suite, the content gates or red-before-green by hand, and a gate
-failure comes back as the next round's finding. The no-default lane is linted at every unit
-and its whole suite runs once, at the check-in, on the merged tree. Before you report, run
-from the worktree root, on your committed tree, these and nothing else:
+(`.rigger/workflow.yml`) are fmt, clippy, build, test, lane-core, style, no-os-kill,
+no-new-event-type, boundary and red-before-green. The workflow's gates run that full battery on
+your committed result and are the authority: you do not run the whole suite, the core lane, the
+boundary suite, the content gates or red-before-green by hand, and a gate failure comes back as
+the next round's finding. Before you report, run from the worktree root, on your committed tree,
+these and nothing else:
 
 - `sh .rigger/gates/fmt.sh`, the fmt gate itself, which checks every tracked Rust file by its
   crate's edition;
@@ -66,14 +65,13 @@ from the worktree root, on your committed tree, these and nothing else:
 - the tests you added or changed, on the default lane: `cargo test --test all <module>::` for
   a module of the consolidated `all` executable, `cargo test --test <file>` for a suite
   `Cargo.toml` lists as its own `[[test]]` executable, `cargo test -p <crate> --lib` for a
-  crate's own tests; and the same with `--no-default-features` only when your change touches
-  feature-gated code.
+  crate's own tests.
 
 A new test file is declared in `tests/all.rs` (or, when it must own its process, as a
 `[[test]]` entry), and a test enforces it. A suite that is a module of `all` reaches the shared
 helpers with `use crate::common;`, a suite with its own `[[test]]` entry declares `mod common;`.
 
-Each run above, and any `sh .rigger/gates/lanes.sh <lane>` run a unit asks of you, takes minutes
+Each run above, and any `sh .rigger/gates/lanes.sh core` run a unit asks of you, takes minutes
 here: run it in the foreground with the Bash timeout raised to fit, and when one outlives that
 timeout and moves to the background, poll its output in an `until`-loop until its exit line is
 there, before you report.

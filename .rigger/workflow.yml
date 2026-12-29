@@ -131,15 +131,9 @@ gates:                      # the project's verification library, referenced by 
   # would be linted or built under any unit. `fmt` checks every tracked Rust file by its own
   # crate's edition, never only the files cargo fmt's module walk reaches: some rustfmt releases
   # do not walk into a module declared inside `std::cfg_select!`, as the per-OS adapters are
-  # (.rigger/gates/fmt.sh says how). `clippy` lints the default features; `clippy-no-default`
-  # lints the same targets without them, the no-default lane's own lint command
-  # (.rigger/gates/lanes.sh), so a change that stops that lane compiling fails at its unit (the
-  # lane gates below say why).
+  # (.rigger/gates/fmt.sh says how).
   fmt:    { run: "sh .rigger/gates/fmt.sh",                              kind: core }
   clippy: { run: "cargo clippy --workspace --all-targets -- -D warnings", kind: core }
-  clippy-no-default:
-    run: "cargo clippy --workspace --all-targets --no-default-features -- -D warnings"
-    kind: core
   build:  { run: "cargo build --workspace",                              kind: core }
   # The test gate runs every workspace crate's tests, with the container runtime snippet
   # (.rigger/gates/container-env.sh) sourced first so the container-backed tests run instead of
@@ -148,20 +142,13 @@ gates:                      # the project's verification library, referenced by 
   test:
     run: "sh .rigger/gates/test.sh"
     kind: core
-  # The lane gates: the no-default and core feature lanes, each through the one script CI runs
-  # (.rigger/gates/lanes.sh), so a check-in never lands a tree CI then fails on a lane the gates
-  # above never built. The script derives the core lane's members from the workspace and fails a
-  # test step that ran no test. Every implement round gates the core lane in full and the
-  # no-default lane's lint (`clippy-no-default` above), so a change that breaks either lane's
-  # build surfaces at the unit that made it. The no-default lane's tests run once, at the
-  # check-in, on the merged tree: they are the default lane's suite again under fewer features,
-  # so a unit whose no-default lint is green rarely fails them, and the check-in still stops that
-  # failure before the spec lands, for one suite run a spec instead of one per unit battery. These
-  # gates are where each lane is proven, so no reviewer runs a lane by hand. Each sources the
-  # container runtime snippet first, as `test` does, so container-backed tests run, not skip.
-  lane-no-default:
-    run: ". .rigger/gates/container-env.sh || exit 1; sh .rigger/gates/lanes.sh no-default"
-    kind: core
+  # The lane gate: the core feature lane, through the one script CI runs (.rigger/gates/lanes.sh),
+  # so a check-in never lands a tree CI then fails on a lane the gates above never built. The
+  # script derives the lane's members from the workspace and fails a test step that ran no test.
+  # Every implement round gates the lane in full, so a change that breaks it surfaces at the unit
+  # that made it, and the check-in gates it again on the merged tree. This gate is where the lane
+  # is proven, so no reviewer runs it by hand. It sources the container runtime snippet first, as
+  # `test` does, so container-backed tests run, not skip.
   lane-core:
     run: ". .rigger/gates/container-env.sh || exit 1; sh .rigger/gates/lanes.sh core"
     kind: core
@@ -262,8 +249,7 @@ stages:
   #    pair of this repo's unit radii overlaps, so `partition: by-blast-radius` would run
   #    every unit alone. Each unit's complete lifecycle runs inside this one stage:
   #    red -> green is enforced around the change, the full gate set
-  #    (fmt + clippy with and without the default features + build + test + the core lane +
-  #    style) must pass, THEN
+  #    (fmt + clippy + build + test + the core lane + style) must pass, THEN
   #    the unit reviews ITSELF through `defaults.review`'s three tiers, and only on adjudicator-approve + green gates
   #    does it integrate (on_pass: merge). A reject or a gate failure feeds back into
   #    this same unit's remediation loop (re-ground, re-implement with the feedback)
@@ -273,8 +259,8 @@ stages:
     needs: [plan-critique]
     agent: rust-engineer
     strategy: fan-out
-    gates: [fmt, clippy, clippy-no-default, build, test, lane-core, style, no-os-kill,
-             no-new-event-type, boundary, red-before-green]
+    gates: [fmt, clippy, build, test, lane-core, style, no-os-kill,
+            no-new-event-type, boundary, red-before-green]
     on_pass: merge
     coverage: "each unit is implemented, three-tier-reviews itself, and integrates on a green workspace"
 
@@ -291,7 +277,7 @@ stages:
     agent: rust-engineer
     max_retries: 2          # an ATTEMPT bound like defaults.max_retries: the gates, one remediation round, the gates again
     # The `mutation` gate is declared above but unwired from this stage until #32 lands.
-    gates: [fmt, clippy, build, test, lane-no-default, lane-core, style-spec, no-os-kill-spec,
+    gates: [fmt, clippy, build, test, lane-core, style-spec, no-os-kill-spec,
             no-new-event-type-spec, boundary]
     on_pass: merge
     coverage: "the whole spec diff passes every gate on the merged tree"

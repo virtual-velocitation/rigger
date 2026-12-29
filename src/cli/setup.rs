@@ -6491,11 +6491,9 @@ mod tests {
 
     /// The two author roles carry this project's anchors for the built-in hand-over rules as one
     /// block, byte-identical in both and in no other persona: the implement gate set by name, as
-    /// the workflow lists it, where the no-default lane is linted and where its suite runs, the
-    /// statement that the workflow's gates run the full battery and are the authority (a gate
+    /// the workflow lists it, the statement that the workflow's gates run the full battery and are the authority (a gate
     /// failure is the next round's finding), the only commands the author runs before it reports
-    /// (the fmt gate's own command, default-lane clippy and the tests it added or changed - the
-    /// no-default lane only for feature-gated code), the root test filter by module on `all` or by executable name, the
+    /// (the fmt gate's own command, default-lane clippy and the tests it added or changed), the root test filter by module on `all` or by executable name, the
     /// declaration of a new test file and how a suite reaches the shared helpers, the test homes
     /// with the lookup's tests filter that finds the test code in them, the counted check - the
     /// roots a retired spelling is counted over
@@ -6527,18 +6525,14 @@ mod tests {
             implement_gates.as_str(),
             fmt_gate.as_str(),
             "The workflow's gates run that full battery on your committed result and are the \
-             authority: you do not run the whole suite, the other lanes, the boundary suite, the \
+             authority: you do not run the whole suite, the core lane, the boundary suite, the \
              content gates or red-before-green by hand, and a gate failure comes back as the \
              next round's finding.",
-            "The no-default lane is linted at every unit and its whole suite runs once, at the \
-             check-in, on the merged tree.",
             "these and nothing else",
             "`cargo clippy --workspace --all-targets -- -D warnings`",
             "the tests you added or changed, on the default lane: `cargo test --test all \
              <module>::` for a module of the consolidated `all` executable, `cargo test --test \
              <file>` for a suite `Cargo.toml` lists as its own `[[test]]` executable",
-            "and the same with `--no-default-features` only when your change touches \
-             feature-gated code",
             "A new test file is declared in `tests/all.rs` (or, when it must own its process, as a \
              `[[test]]` entry), and a test enforces it",
             "A suite that is a module of `all` reaches the shared helpers with \
@@ -6552,7 +6546,7 @@ mod tests {
              included",
             "`git ls-files src crates tests docs skills scaffold .rigger | xargs awk",
             "It prints nothing, or your hand-over names each line it prints with its reason.",
-            "`sh .rigger/gates/lanes.sh <lane>`",
+            "`sh .rigger/gates/lanes.sh core`",
             "takes minutes here: run it in the foreground with the Bash timeout raised to fit",
             "poll its output in an `until`-loop until its exit line is there, before you report",
             "When you want a gate's verdict before you report, run `rigger gate <id>` with one of the \
@@ -6564,11 +6558,6 @@ mod tests {
                 "the hand-over block must say {wanted:?}"
             );
         }
-        assert_eq!(
-            block.matches("--no-default-features").count(),
-            1,
-            "the no-default lane runs only the touched tests, and only for feature-gated code"
-        );
         assert!(
             !block.contains("cargo fmt"),
             "the author checks formatting with the fmt gate's own command, which formats every \
@@ -6581,7 +6570,7 @@ mod tests {
             "content.sh no-new-event-type",
             "red-before-green.sh",
             "cargo test --tests",
-            "--no-default-features -- -D warnings",
+            "--no-default-features",
         ] {
             assert!(
                 !block.contains(gate_run),

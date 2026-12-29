@@ -1,41 +1,35 @@
-//! Guard the CI invariant that EVERY feature lane stays fully gated, and that CI runs the
-//! non-default lanes through the one lanes script.
+//! Guard the CI invariant that EVERY feature lane stays fully gated, and that CI runs the core lane
+//! through the one lanes script.
 //!
-//! rigger ships with `symbols` and `store` as its *default* features, a deliberate
-//! `--no-default-features` "grep-only" opt-out, and the pure `core` lane (`--no-default-features
-//! --features core`, see `Cargo.toml`). Those are distinct `cfg` universes: code behind a feature
-//! vanishes in a lane that drops it, and code only *reachable* there (a fallback path) is dead in
-//! the others. Any lane can grow a lint - an unused import, dead code, a
-//! `needless_return` - that `cargo build` still accepts but `cargo clippy -- -D warnings`
-//! rejects, or a test that fails in that universe alone.
+//! Two lanes are proven: the default build, which is the one that ships, and the pure `core` lane
+//! (`--no-default-features --features core`, see `Cargo.toml`). Those are distinct `cfg` universes:
+//! code behind a feature vanishes in a lane that drops it. Either lane can grow a lint - an unused
+//! import, dead code, a `needless_return` - that `cargo build` still accepts but `cargo clippy --
+//! -D warnings` rejects, or a test that fails in that universe alone.
 //!
-//! So the gate battery only holds if it runs on EVERY lane. The default lane's battery - `fmt`,
+//! So the gate battery only holds if it runs on BOTH lanes. The default lane's battery - `fmt`,
 //! `clippy --all-targets -D warnings`, `build` and `test` - is listed in the committed workflow
-//! itself. The other two lanes run through ONE script, `.rigger/gates/lanes.sh <no-default|core>`,
-//! which CI calls. The script derives the core lane's members from `cargo metadata` (every
+//! itself. The core lane runs through ONE script, `.rigger/gates/lanes.sh core`, which CI and the
+//! loop's own gate call. The script derives the lane's members from `cargo metadata` (every
 //! workspace member that declares a `core` feature), so a new crate joins the lane without an
 //! edit anywhere, and it fails a test step whose every test binary runs zero tests: a lane that
 //! tests nothing is an instrument that cannot fail, never a green lane.
 //!
-//! Discriminating by construction. The default lane's commands are prefixes of a light-lane
-//! command (which adds `--no-default-features`), so a naive substring match for the default
-//! battery would be satisfied by a light-lane line. The default-lane assertions are therefore
-//! ANCHORED: the matched physical line must contain the gate tokens AND must NOT contain
-//! `--no-default-features` (see `assert_lane_command`'s `forbidden` arg).
+//! Discriminating by construction. The default lane's commands are prefixes of the same command
+//! with `--no-default-features` added, so the default-lane assertions are ANCHORED: the matched
+//! physical line must contain the gate tokens AND must NOT contain `--no-default-features` (see
+//! `assert_lane_command`'s `forbidden` arg).
 //!
 //! It is intentionally NOT feature-gated: it reads YAML files and runs a shell script, touching
-//! no feature-gated symbol, so it runs identically in every lane that runs it.
+//! no feature-gated symbol.
 
 use crate::common;
 use common::repo::{repo_root, repo_text, stub_path, table_declares_key, table_lines};
 use common::shell_outcome;
 use std::process::Command;
 
-/// The script CI runs each non-default feature lane through, relative to the repository root.
+/// The script CI and the loop run the core lane through, relative to the repository root.
 const LANES_SCRIPT: &str = ".rigger/gates/lanes.sh";
-
-/// The feature lanes [`LANES_SCRIPT`] runs, by the argument that selects each.
-const LANES: [&str; 2] = ["no-default", "core"];
 
 /// The committed CI workflow, resolved from the crate manifest dir so the test is
 /// CWD-independent (integration tests may run from anywhere).
@@ -106,11 +100,9 @@ fn line_has_all(line: &str, needles: &[&str]) -> bool {
 
 /// Assert some single `run:` line contains every token of `needles` (in order) AND
 /// does NOT contain `forbidden`. The `forbidden` clause is what makes a lane assertion
-/// DISCRIMINATING: the default lane's commands are prefixes of the grep-only lane's (which
-/// just add `--no-default-features`), so without excluding that flag the default-lane
-/// assertions would be satisfied by grep-only lines and pass even if the whole default lane
-/// were deleted. Pass `forbidden = None` when no anchor is needed (e.g. a
-/// grep-only assertion that already requires `--no-default-features` positively).
+/// DISCRIMINATING: a command that adds `--no-default-features` holds every token of the
+/// default lane's, so without excluding that flag it would satisfy the default-lane
+/// assertions. Pass `forbidden = None` when no anchor is needed.
 fn assert_lane_command(script: &str, needles: &[&str], forbidden: Option<&str>, what: &str) {
     let found = script
         .lines()
@@ -129,8 +121,8 @@ fn assert_lane_command(script: &str, needles: &[&str], forbidden: Option<&str>, 
 /// The default-feature lane must run the full gate battery: fmt check, clippy over all
 /// targets with warnings denied (the `lint` job), the default `cargo build`, and the test suite
 /// (the `test` job). Every feature-sensitive assertion is ANCHORED to exclude
-/// `--no-default-features` so a matching grep-only line cannot vacuously satisfy it - deleting the default lane makes this test fail
-/// (verified by the reviewer's lane-deletion simulation), which is the whole point of the guard.
+/// `--no-default-features`, so a line of another build cannot vacuously satisfy it - deleting the
+/// default lane makes this test fail, which is the whole point of the guard.
 #[test]
 fn default_lane_runs_the_full_gate_battery() {
     let wf = workflow_yaml();
@@ -138,7 +130,7 @@ fn default_lane_runs_the_full_gate_battery() {
     let test = job_run_scripts(&wf, "test");
     const NO_DEFAULTS: &str = "--no-default-features";
 
-    // `cargo fmt` takes no feature flags and runs once for both cfg universes; it never
+    // `cargo fmt` takes no feature flags and runs once for every cfg universe; it never
     // carries --no-default-features, so anchoring against that flag is a no-op here but
     // keeps the assertion shape uniform across lanes.
     assert_lane_command(
@@ -167,21 +159,24 @@ fn default_lane_runs_the_full_gate_battery() {
     );
 }
 
-/// CI runs both non-default lanes through the lanes script and lists no light-lane or core-lane
-/// cargo command of its own: a hand-listed lane drifts from the one the lanes script runs, and a
+/// CI runs the core lane through the lanes script and lists no cargo command without the default
+/// features of its own: a hand-listed lane drifts from the one the lanes script runs, and a
 /// hand-listed core step reaches only the package it names - the root package's `--lib` alone runs
 /// zero tests, while every member crate's core-cfg tests go unrun.
 #[test]
-fn ci_runs_the_no_default_and_core_lanes_through_the_lanes_script() {
+fn ci_runs_the_core_lane_through_the_lanes_script() {
     let wf = workflow_yaml();
-    let script = job_run_scripts(&wf, "lanes");
-    for lane in LANES {
-        let call = format!("sh {LANES_SCRIPT} {lane}");
-        assert!(
-            script.lines().any(|line| line.trim() == call),
-            "the lanes job must run the {lane} lane as `{call}`.\nScript was:\n{script}"
-        );
-    }
+    let lanes: Vec<String> = job_run_scripts(&wf, "lanes")
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.contains(LANES_SCRIPT))
+        .map(str::to_string)
+        .collect();
+    assert_eq!(
+        lanes,
+        [format!("sh {LANES_SCRIPT} core")],
+        "the lanes job runs the core lane, and no other"
+    );
     let linux = ["lint", "test", "lanes"].map(|job| job_run_scripts(&wf, job));
     let hand_listed: Vec<&str> = linux
         .iter()
@@ -191,75 +186,33 @@ fn ci_runs_the_no_default_and_core_lanes_through_the_lanes_script() {
         .collect();
     assert!(
         hand_listed.is_empty(),
-        "every no-default and core lane command runs through {LANES_SCRIPT}, never as a CI line \
-         of its own: {hand_listed:#?}"
+        "every core lane command runs through {LANES_SCRIPT}, never as a CI line of its own: \
+         {hand_listed:#?}"
     );
 }
 
-/// The loop runs each non-default lane through the lanes script as a gate of its own, so a lane
-/// is an instrument, never a reviewer's hand run: every implement round gates the core lane and,
-/// as a gate of its own, the no-default lane's lint command - the first command the lanes script
-/// derives for that lane - so a lane that stops compiling is caught at the unit that broke it,
-/// and the check-in gates both lanes in full on the merged tree.
+/// The loop runs the core lane through the lanes script as a gate of its own, so the lane is an
+/// instrument, never a reviewer's hand run: every implement round gates it, so a lane that stops
+/// compiling is caught at the unit that broke it, and the check-in gates it on the merged tree. No
+/// other gate runs that script or a command without the default features.
 #[test]
-fn the_loop_gates_the_core_lane_and_the_no_default_lint_every_round_and_both_lanes_at_check_in() {
+fn the_loop_gates_the_core_lane_every_round_and_at_check_in_and_no_other_lane() {
     let cfg = common::cli::loaded_config(&repo_root());
-    let lint = lanes_dry_run("no-default")
-        .into_iter()
-        .next()
-        .expect("the no-default lane derives its lint command first");
-    assert_eq!(
-        cfg.workflow.stages["implement"]
-            .gates
-            .iter()
-            .filter(|id| cfg.workflow.gates[id.as_str()].run == lint)
-            .collect::<Vec<_>>(),
-        ["clippy-no-default"],
-        "the implement stage runs the no-default lane's lint, {lint:?}, as one gate"
-    );
-    let lane_gates = |stage: &str| -> Vec<String> {
+    let lane_gates = |stage: &str| -> Vec<&str> {
         cfg.workflow.stages[stage]
             .gates
             .iter()
-            .filter_map(|id| {
-                let run = &cfg.workflow.gates[id].run;
-                LANES
-                    .iter()
-                    .find(|lane| run.ends_with(&format!("sh {LANES_SCRIPT} {lane}")))
-                    .map(|lane| format!("{id}={lane}"))
-            })
+            .map(|id| (id, &cfg.workflow.gates[id].run))
+            .filter(|(_, run)| run.contains(LANES_SCRIPT) || run.contains("--no-default-features"))
+            .map(|(id, _)| id.as_str())
             .collect()
     };
-    assert_eq!(lane_gates("implement"), ["lane-core=core"]);
-    assert_eq!(
-        lane_gates("checkin"),
-        ["lane-no-default=no-default", "lane-core=core"]
-    );
-}
-
-/// The light lane lints every workspace target with warnings denied and runs every workspace
-/// test, both without the default features - the battery the default lane runs, on the
-/// grep-only `cfg` universe.
-#[test]
-fn the_no_default_lane_lints_and_tests_the_whole_workspace() {
-    let commands = lanes_dry_run("no-default").join("\n");
-    assert_lane_command(
-        &commands,
-        &[
-            "cargo clippy",
-            "--workspace",
-            "--all-targets",
-            "--no-default-features",
-            "-D warnings",
-        ],
-        Some("--features"),
-        "cargo clippy --workspace --all-targets --no-default-features -- -D warnings",
-    );
-    assert_lane_command(
-        &commands,
-        &["cargo test", "--workspace", "--no-default-features"],
-        Some("--features"),
-        "cargo test --workspace --no-default-features",
+    assert_eq!(lane_gates("implement"), ["lane-core"]);
+    assert_eq!(lane_gates("checkin"), ["lane-core"]);
+    let run = &cfg.workflow.gates["lane-core"].run;
+    assert!(
+        run.ends_with(&format!("sh {LANES_SCRIPT} core")),
+        "the lane-core gate runs the core lane: {run}"
     );
 }
 
@@ -276,7 +229,7 @@ fn the_lanes_script_names_every_member_with_a_core_feature() {
         members.len() > 1,
         "the workspace must have several members with a `core` feature, found {members:?}"
     );
-    let commands = lanes_dry_run("core");
+    let commands = core_lane_dry_run();
     let names = |line: &str, member: &str| {
         let tokens: Vec<&str> = line.split_whitespace().collect();
         tokens.windows(2).any(|pair| pair == ["-p", member])
@@ -321,53 +274,47 @@ fn the_lanes_script_names_every_member_with_a_core_feature() {
     }
 }
 
-/// A lane's test step whose every test binary reports `running 0 tests` fails, in both lanes:
-/// a lane that ran no test proves nothing, so it must never pass as if it had. One binary that
-/// ran a test is enough to pass, and a test step that fails fails the lane whatever it ran.
+/// The core lane's test step fails when every test binary reports `running 0 tests`: a lane that
+/// ran no test proves nothing, so it must never pass as if it had. One binary that ran a test is
+/// enough to pass, and a test step that fails fails the lane whatever it ran.
 #[test]
 fn a_lane_test_step_whose_every_binary_runs_zero_tests_fails() {
-    for lane in LANES {
-        let (passed, out) = run_lane_with_stub_cargo(lane, "0", "0");
-        assert!(
-            !passed && out.contains("ran no test"),
-            "the {lane} lane must fail a test step whose every binary ran zero tests:\n{out}"
-        );
-        let (passed, out) = run_lane_with_stub_cargo(lane, "2", "0");
-        assert!(
-            passed,
-            "the {lane} lane must pass a test step in which one binary ran tests:\n{out}"
-        );
-        let (passed, out) = run_lane_with_stub_cargo(lane, "2", "101");
-        assert!(
-            !passed,
-            "the {lane} lane must fail when its test step fails:\n{out}"
-        );
-    }
+    let (passed, out) = run_core_lane_with_stub_cargo("0", "0");
+    assert!(
+        !passed && out.contains("ran no test"),
+        "the lane must fail a test step whose every binary ran zero tests:\n{out}"
+    );
+    let (passed, out) = run_core_lane_with_stub_cargo("2", "0");
+    assert!(
+        passed,
+        "the lane must pass a test step in which one binary ran tests:\n{out}"
+    );
+    let (passed, out) = run_core_lane_with_stub_cargo("2", "101");
+    assert!(
+        !passed,
+        "the lane must fail when its test step fails:\n{out}"
+    );
 }
 
-/// Every lane names the whole workspace: each `cargo fmt` line of the lint job carries
-/// `--all`, and each `cargo clippy`, `cargo build` and `cargo test` line of the default lane and
-/// of the lanes script's no-default lane carries `--workspace`. At the repository root a bare
+/// The default lane names the whole workspace: each `cargo fmt` line of the lint job carries
+/// `--all`, and each `cargo clippy`, `cargo build` and `cargo test` line of the lint and test jobs
+/// carries `--workspace`. At the repository root a bare
 /// `cargo clippy`, `cargo build` or `cargo test` reaches the root package alone, so a lane that
 /// drops the flag still passes while no member crate's own tests run and none of its clippy
 /// targets are linted. Flags are matched as whole tokens, so `--all-targets` never passes for
 /// `--all`. The core lane names its members one `-p` each, pinned by
 /// `the_lanes_script_names_every_member_with_a_core_feature`.
 #[test]
-fn every_lane_names_the_whole_workspace() {
+fn the_default_lane_names_the_whole_workspace() {
     let wf = workflow_yaml();
     let ci = ["lint", "test"]
         .map(|job| job_run_scripts(&wf, job))
         .join("\n");
-    let light = lanes_dry_run("no-default").join("\n");
-    let unscoped: Vec<&str> = lines_missing_the_workspace_scope(&ci)
-        .into_iter()
-        .chain(lines_missing_the_workspace_scope(&light))
-        .collect();
+    let unscoped = lines_missing_the_workspace_scope(&ci);
     assert!(
         unscoped.is_empty(),
         "every `cargo fmt` line of the lint job must carry `--all`, and every `cargo \
-         clippy`/`cargo build`/`cargo test` line of the default and no-default lanes must carry \
+         clippy`/`cargo build`/`cargo test` line of the lint and test jobs must carry \
          `--workspace` (a bare command at the repository root reaches the root package alone). \
          Unscoped: {unscoped:#?}"
     );
@@ -398,12 +345,12 @@ fn compiles(line: &str) -> bool {
         .any(|command| line.starts_with(command))
 }
 
-/// The commands `sh .rigger/gates/lanes.sh <lane>` derives for `lane`, run at the repository root
+/// The commands `sh .rigger/gates/lanes.sh core` derives, run at the repository root
 /// under `LANES_DRY=1`, which prints each command as a `+ <command>` line and runs none of them.
-fn lanes_dry_run(lane: &str) -> Vec<String> {
+fn core_lane_dry_run() -> Vec<String> {
     let out = Command::new("sh")
         .arg(LANES_SCRIPT)
-        .arg(lane)
+        .arg("core")
         .env("LANES_DRY", "1")
         .current_dir(repo_root())
         .output()
@@ -411,7 +358,7 @@ fn lanes_dry_run(lane: &str) -> Vec<String> {
     let (ok, text) = shell_outcome(&out);
     assert!(
         ok,
-        "`LANES_DRY=1 sh {LANES_SCRIPT} {lane}` must succeed:\n{text}"
+        "`LANES_DRY=1 sh {LANES_SCRIPT} core` must succeed:\n{text}"
     );
     text.lines()
         .filter_map(|line| line.strip_prefix("+ "))
@@ -419,14 +366,14 @@ fn lanes_dry_run(lane: &str) -> Vec<String> {
         .collect()
 }
 
-/// `sh .rigger/gates/lanes.sh <lane>` run for real at the repository root against the stand-in
+/// `sh .rigger/gates/lanes.sh core` run for real at the repository root against the stand-in
 /// `cargo` (`tests/fixtures/lanes-cargo.sh`), whose first test binary runs `tests` tests and
 /// whose `cargo test` exits `exit`. Returns (passed, output).
-fn run_lane_with_stub_cargo(lane: &str, tests: &str, exit: &str) -> (bool, String) {
+fn run_core_lane_with_stub_cargo(tests: &str, exit: &str) -> (bool, String) {
     let work = tempfile::tempdir().unwrap();
     let out = Command::new("sh")
         .arg(LANES_SCRIPT)
-        .arg(lane)
+        .arg("core")
         .current_dir(repo_root())
         .env(
             "PATH",
@@ -646,17 +593,17 @@ fn kurrentdb_job_carries_no_retired_feature_flag_and_still_runs_the_contract_tes
 /// Spec 93 criterion 3, THE BUILD EMBEDS IT: "a workflow-level install in
 /// `.github/workflows/rust.yml`; no unit installs it". `crates/rigger-dash/build.rs`'s nested
 /// cross-compile of `crates/console-core` for `wasm32-unknown-unknown` runs whenever the outer
-/// build compiles `crates/rigger-dash/src/dash.rs`, and five jobs' cargo invocations do:
-/// `lint`'s clippy, `test`'s default lane, `lanes`' `--no-default-features` lane,
+/// build compiles `crates/rigger-dash/src/dash.rs`, and four jobs' cargo invocations do:
+/// `lint`'s clippy, `test`'s default lane,
 /// `install-nolock`'s default-feature install and `cross-os-check`'s `cargo check --workspace --all-targets`, which runs the build
-/// script of every package it checks. Each of those five jobs' own `dtolnay/rust-toolchain@*` step must
+/// script of every package it checks. Each of those four jobs' own `dtolnay/rust-toolchain@*` step must
 /// therefore declare the target - a job whose toolchain step lacks it would fail on a runner with
 /// no target preinstalled. The `kurrentdb` job builds `rigger-store-sqlite` alone, which never
 /// compiles dash.rs, and neither does `lanes`' pure `--features core` lane.
 #[test]
 fn every_job_that_builds_dash_installs_the_console_core_wasm_target() {
     let wf = workflow_yaml();
-    for job in ["lint", "test", "lanes", "install-nolock", "cross-os-check"] {
+    for job in ["lint", "test", "install-nolock", "cross-os-check"] {
         let targets = job_toolchain_targets(&wf, job);
         assert!(
             targets.contains("wasm32-unknown-unknown"),
