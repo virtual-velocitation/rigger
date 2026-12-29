@@ -16,11 +16,16 @@ use crate::ledger::RunState;
 /// names its clone and no run, which is the project's; and for a record that says neither, from
 /// before the stamps, the run it stands in ([`windows`]).
 pub fn run_of_each(events: &[Event]) -> impl Iterator<Item = Option<String>> + '_ {
-    windows(events).map(|(e, window)| match e.meta.get(META_RUN_ID) {
-        Some(run) if !run.is_empty() => Some(run.clone()),
-        _ if e.meta.contains_key(META_CLONE) => None,
-        _ => window,
-    })
+    windows(events).map(|(e, window)| said_run(e).map_or(window, |run| run.map(str::to_string)))
+}
+
+/// The run `record` says it is of: `Some(None)` for one that names its clone and no run, and `None`
+/// for one that says neither.
+pub(super) fn said_run(record: &Event) -> Option<Option<&str>> {
+    match record.meta.get(META_RUN_ID) {
+        Some(run) if !run.is_empty() => Some(Some(run)),
+        _ => record.meta.contains_key(META_CLONE).then_some(None),
+    }
 }
 
 /// The start of the own run of the clone `clone` names, live or not: the newest start on the record

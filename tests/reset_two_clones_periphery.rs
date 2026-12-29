@@ -21,11 +21,11 @@ use crate::common;
 use common::cli::{
     clone_at, lose_graph, menus_runs_prune, pin_identity, provenance_nodes, read_run_events,
     refusal_line, rigger_file, run_rigger_envs, run_stream_identity, runs_prunable,
-    seed_on_the_run, seed_rigger_dir, setup_ok, stamped, temp_project, temp_store_project,
-    this_host, DriverTraces, LOG_LEFT_AS_IT_STANDS_LINE, NOTHING_TO_DELETE_LINE, SPAWN,
+    seed_on_the_run, seed_rigger_dir, setup_ok, temp_project, temp_store_project, this_host,
+    DriverTraces, LOG_LEFT_AS_IT_STANDS_LINE, NOTHING_TO_DELETE_LINE, SPAWN,
 };
 use common::episodes::moved;
-use common::fixtures::{ev, folds, owned_ids, run_started};
+use common::fixtures::{ev, folds, owned_ids, run_started, stamped};
 use rigger::contextgraph::sqlite::Projector;
 use rigger::eventstore::sqlite::Store;
 use rigger::eventstore::{Direction, Event, EventStore, Position};

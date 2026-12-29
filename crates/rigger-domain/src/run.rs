@@ -7,7 +7,8 @@
 //!
 //! Three read-models fold run state from the one stream - the [`crate::ledger`]
 //! (durable run state), the [`crate::spawn`] frontier (the pending wave), and the
-//! [`crate::metrics`] (`rigger stats`) - and all three scope through [`current_run`].
+//! [`crate::metrics`] (`rigger stats`): the first two scope through [`current_run`], and the last
+//! through the clone's own run ([`live::own_records`]).
 //! The run vocabulary (the `RunStarted` event type, the `RunHeld` and `RunReleased` hold
 //! events, and the `run_id` metadata key every event of a run carries, beside the clone and the
 //! orchestrator [`stamp`] names) lives here so those modules share one source of truth rather than

@@ -16532,10 +16532,10 @@ fn assert_run_level_scratch_reclaimed(scratch: &Path, ctx: &str) {
     }
 }
 
-/// `rigger stats` reports the LATEST run by default and `rigger stats --all` reports the
-/// historical aggregate over every run (spec 06, unit 1). Two runs are seeded through the
-/// real `rigger emit` courier: run 1 lands one clean unit, run 2 escalates one unit. The
-/// default view sees only run 2 (1 of 1 escalated); `--all` sees both (1 of 2).
+/// Of runs from before spec 215, which name no clone, `rigger stats` reports the LATEST by default
+/// and `rigger stats --all` the historical aggregate over every run (spec 06, unit 1). Two are
+/// seeded: run 1 lands one clean unit, run 2 escalates one unit. The default view sees only run 2
+/// (1 of 1 escalated); `--all` sees both (1 of 2).
 #[test]
 fn stats_reports_the_latest_run_by_default_and_all_for_the_aggregate() {
     let dir = temp_store_project();
@@ -16576,6 +16576,129 @@ fn stats_reports_the_latest_run_by_default_and_all_for_the_aggregate() {
     assert!(!ok, "an unknown stats argument must be rejected");
 }
 
+/// RIGGER STATS IS OF THE CLONE IT IS STARTED FROM (spec 215): given a record holding this clone's
+/// run, another clone's or both, their records interleaved and their units named alike, when stats
+/// are asked for, then they are of this clone's own run whichever started last, a clone that started
+/// none is told so, and `--all` counts every run's own units.
+#[test]
+fn stats_are_of_the_clones_own_run_and_all_of_every_run() {
+    let ours = [
+        ("RunStarted", r#"{"run":"r1","criteria":["c"]}"#),
+        ("UnitStarted", r#"{"id":"u1","agent":"worker"}"#),
+        ("UnitIntegrated", r#"{"id":"u1","commit":"aaa"}"#),
+    ];
+    let theirs = [
+        ("RunStarted", r#"{"run":"r2","criteria":["c"]}"#),
+        ("UnitStarted", r#"{"id":"u1","agent":"worker"}"#),
+        ("UnitEscalated", r#"{"id":"u1"}"#),
+    ];
+    let counted = |clean: &str, escalated: &str| {
+        format!(
+            "run stats:\n  first-pass yield   {clean} units clean on the first pass)\n  \
+             escalation rate    {escalated} units escalated to a human)\n"
+        )
+    };
+    let of_ours = counted("100.0% (1/1", "0.0% (0/1");
+    let of_both = counted("50.0% (1/2", "50.0% (1/2");
+    let of_theirs = counted("0.0% (0/1", "100.0% (1/1");
+    let none_of_its_own = "# Rigger: this clone has started no run yet (run `rigger run` to start \
+                           one, then `rigger stats`; `rigger stats --all` reports every run on the \
+                           record).\n";
+    // (the case, whose runs the record holds in the order each step is taken, `stats`, `--all`)
+    let cases: [(&str, &[bool], &str, &str); 4] = [
+        ("ours alone", &[true], &of_ours, &of_ours),
+        ("ours, then another's", &[true, false], &of_ours, &of_both),
+        ("another's, then ours", &[false, true], &of_ours, &of_both),
+        ("another's alone", &[false], none_of_its_own, &of_theirs),
+    ];
+    for (case, runs, own, all) in cases {
+        let dir = temp_store_project();
+        let root = dir.path();
+        let (clone, host) = (common::cli::clone_at(root).0, common::cli::this_host());
+        for step in 0..ours.len() {
+            for &is_ours in runs {
+                let ((type_, body), whose) = if is_ours {
+                    (ours[step], ["r1", &clone, &host, "engine"])
+                } else {
+                    (theirs[step], ["r2", "/work/b", "host-b", "console"])
+                };
+                let event = rigger::eventstore::Event::new(type_, body.as_bytes().to_vec());
+                common::cli::seed_on_the_run(root, common::fixtures::stamped(event, whose));
+            }
+        }
+        for (args, expected) in [(&["stats"][..], own), (&["stats", "--all"], all)] {
+            let out = run_rigger_ok(root, args);
+            assert!(
+                out.starts_with(expected),
+                "{case}: {args:?} opens with\n{expected}got:\n{out}"
+            );
+            assert_eq!(
+                out == expected,
+                expected == none_of_its_own,
+                "{case}: {args:?}"
+            );
+        }
+    }
+}
+
+/// A CLONE'S OWN RUN KEEPS ITS NUMBERS ONCE IT IS ARCHIVED (spec 215): given this clone's run,
+/// another's started after it, and a gate verdict of each in the episode archive, where a reset made
+/// while a clone's directory is gone moves its run's, when stats are asked for, then this run's
+/// archived verdict is counted beside the one the log still holds, and the other run's is not.
+#[test]
+fn stats_of_a_run_another_followed_count_its_archived_episodes() {
+    use rigger::eventstore::{Event, EventStore, ExpectedRevision};
+    const GATE: &str = "the-gate";
+    let dir = temp_store_project();
+    let root = dir.path();
+    let (clone, host) = (common::cli::clone_at(root).0, common::cli::this_host());
+    let ours = |event| common::fixtures::stamped(event, ["r1", &clone, &host, "engine"]);
+    let theirs = |event| common::fixtures::stamped(event, ["r2", "/work/b", "host-b", "console"]);
+    let event = |type_: &str, body: &str| Event::new(type_, body.as_bytes().to_vec());
+    let verdict = || {
+        event(
+            "GateVerdict",
+            &format!(r#"{{"gate":"{GATE}","pass":true}}"#),
+        )
+    };
+    for seeded in [
+        ours(event("RunStarted", r#"{"run":"r1","criteria":["c"]}"#)),
+        theirs(event("RunStarted", r#"{"run":"r2","criteria":["c"]}"#)),
+        ours(verdict()),
+    ] {
+        common::cli::seed_on_the_run(root, seeded);
+    }
+    // The archive keeps each row's place on the log, so its verdicts stand past the log's rows.
+    let archive = common::cli::rigger_file(root, "episodes.db");
+    let archive = rigger::eventstore::sqlite::Store::open(archive.to_str().unwrap()).unwrap();
+    let placed = [
+        event("Before", "{}"),
+        event("Before", "{}"),
+        event("Before", "{}"),
+        ours(verdict()),
+        theirs(verdict()),
+    ];
+    archive
+        .append(rigger::conductor::STREAM, ExpectedRevision::Any, &placed)
+        .unwrap();
+
+    for (args, counted) in [
+        (&["stats"][..], "2 pass / 0 fail / 2 total"),
+        (&["stats", "--all"], "3 pass / 0 fail / 3 total"),
+    ] {
+        let out = run_rigger_ok(root, args);
+        let of_the_gate: Vec<&str> = out
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix(GATE))
+            .collect();
+        assert_eq!(
+            of_the_gate,
+            [format!("{:<9}{counted}", "")],
+            "{args:?}; got:\n{out}"
+        );
+    }
+}
+
 /// Seed spawn-timing events (`SpawnRequested`/`SpawnResult`, built through the real
 /// `rigger::spawn` writer so the persisted bytes match production exactly) directly into the
 /// namespaced run stream, each row carrying an EXPLICIT, caller-controlled `recorded_at`
@@ -16600,11 +16723,20 @@ fn seed_spawn_events_at(root: &Path, project: &str, rows: &[(rigger::eventstore:
     let conn = rusqlite::Connection::open(&db).unwrap();
     for (i, (event, recorded_at_secs)) in rows.iter().enumerate() {
         let revision = (i + 1) as i64;
+        let meta = serde_json::to_string(&event.meta).unwrap();
         let nanos = recorded_at_secs * 1_000_000_000;
         conn.execute(
             "INSERT INTO events (stream, type, id, data, meta, valid_from, recorded_at, revision)
-             VALUES (?1, ?2, ?3, ?4, '{}', ?5, ?5, ?6)",
-            rusqlite::params![stream, event.type_, event.id, event.data, nanos, revision],
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
+            rusqlite::params![
+                stream,
+                event.type_,
+                event.id,
+                event.data,
+                meta,
+                nanos,
+                revision
+            ],
         )
         .unwrap();
     }
@@ -16715,7 +16847,7 @@ fn stats_cli_renders_exact_per_role_spawn_timing_and_unpaired_disclosure() {
 /// whole store spanning two runs. A textual spawn id is reused across two `RunStarted`
 /// boundaries - a re-proposed/relaunched unit reusing its auto-slugged id - with run 1's
 /// request never answered inside run 1, and run 2 genuinely reusing the same id with its own
-/// short-lived request/result pair. Before the run-windowed pairing key, this synthesized an
+/// short-lived request/result pair. Before the run was in the pairing key, this synthesized an
 /// ~11.6-day bogus duration (run 1's earliest request paired against run 2's latest result);
 /// the fixed binary must show run 2's genuine 5s pairing and disclose run 1's dangling
 /// request as unpaired, never a fabricated multi-day figure.
@@ -16770,6 +16902,57 @@ fn stats_all_flag_never_pairs_a_cross_run_spawn_id_collision_into_a_bogus_durati
         "run-a's request, never answered WITHIN run-a, must be disclosed as unpaired - not \
          silently absorbed by run-b's unrelated result; got:\n{out}"
     );
+}
+
+/// A LIVE RUN'S SPAWNS ARE TIMED FROM ITS OWN RECORDS (spec 215): given this clone's run and
+/// another's live at once, a spawn of each named alike and asked for before either is answered, when
+/// stats are asked for, then this clone's report times its own spawn alone, and `--all` pairs each
+/// request with the result of its own run.
+#[test]
+fn stats_time_each_live_runs_spawns_against_its_own_results() {
+    let dir = temp_store_project();
+    let root = dir.path();
+    let (clone, host) = (common::cli::clone_at(root).0, common::cli::this_host());
+    let ours = |event| common::fixtures::stamped(event, ["r1", &clone, &host, "engine"]);
+    let theirs = |event| common::fixtures::stamped(event, ["r2", "/work/b", "host-b", "console"]);
+    let started = |run: &str| {
+        let body = format!(r#"{{"run":"{run}"}}"#).into_bytes();
+        rigger::eventstore::Event::new(rigger::run::TYPE_RUN_STARTED, body)
+    };
+    let request = common::spawn_request("u1", "impl", "implementer", 0, "do it");
+    let requested = || request.to_event().unwrap();
+    let answered = || {
+        let result = rigger::spawn::SpawnResult::ok(&request.id, "done");
+        result.to_event().unwrap()
+    };
+    seed_spawn_events_at(
+        root,
+        "spawn-timing-live-runs-proj",
+        &[
+            (ours(started("r1")), 0),
+            (theirs(started("r2")), 1),
+            (ours(requested()), 10),
+            (theirs(requested()), 20),
+            (ours(answered()), 40),
+            (theirs(answered()), 100),
+        ],
+    );
+    for (args, timed) in [
+        (&["stats"][..], "30.0s avg / 1 spawns / 30.0s total"),
+        (&["stats", "--all"], "55.0s avg / 2 spawns / 110.0s total"),
+    ] {
+        let out = run_rigger_ok(root, args);
+        let of_the_role: Vec<&str> = out
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("implementer"))
+            .map(str::trim)
+            .collect();
+        assert_eq!(of_the_role, [timed], "{args:?}; got:\n{out}");
+        assert!(
+            !out.contains("unpaired spawn request"),
+            "{args:?}; got:\n{out}"
+        );
+    }
 }
 
 /// Round-3 regression: the SUSPECT non-positive-duration guard, at the compiled-binary
@@ -21564,8 +21747,8 @@ fn stats_and_replay_answer_the_same() {
 /// spec 143, THE READERS, at the binary: `rigger stats --all` beside no archive creates none, and
 /// a `.rigger/episodes.db` that is no database fails the two readers that merge the archive,
 /// `rigger stats --all` and `rigger replay`, each with nothing on stdout and its last stderr line
-/// naming the file and how to read the log alone, while `rigger stats`, which folds the latest run
-/// only, answers as it did before the file was there.
+/// naming the file and how to read the log alone, while `rigger stats` of a run none has followed,
+/// whose episodes are never moved, answers as it did before the file was there.
 #[test]
 fn an_unreadable_episode_archive_fails_the_readers_that_merge_it_and_names_it() {
     let dir = temp_repoless_project();
@@ -21595,7 +21778,7 @@ fn an_unreadable_episode_archive_fails_the_readers_that_merge_it_and_names_it() 
     // (row, the command, its stdout and the line its stderr ends with when it fails)
     let cases = [
         (
-            "stats folds the latest run only",
+            "stats of the newest run reads the log alone",
             &["stats"] as &[&str],
             (latest.as_str(), None),
         ),

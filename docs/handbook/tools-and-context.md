@@ -44,7 +44,7 @@ rigger graph --around <path>       # the context-graph slice governing a file:
 ```
 rigger emit <Type> '<json-object>'      # append an event to the shared log
 rigger peers                            # what other agents decided, live
-rigger stats                            # store/graph counters
+rigger stats                            # this clone's own run in numbers; --all for every run
 ```
 
 The event vocabulary agents use directly:

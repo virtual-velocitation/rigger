@@ -17,7 +17,7 @@ use rigger::lockfile::HeldLock;
 use rigger::run::{RunHeld, RunReleased, TYPE_RUN_HELD, TYPE_RUN_RELEASED};
 
 pub use super::fixtures::keyed;
-use super::fixtures::{dated_ago, run_held_event, OwnedChild, CLEAN_CRITIQUE};
+use super::fixtures::{dated_ago, run_held_event, OwnedChild, CLEAN_CRITIQUE, STAMPS};
 
 /// A throwaway project directory that is its own (commit-less) git repo, so the project
 /// identity the binary resolves for it is its basename, stable across every call a test makes.
@@ -1567,16 +1567,6 @@ pub fn progress_events(root: &Path) -> Vec<Event> {
 
 /// The variable an orchestrator names itself with.
 pub const ORCHESTRATOR: &str = "RIGGER_ORCHESTRATOR";
-
-/// The metadata keys that say whose a record is: its run, its clone's path and host, and its
-/// orchestrator.
-pub const STAMPS: [&str; 4] = [rigger::run::META_RUN_ID, "clone", "host", "orchestrator"];
-
-/// `event` saying `whose` under each of [`STAMPS`].
-pub fn stamped(event: Event, whose: [&str; 4]) -> Event {
-    let said = STAMPS.into_iter().zip(whose);
-    said.fold(event, |event, (key, value)| event.with_meta(key, value))
-}
 
 /// What `event` says under each of [`STAMPS`], `None` where it says nothing.
 pub fn stamps(event: &Event) -> [Option<&str>; 4] {

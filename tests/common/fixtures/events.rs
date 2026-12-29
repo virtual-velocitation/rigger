@@ -193,6 +193,16 @@ pub fn ev_value(type_: &str, payload: serde_json::Value) -> Event {
     Event::new(type_, serde_json::to_vec(&payload).unwrap())
 }
 
+/// The metadata keys that say whose a record is: its run, its clone's path and host, and its
+/// orchestrator.
+pub const STAMPS: [&str; 4] = ["run_id", "clone", "host", "orchestrator"];
+
+/// `event` saying `whose` under each of [`STAMPS`].
+pub fn stamped(event: Event, whose: [&str; 4]) -> Event {
+    let said = STAMPS.into_iter().zip(whose);
+    said.fold(event, |event, (key, value)| event.with_meta(key, value))
+}
+
 /// Payloads of a record that are no JSON object, the first an array the fold reads by position.
 pub const NOT_OBJECTS: [&str; 4] = [r#"["d-1","an array"]"#, "null", "7", r#""d-1""#];
 

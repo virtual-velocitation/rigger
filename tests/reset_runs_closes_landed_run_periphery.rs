@@ -32,11 +32,11 @@ use crate::common;
 use common::cli::{
     clone_at, configure_workdir, hold_step_lock, init_event_log, liveness_fault_body, plant_marker,
     read_run_events, real_result_body, rigger_file, run_rigger_envs, run_rigger_ok,
-    seed_on_the_run, seed_run_events, stamped, stamps, this_host, with_run_store,
+    seed_on_the_run, seed_run_events, stamps, this_host, with_run_store,
 };
 use common::fixtures::{
     closed_unit_line, git_answer, git_ok, git_ok_with_identity, git_out, item_deleted_line,
-    item_kept_line, item_run, linked_worktree, physical, registry_entries, seed_registry,
+    item_kept_line, item_run, linked_worktree, physical, registry_entries, seed_registry, stamped,
     temp_git_project_with_commit, unnamed_dir_kept_line, unnamed_dir_removed_line,
     GIT_LISTS_A_TREE, STEP_LOCK_REASON,
 };

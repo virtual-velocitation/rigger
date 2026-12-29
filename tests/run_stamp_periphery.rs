@@ -14,13 +14,13 @@ use common::cli::{
     a_run_ended_mid_unit, clone_at, edit_worker_prompt, emit_decision, emit_unit_proposed,
     handed_over, hold_step_lock, init_event_log, pin_identity, progress_events, read_run_events,
     release_the_unit, rigger_command, run_on_arms_beside_with, run_rigger_envs_ok, seed_on_the_run,
-    spawn_launches, stamped, stamps, temp_store_project, this_host, widget_unit,
-    write_spec_project, write_workflow_fixture, ISOLATED_WORKER, NO_SPEC_ITEM, ORCHESTRATOR,
-    REVIEWLESS_GIT_UNIT_WORKFLOW, STAMPS,
+    spawn_launches, stamps, temp_store_project, this_host, widget_unit, write_spec_project,
+    write_workflow_fixture, ISOLATED_WORKER, NO_SPEC_ITEM, ORCHESTRATOR,
+    REVIEWLESS_GIT_UNIT_WORKFLOW,
 };
 use common::fixtures::{
     a_harm, a_question, answering, claiming, commit_definitions, held_event, linked_worktree,
-    on_piece, raising, run_held_event, temp_git_project_with_commit, waiting_hold,
+    on_piece, raising, run_held_event, stamped, temp_git_project_with_commit, waiting_hold, STAMPS,
     WIDGET_CRITERION,
 };
 use common::mcp::McpSession;
