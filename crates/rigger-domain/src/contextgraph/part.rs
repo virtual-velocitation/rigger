@@ -1,6 +1,6 @@
 //! One part of the project's code as its page shows it (spec 303): what [`part`] reads of one id
-//! near it in the context graph. A part is a definition, a file, a concept, or any other id the
-//! graph holds, each with what the graph gives of it.
+//! near it in the context graph. A part is a definition, a file, a concept, or any other thing the
+//! graph holds, such as a decision or a document, each with what the graph gives of it.
 //!
 //! What a part uses and what uses it are one rule read both ways: a use is sure when the graph ties
 //! it to exactly one definition, however sure the edge is, and unsure when several fit it
@@ -27,8 +27,7 @@ pub const HUB_USED_BY: usize = GOD_NODE_DEGREE_THRESHOLD;
 #[serde(tag = "found", rename_all = "kebab-case")]
 pub enum Found {
     Part(Box<Part>),
-    /// The graph holds no part of that id. A placeholder stands for a use tied to no one
-    /// definition, and a community is a group of parts, so neither is one.
+    /// The graph holds no part of that id.
     Nothing,
     /// The graph holds it and withholds its code; `why` is what the answer's label says.
     Withheld {
@@ -150,20 +149,18 @@ pub fn part(graph: &dyn ContextGraph, id: &str) -> Result<Found, Error> {
             },
         });
     };
-    let definition = node.kind == KIND_CODE_ENTITY;
-    if node.kind == KIND_COMMUNITY || (definition && node_name(node).is_none()) {
+    if !is_part(node) {
         return Ok(Found::Nothing);
     }
+    let definition = node.kind == KIND_CODE_ENTITY;
     let test = is_test(node);
     let is_file = node.kind == KIND_FILE;
     let site = entity_site(node, 0);
-    // A path only a record names is no file the tree holds.
-    let file = site.file.filter(|_| node.kind != KIND_ARTIFACT);
     let referrers = match definition {
         true => graph.referrers(id, Tests::Include),
         false => Vec::new(),
     };
-    let file_records = match file.as_deref().filter(|file| *file != id) {
+    let file_records = match site.file.as_deref().filter(|file| *file != id) {
         Some(file) => {
             let near_file = graph.subgraph(&[file.to_string()], 1)?;
             Some(Records::naming(&near_file, file))
@@ -183,7 +180,7 @@ pub fn part(graph: &dyn ContextGraph, id: &str) -> Result<Found, Error> {
         },
         kind: site.kind,
         test,
-        file,
+        file: site.file,
         line: Some(site.line).filter(|line| *line > 0),
         group: card.community,
         concepts: Listed::of(card.concepts),
@@ -205,6 +202,16 @@ impl Records {
             decisions: rail.decisions.len(),
             findings: rail.findings.len(),
         }
+    }
+}
+
+/// Whether `node` is a part, and not a placeholder, which stands for a use tied to no one definition,
+/// a citation the graph holds nothing for, or a community, which is a group of parts.
+fn is_part(node: &Node) -> bool {
+    match node.kind.as_str() {
+        KIND_CODE_ENTITY => node_name(node).is_some(),
+        KIND_ARTIFACT | KIND_COMMUNITY => false,
+        _ => true,
     }
 }
 
@@ -285,6 +292,7 @@ fn test_calls(evidence: Vec<String>, referrers: &[Referrer]) -> Listed<TestRef> 
 /// The parts the file or concept `id` holds, by id, test code after the rest.
 fn holds(near: &Graph, id: &str) -> Listed<PartRef> {
     let mut held: Vec<PartRef> = (member_set(near, id).into_iter())
+        .filter(|n| is_part(n))
         .map(|n| PartRef {
             id: n.id.clone(),
             kind: entity_site(n, 0).kind,
