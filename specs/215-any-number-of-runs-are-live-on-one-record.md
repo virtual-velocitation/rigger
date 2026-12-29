@@ -30,6 +30,8 @@ number of runs are live on one record, and none reads or disturbs another.
 
 - One clone drives at most one run at a time, as today. A clone's own run is the newest run
   started from that clone.
+- A run is live from its start until it is done or its clone starts another run. A run whose
+  driver has died is still live: its clone can resume it.
 - A record from before this work carries no stamp and is read as it is read today.
 - What is shared stays shared: a decision, a lesson, a finding, a question, an answer and an
   obligation recorded in one run are readable from every clone, as the project's.
@@ -44,7 +46,7 @@ number of runs are live on one record, and none reads or disturbs another.
 ## Done when
 
 The first piece lands first. The second and third each build on it and not on each other. The
-fourth needs none of them.
+fourth changes only how a record is named, and lands last.
 
 - [ ] Everything a run appends says which run it belongs to, which clone started that run and
   which orchestrator's it is: an agent's result, a hold, a release, a finding and a proposed piece
@@ -56,9 +58,9 @@ fourth needs none of them.
   - A second run of a spec that another live run is building is refused, naming that run.
 - [ ] With two runs live on one record, what is worked out for a run is worked out from the
   records that run appended, not from their place in the record: the list of runs, `rigger stats`,
-  and the sweep that sets a unit branch aside as another run's.
+  the sweep that sets a unit branch aside as another run's, and `rigger reset --runs`, which from
+  any clone moves nothing that belongs to a live run.
 - [ ] Several clones on one machine can name one local record, and its archive stays beside it.
-  - `rigger reset --runs` from any of them never moves a live run's records.
   - Two clones that would share one scratch root are refused, naming both.
 
 ## Out
