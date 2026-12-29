@@ -18,9 +18,9 @@ use common::cli::{
     a_run_ended_mid_unit, clone_at, edit_worker_prompt, emit_decision, emit_unit_proposed,
     handed_over, hold_step_lock, init_event_log, pin_identity, progress_events, read_run_events,
     release_the_unit, rigger_command, run_on_arms_beside_with, run_rigger, run_rigger_envs_ok,
-    seed_on_the_run, spawn_launches, stamps, temp_store_project, this_host, widget_unit,
-    write_spec_project, write_workflow_fixture, ISOLATED_WORKER, NO_SPEC_ITEM, ORCHESTRATOR,
-    REVIEWLESS_GIT_UNIT_WORKFLOW,
+    seed_on_the_run, spawn_launches, stamps, temp_store_project, this_host, unit_started,
+    widget_unit, write_spec_project, write_workflow_fixture, HOLDING_WORKER_ARM, ISOLATED_WORKER,
+    NO_SPEC_ITEM, ORCHESTRATOR, REVIEWLESS_GIT_UNIT_WORKFLOW,
 };
 use common::fixtures::{
     a_harm, a_question, answering, claiming, commit_definitions, held_event, linked_worktree,
@@ -880,5 +880,123 @@ fn a_clones_status_hold_and_release_are_of_its_own_run_alone() {
         assert_eq!((&**out, &**err, *ok), hold, "begun first: {ours_first:?}");
         let left: Vec<_> = left.iter().map(|(type_, run)| (&**type_, &**run)).collect();
         assert_eq!(left, records, "begun first: {ours_first:?}");
+    }
+}
+
+/// WHAT ANOTHER RUN RECORDS MEANWHILE TOUCHES NOTHING OF THIS ONE (criterion 2): given this clone's
+/// driver with its agent at work, when another clone's run begins on the record, its agent of the
+/// same name reports, its unit of the same name lands and its host then holds it, then this clone's
+/// driver records its own agent's result, lands its own unit under no hold, and leaves the other
+/// run's hold open.
+#[test]
+fn a_live_run_lands_its_own_work_while_another_begins_reports_lands_and_is_held() {
+    let dir = temp_git_project_with_commit();
+    let root = dir.path();
+    write_workflow_fixture(root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
+    commit_definitions(root);
+    let scratch = tempfile::tempdir().unwrap();
+    let result = json!({"id": "solo/implementer#0", "output": "theirs"});
+    let mut theirs = vec![
+        run_start(OF_B[0]),
+        Event::new("UnitStarted", br#"{"id":"solo"}"#.to_vec()),
+        Event::new("SpawnResult", result.to_string().into_bytes()),
+        Event::new(
+            "UnitIntegrated",
+            br#"{"id":"solo","commit":"abc"}"#.to_vec(),
+        ),
+        held_event("rate_limit", "host"),
+    ];
+    let seeded = theirs.len();
+    let by = [(ORCHESTRATOR, "engine")];
+    let (out, err, ok, _fake) = run_on_arms_beside_with(
+        root,
+        &["run"],
+        &by,
+        scratch.path(),
+        HOLDING_WORKER_ARM,
+        |fake| {
+            if !theirs.is_empty() && unit_started(fake).exists() {
+                for event in theirs.drain(..) {
+                    seed_on_the_run(root, stamped(event, OF_B));
+                }
+                release_the_unit(fake);
+            }
+        },
+    );
+    assert!(
+        ok && out.contains("done: every unit integrated"),
+        "the run lands; stderr:\n{err}\nstdout:\n{out}"
+    );
+    let events = read_run_events(root);
+    let run = first_run(&events);
+    let begun = events.iter().position(|e| e.meta[META_RUN_ID] == OF_B[0]);
+    let (before, since) = events.split_at(begun.unwrap());
+    let (of_b, ours): (Vec<Event>, Vec<Event>) =
+        (since.iter().cloned()).partition(|e| e.meta[META_RUN_ID] == OF_B[0]);
+    assert_eq!(
+        of_b.len(),
+        seeded,
+        "nothing more is recorded of the other's run"
+    );
+    assert_all_are_of(before, &run, root, "engine", "before the other run");
+    assert_all_are_of(&ours, &run, root, "engine", "beside the other run");
+    let told = [
+        "RunStarted",
+        "SpawnResult",
+        "UnitIntegrated",
+        "RunHeld",
+        "RunReleased",
+    ];
+    let ours: Vec<&str> = (ours.iter().map(|event| &*event.type_))
+        .filter(|type_| told.contains(type_))
+        .collect();
+    assert_eq!(ours, ["SpawnResult", "UnitIntegrated"]);
+}
+
+/// A HAND ON AN AGENT OR A UNIT REACHES THIS CLONE'S (criterion 2): given this clone's run, its unit
+/// escalated and its agent's result still owed, and another clone's newer run whose agent and unit of
+/// the same names are done, when a person here records the agent's result or resumes the unit, then
+/// it is done to this clone's run, never refused for what the other's has done.
+#[test]
+fn a_result_and_a_resume_at_a_terminal_are_of_this_clones_own_agent_and_unit() {
+    let rows: [(&[&str], &str, serde_json::Value); 2] = [
+        (
+            &["result", OF_A_SPAWN, "ours"],
+            "SpawnResult",
+            json!({"id": OF_A_SPAWN, "output": "ours"}),
+        ),
+        (
+            &["resume-unit", "u1"],
+            "UnitResumed",
+            json!({"unit": "u1", "attempts_granted": 1, "by": "operator"}),
+        ),
+    ];
+    for (argv, type_, body) in rows {
+        let dir = temp_store_project();
+        let root = dir.path();
+        let ((clone, _), host) = (clone_at(root), this_host());
+        let of_a = of_this_clone("run-a", &clone, &host);
+        let request = json!({"id": OF_A_SPAWN, "unit": "u1", "stage": "u1", "prompt": "p"});
+        let request = Event::new("SpawnRequested", request.to_string().into_bytes());
+        let result = json!({"id": OF_A_SPAWN, "output": "theirs"});
+        let result = Event::new("SpawnResult", result.to_string().into_bytes());
+        for event in [
+            started(of_a),
+            of_u1("UnitStarted", of_a),
+            stamped(request.clone(), of_a),
+            of_u1("UnitEscalated", of_a),
+            started(OF_B),
+            of_u1("UnitStarted", OF_B),
+            stamped(request, OF_B),
+            stamped(result, OF_B),
+            of_u1("UnitIntegrated", OF_B),
+        ] {
+            seed_on_the_run(root, event);
+        }
+        let event = left_by(root, argv, &[(ORCHESTRATOR, "desk")]);
+        let expected = ["run-a", &clone, &host, "desk"].map(Some);
+        assert_eq!((&*event.type_, stamps(&event)), (type_, expected));
+        let said: serde_json::Value = serde_json::from_slice(&event.data).unwrap();
+        assert_eq!(said, body, "{argv:?}");
     }
 }
