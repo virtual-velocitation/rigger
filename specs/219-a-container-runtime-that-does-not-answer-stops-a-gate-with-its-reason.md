@@ -37,6 +37,10 @@ piece being charged, and test containers are not all started at once.
   reads as an infrastructure cause by the pattern that exists.
 - A runtime that answers slowly but within the limit changes nothing. The limit is one value with
   a default, set where the leftover age is set today.
+- The limit is for each call to the runtime: the gate script's listing and removal, and the
+  fixture's start and removal of a container. A test binary that has met one call without an
+  answer fails its other container tests at once, without calling again. Waiting for a turn to
+  start a container is not a call.
 - A test that needs a container still gets its own container and still removes it.
 - The mechanism is the builder's.
 
@@ -44,9 +48,10 @@ piece being charged, and test containers are not all started at once.
 
 The three pieces can be built side by side.
 
-- [ ] A gate whose container runtime does not answer ends within a minute with one line naming
-  the runtime, and that failure is rerun and then holds the run as an infrastructure cause,
-  charging no piece.
+- [ ] A gate whose container runtime does not answer before its tests start ends within a minute
+  with one line naming the runtime. One whose runtime stops answering while a test starts or
+  removes a container waits on no call longer than the limit and ends with the same line. Either
+  failure is rerun and then holds the run as an infrastructure cause, charging no piece.
 - [ ] A post-merge gate that is red for an infrastructure cause is not charged to the piece as a
   conflict: it is rerun and holds the run as any other gate's is.
 - [ ] Test containers are started one at a time across the whole machine, whichever clone, gate
