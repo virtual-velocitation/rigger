@@ -42,6 +42,11 @@ esac
 TMPDIR="${RIGGER_TEST_TMPDIR:-$cache_home/rigger/test-tmp}"
 export TMPDIR
 mkdir -p "$TMPDIR" 2>/dev/null || true
+# A run's scratch root never reaches a test (2026-12-28): a driver started with RIGGER_TMPDIR set
+# hands it to every agent and gate, and a suite either one starts then built its fixtures in that
+# live run's scratch root, where a fixture's sweep deleted the run's build cache, agent streams and
+# agent scratch. A test that drives a scratch root of its own sets it itself.
+unset RIGGER_TMPDIR
 # The runner owns TMPDIR's lifecycle (2026-09-15). A test binary stopped mid-run (a gate or
 # mutant timeout, a dead driver) never drops its tempdirs, and rigger's in-process unit tests
 # resolve the cache-home scratch root from the ambient environment, so every fixture repo

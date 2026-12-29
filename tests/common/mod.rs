@@ -140,6 +140,9 @@ pub fn session_containment() -> &'static rigger::child_tree::Containment {
 /// `rigger gate` would ask that driver instead of the fixture's own. A test that drives the
 /// address re-sets it with `.env(...)`, which wins.
 ///
+/// Also strips the scratch root and the run, clone and orchestrator a suite run from inside a
+/// run inherits ([`outside_a_run`]).
+///
 /// Also pins [`KEEP_AWAKE_ENV`] to a recording fake writing under [`test_cache_home`] (spec
 /// 105, KEEP-AWAKE): a `rigger run` left on the OS adapter would hold the
 /// operator's real machine awake, or print the keep-awake unavailable line on a host lacking the
