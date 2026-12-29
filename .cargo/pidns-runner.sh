@@ -123,6 +123,8 @@ export GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 GIT_CONFIG_KEY_1 GIT
 # reaches the cap under load; two arenas keep the cap measuring what the tests really allocate.
 as_bytes="${RIGGER_TEST_AS_BYTES:-7516192768}"
 export MALLOC_ARENA_MAX=2
+# A test never resolves a live run's scratch root as its own; one that needs a root sets it.
+unset RIGGER_TMPDIR
 if [ "${RIGGER_PIDNS:-on}" = "off" ]; then
   # TERM here, not KILL: `timeout` forwards a TERM it receives to the test binary and exits;
   # a KILL would end only `timeout` and orphan the binary. The cap below still bounds a

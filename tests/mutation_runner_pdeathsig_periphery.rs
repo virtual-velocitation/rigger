@@ -297,3 +297,26 @@ fn the_runner_bounds_each_test_process_malloc_arenas_on_every_path_it_runs() {
         );
     }
 }
+
+/// A test binary started from inside a live run never sees that run's scratch root.
+#[test]
+fn the_runner_drops_an_ambient_scratch_root() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let out = Command::new(pidns_runner_path())
+        .args(["sh", "-c", "printf %s \"${RIGGER_TMPDIR-unset}\""])
+        .env("RIGGER_TEST_TMPDIR", tmp.path())
+        .env("RIGGER_PIDNS", "off")
+        .env(rigger::worktree::SCRATCH_ROOT_ENV, tmp.path())
+        .output()
+        .expect("run the shipped runner");
+    assert_eq!(wrapped_output(&out), "unset");
+}
+
+/// The shared helper drops it too, for a host whose test binaries the runner does not start.
+#[test]
+fn the_shared_rigger_command_drops_an_ambient_scratch_root() {
+    let cmd = crate::common::rigger_courier();
+    assert!(cmd
+        .get_envs()
+        .any(|(name, value)| name == rigger::worktree::SCRATCH_ROOT_ENV && value.is_none()));
+}
