@@ -11,10 +11,13 @@
 //! ([`crate::common::repo::assert_carries_spawn_hooks`], over the launches of `tests/cli.rs`).
 
 use crate::common;
-use common::cli::{courier_project, read_run_events, run_rigger_ok, setup_ok, with_store_file};
+use common::cli::{
+    courier_project, read_run_events, run_rigger_ok, setup_ok, stamps, with_store_file,
+    ORCHESTRATOR,
+};
 use common::fixtures::{
     answering, append_decisions, asking_about, ev_value, not_knowing, run_started_with_spec,
-    told_line, wait_until_for, with_graph_locked,
+    stamped, told_line, wait_until_for, with_graph_locked,
 };
 
 use std::io::Write;
@@ -83,10 +86,10 @@ fn operator(root: &Path, data: Value) {
     });
 }
 
-/// Record `launch` as a host does.
-fn record(root: &Path, launch: &SpawnLaunched) {
+/// Record `launch` of the run `run` as a host does.
+fn record(root: &Path, run: &str, launch: &SpawnLaunched) {
     with_store_file(root, "progress.db", |store| {
-        rigger::progress_store::record_launch(store, "r", launch)
+        rigger::progress_store::record_launch(store, run, launch)
     })
     .expect("the launch lands");
 }
@@ -110,16 +113,20 @@ fn builder_starts(root: &Path) {
 /// The hook, started in `root` for `spawn`, with a `PreToolUse` payload of any tool holding `extra`
 /// on its stdin.
 fn hook(root: &Path, spawn: Option<&str>, extra: Value) -> Child {
+    let handed: Vec<(&str, &str)> = spawn.map(|spawn| (SPAWN_ENV, spawn)).into_iter().collect();
+    hook_handed(root, &handed, extra)
+}
+
+/// [`hook`] in a session whose environment is `handed`.
+fn hook_handed(root: &Path, handed: &[(&str, &str)], extra: Value) -> Child {
     let mut command = common::rigger_courier();
     command
         .args(["hook", "tell"])
         .current_dir(root)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    if let Some(spawn) = spawn {
-        command.env(SPAWN_ENV, spawn);
-    }
+        .stderr(Stdio::piped())
+        .envs(handed.iter().copied());
     let mut payload = json!({
         "session_id": "s", "hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {},
     });
@@ -204,6 +211,7 @@ fn run(root: &Path, case: &str, steps: Vec<Step>) {
             ),
             Starts(spawn, launch, session, from) => record(
                 root,
+                "r",
                 &SpawnLaunched {
                     spawn: spawn.to_string(),
                     launch,
@@ -215,7 +223,7 @@ fn run(root: &Path, case: &str, steps: Vec<Step>) {
             ),
             Ends(spawn, launch, session) => {
                 let end = SpawnLaunched::closed(spawn, launch, session, ENDED_INTERRUPTED, "");
-                record(root, &end);
+                record(root, "r", &end);
             }
             Call(spawn, ids) => {
                 let case = format!("{case}, step {n}");
@@ -527,6 +535,57 @@ fn a_person_reads_which_session_was_given_which_record() {
     }
 }
 
+/// AN AGENT IS TOLD OF ITS OWN RUN (spec 215): GIVEN two clones' runs live on one record, each of its
+/// own spec and with a builder of one name at work, WHEN an answer about each spec and a ruling that
+/// governs each are recorded, one of each run's in the other's clone, and both builders call a tool,
+/// THEN each is told what is about its own run's spec, whichever clone recorded it, and nothing of the
+/// other's, once, and what it was told is on the log as its own run's.
+#[test]
+fn builders_of_one_name_in_two_live_runs_are_each_told_what_is_about_their_own_runs_spec() {
+    const OTHER_SPEC: &str = "specs/y.md";
+    let project = courier_project();
+    let root = project.path();
+    let of_a = ["run-a", "/work/a", "host-a", "engine"];
+    let of_b = ["run-b", "/work/b", "host-b", "console"];
+    let decided =
+        |data: Value, whose| append(root, stamped(ev_value(TYPE_DECISION_MADE, data), whose));
+    for (whose, spec, question) in [(of_a, SPEC, "q-a"), (of_b, OTHER_SPEC, "q-b")] {
+        let start = json!({"run": whose[0], "criteria": [], "spec": spec});
+        append(root, stamped(ev_value("RunStarted", start), whose));
+        decided(asking_about(question, spec), whose);
+    }
+    for [run, ..] in [of_a, of_b] {
+        let launch = SpawnLaunched {
+            spawn: BUILDER.to_string(),
+            session_id: format!("s-{run}"),
+            revision: Some(mark(root)),
+            ..Default::default()
+        };
+        record(root, run, &launch);
+    }
+    decided(answering("a-of-a", "q-a", "wait"), of_b);
+    decided(governing("d-of-b", OTHER_SPEC), of_a);
+    decided(governing("d-of-a", SPEC), of_a);
+    decided(answering("a-of-b", "q-b", "go on"), of_b);
+
+    for (whose, ids) in [(of_a, ["a-of-a", "d-of-a"]), (of_b, ["d-of-b", "a-of-b"])] {
+        let vars = ["RIGGER_RUN", "RIGGER_CLONE", "RIGGER_HOST", ORCHESTRATOR];
+        let handed: Vec<_> = (vars.into_iter().zip(whose))
+            .chain([(SPAWN_ENV, BUILDER)])
+            .collect();
+        let expected = adding(&words(root, &ids));
+        let before = read_run_events(root).len();
+        let told = [(); 2].map(|()| {
+            let hook = hook_handed(root, &handed, json!({}));
+            printed(whose[0], &hook.wait_with_output().unwrap())
+        });
+        assert_eq!(told, [expected, json!({})], "{}", whose[0]);
+        let left = read_run_events(root).split_off(before);
+        let left: Vec<_> = left.iter().map(stamps).collect();
+        assert_eq!(left, [whose.map(Some)], "one telling, of {}", whose[0]);
+    }
+}
+
 /// THE RECORD OF A TELLING IS NO RULING: `rigger peers` and `rigger prime` print the same before a
 /// session is told and after.
 #[test]
@@ -659,7 +718,7 @@ fn a_helpers_call_and_one_outside_a_run_of_a_spec_are_told_nothing() {
         session_id: "r".to_string(),
         ..Default::default()
     };
-    record(root, &unmarked);
+    record(root, "r", &unmarked);
     assert_eq!(
         told(Some(REVIEWER), json!({})),
         json!({}),

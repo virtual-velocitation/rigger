@@ -8,7 +8,8 @@
 //! Beside it, criterion 2 (EACH ITS OWN): over a record another clone's run is live on, that this
 //! clone's driver, `rigger status`, `rigger hold`, `rigger release` and `rigger watch` see and act on
 //! its own run alone, and that its agents' tools and what is owed read what the runs share. The
-//! dashboard, and an answer that frees another run's piece, are read in `tests/cli.rs`.
+//! dashboard, and an answer that frees another run's piece, are read in `tests/cli.rs`, and what a
+//! session at work is told in `tests/telling_periphery.rs`.
 //!
 //! NOT OWNED HERE: a critique's records (`tests/spec_critique_periphery.rs`), a canary's
 //! (`tests/cli.rs`) and the units a reset closes
