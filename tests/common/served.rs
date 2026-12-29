@@ -424,16 +424,19 @@ pub fn connect_with_retry(addr: SocketAddr) -> TcpStream {
     panic!("the dash server never became reachable on {addr}");
 }
 
-/// The inline `<script>` of a served page.
-pub fn page_script(page: &str) -> &str {
-    let open = page
-        .find("<script>")
-        .expect("the served page carries a <script>")
-        + "<script>".len();
-    let close = page
-        .find("</script>")
-        .expect("the served page closes its <script>");
-    &page[open..close]
+/// What each `<tag>` block of a served page holds, in the page's order.
+pub fn page_blocks<'a>(page: &'a str, tag: &str) -> Vec<&'a str> {
+    let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
+    let closed = |rest: &'a str| rest.split_once(&close).map(|(block, _)| block);
+    let blocks: Option<Vec<_>> = page.split(&open).skip(1).map(closed).collect();
+    blocks.unwrap_or_else(|| panic!("the served page closes each {open}"))
+}
+
+/// The inline scripts of a served page, one after another as a browser runs them.
+pub fn page_script(page: &str) -> String {
+    let scripts = page_blocks(page, "script");
+    assert!(!scripts.is_empty(), "the served page carries a <script>");
+    scripts.join("\n")
 }
 
 /// Run `harness_src` under node against `page`'s script and return (success, stdout, stderr).
