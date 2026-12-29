@@ -28,9 +28,11 @@
 # (crates/rigger-domain/src/failure.rs), so the gate is rerun and then holds the run, charging no
 # piece. Each call the snippet makes goes to the socket the tests will use, since podman alone
 # answers from its local storage whatever became of its service, and is given
-# RIGGER_TEST_CONTAINER_RUNTIME_LIMIT_S seconds (20 by default); the first one that runs past it, or
-# that cannot connect, ends the gate, so a hung listing or a hung removal costs one limit. A call
-# that fails for any other reason was answered, and the gate goes on. With no podman socket, the
+# RIGGER_TEST_CONTAINER_RUNTIME_LIMIT_S seconds (20 by default); the first one that runs past it,
+# that cannot connect, or that brings back no whole reply (a service that dies or drops the call
+# after it let the CLI connect) ends the gate, so a hung listing or a hung removal costs one limit.
+# An error the runtime sent back is an answer, and the gate goes on past it, as it does past a call
+# that failed on this side of the socket (no `timeout` on PATH). With no podman socket, the
 # tests reach the first of docker's sockets that testcontainers finds, so that one is asked, and
 # nothing is removed there; a podman or docker CLI on PATH with no such socket is a runtime no test
 # can reach; and with no CLI on PATH and no podman socket no runtime is installed, so nothing is
@@ -61,9 +63,11 @@ container_unanswered() {
 # Asks the runtime `$container_cli "$@"` through $container_host, its whole output in the file
 # $container_answer: a pipe would be held open by a child the CLI leaves behind. `timeout` ends the
 # CLI alone (--foreground), again and for good two seconds later when it ignores the first.
-# Answers 0 when the call succeeds, 2 when the runtime answers with a failure, and 1, its line
-# printed, when it does not answer. An error the service sent back is an answer whatever it says:
-# podman's CLI says it cannot connect to a docker service, and names the reply it got.
+# Answers 0 when the call succeeds, 1, its line printed, when the runtime does not answer, and 2
+# when the call fails any other way. An error the service sent back is an answer whatever it says:
+# podman's CLI says it cannot connect to a docker service, and names the reply it got. The CLI's own
+# error for a request with no reply names the request, podman's always to `http://d/`, and for a
+# reply cut off part way says it could not process it, or `unexpected EOF`.
 container_ask() {
     DOCKER_HOST="$container_host" CONTAINER_HOST="$container_host" \
         timeout --foreground -k 2 "$container_limit" \
@@ -79,6 +83,10 @@ container_ask() {
         *"ping response was"* | *"Error response from daemon"*) return 2 ;;
         *"connect to"* | *"error during connect"*)
             container_unanswered "\`$container_cli $1\` could not connect to $container_host"
+            return
+            ;;
+        *'"http://d/'* | *"unable to process API response"* | *"unexpected EOF"*)
+            container_unanswered "\`$container_cli $1\` got no whole reply through $container_host"
             return
             ;;
     esac
