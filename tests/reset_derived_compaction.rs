@@ -22,6 +22,9 @@ use common::cli::{
     server_backed_derived_refusal, LOG_LEFT_AS_IT_STANDS_LINE, SEEDED_MEMO_REMOVED_LINE,
 };
 
+/// Not the server's default port, 2113: a real server may listen there, and nothing listens on 1.
+const UNANSWERED_SERVER: &str = "esdb://127.0.0.1:1?tls=false";
+
 #[test]
 fn reset_derived_on_a_backend_that_cannot_compact_fails_loudly_naming_the_backend_it_needs() {
     let dir = temp_rigger_project();
@@ -36,7 +39,7 @@ fn reset_derived_on_a_backend_that_cannot_compact_fails_loudly_naming_the_backen
     let (out, err, ok) = run_rigger_envs(
         root,
         &["reset", "--derived"],
-        &[("KURRENTDB_CONN", "esdb://127.0.0.1:2113?tls=false")],
+        &[("KURRENTDB_CONN", UNANSWERED_SERVER)],
     );
     assert_eq!(
         (
@@ -62,7 +65,7 @@ fn reset_derived_on_a_backend_that_cannot_compact_fails_loudly_naming_the_backen
     let (out, _, ok) = run_rigger_envs(
         root,
         &["reset", "--runs", "--derived"],
-        &[("KURRENTDB_CONN", "esdb://127.0.0.1:2113?tls=false")],
+        &[("KURRENTDB_CONN", UNANSWERED_SERVER)],
     );
     assert!(
         !ok,
@@ -103,11 +106,7 @@ fn reset_derived_clears_the_code_facts_memo_only_once_the_delete_may_run() {
         &["reset", "--derived"][..],
         &["reset", "--runs", "--derived"],
     ] {
-        let (out, err, ok) = run_rigger_envs(
-            root,
-            args,
-            &[("KURRENTDB_CONN", "esdb://127.0.0.1:2113?tls=false")],
-        );
+        let (out, err, ok) = run_rigger_envs(root, args, &[("KURRENTDB_CONN", UNANSWERED_SERVER)]);
         assert_eq!(
             (ok, out.as_str(), code_facts_memo_bytes(root)),
             (false, "", Some(30)),
