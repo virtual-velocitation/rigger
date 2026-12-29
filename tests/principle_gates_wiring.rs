@@ -1127,6 +1127,31 @@ rigger::test_cases! {
             "`podman ps` got no whole reply through unix://{work}/podman/podman.sock",
         ),
     );
+    the_gate_stops_when_the_reply_to_the_listing_is_reset: the_gate_stops_unanswered(
+        SnippetHost {
+            fault: "ps say Error: unable to process API response: read unix @->podman.sock: \
+                    read: connection reset by peer",
+            ..PODMAN_HOST
+        },
+        &[&labelled_listing()],
+        unanswered(
+            "podman",
+            "`podman ps` got no whole reply through unix://{work}/podman/podman.sock",
+        ),
+    );
+    the_gate_stops_when_dockers_reply_to_the_listing_is_cut_off: the_gate_stops_unanswered(
+        SnippetHost {
+            sockets: &[DOCKER_SOCKET],
+            clis: &["docker"],
+            fault: "ps say unexpected EOF",
+            ..PODMAN_HOST
+        },
+        &[&labelled_listing()],
+        unanswered(
+            "docker",
+            "`docker ps` got no whole reply through unix://{work}/var/run/docker.sock",
+        ),
+    );
     the_gate_stops_when_a_removal_is_dropped: the_gate_stops_unanswered(
         SnippetHost { fault: &format!("rm {PODMAN_DROPPED}"), ..PODMAN_HOST },
         &[&labelled_listing(), "rm -f old"],
