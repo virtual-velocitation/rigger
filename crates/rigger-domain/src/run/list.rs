@@ -79,6 +79,8 @@ pub enum Count {
 /// One run of the list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunRow {
+    /// The run id its start names, `None` where it names none.
+    pub id: Option<String>,
     pub set_out: SetOut,
     /// When it started: the valid time of its first start.
     pub started: SystemTime,
@@ -134,6 +136,7 @@ struct Run<'a> {
 impl Run<'_> {
     fn row(&self, archive: &Archive) -> RunRow {
         RunRow {
+            id: (self.started.as_ref().map(|s| s.run.clone())).filter(|id| !id.is_empty()),
             set_out: self.set_out(),
             started: self.start.valid_from,
             count: self.count(archive),
@@ -468,6 +471,7 @@ mod tests {
         for (case, records, count) in cases {
             let events = placed([vec![started("r", "specs/a.md")], records].concat());
             let row = RunRow {
+                id: Some("r".to_string()),
                 set_out: SetOut::Spec {
                     spec: "specs/a.md".to_string(),
                 },
@@ -535,7 +539,8 @@ mod tests {
             ]
             .concat(),
         );
-        let row = |set_out, start, count| RunRow {
+        let row = |id: Option<&str>, set_out, start, count| RunRow {
+            id: id.map(str::to_string),
             set_out,
             started: at(start),
             count,
@@ -545,6 +550,7 @@ mod tests {
             runs_of(&events, &Archive::Read),
             [
                 row(
+                    Some("r3"),
                     SetOut::Spec {
                         spec: "specs/<b>c</b>.md".to_string()
                     },
@@ -554,16 +560,17 @@ mod tests {
                         planned: 1
                     },
                 ),
-                row(SetOut::Unreadable, 12, not_recorded(0)),
-                row(SetOut::Unreadable, 7, not_recorded(2)),
+                row(None, SetOut::Unreadable, 12, not_recorded(0)),
+                row(None, SetOut::Unreadable, 7, not_recorded(2)),
                 row(
+                    Some("r2"),
                     SetOut::Criteria {
                         criteria: CRITERIA.map(String::from).to_vec()
                     },
                     6,
                     not_recorded(1),
                 ),
-                row(SetOut::NotRecorded, 3, not_recorded(1)),
+                row(Some("r1"), SetOut::NotRecorded, 3, not_recorded(1)),
             ]
         );
         assert_eq!(runs_of(&[], &Archive::Read), []);
