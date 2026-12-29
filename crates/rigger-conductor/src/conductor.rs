@@ -1524,10 +1524,11 @@ enum GateSelection<'a> {
 #[derive(Default)]
 struct Integration {
     commit: String,
-    /// The post-merge re-gate went RED (spec 12, unit 5): the merge was ROLLED BACK (nothing
-    /// landed, no `UnitIntegrated`) and this carries the merge-break gate evidence, so the
-    /// caller falls to remediation exactly like a pre-merge gate failure. `None` on a clean
-    /// integration (or a read-only / no-change unit).
+    /// The post-merge re-gate went RED on the merged tree (spec 12, unit 5): the merge was ROLLED
+    /// BACK (nothing landed, no `UnitIntegrated`) and this carries the merge-break gate evidence,
+    /// so the caller falls to remediation exactly like a pre-merge gate failure. An all-infra red
+    /// never sets it ([`RunCtx::gates_rerun`]). `None` on a clean integration (or a read-only /
+    /// no-change unit).
     blocked: Option<Vec<String>>,
     /// The landing stopped for a claim on the unit (spec 202, [`RunCtx::land`]): nothing more of
     /// it lands, and the caller hands the unit back.
@@ -2339,9 +2340,11 @@ fn integrate_row(e: &Event) -> Option<(String, String, u32, Value)> {
 /// apart from "landed for real, but the post-merge re-gate that must follow never completed"
 /// from git state alone - this map is the one durable fact that can: a unit with an entry here
 /// landed something real and must still be re-gated on resume; a unit with none here never
-/// landed anything at all. Never removed once inserted (unlike the pending map) - there is no
-/// "un-landing" event, and a later attempt keys its own landing under a different `attempt`,
-/// never retracting an earlier one's row.
+/// landed anything at all. Never removed once inserted (unlike the pending map): there is no
+/// "un-landing" event. A landing a rollback took off the run branch keeps its row; the next
+/// attempt keys its own landing under a different `attempt`, and a landing made again at the same
+/// one after a hold takes a later pass, so the latest row is the one that counts. Whether that one
+/// still stands is the run branch's to say ([`RunCtx::was_taken_back`]).
 fn landings_from_log(prior_events: &[Event]) -> (Landings, Landings) {
     let mut pending = Landings::new();
     let mut landed = Landings::new();
@@ -3912,8 +3915,10 @@ struct RunCtx<'a> {
     /// "never landed anything" from "landed for real, crashed before the post-merge re-gate
     /// that must follow it ever ran" - this map is the durable fact that can, so a real
     /// merge's re-gate still runs on resume instead of the unit silently reaching
-    /// `UnitIntegrated` ungated. Also the fallback [`RunCtx::landed_at`] reads when the merge
-    /// loop's last pass landed nothing new.
+    /// `UnitIntegrated` ungated. A landing a hold took off the run branch keeps its entry, so that
+    /// reader and [`RunCtx::lane_error`] ask [`RunCtx::was_taken_back`] of it first. Also the
+    /// fallback [`RunCtx::landed_at`] reads when the merge loop's last pass landed nothing new, and
+    /// where the loop's own pass count goes on from.
     landed: Mutex<HashMap<String, (u32, String, String)>>,
     /// The declarative failure taxonomy (spec 10, unit 2): the SINGLE authority the
     /// conductor folds its gate-failure classification from, built once from
@@ -6204,8 +6209,9 @@ impl RunCtx<'_> {
             // re-implementing only when the implementer itself crashed, otherwise re-running the
             // seam (when it crashed before any gate), re-gating and re-reviewing the committed
             // tree - until the taxonomy's infra limit halts the step. An outage past the approve
-            // never reaches here: the door's checks rerun alone ([`Self::run_door_checks`]). `prior`
-            // is left as it was: an outage is no feedback for the author.
+            // never reaches here: the door's checks rerun alone ([`Self::run_door_checks`]), and so
+            // do the landed merge's ([`Self::integrate_and_emit`]). `prior` is left as it was: an
+            // outage is no feedback for the author.
             if is_infra_cause(&cause) {
                 let evidence = spawn_err
                     .clone()
@@ -6697,11 +6703,13 @@ impl RunCtx<'_> {
                 let _ = worktree::drop_keeps(&self.deps.repo, lost.kept());
                 return self.end_unmerged(&st.name, attempt);
             }
+            let mut infra = InfraRetries::recorded(&run, &st.name, attempt);
             let integration = match self.land(
                 Some(&candidates[i].wt),
                 st,
                 attempt,
                 IntegrationApproval::approved(),
+                &mut infra,
             ) {
                 Ok(integration) => integration,
                 // Git refused the merge on the candidate's own work before any of it landed:
@@ -7153,6 +7161,8 @@ impl RunCtx<'_> {
         // implicit property of the call site - a rejected or escalated unit can never
         // call this, because it has no approval to hand over.
         _approval: IntegrationApproval,
+        // The unit's infra reruns at this attempt, which the post-merge re-gate's outages count on.
+        infra: &mut InfraRetries,
     ) -> Result<Integration, Error> {
         let wt = match wt {
             Some(w) => w,
@@ -7219,8 +7229,11 @@ impl RunCtx<'_> {
                         // runs for real (or content-cache-hits, exactly as a live pass
                         // would) before `UnitIntegrated` is ever emitted. Only a unit with
                         // NO landed row at all - genuinely never landed anything - keeps
-                        // the true no-op short circuit.
+                        // the true no-op short circuit. A landing a hold took back
+                        // ([`Self::take_back`]) left the run branch, so its merge lands again
+                        // through the loop below, however little it changes there.
                         match cached(&self.landed, &conflict_regenerate_key(&st.name, attempt)) {
+                            Some((_, sha, _)) if self.was_taken_back(&sha) => {}
                             Some((landed_pass, sha, pre_merge)) => {
                                 already_landed = Some((landed_pass, sha, pre_merge));
                             }
@@ -7287,7 +7300,8 @@ impl RunCtx<'_> {
         // conflict-resolve-bound-exhausted arm below) must roll the unit's branch back to
         // exactly this point too - not just the repo - or its NEXT attempt would fast-forward
         // the repo from a branch still carrying the abandoned merge commit, silently erasing
-        // whatever the repo held (a batch-mate's already-integrated work included).
+        // whatever the repo held (a batch-mate's already-integrated work included). A merge an
+        // outage left ungated is not abandoned: it comes off the repo alone ([`Self::take_back`]).
         let unit_head_before_merge = worktree::head_sha_of(&wt.dir);
         // Spec 88, criterion 1 (INTEGRATE-CONFLICT MERGES), round 2: the operator ruling
         // op-u88c1-round-1-conflict-resolution-is-a-parked-spawn-not-an-inline-loop.
@@ -7348,8 +7362,12 @@ impl RunCtx<'_> {
             // advances on every single attempt at the merge - a confined-regenerate loop-back
             // and an owed-regenerate loop-back each get their own fresh value too - so the
             // row 1 / row 4 records below always key a genuinely NEW merge/land attempt,
-            // never alias a stale earlier one.
-            let mut pass = 0u32;
+            // never alias a stale earlier one. They go on past the attempt's latest recorded
+            // landing: a hold can have taken that one back ([`Self::take_back`]), and the row of
+            // the landing that replaces it needs a key of its own.
+            let landed_pass = cached(&self.landed, &conflict_regenerate_key(&st.name, attempt))
+                .map_or(0, |(pass, ..)| pass);
+            let mut pass = landed_pass;
             loop {
                 pass += 1;
                 // Captured HERE, under `lock`, immediately before the merge attempt it describes -
@@ -7406,10 +7424,11 @@ impl RunCtx<'_> {
                                     attempt,
                                     json!({"run_tip": pre_merge, "unit_tip": c}),
                                 )?;
-                                if pass >= TIP_MOVED_PASS_BOUND {
+                                let passes = pass - landed_pass;
+                                if passes >= TIP_MOVED_PASS_BOUND {
                                     return Err(infra_fault(format!(
                                         "integrate {}: the run branch moved under every one of \
-                                         {pass} landing passes",
+                                         {passes} landing passes",
                                         st.name
                                     )));
                                 }
@@ -7625,76 +7644,26 @@ impl RunCtx<'_> {
         // re-gate is content-addressed (unit 1): a merge that changed nothing a gate reads (a
         // clean fast-forward) replays the pre-merge green as a cache-hit - near-free - while a
         // merge that combined divergent trees misses the cache and the gate RUNS on the merged
-        // tree. A RED here BLOCKS integration: the merge is rolled back - on the repo AND (spec
-        // 88 criterion 1: `wt.integrate` may have advanced it) on the unit's own branch - so
+        // tree. A RED of that tree BLOCKS integration: the merge is rolled back - on the repo AND
+        // (spec 88 criterion 1: `wt.integrate` may have advanced it) on the unit's own branch - so
         // NOTHING lands (no UnitIntegrated over a broken tree) and the caller re-enters
         // remediation fed the merge-break evidence, exactly like a pre-merge gate failure.
         if !commit.is_empty() {
-            // Spec 103, criterion 7 (POST-MERGE GATES RUN ON THE LANDED TREE): the re-gate
-            // NEVER runs in `self.deps.repo` - an untracked or locally-modified file sitting
-            // in the operator's own checkout must never be able to change this verdict (it
-            // used to run there, and it did - 2026-09, an untracked operator file failed a
-            // whole-tree test and an approved unit escalated). It runs instead in its own
-            // throwaway, scratch-rooted worktree checked out AT `commit` (the exact tree that
-            // is about to land) via a deterministic throwaway branch, sharing the unit's own
-            // warm build cache (`run_gates`'s PostMerge fallback derives it the same way it
-            // derives the unit's gate scratch root), and that worktree - dir and branch both - is
-            // reaped the moment the gate suite ends, pass or fail, never left for a later step
-            // to find.
-            let scratch = self.scratch_root();
-            let (pm_dir, pm_branch) =
-                Throwaway::POSTMERGE.dir_and_branch(&scratch, &st.name, attempt);
-            // This dir/branch carry no durable checkpoint (unlike the unit's own `rigger/u/*`
-            // branch): a prior process may have crashed between creating them and reaping
-            // them, leaving a leftover pinned at a now-stale sha. The safe resume is always
-            // discard-then-recreate, exactly like a standalone review's
-            // `review_only_worktree` - never adopt a leftover post-merge checkout.
-            git_step(Worktree::discard(
-                &self.deps.repo,
-                &pm_dir,
-                &pm_branch,
-                &scratch,
-            ))?;
-            git_step(Worktree::create_branch_at(
-                &self.deps.repo,
-                &pm_branch,
-                &commit,
-            ))?;
-            // Captured into a local instead of `?`-ed directly (round 3 fix for
-            // adv-u103c7-r3-createbranch-then-create-leaks-branch), mirroring the
-            // capture-then-cleanup shape `run_gates`'s own call seven lines below already
-            // uses: a `?` here would propagate immediately on any Err from `Worktree::
-            // create` (a real git operation - a transient worktree-metadata race or disk
-            // pressure can fail it) and skip the `pm_branch` this function just minted one
-            // line above via `create_branch_at`, permanently leaking that throwaway
-            // `rigger/postmerge/<unit>-<attempt>` ref. `pm_dir` is never created on this
-            // path (`Worktree::create` erred before returning a live worktree), so only
-            // the branch needs reaping here - the dir-and-branch pair `run_gates`'s own
-            // cleanup reaps below is for the LATER window, once a real `pm_wt` exists.
-            let create_result = git_step(Worktree::create(
-                &self.deps.repo,
-                &pm_dir,
-                &pm_branch,
-                &scratch,
-            ));
-            if create_result.is_err() {
-                let _ = Worktree::delete_branch(&self.deps.repo, &pm_branch);
-            }
-            let pm_wt = create_result?;
-            // Captured into a local instead of `?`-ed directly (round 2 fix for
-            // adv-u103c7-postmerge-worktree-branch-leak-on-run-gates-err), mirroring
-            // `run_fan_out_stage`'s own identical shape around `run_fan_out_review_loop`
-            // one function away: a `?` here would skip the two cleanup lines right below
-            // it on any Err, permanently leaking this throwaway worktree dir and branch.
-            // Unlike that sibling (which keeps its review worktree alive across a PARKED
-            // unwind so an out-of-process reviewer can resume in it), this post-merge
-            // re-gate never parks - reap it UNCONDITIONALLY before propagating any Err,
-            // exactly as this function's own doc comment and spec 103 criterion 7's
-            // Design text both already (unconditionally) promise.
-            let gate_result = self.run_gates(st, &pm_wt.dir, attempt, GateSelection::PostMerge);
-            self.remove_or_say(&pm_wt);
-            let _ = Worktree::delete_branch(&self.deps.repo, &pm_branch);
-            let merged = gate_result?;
+            // An all-infra red is an outage and no verdict on the merge (F3): the gates run again
+            // on it, and one that outlasts the infra limit ends the drive, the merge taken back
+            // first. A wave goes on landing siblings after one unit's drive ended, and none may
+            // land over a merge whose gates never judged it.
+            let merged = loop {
+                let merged = self.gate_the_merge(st, attempt, infra.ordinal, &commit)?;
+                match self.gates_rerun(&st.name, attempt, infra, &merged) {
+                    Ok(true) => {}
+                    Ok(false) => break merged,
+                    Err(ended) => {
+                        self.take_back(&st.name, &commit, &pre_merge);
+                        return Err(ended);
+                    }
+                }
+            };
             if !merged.pass {
                 self.moving_the_run_branch(|| {
                     Worktree::reset_to(&self.deps.repo, &commit, &pre_merge)
@@ -7715,7 +7684,7 @@ impl RunCtx<'_> {
             // On a speculating unit lane 0's worktree sits at this path and may already have
             // been removed (an implementer error) before the re-gate ran, so no worktree
             // removal reclaims what the re-gate left there: this call does.
-            postmerge_reclaim = Some((self.postmerge_unit_dir(&st.name), scratch));
+            postmerge_reclaim = Some((self.postmerge_unit_dir(&st.name), self.scratch_root()));
         }
         // The merged tree passed (or there was nothing to merge): the integration LANDS. Only
         // NOW - once the tree the run branch carries is the verified one - advance the code store
@@ -7753,6 +7722,110 @@ impl RunCtx<'_> {
             commit,
             ..Default::default()
         })
+    }
+
+    /// Run `st`'s FULL gate library at `attempt` under infra retry `ordinal` on `commit`, the merge
+    /// that just landed, in a throwaway worktree reaped before this returns, whatever the gates
+    /// came to.
+    fn gate_the_merge(
+        &self,
+        st: &Stage,
+        attempt: u32,
+        ordinal: u32,
+        commit: &str,
+    ) -> Result<GateOutcome, Error> {
+        // Spec 103, criterion 7 (POST-MERGE GATES RUN ON THE LANDED TREE): the re-gate
+        // NEVER runs in `self.deps.repo` - an untracked or locally-modified file sitting
+        // in the operator's own checkout must never be able to change this verdict (it
+        // used to run there, and it did - 2026-09, an untracked operator file failed a
+        // whole-tree test and an approved unit escalated). It runs instead in its own
+        // throwaway, scratch-rooted worktree checked out AT `commit` (the exact tree that
+        // is about to land) via a deterministic throwaway branch, sharing the unit's own
+        // warm build cache (`run_gates_at`'s PostMerge fallback derives it the same way it
+        // derives the unit's gate scratch root), and that worktree - dir and branch both - is
+        // reaped the moment the gate suite ends, pass or fail, never left for a later step
+        // to find.
+        let scratch = self.scratch_root();
+        let (pm_dir, pm_branch) = Throwaway::POSTMERGE.dir_and_branch(&scratch, &st.name, attempt);
+        // This dir/branch carry no durable checkpoint (unlike the unit's own `rigger/u/*`
+        // branch): a prior process may have crashed between creating them and reaping
+        // them, leaving a leftover pinned at a now-stale sha. The safe resume is always
+        // discard-then-recreate, exactly like a standalone review's
+        // `review_only_worktree` - never adopt a leftover post-merge checkout.
+        git_step(Worktree::discard(
+            &self.deps.repo,
+            &pm_dir,
+            &pm_branch,
+            &scratch,
+        ))?;
+        git_step(Worktree::create_branch_at(
+            &self.deps.repo,
+            &pm_branch,
+            commit,
+        ))?;
+        // Captured into a local instead of `?`-ed directly (round 3 fix for
+        // adv-u103c7-r3-createbranch-then-create-leaks-branch), mirroring the
+        // capture-then-cleanup shape `run_gates_at`'s own call seven lines below already
+        // uses: a `?` here would propagate immediately on any Err from `Worktree::
+        // create` (a real git operation - a transient worktree-metadata race or disk
+        // pressure can fail it) and skip the `pm_branch` this function just minted one
+        // line above via `create_branch_at`, permanently leaking that throwaway
+        // `rigger/postmerge/<unit>-<attempt>` ref. `pm_dir` is never created on this
+        // path (`Worktree::create` erred before returning a live worktree), so only
+        // the branch needs reaping here - the dir-and-branch pair `run_gates_at`'s own
+        // cleanup reaps below is for the LATER window, once a real `pm_wt` exists.
+        let create_result = git_step(Worktree::create(
+            &self.deps.repo,
+            &pm_dir,
+            &pm_branch,
+            &scratch,
+        ));
+        if create_result.is_err() {
+            let _ = Worktree::delete_branch(&self.deps.repo, &pm_branch);
+        }
+        let pm_wt = create_result?;
+        // Captured into a local instead of `?`-ed directly (round 2 fix for
+        // adv-u103c7-postmerge-worktree-branch-leak-on-run-gates-err), mirroring
+        // `run_fan_out_stage`'s own identical shape around `run_fan_out_review_loop`
+        // one function away: a `?` here would skip the two cleanup lines right below
+        // it on any Err, permanently leaking this throwaway worktree dir and branch.
+        // Unlike that sibling (which keeps its review worktree alive across a PARKED
+        // unwind so an out-of-process reviewer can resume in it), this post-merge
+        // re-gate never parks - reap it UNCONDITIONALLY before propagating any Err,
+        // exactly as this function's own doc comment and spec 103 criterion 7's
+        // Design text both already (unconditionally) promise.
+        let gate_result =
+            self.run_gates_at(st, &pm_wt.dir, attempt, ordinal, GateSelection::PostMerge);
+        self.remove_or_say(&pm_wt);
+        let _ = Worktree::delete_branch(&self.deps.repo, &pm_branch);
+        gate_result
+    }
+
+    /// Take `unit`'s merge `commit` back off the run branch, to the tip `pre_merge` it landed on:
+    /// an outage ended the drive before its gates judged it. The unit's own branch keeps the merge,
+    /// and with it what resolved its conflicts, for the next drive to land. Git refuses over an
+    /// operator's edit to a file the merge changed: the merge then stays, the run says so, and the
+    /// next drive gates it where it is.
+    fn take_back(&self, unit: &str, commit: &str, pre_merge: &str) {
+        let taken =
+            self.moving_the_run_branch(|| Worktree::reset_to(&self.deps.repo, commit, pre_merge));
+        if let Err(refused) = taken {
+            (self.deps.log)(&format!(
+                "rigger: the run branch keeps {commit}, unit {unit:?}'s merge, which an outage \
+                 left ungated; the next drive gates it: {}",
+                without_halt_markers(refused)
+            ));
+        }
+    }
+
+    /// Whether the run branch no longer holds the landing `sha` the log records: a hold took it back
+    /// ([`Self::take_back`]), and its row stays. A read git cannot answer proves nothing, so that
+    /// landing counts as standing.
+    fn was_taken_back(&self, sha: &str) -> bool {
+        matches!(
+            worktree::in_history(&self.deps.repo, sha, "HEAD"),
+            Ok(false)
+        )
     }
 
     /// PLAN AMENDMENTS LAND (spec 88, criterion 4): resolve a producer stage's worktree
@@ -11545,7 +11618,7 @@ impl Throwaway {
     /// let a stray untracked file there change the verdict, and running it in the unit's own
     /// (already-landed-out-of) `rigger-wt-<slug>` dir would race whatever that worktree does
     /// next - so it gets its own scratch-rooted, throwaway location instead.
-    /// [`RunCtx::integrate_and_emit`] discards any leftover, points the branch at the exact
+    /// [`RunCtx::gate_the_merge`] discards any leftover, points the branch at the exact
     /// landed sha via [`Worktree::create_branch_at`] (so the worktree checks out precisely the
     /// tree `UnitIntegrated` is about to certify) and removes both the instant its gate suite
     /// ends, pass or fail.

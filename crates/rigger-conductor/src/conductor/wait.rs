@@ -568,13 +568,15 @@ impl RunCtx<'_> {
     /// not made again: its record answers. One that started before a question held the piece goes on
     /// where a stopped run cut it off, unless it was then waiting for an agent resolving a conflict,
     /// whose turn ends it ([`Self::end_with_the_resolver`]). A landing git refused for the unit's
-    /// own work is over too. Any other error leaves it under way, for the run to go on with.
+    /// own work is over too. Any other error leaves it under way, for the run to go on with: an
+    /// outage of the merge's gates past the infra limit, counted on `infra`, is one.
     pub(super) fn land(
         &self,
         wt: Option<&Worktree>,
         st: &Stage,
         attempt: u32,
         approval: IntegrationApproval,
+        infra: &mut InfraRetries,
     ) -> Result<Integration, Error> {
         let unit = &st.name;
         if let Some(over) = self.landing_over(unit, attempt)? {
@@ -584,7 +586,7 @@ impl RunCtx<'_> {
             // An earlier rigger recorded no start of the landing it left under way, which may
             // have moved the run branch, so it goes on.
             if (self.integrate_attempted).contains(&conflict_regenerate_key(unit, attempt)) {
-                return self.integrate_and_emit(wt, st, attempt, approval);
+                return self.integrate_and_emit(wt, st, attempt, approval, infra);
             }
             if self.held(unit)? {
                 return Ok(Integration::stopped());
@@ -594,7 +596,7 @@ impl RunCtx<'_> {
         // Read again behind the mark, so a claim recorded just before it stops the landing.
         let landing = match self.held(unit)? {
             true => self.end_with_the_resolver(wt, st, attempt),
-            false => self.integrate_and_emit(wt, st, attempt, approval),
+            false => self.integrate_and_emit(wt, st, attempt, approval, infra),
         };
         let over = match &landing {
             Ok(Integration { stopped: true, .. }) => json!({}),

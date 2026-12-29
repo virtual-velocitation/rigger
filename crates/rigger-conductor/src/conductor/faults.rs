@@ -576,7 +576,8 @@ impl InfraRetries {
 ///   that the emit guard refused ([`Deps::check_emit`]: the guard refuses the unit's output
 ///   the same way).
 /// - [`CAUSE_INTEGRATE_CONFLICT`]: the merge landed cleanly but the POST-MERGE re-gate
-///   went red - a batch-mate's already-integrated change combined into a broken tree -
+///   went red on the tree itself - a batch-mate's already-integrated change combined into a
+///   broken tree; an all-infra red there is [`CAUSE_INFRA_GATE`], as any gate's is -
 ///   or a producer's cherry-pick of its output conflicted with a concurrent operator
 ///   commit there (spec 88 criterion 4: the same "a conflict blocked landing
 ///   this unit's work" shape, textual git conflict either way). Distinguished from a
@@ -590,7 +591,8 @@ impl InfraRetries {
 ///   error, a live host's wall-clock stop) of the implementer, the sdet-author or a review
 ///   tier ([`SPAWN_CRASH_MARKER`]) - the usage-limit case never reaches here at all
 ///   (spec 06 unit 6: wait-until-reset + re-spawn); [`CAUSE_INFRA_GATE`] a gate red whose
-///   every failing gate is of the taxonomy's `infra` class ([`GateOutcome::infra`]);
+///   every failing gate is of the taxonomy's `infra` class ([`GateOutcome::infra`]), on the
+///   unit's own tree or on its landed merge alike;
 ///   [`CAUSE_INFRA_REVIEW`] an adjudicator reject blaming infrastructure
 ///   ([`spawn::rejects_for_infra`]); [`CAUSE_INFRA_HANDOVER`] an author session (the
 ///   implementer or the sdet-author) that ended without its handover line

@@ -100,17 +100,9 @@ impl RunCtx<'_> {
         loop {
             let full =
                 self.run_gates_at(st, dir, attempt, infra.ordinal, GateSelection::Exhaustive)?;
-            if full.pass || !full.infra {
+            if !self.gates_rerun(&st.name, attempt, infra, &full)? {
                 return Ok(full);
             }
-            *infra = self.retry_infra_failure(
-                &st.name,
-                attempt,
-                *infra,
-                &full.cause(),
-                &full.evidence.join(" | "),
-                None,
-            )?;
         }
     }
 
@@ -387,8 +379,9 @@ impl RunCtx<'_> {
     /// re-running the command (so a resumed run that re-reaches a cargo gate pays its
     /// duration once, not once per step) and appends no duplicate verdict. Distinct
     /// attempts are distinct gate runs - a re-implementation must re-gate - so only
-    /// re-reaching the SAME attempt's gate is a replay. Runs under retry ordinal 0; a unit
-    /// stage's infra rerun gates through [`run_gates_at`](Self::run_gates_at).
+    /// re-reaching the SAME attempt's gate is a replay. Runs under retry ordinal 0; an infra
+    /// rerun of a unit's gates, on its own tree or on its landed merge, goes through
+    /// [`run_gates_at`](Self::run_gates_at).
     pub(super) fn run_gates(
         &self,
         st: &Stage,
