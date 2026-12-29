@@ -798,8 +798,8 @@ impl EventStore for ReadsFailWhenArmed<'_> {
 /// A read-only store over ONE hand-built stream, for a use case tested where no backend is in
 /// reach: its events are stamped in the order given as the sqlite store stamps an append to an
 /// empty log, per-stream revisions from 0 and log positions from 1, and only the boundary lookup,
-/// the typed read and the read of the records of questions answer, as the interface words them. Every other method panics, and another
-/// stream holds nothing.
+/// the typed read, the page read, the log's head and the read of the records of questions answer,
+/// as the interface words them. Every other method panics, and another stream holds nothing.
 pub struct HandBuiltLog {
     stream: String,
     events: Vec<Event>,
@@ -831,12 +831,10 @@ impl HandBuiltLog {
 
 impl EventStore for HandBuiltLog {
     refuse_event_store_calls!(
-        "only the boundary lookup, the typed read and the read of question records are reachable":
+        "only the boundary lookup, the typed, page and head reads and the read of question records are reachable":
         append,
         read_stream,
         read_all,
-        read_all_page,
-        log_head,
         subscribe_all,
         subscribe_stream,
         read_stream_positions,
@@ -846,6 +844,20 @@ impl EventStore for HandBuiltLog {
     );
     fn whose(&self) -> Option<&rigger::run::stamp::Stamp> {
         None
+    }
+    fn read_all_page(
+        &self,
+        from: Position,
+        filter: &Filter,
+        max: usize,
+    ) -> Result<Vec<Event>, Error> {
+        let prefix = filter.stream_prefix.as_deref().unwrap_or_default();
+        let past = self.events.iter().filter(|e| e.position > from);
+        let named = past.filter(|e| e.stream.starts_with(prefix));
+        Ok(named.take(max).cloned().collect())
+    }
+    fn log_head(&self) -> Result<Option<Position>, Error> {
+        Ok(head_of(&self.events))
     }
     fn read_question_records(&self, stream: &str) -> Result<Vec<Event>, Error> {
         rigger_domain::questions::question_records_by_type(self, stream)

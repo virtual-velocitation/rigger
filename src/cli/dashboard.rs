@@ -2,6 +2,7 @@ use super::*;
 use rigger_domain::code_view::{Tests, ViewFilter};
 use rigger_domain::composed::{Label, WholeMemo};
 use rigger_domain::run::list::read_runs;
+use rigger_domain::run::opened::{find_run, OpenedRun, RunPlace};
 use rigger_process::host::clone_is_gone;
 use std::sync::Arc;
 
@@ -266,6 +267,20 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
         move || dash_read_runs(&events_db, &identity).map_err(|e| e.to_string())
     };
 
+    // The console's list of what is owed across those runs (spec 213), read only when it is asked
+    // for.
+    let owed_provider = {
+        let loc = loc.clone();
+        move || dash_read_owed(&loc).map_err(|e| e.to_string())
+    };
+
+    // One run of the dash's own project by its id (spec 301), read only for what the console asks
+    // about the run its address names.
+    let run_provider = {
+        let (events_db, identity) = (events_db.clone(), identity.clone());
+        move |id: &str| dash_read_opened_run(&events_db, &identity, id).map_err(|e| e.to_string())
+    };
+
     // Fresh projection inputs on every request. Reading (not holding an open handle) is
     // what lets the dash start before the store exists and pick the run up once it does. The
     // selected instance (spec 50, criterion 3) chooses WHICH store is opened per request: the
@@ -422,6 +437,8 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
                         calls_provider,
                         instances_provider,
                         runs_provider,
+                        owed_provider,
+                        run_provider,
                         max_retries,
                         run_branch_at,
                         &release_base,
@@ -631,6 +648,47 @@ fn dash_read_runs(
     let live = with_project_store(events_db, identity, &sel, None, read)?.unwrap_or_default();
     let (events, archive) = joined_with_archive(events_db, &sel, live, read);
     Ok(dash::RunsView::of(&events, archive))
+}
+
+/// The run `id` of this project, whichever clone's (spec 301), `None` when it has none: its records from the log at
+/// `events_db` under `identity`, joined with those the episode archive beside it holds, as
+/// [`dash_read_runs`] joins the list's, and nothing of any other run ([`RunPlace::read`]).
+fn dash_read_opened_run(
+    events_db: &str,
+    identity: &str,
+    id: &str,
+) -> Result<Option<OpenedRun>, Box<dyn std::error::Error>> {
+    let sel = store_selection(None, None)?;
+    let read = |store: &dyn EventStore, place: &RunPlace| place.read(store, conductor::STREAM);
+    let found = with_project_store(events_db, identity, &sel, None, |store| {
+        let place = find_run(store, conductor::STREAM, id, clone_is_gone)?;
+        place
+            .map(|place| Ok((read(store, &place)?, place)))
+            .transpose()
+    })?;
+    Ok(found.flatten().map(|(live, place)| {
+        let (events, archive) =
+            joined_with_archive(events_db, &sel, live, |store| read(store, &place));
+        OpenedRun {
+            events,
+            archive,
+            latest: place.latest,
+        }
+    }))
+}
+
+/// What is owed across this project's runs, for the console's list (spec 213): what `rigger owed`
+/// prints of the obligations and the age bound, and how many questions it lists, from the same read
+/// of the store at `loc` ([`read_owed`]).
+fn dash_read_owed(loc: &StoreLocation) -> Result<dash::OwedView, Box<dyn std::error::Error>> {
+    let read = read_owed(loc, &store_selection(None, None)?)?;
+    Ok(dash::OwedView::of(
+        read.obligations(),
+        read.questions().len(),
+        read.now,
+        read.bound,
+        read.bound_line,
+    ))
 }
 
 /// The decisions and findings within two hops of the run's own and of the files they name (seeds

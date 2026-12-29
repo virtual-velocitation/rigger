@@ -21,6 +21,11 @@ pub const META_HOST: &str = "host";
 /// The metadata key naming the orchestrator a record is: a label, never an identity.
 pub const META_ORCHESTRATOR: &str = "orchestrator";
 
+/// The metadata key on a record rigger itself made of a type an agent or a person makes too, where no
+/// replay key ([`crate::eventstore::META_REPLAY_KEY`]) tells it from theirs: [`STAMPS`] say whose run a
+/// record is of, whoever made it.
+pub const META_RIGGERS_OWN: &str = "riggers_own";
+
 /// The variable an orchestrator names itself with, and the one its name is handed down in.
 pub const ORCHESTRATOR_ENV: &str = "RIGGER_ORCHESTRATOR";
 

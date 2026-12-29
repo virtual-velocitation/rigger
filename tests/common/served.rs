@@ -9,8 +9,11 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use rigger::contextgraph::{CallGraph, Direction, Graph};
-use rigger::dash::{self, route, DashInputs, GraphRead, InstanceView, Response, RunsView};
+use rigger::dash::{
+    self, route, DashInputs, GraphRead, InstanceView, OwedView, Response, RunsView,
+};
 use rigger::eventstore::Event;
+use rigger::run::opened::OpenedRun;
 
 /// A state graph provider that draws no run-seeded graph.
 pub fn no_state_graph(_: Option<&str>, _: &[Event]) -> GraphRead {
@@ -25,6 +28,16 @@ pub fn unmerged(_: Option<&str>, _: &[Event], _: &str) -> bool {
 /// A runs provider no request but the runs list's may consult.
 pub fn runs_unread() -> Result<RunsView, String> {
     panic!("only the runs list reads the runs")
+}
+
+/// An owed provider no request but the owed list's may consult.
+pub fn owed_unread() -> Result<OwedView, String> {
+    panic!("only the owed list reads what is owed")
+}
+
+/// A provider of one run that no request but one about a run may consult.
+pub fn run_unread(_: &str) -> Result<Option<OpenedRun>, String> {
+    panic!("only a request about one run reads that run")
 }
 
 /// `GET target` through the in-process dash router over `graph` (no events, no liveness),
@@ -57,13 +70,40 @@ pub fn served_json(graph: &Graph, target: &str) -> serde_json::Value {
 /// The raw bytes of `GET target` against a real dash served on an ephemeral loopback port
 /// whose providers all panic - the routes under test read no store, graph or registry.
 pub fn get_raw(target: &str) -> Vec<u8> {
-    get_raw_reading_runs(target, runs_unread)
+    get_raw_reading(target, runs_unread, owed_unread, run_unread)
 }
 
 /// [`get_raw`] against a dash whose runs provider alone answers, with `runs`.
 pub fn get_raw_reading_runs(
     target: &str,
     runs: impl Fn() -> Result<RunsView, String> + Send + 'static,
+) -> Vec<u8> {
+    get_raw_reading(target, runs, owed_unread, run_unread)
+}
+
+/// [`get_raw`] against a dash whose owed provider alone answers, with `owed`.
+pub fn get_raw_reading_owed(
+    target: &str,
+    owed: impl Fn() -> Result<OwedView, String> + Send + 'static,
+) -> Vec<u8> {
+    get_raw_reading(target, runs_unread, owed, run_unread)
+}
+
+/// [`get_raw`] against a dash whose provider of an opened run alone answers, with `run`.
+pub fn get_raw_reading_run(
+    target: &str,
+    run: impl Fn(&str) -> Result<Option<OpenedRun>, String> + Send + 'static,
+) -> Vec<u8> {
+    get_raw_reading(target, runs_unread, owed_unread, run)
+}
+
+/// [`get_raw`] against a dash whose runs provider is `runs`, whose owed provider is `owed` and whose
+/// provider of an opened run is `run`.
+fn get_raw_reading(
+    target: &str,
+    runs: impl Fn() -> Result<RunsView, String> + Send + 'static,
+    owed: impl Fn() -> Result<OwedView, String> + Send + 'static,
+    run: impl Fn(&str) -> Result<Option<OpenedRun>, String> + Send + 'static,
 ) -> Vec<u8> {
     let provider = |_instance: Option<&str>| -> Result<DashInputs, String> {
         panic!("the served route reads no run-scoped store input")
@@ -102,6 +142,8 @@ pub fn get_raw_reading_runs(
             calls_provider,
             instances_provider,
             runs,
+            owed,
+            run,
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",
@@ -177,6 +219,8 @@ where
             calls_provider,
             instances_provider,
             runs_unread,
+            owed_unread,
+            run_unread,
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",
@@ -398,16 +442,19 @@ pub fn connect_with_retry(addr: SocketAddr) -> TcpStream {
     panic!("the dash server never became reachable on {addr}");
 }
 
-/// The inline `<script>` of a served page.
-pub fn page_script(page: &str) -> &str {
-    let open = page
-        .find("<script>")
-        .expect("the served page carries a <script>")
-        + "<script>".len();
-    let close = page
-        .find("</script>")
-        .expect("the served page closes its <script>");
-    &page[open..close]
+/// What each `<tag>` block of a served page holds, in the page's order.
+pub fn page_blocks<'a>(page: &'a str, tag: &str) -> Vec<&'a str> {
+    let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
+    let closed = |rest: &'a str| rest.split_once(&close).map(|(block, _)| block);
+    let blocks: Option<Vec<_>> = page.split(&open).skip(1).map(closed).collect();
+    blocks.unwrap_or_else(|| panic!("the served page closes each {open}"))
+}
+
+/// The inline scripts of a served page, one after another as a browser runs them.
+pub fn page_script(page: &str) -> String {
+    let scripts = page_blocks(page, "script");
+    assert!(!scripts.is_empty(), "the served page carries a <script>");
+    scripts.join("\n")
 }
 
 /// Run `harness_src` under node against `page`'s script and return (success, stdout, stderr).

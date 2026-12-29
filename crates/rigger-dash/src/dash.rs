@@ -68,8 +68,13 @@ use crate::progress::{self, AgentActivity};
 use crate::{blocker, ledger, metrics, run, spawn};
 use rigger_domain::code_view::Tests;
 use rigger_domain::composed::Label;
+use rigger_domain::obligations::{self, Obligation};
 use rigger_domain::questions;
 use rigger_domain::run::list::{runs_of, Archive, Count, SetOut};
+use rigger_domain::run::opened::account::{account, Plan, Stood};
+use rigger_domain::run::opened::feed::{self, FeedLine};
+use rigger_domain::run::opened::story::{story_of, Told};
+use rigger_domain::run::opened::OpenedRun;
 /// The handle a child's process tree is ended through, re-exported from `rigger-process` under its
 /// historical path.
 pub use rigger_process::child_tree::ReapedChild;
@@ -95,12 +100,26 @@ const STATE_PLACEHOLDER: &str = "__RIGGER_STATE__";
 /// 87's audit must disposition; see that test's own doc comment.
 const CONSOLE_CORE_WASM: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/console_core.wasm"));
 
-/// The Mission Control shell (spec 94 criterion 1, THE PAGE): a second single-file page,
-/// embedded and served exactly like [`PAGE_TEMPLATE`] but at a different route
-/// (`/console`, not `/` - the old page keeps `/` until spec 98 retires it). Static: no
-/// state placeholder, no substitution. Every view region it carries is a container only;
-/// criteria 2 and 3 give it live data.
+/// The frame of the Mission Control page (spec 94 criterion 1, THE PAGE), embedded like
+/// [`PAGE_TEMPLATE`] but served at a different route (`/console`, not `/` - the old page keeps
+/// `/` until spec 98 retires it): the header, tabs, dock, time slider and palette, and what a
+/// view may use of them. The views stand where it says [`CONSOLE_VIEWS_PLACEHOLDER`].
 const CONSOLE_PAGE: &str = include_str!("console.html");
+
+/// The token in [`CONSOLE_PAGE`] that [`CONSOLE_VIEWS`] take the place of.
+const CONSOLE_VIEWS_PLACEHOLDER: &str = "__CONSOLE_VIEWS__";
+
+/// The seven views, in the order of the tabs, each one file holding its own markup, style and
+/// script (spec 300).
+const CONSOLE_VIEWS: [&str; 7] = [
+    include_str!("console/fleet.html"),
+    include_str!("console/theater.html"),
+    include_str!("console/agents.html"),
+    include_str!("console/court.html"),
+    include_str!("console/map.html"),
+    include_str!("console/plan.html"),
+    include_str!("console/brief.html"),
+];
 
 /// One embedded console asset (spec 94 criterion 1, THE ASSETS): a
 /// `(route suffix, content type, bytes)` triple served at `/console/fonts/<suffix>`,
@@ -1375,6 +1394,7 @@ pub struct RunsView {
 /// seconds, which the page reads out in its reader's own zone.
 #[derive(Debug, Serialize)]
 pub struct RunRowView {
+    pub id: Option<String>,
     pub set_out: SetOut,
     pub started: u64,
     pub count: Count,
@@ -1385,6 +1405,7 @@ impl RunsView {
     /// with.
     pub fn of(events: &[Event], archive: Archive) -> Self {
         let runs = runs_of(events, &archive).into_iter().map(|row| RunRowView {
+            id: row.id,
             set_out: row.set_out,
             started: unix_seconds(row.started),
             count: row.count,
@@ -1392,6 +1413,197 @@ impl RunsView {
         RunsView {
             runs: runs.collect(),
             archive,
+        }
+    }
+}
+
+/// The `/api/console/run` body (spec 301), the heading of an open run: whether it is its
+/// clone's latest run, and the list of runs ([`RunsView`]) with that run alone, so its row and its heading
+/// agree, but that the latest run's count never waits on the archive ([`OpenedRun::may_hold_more`]).
+#[derive(Debug, Serialize)]
+pub struct OpenedRunView {
+    pub latest: bool,
+    #[serde(flatten)]
+    pub list: RunsView,
+}
+
+impl OpenedRunView {
+    pub fn of(run: &OpenedRun) -> Self {
+        OpenedRunView {
+            latest: run.latest,
+            list: RunsView {
+                archive: run.archive.clone(),
+                ..RunsView::of(&run.events, run.may_hold_more().clone())
+            },
+        }
+    }
+}
+
+/// The `/api/console/run/account` body (spec 301): the short account of an open run
+/// ([`rigger_domain::run::opened::account`]), beside whether it is its clone's latest run and what
+/// stands of the archive.
+#[derive(Debug, Serialize)]
+pub struct AccountView {
+    pub latest: bool,
+    pub archive: Archive,
+    pub asked: SetOut,
+    pub plan: Plan,
+    /// How many of the run's records the account is told from do not decode, so that it leaves them
+    /// out.
+    pub unread: usize,
+    pub pieces: Vec<PieceView>,
+}
+
+/// One piece of [`AccountView`], its time in Unix seconds, `null` where nothing moved it.
+#[derive(Debug, Serialize)]
+pub struct PieceView {
+    pub id: String,
+    pub own_step: bool,
+    pub stood: Stood,
+    pub at: Option<u64>,
+}
+
+impl AccountView {
+    pub fn of(run: &OpenedRun) -> Self {
+        let account = account(run);
+        let pieces = account.pieces.into_iter().map(|piece| PieceView {
+            id: piece.id,
+            own_step: piece.own_step,
+            stood: piece.stood,
+            at: piece.at.map(unix_seconds),
+        });
+        AccountView {
+            latest: run.latest,
+            archive: run.archive.clone(),
+            asked: account.asked,
+            plan: account.plan,
+            unread: account.unread,
+            pieces: pieces.collect(),
+        }
+    }
+}
+
+/// The `/api/console/run/story` body (spec 301): what happened in an open run, in order
+/// ([`story_of`]), with whether it is its clone's latest run and what stands of the archive its
+/// records were read from.
+#[derive(Debug, Serialize)]
+pub struct RunStoryView {
+    pub latest: bool,
+    pub archive: Archive,
+    pub plan_recorded: bool,
+    pub unread: usize,
+    pub lines: Vec<StoryLineView>,
+}
+
+/// One line of [`RunStoryView`], its time in Unix seconds, which the page reads out in its reader's
+/// own zone.
+#[derive(Debug, Serialize)]
+pub struct StoryLineView {
+    pub at: u64,
+    #[serde(flatten)]
+    pub told: Told,
+}
+
+impl RunStoryView {
+    pub fn of(run: &OpenedRun) -> Self {
+        let story = story_of(&run.events);
+        let lines = story.lines.into_iter().map(|line| StoryLineView {
+            at: unix_seconds(line.at),
+            told: line.told,
+        });
+        RunStoryView {
+            latest: run.latest,
+            archive: run.archive.clone(),
+            plan_recorded: story.plan_recorded,
+            unread: story.unread,
+            lines: lines.collect(),
+        }
+    }
+}
+
+/// The `/api/console/run/feed` body (spec 301): a part of an open run's feed ([`feed::part`]), beside
+/// whether the run is its clone's latest and what stands of the archive.
+#[derive(Debug, Serialize)]
+pub struct FeedView {
+    pub latest: bool,
+    pub archive: Archive,
+    pub lines: Vec<FeedLineView>,
+    pub more: bool,
+}
+
+/// One line of [`FeedView`], its time in Unix seconds.
+#[derive(Debug, Serialize)]
+pub struct FeedLineView {
+    pub at: u64,
+    #[serde(flatten)]
+    pub line: FeedLine,
+}
+
+impl FeedView {
+    /// The lines of `run`'s feed past the position `after` that hold `text`.
+    pub fn of(run: &OpenedRun, after: Option<Position>, text: &str) -> Self {
+        let part = feed::part(run, after, text);
+        let lines = part.lines.into_iter().map(|line| FeedLineView {
+            at: unix_seconds(line.at),
+            line,
+        });
+        FeedView {
+            latest: run.latest,
+            archive: run.archive.clone(),
+            lines: lines.collect(),
+            more: part.more,
+        }
+    }
+}
+
+/// The `/api/console/owed` body (spec 213): the project's open obligations, oldest first, as they
+/// stood at `as_of`, in Unix seconds, `bound`, the line that says past what age one is overdue or
+/// why none is marked, and `questions`, how many questions about a spec are open.
+#[derive(Debug, Serialize)]
+pub struct OwedView {
+    pub as_of: u64,
+    pub bound: String,
+    pub questions: usize,
+    pub obligations: Vec<OwedRowView>,
+}
+
+/// One open obligation of [`OwedView`]: what is owed, by whom, why, what closes it, its age in
+/// whole seconds, and whether it is overdue.
+#[derive(Debug, Serialize)]
+pub struct OwedRowView {
+    pub id: String,
+    pub summary: String,
+    pub owner: String,
+    pub reason: String,
+    pub closes: String,
+    pub age: u64,
+    pub overdue: bool,
+}
+
+impl OwedView {
+    /// `open`, folded at `now`, each judged against `bound`, which `bound_line` says, beside
+    /// `questions` open.
+    pub fn of(
+        open: Vec<Obligation>,
+        questions: usize,
+        now: SystemTime,
+        bound: Option<Duration>,
+        bound_line: String,
+    ) -> Self {
+        let rows = open.into_iter().map(|obligation| OwedRowView {
+            overdue: obligations::overdue(obligation.age, bound),
+            age: obligation.age.as_secs(),
+            id: obligation.id,
+            summary: obligation.summary,
+            owner: obligation.owed.owner,
+            reason: obligation.owed.reason,
+            closes: obligation.owed.closes,
+        });
+        OwedView {
+            as_of: unix_seconds(now),
+            bound: bound_line,
+            questions,
+            obligations: rows.collect(),
         }
     }
 }
@@ -2843,7 +3055,8 @@ fn unit_content_seeds(events: &[Event], graph: &Graph, seed: &str) -> Vec<String
 /// `TYPE_DECISION_MADE` below and this literal entry is a forward-compatible no-op. Spec 105's
 /// `RunHeld` and `RunReleased` are on the list, so the page's fold sees the run's hold, and
 /// `DagRecorded`, `SpecDefect` and `DeferredGateFailed`, so it folds the units the run
-/// owes, its spec-defect stop and a failed deferred gate as `rigger status` does.
+/// owes, its spec-defect stop and a failed deferred gate as `rigger status` does. `ManualReview` is
+/// on it for the story of an open run, which it is a line of.
 const CONSOLE_EVENT_TYPES: &[&str] = &[
     run::TYPE_RUN_STARTED,
     crate::conductor::TYPE_UNIT_PROPOSED,
@@ -2868,6 +3081,7 @@ const CONSOLE_EVENT_TYPES: &[&str] = &[
     ledger::TYPE_DAG_RECORDED,
     ledger::TYPE_SPEC_DEFECT,
     ledger::TYPE_DEFERRED_GATE_FAILED,
+    ledger::TYPE_MANUAL_REVIEW,
 ];
 
 /// Whether `e` is one of [`CONSOLE_EVENT_TYPES`] - the one membership test both
@@ -3085,12 +3299,11 @@ pub fn live_page() -> String {
     PAGE_TEMPLATE.replace(STATE_PLACEHOLDER, "null")
 }
 
-/// The Mission Control shell (spec 94 criterion 1): served verbatim, no substitution -
-/// unlike [`live_page`], it carries no state placeholder to resolve. `String` (not
-/// `&'static str`) only to match [`Response::rendered`]'s signature; the bytes themselves
-/// are the compile-time-embedded [`CONSOLE_PAGE`].
+/// The Mission Control page as one document (spec 94 criterion 1, spec 300): [`CONSOLE_PAGE`]
+/// with each of [`CONSOLE_VIEWS`] in its place. All of it is embedded at compile time, and unlike
+/// [`live_page`] it carries no state.
 pub fn console_page() -> String {
-    CONSOLE_PAGE.to_string()
+    CONSOLE_PAGE.replace(CONSOLE_VIEWS_PLACEHOLDER, &CONSOLE_VIEWS.concat())
 }
 
 /// The `--export` page: the template with the snapshot (including its event feed) inlined,
@@ -3191,6 +3404,14 @@ impl Response {
     /// The answer of a request whose read of the store failed with `e`.
     fn store_unread(e: &str) -> Self {
         Self::text(500, &format!("dash: reading the store failed: {e}"))
+    }
+    /// The JSON of the list or the run `read` answers, or why the store it reads could not be read.
+    fn listed<T: Serialize>(read: Result<T, String>) -> Self {
+        let body = read.and_then(|list| serde_json::to_string(&list).map_err(|e| e.to_string()));
+        match body {
+            Ok(body) => Response::rendered(200, JSON_CONTENT_TYPE, body),
+            Err(e) => Response::store_unread(&e),
+        }
     }
     /// A binary asset served verbatim (spec 93 criterion 3: `/console/core.wasm` as
     /// `application/wasm`). Takes a `&'static [u8]` (an embedded artifact, never a runtime-
@@ -3710,6 +3931,21 @@ fn request_resolution(target: &str) -> f64 {
         .unwrap_or(rigger_domain::community::DEFAULT_RESOLUTION)
 }
 
+/// What `view` makes of the run `target` names by its `id` (spec 301), as JSON: a 404 when the
+/// project has no such run, told apart from a read of the store that failed.
+fn about_run<T: Serialize>(
+    target: &str,
+    run_provider: &impl Fn(&str) -> Result<Option<OpenedRun>, String>,
+    view: impl FnOnce(&OpenedRun) -> T,
+) -> Response {
+    let id = query_param(target, "id").map(percent_decode);
+    match run_provider(&id.unwrap_or_default()) {
+        Ok(None) => Response::text(404, "dash: no run of this project has that id"),
+        Ok(Some(run)) => Response::listed(Ok(view(&run))),
+        Err(e) => Response::store_unread(&e),
+    }
+}
+
 /// Percent-decode a URL query value (`%XX` -> the byte; every other byte verbatim). The client
 /// `encodeURIComponent`s a seed id before putting it on `/api/graph?seed=`, because graph node ids
 /// carry `#` (a rationale's `<file>#L<line>`), `::` (a `<file>::<name>` entity), and `/` (a path);
@@ -3814,7 +4050,10 @@ fn report_error(
 ///
 /// `runs_provider` reads every run of the dash's own project for the console's list (spec 212),
 /// consulted ONLY on a `/api/console/runs` request, which reads nothing else: no poll and no
-/// stream reads the runs before the current one.
+/// stream reads the runs before the current one. `owed_provider` reads what is owed across them
+/// (spec 213) the same way, consulted ONLY on a `/api/console/owed` request. `run_provider` reads the
+/// one run of that project with the id it is handed (spec 301), or none, consulted ONLY on a request
+/// about one run (`/api/console/run` and the paths under it).
 ///
 /// `run_branch` answers a run's branch from the repository root its inputs were read at
 /// ([`DashInputs`]' last element) and its events (the first). A route that reads the branch -
@@ -3822,7 +4061,7 @@ fn report_error(
 /// own one `provider` call, never a second resolve of the attach, which could answer another root
 /// or none. No route that reads the branch is handed `""` for it.
 #[allow(clippy::too_many_arguments)]
-pub fn serve_on<F, S, M, G, R, H, L, I, C, B>(
+pub fn serve_on<F, S, M, G, R, H, L, O, P, I, C, B>(
     listener: TcpListener,
     provider: F,
     state_graph_provider: S,
@@ -3831,6 +4070,8 @@ pub fn serve_on<F, S, M, G, R, H, L, I, C, B>(
     calls_provider: I,
     instances_provider: H,
     runs_provider: L,
+    owed_provider: O,
+    run_provider: P,
     configured_max_retries: u32,
     run_branch: B,
     base: &str,
@@ -3843,6 +4084,8 @@ where
     R: Into<GraphRead>,
     H: Fn() -> Vec<InstanceView>,
     L: Fn() -> Result<RunsView, String>,
+    O: Fn() -> Result<OwedView, String>,
+    P: Fn(&str) -> Result<Option<OpenedRun>, String>,
     I: Fn(Option<&str>, &[String], Direction, i64, &str, Tests) -> C,
     C: Into<CallsRead>,
     B: Fn(Option<&str>, &[Event]) -> String,
@@ -3864,6 +4107,8 @@ where
                     &calls_provider,
                     &instances_provider,
                     &runs_provider,
+                    &owed_provider,
+                    &run_provider,
                     configured_max_retries,
                     &run_branch,
                     base,
@@ -3909,15 +4154,17 @@ fn is_loopback_host(value: &str) -> bool {
 /// selector (spec 50, criterion 3): present, they open that registered instance's stores;
 /// absent, the dash's own local project. `/api/instances` is served from the separate
 /// `instances_provider` (the registry landing) and needs no store read at all. `/api/console/runs` is
-/// answered from `runs_provider` alone, before `provider` is consulted: the list of the dash's own
-/// project's runs, whatever instance the request names.
+/// answered from `runs_provider` alone, `/api/console/owed` from `owed_provider` alone, and
+/// `/api/console/run` and the paths under it from `run_provider` alone, before `provider` is
+/// consulted: the lists of the dash's own project's runs and of what is owed across them, and one of
+/// those runs, whatever instance the request names.
 ///
 /// `run_branch` is called once, for `/api/state`, over the root and the run events the one
 /// `provider` call answered ([`serve_on`]). That route, and any later one acting on the branch,
 /// never resolves the attach again for it and is never handed `""`, which the other arms that
 /// hand a branch hand, to routes that read none.
 #[allow(clippy::too_many_arguments)]
-fn handle_conn<F, S, M, G, R, H, L, I, C, B>(
+fn handle_conn<F, S, M, G, R, H, L, O, P, I, C, B>(
     stream: TcpStream,
     provider: &Arc<F>,
     state_graph_provider: &S,
@@ -3926,6 +4173,8 @@ fn handle_conn<F, S, M, G, R, H, L, I, C, B>(
     calls_provider: &I,
     instances_provider: &H,
     runs_provider: &L,
+    owed_provider: &O,
+    run_provider: &P,
     configured_max_retries: u32,
     run_branch: B,
     base: &str,
@@ -3938,6 +4187,8 @@ where
     R: Into<GraphRead>,
     H: Fn() -> Vec<InstanceView>,
     L: Fn() -> Result<RunsView, String>,
+    O: Fn() -> Result<OwedView, String>,
+    P: Fn(&str) -> Result<Option<OpenedRun>, String>,
     I: Fn(Option<&str>, &[String], Direction, i64, &str, Tests) -> C,
     C: Into<CallsRead>,
     B: Fn(Option<&str>, &[Event]) -> String,
@@ -4069,12 +4320,26 @@ where
                 )
             } else if method == "GET" && path == "/api/console/runs" {
                 // Every run of the project, answered before the arm below reads the current one.
-                let listed = runs_provider()
-                    .and_then(|runs| serde_json::to_string(&runs).map_err(|e| e.to_string()));
-                match listed {
-                    Ok(body) => Response::rendered(200, JSON_CONTENT_TYPE, body),
-                    Err(e) => Response::store_unread(&e),
-                }
+                Response::listed(runs_provider())
+            } else if method == "GET" && path == "/api/console/owed" {
+                Response::listed(owed_provider())
+            } else if method == "GET" && path == "/api/console/run" {
+                about_run(&target, run_provider, OpenedRunView::of)
+            } else if method == "GET" && path == "/api/console/run/account" {
+                about_run(&target, run_provider, AccountView::of)
+            } else if method == "GET" && path == "/api/console/run/story" {
+                about_run(&target, run_provider, RunStoryView::of)
+            } else if method == "GET" && path == "/api/console/run/feed" {
+                let after = query_param(&target, "after").and_then(|v| v.parse().ok());
+                let text = query_param(&target, "text").map(percent_decode);
+                about_run(&target, run_provider, |run| {
+                    FeedView::of(run, after, &text.unwrap_or_default())
+                })
+            } else if method == "GET" && path == "/api/console/run/feed/words" {
+                let at = query_param(&target, "at").and_then(|v| v.parse().ok());
+                about_run(&target, run_provider, |run| {
+                    at.and_then(|at| feed::whole(run, at))
+                })
             } else if method == "GET" && target.starts_with("/api/") {
                 // The DIRECTED-CALL views (spec 52 c4) dispatch to the store-side traversal through
                 // the SAME lazy provider - checked BEFORE the polled read so a `view=calls` request
@@ -5071,6 +5336,8 @@ mod tests {
                 calls_provider,
                 instances_provider,
                 runs_unread,
+                owed_unread,
+                run_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -7366,7 +7633,7 @@ mod tests {
 
     /// Spec 94, criterion 2 (THE SNAPSHOT AND THE STREAM): the console-event allow-list
     /// admits exactly the run-lifecycle types the addendum §2 names, spec 105's `RunHeld`
-    /// and `RunReleased`, and `DagRecorded`, `SpecDefect` and `DeferredGateFailed`,
+    /// and `RunReleased`, and `DagRecorded`, `SpecDefect`, `DeferredGateFailed` and `ManualReview`,
     /// and excludes the graph-extraction types that share the same stream
     /// plus this project's own `AgentProgress` (a separate store regardless).
     #[test]
@@ -7395,6 +7662,7 @@ mod tests {
             "DagRecorded",
             "SpecDefect",
             "DeferredGateFailed",
+            "ManualReview",
         ] {
             assert!(
                 is_console_event(&ev(t, "{}")),
@@ -7414,6 +7682,19 @@ mod tests {
                 !is_console_event(&ev(t, "{}")),
                 "{t} must NOT count as a console event"
             );
+        }
+    }
+
+    /// Every type the Briefing asks one of its runs' readings again on is streamed to it.
+    #[test]
+    fn each_type_a_reading_of_a_run_is_told_from_is_a_console_event() {
+        use rigger_domain::run::list::RUN_LIST_TYPES;
+        use rigger_domain::run::opened::{account::ACCOUNT_TYPES, story::STORY_TYPES};
+        for t in (RUN_LIST_TYPES.iter())
+            .chain(&ACCOUNT_TYPES)
+            .chain(&STORY_TYPES)
+        {
+            assert!(is_console_event(&ev(t, "{}")), "{t} must be streamed");
         }
     }
 
@@ -11110,6 +11391,8 @@ mod tests {
                 &calls_provider,
                 &instances_provider,
                 &runs_unread,
+                &owed_unread,
+                &run_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -11152,6 +11435,43 @@ mod tests {
         panic!("only the runs list reads the runs")
     }
 
+    /// An owed provider no request but the owed list's may consult.
+    fn owed_unread() -> Result<OwedView, String> {
+        panic!("only the owed list reads what is owed")
+    }
+
+    /// A provider of one run that no request but one about a run may consult.
+    fn run_unread(_: &str) -> Result<Option<OpenedRun>, String> {
+        panic!("only a request about one run reads that run")
+    }
+
+    /// Each row says whether its obligation is past the bound, on both sides of it, at the age the
+    /// row carries in whole seconds; with no bound none is.
+    #[test]
+    fn an_owed_row_is_overdue_past_the_bound_alone() {
+        use crate::test_support::{at, open_obligation};
+        let hour = Duration::from_secs(3600);
+        // (the bound, each age and whether it is overdue under it)
+        let cases = [
+            (Some(hour), [(3599, false), (3600, false), (3601, true)]),
+            (None, [(3599, false), (3600, false), (3601, false)]),
+        ];
+        for (bound, ages) in cases {
+            let open = ages.map(|(age, _)| open_obligation("o-1", "s", "lead", age));
+            let view = OwedView::of(open.to_vec(), 2, at(1000), bound, "the line".to_string());
+            let rows = ages.map(|(age, overdue)| {
+                serde_json::json!({"id": "o-1", "summary": "s", "owner": "lead", "reason": "r",
+                                   "closes": "c", "age": age, "overdue": overdue})
+            });
+            assert_eq!(
+                serde_json::to_value(view).unwrap(),
+                serde_json::json!({"as_of": 1000, "bound": "the line", "questions": 2,
+                                   "obligations": rows}),
+                "{bound:?}"
+            );
+        }
+    }
+
     /// The status a dash whose run read fails answers to the request head `head`, sent whole.
     fn status_answering(head: &[u8]) -> Option<u16> {
         use std::io::{Read, Write};
@@ -11180,6 +11500,8 @@ mod tests {
                 &calls_provider,
                 &instances_provider,
                 &runs_unread,
+                &owed_unread,
+                &run_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -11272,6 +11594,8 @@ mod tests {
                     &calls_provider,
                     &instances_provider,
                     &runs_unread,
+                    &owed_unread,
+                    &run_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11413,6 +11737,8 @@ mod tests {
                     &calls_provider,
                     &Vec::new,
                     &runs_unread,
+                    &owed_unread,
+                    &run_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11520,6 +11846,8 @@ mod tests {
                     &calls_provider,
                     &Vec::new,
                     &runs_unread,
+                    &owed_unread,
+                    &run_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11618,6 +11946,8 @@ mod tests {
                     &calls_provider,
                     &Vec::new,
                     &runs_unread,
+                    &owed_unread,
+                    &run_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11710,6 +12040,8 @@ mod tests {
                 &calls_provider,
                 &instances_provider,
                 &runs_unread,
+                &owed_unread,
+                &run_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -11799,6 +12131,8 @@ mod tests {
                     &calls_provider,
                     &instances_provider,
                     &runs_unread,
+                    &owed_unread,
+                    &run_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11937,6 +12271,8 @@ mod tests {
                         &calls_provider,
                         &instances_provider,
                         &runs_unread,
+                        &owed_unread,
+                        &run_unread,
                         3,
                         |_, _| "rigger-run".to_string(),
                         "origin/main",
@@ -12012,6 +12348,8 @@ mod tests {
             &calls_provider,
             &Vec::new,
             &runs_unread,
+            &owed_unread,
+            &run_unread,
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",

@@ -4,30 +4,30 @@
 //! while runs are recorded beside another project's; the route is proven to be asked for by
 //! itself; and the served page's own script is run under node, over a stand-in browser built from
 //! the served markup, for what a person reads in the tab and when the page asks again. A project
-//! with no run and a store that cannot be read each say so in the place of the list.
+//! with no run and a store that cannot be read each say so in the place of the list. A row opens
+//! its run at the run's address by its id, or says that it cannot be opened (spec 301).
 
 use crate::common;
-use crate::vm_harness::vm_harness;
+use crate::console_page::{dash_over, drive_page, json_at};
 
 use common::cli::{
-    append_run_events, read_run_events, rigger_command, rigger_file, run_rigger_envs,
-    seed_on_the_run, seed_run_events, start_run, temp_project, temp_rigger_project,
+    append_run_events, read_run_events, rigger_file, run_rigger_envs, seed_on_the_run,
+    seed_run_events, start_run, temp_project, temp_rigger_project,
 };
 use common::fixtures::{
     at, ev, ev_at, stamped, unreadable_archive, NOT_A_DATABASE, NOT_A_DATABASE_BYTES,
 };
 use common::served::{
-    body_of, fetch_served, get_raw, get_raw_reading_runs, header_value, http_probe,
-    node_harness_claims_on, served_console_body, split_response, started_dash, EPHEMERAL_DASH,
+    body_of, fetch_served, get_raw, get_raw_reading_runs, header_value, http_probe, split_response,
 };
 use rigger::contextgraph::Graph;
-use rigger::dash::{ReapedChild, RunsView};
+use rigger::dash::RunsView;
 use rigger::eventstore::namespace::Namespaced;
 use rigger::eventstore::sqlite::Store;
 use rigger::eventstore::Event;
 use rigger::retention::EPISODE_ARCHIVE;
 use rigger::run::list::{Archive, RUN_LIST_TYPES};
-use rigger::run::TYPE_RUN_STARTED;
+use rigger::run::{META_RUN_ID, TYPE_RUN_STARTED};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -63,23 +63,10 @@ const SEED: [(&str, &str); 20] = [
     ("UnitStarted", r#"{"id":"plan"}"#),
 ];
 
-/// The built binary's dash over `root`, with the `host:port` it serves at.
-fn dash_over(root: &Path, state: &Path) -> (ReapedChild, String) {
-    let mut dash = rigger_command(root, &EPHEMERAL_DASH, &[], state);
-    dash.env_remove("RIGGER_NO_DASH");
-    started_dash(dash)
-}
-
-/// The list the dash at `served` answers the request `target` with.
-fn runs_at(served: &str, target: &str) -> Value {
-    let answer = http_probe(served, target).expect("the dash answers");
-    serde_json::from_str(body_of(&answer)).unwrap_or_else(|e| panic!("{e}: {answer}"))
-}
-
 /// The list the built binary's dash serves of `root`.
 fn served_runs(root: &Path, state: &Path) -> Value {
     let (_dash, served) = dash_over(root, state);
-    runs_at(&served, RUNS)
+    json_at(&served, RUNS)
 }
 
 /// GIVEN a project of four runs, WHEN its dash is asked for the list before `rigger reset --runs`,
@@ -100,10 +87,10 @@ fn the_built_dash_lists_the_runs_with_the_plans_the_archive_holds() {
     let list = |archive: Value, [r1, r2, r3]: [Value; 3]| {
         let current = json!({"kind": "counted", "landed": 0, "planned": 2});
         json!({"archive": archive, "runs": [
-            {"set_out": {"kind": "spec", "spec": "specs/4-d.md"}, "started": starts[3], "count": current},
-            {"set_out": {"kind": "not-recorded"}, "started": starts[2], "count": r3},
-            {"set_out": {"kind": "criteria", "criteria": ["b", "c"]}, "started": starts[1], "count": r2},
-            {"set_out": {"kind": "spec", "spec": "specs/1-a.md"}, "started": starts[0], "count": r1},
+            {"id": "r4", "set_out": {"kind": "spec", "spec": "specs/4-d.md"}, "started": starts[3], "count": current},
+            {"id": "r3", "set_out": {"kind": "not-recorded"}, "started": starts[2], "count": r3},
+            {"id": "r2", "set_out": {"kind": "criteria", "criteria": ["b", "c"]}, "started": starts[1], "count": r2},
+            {"id": "r1", "set_out": {"kind": "spec", "spec": "specs/1-a.md"}, "started": starts[0], "count": r1},
         ]})
     };
     let counted =
@@ -183,7 +170,7 @@ fn a_running_dash_lists_its_own_projects_runs_as_they_happen() {
 
     let (_dash, served) = dash_over(root, state.path());
     let listed = |target: &str| -> Vec<(Value, Value)> {
-        let answer = runs_at(&served, target);
+        let answer = json_at(&served, target);
         let rows = answer["runs"].as_array().unwrap().iter();
         rows.map(|run| (run["set_out"]["spec"].clone(), run["count"].clone()))
             .collect()
@@ -236,7 +223,7 @@ fn a_running_dash_counts_each_live_run_by_its_own_records() {
 
     let (_dash, served) = dash_over(root, state.path());
     let assert_landed = |of_b: u64, of_a: u64, when: &str| {
-        let answer = runs_at(&served, RUNS);
+        let answer = json_at(&served, RUNS);
         let rows = answer["runs"].as_array().unwrap().iter();
         let listed: Vec<Value> = rows
             .map(|run| json!([run["set_out"]["spec"], run["count"]]))
@@ -271,7 +258,7 @@ fn a_running_dash_answers_no_runs_or_why_the_store_cannot_be_read() {
     let log = rigger_file(root, "events.db");
     let (_dash, served) = dash_over(root, state.path());
     let none = json!({"archive": {"state": "absent"}, "runs": []});
-    assert_eq!(runs_at(&served, RUNS), none, "no log");
+    assert_eq!(json_at(&served, RUNS), none, "no log");
     assert!(!log.exists(), "the read makes no log");
 
     // A server that does not answer is refused in the words its own open fails with.
@@ -307,13 +294,13 @@ fn a_running_dash_answers_no_runs_or_why_the_store_cannot_be_read() {
             "{file}"
         );
         std::fs::remove_file(rigger_file(root, file)).unwrap();
-        assert_eq!(runs_at(&served, RUNS), none, "{file} repaired");
+        assert_eq!(json_at(&served, RUNS), none, "{file} repaired");
     }
 
     another_project_runs(root, "x1");
-    assert_eq!(runs_at(&served, RUNS), none, "no run of this project");
+    assert_eq!(json_at(&served, RUNS), none, "no run of this project");
     seed_run_events(root, &[("UnitStarted", r#"{"id":"u1"}"#)]);
-    assert_eq!(runs_at(&served, RUNS), none, "a record and no start");
+    assert_eq!(json_at(&served, RUNS), none, "a record and no start");
 }
 
 /// A LOG OR AN ARCHIVE THAT CANNOT BE LOOKED AT is not an absent one: each stands as a link to
@@ -331,7 +318,7 @@ fn a_log_or_archive_that_cannot_be_looked_at_is_unreadable_and_not_absent() {
 
     symlink("nowhere.db", &log).unwrap();
     let none = json!({"archive": {"state": "absent"}, "runs": []});
-    assert_eq!(runs_at(&served, RUNS), none, "a link to no file");
+    assert_eq!(json_at(&served, RUNS), none, "a link to no file");
     std::fs::remove_file(&log).unwrap();
 
     symlink("events.db", &log).unwrap();
@@ -357,7 +344,7 @@ fn a_log_or_archive_that_cannot_be_looked_at_is_unreadable_and_not_absent() {
     let archive = named(EPISODE_ARCHIVE);
     let sqlite = why(&archive);
     let sqlite = sqlite.strip_prefix("event store: ").unwrap();
-    let list = runs_at(&served, RUNS);
+    let list = json_at(&served, RUNS);
     assert_eq!(
         (&list["archive"], &list["runs"][0]["count"]),
         (
@@ -440,140 +427,6 @@ fn a_project_of_runs() -> Vec<Event> {
     placed.collect()
 }
 
-/// The served page's elements the script reaches, as `[tag, id, data-view, the view it stands in,
-/// hidden, the text it opens with]`, read from its markup.
-fn page_elements(page: &str) -> Value {
-    let markup = &page[page.find("<body>").unwrap()..page.find("<script>").unwrap()];
-    let attr = |tag: &str, name: &str| {
-        let from = tag.find(&format!(" {name}=\""))? + name.len() + 3;
-        Some(tag[from..].split('"').next().unwrap().to_string())
-    };
-    let mut within = None;
-    let mut elements = Vec::new();
-    for (tag, text) in (markup.split('<').skip(1)).map(|t| t.split_once('>').unwrap_or((t, ""))) {
-        let name = tag.split_whitespace().next().unwrap_or("");
-        let (id, view) = (attr(tag, "id"), attr(tag, "data-view"));
-        let hidden = tag.split_whitespace().any(|word| word == "hidden");
-        if name == "section" {
-            within = view.clone();
-        }
-        if id.is_some() || view.is_some() {
-            elements.push(json!([name, id, view, within, hidden, text.trim()]));
-        }
-        if name == "/section" {
-            within = None;
-        }
-    }
-    json!(elements)
-}
-
-/// The stand-in browser, over the page's own elements (`__PAGE__`): an element the page does not
-/// have is not found, markup set on any element is refused, and each request for the list waits in
-/// `asked` until the driver answers it. `BOOTS` says whether the console's core and snapshot load.
-const BROWSER: &str = r##"
-process.env.TZ = "__TZ__";
-const BOOTS = __BOOTS__;
-function El(tag){ this.tagName = tag.toUpperCase(); this.kids = []; this.said = ""; this.hidden = false;
-  this.attrs = {}; this.on = {}; this.style = {}; this.className = ""; }
-El.prototype = {
-  setAttribute: function(k, v){ this.attrs[k] = String(v); },
-  getAttribute: function(k){ return k in this.attrs ? this.attrs[k] : null; },
-  removeAttribute: function(k){ delete this.attrs[k]; },
-  addEventListener: function(t, f){ (this.on[t] = this.on[t] || []).push(f); },
-  fire: function(t, e){ (this.on[t] || []).forEach(function(f){ f(e || {}); }); },
-  click: function(){ this.fire("click"); },
-  appendChild: function(c){ this.kids.push(c); return c; },
-  replaceChildren: function(){ this.kids = Array.from(arguments); this.said = ""; },
-  querySelectorAll: function(){ return []; },
-  focus: function(){},
-  get textContent(){ return this.said + this.kids.map(function(k){ return k.textContent; }).join(""); },
-  set textContent(v){ this.said = String(v); this.kids = []; },
-  set innerHTML(v){ if (v !== "") throw new Error("markup was set: " + v); this.kids = []; },
-};
-const __ALL = __PAGE__.map(function(e){
-  const el = new El(e[0]); el.id = e[1]; el.view = e[2]; el.within = e[3]; el.hidden = e[4]; el.said = e[5];
-  if (e[2]) el.attrs["data-view"] = e[2];
-  return el;
-});
-const __TABS = __ALL.filter(function(e){ return e.view && e.tagName === "BUTTON"; });
-const __KEYS = new El("document");
-const document = {
-  documentElement: new El("html"), activeElement: null,
-  createElement: function(tag){ return new El(tag); },
-  getElementById: function(id){ return __ALL.find(function(e){ return e.id === id; }) || null; },
-  querySelector: function(sel){
-    const m = sel.match(/^nav\.tabs button\[data-view="(.*)"\]$/);
-    return (m && __TABS.find(function(t){ return t.view === m[1]; })) || null; },
-  querySelectorAll: function(sel){
-    if (sel === "nav.tabs button[data-view]") return __TABS;
-    if (sel === "section.view[data-view]") return __ALL.filter(function(e){ return e.tagName === "SECTION"; });
-    throw new Error("no such selection: " + sel); },
-  addEventListener: function(t, f){ __KEYS.addEventListener(t, f); },
-};
-const window = { matchMedia: function(){ return { matches: false }; } };
-const localStorage = { getItem: function(){ return null; }, setItem: function(){} };
-const location = { hash: "__HASH__" };
-const history = { replaceState: function(a, b, hash){ location.hash = hash; } };
-let __tick = null;
-const setInterval = function(f){ __tick = f; return 1; };
-const clearInterval = function(){ __tick = null; };
-class TextEncoder { encode(s){ return Uint8Array.from(s, function(c){ return c.charCodeAt(0) & 255; }); } }
-class TextDecoder { decode(b){ return String.fromCharCode.apply(null, b); } }
-const WebAssembly = { instantiate: function(){
-  const memory = { buffer: new ArrayBuffer(65536) };
-  new Uint8Array(memory.buffer).set([123, 125]);
-  return Promise.resolve({ instance: { exports: { memory: memory, console_alloc: function(){ return 16; },
-    console_free: function(){}, console_call: function(){ return 2n; } } } });
-} };
-const SNAPSHOT = { events: [{ position: 1 }, { position: 5 }], head: 5 };
-const asked = [];
-const fetch = function(url){ return new Promise(function(resolve, reject){
-  const answer = function(ok, body){ resolve({ ok: ok, status: ok ? 200 : 500,
-    json: function(){ return Promise.resolve(body); }, arrayBuffer: function(){ return Promise.resolve(body); },
-    text: function(){ return Promise.resolve(String(body)); } }); };
-  answer.lost = function(why){ reject(new TypeError(why)); };
-  if (url === "/api/console/runs") asked.push(answer);
-  else if (!BOOTS) reject(new Error("down"));
-  else answer(true, url === "/api/console/snapshot" ? SNAPSHOT : null);
-}); };
-let source = null;
-class EventSource { constructor(url){ this.url = url; this.on = {}; this.readyState = 1; source = this; }
-  addEventListener(t, f){ this.on[t] = f; } }
-EventSource.CLOSED = 2;
-"##;
-
-/// What the drivers read and say: the rows as each cell's own texts, a note as its words or null
-/// while it is hidden, and `same`, which fails the harness naming what differed.
-const DRIVER_HELPERS: &str = r##"
-const el = function(id){ const e = document.getElementById(id);
-  if (!e || e.within !== "brief") throw new Error("the Briefing holds no element " + id); return e; };
-const texts = function(e){ return e.kids.length ? e.kids.flatMap(texts) : [e.textContent]; };
-const rows = function(){ return el("runs").kids.map(function(tr){ return tr.kids.map(texts); }); };
-const note = function(id){ return el(id).hidden ? null : el(id).textContent; };
-const same = function(got, want, what){ const g = JSON.stringify(got), w = JSON.stringify(want);
-  if (g !== w) throw new Error(what + "\n got " + g + "\nwant " + w); };
-const settle = async function(){ for (let i = 0; i < 60; i++) await null; };
-const tab = function(view){ document.querySelector('nav.tabs button[data-view="' + view + '"]').click(); };
-const push = function(type){ source.on.event({ data: JSON.stringify({ type: type, position: 6 }) }); };
-const run = function(drive){ drive().then(function(){ console.log("DROVE"); },
-  function(e){ console.error(e.stack); process.exitCode = 1; }); };
-"##;
-
-/// Run `drive`, the body of an async function over [`DRIVER_HELPERS`], against the served console
-/// page opened at `hash` in the zone `tz`, its core and snapshot loading when `boots`; `claim` is
-/// what it proves.
-fn drive_page(hash: &str, tz: &str, boots: bool, drive: &str, claim: &str) {
-    let page = served_console_body();
-    let browser = BROWSER
-        .replace("__TZ__", tz)
-        .replace("__BOOTS__", &boots.to_string())
-        .replace("__HASH__", hash)
-        .replace("__PAGE__", &page_elements(&page).to_string());
-    let driver = format!("{DRIVER_HELPERS}\nrun(async function(){{ {drive} }});");
-    let harness = vm_harness(&[&browser], &driver, "console-runs-list.js");
-    node_harness_claims_on(&page, &harness, "DROVE", claim);
-}
-
 /// `drive` with the answers it hands the page: `LIST`, the served list of [`a_project_of_runs`],
 /// and `ONE`, that of its latest run alone.
 fn over_the_lists(drive: &str) -> String {
@@ -584,6 +437,71 @@ fn over_the_lists(drive: &str) -> String {
         answer(&events),
         answer(&events[6..])
     )
+}
+
+/// THE ID ON A ROW is the one its start names, and none where it names none: a start that does not
+/// decode names none, whatever run id is stamped on its record.
+#[test]
+fn a_row_carries_the_id_its_start_names_and_none_where_it_names_none() {
+    // (the start's body, the run id stamped on its record, the row's id)
+    let cases = [
+        (r#"{"run":"r1"}"#, "r2", json!("r1")),
+        (r#"{"run":""}"#, "r2", Value::Null),
+        ("{}", "r2", Value::Null),
+        ("{", "r2", Value::Null),
+        ("{", "", Value::Null),
+    ];
+    for (body, stamped, id) in cases {
+        let start = ev(TYPE_RUN_STARTED, body).with_meta(META_RUN_ID, stamped);
+        let answer = json!(RunsView::of(&[start], Archive::Read));
+        assert_eq!(answer["runs"][0]["id"], id, "{body} stamped {stamped:?}");
+    }
+}
+
+/// EACH ROW OPENS ITS RUN: a row whose run has an id holds a link to the run's address by that id,
+/// which a keyboard reaches, and a click anywhere on the row goes there, at the moment the slider
+/// is at; a click held for the browser to open elsewhere is left to it; and a row with no id says
+/// it cannot be opened and goes nowhere.
+#[test]
+fn a_row_of_the_runs_list_opens_its_run_at_its_address() {
+    let drive = over_the_lists(
+        r##"
+        asked[0](true, LIST); await settle();
+        const trs = function(){ return el("runs").kids; };
+        const link = function(tr){ const first = tr.kids[0].kids[0]; return first.tagName === "A" ? first.href : null; };
+        same(trs().map(link), ["#/brief/r4", "#/brief/r3", "#/brief/r2", null], "a link on each row with an id");
+        same(trs().map(function(tr){ return tr.className; }), ["opens", "opens", "opens", ""], "drawn as opening");
+        let stopped = 0;
+        const click = async function(row, held){
+          trs()[row].fire("click", Object.assign({ preventDefault: function(){ stopped += 1; } }, held));
+          await settle(); };
+        // (what is done, the row clicked, what is held, the address after, clicks taken from the browser)
+        const steps = [
+          ["a row", 0, {}, "#/brief/r4", 1],
+          ["another row", 1, {}, "#/brief/r3", 2],
+          ["held for a new tab", 2, { ctrlKey: true }, "#/brief/r3", 2],
+          ["held for a new tab on a mac", 2, { metaKey: true }, "#/brief/r3", 2],
+          ["held for a new window", 2, { shiftKey: true }, "#/brief/r3", 2],
+          ["a row with no id", 3, {}, "#/brief/r3", 2],
+        ];
+        for (const [what, row, held, at, taken] of steps) {
+          await click(row, held);
+          same([location.hash, stopped], [at, taken], what);
+        }
+        slide(1); await click(2, {});
+        same(location.hash, "#/brief/r2?at=1", "a moment back in time is kept");
+        cursor("event 1/5 . replay", "and the page stays at it");
+        key("End"); await click(0, {});
+        same(location.hash, "#/brief/r4", "live again");
+        "##,
+    );
+    drive_page(
+        "#/brief",
+        "UTC",
+        true,
+        &drive,
+        "a row of the runs list opens its run",
+    );
 }
 
 /// WHAT A ROW READS, in two zones: what the run set out to do as text, its start in the reader's
@@ -599,7 +517,7 @@ fn the_briefing_lists_each_run_as_text_with_its_start_in_the_readers_zone() {
           [[{markup}], when({latest}), ["1 of 3 landed"]],
           [["spec not recorded", "the first <i>thing</i>", "the second"], when({latest} - 120), ["records could not be read"]],
           [["not recorded"], when({latest} - 300), ["1 landed, plan not recorded"]],
-          [["its start could not be read"], when({latest} - 360), ["0 landed, plan not recorded"]],
+          [["its start could not be read", "cannot be opened: its start names no run id that can be read"], when({latest} - 360), ["0 landed, plan not recorded"]],
         ], "the rows, latest first");
         same([note("runsToday"), note("runsArchive")], [null, null], "nothing to add to a whole, live list");
         "#,
@@ -770,9 +688,6 @@ fn the_list_says_it_is_as_of_today_while_the_time_slider_is_back() {
         r##"
         const TODAY = "As of today: the time slider does not move this list.";
         const back = function(when, said){ same([note("runsToday"), rows().length], [said, 4], when); };
-        const range = document.getElementById("range");
-        const slide = function(to){ range.value = String(to); range.fire("input"); };
-        const key = function(k){ __KEYS.fire("keydown", { key: k, preventDefault: function(){} }); };
         asked[0](true, LIST); await settle();
         back("opened at a moment", TODAY);
         key("End"); back("back to live", null);
@@ -869,15 +784,16 @@ fn the_briefing_reads_the_built_dashs_own_answers_with_no_runs_and_with_an_unrea
     let unreadable = answered();
 
     let drive = format!(
-        r#"
+        r##"
         const read = async function([ok, body]){{
           asked[asked.length - 1](ok, ok ? JSON.parse(body) : body); await settle();
           const saw = el("runsTable").hidden ? note("runsNone") : [note("runsNone"), rows().map(function(row){{ return row[0]; }})];
           tab("brief"); return saw; }};
         same(await read({none}), "no runs yet", "no log");
         same(await read({first}), [null, [["specs/1-a.md"]]], "the first run");
+        same(el("runs").kids[0].kids[0].kids[0].href, "#/brief/r1", "which opens by its id");
         same(await read({unreadable}), "The runs could not be read: dash: reading the store failed: event store: unable to open database file: " + {log}, "an unreadable log");
-        "#,
+        "##,
         log = json!(rigger_file(root, "events.db").canonicalize().unwrap()),
     );
     let claim = "the Briefing reads the built dash's answers";

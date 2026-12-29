@@ -80,6 +80,8 @@ pub enum Count {
 /// One run of the list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunRow {
+    /// The run id its start names, `None` where it names none.
+    pub id: Option<String>,
     pub set_out: SetOut,
     /// When it started: the valid time of its first start.
     pub started: SystemTime,
@@ -143,6 +145,7 @@ struct Run<'a> {
 impl Run<'_> {
     fn row(&self, archive: &Archive) -> RunRow {
         RunRow {
+            id: (self.started.as_ref().map(|s| s.run.clone())).filter(|id| !id.is_empty()),
             set_out: self.set_out(),
             started: self.start.valid_from,
             count: self.count(archive),
@@ -232,9 +235,32 @@ impl Run<'_> {
     }
 }
 
+/// The ids of the pieces a run's [`Count`] counts ([`Run::count`]), `events` being that run's from
+/// its start: those of its latest plan, or where it recorded none those its proposals leave planned,
+/// and every one it started. A record that does not decode names none.
+pub fn counted_pieces(events: &[Event]) -> BTreeSet<String> {
+    let (starts, records): (Vec<&Event>, Vec<&Event>) =
+        events.iter().partition(|e| e.type_ == TYPE_RUN_STARTED);
+    let mut state = RunState::new();
+    for e in &records {
+        let _ = state.apply(e);
+    }
+    let planned = records.iter().any(|e| e.type_ == TYPE_DAG_RECORDED);
+    if let (false, Some(start)) = (planned, starts.first()) {
+        let run = Run {
+            id: None,
+            start,
+            started: start.decode(),
+            records,
+        };
+        state.owed = run.proposed();
+    }
+    state.unit_ids().into_iter().map(str::to_string).collect()
+}
+
 /// What the list reads of a proposal's body.
 #[derive(Deserialize)]
-struct Proposed {
+pub(super) struct Proposed {
     id: String,
     /// The text of the criterion it serves, under either name the conductor takes it by.
     #[serde(default, alias = "coverage")]
@@ -477,6 +503,7 @@ mod tests {
         for (case, records, count) in cases {
             let events = placed([vec![started("r", "specs/a.md")], records].concat());
             let row = RunRow {
+                id: Some("r".to_string()),
                 set_out: SetOut::Spec {
                     spec: "specs/a.md".to_string(),
                 },
@@ -544,7 +571,8 @@ mod tests {
             ]
             .concat(),
         );
-        let row = |set_out, start, count| RunRow {
+        let row = |id: Option<&str>, set_out, start, count| RunRow {
+            id: id.map(str::to_string),
             set_out,
             started: at(start),
             count,
@@ -554,6 +582,7 @@ mod tests {
             runs_of(&events, &Archive::Read),
             [
                 row(
+                    Some("r3"),
                     SetOut::Spec {
                         spec: "specs/<b>c</b>.md".to_string()
                     },
@@ -563,16 +592,17 @@ mod tests {
                         planned: 1
                     },
                 ),
-                row(SetOut::Unreadable, 12, not_recorded(0)),
-                row(SetOut::Unreadable, 7, not_recorded(2)),
+                row(None, SetOut::Unreadable, 12, not_recorded(0)),
+                row(None, SetOut::Unreadable, 7, not_recorded(2)),
                 row(
+                    Some("r2"),
                     SetOut::Criteria {
                         criteria: CRITERIA.map(String::from).to_vec()
                     },
                     6,
                     not_recorded(1),
                 ),
-                row(SetOut::NotRecorded, 3, not_recorded(1)),
+                row(Some("r1"), SetOut::NotRecorded, 3, not_recorded(1)),
             ]
         );
         assert_eq!(runs_of(&[], &Archive::Read), []);
@@ -606,7 +636,8 @@ mod tests {
             ev(TYPE_RUN_STARTED, "{"),                         // 13
             of_none(of(TYPE_UNIT_INTEGRATED, "u4")),           // 14
         ]);
-        let row = |set_out, start, landed, planned| RunRow {
+        let row = |id: Option<&str>, set_out, start, landed, planned| RunRow {
+            id: id.map(str::to_string),
             set_out,
             started: at(start),
             count: Count::Counted { landed, planned },
@@ -616,14 +647,14 @@ mod tests {
         };
         let of_no_run = RunRow {
             count: Count::PlanNotRecorded { landed: 0 },
-            ..row(SetOut::Unreadable, 13, 0, 0)
+            ..row(None, SetOut::Unreadable, 13, 0, 0)
         };
         assert_eq!(
             runs_of(&events, &Archive::Read),
             [
                 of_no_run,
-                row(SetOut::Unreadable, 3, 1, 3),
-                row(of_a_spec, 1, 2, 2)
+                row(None, SetOut::Unreadable, 3, 1, 3),
+                row(Some("a"), of_a_spec, 1, 2, 2)
             ]
         );
     }

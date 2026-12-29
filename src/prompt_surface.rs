@@ -147,16 +147,16 @@ pub const PRIME_QUESTIONS: &str = ", open questions: {q}";
 /// obligation and no question is open or no store exists.
 pub const NOTHING_OWED: &str = "nothing owed";
 
-/// FRAMING: `rigger owed`'s bound line with an age bound declared, in whole seconds in
-/// `{bound}`.
+/// FRAMING: the bound line of `rigger owed` and of the console's list of what is owed, with an age
+/// bound declared, in whole seconds in `{bound}`.
 pub const OWED_BOUND: &str = "an obligation older than {bound}s is overdue \
      (defaults.obligation_age_bound in .rigger/workflow.yml)";
 
-/// FRAMING: `rigger owed`'s bound line with no age bound declared.
+/// FRAMING: that bound line with no age bound declared.
 pub const OWED_NO_BOUND: &str = "no obligation age bound declared \
      (defaults.obligation_age_bound in .rigger/workflow.yml): nothing is marked overdue";
 
-/// FRAMING: `rigger owed`'s bound line over a workflow store resolution reads and its defaults
+/// FRAMING: that bound line over a workflow store resolution reads and its defaults
 /// read refuses, naming that read's error in `{error}`; the obligations print as with no bound.
 pub const OWED_BOUND_UNREADABLE: &str =
     "the obligation age bound could not be read from .rigger/workflow.yml: {error}";

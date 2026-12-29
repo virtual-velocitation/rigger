@@ -3,7 +3,7 @@ use rigger::obligations;
 use rigger::prompt_surface::{NOTHING_OWED, OWED_BOUND, OWED_BOUND_UNREADABLE, OWED_NO_BOUND};
 use rigger_domain::prompt_surface::fill;
 use rigger_process::host::clone_is_gone;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 /// `rigger stats` - print the operator metrics of this clone's own run, or with `--all` of every
 /// run on the project's record: the
@@ -707,39 +707,82 @@ pub(crate) fn cmd_peers(args: &[String]) -> Res {
 /// [`workflow_defaults`] cannot, [`OWED_BOUND_UNREADABLE`] naming that read's error, with nothing
 /// marked overdue. With no store it prints [`NOTHING_OWED`] alone; a workflow store resolution
 /// cannot read (YAML that does not parse, a file that cannot be opened) fails there, naming that
-/// refusal and printing nothing. The open obligations are [`obligations::open`], and the open
-/// questions [`rigger::questions::open`], over one [`rigger::run::read::read_run`] of the store
-/// [`store_if_any`] resolves, at the clock's now. It reads no argument, appends nothing and takes
-/// no lock.
+/// refusal and printing nothing. The open obligations are [`OwedRead::obligations`], and the open
+/// questions [`OwedRead::questions`], over the one read [`read_owed`] makes of the store
+/// [`store_if_any`] resolves. It reads no argument, appends nothing and takes no lock.
 pub(crate) fn cmd_owed() -> Res {
     let Some((loc, selection)) = store_if_any()? else {
         println!("{NOTHING_OWED}");
         return Ok(());
     };
-    let events = over_the_run_store_at(&loc, &selection, |store| {
-        Ok(rigger::run::read::read_run(store, conductor::STREAM)?)
-    })?;
-    let (defaults, unreadable) = workflow_defaults(&loc);
-    let bound = obligations::bound(&defaults);
-    let now = SystemTime::now();
-    let open = obligations::open(&events, now);
-    let questions = rigger::questions::open(&events);
+    let read = read_owed(&loc, &selection)?;
+    let open = read.obligations();
+    let questions = read.questions();
     if open.is_empty() && questions.is_empty() {
         println!("{NOTHING_OWED}");
     }
     for obligation in &open {
-        println!("{}", obligations::line(obligation, bound));
+        println!("{}", obligations::line(obligation, read.bound));
     }
     for question in &questions {
-        println!("{}", rigger::questions::owed_line(question, now));
+        println!("{}", rigger::questions::owed_line(question, read.now));
     }
+    println!("{}", read.bound_line);
+    Ok(())
+}
+
+/// The one read of what is owed, which `rigger owed` ([`cmd_owed`]) prints and the console's list
+/// ([`dash_read_owed`]) shows, counting its open questions: the project's run, the clock's now it
+/// is judged at, and the age bound with the line that says it.
+pub(super) struct OwedRead {
+    events: Vec<Event>,
+    pub(super) now: SystemTime,
+    pub(super) bound: Option<Duration>,
+    pub(super) bound_line: String,
+}
+
+impl OwedRead {
+    /// The obligations open at [`Self::now`], oldest first ([`obligations::open`]).
+    pub(super) fn obligations(&self) -> Vec<obligations::Obligation> {
+        obligations::open(&self.events, self.now)
+    }
+
+    /// The questions about a spec still open, in the order asked ([`rigger::questions::open`]).
+    pub(super) fn questions(&self) -> Vec<rigger::questions::Asked> {
+        rigger::questions::open(&self.events)
+    }
+}
+
+/// Read what is owed ([`OwedRead`]) from the store `selection` resolves at `loc`, through one
+/// [`rigger::run::read::read_run`], and the age bound from that location's workflow
+/// ([`workflow_defaults`]). An absent log holds nothing, and no file is created
+/// ([`with_project_store`]).
+pub(super) fn read_owed(
+    loc: &StoreLocation,
+    selection: &StoreSelection,
+) -> Result<OwedRead, Box<dyn std::error::Error>> {
+    let read = |store: &dyn EventStore| rigger::run::read::read_run(store, conductor::STREAM);
+    let whose = handed_stamp().unwrap_or_else(|| clone_stamp(loc));
+    let events = with_project_store(
+        &loc.record(),
+        &loc.identity()?,
+        selection,
+        Some(whose),
+        read,
+    )?;
+    let (defaults, unreadable) = workflow_defaults(loc);
+    let bound = obligations::bound(&defaults);
     let bound_line = match (unreadable, bound) {
         (Some(error), _) => fill(OWED_BOUND_UNREADABLE, &[("error", &error.to_string())]),
         (None, Some(bound)) => fill(OWED_BOUND, &[("bound", &bound.as_secs().to_string())]),
         (None, None) => OWED_NO_BOUND.to_string(),
     };
-    println!("{bound_line}");
-    Ok(())
+    Ok(OwedRead {
+        events: events.unwrap_or_default(),
+        now: SystemTime::now(),
+        bound,
+        bound_line,
+    })
 }
 
 #[cfg(test)]

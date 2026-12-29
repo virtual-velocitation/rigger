@@ -93,8 +93,8 @@ impl RunCtx<'_> {
             .with_meta(crate::run::META_RUN_ID, &self.run_id)
     }
 
-    /// Emit an event, optionally stamping the acting agent in its metadata (the
-    /// DECIDED-edge source), appending to the log and folding it into the live
+    /// Emit an event, stamping the acting agent in its metadata (the DECIDED-edge source) or, with no
+    /// `actor`, that it is rigger's own ([`crate::run::stamp::META_RIGGERS_OWN`]), appending to the log and folding it into the live
     /// graph so later agents can read it.
     pub(super) fn emit_with_actor(
         &self,
@@ -102,10 +102,11 @@ impl RunCtx<'_> {
         type_: &str,
         payload: Value,
     ) -> Result<(), Error> {
-        let mut ev = Event::new(type_, serde_json::to_vec(&payload)?);
-        if !actor.is_empty() {
-            ev = ev.with_meta(contextgraph::META_ACTOR, actor);
-        }
+        let ev = Event::new(type_, serde_json::to_vec(&payload)?);
+        let ev = match actor.is_empty() {
+            true => ev.with_meta(crate::run::stamp::META_RIGGERS_OWN, "true"),
+            false => ev.with_meta(contextgraph::META_ACTOR, actor),
+        };
         self.append_and_fold(ev).map(|_| ())
     }
 

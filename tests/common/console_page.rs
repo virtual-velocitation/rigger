@@ -1,0 +1,201 @@
+//! The stand-in browser the console page's own script runs in under node, built from the served
+//! markup, and the built binary's dash it is served by: what the suites of the console's views
+//! share. Mounted once by `tests/all.rs`; a suite reaches it with `use crate::console_page;`.
+
+use crate::common::cli::rigger_command;
+use crate::common::served::{
+    body_of, http_probe, node_harness_claims_on, page_blocks, served_console_body, started_dash,
+    EPHEMERAL_DASH,
+};
+use crate::vm_harness::vm_harness;
+use rigger::dash::ReapedChild;
+use serde_json::{json, Value};
+use std::path::Path;
+
+/// The built binary's dash over `root`, with the `host:port` it serves at.
+pub fn dash_over(root: &Path, state: &Path) -> (ReapedChild, String) {
+    let mut dash = rigger_command(root, &EPHEMERAL_DASH, &[], state);
+    dash.env_remove("RIGGER_NO_DASH");
+    started_dash(dash)
+}
+
+/// The JSON the dash at `served` answers the request `target` with.
+pub fn json_at(served: &str, target: &str) -> Value {
+    let answer = http_probe(served, target).expect("the dash answers");
+    serde_json::from_str(body_of(&answer)).unwrap_or_else(|e| panic!("{e}: {answer}"))
+}
+
+/// The served page's elements the script reaches, as `[tag, id, data-view, the view it stands in,
+/// hidden, the text it opens with]`, read from its markup.
+fn page_elements(page: &str) -> Value {
+    let mut markup = page[page.find("<body>").unwrap()..].to_string();
+    for block in ["style", "script"]
+        .map(|tag| page_blocks(page, tag))
+        .concat()
+    {
+        markup = markup.replace(block, "");
+    }
+    let attr = |tag: &str, name: &str| {
+        let from = tag.find(&format!(" {name}=\""))? + name.len() + 3;
+        Some(tag[from..].split('"').next().unwrap().to_string())
+    };
+    let mut within = None;
+    let mut elements = Vec::new();
+    for (tag, text) in (markup.split('<').skip(1)).map(|t| t.split_once('>').unwrap_or((t, ""))) {
+        let name = tag.split_whitespace().next().unwrap_or("");
+        let (id, view) = (attr(tag, "id"), attr(tag, "data-view"));
+        let hidden = tag.split_whitespace().any(|word| word == "hidden");
+        if name == "section" {
+            within = view.clone();
+        }
+        if id.is_some() || view.is_some() {
+            elements.push(json!([name, id, view, within, hidden, text.trim()]));
+        }
+        if name == "/section" {
+            within = None;
+        }
+    }
+    json!(elements)
+}
+
+/// The stand-in browser, over the page's own elements (`__PAGE__`): an element the page does not
+/// have is not found, markup set on any element is refused, and each request for the runs waits in
+/// `asked`, each for what is owed in `askedOwed`, and each about one run in `askedRun` with its `url`,
+/// until the driver answers it. An address set on `location`, or by a click on a link, is told as a
+/// browser tells it, and one written through `history` is not. The core
+/// answers an operation with what the driver put in `CORE` for it, or with nothing. `BOOTS` says
+/// whether the console's core and snapshot load.
+const BROWSER: &str = r##"
+process.env.TZ = "__TZ__";
+const BOOTS = __BOOTS__;
+function El(tag){ this.tagName = tag.toUpperCase(); this.kids = []; this.said = ""; this.hidden = false;
+  this.attrs = {}; this.on = {}; this.style = {}; this.className = ""; }
+El.prototype = {
+  setAttribute: function(k, v){ this.attrs[k] = String(v); },
+  getAttribute: function(k){ return k in this.attrs ? this.attrs[k] : null; },
+  removeAttribute: function(k){ delete this.attrs[k]; },
+  addEventListener: function(t, f){ (this.on[t] = this.on[t] || []).push(f); },
+  fire: function(t, e){ (this.on[t] || []).forEach(function(f){ f(e || {}); }); },
+  click: function(){ this.fire("click"); if (this.tagName === "A") location.hash = this.getAttribute("href"); },
+  appendChild: function(c){ this.kids.push(c); return c; },
+  prepend: function(c){ c.remove(); this.kids.unshift(c); c.parent = this; },
+  remove: function(){ const self = this, from = this.parent; this.parent = null;
+    if (from) from.kids = from.kids.filter(function(k){ return k !== self; }); },
+  replaceChildren: function(){ this.kids = Array.from(arguments); this.said = ""; },
+  querySelectorAll: function(){ return []; },
+  focus: function(){},
+  get textContent(){ return this.said + this.kids.map(function(k){ return k.textContent; }).join(""); },
+  set textContent(v){ this.said = String(v); this.kids = []; },
+  set innerHTML(v){ if (v !== "") throw new Error("markup was set: " + v); this.kids = []; },
+};
+const __ALL = __PAGE__.map(function(e){
+  const el = new El(e[0]); el.id = e[1]; el.view = e[2]; el.within = e[3]; el.hidden = e[4]; el.said = e[5];
+  if (e[2]) el.attrs["data-view"] = e[2];
+  return el;
+});
+const __TABS = __ALL.filter(function(e){ return e.view && e.tagName === "BUTTON"; });
+const __KEYS = new El("document");
+const document = {
+  documentElement: new El("html"), activeElement: null,
+  createElement: function(tag){ return new El(tag); },
+  getElementById: function(id){ return __ALL.find(function(e){ return e.id === id; }) || null; },
+  querySelector: function(sel){
+    const m = sel.match(/^(nav\.tabs button|section\.view)\[data-view="(.*)"\]$/);
+    const of = m && document.querySelectorAll(m[1] + "[data-view]");
+    return (of && of.find(function(e){ return e.view === m[2]; })) || null; },
+  querySelectorAll: function(sel){
+    if (sel === "nav.tabs button[data-view]") return __TABS;
+    if (sel === "section.view[data-view]") return __ALL.filter(function(e){ return e.tagName === "SECTION"; });
+    throw new Error("no such selection: " + sel); },
+  addEventListener: function(t, f){ __KEYS.addEventListener(t, f); },
+};
+const window = new El("window");
+window.matchMedia = function(){ return { matches: false }; };
+const localStorage = { getItem: function(){ return null; }, setItem: function(){} };
+const location = { at: "__HASH__", get hash(){ return this.at; },
+  set hash(hash){ if (hash === this.at) return; this.at = hash;
+    Promise.resolve().then(function(){ window.fire("hashchange"); }); } };
+const history = { replaceState: function(a, b, hash){ location.at = hash; } };
+let __tick = null;
+const setInterval = function(f){ __tick = f; return 1; };
+const clearInterval = function(){ __tick = null; };
+class TextEncoder { encode(s){ return Uint8Array.from(s, function(c){ return c.charCodeAt(0) & 255; }); } }
+class TextDecoder { decode(b){ return String.fromCharCode.apply(null, b); } }
+const CORE = {};
+const WebAssembly = { instantiate: function(){
+  const memory = { buffer: new ArrayBuffer(65536) }, ANSWER = 32768;
+  let free = 0;
+  const read = function(ptr, len){ return new TextDecoder().decode(new Uint8Array(memory.buffer, ptr, len)); };
+  return Promise.resolve({ instance: { exports: { memory: memory, console_free: function(){},
+    console_alloc: function(len){ free += len; return free - len; },
+    console_call: function(op, opLen, input, inputLen){
+      const answer = CORE[read(op, opLen)], given = JSON.parse(read(input, inputLen));
+      const bytes = new TextEncoder().encode(JSON.stringify(answer ? answer(given) : {}));
+      new Uint8Array(memory.buffer).set(bytes, ANSWER);
+      free = 0;
+      return (BigInt(ANSWER) << 32n) | BigInt(bytes.length); } } } });
+} };
+const SNAPSHOT = { events: [{ position: 1 }, { position: 5 }], head: 5 };
+const asked = [], askedOwed = [], askedRun = [];
+const fetch = function(url){ return new Promise(function(resolve, reject){
+  const answer = function(ok, body, status){ resolve({ ok: ok, status: status || (ok ? 200 : 500),
+    json: function(){ return Promise.resolve(body); }, arrayBuffer: function(){ return Promise.resolve(body); },
+    text: function(){ return Promise.resolve(String(body)); } }); };
+  answer.url = url;
+  answer.lost = function(why){ reject(new TypeError(why)); };
+  if (url === "/api/console/runs") asked.push(answer);
+  else if (url === "/api/console/owed") askedOwed.push(answer);
+  else if (/^\/api\/console\/run[?/]/.test(url)) askedRun.push(answer);
+  else if (!BOOTS) reject(new Error("down"));
+  else answer(true, url === "/api/console/snapshot" ? SNAPSHOT : null);
+}); };
+let source = null;
+class EventSource { constructor(url){ this.url = url; this.on = {}; this.readyState = 1; source = this; }
+  addEventListener(t, f){ this.on[t] = f; } }
+EventSource.CLOSED = 2;
+"##;
+
+/// What the drivers read and say: the rows of a list as each cell's own texts, a note as its words or null
+/// while it is hidden, `failures`, each failure said in a view's place, sorted, `cursor`, which fails
+/// unless the page says it is at just that moment, `pick`, which opens the palette and runs its first
+/// command, and `same`, which fails the harness naming what differed.
+const DRIVER_HELPERS: &str = r##"
+const el = function(id){ const e = document.getElementById(id);
+  if (!e || e.within !== "brief") throw new Error("the Briefing holds no element " + id); return e; };
+const texts = function(e){ return e.kids.length ? e.kids.flatMap(texts) : [e.textContent]; };
+const rows = function(list){ return el(list || "runs").kids.map(function(tr){ return tr.kids.map(texts); }); };
+const note = function(id){ return el(id).hidden ? null : el(id).textContent; };
+const same = function(got, want, what){ const g = JSON.stringify(got), w = JSON.stringify(want);
+  if (g !== w) throw new Error(what + "\n got " + g + "\nwant " + w); };
+const settle = async function(){ for (let i = 0; i < 60; i++) await null; };
+const tab = function(view){ document.querySelector('nav.tabs button[data-view="' + view + '"]').click(); };
+const push = function(type){ source.on.event({ data: JSON.stringify({ type: type, position: 6 }) }); };
+const key = function(k, held){ __KEYS.fire("keydown", Object.assign({ key: k, preventDefault: function(){} }, held)); };
+const slide = function(to){ const range = document.getElementById("range"); range.value = String(to); range.fire("input"); };
+const failures = function(view){ return document.querySelector('section.view[data-view="' + view + '"]').kids
+  .map(function(k){ return k.textContent; }).sort(); };
+const cursor = function(want, when){ same(document.getElementById("cursor").textContent, want, when); };
+const pick = function(){ key("K", { metaKey: true });
+  document.getElementById("paletteInput").fire("keydown", { key: "Enter", preventDefault: function(){} }); };
+const run = function(drive){ drive().then(function(){ console.log("DROVE"); },
+  function(e){ console.error(e.stack); process.exitCode = 1; }); };
+"##;
+
+/// Run `drive`, the body of an async function over [`DRIVER_HELPERS`], against the served console
+/// page opened at `hash` in the zone `tz`, its core and snapshot loading when `boots`; `claim` is
+/// what it proves.
+pub fn drive_page(hash: &str, tz: &str, boots: bool, drive: &str, claim: &str) {
+    drive_this_page(&served_console_body(), hash, tz, boots, drive, claim);
+}
+
+/// [`drive_page`] against `page`.
+pub fn drive_this_page(page: &str, hash: &str, tz: &str, boots: bool, drive: &str, claim: &str) {
+    let browser = BROWSER
+        .replace("__TZ__", tz)
+        .replace("__BOOTS__", &boots.to_string())
+        .replace("__HASH__", hash)
+        .replace("__PAGE__", &page_elements(page).to_string());
+    let driver = format!("{DRIVER_HELPERS}\nrun(async function(){{ {drive} }});");
+    let harness = vm_harness(&[&browser], &driver, "console-page.js");
+    node_harness_claims_on(page, &harness, "DROVE", claim);
+}

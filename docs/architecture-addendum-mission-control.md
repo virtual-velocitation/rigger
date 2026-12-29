@@ -130,7 +130,7 @@ Only **console events** count toward N: the run-lifecycle types (`RunStarted`,
 `UnitResumed`, `SpawnRequested`, `SpawnResult`, `StepTaken`, `GateVerdict`, `ReviewFinding`,
 `DecisionMade`, `LessonLearned`, `BlastRadiusComputed`, `FileTouched`,
 `DefinitionSuperseded`, `RunHeld`, `RunReleased`, `DagRecorded`,
-`SpecDefect`, `DeferredGateFailed`). The graph-extraction
+`SpecDefect`, `DeferredGateFailed`, `ManualReview`). The graph-extraction
 types that share the stream (`CodeEntityExtracted`, `EdgeInferred`, `DocLinkExtracted`,
 `DocConceptExtracted`) are the knowledge graph's and reach the console only as the graph payload; they never appear on the
 scrubber. A run of this repository's size has a few thousand console events and two million
@@ -276,7 +276,35 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                entry first appears, `heartbeat` every 15 s
    GET /api/console/runs                --->  every run of the dash's own project, latest first,
                                                and whether the episode archive was read, asked
-                                               for only while the Briefing is shown
+                                               for only while the Briefing shows its lists
+   GET /api/console/owed                --->  each open obligation of the dash's own project,
+                                               oldest first, its age and whether it is overdue
+                                               as of the read, the line that says the age bound
+                                               and how many questions about a spec are open, asked
+                                               for only while the Briefing shows its lists
+   GET /api/console/run?id=             --->  the run of the dash's own project with that id:
+                                               what the list says of it, whether it is its
+                                               clone's latest and whether the archive was read, or a 404
+                                               when no run has the id, asked for only while the
+                                               Briefing shows that run
+   GET /api/console/run/account?id=     --->  that run's short account, asked for and missing as
+                                               the row above: what was asked, whether its plan is
+                                               on record, each piece with where it stood last and
+                                               when, and how many of the records it is told from
+                                               do not decode
+   GET /api/console/run/story?id=       --->  what happened in that run, in order: its plan, each
+                                               step of a piece, each failed check, rejecting review,
+                                               hold and release, with its time, how many of its
+                                               records could not be read and whether its plan is on
+                                               record, asked for as the run itself is
+   GET /api/console/run/feed?id=&after=&text=
+                                        --->  at most 100 lines of that run's feed past the
+                                               position `after`, those that hold `text`, whether
+                                               more follow, whether the run is its clone's
+                                               latest and whether the archive was read
+   GET /api/console/run/feed/words?id=&at=
+                                        --->  all the words of that run's record at the position
+                                               `at`, asked for when a line cut to fit is opened
    GET /api/console/transcript?spawn=   --->  the spawn's recorded turns (paged by index)
    GET /api/graph?payload=map           --->  the whole graph for the map (entities, kinds,
                                                files, typed edges, communities, concepts,
@@ -291,12 +319,12 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
    POST /api/actions/ruling             --->  guarded action (section 7)
 ```
 
-The server does no folding for the console page but its list of runs, which spans records the
-page is never sent. Its job is to hand the page the raw
-materials (events, progress, usage, transcripts on demand, ages, the graph payload, code
-windows) and to keep the stream open. Transcripts are large, so the snapshot carries only
-per-spawn usage totals and turn counts; the Agents view fetches a spawn's turns when it is
-opened and follows the live ones through the stream. The existing `/api/state` and
+The server does no folding for the console page but its lists of runs and of what is owed and what
+it answers about one run opened by its id, which span records the page is never sent. Its job is
+to hand the page the raw materials (events, progress, usage, transcripts on demand, ages, the
+graph payload, code windows) and to keep the stream open. Transcripts are large, so the snapshot
+carries only per-spawn usage totals and turn counts; the Agents view fetches a spawn's turns when
+it is opened and follows the live ones through the stream. The existing `/api/state` and
 `/api/graph` routes stay for the transition and for external readers; the console does not
 read `/api/state`.
 
@@ -452,7 +480,40 @@ them. A run whose plan is not in the log reads it from the episode archive; a pl
 holds is said to be not recorded, and one in an archive that cannot be read is said to be
 unreadable. The list follows the live run and is as of today wherever the time scrubber stands,
 which the tab then says. In the list's place it says that there are no runs yet, or why they
-could not be read. Of this section the tab draws the list and those words alone today.
+could not be read.
+
+Above the runs the tab lists what is still owed across them, oldest first: what is owed, by whom,
+why, what closes it, how long it has been open, and whether it is overdue. They are the
+obligations `rigger owed` prints, judged by the same fold. Beside the list stands the line that
+command ends with, as of when it was judged, in the reader's own zone: the age past which one is
+overdue, or that no bound is declared or why it could not be read, and nothing is then marked.
+The list follows each decision as it is recorded. In its place it says that nothing is owed; or,
+with no obligation open and a question about a spec open, that no obligation is open, how many
+questions are and that `rigger owed` lists them; or why what is owed could not be read.
+
+An address that names a run by its id (`#/brief/<run id>`) opens that run in the place of the two
+lists, with a link back to them: what it set out to do, when it started and its count, as its row
+of the list reads them. It follows the record as the lists do and says, as they do, that the time
+scrubber does not move it. Any number of runs are live on one record, and an open run is told from
+the records it appended, wherever they stand among another's. Beside a run its clone has started
+another after it says when the episode archive, where that
+run's checks, holds and plan are kept, is missing or could not be read. An address that names no
+run of the project says so there, as does a run that could not be read, with why.
+
+Under the heading stands the run's short account, from the facts it recorded: what was asked (the
+spec it started from, else its criteria), then each piece the heading counts, with where it stood
+last and when. A step the run plans in is named as the run's own. It says that no closing account
+was written, that the plan is not recorded or could not be read where that is so, and how many of
+the run's records could not be read. It is asked for by itself, so it shows or says why it cannot
+be read whatever the heading does.
+
+Below the account an open run tells its story, in order and in words, each line with its time in the
+reader's own zone: the plan and each later change of its pieces; a piece starting, landing, each
+failed attempt of it, its being handed to a person, waiting for an answer, resumed and going on; a
+check that failed; a review that rejected; a hold, with who and the reason given or that none was;
+and a release, with who. It says so beside the story when the plan is not recorded and how many
+records could not be read, and in its place why it could not be read. Of this section the tab draws
+the two lists, the open run's heading, account and story, and those words alone today.
 
 #### 6.7 Fleet
 

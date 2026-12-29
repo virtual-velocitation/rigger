@@ -32,6 +32,7 @@ pub mod read;
 /// The runs list the console shows (spec 212). Gated as [`read`] is, for the plan types it folds.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod list;
+pub mod opened;
 
 /// Whose a record is (spec 215): its run, its clone and its orchestrator.
 pub mod stamp;
