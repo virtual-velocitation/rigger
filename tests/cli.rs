@@ -16474,6 +16474,99 @@ fn rigger_run_keeps_the_unit_branch_of_a_run_the_episode_archive_shows_unfinishe
     );
 }
 
+/// ANOTHER CLONE'S RUN NEVER GETS THIS CLONE'S BRANCH DELETED, end to end: given a record two clones
+/// share, on which this clone's earlier run left unit `u1` unfinished and another clone's run, of its
+/// own spec, is done, when the next `rigger run` starts here, then this clone's `rigger/u/u1` is kept
+/// as its own run's, not done, whether the other run started before this clone's unit did or had a
+/// unit of the same name.
+#[cfg(unix)]
+#[test]
+fn rigger_run_judges_a_unit_branch_by_the_run_of_its_own_clone_that_started_it() {
+    use common::cli::{clone_at, seed_on_the_run, stamped, this_host};
+
+    let started = |unit: &str| {
+        let body = format!(r#"{{"id":"{unit}","branch":"rigger/u/{unit}"}}"#);
+        ("UnitStarted", body)
+    };
+    let start = |run: &str, spec: &str| {
+        let body = format!(r#"{{"run":"{run}","spec":"{spec}","criteria":["{run}"]}}"#);
+        ("RunStarted", body)
+    };
+    let landed = |unit: &str| {
+        let body = format!(r#"{{"id":"{unit}","commit":"abc"}}"#);
+        ("UnitIntegrated", body)
+    };
+    let (ours, theirs) = ("r0", "their-run");
+    // (the case, the record: whose run each is of, and what it is)
+    let rows = [
+        (
+            "another clone's run started before this one's unit did",
+            [
+                (ours, start(ours, "specs/3-gone.md")),
+                (theirs, start(theirs, "specs/4-theirs.md")),
+                (ours, started("u1")),
+                (theirs, started("u7")),
+                (theirs, landed("u7")),
+            ],
+        ),
+        (
+            "another clone's run had a unit of the same name",
+            [
+                (ours, start(ours, "specs/3-gone.md")),
+                (ours, started("u1")),
+                (theirs, start(theirs, "specs/4-theirs.md")),
+                (theirs, started("u1")),
+                (theirs, landed("u1")),
+            ],
+        ),
+    ];
+    for (case, record) in rows {
+        let dir = temp_git_project_with_commit();
+        let root = dir.path();
+        write_workflow_fixture(root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
+        commit_definitions(root);
+        git_ok(root, &["branch", NO_SPEC_ITEM]);
+        git_ok(root, &["checkout", "-q", "-b", "rigger/u/u1"]);
+        git_ok(root, &["commit", "-q", "--allow-empty", "-m", "work"]);
+        git_ok(root, &["checkout", "-q", "-"]);
+        let tip = git_answer(root, &["rev-parse", "rigger/u/u1"]);
+        let (clone, host) = (clone_at(root).0, this_host());
+        seed_run_events(root, &[]);
+        for (run, (type_, body)) in record {
+            let whose = match run == ours {
+                true => [run, &clone, &host, "engine"],
+                false => [run, "/work/theirs", "their-host", "console"],
+            };
+            let event = rigger::eventstore::Event::new(type_, body.into_bytes());
+            seed_on_the_run(root, stamped(event, whose));
+        }
+
+        let scratch = tempfile::tempdir().unwrap();
+        let (out, err, ok, _fake) = run_recording(root, &["run"], scratch.path());
+
+        assert!(
+            ok,
+            "{case}: the run must succeed\nstderr: {err}\nstdout: {out}"
+        );
+        let sweep_lines: Vec<&str> = err
+            .lines()
+            .filter(|line| line.starts_with("rigger run: orphan sweep:"))
+            .collect();
+        let why = common::fixtures::GONE_AND_NOT_DONE;
+        assert_eq!(
+            (
+                git_answer(root, &["rev-parse", "--verify", "-q", "rigger/u/u1"]),
+                sweep_lines,
+            ),
+            (
+                tip,
+                vec![common::fixtures::kept_branch_line("rigger/u/u1", why).as_str()]
+            ),
+            "{case}: (the branch's tip, the sweep's lines)\nstderr: {err}"
+        );
+    }
+}
+
 /// Plant the run-LEVEL shared scratch areas the terminal-state teardown (spec 34 c3) owns under
 /// `scratch`: the SHARED build cache (`cargo-target` + `target` directly under the root - the
 /// driver's `CARGO_TARGET_DIR`, the unbounded multi-GB leak), `agent-scratch` (probe repos +
