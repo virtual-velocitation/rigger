@@ -560,9 +560,10 @@ impl<'a> CurrentRun<'a> {
         if !follows {
             return Review::Over(None);
         }
-        let latest = latest_results_lenient(&self.events);
+        let events: &[Event] = &self.events;
+        let latest = latest_results_lenient(events);
         let mut set_aside = None;
-        for (at, event) in self.events.iter().enumerate() {
+        for (at, event) in events.iter().enumerate() {
             if ends_review(event, piece, attempt_of(spawn)) {
                 return Review::Over(set_aside);
             }
@@ -580,7 +581,7 @@ impl<'a> CurrentRun<'a> {
             let asked_again = |request: &str| respawns(request, &result.id);
             let Some(verdict) = (result.adjudication()).filter(|_| {
                 !(self.next.is_some_and(asked_again)
-                    || (recorded_lenient(&self.events[at..]).keys()).any(|r| asked_again(r)))
+                    || (recorded_lenient(&events[at..]).keys()).any(|r| asked_again(r)))
             }) else {
                 continue;
             };
