@@ -32,10 +32,11 @@ fn label(compared: Compared, withheld: usize) -> GraphLabel {
     })
 }
 
-/// THE ROUTE READS THE GRAPH ALONE, at the reading and with the tests the request names, and says
-/// how many tests that read left out. Where the worktree cannot be compared it says that the code is
-/// withheld, in the words of the read's own label. A graph that was not read, or a word that is no
-/// filter of tests, is refused with its reason and holds no groups.
+/// THE ROUTE READS THE GRAPH ALONE, that of the dash's own project whatever instance the request
+/// names, at the reading and with the tests the request names, and says how many tests that read
+/// left out. Where the worktree cannot be compared it says that the code is withheld, in the words
+/// of the read's own label. A graph that was not read, or a word that is no filter of tests, is
+/// refused with its reason and holds no groups.
 #[test]
 fn the_groups_route_answers_from_the_graph_read_or_says_why_it_cannot() {
     let read = |label: Option<GraphLabel>| {
@@ -78,8 +79,13 @@ fn the_groups_route_answers_from_the_graph_read_or_says_why_it_cannot() {
         Option<GraphLabel>,
         Result<Value, (&'static str, &'static str)>,
     );
-    let cases: [Case; 7] = [
+    let cases: [Case; 8] = [
         ("?lens=files", compared(), Ok(whole(4, Value::Null))),
+        (
+            "?lens=files&instance=another",
+            compared(),
+            Ok(whole(4, Value::Null)),
+        ),
         ("?lens=files&tests=exclude", None, Ok(whole(4, Value::Null))),
         (
             "?lens=files&tests=include",
@@ -169,6 +175,47 @@ fn over_the_groups(drive: &str) -> String {
         {drive}"#
     )
 }
+
+/// The built binary's dash over a git project that holds `files`, its graph built by `rigger graph
+/// build`; the project, the dash, its state directory and the `host:port` it serves at.
+#[cfg(feature = "symbols")]
+fn built_dash(
+    files: &[(&str, &str)],
+) -> (
+    tempfile::TempDir,
+    rigger::dash::ReapedChild,
+    tempfile::TempDir,
+    String,
+) {
+    let project = common::cli::identified_git_project();
+    common::fixtures::write_files(project.path(), files);
+    common::cli::build_head(project.path());
+    let state = tempfile::tempdir().unwrap();
+    let (dash, served) = dash_over(project.path(), state.path());
+    (project, dash, state, served)
+}
+
+/// Code whose tests stand in a file of their own and inside a source file, one of them calling
+/// nothing, and one design document that names one source file.
+#[cfg(feature = "symbols")]
+const PROVED: &[(&str, &str)] = &[
+    (
+        "docs/run-design.md",
+        "# How it runs\n\nThe code is `src/a.rs`, and `src/a.rs::run` starts it.\n",
+    ),
+    (
+        "src/a.rs",
+        "pub struct Kind;\npub fn run() {\n    help();\n    nowhere();\n}\n",
+    ),
+    (
+        "src/b.rs",
+        "pub fn help() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn inline() {\n        super::help();\n    }\n}\n",
+    ),
+    (
+        "tests/t.rs",
+        "fn set_up() {}\n#[test]\nfn checks() {\n    set_up();\n    run();\n}\n#[test]\nfn idle() {}\n",
+    ),
+];
 
 /// WHAT A PERSON READS OF THE GROUPS, for each answer: each group with its name and how many parts it
 /// holds, how many links each two have, what is in no group, how many tests are left out, a list cut
@@ -428,31 +475,21 @@ fn with_no_graph_built_the_knowledge_view_says_so() {
 #[cfg(feature = "symbols")]
 #[test]
 fn the_knowledge_view_draws_the_groups_of_a_real_project() {
-    use common::cli::{build_head, identified_git_project};
-
-    let project = identified_git_project();
-    let root = project.path();
-    common::fixtures::write_files(
-        root,
-        &[
-            (
-                "docs/run-design.md",
-                "# How it runs\n\nThe code is `src/a.rs`.\n",
-            ),
-            (
-                "src/a.rs",
-                "pub struct Kind;\npub fn run() {\n    help();\n    nowhere();\n}\n",
-            ),
-            ("src/b.rs", "pub fn help() {}\n"),
-            (
-                "tests/t.rs",
-                "#[test]\nfn checks() {\n    help();\n}\n#[test]\nfn idle() {}\n",
-            ),
-        ],
-    );
-    build_head(root);
-    let state = tempfile::tempdir().unwrap();
-    let (_dash, served) = dash_over(root, state.path());
+    let (_project, _dash, _state, served) = built_dash(&[
+        (
+            "docs/run-design.md",
+            "# How it runs\n\nThe code is `src/a.rs`.\n",
+        ),
+        (
+            "src/a.rs",
+            "pub struct Kind;\npub fn run() {\n    help();\n    nowhere();\n}\n",
+        ),
+        ("src/b.rs", "pub fn help() {}\n"),
+        (
+            "tests/t.rs",
+            "#[test]\nfn checks() {\n    help();\n}\n#[test]\nfn idle() {}\n",
+        ),
+    ]);
 
     let at = |query: &str| json_at(&served, &format!("{GROUPS}?{query}"));
     let row = |key: &str, parts: usize, tests: usize| json!({"key": key, "name": key, "parts": parts, "tests": tests});
@@ -532,4 +569,85 @@ fn the_knowledge_view_draws_the_groups_of_a_real_project() {
     ));
     let claim = "the Knowledge view draws a real project's groups";
     drive_page("#/map", "UTC", true, &drive, claim);
+}
+
+/// GIVEN a project whose tests call its code, from a file of their own and from inside a source
+/// file, one of them calling nothing, WHEN its owner has the built dash read it each way, with the
+/// tests left out and shown, and opens every group, THEN each group opens on as many parts and tests
+/// as it says it holds; showing the tests changes no group's count of parts; the tests then shown,
+/// those in no group among them, are as many as were left out; and by code and by concept each group
+/// has the tests `/api/graph` counts for it.
+#[cfg(feature = "symbols")]
+#[test]
+fn every_group_of_a_real_project_opens_on_what_it_says_it_holds() {
+    let (_project, _dash, _state, served) = built_dash(PROVED);
+    // (the reading, its groups' names with their parts and tests and what is in no group, with the
+    // tests left out, then with them shown)
+    type Held = (&'static [(&'static str, u64, u64)], [u64; 2]);
+    let cases: [(&str, Held, Held); 3] = [
+        (
+            "files",
+            (&[("src/a.rs", 2, 0), ("src/b.rs", 1, 0)], [0, 0]),
+            (
+                &[("src/b.rs", 1, 2), ("tests/t.rs", 0, 3), ("src/a.rs", 2, 0)],
+                [0, 0],
+            ),
+        ),
+        (
+            "code",
+            (&[("run", 2, 0), ("src/a.rs", 1, 0)], [0, 0]),
+            (&[("run", 2, 2), ("src/a.rs", 1, 0)], [0, 3]),
+        ),
+        (
+            "concepts",
+            (&[("How it runs", 3, 0)], [2, 0]),
+            (&[("How it runs", 3, 1)], [2, 4]),
+        ),
+    ];
+    for (lens, left_out, shown) in cases {
+        let graph = json_at(&served, &format!("/api/graph?lens={lens}"));
+        for (tests, (groups, [parts_outside, tests_outside]), hidden) in
+            [("exclude", left_out, 5), ("include", shown, 0)]
+        {
+            let asked = format!("{GROUPS}?lens={lens}&tests={tests}");
+            let all = json_at(&served, &asked);
+            let rows = all["groups"]["rows"].as_array().unwrap();
+            let held: Vec<(&str, u64, u64)> = (rows.iter())
+                .map(|g| {
+                    let count = |of: &str| g[of].as_u64().unwrap();
+                    (g["name"].as_str().unwrap(), count("parts"), count("tests"))
+                })
+                .collect();
+            assert_eq!(held, groups, "{asked}");
+            assert_eq!(
+                [&all["no_group"], &all["tests_hidden"]],
+                [
+                    &json!({"parts": parts_outside, "tests": tests_outside}),
+                    &json!(hidden)
+                ],
+                "{asked}"
+            );
+            for group in rows {
+                let key = group["key"].as_str().unwrap().replace('/', "%2F");
+                let opened = json_at(&served, &format!("{asked}&group={key}"));
+                for list in ["parts", "tests"] {
+                    assert_eq!(
+                        [
+                            &opened[list]["total"],
+                            &json!(opened[list]["rows"].as_array().unwrap().len())
+                        ],
+                        [&group[list]; 2],
+                        "{asked}: the {list} of {key}"
+                    );
+                }
+                if lens != "files" && tests == "include" {
+                    let cluster = (graph["clusters"].as_array().unwrap().iter())
+                        .find(|c| c["key"] == group["key"])
+                        .unwrap();
+                    let counted = cluster["tests"].as_u64().unwrap_or(0);
+                    assert_eq!(group["tests"], json!(counted), "{asked}: {key}");
+                }
+            }
+        }
+    }
 }
