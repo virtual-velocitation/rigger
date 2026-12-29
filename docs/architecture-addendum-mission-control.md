@@ -331,6 +331,11 @@ renders before the stream connects; the stream then carries deltas only. A dropp
 reconnects with `since=` the last position received and is shown on the health strip (`dash`
 turns amber while disconnected); the page never fabricates events while offline.
 
+What needs a person is drawn beside every view, above it in a narrow window, from the fold at the
+head that the core answers each snapshot and each new event with, so it says what stands now
+whatever position is shown. While the stream is down it also says since when the page has not been
+updated, and when the run cannot be read or folded it says why, never that nothing needs anyone.
+
 ### 6. The views
 
 Every view renders every element the mock shows from recorded data. A view's *empty state*
