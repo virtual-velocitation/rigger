@@ -726,6 +726,11 @@ fn cmd_hook_tell() -> Res {
 /// ([`rigger::run_store::tell`]). Nothing for a call a helper of the agent makes (`agent_id`), whose
 /// words would reach the helper alone, outside a spawn, in a run started from no spec, and for a
 /// spawn with no session at work ([`rigger::progress_store::at_work`]).
+///
+/// It folds the entry it appends into no graph: a fold waits on another writer of the graph for longer
+/// than the host waits for this hook, and once the entry is on the log no later call has the words. In
+/// a project set up, the next record of the run a writer folds takes the entry with it
+/// ([`Projector::catch_up`](rigger::contextgraph::sqlite::Projector::catch_up)).
 fn what_is_due() -> Result<Vec<Due>, Box<dyn std::error::Error>> {
     let mut input = String::new();
     std::io::Read::read_to_string(&mut std::io::stdin(), &mut input)?;
@@ -751,12 +756,8 @@ fn what_is_due() -> Result<Vec<Due>, Box<dyn std::error::Error>> {
         let Some(at) = rigger::progress_store::at_work(&prog_store, &run_id, &spawn)? else {
             return Ok(Vec::new());
         };
-        let folding =
-            rigger::ingest::FoldingStore::new(store, Some(|| loc.graph(&selection)), &stderr_line);
         let root = PathBuf::from(loc.repo_root());
-        Ok(rigger::run_store::tell(
-            &folding, &spawn, &at, &spec, &root,
-        )?)
+        Ok(rigger::run_store::tell(store, &spawn, &at, &spec, &root)?)
     })
 }
 

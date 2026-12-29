@@ -159,7 +159,8 @@ runs each once.
   a question about it, and a decision that governs it. Where a session began is the run log's
   revision its launch was told the questions up to, which the launch's open `SpawnLaunched`
   records. What was told is itself a `DecisionMade` of the spawn, `told-<session>-<position>`,
-  naming the session and each record, appended before the words are handed over. The words are
+  naming the session and each record, appended before the words are handed over; the hook waits on
+  no graph, which takes the entry in with the next record of the run that is folded. The words are
   added beside the call (`additionalContext`); past the 10,000 characters the host shows whole,
   the hook refuses that one call with the words as its reason, which the host shows whole at any
   length, and the session makes the call again. A call with nothing to tell, a subagent's call and

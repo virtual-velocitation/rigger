@@ -306,8 +306,8 @@ pub const STOP_HOOK_TIMEOUT_SECS: u32 = 60;
 
 /// The seconds Claude Code gives a spawn's telling hook (`rigger hook tell`) before it cancels the hook
 /// and lets the call go. A call nothing is due on is answered at once, and one something is due on
-/// reads the run and appends to its log, so the bound is far past either; without it a store held
-/// by another writer could hold every tool call for Claude Code's ten-minute default.
+/// reads the run and appends to its log, waiting on no graph, so the bound is far past either; without
+/// it a log other writers hold could hold every tool call for Claude Code's ten-minute default.
 pub const TELL_HOOK_TIMEOUT_SECS: u32 = 60;
 
 /// How long a text a `PreToolUse` hook may add beside a call's result (`additionalContext`) and have
