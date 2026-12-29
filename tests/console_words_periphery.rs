@@ -79,7 +79,7 @@ fn namesakes(name: &str, n: usize) -> String {
 }
 
 /// A built project holding [`QUALIFIED`], two functions `parse_*`, a word eight parts share, one
-/// ten share, and a test no part shares its name with.
+/// ten share, a test no part shares its name with, and a design document.
 fn a_built_project() -> tempfile::TempDir {
     let project = temp_project();
     let root = project.path();
@@ -94,6 +94,10 @@ fn a_built_project() -> tempfile::TempDir {
             ("src/eight.rs", &namesakes("octet", 8)),
             ("src/ten.rs", &namesakes("decade", 10)),
             ("tests/only.rs", "#[test]\nfn quux_holds() {}\n"),
+            (
+                "docs/design/intent.md",
+                "# Intent\n\nIt reads its options.\n",
+            ),
         ],
     );
     build_head(root);
@@ -101,7 +105,7 @@ fn a_built_project() -> tempfile::TempDir {
 }
 
 /// THE PARTS ARE THE COMMAND'S: for words that fit exactly, in another case, by their start, by a
-/// misspelling, by a path and by a file, for one eight parts share and one ten do, for words that
+/// misspelling, by a path, by a file and by a document, for one eight parts share and one ten do, for words that
 /// fit nothing with and without a near name, and for one that only a test fits, the dash answers
 /// each word's parts in the command's order, each with its kind and where it is defined, how many
 /// fit in all, the nearest names, and how many tests fit. A word typed twice is answered once.
@@ -125,6 +129,7 @@ fn the_built_dash_answers_the_parts_the_command_names_under_each_word() {
         ("parse_zzzz", 0, 0),
         ("zzzz", 0, 0),
         ("quux_holds", 0, 0),
+        ("docs/design/intent.md", 1, 1),
     ];
     let words = cases.map(|(word, ..)| word);
     let typed = format!("%20{}%20%20parse%20", words.join("%20").replace(':', "%3A"));

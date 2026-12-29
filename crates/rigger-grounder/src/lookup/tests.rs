@@ -20,7 +20,8 @@ use crate::contextgraph::{
 };
 #[cfg(feature = "symbols")]
 use crate::contextgraph::{
-    KIND_CODE_ENTITY, KIND_COMMUNITY, KIND_DESIGN_DOC, KIND_FILE, REFERRER_LABELS,
+    KIND_ARCH_DECISION, KIND_CODE_ENTITY, KIND_COMMUNITY, KIND_CONCEPT, KIND_DESIGN_DOC, KIND_FILE,
+    REFERRER_LABELS,
 };
 use crate::text_scan_fixtures::{skip_line, utf16le_with_bom};
 use rigger_domain::code_view::{Compared, Tests, TreeSource};
@@ -1973,8 +1974,8 @@ fn a_term_reaching_more_entities_than_are_read_says_how_many_were_not() {
 // --- the parts of a list of words ----------------------------------------------------------
 
 /// Each part [`parts`] names carries its id, its name within its file, its kind and where it is
-/// defined: the file and line the graph records, the file alone where it records no line, a file at
-/// itself, and none where it records no file.
+/// defined: the file and line the graph records, the file alone where it records no line, a file and
+/// a whole document at themselves, and none for a kind that names no file.
 #[cfg(feature = "symbols")]
 #[test]
 fn a_part_says_its_name_its_kind_and_where_it_is_defined() {
@@ -1999,9 +2000,27 @@ fn a_part_says_its_name_its_kind_and_where_it_is_defined() {
             Some("docs/d.md"),
         ),
         (
+            bare("docs/d.md", KIND_DESIGN_DOC),
+            "docs/d.md",
+            KIND_DESIGN_DOC,
+            Some("docs/d.md"),
+        ),
+        (
+            bare("docs/adr/1.md", KIND_ARCH_DECISION),
+            "docs/adr/1.md",
+            KIND_ARCH_DECISION,
+            Some("docs/adr/1.md"),
+        ),
+        (
             bare("community/1/0", KIND_COMMUNITY),
             "community/1/0",
             KIND_COMMUNITY,
+            None,
+        ),
+        (
+            bare("concept/1/0", KIND_CONCEPT),
+            "concept/1/0",
+            KIND_CONCEPT,
             None,
         ),
     ];
