@@ -3,8 +3,6 @@
 //! moved to keeps each record's position, so [`RunPlace::read`] reads both files the same way.
 #![cfg(any(feature = "store", not(feature = "core")))]
 
-use std::ops::Range;
-
 use crate::eventstore::{Error, Event, EventStore, Filter, Position, TypeSelection};
 use crate::retention::PERCEPTION_TYPES;
 
@@ -18,7 +16,8 @@ const PAGE: usize = 1024;
 /// any run, as far as the log went when the run was looked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunPlace {
-    spans: Vec<Range<Position>>,
+    /// Each start of the run, with the position its records after that start end before.
+    spans: Vec<(Event, Position)>,
     /// Whether no run started after it.
     pub latest: bool,
 }
@@ -56,28 +55,31 @@ pub fn find_run(store: &dyn EventStore, stream: &str, id: &str) -> Result<Option
             == Some(id);
         if latest {
             let next = starts.get(at + 1).map_or(end, |next| next.position);
-            spans.push(start.position..next);
+            spans.push((start.clone(), next));
         }
     }
     Ok(carried.then_some(RunPlace { spans, latest }))
 }
 
 impl RunPlace {
-    /// The run's records on `stream` of `store`, the log it was found in or the archive beside it,
-    /// a page at a time and no page past the one that reaches its end.
+    /// The run's starts, each with the records after it on `stream` of `store`, the log it was found
+    /// in or the archive beside it, a page at a time and no page past the one that reaches its end.
+    /// Every page is read from the position of a record already in hand, since a store may refuse a
+    /// position that no record holds.
     pub fn read(&self, store: &dyn EventStore, stream: &str) -> Result<Vec<Event>, Error> {
         let filter = Filter {
             stream_prefix: Some(stream.to_string()),
         };
         let mut events = Vec::new();
-        for span in &self.spans {
-            let mut past = span.start.saturating_sub(1);
-            while past + 1 < span.end {
+        for (start, end) in &self.spans {
+            events.push(start.clone());
+            let mut past = start.position;
+            while past + 1 < *end {
                 let page = store.read_all_page(past, &filter, PAGE)?;
                 let Some(last) = page.last() else { break };
                 past = last.position;
                 events.extend(page.into_iter().filter(|e| {
-                    span.contains(&e.position)
+                    e.position < *end
                         && e.stream == stream
                         && !PERCEPTION_TYPES.contains(&e.type_.as_str())
                 }));
