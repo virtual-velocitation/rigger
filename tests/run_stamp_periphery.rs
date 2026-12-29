@@ -252,8 +252,8 @@ fn an_agents_records_name_the_run_it_was_launched_for_and_not_the_newest() {
     assert_eq!(
         left,
         [
-            ("SpawnProgress", of_a),
-            ("SpawnProgress", of_a),
+            ("AgentProgress", of_a),
+            ("AgentProgress", of_a),
             ("StopFailure", of_a)
         ],
         "the tool's progress, the command's and the hook's"
