@@ -1,22 +1,27 @@
 //! Periphery tests for spec 212: the console's Briefing tab lists the project's runs. The built
 //! binary's dash is asked for the list over a real project, before and after `rigger reset --runs`
-//! moved the earlier runs' plans to the episode archive, and with that archive gone or
-//! unreadable; the route is proven to be asked for by itself; and the served page's own script is
-//! run under node, over a stand-in browser built from the served markup, for what a person reads
-//! in the tab and when the page asks again.
+//! moved the earlier runs' plans to the episode archive, with that archive gone or unreadable, and
+//! while runs are recorded beside another project's; the route is proven to be asked for by
+//! itself; and the served page's own script is run under node, over a stand-in browser built from
+//! the served markup, for what a person reads in the tab and when the page asks again.
 
 use crate::common;
 use crate::vm_harness::vm_harness;
 
 use common::cli::temp_project;
-use common::cli::{read_run_events, rigger_command, rigger_file, run_rigger_envs, seed_run_events};
+use common::cli::{
+    append_run_events, read_run_events, rigger_command, rigger_file, run_rigger_envs,
+    seed_run_events, start_run,
+};
 use common::fixtures::{at, ev, ev_at, unreadable_archive, NOT_A_DATABASE, NOT_A_DATABASE_BYTES};
 use common::served::{
     body_of, fetch_served, get_raw, get_raw_reading_runs, header_value, http_probe,
     node_harness_claims_on, served_console_body, split_response, started_dash, EPHEMERAL_DASH,
 };
 use rigger::contextgraph::Graph;
-use rigger::dash::RunsView;
+use rigger::dash::{ReapedChild, RunsView};
+use rigger::eventstore::namespace::Namespaced;
+use rigger::eventstore::sqlite::Store;
 use rigger::eventstore::Event;
 use rigger::retention::EPISODE_ARCHIVE;
 use rigger::run::list::{Archive, RUN_LIST_TYPES};
@@ -56,13 +61,23 @@ const SEED: [(&str, &str); 20] = [
     ("UnitStarted", r#"{"id":"plan"}"#),
 ];
 
-/// The list the built binary's dash serves of `root`.
-fn served_runs(root: &Path, state: &Path) -> Value {
+/// The built binary's dash over `root`, with the `host:port` it serves at.
+fn dash_over(root: &Path, state: &Path) -> (ReapedChild, String) {
     let mut dash = rigger_command(root, &EPHEMERAL_DASH, &[], state);
     dash.env_remove("RIGGER_NO_DASH");
-    let (_dash, served) = started_dash(dash);
-    let answer = http_probe(&served, RUNS).expect("the dash answers");
+    started_dash(dash)
+}
+
+/// The list the dash at `served` answers the request `target` with.
+fn runs_at(served: &str, target: &str) -> Value {
+    let answer = http_probe(served, target).expect("the dash answers");
     serde_json::from_str(body_of(&answer)).unwrap_or_else(|e| panic!("{e}: {answer}"))
+}
+
+/// The list the built binary's dash serves of `root`.
+fn served_runs(root: &Path, state: &Path) -> Value {
+    let (_dash, served) = dash_over(root, state);
+    runs_at(&served, RUNS)
 }
 
 /// GIVEN a project of four runs, WHEN its dash is asked for the list before `rigger reset --runs`,
@@ -138,6 +153,56 @@ fn the_built_dash_lists_the_runs_with_the_plans_the_archive_holds() {
         list(state_of, without("plan-unreadable")),
         "unreadable"
     );
+}
+
+/// GIVEN a log that holds another project's runs around this one's, WHEN one running dash is asked
+/// for the list as a piece lands, is taken back and a later run starts, THEN each answer is what
+/// the log holds by then of the dash's own project alone, whatever instance the request names.
+#[test]
+fn a_running_dash_lists_its_own_projects_runs_as_they_happen() {
+    let project = temp_project();
+    let root = project.path();
+    let state = tempfile::tempdir().unwrap();
+    let another = |run: &str| {
+        let backend = Store::open(rigger_file(root, "events.db").to_str().unwrap()).unwrap();
+        let started = json!({"run": run, "spec": "specs/another.md"}).to_string();
+        let events = [
+            (TYPE_RUN_STARTED, started.as_str()),
+            ("DagRecorded", r#"{"units":["u1","u2","u3"]}"#),
+            ("UnitIntegrated", r#"{"id":"u1"}"#),
+        ];
+        append_run_events(&Namespaced::new(&backend, "another"), &events);
+    };
+    start_run(root, "r1", "specs/1-a.md");
+    seed_run_events(root, &[("DagRecorded", r#"{"units":["u1","u2"]}"#)]);
+    another("x1");
+
+    let (_dash, served) = dash_over(root, state.path());
+    let listed = |target: &str| -> Vec<(Value, Value)> {
+        let answer = runs_at(&served, target);
+        let rows = answer["runs"].as_array().unwrap().iter();
+        rows.map(|run| (run["set_out"]["spec"].clone(), run["count"].clone()))
+            .collect()
+    };
+    let row = |spec: &str, landed: u64, planned: u64| {
+        let count = json!({"kind": "counted", "landed": landed, "planned": planned});
+        (json!(spec), count)
+    };
+    assert_eq!(listed(RUNS), [row("specs/1-a.md", 0, 2)], "as it opens");
+
+    // (what is recorded, the landed count of the first run once it is)
+    for (type_, landed) in [("UnitIntegrated", 1), ("UnitFailed", 0)] {
+        seed_run_events(root, &[(type_, r#"{"id":"u1"}"#)]);
+        assert_eq!(listed(RUNS), [row("specs/1-a.md", landed, 2)], "{type_}");
+    }
+
+    start_run(root, "r2", "specs/2-b.md");
+    seed_run_events(root, &[("DagRecorded", r#"{"units":["u1"]}"#)]);
+    another("x2");
+    let both = [row("specs/2-b.md", 0, 1), row("specs/1-a.md", 0, 2)];
+    for target in [RUNS.to_string(), format!("{RUNS}?instance=another")] {
+        assert_eq!(listed(&target), both, "{target}");
+    }
 }
 
 /// THE LIST IS ASKED FOR BY ITSELF: its route answers from the runs provider with every other
