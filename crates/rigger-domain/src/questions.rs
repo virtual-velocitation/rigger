@@ -1237,7 +1237,7 @@ pub fn met_by_answer(
         let told = match (met.state, claim.state) {
             (ClaimState::HoldsNone(Unheld::OtherRun), _) if first => {
                 let slots = [("claim", &*claim.id), ("piece", piece)];
-                vec![match anothers(&read, &claim) {
+                vec![match anothers(&read[..until], &claim) {
                     Some((run, clone)) => {
                         let whose = [("run", run), ("clone", clone)];
                         fill(ANSWER_OTHER_CLONE, &[slots, whose].concat())
@@ -1283,7 +1283,7 @@ pub fn met_by_answer(
 }
 
 /// The run and the clone's path the record of `claim` in `read` names, where that clone is not the one
-/// of `read`'s current run. `None` for one that names no run or no clone.
+/// the last of `read`, the answer, was given in. `None` for one that names no run or no clone.
 fn anothers<'a>(read: &'a [Event], claim: &Claim) -> Option<(&'a str, &'a str)> {
     let makes_it = |event: &&Event| {
         let payload = (event.recorded_at == claim.at).then(|| payload(event));
@@ -1292,7 +1292,7 @@ fn anothers<'a>(read: &'a [Event], claim: &Claim) -> Option<(&'a str, &'a str)> 
     };
     let record = read.iter().find(makes_it)?;
     let clone = clone_of(record)?;
-    let ours = current_run_start(read).and_then(clone_of) == Some(clone);
+    let ours = read.last().and_then(clone_of) == Some(clone);
     let run = record.meta.get(META_RUN_ID).filter(|_| !ours)?;
     Some((run, clone.0))
 }
