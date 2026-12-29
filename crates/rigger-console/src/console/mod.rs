@@ -210,8 +210,8 @@ pub struct ConsoleState {
 /// dock's holds and the statusline fold its current run ([`run::current_run`]), and
 /// what a piece waiting for its questions waits on, or went on with
 /// ([`questions::waiting`]), folds the whole of it, since a question may have been asked before the run started
-/// (`rigger status` passes `read_run_with_questions`'s read; the page, its run's feed read after
-/// the records of questions from before the run). The run is projected and what waits is folded
+/// (`rigger status` passes `read_run_with_questions`'s read; the page, its run's feed and the records
+/// of questions of other runs, each in its place on the log). The run is projected and what waits is folded
 /// once each, for the blockers ([`blocker::from_state`]) and the dock alike.
 pub fn fold(
     read: &[Event],

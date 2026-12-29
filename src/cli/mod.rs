@@ -2515,7 +2515,7 @@ fn read_project_stream(
     stream: &str,
     sel: &StoreSelection,
 ) -> Result<Option<Vec<Event>>, Box<dyn std::error::Error>> {
-    with_project_store(path, project, sel, |store| {
+    with_project_store(path, project, sel, None, |store| {
         store.read_stream(stream, 0, Direction::Forward)
     })
 }
@@ -2587,18 +2587,21 @@ fn joined_with_archive(
 
 /// `read` over `project`'s namespaced view of the store `sel` resolves at `path` - `None` when
 /// that store is an embedded sqlite file that does not exist yet, checked BEFORE [`Store::open`],
-/// which would otherwise create the file and mask a never-run project as an empty one.
+/// which would otherwise create the file and mask a never-run project as an empty one. A read of the
+/// current run is of the run of the clone `whose` names (spec 215, [`EventStore::whose`]); a read of
+/// a whole stream names nobody.
 fn with_project_store<T>(
     path: &str,
     project: &str,
     sel: &StoreSelection,
+    whose: Option<Stamp>,
     read: impl FnOnce(&dyn EventStore) -> Result<T, rigger::eventstore::Error>,
 ) -> Result<Option<T>, Box<dyn std::error::Error>> {
     if sel.log_absent(path) {
         return Ok(None);
     }
     let backend = resolve_store(sel, path)?;
-    let store = Namespaced::new(backend.as_ref(), project);
+    let store = Namespaced::new(backend.as_ref(), project).stamped(whose);
     Ok(Some(read(&store)?))
 }
 

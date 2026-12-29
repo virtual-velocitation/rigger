@@ -867,9 +867,10 @@ pub type OpenQuestions = Box<dyn FnOnce() -> Option<Vec<questions::Asked>>>;
 
 /// What the log of questions, read beside the run's own events, says of the run: the questions
 /// open about its spec ([`OpenQuestions`]) and each piece waiting for a question that holds it,
-/// or going on with its answer ([`questions::waiting`], spec 202). Both read every run's questions, one asked before the
-/// run started included, which the run's own events do not hold; `asked_before` holds those records
-/// ([`questions::before_the_run`]), which the console page's own fold reads before the run's.
+/// or going on with its answer ([`questions::waiting`], spec 202). Both read every run's questions, one
+/// asked before the run started and one another live run's record is to included, which the run's own
+/// events do not hold; `asked_before` holds those records ([`questions::before_the_run`]), which the
+/// console page's own fold reads with the run's, each in its place on the log.
 pub struct Questions {
     pub open: OpenQuestions,
     pub waiting: BTreeMap<String, questions::Waiting>,
@@ -1343,8 +1344,8 @@ pub struct ConsoleSnapshotView {
     pub spec: String,
     pub base: String,
     pub events: Vec<serde_json::Value>,
-    /// The records of questions from before the run ([`Questions::asked_before`]) in the shape of
-    /// `events`, which the page hands `fold_reset` to read before them (spec 202).
+    /// The records of questions of other runs ([`Questions::asked_before`]) in the shape of `events`,
+    /// which the page hands `fold_reset` to read with them (spec 202).
     pub asked_before: Vec<serde_json::Value>,
     pub progress: Vec<ConsoleProgressView>,
     pub liveness: HashMap<String, u64>,
@@ -2881,8 +2882,9 @@ fn is_console_event(e: &Event) -> bool {
 /// fields are `d-u94c2-wire-event-shape`; `recorded_at` is `d-u94c3-wire-event-recorded-at`'s
 /// additive fourth - the wall-clock second `console::scrub_track`'s hour ticks need, since a
 /// core-built `Event` has no clock of its own and reads its time off exactly this wire field),
-/// and, on a record a spawn stamped, `spawn`, its [`spawn::META_SPAWN`] stamp, which tells the
-/// page's fold the piece a claim holds (spec 202).
+/// and, each on a record that says it, `spawn`, its [`spawn::META_SPAWN`] stamp, which tells the page's
+/// fold the piece a claim holds (spec 202), and `run`, `clone` and `host`, whose the record is, which
+/// tell it another run's claim from this run's (spec 215).
 /// `data` is the event's own JSON body embedded whole (parsed once here, never re-derived into
 /// a truncated summary like [`event_view`]'s `EventView`) so the served page hands this value
 /// straight to `fold_reset`/`fold_push` with zero reshaping. A malformed body (never produced
@@ -2897,8 +2899,15 @@ fn console_event_wire(e: &Event) -> serde_json::Value {
         "position": e.position,
         "recorded_at": unix_seconds(e.recorded_at),
     });
-    if let Some(spawn) = e.meta.get(spawn::META_SPAWN) {
-        wire["spawn"] = serde_json::json!(spawn);
+    for (key, stamp) in [
+        ("spawn", spawn::META_SPAWN),
+        ("run", run::META_RUN_ID),
+        ("clone", run::stamp::META_CLONE),
+        ("host", run::stamp::META_HOST),
+    ] {
+        if let Some(said) = e.meta.get(stamp) {
+            wire[key] = serde_json::json!(said);
+        }
     }
     wire
 }
@@ -3008,7 +3017,7 @@ pub fn events_json(events: &[Event], since: Position) -> String {
 /// route); `base` is the serving command's env/default fallback, exactly like
 /// [`build_state`]'s own `effective_base` - the run's PERSISTED base
 /// ([`run::current_run_base`]) wins when this run recorded one. `asked_before` is
-/// [`Questions::asked_before`], the records of questions from before the run.
+/// [`Questions::asked_before`], the records of questions of other runs.
 pub fn console_snapshot_json(
     events: &[Event],
     asked_before: &[Event],
@@ -4243,7 +4252,8 @@ fn write_retained_window_gone(stream: &mut TcpStream, since: Position, floor: Po
 /// Carries `text/event-stream` frames, re-consulting the SAME per-request `provider` every
 /// other route already reads on a short poll (never a store subscription - a second, parallel
 /// read mechanism the rest of the dash does not have): `event` (one [`CONSOLE_EVENT_TYPES`]
-/// event past `since`, in position order), `progress` (one progress line past
+/// event past `since`, in position order, of the run or of the questions of other runs,
+/// [`Questions::asked_before`], so an answer given in another clone reaches the page as it lands), `progress` (one progress line past
 /// `progress_since`, in position order - the snapshot's own `progress_head`, the client's
 /// cursor into the SAME separate progress store, mirroring `since`/`head` exactly:
 /// `adj-u94c2-verdict-reject-progress-floor-race`. The floor is fixed HERE, at connect time,
@@ -4328,9 +4338,8 @@ fn serve_console_stream<F>(
     let mut last_heartbeat = Instant::now();
 
     loop {
-        if let Ok((events, progress_events, liveness_ages, ..)) = provider(instance) {
-            let mut new_events: Vec<&Event> = events
-                .iter()
+        if let Ok((events, progress_events, liveness_ages, questions, _)) = provider(instance) {
+            let mut new_events: Vec<&Event> = (events.iter().chain(&questions.asked_before))
                 .filter(|e| is_console_event(e) && e.position > last_event)
                 .collect();
             new_events.sort_by_key(|e| e.position);

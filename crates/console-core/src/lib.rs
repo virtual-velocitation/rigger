@@ -21,13 +21,14 @@
 //! pointer's low 32 bits alongside the reply length - see [`pack`]'s own doc for why only the
 //! LENGTH half of that packing is treated as meaningful on a native host.
 
-use std::borrow::Cow;
 use std::cell::RefCell;
 
 use rigger_console::console;
 use rigger_domain::contextgraph::query::{graph_load, graph_query};
 use rigger_domain::contextgraph::Graph;
 use rigger_domain::eventstore::Event;
+use rigger_domain::run::stamp::{META_CLONE, META_HOST};
+use rigger_domain::run::META_RUN_ID;
 use rigger_domain::spawn::META_SPAWN;
 
 /// One page's whole console session: the accumulated event log (owned so `fold_push` can
@@ -58,8 +59,8 @@ use rigger_domain::spawn::META_SPAWN;
 /// push.
 struct ConsoleSession {
     events: Vec<Event>,
-    /// The records of questions from before the run the last `fold_reset` was given (spec 202):
-    /// every fold reads them before `events` ([`ConsoleSession::fold`]), and nothing else does.
+    /// The records of questions of other runs the last `fold_reset` was given (spec 202): every fold
+    /// reads them with `events` ([`ConsoleSession::fold`]), and nothing else does.
     asked_before: Vec<Event>,
     max_retries: u32,
     current: console::ConsoleState,
@@ -88,24 +89,34 @@ impl ConsoleSession {
         }
     }
 
-    /// [`fold_after`] the session's `asked_before`, at its `max_retries`.
-    fn fold(&self, events: &[Event]) -> Result<console::ConsoleState, serde_json::Error> {
-        fold_after(&self.asked_before, events, self.max_retries)
+    /// [`fold_beside`] the session's `asked_before` of `events`, those of the session up to the position
+    /// `until`, at its `max_retries`.
+    fn fold(
+        &self,
+        events: &[Event],
+        until: Option<u64>,
+    ) -> Result<console::ConsoleState, serde_json::Error> {
+        let asked_before = events_up_to(&self.asked_before, until);
+        fold_beside(&asked_before, events, self.max_retries)
     }
 }
 
-/// `console::fold` of `events` read after `asked_before`, the records of questions from before the
-/// run, so a piece a claim of the run holds for a question asked before it reads as waiting (spec
-/// 202).
-fn fold_after(
+/// `console::fold` of `events` and `asked_before`, the records of questions of other runs, each once
+/// and in its place on the log, so a piece a claim of the run holds for a question asked before it
+/// reads as waiting (spec 202), and an answer another run recorded since counts from there on (spec
+/// 215).
+fn fold_beside(
     asked_before: &[Event],
     events: &[Event],
     max_retries: u32,
 ) -> Result<console::ConsoleState, serde_json::Error> {
-    let read: Cow<[Event]> = match asked_before.is_empty() {
-        true => Cow::Borrowed(events),
-        false => Cow::Owned([asked_before, events].concat()),
-    };
+    if asked_before.is_empty() {
+        return console::fold(events, max_retries);
+    }
+    // Stable, so records a caller gave no position keep the order they came in.
+    let mut read = [asked_before, events].concat();
+    read.sort_by_key(|event| event.position);
+    read.dedup_by(|event, last| event.position == last.position && event.position != 0);
     console::fold(&read, max_retries)
 }
 
@@ -115,9 +126,10 @@ thread_local! {
 
 /// The wire shape for one event a page sends into `fold_reset`/`fold_push`: `type_`, `data`
 /// and `position`, which `console::fold` (`ledger::project` / `blocker::from_state`) reads,
-/// `recorded_at` for `console::scrub_track`'s ticks, and `spawn`, the spawn a record was stamped
-/// by, which `questions::waiting` reads to tell which piece a claim holds (spec 202) - never the
-/// other store-stamped fields (`id`/`stream`/the rest of `meta`/`valid_from`/`revision`) a
+/// `recorded_at` for `console::scrub_track`'s ticks, `spawn`, the spawn a record was stamped by,
+/// which `questions::waiting` reads to tell which piece a claim holds (spec 202), and `run`, `clone`
+/// and `host`, whose the record is, which tell another run's claim from this run's (spec 215) - never
+/// the other store-stamped fields (`id`/`stream`/the rest of `meta`/`valid_from`/`revision`) a
 /// `core`-lane caller has no business minting.
 /// `ledger::project` also reads `valid_from` and `revision` for a hold, which stay at the mint
 /// stub here, so a page-built hold's `since` and `revision` are stubs no page surface reads.
@@ -147,6 +159,13 @@ struct WireEvent {
     // of the spawn that made it.
     #[serde(default)]
     spawn: Option<String>,
+    // Whose the record is, each absent on a record that does not say.
+    #[serde(default)]
+    run: Option<String>,
+    #[serde(default)]
+    clone: Option<String>,
+    #[serde(default)]
+    host: Option<String>,
 }
 
 impl WireEvent {
@@ -161,10 +180,17 @@ impl WireEvent {
             e.recorded_at =
                 std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs);
         }
-        match self.spawn {
-            Some(spawn) => e.with_meta(META_SPAWN, spawn),
-            None => e,
+        for (key, said) in [
+            (META_SPAWN, self.spawn),
+            (META_RUN_ID, self.run),
+            (META_CLONE, self.clone),
+            (META_HOST, self.host),
+        ] {
+            if let Some(said) = said {
+                e = e.with_meta(key, said);
+            }
         }
+        e
     }
 }
 
@@ -194,7 +220,7 @@ fn fold_state_reply(state: &console::ConsoleState) -> serde_json::Value {
 #[derive(serde::Deserialize)]
 struct FoldResetInput {
     events: Vec<WireEvent>,
-    // The snapshot's records of questions from before the run (spec 202); absent from a page that
+    // The snapshot's records of questions of other runs (spec 202); absent from a page that
     // sends none, which then folds `events` alone.
     #[serde(default)]
     asked_before: Vec<WireEvent>,
@@ -216,7 +242,7 @@ fn op_fold_reset(session: &mut ConsoleSession, input: &[u8]) -> Vec<u8> {
         .map(WireEvent::into_event)
         .collect();
     let max_retries = parsed.max_retries.unwrap_or(session.max_retries);
-    match fold_after(&asked_before, &events, max_retries) {
+    match fold_beside(&asked_before, &events, max_retries) {
         Ok(state) => {
             session.events = events;
             session.asked_before = asked_before;
@@ -247,7 +273,7 @@ fn op_fold_push(session: &mut ConsoleSession, input: &[u8]) -> Vec<u8> {
     }
     let mut events = session.events.clone();
     events.push(ev.into_event());
-    match session.fold(&events) {
+    match session.fold(&events, None) {
         Ok(state) => {
             session.events = events;
             session.current = state;
@@ -262,13 +288,14 @@ struct FoldAtInput {
     position: u64,
 }
 
-/// Every event in `events` at or before `position` - the ONE truncation [`op_fold_at`] and
-/// [`op_palette_commands`] both apply, so a scrub position means the identical prefix
-/// wherever it is read from.
-fn events_up_to(events: &[Event], position: u64) -> Vec<Event> {
+/// Every event in `events` at or before `position`, all of them for none - the ONE truncation
+/// [`op_fold_at`] and [`op_palette_commands`] both apply, to the feed and to what other runs recorded
+/// of questions ([`ConsoleSession::fold`]), so a scrub position means the identical prefix wherever it
+/// is read from.
+fn events_up_to(events: &[Event], position: Option<u64>) -> Vec<Event> {
     events
         .iter()
-        .filter(|e| e.position <= position)
+        .filter(|e| position.is_none_or(|position| e.position <= position))
         .cloned()
         .collect()
 }
@@ -278,8 +305,8 @@ fn op_fold_at(session: &mut ConsoleSession, input: &[u8]) -> Vec<u8> {
         Ok(v) => v,
         Err(e) => return error_reply(format!("fold_at: malformed input: {e}")),
     };
-    let slice = events_up_to(&session.events, p.position);
-    match session.fold(&slice) {
+    let slice = events_up_to(&session.events, Some(p.position));
+    match session.fold(&slice, Some(p.position)) {
         Ok(state) => {
             session.current = state.clone();
             ok_json(fold_state_reply(&state))
@@ -351,11 +378,8 @@ fn op_palette_commands(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
     let position = serde_json::from_slice::<PaletteCommandsInput>(input)
         .unwrap_or_default()
         .position;
-    let events = match position {
-        Some(p) => events_up_to(&session.events, p),
-        None => session.events.clone(),
-    };
-    let units = (session.fold(&events))
+    let events = events_up_to(&session.events, position);
+    let units = (session.fold(&events, position))
         .map(|state| state.units)
         .unwrap_or_else(|_| session.current.units.clone());
     let commands = console::palette_commands(&events, &units);

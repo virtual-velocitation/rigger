@@ -46,8 +46,8 @@ use crate::ledger::{
 };
 use crate::metrics::STATUS_SPECULATION_REJECTED;
 use crate::prompt_surface::{
-    debug_escaped, fill, ANSWER_BRINGS_BACK, ANSWER_CLAIM, ANSWER_LINE, ANSWER_OTHER_RUN,
-    ANSWER_PART_FORM, ANSWER_PART_ID, ANSWER_PART_QUESTION, ANSWER_PIECE_GOES_ON,
+    debug_escaped, fill, ANSWER_BRINGS_BACK, ANSWER_CLAIM, ANSWER_LINE, ANSWER_OTHER_CLONE,
+    ANSWER_OTHER_RUN, ANSWER_PART_FORM, ANSWER_PART_ID, ANSWER_PART_QUESTION, ANSWER_PIECE_GOES_ON,
     ANSWER_PIECE_GOING, ANSWER_PIECE_WAITS, ANSWER_REFUSED_HELD, ANSWER_REFUSED_LACKS,
     ANSWER_REFUSED_NO_QUESTION, ANSWER_REFUSED_RULES, ANSWER_REFUSED_SPAWN, ANSWER_REPLACED,
     ANSWER_STARTS_NOTHING, ANSWER_TOLD, ANSWER_UNKNOWN_LINE, ANSWER_UNKNOWN_TOLD, ANSWER_UNREAD,
@@ -70,7 +70,7 @@ use crate::prompt_surface::{
 use crate::review::spec_name;
 use crate::run::live::run_of_each;
 use crate::run::stamp::clone_of;
-use crate::run::{current_run, current_run_places, current_run_start, graph_node_id};
+use crate::run::{current_run, current_run_places, current_run_start, graph_node_id, META_RUN_ID};
 use crate::spawn::{
     attempt_of, decides_review, has_ended_lenient, has_verdict_line, is_builder,
     latest_results_lenient, recorded_lenient, recorded_request_lenient, rejects_for_infra,
@@ -1185,9 +1185,10 @@ pub struct Freed {
 /// What the answer the `DecisionMade` payload `record`, recorded at the position `at`, carries met:
 /// for each piece its question held then, or could come to hold, that the piece is going or what it
 /// still waits for ([`piece_told`]), or, of a claim that holds none now or is not yet decided, its
-/// [`claim_state`], with any other open question on its piece. Of a claim another run made,
-/// whoever answers its question first is told that nothing sets that run's piece going
-/// ([`ANSWER_OTHER_RUN`]). `None` for a record that answers nothing, `read` not called, and for a
+/// [`claim_state`], with any other open question on its piece. Of a claim another run made, whoever
+/// answers its question first is told whose it is and what sets its piece going there, for a run of
+/// another clone ([`ANSWER_OTHER_CLONE`]), and else that nothing does ([`ANSWER_OTHER_RUN`]); it frees
+/// nothing. `None` for a record that answers nothing, `read` not called, and for a
 /// question no piece waited for.
 ///
 /// AN ANSWER BRINGS BACK A RUN THAT IS NOT GOING: where the run is held or `driven` says no driver is
@@ -1236,7 +1237,13 @@ pub fn met_by_answer(
         let told = match (met.state, claim.state) {
             (ClaimState::HoldsNone(Unheld::OtherRun), _) if first => {
                 let slots = [("claim", &*claim.id), ("piece", piece)];
-                vec![fill(ANSWER_OTHER_RUN, &slots)]
+                vec![match anothers(&read, &claim) {
+                    Some((run, clone)) => {
+                        let whose = [("run", run), ("clone", clone)];
+                        fill(ANSWER_OTHER_CLONE, &[slots, whose].concat())
+                    }
+                    None => fill(ANSWER_OTHER_RUN, &slots),
+                }]
             }
             (ClaimState::HoldsNone(_), _) => continue,
             (_, ClaimState::Holds) => {
@@ -1273,6 +1280,21 @@ pub fn met_by_answer(
         rows: Ok(rows),
         frees,
     })
+}
+
+/// The run and the clone's path the record of `claim` in `read` names, where that clone is not the one
+/// of `read`'s current run. `None` for one that names no run or no clone.
+fn anothers<'a>(read: &'a [Event], claim: &Claim) -> Option<(&'a str, &'a str)> {
+    let makes_it = |event: &&Event| {
+        let payload = (event.recorded_at == claim.at).then(|| payload(event));
+        let payload = payload.flatten();
+        payload.is_some_and(|payload| said(&payload, "id").as_deref() == Some(&*claim.id))
+    };
+    let record = read.iter().find(makes_it)?;
+    let clone = clone_of(record)?;
+    let ours = current_run_start(read).and_then(clone_of) == Some(clone);
+    let run = record.meta.get(META_RUN_ID).filter(|_| !ours)?;
+    Some((run, clone.0))
 }
 
 /// WHAT WHOEVER ANSWERS IS TOLD at once (spec 202), on one line ([`unbroken`]), of what the answer

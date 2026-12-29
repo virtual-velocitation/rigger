@@ -425,8 +425,8 @@ pub const CLAIM_UNREAD: &str =
 
 /// FRAMING: what whoever answers is told at once (spec 202): the question's id in `{question}`, and
 /// in `{told}` an [`ANSWER_PIECE_GOING`], [`ANSWER_PIECE_GOES_ON`], [`ANSWER_PIECE_WAITS`],
-/// [`ANSWER_CLAIM`] or [`ANSWER_OTHER_RUN`] for each piece its claims are for, then, for a run that is
-/// not going and a piece left with no open question, [`ANSWER_BRINGS_BACK`] or
+/// [`ANSWER_CLAIM`], [`ANSWER_OTHER_RUN`] or [`ANSWER_OTHER_CLONE`] for each piece its claims are for,
+/// then, for a run that is not going and a piece left with no open question, [`ANSWER_BRINGS_BACK`] or
 /// [`ANSWER_STARTS_NOTHING`].
 pub const ANSWER_TOLD: &str = "the answer to {question} is taken: {told}";
 
@@ -457,6 +457,13 @@ pub const ANSWER_STARTS_NOTHING: &str = "the answer starts nothing: {why}";
 /// (spec 202).
 pub const ANSWER_OTHER_RUN: &str = "another run has started since claim {claim} was made, so \
      nothing sets that run's {piece} going";
+
+/// FRAMING: the claim in `{claim}` is on the piece in `{piece}` of the run in `{run}`, another clone's,
+/// whose path is in `{clone}` (spec 215).
+pub const ANSWER_OTHER_CLONE: &str =
+    "claim {claim} is on {piece} of run {run} in the clone {clone}: \
+     nothing here sets it going, and while that run is live its own driver does, after `rigger \
+     release` there if the run is held";
 
 /// FRAMING: what the piece in `{piece}` still waits for in `{what}`, each an
 /// [`ANSWER_WAITS_QUESTION`], an [`ANSWER_WAITS_CLAIM`], an [`ANSWER_WAITS_FINISH`] or an
@@ -682,6 +689,7 @@ pub fn prompt_groups() -> &'static [Group] {
             ANSWER_WAITS_LAND,
             ANSWER_CLAIM,
             ANSWER_OTHER_RUN,
+            ANSWER_OTHER_CLONE,
             ANSWER_BRINGS_BACK,
             ANSWER_STARTS_NOTHING,
         ],
@@ -716,6 +724,7 @@ mod tests {
         ("ANSWER_BRINGS_BACK", "FRAMING"),
         ("ANSWER_CLAIM", "FRAMING"),
         ("ANSWER_LINE", "FRAMING"),
+        ("ANSWER_OTHER_CLONE", "FRAMING"),
         ("ANSWER_OTHER_RUN", "FRAMING"),
         ("ANSWER_PART_FORM", "FRAMING"),
         ("ANSWER_PART_ID", "FRAMING"),
