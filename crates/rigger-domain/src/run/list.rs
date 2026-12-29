@@ -79,6 +79,8 @@ pub enum Count {
 /// One run of the list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunRow {
+    /// The run id its start names, `None` where it names none.
+    pub id: Option<String>,
     pub set_out: SetOut,
     /// When it started: the valid time of its first start.
     pub started: SystemTime,
@@ -134,6 +136,7 @@ struct Run<'a> {
 impl Run<'_> {
     fn row(&self, archive: &Archive) -> RunRow {
         RunRow {
+            id: (self.started.as_ref().map(|s| s.run.clone())).filter(|id| !id.is_empty()),
             set_out: self.set_out(),
             started: self.start.valid_from,
             count: self.count(archive),

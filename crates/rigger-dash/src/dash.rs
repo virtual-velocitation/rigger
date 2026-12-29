@@ -1389,6 +1389,7 @@ pub struct RunsView {
 /// seconds, which the page reads out in its reader's own zone.
 #[derive(Debug, Serialize)]
 pub struct RunRowView {
+    pub id: Option<String>,
     pub set_out: SetOut,
     pub started: u64,
     pub count: Count,
@@ -1399,6 +1400,7 @@ impl RunsView {
     /// with.
     pub fn of(events: &[Event], archive: Archive) -> Self {
         let runs = runs_of(events, &archive).into_iter().map(|row| RunRowView {
+            id: row.id,
             set_out: row.set_out,
             started: unix_seconds(row.started),
             count: row.count,
