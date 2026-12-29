@@ -635,12 +635,13 @@ fn dash_read_runs(
 }
 
 /// What is owed across this project's runs, for the console's list (spec 213): what `rigger owed`
-/// prints of the obligations and the age bound, from the same read of the store at `loc`
-/// ([`read_owed`]).
+/// prints of the obligations and the age bound, and how many questions it lists, from the same read
+/// of the store at `loc` ([`read_owed`]).
 fn dash_read_owed(loc: &StoreLocation) -> Result<dash::OwedView, Box<dyn std::error::Error>> {
     let read = read_owed(loc, &store_selection(None, None)?)?;
     Ok(dash::OwedView::of(
         read.obligations(),
+        read.questions().len(),
         read.now,
         read.bound,
         read.bound_line,

@@ -1397,12 +1397,13 @@ impl RunsView {
 }
 
 /// The `/api/console/owed` body (spec 213): the project's open obligations, oldest first, as they
-/// stood at `as_of`, in Unix seconds, and `bound`, the line that says past what age one is overdue
-/// or why none is marked.
+/// stood at `as_of`, in Unix seconds, `bound`, the line that says past what age one is overdue or
+/// why none is marked, and `questions`, how many questions about a spec are open.
 #[derive(Debug, Serialize)]
 pub struct OwedView {
     pub as_of: u64,
     pub bound: String,
+    pub questions: usize,
     pub obligations: Vec<OwedRowView>,
 }
 
@@ -1420,9 +1421,11 @@ pub struct OwedRowView {
 }
 
 impl OwedView {
-    /// `open`, folded at `now`, each judged against `bound`, which `bound_line` says.
+    /// `open`, folded at `now`, each judged against `bound`, which `bound_line` says, beside
+    /// `questions` open.
     pub fn of(
         open: Vec<Obligation>,
+        questions: usize,
         now: SystemTime,
         bound: Option<Duration>,
         bound_line: String,
@@ -1439,6 +1442,7 @@ impl OwedView {
         OwedView {
             as_of: unix_seconds(now),
             bound: bound_line,
+            questions,
             obligations: rows.collect(),
         }
     }
@@ -11196,14 +11200,15 @@ mod tests {
         ];
         for (bound, ages) in cases {
             let open = ages.map(|(age, _)| open_obligation("o-1", "s", "lead", age));
-            let view = OwedView::of(open.to_vec(), at(1000), bound, "the line".to_string());
+            let view = OwedView::of(open.to_vec(), 2, at(1000), bound, "the line".to_string());
             let rows = ages.map(|(age, overdue)| {
                 serde_json::json!({"id": "o-1", "summary": "s", "owner": "lead", "reason": "r",
                                    "closes": "c", "age": age, "overdue": overdue})
             });
             assert_eq!(
                 serde_json::to_value(view).unwrap(),
-                serde_json::json!({"as_of": 1000, "bound": "the line", "obligations": rows}),
+                serde_json::json!({"as_of": 1000, "bound": "the line", "questions": 2,
+                                   "obligations": rows}),
                 "{bound:?}"
             );
         }

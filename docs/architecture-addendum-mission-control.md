@@ -276,8 +276,9 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                for only while the Briefing is shown
    GET /api/console/owed                --->  each open obligation of the dash's own project,
                                                oldest first, its age and whether it is overdue
-                                               as of the read, and the line that says the age
-                                               bound, asked for only while the Briefing is shown
+                                               as of the read, the line that says the age bound
+                                               and how many questions about a spec are open, asked
+                                               for only while the Briefing is shown
    GET /api/console/transcript?spawn=   --->  the spawn's recorded turns (paged by index)
    GET /api/graph?payload=map           --->  the whole graph for the map (entities, kinds,
                                                files, typed edges, communities, concepts,
@@ -460,7 +461,9 @@ why, what closes it, how long it has been open, and whether it is overdue. They 
 obligations `rigger owed` prints, judged by the same fold. Beside the list stands the line that
 command ends with, as of when it was judged, in the reader's own zone: the age past which one is
 overdue, or that no bound is declared or why it could not be read, and nothing is then marked.
-The list follows each decision as it is recorded, and says why when it could not be read. Of this
+The list follows each decision as it is recorded. In its place it says that nothing is owed; or,
+with no obligation open and a question about a spec open, that no obligation is open, how many
+questions are and that `rigger owed` lists them; or why what is owed could not be read. Of this
 section the tab draws the two lists and those words alone today.
 
 #### 6.7 Fleet

@@ -179,7 +179,13 @@ fn the_owed_route_reads_what_is_owed_alone_and_no_other_route_reads_it() {
     let read = || {
         let open = vec![open_obligation("o-1", "s", "lead", 61)];
         let bound = Some(Duration::from_secs(60));
-        Ok(OwedView::of(open, at(1000), bound, "the line".to_string()))
+        Ok(OwedView::of(
+            open,
+            0,
+            at(1000),
+            bound,
+            "the line".to_string(),
+        ))
     };
     // (the read, the status line, the content type, the body)
     let cases = [

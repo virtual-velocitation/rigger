@@ -465,8 +465,8 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
   // Each is asked for by itself: it needs neither the core, the snapshot nor the other list, and
   // stands when they fail. RUN_TYPES are the event types the runs fold
   // (rigger_domain::run::list::RUN_LIST_TYPES), so the only ones that can change a row of them, as
-  // a DecisionMade alone changes what is owed. With no answer to list from, or no run, words
-  // stand in the list's place and say which.
+  // a DecisionMade alone changes what is owed. With no answer to list from, no run or no open
+  // obligation, words stand in the list's place and say which.
   var RUN_TYPES = [
     "RunStarted",
     "UnitStarted",
@@ -625,10 +625,17 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
     return said.slice(largest, largest + 2).filter(Boolean).join(" ");
   }
 
+  // The words in the list's place with no obligation open. A question about a spec is owed too, so
+  // while one is open the list never reads as nothing owed.
+  function noObligationText(questions) {
+    if (questions === 0) return "nothing owed";
+    return "no obligation is open; open questions: " + questions + " - rigger owed lists them";
+  }
+
   // The ages and the overdue marks are the server's, as of the moment it judged them, which the
   // bound line beside the list says.
   function drawOwed(answer) {
-    sayInPlaceOf("owed", "");
+    sayInPlaceOf("owed", answer.obligations.length === 0 ? noObligationText(answer.questions) : "");
     var bound = document.getElementById("owedBound");
     bound.textContent = "As of " + whenText(answer.as_of) + ": " + answer.bound;
     bound.hidden = false;

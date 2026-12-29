@@ -682,8 +682,8 @@ pub(crate) fn cmd_peers(args: &[String]) -> Res {
 /// [`workflow_defaults`] cannot, [`OWED_BOUND_UNREADABLE`] naming that read's error, with nothing
 /// marked overdue. With no store it prints [`NOTHING_OWED`] alone; a workflow store resolution
 /// cannot read (YAML that does not parse, a file that cannot be opened) fails there, naming that
-/// refusal and printing nothing. The open obligations are [`obligations::open`], and the open
-/// questions [`rigger::questions::open`], over the one read [`read_owed`] makes of the store
+/// refusal and printing nothing. The open obligations are [`OwedRead::obligations`], and the open
+/// questions [`OwedRead::questions`], over the one read [`read_owed`] makes of the store
 /// [`store_if_any`] resolves. It reads no argument, appends nothing and takes no lock.
 pub(crate) fn cmd_owed() -> Res {
     let Some((loc, selection)) = store_if_any()? else {
@@ -692,7 +692,7 @@ pub(crate) fn cmd_owed() -> Res {
     };
     let read = read_owed(&loc, &selection)?;
     let open = read.obligations();
-    let questions = rigger::questions::open(&read.events);
+    let questions = read.questions();
     if open.is_empty() && questions.is_empty() {
         println!("{NOTHING_OWED}");
     }
@@ -707,8 +707,8 @@ pub(crate) fn cmd_owed() -> Res {
 }
 
 /// The one read of what is owed, which `rigger owed` ([`cmd_owed`]) prints and the console's list
-/// ([`dash_read_owed`]) shows: the project's run, the clock's now it is judged at, and the age
-/// bound with the line that says it.
+/// ([`dash_read_owed`]) shows, counting its open questions: the project's run, the clock's now it
+/// is judged at, and the age bound with the line that says it.
 pub(super) struct OwedRead {
     events: Vec<Event>,
     pub(super) now: SystemTime,
@@ -720,6 +720,11 @@ impl OwedRead {
     /// The obligations open at [`Self::now`], oldest first ([`obligations::open`]).
     pub(super) fn obligations(&self) -> Vec<obligations::Obligation> {
         obligations::open(&self.events, self.now)
+    }
+
+    /// The questions about a spec still open, in the order asked ([`rigger::questions::open`]).
+    pub(super) fn questions(&self) -> Vec<rigger::questions::Asked> {
+        rigger::questions::open(&self.events)
     }
 }
 
