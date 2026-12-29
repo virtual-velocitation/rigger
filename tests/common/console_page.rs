@@ -153,8 +153,9 @@ EventSource.CLOSED = 2;
 "##;
 
 /// What the drivers read and say: the rows of a list as each cell's own texts, a note as its words or null
-/// while it is hidden, `failures`, each failure said in a view's place, sorted, and `same`, which
-/// fails the harness naming what differed.
+/// while it is hidden, `failures`, each failure said in a view's place, sorted, `cursor`, which fails
+/// unless the page says it is at just that moment, `pick`, which opens the palette and runs its first
+/// command, and `same`, which fails the harness naming what differed.
 const DRIVER_HELPERS: &str = r##"
 const el = function(id){ const e = document.getElementById(id);
   if (!e || e.within !== "brief") throw new Error("the Briefing holds no element " + id); return e; };
@@ -170,6 +171,9 @@ const key = function(k, held){ __KEYS.fire("keydown", Object.assign({ key: k, pr
 const slide = function(to){ const range = document.getElementById("range"); range.value = String(to); range.fire("input"); };
 const failures = function(view){ return document.querySelector('section.view[data-view="' + view + '"]').kids
   .map(function(k){ return k.textContent; }).sort(); };
+const cursor = function(want, when){ same(document.getElementById("cursor").textContent, want, when); };
+const pick = function(){ key("K", { metaKey: true });
+  document.getElementById("paletteInput").fire("keydown", { key: "Enter", preventDefault: function(){} }); };
 const run = function(drive){ drive().then(function(){ console.log("DROVE"); },
   function(e){ console.error(e.stack); process.exitCode = 1; }); };
 "##;

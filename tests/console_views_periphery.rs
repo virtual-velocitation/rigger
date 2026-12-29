@@ -112,7 +112,6 @@ fn a_view_that_fails_says_why_in_its_own_place_and_the_rest_of_the_page_goes_on(
             CORE.palette_commands = function(){{ return {{ commands: [{command}] }}; }};
             const says = function(reasons, when){{ same(failures(VIEW),
               reasons.map(function(why){{ return "This view failed: " + why; }}), when); }};
-            const cursor = function(want, when){{ same(document.getElementById("cursor").textContent, want, when); }};
             says(["Error: no shown", "Error: no start"], "as the page opens");
             await settle();
             const OPEN = ["Error: no moved", "Error: no shown", "Error: no start", "TypeError: Failed to fetch"];
@@ -150,6 +149,61 @@ fn a_view_that_fails_says_why_in_its_own_place_and_the_rest_of_the_page_goes_on(
         let claim = format!("a failing {view} view says why and stops nothing else");
         drive_this_page(&page, &format!("#/{view}/x"), "UTC", true, &drive, &claim);
     }
+}
+
+/// THE BRIEFING'S OWN REQUESTS FAILING, one lost and one refused: each reason is said in the
+/// Briefing's place and in no other view's, while the slider moves, a replay runs and the palette
+/// opens another view; and showing the Briefing again asks again.
+#[test]
+fn the_briefings_failed_requests_are_said_there_and_the_rest_of_the_page_goes_on() {
+    let views = json!(VIEWS.map(|(view, _)| view));
+    let drive = format!(
+        r##"
+        const REASONS = ["The runs could not be read: Failed to fetch", "What is owed could not be read: no store"];
+        const says = function(when){{ same([note("runsNone"), note("owedNone")], REASONS, when);
+          same({views}.map(failures), {views}.map(function(){{ return []; }}), when + ", and no view else"); }};
+        CORE.palette_commands = function(){{ return {{ commands: [{{ kind: "view", id: "theater", label: "Theater" }}] }}; }};
+        await settle();
+        for (const n of [0, 1]) {{ asked[n].lost("Failed to fetch"); askedOwed[n](false, "no store"); await settle(); }}
+        says("both requests failed"); cursor("LIVE . event 5/5", "live");
+        slide(1); cursor("event 1/5 . replay", "the slider goes on");
+        document.getElementById("play").click(); __tick(); cursor("LIVE . event 5/5", "a replay runs");
+        slide(1); pick();
+        const shown = {views}.filter(function(view){{ return !document.querySelector('section.view[data-view="' + view + '"]').hidden; }});
+        same([shown, location.hash], [["theater"], "#/theater?at=1"], "the palette opens another view");
+        says("behind another view");
+        same([asked.length, askedOwed.length], [2, 2], "which asks for neither list");
+        tab("brief");
+        same([asked.length, askedOwed.length], [3, 3], "the Briefing shown again asks again");
+        "##
+    );
+    let claim = "the Briefing's failed requests stop nothing else";
+    drive_page("#/brief", "UTC", true, &drive, claim);
+}
+
+/// A VIEW THAT FAILS AT EVERY NOTICE, shown throughout, stops neither a replay, which steps event by
+/// event to its end, nor the stream, which is opened anew when it closes and goes on moving the page.
+#[test]
+fn a_view_failing_at_every_notice_stops_no_replay_and_no_recovery_of_the_stream() {
+    let faults = r#"
+    const fail = function(){ throw new Error("always"); };
+    page.onShown(fail); page.onMoved(fail); page.onSelected(fail); page.onRecorded(["UnitStarted"], fail);
+    "#;
+    let page = with_a_script_in(&served_console_body(), &["theater"], faults);
+    let drive = r#"
+        await settle(); push("UnitStarted"); slide(1); cursor("event 1/6 . replay", "slid back");
+        document.getElementById("play").click();
+        __tick(); cursor("event 5/6 . replay", "the replay steps");
+        __tick(); cursor("LIVE . event 6/6", "to the head");
+        same(__tick, null, "where it ends");
+        const closed = source; closed.readyState = EventSource.CLOSED; closed.onerror(); await settle();
+        same([source !== closed, source.url], [true, "/api/console/stream?since=5"], "a closed stream is opened anew");
+        cursor("LIVE . event 5/5", "at what the store holds");
+        push("UnitStarted"); cursor("LIVE . event 6/6", "and moves the page"); await settle();
+        same(failures("theater"), Array(3).fill("This view failed: Error: always"), "shown, moved and recorded");
+    "#;
+    let claim = "a view that always fails stops no replay and no stream";
+    drive_this_page(&page, "#/theater", "UTC", true, drive, claim);
 }
 
 /// WHAT IS SAID IS OF THE LATEST NOTICE: a request that ends after a newer one of the same notice
@@ -216,8 +270,6 @@ fn a_shown_view_is_told_what_happens_and_a_hidden_one_nothing() {
         same(location.hash, "#/plan?at=6", "a digit opens its tab");
         told([court("shown", 6, false, []), court("shown", 6, false, [])], "a tab clicked twice, then left");
         CORE.palette_commands = function(){{ return {{ commands: [{{ kind: "courtroom", id: "u3", label: "u3" }}] }}; }};
-        const pick = function(){{ key("K", {{ metaKey: true }});
-          document.getElementById("paletteInput").fire("keydown", {{ key: "Enter", preventDefault: function(){{}} }}); }};
         pick();
         told([court("shown", 6, false, ["u3"])], "a courtroom from the palette");
         same(location.hash, "#/court/u3?at=6", "which the address keeps");
