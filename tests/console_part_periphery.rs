@@ -13,7 +13,7 @@ use common::cli::{emit, init_event_log, run_rigger_ok, temp_project};
 use common::fixtures::{git_commit_all, git_out, write_files};
 use common::served::{body_of, get_raw_reading_part, header_value, http_probe, split_response};
 use rigger::contextgraph::part::{
-    Comment, Found, Listed, Part, PartRef, Records, TestCall, UsedBy, Uses,
+    Comment, Found, Listed, Part, PartRef, Records, TestRef, UsedBy, Uses,
 };
 use rigger::contextgraph::query::ConceptRef;
 use rigger::contextgraph::REFERRER_LABELS;
@@ -613,7 +613,7 @@ fn a_person_reads_all_the_graph_gives_of_a_part() {
         label: label.to_string(),
     };
     let names = |names: &[&str]| list(names.iter().map(|n| n.to_string()).collect());
-    let call = |test: &str, at: &str| TestCall {
+    let test_ref = |test: &str, at: &str| TestRef {
         test: test.to_string(),
         at: at.to_string(),
     };
@@ -640,8 +640,8 @@ fn a_person_reads_all_the_graph_gives_of_a_part() {
             hub_above: Some(5),
         }),
         tests: Some(list(vec![
-            call("src/a.rs::tests::checks", "src/a.rs:23"),
-            call("tests/it.rs", "tests/it.rs:9"),
+            test_ref("src/a.rs::tests::checks", "src/a.rs:23"),
+            test_ref("tests/it.rs", "tests/it.rs:9"),
         ])),
         ..a_function()
     };
@@ -697,7 +697,7 @@ fn a_person_reads_all_the_graph_gives_of_a_part() {
             unsure: cut(56, one()),
             hub_above: Some(5),
         }),
-        tests: Some(cut(57, vec![call("t", "t:1")])),
+        tests: Some(cut(57, vec![test_ref("t", "t:1")])),
         holds: Some(cut(58, one())),
         ..a_function()
     };
@@ -969,7 +969,7 @@ fn a_part_shows_the_present_and_leads_on_and_back_at_the_moment_the_slider_shows
             unsure: list(vec!["draw".to_string()]),
             undefined: list(vec!["println".to_string()]),
         }),
-        tests: Some(list(vec![TestCall {
+        tests: Some(list(vec![TestRef {
             test: "tests/it.rs::one".to_string(),
             at: "tests/it.rs:2".to_string(),
         }])),

@@ -76,7 +76,7 @@ pub struct Part {
     /// What uses it, counted on definitions alone.
     pub used_by: Option<UsedBy>,
     /// The test calls the graph ties to it, counted on definitions of production code alone.
-    pub tests: Option<Listed<TestCall>>,
+    pub tests: Option<Listed<TestRef>>,
     /// What a file holds, or what realizes a concept, test code last.
     pub holds: Option<Listed<PartRef>>,
 }
@@ -132,7 +132,7 @@ pub struct UsedBy {
 /// One test call: the test that makes it, or its file for a call outside every definition, and
 /// its `file:line`.
 #[derive(Debug, PartialEq, Eq, Serialize)]
-pub struct TestCall {
+pub struct TestRef {
     pub test: String,
     pub at: String,
 }
@@ -264,7 +264,7 @@ fn used_by(id: &str, test: bool, referrers: &[Referrer]) -> UsedBy {
 
 /// The test calls at `evidence`, each `file:line`, with the test the referrer there names, else
 /// its file.
-fn test_calls(evidence: Vec<String>, referrers: &[Referrer]) -> Listed<TestCall> {
+fn test_calls(evidence: Vec<String>, referrers: &[Referrer]) -> Listed<TestRef> {
     let by: BTreeMap<String, &str> = (referrers.iter().filter(|r| r.test))
         .map(|r| {
             (
@@ -275,7 +275,7 @@ fn test_calls(evidence: Vec<String>, referrers: &[Referrer]) -> Listed<TestCall>
         .collect();
     Listed::of(evidence.into_iter().map(|at| {
         let file = at.rsplit_once(':').map_or(at.as_str(), |(file, _)| file);
-        TestCall {
+        TestRef {
             test: by.get(&at).copied().unwrap_or(file).to_string(),
             at,
         }
@@ -520,7 +520,7 @@ mod tests {
     /// neither.
     #[test]
     fn a_definition_opens_with_all_the_graph_gives_of_it() {
-        let test_call = |test: &str, at: &str| TestCall {
+        let test_ref = |test: &str, at: &str| TestRef {
             test: test.into(),
             at: at.into(),
         };
@@ -555,10 +555,10 @@ mod tests {
                 hub_above: None,
             }),
             tests: Some(list(vec![
-                test_call("src/a.rs::tests::checks", "src/a.rs:23"),
-                test_call("src/a.rs::tests::checks", "src/a.rs:24"),
-                test_call("tests/it.rs::it_runs", "tests/it.rs:2"),
-                test_call("tests/it.rs", "tests/it.rs:9"),
+                test_ref("src/a.rs::tests::checks", "src/a.rs:23"),
+                test_ref("src/a.rs::tests::checks", "src/a.rs:24"),
+                test_ref("tests/it.rs::it_runs", "tests/it.rs:2"),
+                test_ref("tests/it.rs", "tests/it.rs:9"),
             ])),
             holds: None,
         };
@@ -744,7 +744,7 @@ mod tests {
         assert_eq!(tested.used_by.unwrap().sure, parts(&[]));
         assert_eq!(
             tested.tests.unwrap(),
-            list(vec![TestCall {
+            list(vec![TestRef {
                 test: "src/t.rs::go".into(),
                 at: "src/t.rs:10".into(),
             }])
