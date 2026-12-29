@@ -13620,6 +13620,10 @@ mod tests {
                 ..Event::new("Live", b"{}".to_vec())
             }]
         };
+        let at_position = |position| Event {
+            position,
+            ..Event::new(format!("At{position}"), b"{}".to_vec())
+        };
         let server = StoreSelection::Server("esdb://localhost:2113".to_string());
         // (row, the live read, the selection, what stands at the archive's path, and the
         // answer: the types read, or the error with `{archive}` for the archive's path)
@@ -13644,6 +13648,13 @@ mod tests {
                 &StoreSelection::Sqlite,
                 Setup::Absent,
                 Ok(vec!["Live"]),
+            ),
+            (
+                "no archive file beside a read out of position order",
+                [2, 1].map(at_position).to_vec(),
+                &StoreSelection::Sqlite,
+                Setup::Absent,
+                Ok(vec!["At2", "At1"]),
             ),
             (
                 "a directory at the archive's path",
