@@ -24,52 +24,8 @@ view("agents", function (page) {
   var ASK_AGAIN_MS = 3000;
 
   var textEl = page.textEl;
-  var place = document.querySelector('section.view[data-view="agents"]');
+  var whenText = page.whenText;
   var asOf = document.getElementById("agentsAsOf");
-  var asking = false;
-  var timer = null;
-
-  function ask() {
-    if (asking) return;
-    asking = true;
-    clearTimeout(timer);
-    fetch("/api/console/agents")
-      .then(function (r) {
-        if (r.ok) return r.json().then(draw);
-        return r.text().then(function (why) {
-          throw new Error(why);
-        });
-      })
-      .catch(function (err) {
-        asOf.hidden = true;
-        sayInPlace("The agents could not be read: " + err.message);
-      })
-      .then(function () {
-        asking = false;
-        timer = setTimeout(askWhileShown, ASK_AGAIN_MS);
-      });
-  }
-
-  // The frame does not tell a view that it was hidden.
-  function askWhileShown() {
-    if (!place.hidden) ask();
-  }
-
-  // `words` stand in the place of the list; with none, the list shows.
-  function sayInPlace(words) {
-    var said = document.getElementById("agentsNone");
-    said.textContent = words;
-    said.hidden = words === "";
-    document.getElementById("agentsTable").hidden = words !== "";
-  }
-
-  // A time in the reader's own zone and format.
-  function whenText(seconds) {
-    return new Date(seconds * 1000).toLocaleString(undefined, {
-      dateStyle: "medium",
-      timeStyle: "medium",
-    });
-  }
 
   // An age and a missing one in the words of `rigger status`; the server leaves a missing one out.
   function agoText(age) {
@@ -79,7 +35,7 @@ view("agents", function (page) {
   function draw(answer) {
     asOf.textContent = "As of " + whenText(answer.as_of);
     asOf.hidden = false;
-    sayInPlace(answer.agents.length === 0 ? "No agent is at work." : "");
+    page.sayInPlaceOf("agents", answer.agents.length === 0 ? "No agent is at work." : "");
     var list = document.getElementById("agents");
     list.replaceChildren.apply(
       list,
@@ -105,6 +61,9 @@ view("agents", function (page) {
     return row;
   }
 
-  page.onShown(ask);
+  page.keepAsked("/api/console/agents", ASK_AGAIN_MS, draw, function (why) {
+    asOf.hidden = true;
+    page.sayInPlaceOf("agents", "The agents could not be read: " + why);
+  });
 });
     </script>

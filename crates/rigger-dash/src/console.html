@@ -379,8 +379,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     list.replaceChildren();
     (entries || []).forEach(function (entry) {
       var item = document.createElement("li");
-      // An entry of no one piece is the run's, as `rigger status` names it.
-      item.appendChild(textEl("b", "mono", entry.unit || "run"));
+      item.appendChild(textEl("b", "mono", entry.subject));
       item.appendChild(textEl("div", "", entry.detail));
       list.appendChild(item);
     });
@@ -516,6 +515,38 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
           on("recorded " + type)(act);
         });
       },
+      // Ask `url` whenever the view is shown, and again `everyMs` after each answer for as long as
+      // it stays shown: for what changes with no event recorded here. One request is under way, or
+      // one wait, however often it is shown. The answer goes to `draw`, and why there is none to
+      // `failed`.
+      keepAsked: function (url, everyMs, draw, failed) {
+        var asking = false;
+        var wait = null;
+        function ask() {
+          clearTimeout(wait);
+          if (asking) return;
+          asking = true;
+          fetch(url)
+            .then(function (r) {
+              if (r.ok) return r.json().then(draw);
+              return r.text().then(function (why) {
+                throw new Error(why);
+              });
+            })
+            .catch(function (err) {
+              failed(err.message);
+            })
+            .then(function () {
+              asking = false;
+              wait = setTimeout(function () {
+                if (STATE.shown === name) ask();
+              }, everyMs);
+            });
+        }
+        on("shown")(ask);
+      },
+      // `words` stand in the place of a list, or with "" the list shows (sayInPlaceOf, below).
+      sayInPlaceOf: sayInPlaceOf,
       // An element holding `text` from the record as text, never as markup.
       textEl: textEl,
       // The time `seconds` after the epoch in the reader's own zone and format.
@@ -565,6 +596,15 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     el.className = className;
     el.textContent = text;
     return el;
+  }
+
+  // `words` stand in the place of `list`, whose table's id is `<list>Table` and whose words' is
+  // `<list>None`; with none, the list shows.
+  function sayInPlaceOf(list, words) {
+    var said = document.getElementById(list + "None");
+    said.textContent = words;
+    said.hidden = words === "";
+    document.getElementById(list + "Table").hidden = words !== "";
   }
 
   // A time in the reader's own zone and format.

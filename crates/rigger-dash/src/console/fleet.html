@@ -1,3 +1,9 @@
+    <style>
+    /* The live projects (spec 302), over the shared list: a long folder or store wraps, so when the
+       project was last heard from stays in sight, and the name keeps its words whole. */
+    #fleet td:first-child{overflow-wrap:break-word}
+    #fleet td:nth-child(2),#fleet td:nth-child(3){white-space:normal}
+    </style>
     <section class="view" data-view="fleet">
       <p class="hint" id="fleetBound">Projects with a live rigger on this machine. A project not heard from in the last fifteen minutes is not listed.</p>
       <p class="hint" id="fleetNone" hidden></p>
@@ -11,47 +17,12 @@ view("fleet", function (page) {
   "use strict";
 
   var textEl = page.textEl;
+  // The list moves with no event recorded here, so it is asked for again this long after each answer.
   var AGAIN_MS = 10000;
-  var section = document.querySelector('section.view[data-view="fleet"]');
-  var asking = false;
-  var wait = null; // the wait before the list is asked for again
-
-  // The list moves with no event recorded here, so it is asked for again after each answer for as
-  // long as it is shown: the frame tells a view when it is shown and not when it is hidden. One
-  // request is under way, or one wait, however often it is shown.
-  function ask() {
-    clearTimeout(wait);
-    if (asking) return;
-    asking = true;
-    fetch("/api/instances")
-      .then(function (r) {
-        if (r.ok) return r.json().then(draw);
-        return r.text().then(function (why) {
-          throw new Error(why);
-        });
-      })
-      .catch(function (err) {
-        sayInPlace("The projects could not be read: " + err.message);
-      })
-      .then(function () {
-        asking = false;
-        wait = setTimeout(function () {
-          if (!section.hidden) ask();
-        }, AGAIN_MS);
-      });
-  }
-
-  // `words` stand in the place of the list; with none, the list shows.
-  function sayInPlace(words) {
-    var said = document.getElementById("fleetNone");
-    said.textContent = words;
-    said.hidden = words === "";
-    document.getElementById("fleetTable").hidden = words !== "";
-  }
 
   function draw(answer) {
     var none = answer.instances.length === 0;
-    sayInPlace(none ? "No project has a live rigger on this machine." : "");
+    page.sayInPlaceOf("fleet", none ? "No project has a live rigger on this machine." : "");
     var list = document.getElementById("fleet");
     list.replaceChildren.apply(list, answer.instances.map(row));
   }
@@ -67,6 +38,8 @@ view("fleet", function (page) {
     return line;
   }
 
-  page.onShown(ask);
+  page.keepAsked("/api/instances", AGAIN_MS, draw, function (why) {
+    page.sayInPlaceOf("fleet", "The projects could not be read: " + why);
+  });
 });
     </script>

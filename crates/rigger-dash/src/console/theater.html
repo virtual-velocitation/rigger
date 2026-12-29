@@ -126,11 +126,13 @@ view("theater", function (page) {
     return tr;
   }
 
+  // The words of a state number a piece's attempts by those counted against it, as `rigger status`
+  // does, so the heading says that the number beside them leaves none out.
   function piecesTable(where, pieces) {
     var table = textEl("table", "runs", "");
     table.setAttribute("aria-label", "The pieces of the run in " + where);
     var head = table.appendChild(document.createElement("thead"));
-    head.appendChild(row("th", ["Piece", "State", "Attempt"]));
+    head.appendChild(row("th", ["Piece", "State", "Attempt, counted or not"]));
     head.querySelectorAll("th").forEach(function (th) {
       th.setAttribute("scope", "col");
     });

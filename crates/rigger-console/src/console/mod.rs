@@ -67,6 +67,25 @@ impl Dock {
     pub fn lines(&self) -> Vec<String> {
         self.needs_you.iter().map(AttentionEntry::line).collect()
     }
+
+    /// The needs-you list as the console page is sent it, in the order of [`Self::lines`].
+    pub fn entries(&self) -> Vec<DockEntry<'_>> {
+        (self.needs_you.iter())
+            .map(|entry| DockEntry {
+                entry,
+                subject: entry.subject(),
+            })
+            .collect()
+    }
+}
+
+/// One entry of the dock as the console page is sent it: the entry, with the subject its line
+/// names ([`AttentionEntry::subject`]).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct DockEntry<'a> {
+    #[serde(flatten)]
+    pub entry: &'a AttentionEntry,
+    pub subject: &'a str,
 }
 
 /// Derive the dock's needs-you list from a projected [`RunState`] plus the raw

@@ -195,7 +195,7 @@ fn fold_state_reply(state: &console::ConsoleState) -> serde_json::Value {
     serde_json::json!({
         "units": state.units,
         "blockers": state.blockers,
-        "dock": state.dock.needs_you,
+        "dock": state.dock.entries(),
         "statusline": state.statusline,
     })
 }
@@ -380,7 +380,7 @@ fn op_view(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
     match v.name.as_str() {
         "units" => ok_json(serde_json::json!({ "units": session.current.units })),
         "blockers" => ok_json(serde_json::json!({ "blockers": session.current.blockers })),
-        "dock" => ok_json(serde_json::json!({ "dock": session.current.dock.needs_you })),
+        "dock" => ok_json(serde_json::json!({ "dock": session.current.dock.entries() })),
         "statusline" => ok_json(serde_json::json!({ "statusline": session.current.statusline })),
         "theater" => op_theater(session, input),
         other => error_reply(format!("view: {other:?} is not yet available")),
@@ -402,7 +402,7 @@ struct TheaterInput {
 enum TheaterReply {
     /// The log holds no run.
     None,
-    /// The log holds a run, which had not started yet.
+    /// The log holds a run, which had not started by then, whatever run came before it.
     NotStarted,
     Started(Theater),
 }
@@ -417,16 +417,16 @@ fn op_theater(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
     if let Some(why) = &session.unloaded {
         return error_reply(why);
     }
-    let events = events_up_to(&session.events, asked.position);
-    let reply = if current_run_start(&session.events).is_none() {
-        TheaterReply::None
-    } else if current_run_start(&events).is_none() {
-        TheaterReply::NotStarted
-    } else {
-        let read = read_after(&session.asked_before, &events);
-        match theater(&read, session.max_retries, asked.stages) {
-            Ok(drawn) => TheaterReply::Started(drawn),
-            Err(e) => return error_reply(format!("view: {e}")),
+    let reply = match current_run_start(&session.events) {
+        None => TheaterReply::None,
+        Some(start) if asked.position < start.position => TheaterReply::NotStarted,
+        Some(_) => {
+            let events = events_up_to(&session.events, asked.position);
+            let read = read_after(&session.asked_before, &events);
+            match theater(&read, session.max_retries, asked.stages) {
+                Ok(drawn) => TheaterReply::Started(drawn),
+                Err(e) => return error_reply(format!("view: {e}")),
+            }
         }
     };
     serde_json::to_value(reply).map_or_else(|e| error_reply(format!("view: {e}")), ok_json)

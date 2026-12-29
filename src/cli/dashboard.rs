@@ -69,17 +69,8 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
     let identity = loc.identity()?;
     // The open project is the entry a run or courier of this store writes: the registry's id is
     // over the folder and the store, never the name, which two projects may share.
-    let open = {
-        let root = loc.owner();
-        rigger::registry::Instance {
-            project: identity.clone(),
-            root: root.to_string_lossy().into_owned(),
-            store: registry_store_identity(&selection, &root),
-            heartbeat_ms: 0,
-            writer: rigger::registry::Writer::Driver,
-        }
-        .id()
-    };
+    let writer = rigger::registry::Writer::Driver;
+    let open = registry_entry(identity.clone(), &loc.owner(), &selection, writer).id();
     // The dashboard only reads the graph: one that owes its rebuild is served as it stands, and
     // the dash says so once at start (spec 101).
     if let Some(note) = graph_rebuild_owed_note(&graph_db, &identity) {

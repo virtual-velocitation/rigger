@@ -4620,7 +4620,8 @@ fn write_retained_window_gone(stream: &mut TcpStream, since: Position, floor: Po
 /// silently and permanently lost, in neither the snapshot (already fetched) nor the stream
 /// (floored away)), `liveness` (all marker ages, every [`DASH_STREAM_LIVENESS_MS_ENV`] while
 /// any spawn is live), and `heartbeat` (every [`DASH_STREAM_HEARTBEAT_MS_ENV`]
-/// unconditionally). A `provider` failure degrades to a silent retry on the next poll - the
+/// unconditionally). One comment line comes with the headers, since a browser says that the
+/// stream opened only at the first byte of its body. A `provider` failure degrades to a silent retry on the next poll - the
 /// same best-effort discipline every other `/api/*` route keeps, never a torn-down
 /// connection with no explanation (the client's own health strip reads staleness from the
 /// frame cadence, not from a socket close). BEFORE any of that: the retained-window guard
@@ -4673,7 +4674,7 @@ fn serve_console_stream<F>(
 
     let header = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\
-         {}: {}\r\nConnection: close\r\n\r\n",
+         {}: {}\r\nConnection: close\r\n\r\n:\n",
         DASH_HEADER,
         env!("CARGO_PKG_VERSION"),
     );

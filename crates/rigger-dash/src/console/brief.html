@@ -66,6 +66,7 @@ view("brief", function (page) {
 
   var textEl = page.textEl;
   var whenText = page.whenText;
+  var sayInPlaceOf = page.sayInPlaceOf;
 
   // THE BRIEFING'S LISTS: the project's runs (spec 212) and what is owed across them (spec 213).
   // Each is asked for by itself: it needs neither the core, the snapshot nor the other list, and
@@ -292,14 +293,6 @@ view("brief", function (page) {
           }
         });
     };
-  }
-
-  // `words` stand in the place of `list`; with none, the list shows.
-  function sayInPlaceOf(list, words) {
-    var said = document.getElementById(list + "None");
-    said.textContent = words;
-    said.hidden = words === "";
-    document.getElementById(list + "Table").hidden = words !== "";
   }
 
   function setOutTexts(setOut) {

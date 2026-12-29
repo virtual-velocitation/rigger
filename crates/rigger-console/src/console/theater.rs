@@ -111,9 +111,11 @@ fn piece(read: &RunRead, id: &str) -> Piece {
 }
 
 /// The number, from 1, of the attempt `unit` is at. A failure moves it to the next attempt, which
-/// one handed back out of attempts was never given.
+/// one out of attempts was never given, unless an answer gave it.
 fn attempt_of(unit: &Unit) -> u32 {
-    let ended = unit.status == Status::Escalated && unit.out_of_attempts();
+    let stopped = matches!(unit.status, Status::Failed | Status::Escalated);
+    let answered = unit.free_attempt == Some(unit.at_attempt);
+    let ended = stopped && unit.out_of_attempts() && !answered;
     unit.at_attempt + u32::from(!ended)
 }
 

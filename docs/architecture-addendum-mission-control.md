@@ -346,7 +346,9 @@ turns amber while disconnected); the page never fabricates events while offline.
 What needs a person is drawn beside every view, above it in a narrow window, from the fold at the
 head that the core answers each snapshot and each new event with, so it says what stands now
 whatever position is shown. While the stream is down it also says since when the page has not been
-updated, and when the run cannot be read or folded it says why, never that nothing needs anyone.
+updated, and when the snapshot cannot be read or the run cannot be folded it says why, never that
+nothing needs anyone. A read that fails under an open stream is tried again without a word: the list
+stands as it was until one succeeds.
 
 ### 6. The views
 

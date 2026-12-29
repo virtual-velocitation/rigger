@@ -82,8 +82,8 @@ fn folds_of(snapshot: &Value) -> Value {
             .map(event)
             .collect();
         let position = records.checked_sub(1).map(|last| &run[last]["position"]);
-        let dock = console::fold(&read, 0).unwrap().dock.needs_you;
-        json!([position.unwrap_or(&json!(0)), dock])
+        let dock = console::fold(&read, 0).unwrap().dock;
+        json!([position.unwrap_or(&json!(0)), dock.entries()])
     };
     (0..=run.len()).map(after).collect()
 }
@@ -367,7 +367,7 @@ fn the_page_says_that_it_cannot_tell_and_why_until_the_run_is_read() {
 fn a_page_that_stopped_updating_says_since_when_until_the_stream_is_open_again() {
     let opening = format!(
         r#"{NEEDS}
-        let dock = [{{ kind: "escalated", unit: "u-1", detail: "given up" }}];
+        let dock = [{{ kind: "escalated", subject: "u-1", detail: "given up" }}];
         CORE.fold_reset = function(){{ return {{ dock: dock }}; }};
         const stopped = function(at){{ return "The page stopped updating " + new Date(at).toLocaleString(undefined,
           {{ dateStyle: "medium", timeStyle: "short" }}) + "."; }};
