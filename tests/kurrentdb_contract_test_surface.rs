@@ -6,7 +6,7 @@
 //! backend-agnostic contract test `passes_the_contract` in
 //! `crates/rigger-store-sqlite/src/eventstore/kurrentdb.rs`, which drives `eventstore::contract::assert_contract`
 //! against a real KurrentDB container. That test now compiles into EVERY lane's
-//! `cargo test`, and it must keep three properties, none of which any other test pins:
+//! `cargo test`, and it must keep four properties, none of which any other test pins:
 //!
 //!   1. UN-GATED IN EVERY LANE. The adapter file carries no `#[cfg(feature = ...)]`
 //!      gate, so both the adapter AND its contract test compile and run in the default
@@ -132,7 +132,8 @@ fn the_contract_test_is_present_and_never_gated_on_a_cargo_feature() {
 
 /// CRITERION 3, part two - the contract test SKIPS ONLY WITHOUT A CONTAINER RUNTIME. Every
 /// KurrentDB-backed test runs through the one shared fixture `with_kurrentdb`, which boots its
-/// server through `start_kurrentdb` (tests/common/fixtures/kurrentdb.rs): the start is never
+/// server through `start_kurrentdb` (tests/common/fixtures/kurrentdb.rs): the start is the
+/// fixture's only one, runs alone in the machine's one turn (`in_turn`) and is never
 /// force-unwrapped, a failed one goes to `start_failure` with the DOCKER_HOST the process sees and
 /// the attempt it was, that decision's `Retry` arm starts again, its `Skip` arm is the fixture's
 /// ONLY skip - the one no-runtime notice and the one `None` - and its `Fail` arm panics with the
