@@ -60,10 +60,11 @@ fn page_elements(page: &str) -> Value {
 
 /// The stand-in browser, over the page's own elements (`__PAGE__`): an element the page does not
 /// have is not found, markup set on any element is refused, and each request for the runs waits in
-/// `asked`, each for what is owed in `askedOwed`, each for the agents in `askedAgents`, and each about
-/// one run in `askedRun` with its `url`, until the driver answers it. A timer set with `setTimeout`
-/// waits in `__timers` until the driver fires it with `elapse`. An address set on `location`, or by a
-/// click on a link, is told as a browser tells it, and one written through `history` is not. The core
+/// `asked`, each for what is owed in `askedOwed`, for the agents in `askedAgents`, for the projects in
+/// `askedFleet`, and each about one run in `askedRun` with its `url`, until the driver answers it. A
+/// wait set with `setTimeout` stands in `__waits` until the driver runs it, by itself or with every
+/// other by `elapse`. An address set on `location`, or by a click on a link, is told as a browser
+/// tells it, and one written through `history` is not. The core
 /// answers an operation with what the driver put in `CORE` for it, or with nothing. `BOOTS` says
 /// whether the console's core and snapshot load.
 const BROWSER: &str = r##"
@@ -120,9 +121,9 @@ const history = { replaceState: function(a, b, hash){ location.at = hash; } };
 let __tick = null;
 const setInterval = function(f){ __tick = f; return 1; };
 const clearInterval = function(){ __tick = null; };
-const __timers = new Map(); let __timed = 0;
-const setTimeout = function(f, ms){ __timers.set(++__timed, { f: f, ms: ms }); return __timed; };
-const clearTimeout = function(id){ __timers.delete(id); };
+const __waits = [];
+const setTimeout = function(f, ms){ const wait = { f: f, ms: ms }; __waits.push(wait); return wait; };
+const clearTimeout = function(wait){ const at = __waits.indexOf(wait); if (at !== -1) __waits.splice(at, 1); };
 class TextEncoder { encode(s){ return Uint8Array.from(s, function(c){ return c.charCodeAt(0) & 255; }); } }
 class TextDecoder { decode(b){ return String.fromCharCode.apply(null, b); } }
 const CORE = {};
@@ -140,7 +141,7 @@ const WebAssembly = { instantiate: function(){
       return (BigInt(ANSWER) << 32n) | BigInt(bytes.length); } } } });
 } };
 const SNAPSHOT = { events: [{ position: 1 }, { position: 5 }], head: 5 };
-const asked = [], askedOwed = [], askedAgents = [], askedRun = [];
+const asked = [], askedOwed = [], askedAgents = [], askedFleet = [], askedRun = [];
 const fetch = function(url){ return new Promise(function(resolve, reject){
   const answer = function(ok, body, status){ resolve({ ok: ok, status: status || (ok ? 200 : 500),
     json: function(){ return Promise.resolve(body); }, arrayBuffer: function(){ return Promise.resolve(body); },
@@ -150,6 +151,7 @@ const fetch = function(url){ return new Promise(function(resolve, reject){
   if (url === "/api/console/runs") asked.push(answer);
   else if (url === "/api/console/owed") askedOwed.push(answer);
   else if (url === "/api/console/agents") askedAgents.push(answer);
+  else if (url === "/api/instances") askedFleet.push(answer);
   else if (/^\/api\/console\/run[?/]/.test(url)) askedRun.push(answer);
   else if (!BOOTS) reject(new Error("down"));
   else answer(true, url === "/api/console/snapshot" ? SNAPSHOT : null);
@@ -163,7 +165,7 @@ EventSource.CLOSED = 2;
 /// What the drivers read and say: the rows of a list as each cell's own texts, a note as its words or null
 /// while it is hidden, `failures`, each failure said in a view's place, sorted, `cursor`, which fails
 /// unless the page says it is at just that moment, `pick`, which opens the palette and runs its first
-/// command, `elapse`, which fires every timer that waits and answers how long each waited in
+/// command, `elapse`, which runs every wait that stands and answers how long each was set for in
 /// milliseconds, and `same`, which fails the harness naming what differed.
 const DRIVER_HELPERS: &str = r##"
 const el = function(id){ const e = document.getElementById(id);
@@ -183,8 +185,8 @@ const failures = function(view){ return document.querySelector('section.view[dat
 const cursor = function(want, when){ same(document.getElementById("cursor").textContent, want, when); };
 const pick = function(){ key("K", { metaKey: true });
   document.getElementById("paletteInput").fire("keydown", { key: "Enter", preventDefault: function(){} }); };
-const elapse = function(){ const due = Array.from(__timers.values()); __timers.clear();
-  due.forEach(function(timer){ timer.f(); }); return due.map(function(timer){ return timer.ms; }); };
+const elapse = function(){ const due = __waits.splice(0);
+  due.forEach(function(wait){ wait.f(); }); return due.map(function(wait){ return wait.ms; }); };
 const run = function(drive){ drive().then(function(){ console.log("DROVE"); },
   function(e){ console.error(e.stack); process.exitCode = 1; }); };
 "##;

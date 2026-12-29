@@ -81,6 +81,7 @@ mod concepts_shared_assembly;
 mod confidence_tier_blast_radius;
 mod config_unknown_key_dotted_path_periphery;
 mod console_agents_periphery;
+mod console_fleet_list_periphery;
 mod console_map_explore_rail_wire_shape_periphery;
 mod console_map_frame_wire_shape_periphery;
 mod console_map_kind_colour_periphery;

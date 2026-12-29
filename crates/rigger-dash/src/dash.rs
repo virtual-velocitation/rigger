@@ -955,6 +955,8 @@ pub struct InstanceView {
     /// Whole seconds since this instance last heartbeat (0 when the stamp is in the future under
     /// clock skew) - the page shows it as freshness / sorts the live ones first.
     pub age_secs: u64,
+    /// Whether this is the dash's own project, the one its console shows.
+    pub open: bool,
 }
 
 /// Project the live registry entries into the landing view's rows (spec 50, criterion 3), sorted
@@ -962,7 +964,13 @@ pub struct InstanceView {
 /// [`crate::registry::read_live_no_prune`] (like its pruning sibling `read_live`) returns entries
 /// in an unspecified filesystem order. Pure and credential-free: every field is copied from the
 /// already-redacted [`crate::registry::Instance`], so no connection secret can reach the view.
-pub fn instance_views(instances: &[crate::registry::Instance], now_ms: u64) -> Vec<InstanceView> {
+/// `open` is the [`id`](crate::registry::Instance::id) of the dash's own project, over its folder
+/// and store; no row is [`open`](InstanceView::open) where none of these entries has it.
+pub fn instance_views(
+    instances: &[crate::registry::Instance],
+    now_ms: u64,
+    open: &str,
+) -> Vec<InstanceView> {
     use crate::registry::StoreIdentity;
     let mut views: Vec<InstanceView> = instances
         .iter()
@@ -971,8 +979,10 @@ pub fn instance_views(instances: &[crate::registry::Instance], now_ms: u64) -> V
                 StoreIdentity::Local { path } => ("local", path.clone()),
                 StoreIdentity::Shared { endpoint } => ("shared", endpoint.clone()),
             };
+            let id = i.id();
             InstanceView {
-                id: i.id(),
+                open: id == open,
+                id,
                 project: i.project.clone(),
                 root: i.root.clone(),
                 kind: kind.to_string(),
@@ -4831,7 +4841,12 @@ mod tests {
             local_instance("beta", "/home/dev/beta", 5_000),
             shared.clone(),
         ];
-        let views = instance_views(&insts, 9_000);
+        let views = instance_views(&insts, 9_000, &shared.id());
+        assert_eq!(
+            views.iter().map(|v| v.open).collect::<Vec<_>>(),
+            vec![true, false],
+            "only the open project's entry is marked"
+        );
 
         assert_eq!(
             views.iter().map(|v| v.project.as_str()).collect::<Vec<_>>(),
@@ -4876,7 +4891,7 @@ mod tests {
     fn instance_view_age_floors_at_zero_for_a_future_heartbeat() {
         // heartbeat_ms strictly AFTER now (now=1_000ms, heartbeat=9_000ms - 8s in the future).
         let insts = vec![local_instance("alpha", "/home/dev/alpha", 9_000)];
-        let views = instance_views(&insts, 1_000);
+        let views = instance_views(&insts, 1_000, "");
         assert_eq!(
             views[0].age_secs, 0,
             "a future heartbeat floors age at 0 (saturating_sub), never an underflow"
@@ -4895,6 +4910,7 @@ mod tests {
                 local_instance("beta", "/home/dev/beta", 1_000),
             ],
             1_000,
+            "",
         );
         let r = route(
             "GET",
