@@ -2,14 +2,15 @@
 //! dash is asked for the list over a real project beside `rigger owed`, as the age bound is
 //! declared, cannot be read, and an obligation is closed; the route is proven to be asked for by
 //! itself; and the served page's own script is run under node, over the stand-in browser of
-//! `console_page`, for what a person reads of each obligation and when the page asks again.
+//! `console_page`, for what a person reads of each obligation, of the built dash's own answers too,
+//! and when the page asks again.
 
 use crate::common;
 use crate::console_page::{dash_over, drive_page, json_at};
 
 use common::cli::{
-    emit, init_event_log, open_obligations_at, rigger_file, run_rigger_ok, seed_aged_decision,
-    seed_run_events, temp_rigger_project,
+    append_run_events, emit, init_event_log, open_obligations_at, rigger_file, run_rigger_ok,
+    seed_aged_decision, seed_run_events, temp_rigger_project,
 };
 use common::fixtures::{at, open_obligation};
 use common::served::{
@@ -20,6 +21,8 @@ use rigger::config::RIGGER_DIR;
 use rigger::console::unix_seconds;
 use rigger::contextgraph::{Graph, TYPE_DECISION_MADE};
 use rigger::dash::{OwedView, RunsView};
+use rigger::eventstore::namespace::Namespaced;
+use rigger::eventstore::sqlite::Store;
 use rigger::run::list::Archive;
 use rigger::run::TYPE_RUN_STARTED;
 use serde_json::{json, Value};
@@ -375,4 +378,55 @@ fn each_briefing_list_stands_when_the_other_or_the_rest_of_the_console_fails() {
     ));
     let claim = "each list of the Briefing stands by itself";
     drive_page("#/brief", "UTC", false, &drive, claim);
+}
+
+/// WHAT A PERSON READS OF THE BUILT DASH'S OWN ANSWERS, over a log another project owes on too: the
+/// project's own obligations from every run, oldest first, one recorded again keeping its place and
+/// age with its newest words, markup as the text it is, `overdue` on the one past the declared bound
+/// alone; and once that one is closed, the other. An instance named in the request changes nothing.
+#[test]
+fn the_briefing_reads_the_built_dashs_own_answers_of_what_is_owed() {
+    let project = temp_rigger_project();
+    let root = project.path();
+    let state = tempfile::tempdir().unwrap();
+    init_event_log(root);
+    write_workflow(
+        &root.join(RIGGER_DIR),
+        "defaults:\n  obligation_age_bound: 10000\n",
+    );
+    seed_run_events(root, &[(TYPE_RUN_STARTED, r#"{"run":"r1"}"#)]);
+    let hours = |n: u64| Duration::from_secs(n * 3600);
+    seed_aged_decision(root, &owing("o-1"), hours(73));
+    seed_run_events(root, &[(TYPE_RUN_STARTED, r#"{"run":"r2"}"#)]);
+    seed_aged_decision(root, &owing("o-2"), hours(2));
+    let mut again = owing("o-1");
+    again["summary"] = json!("<b>newest</b> words");
+    emit(root, TYPE_DECISION_MADE, &again.to_string());
+    let backend = Store::open(rigger_file(root, "events.db").to_str().unwrap()).unwrap();
+    append_run_events(
+        &Namespaced::new(&backend, "another"),
+        &[(TYPE_DECISION_MADE, owing("x-1").to_string())],
+    );
+
+    let (_dash, served) = dash_over(root, state.path());
+    let open = json_at(&served, &format!("{OWED}?instance=another"));
+    let closer = json!({"id": "o-1-done", "summary": "done", "supersedes": "o-1"});
+    emit(root, TYPE_DECISION_MADE, &closer.to_string());
+    let closed = json_at(&served, OWED);
+
+    let drive = format!(
+        r#"
+        const row = function(id, what, open){{
+          return [[what, id], [id + "'s owner"], [id + "'s reason"], [id + "'s end"], open]; }};
+        const old = row("o-1", "<b>newest</b> words", ["3 days 1 hour", "overdue"]);
+        const later = row("o-2", "o-2 is due", ["2 hours"]);
+        const says = ": an obligation older than 10000s is overdue (defaults.obligation_age_bound in .rigger/workflow.yml)";
+        askedOwed[0](true, {open}); await settle();
+        same([rows("owed"), note("owedBound").endsWith(says)], [[old, later], true], "both open");
+        tab("brief"); askedOwed[1](true, {closed}); await settle();
+        same([rows("owed"), note("owedBound").endsWith(says)], [[later], true], "the older closed");
+        "#
+    );
+    let claim = "the Briefing reads the built dash's answers of what is owed";
+    drive_page("#/brief", "UTC", true, &drive, claim);
 }
