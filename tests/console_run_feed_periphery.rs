@@ -731,6 +731,49 @@ fn a_feed_gives_way_to_that_of_another_run() {
     );
 }
 
+/// THE SAME RUN LEFT AND OPENED AGAIN while more of its feed is asked for: what that request brings,
+/// a part or a failure, is dropped, and the feed is read from its start.
+#[test]
+fn a_run_opened_again_shows_its_feed_from_the_start() {
+    // (what is under way, how it comes to be, what it asks for, its answer, the first part, its last line)
+    let rows = [
+        (
+            "a later part",
+            "await down(500);",
+            10 * LINES,
+            part_of(2 * LINES + 1, Some(10 * LINES as Position), ""),
+            part_of(2 * LINES + 1, None, ""),
+            LINES,
+        ),
+        (
+            "a check past the shown end",
+            r#"push("UnitStarted"); await settle();"#,
+            20,
+            part_of(3, Some(20), ""),
+            part_of(2, None, ""),
+            2,
+        ),
+    ];
+    for (under_way, comes, after, part, first, last) in rows {
+        for late in [format!("true, {part}"), r#"false, "why""#.to_string()] {
+            let drive = over_a_feed(&format!(
+                r##"
+                await settle(); await answer(true, {first});
+                {comes}
+                same(asks(), ["r1", "r1&after={after}"], "it is under way");
+                el("openBack").click(); await settle();
+                location.hash = "#/brief/r1"; await settle();
+                await answer({late});
+                same([ns(), asks().slice(2)], [null, ["r1"]], "its answer is dropped and the feed asked for from its start");
+                await answer(true, {first});
+                same([ns(), note("feedNone")], [count(1, {last}), null], "which is what is shown");
+                "##,
+            ));
+            drive_page("#/brief/r1", "UTC", true, &drive, under_way);
+        }
+    }
+}
+
 /// WHAT STANDS OF THE ARCHIVE is said beside an earlier run's feed, whose checks, holds and plan are
 /// kept there, and never beside the latest run's.
 #[test]
