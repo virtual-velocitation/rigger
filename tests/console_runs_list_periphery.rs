@@ -208,14 +208,14 @@ fn a_running_dash_lists_its_own_projects_runs_as_they_happen() {
 }
 
 /// GIVEN a project with no run, WHEN its dash is asked for the list, THEN it answers no runs and
-/// makes no log, and answers the same over a log holding no start of its own. GIVEN the store then cannot be read, THEN the answer is a 500 carrying why, never
-/// an empty list; and once it is repaired the same dash answers the list again.
+/// makes no log, and answers the same over a log holding no start of its own. GIVEN the store then
+/// cannot be read, THEN the answer is a 500 carrying why, never an empty list; and once it is
+/// repaired the same dash answers the list again.
 #[test]
 fn a_running_dash_answers_no_runs_or_why_the_store_cannot_be_read() {
-    let project = temp_project();
+    let project = temp_rigger_project();
     let root = project.path();
     let state = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(root.join(".rigger")).unwrap();
     let log = rigger_file(root, "events.db");
     let (_dash, served) = dash_over(root, state.path());
     let none = json!({"archive": {"state": "absent"}, "runs": []});
@@ -573,7 +573,7 @@ fn the_briefing_says_what_stands_of_the_archive() {
         r#"
         const read = async function(answer){{ asked[asked.length - 1](true, answer); await settle();
           const saw = [note("runsArchive"), rows()[0][2]]; tab("brief"); return saw; }};
-        same(await read({absent}), ["The archive of earlier runs' plans (.rigger/episodes.db) is not there, so the plans are those the log holds.", ["1 landed, plan not recorded"]], "absent");
+        same(await read({absent}), ["The archive of earlier runs' plans (.rigger/{EPISODE_ARCHIVE}) is not there, so the plans are those the log holds.", ["1 landed, plan not recorded"]], "absent");
         same(await read({unreadable}), ["The archive of earlier runs' plans could not be read: why <b>not</b>", ["1 landed, plan could not be read"]], "unreadable");
         same(await read({read}), [null, ["1 landed, plan not recorded"]], "read");
         "#,
@@ -661,17 +661,18 @@ fn a_page_opened_on_the_tab_asks_again_once_its_stream_is_open() {
 fn a_burst_of_events_asks_once_more_and_ends_on_the_newest_answer() {
     let drive = over_the_lists(
         r#"
-        await settle();
+        asked[0](true, ONE); await settle();
+        same(asked.length, 2, "one request under way, the one the open stream asked");
         ["UnitStarted", "UnitIntegrated", "UnitFailed"].forEach(push);
-        same(asked.length, 1, "one request under way");
-        asked[0](true, LIST); await settle();
-        same([asked.length, rows().length], [2, 4], "one more, once the first is in");
-        asked[1](true, ONE); await settle();
-        same([asked.length, rows().length], [2, 1], "the newest answer stands and nothing waits");
+        same(asked.length, 2, "and no other beside it");
+        asked[1](true, LIST); await settle();
+        same([asked.length, rows().length], [3, 4], "one more, once it is in");
+        asked[2](true, ONE); await settle();
+        same([asked.length, rows().length], [3, 1], "the newest answer stands and nothing waits");
         push("UnitStarted"); push("UnitStarted");
-        asked[2](false, "dash: reading the store failed: x"); await settle();
-        same(asked.length, 4, "a failed request leaves the waiting one to be made");
-        asked[3](true, LIST); await settle();
+        asked[3](false, "dash: reading the store failed: x"); await settle();
+        same(asked.length, 5, "a failed request leaves the waiting one to be made");
+        asked[4](true, LIST); await settle();
         same(rows().length, 4, "whose answer is drawn");
         "#,
     );
@@ -751,7 +752,7 @@ fn the_briefing_says_no_runs_yet_or_why_they_could_not_be_read_in_place_of_the_l
     };
     let drive = over_the_lists(&format!(
         r#"
-        const NOT_THERE = "The archive of earlier runs' plans (.rigger/episodes.db) is not there, so the plans are those the log holds.";
+        const NOT_THERE = "The archive of earlier runs' plans (.rigger/{EPISODE_ARCHIVE}) is not there, so the plans are those the log holds.";
         const BROKEN = "dash: reading the store failed: <b>why</b>";
         // [the words in the list's place, how many rows the table shows, the archive's note]
         const place = function(){{ return [note("runsNone"), el("runsTable").hidden ? null : rows().length, note("runsArchive")]; }};
@@ -767,7 +768,9 @@ fn the_briefing_says_no_runs_yet_or_why_they_could_not_be_read_in_place_of_the_l
           ["a project with no run again", show, [true, {none}], ["no runs yet", null, null]],
           ["with an archive that cannot be read", show, [true, {unread}], ["no runs yet", null, "The archive of earlier runs' plans could not be read: why"]],
         ];
-        let n = 0;
+        // The first answer lets the open stream's own request be made, which the first step answers.
+        asked[0](true, LIST); await settle();
+        let n = 1;
         for (const [what, ask, [ok, body], stands] of steps) {{
           if (ask) ask();
           same(asked.length, n + 1, what + ": asked");
@@ -794,10 +797,9 @@ fn the_briefing_says_no_runs_yet_or_why_they_could_not_be_read_in_place_of_the_l
 /// opened, why it cannot in place of the row it listed, never "no runs yet".
 #[test]
 fn the_briefing_reads_the_built_dashs_own_answers_with_no_runs_and_with_an_unreadable_log() {
-    let project = temp_project();
+    let project = temp_rigger_project();
     let root = project.path();
     let state = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(root.join(".rigger")).unwrap();
     let (_dash, served) = dash_over(root, state.path());
     let answered = || {
         let answer = http_probe(&served, RUNS).expect("the dash answers");

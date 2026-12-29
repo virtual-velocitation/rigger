@@ -1004,6 +1004,9 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
           });
         wireControls();
         connectStream(STATE.head);
+        // A tab opened by a link asked before the stream was open, so an event recorded since is
+        // in neither that answer nor the stream.
+        followRuns();
         var parsed = parseHash();
         if (parsed.at !== null) {
           goTo(Math.min(parsed.at, STATE.head), false);

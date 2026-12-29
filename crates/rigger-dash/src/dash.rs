@@ -1370,8 +1370,8 @@ pub struct RunsView {
     pub runs: Vec<RunRowView>,
 }
 
-/// One run of [`RunsView`]: a [`RunRow`](rigger_domain::run::list::RunRow) whose start is in Unix seconds, which the page
-/// reads out in its reader's own zone.
+/// One run of [`RunsView`]: a [`RunRow`](rigger_domain::run::list::RunRow) whose start is in Unix
+/// seconds, which the page reads out in its reader's own zone.
 #[derive(Debug, Serialize)]
 pub struct RunRowView {
     pub set_out: SetOut,
