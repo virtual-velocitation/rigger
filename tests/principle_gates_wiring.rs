@@ -1383,33 +1383,42 @@ fn the_container_snippet_asks_the_docker_socket_testcontainers_would_use() {
     }
 }
 
-/// The test gate whose container runtime does not answer ends red with the snippet's one line, and
-/// `cargo` never starts.
+/// Each gate script that runs tests ends red with the snippet's one line when the container runtime
+/// does not answer, and `cargo` never starts.
 #[cfg(unix)]
 #[test]
-fn the_test_gate_starts_no_test_when_the_container_runtime_does_not_answer() {
-    let work = tempfile::tempdir().unwrap();
-    let work = work.path();
-    let tree = tree_with_snippet(work, &snippet_under(work));
-    let dump = work.join("cargo.dump");
-    let script = repo_root().join(".rigger/gates/test.sh");
-    let host = SnippetHost {
-        fault: "ps hang",
-        env: &[LIMIT_1],
-        ..PODMAN_HOST
-    };
-    let mut gate = host.sh(work, &[script.as_ref()]);
-    stub_path(work, "cargo", Some("recording-cargo.sh"));
-    gate.current_dir(tree)
-        .env("RECORDING_CARGO_DUMP_FILE", &dump);
-    assert_eq!(
-        shell_exit(&gate.output().unwrap()),
-        (
-            Some(1),
-            unanswered("podman", "`podman ps` took more than 1 s")
-        )
-    );
-    assert!(!dump.exists(), "cargo must not run");
+fn no_gate_script_starts_a_test_when_the_container_runtime_does_not_answer() {
+    for script in ["test.sh", "mutation.sh"] {
+        let work = tempfile::tempdir().unwrap();
+        let work = work.path();
+        let tree = tree_with_snippet(work, &snippet_under(work));
+        let gate = tree.join(".rigger/gates").join(script);
+        std::fs::copy(repo_root().join(".rigger/gates").join(script), &gate).unwrap();
+        init_repo(&tree);
+        let base = commit_files(&tree, &[("work.rs", "")], "base");
+        let dump = work.join("cargo.dump");
+        let host = SnippetHost {
+            fault: "ps hang",
+            env: &[LIMIT_1],
+            ..PODMAN_HOST
+        };
+        let mut gate = host.sh(work, &[gate.as_ref()]);
+        ambient_tools_bin(&work.join("bin"), &["dirname", "git"]);
+        stub_path(work, "cargo", Some("recording-cargo.sh"));
+        gate.current_dir(tree)
+            .env("RIGGER_GATE_SCRATCH", work.join("scratch"))
+            .env("RIGGER_RUN_BASE", base)
+            .env("RECORDING_CARGO_DUMP_FILE", &dump);
+        assert_eq!(
+            shell_exit(&gate.output().unwrap()),
+            (
+                Some(1),
+                unanswered("podman", "`podman ps` took more than 1 s")
+            ),
+            "{script}"
+        );
+        assert!(!dump.exists(), "{script}: cargo must not run");
+    }
 }
 
 /// The core lane gate, run by the command this repository's workflow declares, starts its lane when
