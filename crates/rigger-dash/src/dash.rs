@@ -79,6 +79,7 @@ use rigger_domain::run::opened::story::{story_of, Told};
 use rigger_domain::run::opened::OpenedRun;
 use rigger_domain::wave::{first_stage_named, is_fan_out_template};
 use rigger_driver::liveness;
+use rigger_grounder::lookup::Parts;
 /// The handle a child's process tree is ended through, re-exported from `rigger-process` under its
 /// historical path.
 pub use rigger_process::child_tree::ReapedChild;
@@ -3494,6 +3495,10 @@ impl Response {
     fn listed<T: Serialize>(read: Result<T, String>) -> Self {
         Self::json_of(read).unwrap_or_else(|e| Self::store_unread(&e))
     }
+    /// The JSON of what `read` answers, or a failure saying why there is none and nothing else.
+    fn json_or_why<T: Serialize>(read: Result<T, String>) -> Self {
+        Self::json_of(read).unwrap_or_else(|why| Self::text(500, &why))
+    }
     /// The JSON of what `read` answers, or why there is none.
     fn json_of<T: Serialize>(read: Result<T, String>) -> Result<Self, String> {
         let body =
@@ -4147,7 +4152,9 @@ fn report_error(
 /// one run of that project with the id it is handed (spec 301), or none, consulted ONLY on a request
 /// about one run (`/api/console/run` and the paths under it). `workflow_provider` reads the workflow
 /// the project declares today (spec 302), or why there is none to read, consulted ONLY on a
-/// `/api/console/workflow` request.
+/// `/api/console/workflow` request. `words_provider` reads the parts of the code the words it is
+/// handed name (spec 303), or why it names none, consulted ONLY on a `/api/console/words` request,
+/// which hands it the words of the typed text.
 ///
 /// `run_branch` answers a run's branch from the repository root its inputs were read at
 /// ([`DashInputs`]' last element) and its events (the first). A route that reads the branch -
@@ -4155,7 +4162,7 @@ fn report_error(
 /// own one `provider` call, never a second resolve of the attach, which could answer another root
 /// or none. No route that reads the branch is handed `""` for it.
 #[allow(clippy::too_many_arguments)]
-pub fn serve_on<F, S, M, G, R, H, L, O, P, W, I, C, B>(
+pub fn serve_on<F, S, M, G, R, H, L, O, P, W, D, I, C, B>(
     listener: TcpListener,
     provider: F,
     state_graph_provider: S,
@@ -4167,6 +4174,7 @@ pub fn serve_on<F, S, M, G, R, H, L, O, P, W, I, C, B>(
     owed_provider: O,
     run_provider: P,
     workflow_provider: W,
+    words_provider: D,
     configured_max_retries: u32,
     run_branch: B,
     base: &str,
@@ -4182,6 +4190,7 @@ where
     O: Fn() -> Result<OwedView, String>,
     P: Fn(&str) -> Result<Option<OpenedRun>, String>,
     W: Fn() -> Result<WorkflowView, String>,
+    D: Fn(&[String]) -> Result<Parts, String>,
     I: Fn(Option<&str>, &[String], Direction, i64, &str, Tests) -> C,
     C: Into<CallsRead>,
     B: Fn(Option<&str>, &[Event]) -> String,
@@ -4206,6 +4215,7 @@ where
                     &owed_provider,
                     &run_provider,
                     &workflow_provider,
+                    &words_provider,
                     configured_max_retries,
                     &run_branch,
                     base,
@@ -4252,17 +4262,18 @@ fn is_loopback_host(value: &str) -> bool {
 /// absent, the dash's own local project. `/api/instances` is served from the separate
 /// `instances_provider` (the registry landing) and needs no store read at all. `/api/console/runs` is
 /// answered from `runs_provider` alone, `/api/console/owed` from `owed_provider` alone,
-/// `/api/console/run` and the paths under it from `run_provider` alone, and
-/// `/api/console/workflow` from `workflow_provider` alone, before `provider` is consulted: the lists
-/// of the dash's own project's runs and of what is owed across them, one of those runs, and that
-/// project's workflow, whatever instance the request names.
+/// `/api/console/run` and the paths under it from `run_provider` alone,
+/// `/api/console/workflow` from `workflow_provider` alone, and `/api/console/words` from
+/// `words_provider` alone, before `provider` is consulted: the lists of the dash's own project's runs
+/// and of what is owed across them, one of those runs, that project's workflow, and the parts of its
+/// code that words name, whatever instance the request names.
 ///
 /// `run_branch` is called once, for `/api/state`, over the root and the run events the one
 /// `provider` call answered ([`serve_on`]). That route, and any later one acting on the branch,
 /// never resolves the attach again for it and is never handed `""`, which the other arms that
 /// hand a branch hand, to routes that read none.
 #[allow(clippy::too_many_arguments)]
-fn handle_conn<F, S, M, G, R, H, L, O, P, W, I, C, B>(
+fn handle_conn<F, S, M, G, R, H, L, O, P, W, D, I, C, B>(
     stream: TcpStream,
     provider: &Arc<F>,
     state_graph_provider: &S,
@@ -4274,6 +4285,7 @@ fn handle_conn<F, S, M, G, R, H, L, O, P, W, I, C, B>(
     owed_provider: &O,
     run_provider: &P,
     workflow_provider: &W,
+    words_provider: &D,
     configured_max_retries: u32,
     run_branch: B,
     base: &str,
@@ -4289,6 +4301,7 @@ where
     O: Fn() -> Result<OwedView, String>,
     P: Fn(&str) -> Result<Option<OpenedRun>, String>,
     W: Fn() -> Result<WorkflowView, String>,
+    D: Fn(&[String]) -> Result<Parts, String>,
     I: Fn(Option<&str>, &[String], Direction, i64, &str, Tests) -> C,
     C: Into<CallsRead>,
     B: Fn(Option<&str>, &[Event]) -> String,
@@ -4424,8 +4437,13 @@ where
             } else if method == "GET" && path == "/api/console/owed" {
                 Response::listed(owed_provider())
             } else if method == "GET" && path == "/api/console/workflow" {
-                Response::json_of(workflow_provider())
-                    .unwrap_or_else(|why| Response::text(500, &why))
+                Response::json_or_why(workflow_provider())
+            } else if method == "GET" && path == "/api/console/words" {
+                let text = query_param(&target, "text").map(percent_decode);
+                let words: Vec<String> = (text.unwrap_or_default().split_whitespace())
+                    .map(str::to_string)
+                    .collect();
+                Response::json_or_why(words_provider(&words))
             } else if method == "GET" && path == "/api/console/run" {
                 about_run(&target, run_provider, OpenedRunView::of)
             } else if method == "GET" && path == "/api/console/run/account" {
@@ -5449,6 +5467,7 @@ mod tests {
                 owed_unread,
                 run_unread,
                 workflow_unread,
+                words_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -11609,6 +11628,7 @@ mod tests {
                 &owed_unread,
                 &run_unread,
                 &workflow_unread,
+                &words_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -11664,6 +11684,11 @@ mod tests {
     /// A workflow provider no request but the workflow's may consult.
     fn workflow_unread() -> Result<WorkflowView, String> {
         panic!("only the workflow's request reads the workflow")
+    }
+
+    /// A provider of the parts words name that no request but the palette's may consult.
+    fn words_unread(_: &[String]) -> Result<Parts, String> {
+        panic!("only the palette's request reads the parts words name")
     }
 
     /// Each row says whether its obligation is past the bound, on both sides of it, at the age the
@@ -11724,6 +11749,7 @@ mod tests {
                 &owed_unread,
                 &run_unread,
                 &workflow_unread,
+                &words_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -11819,6 +11845,7 @@ mod tests {
                     &owed_unread,
                     &run_unread,
                     &workflow_unread,
+                    &words_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11963,6 +11990,7 @@ mod tests {
                     &owed_unread,
                     &run_unread,
                     &workflow_unread,
+                    &words_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -12073,6 +12101,7 @@ mod tests {
                     &owed_unread,
                     &run_unread,
                     &workflow_unread,
+                    &words_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -12174,6 +12203,7 @@ mod tests {
                     &owed_unread,
                     &run_unread,
                     &workflow_unread,
+                    &words_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -12269,6 +12299,7 @@ mod tests {
                 &owed_unread,
                 &run_unread,
                 &workflow_unread,
+                &words_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -12361,6 +12392,7 @@ mod tests {
                     &owed_unread,
                     &run_unread,
                     &workflow_unread,
+                    &words_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -12503,6 +12535,7 @@ mod tests {
                         &owed_unread,
                         &run_unread,
                         &workflow_unread,
+                        &words_unread,
                         3,
                         |_, _| "rigger-run".to_string(),
                         "origin/main",
@@ -12581,6 +12614,7 @@ mod tests {
             &owed_unread,
             &run_unread,
             &workflow_unread,
+            &words_unread,
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",

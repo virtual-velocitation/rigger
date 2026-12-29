@@ -1814,7 +1814,15 @@ fn referrer_text(referrer: &Referrer) -> String {
     )
 }
 
-/// A site as a surface lists it: `<file>:<line> <id> (<kind>)`, the `:<line>` left out at line 0
+/// Where a site stands as a surface says it: `<file>:<line>`, the `:<line>` left out at line 0.
+pub fn place_text(file: &str, line: u32) -> String {
+    match line {
+        0 => file.to_string(),
+        line => format!("{file}:{line}"),
+    }
+}
+
+/// A site as a surface lists it: `<place> <id> (<kind>)`, the place as [`place_text`] says it
 /// and the `<file> ` when the site names no file, then ` [test]` for test code and ` ?` for a
 /// referrer whose mention gave the entity no single edge: the one spelling a `referenced by`
 /// entry ([`referrer_text`]) and the lookup's referrer and callee lines print a site by.
@@ -1826,8 +1834,7 @@ pub fn site_text(
     ambiguous: bool,
 ) -> String {
     let at = match file {
-        Some((file, 0)) => format!("{file} "),
-        Some((file, line)) => format!("{file}:{line} "),
+        Some((file, line)) => format!("{} ", place_text(file, line)),
         None => String::new(),
     };
     let test = if test { " [test]" } else { "" };

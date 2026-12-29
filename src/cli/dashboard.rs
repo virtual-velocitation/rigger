@@ -229,6 +229,13 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
         }
     };
 
+    // The parts of the dash's own project's code that the words a person types name (spec 303), read
+    // near those words only when it is asked for.
+    let words_provider = {
+        let (graph_db, identity) = (graph_db.clone(), identity.clone());
+        move |words: &[String]| dash_read_words(&graph_db, &identity, words)
+    };
+
     // The decisions and findings around the run's own that `/api/state` (and the export) draws,
     // from the selected instance's store; no other path or poll reads them.
     let state_graph_provider = {
@@ -454,6 +461,7 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
                         owed_provider,
                         run_provider,
                         workflow_provider,
+                        words_provider,
                         max_retries,
                         run_branch_at,
                         &release_base,
@@ -752,6 +760,21 @@ fn dash_read<T>(
         let answer =
             read(graph.as_ref()).map_err(|e| format!("the graph cannot be read: {}", e.0))?;
         Ok((answer, graph.stamp_label()))
+    })
+}
+
+/// The parts `words` name in the graph at `graph_db`, as `rigger graph --lookup` names them: read
+/// near the words, tests left out, and none from a graph that owes its rebuild
+/// ([`contextgraph::answer_unowed`]); or why it names none.
+fn dash_read_words(
+    graph_db: &str,
+    identity: &str,
+    words: &[String],
+) -> Result<rigger::lookup::Parts, String> {
+    dash_open(graph_db, identity, |reader| {
+        contextgraph::answer_unowed(reader.records, reader, ViewFilter::default(), |graph| {
+            rigger::lookup::parts(words, graph.map_err(|e| e.0)?)
+        })
     })
 }
 
