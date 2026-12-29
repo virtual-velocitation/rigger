@@ -1173,13 +1173,14 @@ pub trait ContextGraph: Send + Sync {
     /// bound it ([`crate::code_facts::Recorded::widest_end`], the rule the extractor bounds by),
     /// when those facts describe the caller's tree: what `graph --show` bounds a body by without
     /// parsing the file again. `None` when the graph read no such fact or withholds its code
-    /// facts; the caller then bounds the body itself. The default answers `None`.
+    /// facts, and for a definition the language marks test-only, of which [`Self::doc`] reads no
+    /// comment either; the caller then bounds the body itself. The default answers `None`.
     fn definition_end(&self, _site: &EntitySite) -> Result<Option<u32>, Error> {
         Ok(None)
     }
 
     /// The doc comment of `node`, a code file or the production definition a code entity records
-    /// (a test definition reads none), when the file facts this graph was read
+    /// (one the language marks test-only reads none), when the file facts this graph was read
     /// from hold its doc span and describe the caller's tree: the span's lines read from the
     /// caller's worktree ([`crate::code_view::SourceLines`]) as the extractor the store was opened
     /// with gives their text ([`crate::code_view::Extract::doc_text`]). `None` when the graph

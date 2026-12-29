@@ -87,7 +87,8 @@ pub enum Comment {
     Carried {
         text: String,
     },
-    /// The graph reads no comment of a test definition, so it cannot tell whether there is one.
+    /// The graph reads no comment of a definition the language marks test-only
+    /// ([`ContextGraph::doc`]), so it cannot tell whether there is one.
     Unread,
     None,
 }
@@ -169,7 +170,8 @@ pub fn part(graph: &dyn ContextGraph, id: &str) -> Result<Found, Error> {
     };
     let comment = match graph.doc(node) {
         Some(text) => Comment::Carried { text },
-        None if definition && test => Comment::Unread,
+        // The graph bounds the definitions it reads the comments of, and no other.
+        None if definition && graph.definition_end(&site)?.is_none() => Comment::Unread,
         None => Comment::None,
     };
     Ok(Found::Part(Box::new(Part {
