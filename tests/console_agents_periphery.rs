@@ -8,17 +8,20 @@ use crate::common;
 use crate::console_page::{dash_over, drive_page, json_at};
 
 use common::cli::{
-    append_run_events, current_run_id_of, init_event_log, plant_marker, rigger_file, run_rigger_ok,
+    another_project_records, append_run_events, configure_workdir, current_run_id_of,
+    init_event_log, one_unanswered_spawn, plant_marker, rigger_file, run_rigger_ok, seed_owned,
     seed_released_hold, seed_run_events, start_run, temp_rigger_project, with_run_store,
-    with_store_file,
+    with_store_file, SPAWN,
 };
-use common::fixtures::{dated_ago, run_held_event};
+use common::fixtures::{dated_ago, run_held_event, subdirectory_of, temp_git_project_with_commit};
+use common::git::{nested_worktree, relocated_worktree};
 use common::served::{body_of, http_probe};
 use rigger::eventstore::ExpectedRevision;
 use rigger::progress::AgentProgress;
 use rigger::run::RunHeld;
 use rigger::spawn::{SpawnResult, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT};
 use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
 
 /// The route the page asks for the agents at work.
 const AGENTS: &str = "/api/console/agents";
@@ -317,4 +320,83 @@ fn the_view_reads_the_built_dashs_own_answer() {
     ));
     let claim = "the Agents view reads the built dash's answer";
     drive_page("#/agents", "UTC", true, &drive, claim);
+}
+
+/// THE CURRENT RUN OF THE OPEN PROJECT ALONE, in the words `rigger status` prints for a person: from
+/// wherever in the project the dash is opened, over a log that also holds an earlier run's agents that
+/// never answered and a later run of another project. An agent whose id the earlier run used too says
+/// nothing of what was reported, or of the marker that was touched, in that run.
+#[test]
+fn the_view_says_what_rigger_status_prints_of_the_current_run_of_the_open_project() {
+    // (where the dash is opened, the directory that placement makes)
+    type Placement = (&'static str, fn(&Path) -> PathBuf);
+    let placements: [Placement; 4] = [
+        ("the root", Path::to_path_buf),
+        ("a subdirectory", subdirectory_of),
+        ("a nested worktree", |root| {
+            nested_worktree(root, "rigger-wt-agents")
+        }),
+        ("a relocated worktree", |root| {
+            relocated_worktree(root, "rigger-wt-agents")
+        }),
+    ];
+    for (placement, place) in placements {
+        let repo = temp_git_project_with_commit();
+        let root = &repo.path().canonicalize().unwrap();
+        init_event_log(root);
+        let (_workdir, scratch) = configure_workdir(root, "");
+        let touched = |run: &str, id: &str, ago: u64| {
+            let marker = rigger::liveness::marker_path(&scratch, run, id).unwrap();
+            plant_marker(&marker, ago);
+        };
+        let requested = |id: &str, unit: &str| {
+            let request = json!({"id": id, "unit": unit, "stage": unit, "prompt": "go"});
+            seed_run_events(root, &[(TYPE_SPAWN_REQUESTED, &request.to_string())]);
+        };
+        seed_owned(root, &one_unanswered_spawn("r1", None));
+        requested("old/implementer#0", "old");
+        run_rigger_ok(root, &["progress", SPAWN, "did the earlier run's work"]);
+        touched("r1", SPAWN, 5);
+        let lens = "b/lens:sdet#1";
+        seed_owned(root, &one_unanswered_spawn("r2", None));
+        requested(lens, "b");
+        run_rigger_ok(root, &["progress", lens, "read <b>the diff</b>"]);
+        touched("r2", lens, 100);
+        another_project_records(root, &one_unanswered_spawn("x1", None));
+
+        let printed = run_rigger_ok(root, &["status"]);
+        let lines: Vec<&str> = printed.lines().collect();
+        let said: Vec<Value> = (lines.windows(2))
+            .filter_map(|pair| {
+                let doing = pair[1].trim().strip_prefix("doing: ")?;
+                let id = pair[0].trim().split(" [").next().unwrap();
+                Some(json!([
+                    id,
+                    doing.split(" | last store event").next().unwrap()
+                ]))
+            })
+            .collect();
+        assert_eq!(said.len(), 2, "status prints both agents: {printed}");
+
+        let state = tempfile::tempdir().unwrap();
+        let (_dash, served) = dash_over(&place(root), state.path());
+        let answer = json_at(&served, AGENTS);
+        let drive = format!("const REAL = {answer}, SAID = {};", json!(said))
+            + r#"
+            // The two were read moments apart, so an age is held to its words and not its number.
+            const aged = function(words){ return words.replace(/\d+s ago/g, "Ns ago"); };
+            askedAgents[0](true, REAL); await settle();
+            const drawn = place()[0];
+            same(drawn.map(function(row){ return [row[0][0], row[1][0]]; }),
+              [["a", "implementer"], ["b", "lens:sdet"]], "each piece and role");
+            same(drawn.map(function(row){
+                return [row[1][1], aged(row[2][0] + " (" + row[3].slice(-1)[0] + ") | heartbeat " + row[4][0])]; }),
+              SAID.map(function(said){ return [said[0], aged(said[1])]; }), "as rigger status prints them");
+            same(SAID.map(function(said){ return aged(said[1]); }), ["starting (-) | heartbeat -",
+              "read <b>the diff</b> (Ns ago) | heartbeat Ns ago outside holds"], "of this run alone");
+            "#;
+        let claim = format!("the Agents view says what rigger status prints, from {placement}");
+        let drive = over_the_answers(&drive);
+        drive_page("#/agents", "UTC", true, &drive, &claim);
+    }
 }
