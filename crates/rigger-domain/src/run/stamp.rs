@@ -100,17 +100,26 @@ impl Stamp {
         Some(&*self.values[0]).filter(|run| !run.is_empty())
     }
 
-    /// `event` marked with this stamp. A run its writer named stands: a run's start names the run it
-    /// begins, and the release its mint appends the run it ends.
+    /// `event` marked with this stamp. What its writer said of whose it is stands: a run's start
+    /// names the run it begins, and a record of a run or a launch another process began is that
+    /// one's ([`marked_as`]). An agent's emit is refused before it can say any of it.
     pub fn mark(&self, mut event: Event) -> Event {
         for ((key, _), value) in STAMPS.iter().zip(&self.values) {
-            let named = *key == META_RUN_ID && event.meta.contains_key(*key);
-            if !value.is_empty() && !named {
+            if !value.is_empty() && !event.meta.contains_key(*key) {
                 event = event.with_meta(*key, value);
             }
         }
         event
     }
+}
+
+/// `event` saying it is whose `record` is, under each of [`STAMPS`] `record` carries: how a process
+/// records what it does to a run or a launch it did not begin.
+pub fn marked_as(record: &Event, event: Event) -> Event {
+    let said = STAMPS
+        .iter()
+        .filter_map(|(key, _)| Some((*key, record.meta.get(*key)?)));
+    said.fold(event, |event, (key, value)| event.with_meta(key, value))
 }
 
 /// `event` with nothing left on it of whose it was.

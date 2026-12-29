@@ -1097,15 +1097,16 @@ fn pause_a_hold_poll() {
 
 /// A supervisor start's reconciliation (spec 105, RESUME BY SESSION): every launch the progress
 /// `store` holds open, of any run ([`progress::open_launches`]), is closed
-/// [`progress::ENDED_INTERRUPTED`] with no class on its own run's stream, so the close enters no
-/// fault count. The start holds the step lock, so no other `rigger run` is driving them; a live
-/// `rigger critique`'s launch is closed too, and that false close stands until its own close lands.
-/// Each launch is reaped before its close, so a crash between the two re-reaps at the next start:
-/// what is still rooted under its `dir`, when the project has a `scratch` root and the record names
-/// a dir, through `reap` called with that dir and the root; the composition root passes
-/// [`rigger::reap::reap_processes_rooted_under`], whose containment check refuses a dir outside
-/// the scratch root by name and reaps nothing there. A read or an append that fails ends the start
-/// with its error.
+/// [`progress::ENDED_INTERRUPTED`] with no class on its own run's stream, as whose its open record
+/// says it is ([`rigger::progress_store::record_close_of`]), so the close enters no fault count.
+/// The start holds the step lock, so no other `rigger run` is driving them; a live `rigger
+/// critique`'s launch is closed too, and that false close stands until its own close lands. Each
+/// launch is reaped before its close, so a crash between the two re-reaps at the next start: what
+/// is still rooted under its `dir`, when the project has a `scratch` root and the record names a
+/// dir, through `reap` called with that dir and the root; the composition root passes
+/// [`rigger::reap::reap_processes_rooted_under`], whose containment check refuses a dir outside the
+/// scratch root by name and reaps nothing there. A read or an append that fails ends the start with
+/// its error.
 fn reconcile_open_launches(
     store: &dyn EventStore,
     scratch: Option<&str>,
@@ -1115,7 +1116,7 @@ fn reconcile_open_launches(
         stream_prefix: Some(progress::STREAM.to_string()),
     };
     let events = store.read_all(0, Direction::Forward, &every_run)?;
-    for (run, open) in progress::open_launches(&events) {
+    for (opened, open) in progress::open_launches(&events) {
         if let Some(root) = scratch.filter(|_| !open.dir.is_empty()) {
             reap(Path::new(&open.dir), Path::new(root));
         }
@@ -1126,7 +1127,7 @@ fn reconcile_open_launches(
             progress::ENDED_INTERRUPTED,
             "",
         );
-        rigger::progress_store::record_launch(store, &run, &close)?;
+        rigger::progress_store::record_close_of(store, opened, &close)?;
     }
     Ok(())
 }
@@ -1269,7 +1270,8 @@ fn run_cli(
     let progress_backend = open_progress_backend(&loc)?;
     let identity = loc.identity_in(&site)?;
     // Whose everything this driver appends is (spec 215): this clone's, and of no run until the
-    // run below is minted or adopted.
+    // run below is minted or adopted. What it records till then for a run or a launch it did not
+    // begin, a launch's close, a re-pin or the release of the run it ends, says whose that one is.
     let stamp = clone_stamp(&loc);
     let progress = Namespaced::new(&progress_backend, &identity).stamped(Some(stamp.clone()));
     // No launch the progress store holds open has a live driver now that this run holds the

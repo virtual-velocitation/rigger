@@ -21,6 +21,7 @@ use rigger_domain::agent::{
 use rigger_domain::hold_probe::is_for_answers;
 use rigger_domain::ledger::{holds, item_branch, project, spec_stem, Hold, RunState};
 use rigger_domain::progress::AtWork;
+use rigger_domain::run::stamp::marked_as;
 use rigger_domain::telling::{self, Due};
 
 use crate::contextgraph::TYPE_DECISION_MADE;
@@ -30,10 +31,10 @@ use crate::eventstore::{
 use crate::retention::PERCEPTION_TYPES;
 use crate::run::read::{fold_holds, merged_by_position, read_run, read_run_at_head, HOLD_TYPES};
 use crate::run::{
-    adopted_run, current_run, current_run_id, effective_definition, fault_detail, RunHeld,
-    RunReleased, RunStart, RunStarted, HOLD_BY_CONDUCTOR, HOLD_BY_HOST, HOLD_BY_OPERATOR,
-    HOLD_BY_PROBE, META_DEFINITION, META_DEFINITION_PRIOR, META_RUN_ID, STREAM, TYPE_RUN_HELD,
-    TYPE_RUN_RELEASED, TYPE_RUN_STARTED,
+    adopted_run, current_run, current_run_id, current_run_start, effective_definition,
+    fault_detail, RunHeld, RunReleased, RunStart, RunStarted, HOLD_BY_CONDUCTOR, HOLD_BY_HOST,
+    HOLD_BY_OPERATOR, HOLD_BY_PROBE, META_DEFINITION, META_DEFINITION_PRIOR, META_RUN_ID, STREAM,
+    TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED,
 };
 
 /// Record a re-pin of the current run's definition from `old` to `new`, for `cause`: the
@@ -43,9 +44,11 @@ use crate::run::{
 /// it folds into the context graph as a decision, and stamps the re-pinned hash in
 /// [`META_DEFINITION`] (and the superseded hash in [`META_DEFINITION_PRIOR`]) so
 /// [`effective_definition`] advances and subsequent steps see no drift. Scoped to the run via
-/// [`META_RUN_ID`], appended after the run's `RunStarted`.
+/// [`META_RUN_ID`], appended after the run's `RunStarted`, and whose that run's start in
+/// `run_events` says the run is, whoever re-pins it ([`marked_as`]).
 fn record_rebase(
     store: &dyn EventStore,
+    run_events: &[Event],
     run: &str,
     old: &str,
     new: &str,
@@ -61,6 +64,10 @@ fn record_rebase(
         .with_meta(META_RUN_ID, run)
         .with_meta(META_DEFINITION, new)
         .with_meta(META_DEFINITION_PRIOR, old);
+    let ev = match current_run_start(run_events) {
+        Some(start) => marked_as(start, ev),
+        None => ev,
+    };
     store
         .append(STREAM, ExpectedRevision::Any, std::slice::from_ref(&ev))?
         .one(&format!("the definition re-pin of run {run}"))?;
@@ -99,7 +106,7 @@ pub fn record_definition_move(
     if pinned.is_empty() || pinned != before {
         return Ok(false);
     }
-    record_rebase(store, run, before, after, CAUSE_RUN_LANDING)?;
+    record_rebase(store, &events, run, before, after, CAUSE_RUN_LANDING)?;
     Ok(true)
 }
 
@@ -207,7 +214,14 @@ pub fn ensure_started_pinned(
         }
         // Definition drift on a LIVE run.
         if rebase {
-            record_rebase(store, &run.run, &pinned, definition, CAUSE_REBASE_FLAG)?;
+            record_rebase(
+                store,
+                &events,
+                &run.run,
+                &pinned,
+                definition,
+                CAUSE_REBASE_FLAG,
+            )?;
             return Ok(RunStart::Rebased {
                 run: run.run,
                 pinned,
@@ -271,9 +285,9 @@ pub fn ensure_started_pinned(
 /// the run-short-id alone.
 ///
 /// A hold open on the run it ends, an operator hold included, is released first, by the host
-/// (spec 105), the release naming that run (spec 215): every mint path comes through here, and the
-/// release and the `RunStarted` stay two appends, so a `rigger hold` landing between them stands in
-/// the slice it landed in, never swept by the release.
+/// (spec 105), the release naming that run and whose it is (spec 215): every mint path comes through
+/// here, and the release and the `RunStarted` stay two appends, so a `rigger hold` landing between
+/// them stands in the slice it landed in, never swept by the release.
 pub fn start_fresh(
     store: &dyn EventStore,
     criteria: &[String],
@@ -284,8 +298,8 @@ pub fn start_fresh(
 ) -> Result<String, Error> {
     append_on_hold(store, TYPE_RUN_RELEASED, |read| {
         let release = released(read, HOLD_BY_HOST, SystemTime::now(), |_| true)?;
-        Ok(release.map(|ev| match &read.run {
-            Some(ended) => ev.with_meta(META_RUN_ID, ended),
+        Ok(release.map(|ev| match &read.start {
+            Some(ended) => marked_as(ended, ev),
             None => ev,
         }))
     })?;
@@ -681,8 +695,8 @@ pub fn tell(
 
 /// The current run's hold as one read of [`append_on_hold`] folds it.
 struct HoldRead {
-    /// The current run's id, `None` when no run has started.
-    run: Option<String>,
+    /// The current run's start, `None` when no run has started.
+    start: Option<Event>,
     /// The hold open now, `None` when the run is unheld.
     open: Option<Hold>,
     /// Every `RunHeld` of every hold the current run released, in log order. A `RunHeld` that does
@@ -730,7 +744,7 @@ fn append_on_hold(
             })
             .collect();
         decide(&HoldRead {
-            run: current_run_id(events),
+            start: current_run_start(events).cloned(),
             open: state.hold,
             released,
         })
@@ -2814,8 +2828,8 @@ mod tests {
         // rebase record in the slice - so a run rebased A->B->C is effectively pinned at C.
         let store = Store::open(":memory:").unwrap();
         let run = start_fresh(&store, &["crit".to_string()], "hash-A", "", "", "").unwrap();
-        record_rebase(&store, &run, "hash-A", "hash-B", CAUSE_REBASE_FLAG).unwrap();
-        record_rebase(&store, &run, "hash-B", "hash-C", CAUSE_REBASE_FLAG).unwrap();
+        record_rebase(&store, &[], &run, "hash-A", "hash-B", CAUSE_REBASE_FLAG).unwrap();
+        record_rebase(&store, &[], &run, "hash-B", "hash-C", CAUSE_REBASE_FLAG).unwrap();
         let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
         assert_eq!(effective_definition(current_run(&events)), "hash-C");
     }
@@ -2963,7 +2977,7 @@ mod tests {
             "and names the event whose write was lost: {message}"
         );
 
-        let err = record_rebase(&silent, "run-1", "hash-A", "hash-B", CAUSE_REBASE_FLAG)
+        let err = record_rebase(&silent, &[], "run-1", "hash-A", "hash-B", CAUSE_REBASE_FLAG)
             .expect_err("a supersession nobody can locate has not superseded anything");
         let message = err.to_string();
         assert!(

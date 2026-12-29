@@ -66,8 +66,9 @@ impl<'a> Namespaced<'a> {
         }
     }
 
-    /// This store with every event appended through it marked with `stamp`, none for `None` (spec
-    /// 215): the one place a run's records, whoever writes them, say whose they are.
+    /// This store with every event appended through it marked with `stamp` ([`Stamp::mark`]), none
+    /// for `None` (spec 215): the one place a run's records, whoever writes them, say whose they
+    /// are, but for one its writer says is another run's.
     pub fn stamped(mut self, stamp: Option<Stamp>) -> Self {
         self.stamp = stamp;
         self
