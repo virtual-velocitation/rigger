@@ -71,6 +71,7 @@ use rigger_domain::composed::Label;
 use rigger_domain::obligations::{self, Obligation};
 use rigger_domain::questions;
 use rigger_domain::run::list::{runs_of, Archive, Count, SetOut};
+use rigger_domain::run::opened::feed::{self, FeedLine};
 use rigger_domain::run::opened::OpenedRun;
 /// The handle a child's process tree is ended through, re-exported from `rigger-process` under its
 /// historical path.
@@ -1428,6 +1429,41 @@ impl OpenedRunView {
         OpenedRunView {
             latest: run.latest,
             list: RunsView::of(&run.events, run.archive.clone()),
+        }
+    }
+}
+
+/// The `/api/console/run/feed` body (spec 301): a part of an open run's feed ([`feed::part`]), beside
+/// whether the run is the project's latest and what stands of the archive.
+#[derive(Debug, Serialize)]
+pub struct FeedView {
+    pub latest: bool,
+    pub archive: Archive,
+    pub lines: Vec<FeedLineView>,
+    pub more: bool,
+}
+
+/// One line of [`FeedView`], its time in Unix seconds.
+#[derive(Debug, Serialize)]
+pub struct FeedLineView {
+    pub at: u64,
+    #[serde(flatten)]
+    pub line: FeedLine,
+}
+
+impl FeedView {
+    /// The lines of `run`'s feed past the position `after` that hold `text`.
+    pub fn of(run: &OpenedRun, after: Option<Position>, text: &str) -> Self {
+        let part = feed::part(run, after, text);
+        let lines = part.lines.into_iter().map(|line| FeedLineView {
+            at: unix_seconds(line.at),
+            line,
+        });
+        FeedView {
+            latest: run.latest,
+            archive: run.archive.clone(),
+            lines: lines.collect(),
+            more: part.more,
         }
     }
 }
