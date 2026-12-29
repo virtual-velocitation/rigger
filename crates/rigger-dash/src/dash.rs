@@ -3179,6 +3179,10 @@ impl Response {
             body.as_bytes().to_vec(),
         )
     }
+    /// The answer of a request whose read of the store failed with `e`.
+    fn store_unread(e: &str) -> Self {
+        Self::text(500, &format!("dash: reading the store failed: {e}"))
+    }
     /// A binary asset served verbatim (spec 93 criterion 3: `/console/core.wasm` as
     /// `application/wasm`). Takes a `&'static [u8]` (an embedded artifact, never a runtime-
     /// generated buffer) so the single `.to_vec()` copy this hand-rolled responder needs is
@@ -3653,12 +3657,7 @@ fn graph_route<E: std::ops::Deref<Target = [Event]>>(
                 Some(seeds) => seeds,
                 None => match run_events() {
                     Ok(events) => unit_content_seeds(&events, graph, &seed),
-                    Err(e) => {
-                        return Response::text(
-                            500,
-                            &format!("dash: reading the store failed: {e}"),
-                        );
-                    }
+                    Err(e) => return Response::store_unread(&e),
                 },
             };
             let hits = withheld_reached(graph, withheld, &seeds, depth);
@@ -3784,8 +3783,8 @@ fn report_error(
 /// short-circuit is seen BEFORE this accept loop), then hands the bound listener here.
 ///
 /// The graph is read by need (spec 45, criterion 1): `provider` yields the cheap run-scoped
-/// inputs (events, progress, liveness) every `/api/*` request rides - including the 1.5s state
-/// poll and every console stream poll - what the log of questions says of the run, and the
+/// inputs (events, progress, liveness) every `/api/*` request rides but those another provider
+/// answers alone - including the 1.5s state poll and every console stream poll - what the log of questions says of the run, and the
 /// repository root they were read at, while `state_graph_provider` draws the run-seeded graph
 /// from those events for `/api/state` alone, `merged_provider` says for `/api/state` whether a done
 /// run's work is merged into its base, and `graph_provider` opens the projection and reads
@@ -3803,6 +3802,10 @@ fn report_error(
 /// providers open them read-only per request); an absent selector keeps serving the dash's own
 /// local project (backward compatible). The `instances_provider` reads the machine-global
 /// registry for the `/api/instances` landing list.
+///
+/// `runs_provider` reads every run of the dash's own project for the console's list (spec 212),
+/// consulted ONLY on a `/api/console/runs` request, which reads nothing else: no poll and no
+/// stream reads the runs before the current one.
 ///
 /// `run_branch` answers a run's branch from the repository root its inputs were read at
 /// ([`DashInputs`]' last element) and its events (the first). A route that reads the branch -
@@ -3896,7 +3899,9 @@ fn is_loopback_host(value: &str) -> bool {
 /// Which STORE the run/graph providers read is chosen HERE from the request's `?instance=<id>`
 /// selector (spec 50, criterion 3): present, they open that registered instance's stores;
 /// absent, the dash's own local project. `/api/instances` is served from the separate
-/// `instances_provider` (the registry landing) and needs no store read at all.
+/// `instances_provider` (the registry landing) and needs no store read at all. `/api/console/runs` is
+/// answered from `runs_provider` alone, before `provider` is consulted: the list of the dash's own
+/// project's runs, whatever instance the request names.
 ///
 /// `run_branch` is called once, for `/api/state`, over the root and the run events the one
 /// `provider` call answered ([`serve_on`]). That route, and any later one acting on the branch,
@@ -3928,7 +3933,6 @@ where
     C: Into<CallsRead>,
     B: Fn(Option<&str>, &[Event]) -> String,
 {
-    let _ = runs_provider;
     // Bound how long a slow or broken client can hold the single serving slot.
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     let mut reader = BufReader::new((&stream).take(MAX_REQUEST_HEAD));
@@ -4054,6 +4058,14 @@ where
                     base,
                     &instances,
                 )
+            } else if method == "GET" && path == "/api/console/runs" {
+                // Every run of the project, answered before the arm below reads the current one.
+                let listed = runs_provider()
+                    .and_then(|runs| serde_json::to_string(&runs).map_err(|e| e.to_string()));
+                match listed {
+                    Ok(body) => Response::rendered(200, JSON_CONTENT_TYPE, body),
+                    Err(e) => Response::store_unread(&e),
+                }
             } else if method == "GET" && target.starts_with("/api/") {
                 // The DIRECTED-CALL views (spec 52 c4) dispatch to the store-side traversal through
                 // the SAME lazy provider - checked BEFORE the polled read so a `view=calls` request
@@ -4133,9 +4145,7 @@ where
                             drawn = read.graph;
                             answer
                         }
-                        Err(e) => {
-                            Response::text(500, &format!("dash: reading the store failed: {e}"))
-                        }
+                        Err(e) => Response::store_unread(&e),
                     }
                 }
             } else {

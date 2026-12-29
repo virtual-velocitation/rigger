@@ -2469,36 +2469,55 @@ fn read_project_stream(
     })
 }
 
-/// The run stream's read `live` from the log at `db`, merged with the rows `rigger reset --runs`
-/// moved to the episode archive beside it ([`rigger::retention::EPISODE_ARCHIVE`], spec 143), the
-/// log's copy kept where both hold a position ([`runscope::read::merged_by_position`]). `live`
-/// comes back unchanged when it is empty, when `selection` is not the embedded sqlite store, or
-/// when no archive file stands beside `db`, checked before any open, since [`open_sqlite_store`]
-/// creates a missing file. The read creates no archive and appends to neither file; opening an
-/// archive file that holds no events table (a move stopped before its schema committed leaves an
-/// empty one) writes that table and its indexes into it. The archive is read with no
-/// [`Namespaced`] view: its rows carry the bare stream name, as the log's rows do once a
-/// namespaced read strips them. An archive that cannot be opened or read fails the read, naming
-/// the file and how to read the log alone.
+/// The run stream's read `live` from the log at `db`, merged with the whole of what `rigger reset
+/// --runs` moved to the episode archive beside it ([`read_archive`]), the log's copy kept where
+/// both hold a position ([`runscope::read::merged_by_position`]). `live` comes back unchanged when
+/// it is empty and when there is no archive to read; an archive that cannot be read fails the read.
 fn with_archived_episodes(
     db: &str,
     selection: &StoreSelection,
     live: Vec<Event>,
 ) -> Result<Vec<Event>, Box<dyn std::error::Error>> {
-    let archive = Path::new(db).with_file_name(rigger::retention::EPISODE_ARCHIVE);
-    if live.is_empty() || !selection.is_sqlite() || !archive.is_file() {
+    if live.is_empty() {
         return Ok(live);
     }
-    let archived = open_sqlite_store(&archive.to_string_lossy())
-        .and_then(|store| Ok(store.read_stream(conductor::STREAM, 0, Direction::Forward)?))
+    let archived = read_archive(db, selection, |store| {
+        store.read_stream(conductor::STREAM, 0, Direction::Forward)
+    })?;
+    Ok(runscope::read::merged_by_position(
+        live,
+        archived.unwrap_or_default(),
+    ))
+}
+
+/// What `read` answers of the episode archive ([`rigger::retention::EPISODE_ARCHIVE`], spec 143)
+/// beside the log at `db`: `None` when `selection` is not the embedded sqlite store, whose log
+/// alone has one, or when no archive file stands there, checked before any open, since
+/// [`open_sqlite_store`] creates a missing file. The read creates no archive and appends to it
+/// nothing; opening an archive file that holds no events table (a move stopped before its schema
+/// committed leaves an empty one) writes that table and its indexes into it. `read` is handed no
+/// [`Namespaced`] view: the archive's rows carry the bare stream name, as the log's rows do once a
+/// namespaced read strips them. An archive that cannot be opened or read is an error naming the
+/// file and how to read the log alone.
+fn read_archive(
+    db: &str,
+    selection: &StoreSelection,
+    read: impl FnOnce(&dyn EventStore) -> Result<Vec<Event>, rigger::eventstore::Error>,
+) -> Result<Option<Vec<Event>>, String> {
+    let archive = Path::new(db).with_file_name(rigger::retention::EPISODE_ARCHIVE);
+    if !selection.is_sqlite() || !archive.is_file() {
+        return Ok(None);
+    }
+    open_sqlite_store(&archive.to_string_lossy())
+        .and_then(|store| Ok(read(&store)?))
+        .map(Some)
         .map_err(|e| {
             format!(
                 "the episode archive {} could not be read: {e}; move it aside with its -wal and \
                  -shm to read the log alone",
                 archive.display()
             )
-        })?;
-    Ok(runscope::read::merged_by_position(live, archived))
+        })
 }
 
 /// `read` over `project`'s namespaced view of the store `sel` resolves at `path` - `None` when

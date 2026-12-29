@@ -3,15 +3,20 @@
 //! so ([`RUN_LIST_TYPES`]). It is a fold over the log's read joined with the episode archive's,
 //! whose state ([`Archive`]) decides what a run with no plan in that read is said to lack.
 
+use std::collections::{BTreeSet, HashMap};
 use std::time::SystemTime;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::agent::TYPE_UNIT_PROPOSED;
 use crate::eventstore::{Error, Event, EventStore, TypeSelection};
-use crate::ledger::{TYPE_DAG_RECORDED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_STARTED};
+use crate::ledger::{
+    RunState, TYPE_DAG_RECORDED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_STARTED,
+};
+use crate::questions::stamp;
+use crate::wave::served_criterion;
 
-use super::TYPE_RUN_STARTED;
+use super::{RunStarted, META_RUN_ID, TYPE_RUN_STARTED};
 
 /// The run-stream types the list folds, and so the only ones a new event of can change a row: the
 /// starts, what started, landed and was taken back, and the two records of a plan. The two plan
@@ -27,8 +32,7 @@ pub const RUN_LIST_TYPES: [&str; 6] = [
 
 /// Every run's [`RUN_LIST_TYPES`] events on `stream`, and nothing else.
 pub fn read_runs(store: &dyn EventStore, stream: &str) -> Result<Vec<Event>, Error> {
-    let _ = (store, stream, TypeSelection::Only(&RUN_LIST_TYPES));
-    Ok(Vec::new())
+    store.read_stream_typed(stream, 0, TypeSelection::Only(&RUN_LIST_TYPES))
 }
 
 /// What stands of the episode archive a read of the runs joined to the log's.
@@ -62,7 +66,7 @@ pub enum SetOut {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Count {
-    /// Its plan is on record ([`crate::ledger::RunState::unit_tally`]).
+    /// Its plan is on record ([`RunState::unit_tally`]).
     Counted { landed: usize, planned: usize },
     /// No plan of it is on record.
     PlanNotRecorded { landed: usize },
@@ -82,10 +86,147 @@ pub struct RunRow {
 }
 
 /// The runs `events` holds, latest first, `archive` being what stands of the archive that read was
-/// joined with.
+/// joined with. `events` are in log order, each run's the ones from its start to the next. A run
+/// id that started more than once is one row at its first start, and what precedes every start
+/// belongs to no run. A record that does not decode costs its own run's row alone.
 pub fn runs_of(events: &[Event], archive: &Archive) -> Vec<RunRow> {
-    let _ = (events, archive);
-    Vec::new()
+    let mut runs: Vec<Run> = Vec::new();
+    let mut current = None;
+    for e in events {
+        if e.type_ != TYPE_RUN_STARTED {
+            if let Some(at) = current {
+                let run: &mut Run = &mut runs[at];
+                run.records.push(e);
+            }
+            continue;
+        }
+        let started = e.decode::<RunStarted>();
+        let id = (started.as_ref().map(|s| s.run.as_str()))
+            .or_else(|| e.meta.get(META_RUN_ID).map(String::as_str))
+            .filter(|id| !id.is_empty())
+            .map(str::to_string);
+        let known = runs.iter().position(|run| id.is_some() && run.id == id);
+        current = known.or_else(|| {
+            runs.push(Run {
+                id,
+                start: e,
+                started,
+                records: Vec::new(),
+            });
+            Some(runs.len() - 1)
+        });
+    }
+    runs.iter().rev().map(|run| run.row(archive)).collect()
+}
+
+/// One run's records among those the list folds.
+struct Run<'a> {
+    id: Option<String>,
+    start: &'a Event,
+    /// Its start decoded, `None` when it does not decode.
+    started: Option<RunStarted>,
+    records: Vec<&'a Event>,
+}
+
+impl Run<'_> {
+    fn row(&self, archive: &Archive) -> RunRow {
+        RunRow {
+            set_out: self.set_out(),
+            started: self.start.valid_from,
+            count: self.count(archive),
+        }
+    }
+
+    fn set_out(&self) -> SetOut {
+        match &self.started {
+            None => SetOut::Unreadable,
+            Some(start) if !start.spec.is_empty() => SetOut::Spec {
+                spec: start.spec.clone(),
+            },
+            Some(start) if !start.criteria.is_empty() => SetOut::Criteria {
+                criteria: start.criteria.clone(),
+            },
+            Some(_) => SetOut::NotRecorded,
+        }
+    }
+
+    /// The run's count as the status line counts it ([`RunState::unit_tally`]), its latest
+    /// proposals ([`Run::proposed`]) standing in for a plan the conductor recorded none of.
+    fn count(&self, archive: &Archive) -> Count {
+        let mut state = RunState::new();
+        if self.records.iter().any(|e| state.apply(e).is_err()) {
+            return Count::Unreadable;
+        }
+        let mut planned = self.records.iter().any(|e| e.type_ == TYPE_DAG_RECORDED);
+        if !planned {
+            state.owed = self.proposed();
+            planned = !state.owed.is_empty();
+        }
+        let (landed, total) = state.unit_tally();
+        match archive {
+            _ if planned => Count::Counted {
+                landed,
+                planned: total,
+            },
+            Archive::Unreadable { .. } => Count::PlanUnreadable { landed },
+            Archive::Read | Archive::Absent => Count::PlanNotRecorded { landed },
+        }
+    }
+
+    /// The units the run's proposals leave planned: for each criterion, those its last planning
+    /// pass proposed, as the conductor takes them. A pass is the spawn that proposed, the passes
+    /// in the order each first proposed, and an unstamped proposal is of none, before them all. A
+    /// proposal naming no criterion of the run is replaced by none; one naming no criterion at all
+    /// in a run that has some was refused, and one that does not decode was never taken.
+    fn proposed(&self) -> BTreeSet<String> {
+        let criteria = self.started.as_ref().map_or(&[][..], |s| &s.criteria);
+        let mut passes: HashMap<&str, usize> = HashMap::new();
+        let mut units: HashMap<String, (Option<usize>, Option<usize>)> = HashMap::new();
+        for e in self
+            .records
+            .iter()
+            .filter(|e| e.type_ == TYPE_UNIT_PROPOSED)
+        {
+            let Some(unit) = e.decode::<Proposed>().filter(|unit| !unit.id.is_empty()) else {
+                continue;
+            };
+            let pass = stamp(e).map(|spawn| {
+                let next = passes.len();
+                *passes.entry(spawn).or_insert(next)
+            });
+            if let Some((_, last)) = units.get_mut(&unit.id) {
+                *last = pass;
+            } else if criteria.is_empty() || !unit.criterion.trim().is_empty() {
+                let serves = served_criterion(criteria, &unit.criterion, &unit.criterion_id);
+                units.insert(unit.id, (serves, pass));
+            }
+        }
+        let mut latest: HashMap<usize, Option<usize>> = HashMap::new();
+        for (serves, pass) in units.values() {
+            if let Some(criterion) = serves {
+                let last = latest.entry(*criterion).or_insert(*pass);
+                *last = (*last).max(*pass);
+            }
+        }
+        units
+            .into_iter()
+            .filter(|(_, (serves, pass))| {
+                serves.is_none_or(|criterion| latest[&criterion] == *pass)
+            })
+            .map(|(id, _)| id)
+            .collect()
+    }
+}
+
+/// What the list reads of a proposal's body.
+#[derive(Deserialize)]
+struct Proposed {
+    id: String,
+    /// The text of the criterion it serves, under either name the conductor takes it by.
+    #[serde(default, alias = "coverage")]
+    criterion: String,
+    #[serde(default)]
+    criterion_id: String,
 }
 
 #[cfg(test)]
