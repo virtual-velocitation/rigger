@@ -490,7 +490,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
         return { at: STATE.cursor, live: STATE.live };
       },
       // What the address names within this view, `["u1", "2"]` for `#/court/u1/2`, however it was
-      // opened. A view changes it as a link does, by setting the address.
+      // opened: joined by "/" again, the id it names. A view changes it as a link does, by setting
+      // the address.
       selection: function () {
         return STATE.view === name ? STATE.selection.slice() : [];
       },
@@ -695,9 +696,20 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     }, REPLAY_MS);
   }
 
-  // The parts of an address's path, or of an id that stands in one.
-  function pathParts(path) {
-    return path.split("/").filter(Boolean);
+  // The parts of what an address names, or of an id that stands in one: joined by "/" again they
+  // are the id to the letter, a slash it opens with, doubles or ends in included.
+  function pathParts(id) {
+    return id === "" ? [] : id.split("/");
+  }
+
+  // A part of an address as it stood before a browser or addressOf wrote it, or as it is written
+  // where it does not decode.
+  function decoded(part) {
+    try {
+      return decodeURIComponent(part);
+    } catch (e) {
+      return part;
+    }
   }
 
   // THE URL HASH (Design: "The URL hash carries the view, the selection and the
@@ -712,24 +724,33 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     var path = queryIdx === -1 ? hash : hash.slice(0, queryIdx);
     var query = queryIdx === -1 ? "" : hash.slice(queryIdx + 1);
     var atMatch = query.match(/(?:^|&)at=(\d+)/);
-    var parts = pathParts(path);
+    var end = (path + "/").indexOf("/");
     return {
-      view: parts[0] || "fleet",
-      selection: parts.slice(1),
+      view: path.slice(0, end) || "fleet",
+      selection: pathParts(path.slice(end + 1)).map(decoded),
       at: atMatch ? parseInt(atMatch[1], 10) : null,
     };
   }
 
-  // The address of `view` with `selection`, at the moment the slider is at.
+  // The address of `view` with `selection`, at the moment the slider is at. What would end the
+  // selection there, or be read as an escape, is escaped.
   function addressOf(view, selection) {
-    return "#/" + [view].concat(selection).join("/") + (STATE.live ? "" : "?at=" + STATE.cursor);
+    var path = [view].concat(selection).join("/").replace(/[%?]/g, encodeURIComponent);
+    return "#/" + path + (STATE.live ? "" : "?at=" + STATE.cursor);
   }
+
+  // The address the page last wrote, and what the browser gives it back as, with its spaces and
+  // angle brackets escaped. A browser refuses a page that writes its address too often, so one that
+  // stands is not written again.
+  var written = { address: null, hash: null };
 
   function updateHash() {
     if (!STATE.loaded) return; // the address still says what the page is to open at
     var next = addressOf(STATE.view, STATE.selection);
-    if (location.hash !== next) {
+    var stands = location.hash === written.hash && next === written.address;
+    if (location.hash !== next && !stands) {
       history.replaceState(null, "", next);
+      written = { address: next, hash: location.hash };
     }
   }
 
