@@ -1,18 +1,27 @@
 //! Periphery tests for the feed of an open run (spec 301): everything the run recorded, in order,
 //! one line each. The built binary's dash is asked for the feed over a real project, before and
 //! after `rigger reset --runs` moved the earlier run's checks and plan to the episode archive, with
-//! that archive gone or unreadable; the two routes are proven to read that run alone; and the served
-//! page's own script is run under node, over the stand-in browser of `console_page`, for what a
-//! person reads, how the feed goes on as they go down, how it narrows and how it follows the record.
+//! that archive gone or unreadable, and over a run it drove itself; the two routes are proven to
+//! read that run alone; and the served page's own script is run under node, over the stand-in
+//! browser of `console_page`, for what a person reads, how the feed goes on as they go down, how it
+//! narrows and how it follows the record.
 
 use crate::common;
 use crate::console_page::{dash_over, drive_page, json_at};
 
-use common::cli::{rigger_file, run_rigger_envs, seed_run_events, temp_project};
-use common::fixtures::{at, ev, ev_at, unreadable_archive, NOT_A_DATABASE, NOT_A_DATABASE_BYTES};
+use common::cli::{
+    current_run_id_of, read_run_events, recorded_progress, rigger_file, run_on_arms,
+    run_rigger_envs, run_rigger_ok, seed_run_events, temp_project, write_scaffold, ISOLATED_WORKER,
+};
+use common::fixtures::{
+    at, commit_definitions, ev, ev_at, temp_git_project_with_commit, unreadable_archive,
+    NOT_A_DATABASE, NOT_A_DATABASE_BYTES,
+};
+use common::product_binary::rigger_bin;
 use common::served::{body_of, get_raw_reading_run, http_probe, split_response};
 use rigger::dash::FeedView;
 use rigger::eventstore::{Event, Position};
+use rigger::progress::AgentProgress;
 use rigger::retention::EPISODE_ARCHIVE;
 use rigger::run::list::Archive;
 use rigger::run::opened::feed::{whole, LINES, SAID};
@@ -190,6 +199,123 @@ fn the_built_dash_answers_a_long_feed_in_parts_and_narrows_the_whole_of_it() {
     for at in ["&at=999999", "&at=x", ""] {
         let none = json_at(&served, &format!("{WORDS}?id=r1{at}"));
         assert_eq!(none, Value::Null, "{at:?}");
+    }
+}
+
+/// One piece whose agent, once reviewed by `judge`, lands it past the check `ok`, and whose check
+/// `late` fails once no piece is left to work on.
+const REVIEWED_WORKFLOW: &str = r#"defaults:
+  grounder: nop
+gates:
+  ok: { run: "true", kind: core }
+  late: { run: "false", kind: deferred }
+stages:
+  solo:
+    agent: worker
+    gates: [ok, late]
+    on_pass: merge
+    review:
+      adjudicator: judge
+"#;
+
+/// THE FEED READS WHAT A RUN ITSELF RECORDS: GIVEN a run the built binary drove over a git project,
+/// whose agent recorded a decision and a progress line, whose piece landed and whose last check
+/// failed, and which an operator then held and released, WHEN the built dash is asked for its feed,
+/// THEN each record on the log is a line of it, in order, naming the piece or the run and the agent,
+/// the operator or rigger; a lesson told outside any session names nobody; and it narrows to words of
+/// those records, a prompt's included, and holds no progress line.
+#[test]
+fn the_feed_of_a_run_rigger_drove_names_who_recorded_each_line() {
+    let project = temp_git_project_with_commit();
+    let root = project.path();
+    let judge = "---\nid: judge\nmodel: sonnet\ntools: [Read]\n---\nAdjudicate it.\n";
+    let agents = [("worker", ISOLATED_WORKER), ("judge", judge)];
+    write_scaffold(root, &agents, REVIEWED_WORKFLOW);
+    commit_definitions(root);
+    let rigger = rigger_bin();
+    let rigger = rigger.display();
+    let arms = format!(
+        r#"  *"Do the unit."*)
+    echo "pub fn work() {{}}" >> work.rs
+    "{rigger}" emit DecisionMade '{{"id":"d1","summary":"Work alone"}}' >&2 || exit 1
+    "{rigger}" progress "$RIGGER_SPAWN" "reading the plan" >&2 || exit 1
+    ;;
+  *"Adjudicate it."*)
+    echo '{{"verdict":"approve"}}'
+    ;;
+"#
+    );
+    let scratch = common::default_scratch_root(root);
+    // What the run exits with is its failed last check's to say, and not the feed's.
+    let (out, err, _, _fake) = run_on_arms(root, &["run"], &scratch, &arms);
+    run_rigger_ok(root, &["hold", "--reason", "lunch"]);
+    run_rigger_ok(root, &["release"]);
+    run_rigger_ok(
+        root,
+        &[
+            "emit",
+            "LessonLearned",
+            r#"{"id":"l1","summary":"Eat","about":["work.rs"]}"#,
+        ],
+    );
+
+    let run = current_run_id_of(root).expect("the run has an id");
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let narrowed = |text: &str| {
+        let feed = json_at(&served, &format!("{FEED}?id={run}&text={text}"));
+        assert_eq!(feed["more"], json!(false), "{text}");
+        let line = |line: Value| json!([line[0], line[1], line[2]]);
+        said(&feed).into_iter().map(line).collect::<Vec<_>>()
+    };
+
+    let lines = narrowed("");
+    let kinds: Vec<&str> = lines.iter().map(|l| l[0].as_str().unwrap()).collect();
+    let log = read_run_events(root);
+    let recorded: Vec<&str> = log.iter().map(|e| e.type_.as_str()).collect();
+    assert_eq!(kinds, recorded, "a line for each record: {out}\n{err}");
+    let mut named: Vec<Value> = Vec::new();
+    for line in lines {
+        if !named.contains(&line) {
+            named.push(line);
+        }
+    }
+    let expected = [
+        json!(["RunStarted", "the run", "rigger"]),
+        json!(["DagRecorded", "the run", "rigger"]),
+        json!(["UnitStarted", "solo", "rigger"]),
+        json!(["SpawnRequested", "solo", "rigger"]),
+        json!(["DecisionMade", "solo", "implementer"]),
+        json!(["SpawnResult", "solo", "implementer"]),
+        json!(["UnitStatus", "solo", "rigger"]),
+        json!(["GateVerdict", "solo", "rigger"]),
+        json!(["SpawnResult", "solo", "adjudicator"]),
+        json!(["FileTouched", "not recorded", "rigger"]),
+        json!(["UnitIntegrated", "solo", "rigger"]),
+        json!(["GateVerdict", "the run", "rigger"]),
+        json!(["GateDemoted", "the run", "rigger"]),
+        json!(["LessonLearned", "the run", "rigger"]),
+        json!(["DeferredGateFailed", "the run", "rigger"]),
+        json!(["RunHeld", "the run", "operator"]),
+        json!(["RunReleased", "the run", "operator"]),
+        json!(["LessonLearned", "the run", "not recorded"]),
+    ];
+    assert_eq!(named, expected, "each named as its writer left it");
+
+    let progress = recorded_progress::<AgentProgress>(root);
+    assert!(
+        progress.iter().any(|p| p.activity == "reading the plan"),
+        "the agent's progress is on record: {progress:?}"
+    );
+    // (the text typed, the lines that hold it)
+    let texts = [
+        ("reading%20the%20plan", vec![]),
+        ("do%20the%20unit.", vec![expected[3].clone()]),
+        ("LUNCH", vec![expected[15].clone()]),
+        ("eat%20about", vec![expected[17].clone()]),
+    ];
+    for (text, held) in texts {
+        assert_eq!(narrowed(text), held, "{text}");
     }
 }
 
