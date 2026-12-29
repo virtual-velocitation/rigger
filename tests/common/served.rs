@@ -9,7 +9,9 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use rigger::contextgraph::{CallGraph, Direction, Graph};
-use rigger::dash::{self, route, DashInputs, GraphRead, InstanceView, Response, RunsView};
+use rigger::dash::{
+    self, route, DashInputs, GraphRead, InstanceView, OwedView, Response, RunsView,
+};
 use rigger::eventstore::Event;
 
 /// A state graph provider that draws no run-seeded graph.
@@ -25,6 +27,11 @@ pub fn unmerged(_: Option<&str>, _: &[Event], _: &str) -> bool {
 /// A runs provider no request but the runs list's may consult.
 pub fn runs_unread() -> Result<RunsView, String> {
     panic!("only the runs list reads the runs")
+}
+
+/// An owed provider no request but the owed list's may consult.
+pub fn owed_unread() -> Result<OwedView, String> {
+    panic!("only the owed list reads what is owed")
 }
 
 /// `GET target` through the in-process dash router over `graph` (no events, no liveness),
@@ -57,13 +64,30 @@ pub fn served_json(graph: &Graph, target: &str) -> serde_json::Value {
 /// The raw bytes of `GET target` against a real dash served on an ephemeral loopback port
 /// whose providers all panic - the routes under test read no store, graph or registry.
 pub fn get_raw(target: &str) -> Vec<u8> {
-    get_raw_reading_runs(target, runs_unread)
+    get_raw_reading(target, runs_unread, owed_unread)
 }
 
 /// [`get_raw`] against a dash whose runs provider alone answers, with `runs`.
 pub fn get_raw_reading_runs(
     target: &str,
     runs: impl Fn() -> Result<RunsView, String> + Send + 'static,
+) -> Vec<u8> {
+    get_raw_reading(target, runs, owed_unread)
+}
+
+/// [`get_raw`] against a dash whose owed provider alone answers, with `owed`.
+pub fn get_raw_reading_owed(
+    target: &str,
+    owed: impl Fn() -> Result<OwedView, String> + Send + 'static,
+) -> Vec<u8> {
+    get_raw_reading(target, runs_unread, owed)
+}
+
+/// [`get_raw`] against a dash whose runs provider is `runs` and whose owed provider is `owed`.
+fn get_raw_reading(
+    target: &str,
+    runs: impl Fn() -> Result<RunsView, String> + Send + 'static,
+    owed: impl Fn() -> Result<OwedView, String> + Send + 'static,
 ) -> Vec<u8> {
     let provider = |_instance: Option<&str>| -> Result<DashInputs, String> {
         panic!("the served route reads no run-scoped store input")
@@ -102,6 +126,7 @@ pub fn get_raw_reading_runs(
             calls_provider,
             instances_provider,
             runs,
+            owed,
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",
@@ -177,6 +202,7 @@ where
             calls_provider,
             instances_provider,
             runs_unread,
+            owed_unread,
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",

@@ -1,8 +1,8 @@
 //! Periphery tests for spec 213: the console's Briefing tab lists what is owed. The built binary's
 //! dash is asked for the list over a real project beside `rigger owed`, as the age bound is
-//! declared, cannot be read, and an obligation is closed; and the served page's own script is run
-//! under node, over the stand-in browser of `console_page`, for what a person reads of each
-//! obligation and when the page asks again.
+//! declared, cannot be read, and an obligation is closed; the route is proven to be asked for by
+//! itself; and the served page's own script is run under node, over the stand-in browser of
+//! `console_page`, for what a person reads of each obligation and when the page asks again.
 
 use crate::common;
 use crate::console_page::{dash_over, drive_page, json_at};
@@ -11,10 +11,16 @@ use common::cli::{
     emit, init_event_log, open_obligations_at, rigger_file, run_rigger_ok, seed_aged_decision,
     seed_run_events, temp_rigger_project,
 };
+use common::fixtures::{at, open_obligation};
+use common::served::{
+    fetch_served, get_raw_reading_owed, get_raw_reading_runs, header_value, split_response,
+};
 use common::workflow_probe::write_workflow;
 use rigger::config::RIGGER_DIR;
 use rigger::console::unix_seconds;
-use rigger::contextgraph::TYPE_DECISION_MADE;
+use rigger::contextgraph::{Graph, TYPE_DECISION_MADE};
+use rigger::dash::{OwedView, RunsView};
+use rigger::run::list::Archive;
 use rigger::run::TYPE_RUN_STARTED;
 use serde_json::{json, Value};
 use std::time::{Duration, SystemTime};
@@ -157,6 +163,53 @@ fn the_built_dash_lists_the_obligations_rigger_owed_prints() {
         same.push(bound);
         assert_eq!(printed, same, "{case}: rigger owed");
     }
+}
+
+/// THE LIST IS ASKED FOR BY ITSELF: its route answers from the owed provider with every other
+/// provider refusing to be asked, and the routes the page already asks are answered with the owed
+/// provider refusing. A read that fails is a 500 carrying its reason, never an empty list.
+#[test]
+fn the_owed_route_reads_what_is_owed_alone_and_no_other_route_reads_it() {
+    let read = || {
+        let open = vec![open_obligation("o-1", "s", "lead", 61)];
+        let bound = Some(Duration::from_secs(60));
+        Ok(OwedView::of(open, at(1000), bound, "the line".to_string()))
+    };
+    // (the read, the status line, the content type, the body)
+    let cases = [
+        (
+            get_raw_reading_owed(OWED, read),
+            "HTTP/1.1 200 OK",
+            "application/json",
+            serde_json::to_string(&read().unwrap()).unwrap(),
+        ),
+        (
+            get_raw_reading_owed(OWED, || Err("the log is no log".to_string())),
+            "HTTP/1.1 500 Internal Server Error",
+            "text/plain; charset=utf-8",
+            "dash: reading the store failed: the log is no log".to_string(),
+        ),
+    ];
+    for (raw, status, content_type, body) in cases {
+        let (headers, served) = split_response(&raw);
+        assert_eq!(
+            (
+                headers.lines().next(),
+                header_value(headers, "Content-Type"),
+                served
+            ),
+            (Some(status), Some(content_type), body.as_bytes())
+        );
+    }
+
+    for unread in ["/api/console/snapshot", "/api/state"] {
+        let answer = fetch_served(unread, &Graph::default());
+        assert_eq!(answer.lines().next(), Some("HTTP/1.1 200 OK"), "{unread}");
+    }
+    let no_runs = || Ok(RunsView::of(&[], Archive::Read));
+    let runs = get_raw_reading_runs("/api/console/runs", no_runs);
+    let (headers, _) = split_response(&runs);
+    assert_eq!(headers.lines().next(), Some("HTTP/1.1 200 OK"), "the runs");
 }
 
 /// `drive` with the answers it hands the page: `ONE`, one obligation, and `TWO`, that one and an

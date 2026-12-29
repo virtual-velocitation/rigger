@@ -10,7 +10,8 @@
    mock's class names, and the CSS custom properties verbatim for both themes (light
    on :root, dark under both the system media query and an explicit [data-theme]
    override so a person's own choice always wins over the system default). Every
-   region below but the Briefing's list of runs (spec 212) is a container only - no
+   region below but the Briefing's lists of what is owed (spec 213) and of the runs (spec 212)
+   is a container only - no
    snapshot, no stream, no fold. It renders the
    spec's own "empty store" constraint (a run: "no run recorded; start one with
    `rigger run <spec>`", the scrubber disabled, the health strip showing dash and
@@ -95,12 +96,16 @@ main.body{display:grid;grid-template-columns:1fr 300px;min-height:0}
 section.view{min-width:0;min-height:0;overflow:auto;padding:18px 20px 24px}
 aside.dock{border-left:1px solid var(--line);background:var(--surface);min-height:0;overflow:auto;padding:16px}
 
-/* ---------- briefing: the project's runs (spec 212) ---------- */
+/* ---------- briefing: the project's runs (spec 212) and what is owed (spec 213) ---------- */
 .runs{width:100%;border-collapse:collapse;font-size:13.5px}
 .runs th,.runs td{text-align:left;vertical-align:top;padding:8px 14px 8px 0;border-bottom:1px solid var(--line)}
 .runs th{font-family:var(--ui);font-weight:500;font-size:12px;color:var(--muted)}
 .runs td{overflow-wrap:anywhere}
 .runs td+td{white-space:nowrap}
+.owed{margin-bottom:28px}
+.owed td+td{white-space:normal}
+.owed td:last-child{white-space:nowrap}
+.overdue{color:var(--crit);font-weight:600}
 
 /* ---------- scrubber ---------- */
 footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-items:center;padding:10px 18px 8px;border-top:1px solid var(--line);background:var(--surface)}
@@ -174,6 +179,12 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
     <section class="view" data-view="map" hidden><p class="hint">Knowledge renders in spec 98.</p></section>
     <section class="view" data-view="plan" hidden><p class="hint">Plan renders in spec 96.</p></section>
     <section class="view" data-view="brief" hidden>
+      <p class="hint" id="owedBound" hidden></p>
+      <p class="hint" id="owedNone" hidden></p>
+      <table class="runs owed" id="owedTable" aria-label="What is owed, oldest first">
+        <thead><tr><th scope="col">Still owed</th><th scope="col">Owed by</th><th scope="col">Why</th><th scope="col">What closes it</th><th scope="col">Open for</th></tr></thead>
+        <tbody id="owed"></tbody>
+      </table>
       <p class="hint" id="runsToday" hidden>As of today: the time slider does not move this list.</p>
       <p class="hint" id="runsArchive" hidden></p>
       <p class="hint" id="runsNone" hidden></p>
@@ -450,12 +461,12 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
     paintTrack(callOp("scrub_track", {}));
   }
 
-  // THE PROJECT'S RUNS (spec 212), the Briefing's list. It is asked for by itself: it needs
-  // neither the core nor the snapshot, and stands when they fail to load. RUN_TYPES are the
-  // event types the list folds (rigger_domain::run::list::RUN_LIST_TYPES), so the only ones
-  // that can change a row. One request is under way at most and one waits, so a burst of
-  // events is one more request and an older answer never overwrites a newer one. With no run
-  // to list, or no answer to list from, words stand in the list's place and say which.
+  // THE BRIEFING'S LISTS: the project's runs (spec 212) and what is owed across them (spec 213).
+  // Each is asked for by itself: it needs neither the core, the snapshot nor the other list, and
+  // stands when they fail. RUN_TYPES are the event types the runs fold
+  // (rigger_domain::run::list::RUN_LIST_TYPES), so the only ones that can change a row of them, as
+  // a DecisionMade alone changes what is owed. With no answer to list from, or no run, words
+  // stand in the list's place and say which.
   var RUN_TYPES = [
     "RunStarted",
     "UnitStarted",
@@ -464,46 +475,64 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
     "DagRecorded",
     "UnitProposed",
   ];
-  var RUNS = { asking: false, again: false };
+  var askRuns = asker("/api/console/runs", drawRuns, function (why) {
+    document.getElementById("runsArchive").hidden = true;
+    sayInPlaceOf("runs", "The runs could not be read: " + why);
+  });
+  var askOwed = asker("/api/console/owed", drawOwed, function (why) {
+    document.getElementById("owedBound").hidden = true;
+    sayInPlaceOf("owed", "What is owed could not be read: " + why);
+  });
 
-  function askRuns() {
-    if (RUNS.asking) {
-      RUNS.again = true;
-      return;
-    }
-    RUNS.asking = true;
-    fetch("/api/console/runs")
-      .then(function (r) {
-        if (r.ok) return r.json().then(drawRuns);
-        return r.text().then(function (why) {
-          throw new Error(why);
+  // What asks `url` for its list: the answer goes to `draw`, and why there is none to `sayWhy`.
+  // One request is under way at most and one waits, so a burst of events is one more request and
+  // an older answer never overwrites a newer one.
+  function asker(url, draw, sayWhy) {
+    var asking = false;
+    var again = false;
+    return function ask() {
+      if (asking) {
+        again = true;
+        return;
+      }
+      asking = true;
+      fetch(url)
+        .then(function (r) {
+          if (r.ok) return r.json().then(draw);
+          return r.text().then(function (why) {
+            throw new Error(why);
+          });
+        })
+        .catch(function (err) {
+          sayWhy(err.message);
+        })
+        .then(function () {
+          asking = false;
+          if (again) {
+            again = false;
+            ask();
+          }
         });
-      })
-      .catch(function (err) {
-        document.getElementById("runsArchive").hidden = true;
-        sayInPlaceOfRuns("The runs could not be read: " + err.message);
-      })
-      .then(function () {
-        RUNS.asking = false;
-        if (RUNS.again) {
-          RUNS.again = false;
-          askRuns();
-        }
-      });
+    };
   }
 
-  // `words` stand in the list's place; with none, the list shows.
-  function sayInPlaceOfRuns(words) {
-    var said = document.getElementById("runsNone");
+  // `words` stand in the place of `list`; with none, the list shows.
+  function sayInPlaceOf(list, words) {
+    var said = document.getElementById(list + "None");
     said.textContent = words;
     said.hidden = words === "";
-    document.getElementById("runsTable").hidden = words !== "";
+    document.getElementById(list + "Table").hidden = words !== "";
   }
 
-  // Ask again while the Briefing is shown; showing it asks anyway.
-  function followRuns() {
+  function askLists() {
+    askOwed();
+    askRuns();
+  }
+
+  // Ask again, through `ask`, while the Briefing is shown; showing it asks anyway.
+  function follow(ask) {
     var view = document.querySelector('nav.tabs button[data-view="brief"]');
-    if (view && view.getAttribute("aria-current") === "page") askRuns();
+    if (view && view.getAttribute("aria-current") === "page") ask();
   }
 
   // Text from the record goes in as text, never as markup.
@@ -539,8 +568,8 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
     return "records could not be read";
   }
 
-  // The start in the reader's own zone and format.
-  function startedText(seconds) {
+  // A time in the reader's own zone and format.
+  function whenText(seconds) {
     return new Date(seconds * 1000).toLocaleString(undefined, {
       dateStyle: "medium",
       timeStyle: "short",
@@ -564,7 +593,7 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
 
   function drawRuns(answer) {
     var none = answer.runs.length === 0;
-    sayInPlaceOfRuns(none ? "no runs yet" : "");
+    sayInPlaceOf("runs", none ? "no runs yet" : "");
     var note = document.getElementById("runsArchive");
     note.textContent = archiveText(answer.archive, none);
     note.hidden = note.textContent === "";
@@ -576,14 +605,55 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
         var setOut = document.createElement("td");
         setOut.replaceChildren.apply(setOut, setOutTexts(run.set_out));
         row.appendChild(setOut);
-        row.appendChild(textEl("td", "", startedText(run.started)));
+        row.appendChild(textEl("td", "", whenText(run.started)));
         row.appendChild(textEl("td", "", countText(run.count)));
         return row;
       })
     );
   }
 
-  // The list is no part of the run the slider moves through: it stays as of today, and says so
+  // An age in its largest unit and the one below it, a zero one left out.
+  function ageText(seconds) {
+    var units = [["day", 86400], ["hour", 3600], ["minute", 60], ["second", 1]];
+    var said = units.map(function (unit) {
+      var count = Math.floor(seconds / unit[1]);
+      seconds -= count * unit[1];
+      return count === 0 ? "" : count + " " + unit[0] + (count === 1 ? "" : "s");
+    });
+    var largest = said.findIndex(Boolean);
+    if (largest === -1) return "0 seconds";
+    return said.slice(largest, largest + 2).filter(Boolean).join(" ");
+  }
+
+  // The ages and the overdue marks are the server's, as of the moment it judged them, which the
+  // bound line beside the list says.
+  function drawOwed(answer) {
+    sayInPlaceOf("owed", "");
+    var bound = document.getElementById("owedBound");
+    bound.textContent = "As of " + whenText(answer.as_of) + ": " + answer.bound;
+    bound.hidden = false;
+    var list = document.getElementById("owed");
+    list.replaceChildren.apply(
+      list,
+      answer.obligations.map(function (owed) {
+        var row = document.createElement("tr");
+        var what = document.createElement("td");
+        what.appendChild(textEl("div", "", owed.summary));
+        what.appendChild(textEl("div", "hint mono", owed.id));
+        row.appendChild(what);
+        [owed.owner, owed.reason, owed.closes].forEach(function (text) {
+          row.appendChild(textEl("td", "", text));
+        });
+        var open = document.createElement("td");
+        open.appendChild(textEl("div", "", ageText(owed.age)));
+        if (owed.overdue) open.appendChild(textEl("div", "overdue", "overdue"));
+        row.appendChild(open);
+        return row;
+      })
+    );
+  }
+
+  // The list of runs is no part of the run the slider moves through: it stays as of today, and says so
   // for as long as the slider is back.
   function sayRunsAreAsOfToday() {
     var note = document.getElementById("runsToday");
@@ -591,9 +661,9 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
   }
 
   // Wired before boot(), whose restore of the URL hash clicks the tab it names.
-  function wireRuns() {
+  function wireLists() {
     var tab = document.querySelector('nav.tabs button[data-view="brief"]');
-    if (tab) tab.addEventListener("click", askRuns);
+    if (tab) tab.addEventListener("click", askLists);
   }
 
   function goTo(position, live) {
@@ -733,7 +803,8 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
       } else {
         renderTrack();
       }
-      if (RUN_TYPES.indexOf(wire.type) !== -1) followRuns();
+      if (RUN_TYPES.indexOf(wire.type) !== -1) follow(askRuns);
+      if (wire.type === "DecisionMade") follow(askOwed);
     });
     // THE STREAM's own reconnect-with-since= contract (spec 94 criterion 2),
     // fixed at the root by adj-u94c3-verdict-reject-stream-reconnect-duplicate-events:
@@ -782,7 +853,7 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
           renderTrack();
           if (STATE.live) goTo(STATE.head, true);
           connectStream(STATE.head);
-          followRuns();
+          follow(askLists);
         });
     };
   }
@@ -1006,7 +1077,7 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
         connectStream(STATE.head);
         // A tab opened by a link asked before the stream was open, so an event recorded since is
         // in neither that answer nor the stream.
-        followRuns();
+        follow(askLists);
         var parsed = parseHash();
         if (parsed.at !== null) {
           goTo(Math.min(parsed.at, STATE.head), false);
@@ -1022,7 +1093,7 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
       });
   }
 
-  wireRuns();
+  wireLists();
   boot();
 })();
 </script>

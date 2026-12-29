@@ -274,6 +274,10 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
    GET /api/console/runs                --->  every run of the dash's own project, latest first,
                                                and whether the episode archive was read, asked
                                                for only while the Briefing is shown
+   GET /api/console/owed                --->  each open obligation of the dash's own project,
+                                               oldest first, its age and whether it is overdue
+                                               as of the read, and the line that says the age
+                                               bound, asked for only while the Briefing is shown
    GET /api/console/transcript?spawn=   --->  the spawn's recorded turns (paged by index)
    GET /api/graph?payload=map           --->  the whole graph for the map (entities, kinds,
                                                files, typed edges, communities, concepts,
@@ -288,8 +292,8 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
    POST /api/actions/ruling             --->  guarded action (section 7)
 ```
 
-The server does no folding for the console page but its list of runs, which spans records the
-page is never sent. Its job is to hand the page the raw
+The server does no folding for the console page but its lists of runs and of what is owed, which
+span records the page is never sent. Its job is to hand the page the raw
 materials (events, progress, usage, transcripts on demand, ages, the graph payload, code
 windows) and to keep the stream open. Transcripts are large, so the snapshot carries only
 per-spawn usage totals and turn counts; the Agents view fetches a spawn's turns when it is
@@ -449,7 +453,15 @@ them. A run whose plan is not in the log reads it from the episode archive; a pl
 holds is said to be not recorded, and one in an archive that cannot be read is said to be
 unreadable. The list follows the live run and is as of today wherever the time scrubber stands,
 which the tab then says. In the list's place it says that there are no runs yet, or why they
-could not be read. Of this section the tab draws the list and those words alone today.
+could not be read.
+
+Above the runs the tab lists what is still owed across them, oldest first: what is owed, by whom,
+why, what closes it, how long it has been open, and whether it is overdue. They are the
+obligations `rigger owed` prints, judged by the same fold. Beside the list stands the line that
+command ends with, as of when it was judged, in the reader's own zone: the age past which one is
+overdue, or that no bound is declared or why it could not be read, and nothing is then marked.
+The list follows each decision as it is recorded, and says why when it could not be read. Of this
+section the tab draws the two lists and those words alone today.
 
 #### 6.7 Fleet
 
