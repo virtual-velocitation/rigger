@@ -22,7 +22,7 @@ use rigger::conductor::STREAM;
 use rigger::dash::OpenedRunView;
 use rigger::eventstore::namespace::Namespaced;
 use rigger::eventstore::sqlite::Store;
-use rigger::eventstore::EventStore;
+use rigger::eventstore::{Direction, EventStore};
 use rigger::retention::EPISODE_ARCHIVE;
 use rigger::run::list::{Archive, RUN_LIST_TYPES};
 use rigger::run::opened::{find_run, OpenedRun};
@@ -197,6 +197,36 @@ fn a_run_started_during_a_look_is_found_by_the_next_look_alone() {
         assert_eq!(look(&racing), during, "{id}, as another run starts");
         assert_eq!(look(&store), next, "{id}, once it has");
     }
+}
+
+/// A RUN OPENS FROM A LOG ON A SERVER, whose positions leave gaps and which refuses a read from a
+/// position no record holds: each run of [`SEED`], the latest too, is read as exactly the records
+/// the log holds of it, its start among them. It needs a container runtime, and is skipped with a
+/// notice where there is none.
+#[test]
+fn a_run_opens_from_a_server_log_whose_positions_leave_gaps() {
+    common::fixtures::with_kurrentdb(|conn| {
+        let backend = rigger::eventstore::kurrentdb::Store::open(conn).unwrap();
+        let store = Namespaced::new(&backend, "p");
+        append_run_events(&store, &SEED);
+        let log = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
+        let positions = positions_of(&log);
+        assert!(
+            positions.windows(2).all(|pair| pair[1] - pair[0] > 1),
+            "the server leaves gaps: {positions:?}"
+        );
+        // (the id, its records among the log's, whether it is the latest)
+        let cases = [
+            ("r1", 0..4, false),
+            ("r 2/é&id=r1", 4..8, false),
+            ("r3", 8..11, true),
+        ];
+        for (id, own, latest) in cases {
+            let place = find_run(&store, STREAM, id).unwrap().unwrap();
+            assert_eq!(place.latest, latest, "{id}");
+            assert_eq!(place.read(&store, STREAM).unwrap(), log[own], "{id}");
+        }
+    });
 }
 
 /// AN OPEN RUN IS ASKED FOR BY ITSELF: its route answers from the opened run's provider, handed the

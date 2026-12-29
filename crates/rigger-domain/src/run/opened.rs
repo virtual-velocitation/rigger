@@ -192,17 +192,20 @@ mod tests {
         assert_eq!(rows.len(), 5);
     }
 
-    /// THE COST OF OPENING A RUN is every run's start and the pages its own records fill: the page
-    /// that reaches its end is the last, so the runs after it are not read. A run is read to the
-    /// same end whichever side of a page's bound its last record falls.
+    /// THE COST OF OPENING A RUN is every run's start and the pages the records after its own start
+    /// fill: the page that reaches its end is the last, so the runs after it are not read, and a run
+    /// of its start alone reads none. Each page is read from the position of a record handed back
+    /// already, the first from the start's, since a store may refuse one that no record holds. A run
+    /// is read to the same end whichever side of a page's bound its last record falls.
     #[test]
     fn a_run_is_read_in_pages_that_end_where_it_does() {
         // (how many records follow its start, how many events each page read of it hands back)
         let cases = [
-            (0, vec![PAGE]),
-            (PAGE - 2, vec![PAGE]),
+            (0, vec![]),
+            (1, vec![PAGE]),
             (PAGE - 1, vec![PAGE]),
-            (PAGE, vec![PAGE, PAGE]),
+            (PAGE, vec![PAGE]),
+            (PAGE + 1, vec![PAGE, PAGE]),
         ];
         for (records, pages) in cases {
             let mut events = vec![of("UnitStarted", "before"), run_started("r1", &[])];
@@ -227,7 +230,7 @@ mod tests {
             ];
             reads.extend(pages.iter().enumerate().map(|(page, materialized)| {
                 CountedRead::AllPage {
-                    from: 1 + (page * PAGE) as u64,
+                    from: 2 + (page * PAGE) as u64,
                     max: PAGE,
                     materialized: *materialized,
                 }
@@ -238,7 +241,7 @@ mod tests {
 
     /// A RUN IS READ AS FAR AS THE LOG WENT when it was looked for, so the next run, started before
     /// its records are read, is no part of it; and a stream whose name only begins as the run
-    /// stream's does holds none of it.
+    /// stream's does adds nothing to the start it was found by.
     #[test]
     fn a_run_holds_nothing_recorded_after_it_was_looked_for_nor_of_another_stream() {
         let mut events = vec![run_started("r1", &[]), of("UnitStarted", "u")];
@@ -246,7 +249,7 @@ mod tests {
         let place = place.unwrap().unwrap();
         events.extend([run_started("r2", &[]), of("UnitStarted", "v")]);
         // (the stream the log holds, the positions read of the run)
-        for (stream, read) in [(STREAM, vec![1, 2]), ("run-notes", vec![])] {
+        for (stream, read) in [(STREAM, vec![1, 2]), ("run-notes", vec![1])] {
             let log = HandBuiltLog::new(stream, events.clone());
             let run = place.read(&log, STREAM).unwrap();
             assert_eq!(positions_of(&run), read, "{stream}");
