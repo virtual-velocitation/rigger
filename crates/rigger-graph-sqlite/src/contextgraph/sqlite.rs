@@ -107,8 +107,8 @@ const PROJECT_KEYED_LEDGERS: [&str; 1] = ["node_assertions"];
 ///   in the pruned copy the swap puts in place of the live file, so a rebuild interrupted in its
 ///   tail still reports what that prune removed ([`Rebuilt::pruned`]).
 /// - `rebuild_run_closure`: the run attribution it gathers as it folds (spec 101) - every folded
-///   event of the [`rigger_domain::run::RUN_CLOSURE_TYPES`], committed with the transaction that
-///   folded it - so every pass that reaches the swap, a resumed one included, derives the
+///   event of the [`rigger_domain::run::RUN_CLOSURE_TYPES`], with the metadata that says whose it is
+///   (spec 215), committed with the transaction that folded it - so every pass that reaches the swap, a resumed one included, derives the
 ///   run-closure prune from the whole of it ([`prune_run_closure`]).
 const REBUILD_STATE: &str = "
 CREATE TABLE IF NOT EXISTS rebuild_cursor (
@@ -121,6 +121,7 @@ CREATE TABLE IF NOT EXISTS rebuild_run_closure (
     position INTEGER PRIMARY KEY,
     type TEXT NOT NULL,
     data BLOB NOT NULL,
+    meta TEXT NOT NULL,
     valid_from INTEGER NOT NULL
 );
 ";
@@ -1353,11 +1354,11 @@ impl Projector {
     /// number of nodes actually removed (spec 21, unit 2). This is the single graph-mutation
     /// authority `rigger reset --runs` uses to shed dead-run noise: the composition root
     /// derives the superseded / pre-boundary decision and finding node ids from the ONE
-    /// run-attribution primitive (`run::run_attribution` + `run::current_run_id`) and passes
+    /// run-attribution primitive (`run::run_attribution` + `run::live::kept`) and passes
     /// them here. A `LessonLearned` node is never in that set (a lesson is exempt from
-    /// attribution) and the active run's nodes are never in it, so this deletes EXACTLY what
-    /// it is given - the keep invariant (every lesson plus the active run, including an id
-    /// reused across a dead run AND the active run) is the caller's derivation, this is only
+    /// attribution) and no node of a clone's newest run is ever in it, so this deletes EXACTLY what
+    /// it is given - the keep invariant (every lesson plus each clone's newest run, including an id
+    /// reused across a dead run AND a kept one) is the caller's derivation, this is only
     /// the mutation.
     ///
     /// The `applied` position ledger is left UNTOUCHED, so a later replay of the same events
@@ -1368,8 +1369,8 @@ impl Projector {
     /// `superseded_before` extends the SAME prune authority to reclaim the superseded-edge
     /// accumulation (spec 41): when `Some(boundary)` it also reclaims every SUPERSEDED structural
     /// edge (`valid_to IS NOT NULL`) retired before `boundary` - a nanosecond-since-epoch cutoff in
-    /// the graph's own [`to_nanos`] time base, derived by the composition root from the active run's
-    /// `RunStarted` (the SAME run boundary that keeps the active run's nodes). Such an edge is a
+    /// the graph's own [`to_nanos`] time base, derived by the composition root from the first kept
+    /// run's `RunStarted` (of the SAME runs whose nodes are kept). Such an edge is a
     /// prior run's dead cruft: no live query reads it (grounding filters `valid_to IS NULL`) and the
     /// log re-derives it on a rebuild. A LIVE edge (`valid_to IS NULL`) is NEVER matched, so the safe
     /// superset grounding reads is untouched; an edge retired at or after the boundary (recent
@@ -1640,18 +1641,23 @@ fn prune_run_closure(conn: &mut Connection, project: &str) -> Result<(), Error> 
     in_transaction(conn, |tx| -> Result<(), Error> {
         let gathered = tx
             .prepare(
-                "SELECT position, type, data, valid_from FROM rebuild_run_closure ORDER BY position",
+                "SELECT position, type, data, meta, valid_from FROM rebuild_run_closure \
+                 ORDER BY position",
             )
             .map_err(be)?
             .query_map([], |r| {
                 let mut e = Event::new(&r.get::<_, String>(1)?, r.get(2)?);
                 e.position = r.get::<_, i64>(0)? as Position;
-                e.valid_from = from_nanos(r.get(3)?);
-                Ok(e)
+                e.valid_from = from_nanos(r.get(4)?);
+                Ok((e, r.get::<_, String>(3)?))
             })
             .map_err(be)?
-            .collect::<Result<Vec<Event>, _>>()
-            .map_err(be)?;
+            .map(|row| {
+                let (mut e, meta) = row.map_err(be)?;
+                e.meta = serde_json::from_str(&meta).map_err(be)?;
+                Ok(e)
+            })
+            .collect::<Result<Vec<Event>, Error>>()?;
         let pruned = prune_in(
             tx,
             project,
@@ -1704,12 +1710,13 @@ fn shadow_stands(path: &str) -> bool {
 /// derived whole, records the current fold rule ([`PROJECTION_VERSION`]), under which it was
 /// folded, and was folded from that log - its `caught_up` cursor recorded beside it, or carrying
 /// none, as a binary before the cursor left it, which the shadow open creates ([`create_cursor`]).
-/// A shadow without that attribution - one whose rebuild state was never opened, or was torn -
+/// A shadow without that attribution - one whose rebuild state was never opened, or was torn, or
+/// whose attribution an older binary gathered without saying whose each record is (spec 215) -
 /// folded under another rule (a rule-1 binary recorded none), or whose cursor was recorded beside
 /// another log or beside none ([`log_switched`], spec 124, A LOG SWITCHED UNDER A STANDING GRAPH)
 /// is not.
 fn shadow_resumable(shadow: &Connection, store: &str) -> Result<bool, Error> {
-    Ok(has_table(shadow, "rebuild_run_closure")?
+    Ok(has_column(shadow, "rebuild_run_closure", "meta")?
         && fold_rule(shadow)? == PROJECTION_VERSION
         && caught_up_beside(shadow)?
             .is_none_or(|(_, recorded)| !log_switched(recorded.as_deref(), store)))
@@ -2151,8 +2158,14 @@ fn fold_in_savepoint(
     if gather_run_closure && rigger_domain::run::RUN_CLOSURE_TYPES.contains(&e.type_.as_str()) {
         tx.execute(
             "INSERT OR IGNORE INTO rebuild_run_closure
-             (position, type, data, valid_from) VALUES (?1, ?2, ?3, ?4)",
-            params![e.position as i64, e.type_, e.data, to_nanos(e.valid_from)],
+             (position, type, data, meta, valid_from) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                e.position as i64,
+                e.type_,
+                e.data,
+                serde_json::to_string(&e.meta).map_err(be)?,
+                to_nanos(e.valid_from)
+            ],
         )
         .map_err(be)?;
     }
@@ -2460,6 +2473,16 @@ fn has_table(conn: &Connection, name: &str) -> Result<bool, Error> {
     conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
         [name],
+        |r| r.get(0),
+    )
+    .map_err(be)
+}
+
+/// Whether the file behind `conn` holds a table named `table` with a column named `column`.
+fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, Error> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
+        [table, column],
         |r| r.get(0),
     )
     .map_err(be)

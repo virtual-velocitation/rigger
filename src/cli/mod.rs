@@ -2020,6 +2020,13 @@ fn clone_stamp(loc: &StoreLocation) -> Stamp {
     )
 }
 
+/// Whether the clone at `path` on the machine `host` is gone, so that its runs can never go on
+/// (spec 215): only where `host` is this machine and nothing stands at `path`. One on another
+/// machine, and one whose path cannot be read, may stand.
+fn clone_is_gone(path: &str, host: &str) -> bool {
+    host == rigger_process::host::host_name() && matches!(Path::new(path).try_exists(), Ok(false))
+}
+
 /// Whose this process's records are, as the run that launched the session it runs in handed it
 /// down ([`Stamp::handed_env`]), and `None` at a terminal. It is never worked out again here: a
 /// session's directory is its worktree, and the newest run on the record may be another clone's.
@@ -4649,10 +4656,12 @@ fn reap_dead_run_branch(
     ))
 }
 
-/// The last run of `item` in `events`, with its window: the last `RunStarted` that decodes and
-/// whose spec gives `item` ([`ledger::item_branch`] of its [`ledger::spec_stem`]), and that run's
-/// events ([`baseline_run_slice`]); or that no run names the item.
-fn item_last_run<'a>(item: &str, events: &'a [Event]) -> Result<(String, &'a [Event]), String> {
+/// The last run of `item` in `events`, with its own records: the last `RunStarted` that decodes and
+/// whose spec gives `item` ([`ledger::item_branch`] of its [`ledger::spec_stem`]), and every event of
+/// that run ([`runscope::live::run_of_each`]) but a start that does not decode, which starts none;
+/// or that no run names the item. The records of another clone's run stand among them on the log and
+/// are never taken for its own (spec 215).
+fn item_last_run(item: &str, events: &[Event]) -> Result<(String, Vec<Event>), String> {
     let run = events
         .iter()
         .rev()
@@ -4661,14 +4670,20 @@ fn item_last_run<'a>(item: &str, events: &'a [Event]) -> Result<(String, &'a [Ev
         .find(|start| ledger::item_branch(&ledger::spec_stem(&start.spec)) == item)
         .map(|start| start.run)
         .ok_or("no run in the log names it")?;
-    let window = baseline_run_slice(events, &run).unwrap_or_default();
-    Ok((run, window))
+    let of_the_run = |(e, of): &(&Event, Option<String>)| {
+        let starts_none =
+            e.type_ == runscope::TYPE_RUN_STARTED && e.decode::<runscope::RunStarted>().is_none();
+        of.as_deref() == Some(&*run) && !starts_none
+    };
+    let of_each = events.iter().zip(runscope::live::run_of_each(events));
+    let own = of_each.filter(of_the_run).map(|(e, _)| e.clone()).collect();
+    Ok((run, own))
 }
 
-/// Whether `run`, whose events are `window`, folds ([`ledger::project`]) to a done run; or why
+/// Whether `run`, whose events are `own`, folds ([`ledger::project`]) to a done run; or why
 /// it does not.
-fn run_done(run: &str, window: &[Event]) -> Result<(), String> {
-    let state = ledger::project(window)
+fn run_done(run: &str, own: &[Event]) -> Result<(), String> {
+    let state = ledger::project(own)
         .map_err(|e| format!("run {run}'s unit lifecycle could not be read: {e}"))?;
     if state.done() {
         Ok(())
@@ -4681,23 +4696,23 @@ fn run_done(run: &str, window: &[Event]) -> Result<(), String> {
 /// why it is not. It reads no base and no tip, so an item that is gone, and one whose last run
 /// recorded no base, is still judged.
 fn item_run_done(item: &str, events: &[Event]) -> Result<(), String> {
-    let (run, window) = item_last_run(item, events)?;
-    run_done(&run, window)
+    let (run, own) = item_last_run(item, events)?;
+    run_done(&run, &own)
 }
 
 /// Whether `item`, a branch of the repository at `desk`, has landed, judged over the `events` it
 /// is handed: the log's whole run stream from `rigger reset --runs`' reap, which deletes the item
 /// on this answer, and that stream with the episodes moved beside the log merged back from the
 /// run-start orphan sweep ([`reap_dead_run_branch`]). The answer is the item's tip, or why it is
-/// kept. Its last run's window ([`item_last_run`]) must record a base
+/// kept. Its last run's own records ([`item_last_run`]) must hold a base
 /// ([`runscope::current_run_base`]) naming no item ([`ledger::names_an_item`]) that resolves in
 /// `desk`, and fold to a done run ([`run_done`]); and the item's tip must be on that base
 /// ([`rigger::worktree::on_the_base`]). Every answer git gives in place of one is kept in git's
 /// words.
 fn item_landed(desk: &str, item: &str, events: &[Event]) -> Result<String, String> {
-    let (run, window) = item_last_run(item, events)?;
+    let (run, own) = item_last_run(item, events)?;
     let base =
-        runscope::current_run_base(window).ok_or_else(|| format!("run {run} recorded no base"))?;
+        runscope::current_run_base(&own).ok_or_else(|| format!("run {run} recorded no base"))?;
     if ledger::names_an_item(&base) {
         return Err(format!(
             "run {run} recorded the item {base} as its base, and a base naming an item lands nothing"
@@ -4706,7 +4721,7 @@ fn item_landed(desk: &str, item: &str, events: &[Event]) -> Result<String, Strin
     let base_commit = rigger::worktree::ref_commit(desk, &base)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("the base {base} run {run} recorded does not resolve"))?;
-    run_done(&run, window)?;
+    run_done(&run, &own)?;
     let tip = rigger::worktree::branch_tip(desk, item).map_err(|e| e.to_string())?;
     match rigger::worktree::on_the_base(desk, &tip, &base_commit) {
         Ok(true) => Ok(tip),

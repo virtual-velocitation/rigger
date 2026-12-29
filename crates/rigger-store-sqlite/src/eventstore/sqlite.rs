@@ -374,9 +374,10 @@ impl Store {
         Ok(deleted)
     }
 
-    /// Move `project`'s episodic rows ([`crate::retention::EPISODIC_TYPES`]) of `stream` positioned
-    /// below `cut` out of the log into the sqlite file `archive`, which carries them under the bare
-    /// name `stream`, and answer how many moved of how many were due (spec 143, THE MOVE). Nothing
+    /// Move `project`'s episodic rows ([`crate::retention::EPISODIC_TYPES`]) of `stream` at the
+    /// positions `ended` out of the log into the sqlite file `archive`, which carries them under the
+    /// bare name `stream`, and answer how many moved of how many were due (spec 143, THE MOVE): a
+    /// position of another type, stream or project is passed over. Nothing
     /// due answers zero of zero and creates no file; else [`Store::open`] creates the archive with
     /// the log's schema and the log's connection attaches it, holding the connection's lock to the
     /// detach.
@@ -394,18 +395,18 @@ impl Store {
         archive: &str,
         project: &str,
         stream: &str,
-        cut: Position,
+        ended: &[Position],
     ) -> Result<Archived, Error> {
         let scoped = super::namespace::Namespaced::scoped_name(project, stream);
         let due_rows = format!(
-            "{} AND position < ?2",
+            "{} AND position IN (SELECT value FROM json_each(?2))",
             typed_rows(&crate::retention::EPISODIC_TYPES)
         );
         let count = format!("SELECT COUNT(*) FROM main.events WHERE {due_rows}");
-        let cut = cut as i64;
+        let ended = serde_json::to_string(ended).map_err(be)?;
         let mut guard = self.conn.lock().unwrap();
         let due: i64 = guard
-            .query_row(&count, params![scoped, cut], |r| r.get(0))
+            .query_row(&count, params![scoped, ended], |r| r.get(0))
             .map_err(be)?;
         if due == 0 {
             return Ok(Archived { moved: 0, due: 0 });
@@ -414,7 +415,7 @@ impl Store {
         guard
             .execute("ATTACH DATABASE ?1 AS archive", params![archive])
             .map_err(be)?;
-        let archived = move_attached(&mut guard, &due_rows, &count, &scoped, cut, stream);
+        let archived = move_attached(&mut guard, &due_rows, &count, &scoped, &ended, stream);
         let detached = guard.execute_batch("DETACH DATABASE archive").map_err(be);
         let archived = archived?;
         detached.map(|()| archived)
@@ -687,7 +688,7 @@ pub struct Archived {
 }
 
 /// Steps 3 and 4 of [`Store::archive_episodes`] over `conn`, the archive attached as `archive`:
-/// the due rows (`due_rows`, counted by `count`, bound to `scoped` and `cut`) copied in one
+/// the due rows (`due_rows`, counted by `count`, bound to `scoped` and `ended`) copied in one
 /// committed deferred transaction under the bare `stream` (`?3` in place of the stream column),
 /// then deleted from the log, where the archive holds each at its position with its id, in one
 /// committed immediate transaction. Both transactions are over when it returns, whatever it
@@ -697,7 +698,7 @@ fn move_attached(
     due_rows: &str,
     count: &str,
     scoped: &str,
-    cut: i64,
+    ended: &str,
     stream: &str,
 ) -> Result<Archived, Error> {
     let copy = conn.transaction().map_err(be)?;
@@ -707,11 +708,11 @@ fn move_attached(
              WHERE {due_rows}",
             COLS.replacen("stream", "?3", 1)
         ),
-        params![scoped, cut, stream],
+        params![scoped, ended, stream],
     )
     .map_err(be)?;
     let due: i64 = copy
-        .query_row(count, params![scoped, cut], |r| r.get(0))
+        .query_row(count, params![scoped, ended], |r| r.get(0))
         .map_err(be)?;
     copy.commit().map_err(be)?;
     let delete = conn
@@ -723,7 +724,7 @@ fn move_attached(
                 "DELETE FROM main.events WHERE {due_rows} AND EXISTS (SELECT 1 FROM \
                  archive.events a WHERE a.position = events.position AND a.id = events.id)"
             ),
-            params![scoped, cut],
+            params![scoped, ended],
         )
         .map_err(be)?;
     delete.commit().map_err(be)?;

@@ -623,7 +623,7 @@ within its own stream (also store-assigned, as `MAX(revision) + 1` at append tim
 stream that has only ever been appended to, the two always agree - whichever event lands at
 a later position also holds a higher revision. The delete of the derived events (`rigger reset
 --derived`, which `rigger setup` also runs once its migrated graph is in place) and the episode
-move of `rigger reset --runs` (which deletes earlier runs' episodic rows from the log once
+move of `rigger reset --runs` (which deletes the ended runs' episodic rows from the log once
 `.rigger/episodes.db` holds them) are the two things that delete rows from a live stream, and
 deleting rows opens
 **revision holes**: numbers a surviving row no longer occupies. A write that computes its
@@ -843,11 +843,12 @@ record edge, every record assertion and every alias must survive, and no record 
 `community/` or `concept/` id. Otherwise setup refuses, keeps the old file and prints what is
 missing; when the comparison holds it swaps the shadow in. Once the migrated graph stands, setup
 deletes every derived event of the project's run stream in one transaction under the rebuild
-lock, then reclaims the file's free space. While the run is live it deletes nothing, says so,
-and leaves the delete to `rigger reset --derived`, which runs the same transaction: it refuses
-while another holds the rebuild lock, while a rebuild is unfinished, while `graph.db` owes its
-rebuild and while a writer is live (`--force-live` overrides only the last), and a rerun after a
-crash deletes what is left. A delete leaves revision holes in the stream and never reuses a
+lock, then reclaims the file's free space. While a driver is at work on the store it deletes
+nothing, says so, and leaves the delete to `rigger reset --derived`, which runs the same
+transaction: it refuses while another holds the rebuild lock, while a rebuild is unfinished,
+while `graph.db` owes its rebuild and while a writer or any run on the record is live, a run of
+another clone and one whose driver died included (`--force-live` overrides only the last), and a
+rerun after a crash deletes what is left. A delete leaves revision holes in the stream and never reuses a
 position (section 5.1.3).
 
 ### 5.6 The loop, concretely: emit, project, retrieve

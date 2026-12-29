@@ -18,9 +18,9 @@
 use crate::common;
 
 use common::cli::{
-    clone_at, pin_identity, provenance_nodes, read_run_events, real_result_body, refusal_line,
-    rigger_file, run_rigger_envs, run_stream_identity, seed_on_the_run, seed_rigger_dir, stamped,
-    temp_project, temp_store_project, this_host, DriverTraces, LOG_LEFT_AS_IT_STANDS_LINE,
+    clone_at, pin_identity, provenance_nodes, read_run_events, refusal_line, rigger_file,
+    run_rigger_envs, run_stream_identity, seed_on_the_run, seed_rigger_dir, stamped, temp_project,
+    temp_store_project, this_host, DriverTraces, LOG_LEFT_AS_IT_STANDS_LINE,
     NOTHING_TO_DELETE_LINE, SPAWN,
 };
 use common::episodes::moved;
@@ -60,7 +60,9 @@ impl Clones {
         seed_rigger_dir(b);
         std::os::unix::fs::symlink(rigger_file(a, "events.db"), rigger_file(b, "events.db"))
             .unwrap();
-        [a, b].map(|root| pin_identity(root, "one-project"));
+        for root in [a, b] {
+            pin_identity(root, "one-project");
+        }
         for event in events(&clones) {
             seed_on_the_run(a, event);
         }
@@ -96,8 +98,8 @@ impl Clones {
         self.of(run, at, run_started(run, &[]))
     }
 
-    /// The records of one round of `run` on the one spawn every run here has: its request, its result
-    /// and the decision `d-<run>` it recorded.
+    /// The records of one round of `run` on the one spawn every run here has: its request and its
+    /// unit's gate verdict, which are a run's mechanics, and the decision `d-<run>` it recorded.
     fn round(&self, run: &str, at: At) -> [Event; 3] {
         round(run).map(|event| self.of(run, at, event))
     }
@@ -111,7 +113,7 @@ fn round(run: &str) -> [Event; 3] {
             "SpawnRequested",
             &format!(r#"{{"id":"{SPAWN}","unit":"a","stage":"implement","prompt":"go"}}"#),
         ),
-        ev("SpawnResult", &real_result_body(SPAWN)),
+        ev("GateVerdict", r#"{"gate":"test","unit":"a","pass":true}"#),
         ev("DecisionMade", &decision),
     ]
 }
@@ -145,17 +147,17 @@ fn a_reset_in_either_clone_takes_the_ended_runs_alone() {
         (
             "both at work, one on its clone's next run",
             |two| {
-                let [asked, done, decided] = two.round("a-1", At::A);
-                let [theirs_asked, theirs_done, theirs_decided] = two.round("b-1", At::B);
+                let [asked, judged, decided] = two.round("a-1", At::A);
+                let [theirs_asked, theirs_judged, theirs_decided] = two.round("b-1", At::B);
                 let mut events = vec![
                     two.start("a-1", At::A),
                     two.start("b-1", At::B),
                     asked,
                     theirs_asked,
-                    done,
+                    judged,
                     decided,
                     two.start("a-2", At::A),
-                    theirs_done,
+                    theirs_judged,
                     theirs_decided,
                 ];
                 events.extend(two.round("a-2", At::A));

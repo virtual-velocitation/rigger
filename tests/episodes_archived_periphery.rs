@@ -89,8 +89,8 @@ fn log_rows(root: &std::path::Path) -> Vec<Row> {
     rows
 }
 
-/// The log's rows a move keeps: every row but the episodic ones below the current run's first
-/// start, the one `RunStarted` the seed records for it.
+/// The log's rows a move keeps: every row but the episodic ones below the current run's one start,
+/// which on this record from before the stamps are the ended runs' rows.
 fn kept_rows(root: &std::path::Path, seeded: &Episodes) -> Vec<Row> {
     let cut = read_run_events(root)
         .into_iter()

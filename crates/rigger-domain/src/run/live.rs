@@ -1,12 +1,15 @@
 //! ANY NUMBER OF RUNS ON ONE RECORD (spec 215): the run a record belongs to, the run that is a clone's
-//! own, and the runs that are live, each a pure fold of the run stream and each answered here alone.
+//! own, the runs that are live and the runs that ended, each a pure fold of the run stream and each
+//! answered here alone.
 //! A start says which clone it was made from ([`super::stamp`]). One from before the stamps names
 //! none and is read as it always was: the newest run on the record is every clone's own, until a
 //! stamped start follows it.
 
+use std::collections::BTreeSet;
+
 use super::stamp::{clone_of, Stamp, META_CLONE};
 use super::{windows, RunStarted, META_RUN_ID, TYPE_RUN_STARTED};
-use crate::eventstore::Event;
+use crate::eventstore::{Event, Position};
 use crate::ledger::RunState;
 
 /// The run each of `events` belongs to, in their order: the one it names; none for a record that
@@ -43,12 +46,66 @@ pub fn own_records(events: &[Event], clone: &Stamp) -> Vec<Event> {
 /// its clone not `gone`, asked by the clone's path and host. A start that names no clone is live only
 /// while no start follows it, and is never asked about.
 pub fn live_runs(events: &[Event], gone: impl Fn(&str, &str) -> bool) -> Vec<&Event> {
-    let mut live = last_starts(events);
-    live.retain(|start| {
-        let stands = !clone_of(start).is_some_and(|(path, host)| gone(path, host));
-        stands && started_run(start).is_some_and(|run| !is_done(events, &run))
-    });
+    let mut live = standing_starts(events, gone);
+    live.retain(|start| started_run(start).is_some_and(|run| !is_done(events, &run)));
     live
+}
+
+/// The runs that have not ended for a reset, live or done: the newest of each clone ([`kept`]).
+pub struct Kept {
+    runs: BTreeSet<String>,
+    /// The place in the log of the first of their starts, `None` where no run is kept.
+    pub(super) since: Option<usize>,
+}
+
+/// The runs `rigger reset --runs` keeps whole (spec 215), whichever clone resets: the newest run of
+/// each clone that is not `gone`, asked as [`live_runs`] asks it, so each clone's own and every live
+/// run is among them. `None` while no run has started, when nothing has ended.
+pub fn kept(events: &[Event], gone: impl Fn(&str, &str) -> bool) -> Option<Kept> {
+    if !events.iter().any(|e| e.type_ == TYPE_RUN_STARTED) {
+        return None;
+    }
+    let starts = standing_starts(events, gone);
+    let first = |e: &Event| starts.first().is_some_and(|start| std::ptr::eq(*start, e));
+    Some(Kept {
+        since: events.iter().position(first),
+        runs: starts
+            .iter()
+            .filter_map(|start| started_run(start))
+            .collect(),
+    })
+}
+
+impl Kept {
+    /// Whether the record at the place `at` in the log, of the run `run` ([`run_of_each`]), is kept:
+    /// one of a run by that run alone, wherever it stands, and one of no run once a kept run has
+    /// started, since no kept run was there to read an earlier one.
+    pub fn holds(&self, at: usize, run: Option<&str>) -> bool {
+        match run {
+            Some(run) => self.runs.contains(run),
+            None => self.since.is_some_and(|since| at >= since),
+        }
+    }
+}
+
+/// The positions of the rows of `events`, the log in position order, that no kept run ([`kept`]) holds:
+/// what `rigger reset --runs` moves the episodic ones of to their archive. A row above the newest
+/// start is never among them, so the log keeps its last row, which the next revision is read from.
+/// `None` while no run has started.
+pub fn ended_rows(events: &[Event], gone: impl Fn(&str, &str) -> bool) -> Option<Vec<Position>> {
+    let kept = kept(events, gone)?;
+    let newest = events.iter().rposition(|e| e.type_ == TYPE_RUN_STARTED)?;
+    let below = events[..newest].iter().zip(run_of_each(events)).enumerate();
+    let ended = below.filter(|(at, (_, run))| !kept.holds(*at, run.as_deref()));
+    Some(ended.map(|(_, (e, _))| e.position).collect())
+}
+
+/// The starts no later start ends ([`last_starts`]) but those whose clone is `gone`, asked by its
+/// path and host; one that names no clone is never asked about.
+fn standing_starts(events: &[Event], gone: impl Fn(&str, &str) -> bool) -> Vec<&Event> {
+    let mut starts = last_starts(events);
+    starts.retain(|start| !clone_of(start).is_some_and(|(path, host)| gone(path, host)));
+    starts
 }
 
 /// The starts no later start ends, in log order: a start ends the run before it of its own clone, and
@@ -78,7 +135,6 @@ fn is_done(events: &[Event], run: &str) -> bool {
 mod tests {
     use super::super::stamp::{META_CLONE, META_HOST};
     use super::*;
-    use crate::eventstore::Position;
     use crate::run::{RunStarted, META_RUN_ID};
     use crate::test_support::{ev, run_started};
 
@@ -348,7 +404,7 @@ mod tests {
     #[test]
     fn a_reset_moves_the_rows_of_ended_runs_alone_wherever_they_stand() {
         let any = || u1("Any");
-        let rows: [Moved; 13] = [
+        let rows: [Moved; 14] = [
             ("no run", vec![any(), of("a-1", A, any())], "", None),
             (
                 "one from before the stamps",
@@ -457,6 +513,12 @@ mod tests {
                 ],
                 A,
                 Some(&[1, 2]),
+            ),
+            (
+                "the one clone gone, no run kept",
+                vec![from(any(), B, "host"), start("a-1", A), any()],
+                A,
+                Some(&[1]),
             ),
             (
                 "the newest run's clone gone",
