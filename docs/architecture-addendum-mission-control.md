@@ -448,7 +448,8 @@ own zone, and how many pieces landed of how many were planned, counted as the st
 them. A run whose plan is not in the log reads it from the episode archive; a plan that no record
 holds is said to be not recorded, and one in an archive that cannot be read is said to be
 unreadable. The list follows the live run and is as of today wherever the time scrubber stands,
-which the tab then says. Of this section the tab draws the list alone today.
+which the tab then says. In the list's place it says that there are no runs yet, or why they
+could not be read. Of this section the tab draws the list and those words alone today.
 
 #### 6.7 Fleet
 
