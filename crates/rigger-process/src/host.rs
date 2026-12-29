@@ -38,8 +38,6 @@ mod tests {
     #[test]
     fn a_clone_is_gone_only_where_its_own_host_finds_nothing_at_its_path() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("a-file");
-        std::fs::write(&file, b"").unwrap();
         let here = host_name();
         let elsewhere = format!("not-{here}");
         let rows = [
@@ -58,7 +56,8 @@ mod tests {
             ),
             (
                 "a path that cannot be asked",
-                file.join("under"),
+                // Every OS refuses a path that holds a NUL.
+                dir.path().join("a\0path"),
                 &here,
                 false,
             ),
