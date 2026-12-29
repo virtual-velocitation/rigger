@@ -3089,7 +3089,7 @@ fn a_run_lands_on_a_landing_its_branch_holds_whatever_another_clones_run_recorde
         ),
         (
             "a later attempt at the criterion, left unfinished",
-            [&ours[..], &their_run(spec, &[attempt.clone()])].concat(),
+            [&ours[..], &their_run(spec, std::slice::from_ref(&attempt))].concat(),
             (slug, earlier.as_str()),
         ),
         (
