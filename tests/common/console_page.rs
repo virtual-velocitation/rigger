@@ -52,8 +52,8 @@ fn page_elements(page: &str) -> Value {
 }
 
 /// The stand-in browser, over the page's own elements (`__PAGE__`): an element the page does not
-/// have is not found, markup set on any element is refused, and each request for the list waits in
-/// `asked` until the driver answers it. `BOOTS` says whether the console's core and snapshot load.
+/// have is not found, markup set on any element is refused, and each request for the runs waits in
+/// `asked`, and each for what is owed in `askedOwed`, until the driver answers it. `BOOTS` says whether the console's core and snapshot load.
 const BROWSER: &str = r##"
 process.env.TZ = "__TZ__";
 const BOOTS = __BOOTS__;
@@ -110,13 +110,14 @@ const WebAssembly = { instantiate: function(){
     console_free: function(){}, console_call: function(){ return 2n; } } } });
 } };
 const SNAPSHOT = { events: [{ position: 1 }, { position: 5 }], head: 5 };
-const asked = [];
+const asked = [], askedOwed = [];
 const fetch = function(url){ return new Promise(function(resolve, reject){
   const answer = function(ok, body){ resolve({ ok: ok, status: ok ? 200 : 500,
     json: function(){ return Promise.resolve(body); }, arrayBuffer: function(){ return Promise.resolve(body); },
     text: function(){ return Promise.resolve(String(body)); } }); };
   answer.lost = function(why){ reject(new TypeError(why)); };
   if (url === "/api/console/runs") asked.push(answer);
+  else if (url === "/api/console/owed") askedOwed.push(answer);
   else if (!BOOTS) reject(new Error("down"));
   else answer(true, url === "/api/console/snapshot" ? SNAPSHOT : null);
 }); };
@@ -126,13 +127,13 @@ class EventSource { constructor(url){ this.url = url; this.on = {}; this.readySt
 EventSource.CLOSED = 2;
 "##;
 
-/// What the drivers read and say: the rows as each cell's own texts, a note as its words or null
+/// What the drivers read and say: the rows of a list as each cell's own texts, a note as its words or null
 /// while it is hidden, and `same`, which fails the harness naming what differed.
 const DRIVER_HELPERS: &str = r##"
 const el = function(id){ const e = document.getElementById(id);
   if (!e || e.within !== "brief") throw new Error("the Briefing holds no element " + id); return e; };
 const texts = function(e){ return e.kids.length ? e.kids.flatMap(texts) : [e.textContent]; };
-const rows = function(){ return el("runs").kids.map(function(tr){ return tr.kids.map(texts); }); };
+const rows = function(list){ return el(list || "runs").kids.map(function(tr){ return tr.kids.map(texts); }); };
 const note = function(id){ return el(id).hidden ? null : el(id).textContent; };
 const same = function(got, want, what){ const g = JSON.stringify(got), w = JSON.stringify(want);
   if (g !== w) throw new Error(what + "\n got " + g + "\nwant " + w); };
