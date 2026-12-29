@@ -2942,22 +2942,29 @@ fn whole_record(store: &Store) -> Vec<Event> {
         .unwrap()
 }
 
+/// A commit in `repo` on no branch, as another clone's run branch would hold.
+fn off_branch_commit(repo: &Path) -> String {
+    let commit = ["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "theirs"];
+    git_answer(repo, &commit).unwrap()
+}
+
 /// ANOTHER CLONE'S RUN NEVER SETS THIS CLONE'S BRANCH ASIDE (spec 215), through whole runs: given a
 /// record two clones share, on which this clone's run left a unit's branch with committed work and
 /// another clone's run then started a unit, when this clone runs its spec again, then the unit for
 /// that criterion goes on with this clone's work and lands it, and no branch is set aside: whether
 /// the other clone's unit had the same name under another spec or was a later attempt at the same
-/// criterion of the same spec.
+/// criterion of the same spec, left unfinished or landed on a branch this clone lacks.
 #[test]
 fn a_run_goes_on_with_its_own_clones_branch_whatever_another_clones_run_started_since() {
     let (spec, criterion) = ("specs/7-ours.md", "the winch holds its load");
     let ours = "our-slug";
-    // (the case, the other clone's unit and its run's spec, whether it serves our criterion, the
-    // slug this clone's next run proposes)
+    // (the case, the other clone's unit and its run's spec, whether it serves our criterion, whether
+    // it landed, the slug this clone's next run proposes)
     let rows = [
         (
             "a unit of the same name under another spec",
             (ours, "specs/8-theirs.md"),
+            false,
             false,
             ours,
         ),
@@ -2965,10 +2972,18 @@ fn a_run_goes_on_with_its_own_clones_branch_whatever_another_clones_run_started_
             "a later attempt at this criterion",
             ("their-slug", spec),
             true,
+            false,
+            "our-next-slug",
+        ),
+        (
+            "a later landing of this criterion on a branch this clone lacks",
+            ("their-slug", spec),
+            true,
+            true,
             "our-next-slug",
         ),
     ];
-    for (case, (their_unit, their_spec), same_criterion, next) in rows {
+    for (case, (their_unit, their_spec), same_criterion, landed, next) in rows {
         let repo = tempfile::tempdir().unwrap();
         init_repo(repo.path());
         let store = Store::open(":memory:").unwrap();
@@ -2982,7 +2997,12 @@ fn a_run_goes_on_with_its_own_clones_branch_whatever_another_clones_run_started_
         };
         let branch = format!("rigger/u/{their_unit}");
         let started = json!({"id": their_unit, "branch": branch, "criterion_id": criterion_id});
-        let theirs = their_run(their_spec, &[(ledger::TYPE_UNIT_STARTED, started)]);
+        let mut events = vec![(ledger::TYPE_UNIT_STARTED, started)];
+        if landed {
+            let landing = json!({"id": their_unit, "commit": off_branch_commit(repo.path())});
+            events.push((ledger::TYPE_UNIT_INTEGRATED, landing));
+        }
+        let theirs = their_run(their_spec, &events);
         our_record(&store, None)
             .append(STREAM, ExpectedRevision::Any, &theirs)
             .unwrap();
@@ -3019,12 +3039,15 @@ fn a_run_goes_on_with_its_own_clones_branch_whatever_another_clones_run_started_
     }
 }
 
-/// A LANDED CRITERION IS READ FROM THE RUN THAT LANDED IT (spec 215), through whole runs: given a
-/// record on which another clone's run, of another spec, started a unit of the same name between
-/// the start and the landing of this clone's, when this clone runs its spec again, then the unit
-/// lands on that earlier landing, naming the run that made it, and no worker builds it again.
+/// A CRITERION LANDED ON THIS RUN'S BRANCH IS NEVER BUILT AGAIN (spec 215), through whole runs: given
+/// a record on which this clone's run landed a criterion and another clone's run recorded a unit,
+/// when this clone runs its spec again, then the unit lands on the earlier landing, naming the run
+/// that made it, and no worker builds it: whether the other clone's unit, of the same name under
+/// another spec, started within this clone's, or was a later attempt at the criterion that is
+/// unfinished or landed on a branch this clone lacks. Another clone's landing on this run's branch
+/// is one to land on too.
 #[test]
-fn a_run_lands_on_its_own_clones_landing_whatever_another_clones_run_recorded_within_it() {
+fn a_run_lands_on_a_landing_its_branch_holds_whatever_another_clones_run_recorded() {
     let (spec, criterion) = ("specs/7-ours.md", "the winch reports its load");
     let slug = "shared-slug";
     let repo = tempfile::tempdir().unwrap();
@@ -3033,44 +3056,83 @@ fn a_run_lands_on_its_own_clones_landing_whatever_another_clones_run_recorded_wi
     let first = (slug, "landed-work.txt", "true");
     let (earlier, status) = drive_our_run(&alone, repo.path(), (spec, criterion), first);
     assert_eq!(status, ledger::Status::Integrated, "precondition");
-
-    // The same records, the other clone's run standing between the unit's start and its landing.
     let ours = whole_record(&alone);
     let commit = find_unit_integrated_commit(&ours, slug);
+    let criterion_id = find_unit_started(&ours, slug)["criterion_id"].clone();
     let is_landing = |e: &Event| {
         e.type_ == ledger::TYPE_UNIT_INTEGRATED && e.decode::<Value>().unwrap()["id"] == slug
     };
     let landing = ours.iter().position(is_landing).unwrap();
-    let started = json!({"id": slug, "criterion_id": "c1-feedfacefeedface"});
-    let theirs = their_run("specs/8-theirs.md", &[(ledger::TYPE_UNIT_STARTED, started)]);
-    let shared = Store::open(":memory:").unwrap();
-    our_record(&shared, Some(&earlier))
-        .append(
-            STREAM,
-            ExpectedRevision::Any,
-            &[&ours[..landing], &theirs, &ours[landing..]].concat(),
-        )
-        .unwrap();
 
-    let again = (slug, "built-again.txt", "true");
-    let (_, status) = drive_our_run(&shared, repo.path(), (spec, criterion), again);
-
-    let landings = unit_bodies(&whole_record(&shared), ledger::TYPE_UNIT_INTEGRATED, slug);
-    let landed_from: Vec<Value> = landings.iter().map(|b| b["landed_from"].clone()).collect();
-    assert_eq!(
+    let started = |unit: &str, criterion_id: &Value| {
+        let body = json!({"id": unit, "criterion_id": criterion_id});
+        (ledger::TYPE_UNIT_STARTED, body)
+    };
+    let landed = |commit: &str| {
+        let body = json!({"id": "their-slug", "commit": commit});
+        (ledger::TYPE_UNIT_INTEGRATED, body)
+    };
+    let attempt = started("their-slug", &criterion_id);
+    let off_branch = off_branch_commit(repo.path());
+    let same_name = [started(slug, &json!("c1-feedfacefeedface"))];
+    // (the case, the record, the unit and the run the criterion lands on)
+    let rows = [
         (
-            status,
-            landed_from,
-            repo.path().join("built-again.txt").exists(),
+            "a unit of the same name under another spec, started within this clone's",
+            [
+                &ours[..landing],
+                &their_run("specs/8-theirs.md", &same_name),
+                &ours[landing..],
+            ]
+            .concat(),
+            (slug, earlier.as_str()),
         ),
         (
-            ledger::Status::Integrated,
-            vec![
-                Value::Null,
-                json!({"unit": slug, "run": earlier, "spec": spec, "commit": commit}),
-            ],
-            false,
+            "a later attempt at the criterion, left unfinished",
+            [&ours[..], &their_run(spec, &[attempt.clone()])].concat(),
+            (slug, earlier.as_str()),
         ),
-        "(the unit's status, what each of its landings was taken from, whether it was built again)"
-    );
+        (
+            "a later landing of the criterion on a branch this clone lacks",
+            [
+                &ours[..],
+                &their_run(spec, &[attempt.clone(), landed(&off_branch)]),
+            ]
+            .concat(),
+            (slug, earlier.as_str()),
+        ),
+        (
+            "the only landing of the criterion, on this run's branch",
+            their_run(spec, &[attempt, landed(&commit)]),
+            ("their-slug", "theirs"),
+        ),
+    ];
+    for (case, record, (unit, landed_in)) in rows {
+        let shared = Store::open(":memory:").unwrap();
+        our_record(&shared, Some(&earlier))
+            .append(STREAM, ExpectedRevision::Any, &record)
+            .unwrap();
+
+        let again = (slug, "built-again.txt", "true");
+        let (_, status) = drive_our_run(&shared, repo.path(), (spec, criterion), again);
+
+        let since = &whole_record(&shared)[record.len()..];
+        let landed_from: Vec<Value> = unit_bodies(since, ledger::TYPE_UNIT_INTEGRATED, slug)
+            .iter()
+            .map(|body| body["landed_from"].clone())
+            .collect();
+        assert_eq!(
+            (
+                status,
+                landed_from,
+                repo.path().join("built-again.txt").exists(),
+            ),
+            (
+                ledger::Status::Integrated,
+                vec![json!({"unit": unit, "run": landed_in, "spec": spec, "commit": commit})],
+                false,
+            ),
+            "{case}: (the unit's status, what its landing was taken from, whether it was built again)"
+        );
+    }
 }
