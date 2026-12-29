@@ -35,6 +35,7 @@ use rigger::metrics::{self, Metrics};
 use rigger::playbooks::fnv1a_64;
 use rigger::reap::reap_then_remove_dir;
 use rigger::run as runscope;
+use rigger::run::list::Archive;
 use rigger::run_store as runscope_store;
 use rigger::sidecar::{PeerDecision, Sidecar};
 use rigger::spawn::{SpawnEvent, CONN_ENV};
@@ -416,9 +417,10 @@ impl StoreSelection {
 
     /// Whether this selection is the embedded sqlite backend and its log file at `path` does not
     /// exist yet: a project with no run recorded, whose file a store open would create. Asked
-    /// before any open, so a read never makes the file.
+    /// before any open, so a read never makes the file. A path that cannot be looked at is not
+    /// absent: the open that follows fails and says why.
     fn log_absent(&self, path: &str) -> bool {
-        self.is_sqlite() && !Path::new(path).exists()
+        self.is_sqlite() && matches!(Path::new(path).try_exists(), Ok(false))
     }
 
     /// What a store open under this selection opens for the log file at `path`: `path` itself,
@@ -2470,9 +2472,8 @@ fn read_project_stream(
 }
 
 /// The run stream's read `live` from the log at `db`, merged with the whole of what `rigger reset
-/// --runs` moved to the episode archive beside it ([`read_archive`]), the log's copy kept where
-/// both hold a position ([`runscope::read::merged_by_position`]). `live` comes back unchanged when
-/// it is empty and when there is no archive to read; an archive that cannot be read fails the read.
+/// --runs` moved to the episode archive beside it ([`joined_with_archive`]). An empty `live` comes
+/// back unchanged with no archive opened; an archive that cannot be read fails the read.
 fn with_archived_episodes(
     db: &str,
     selection: &StoreSelection,
@@ -2481,43 +2482,58 @@ fn with_archived_episodes(
     if live.is_empty() {
         return Ok(live);
     }
-    let archived = read_archive(db, selection, |store| {
+    let joined = joined_with_archive(db, selection, live, |store| {
         store.read_stream(conductor::STREAM, 0, Direction::Forward)
-    })?;
-    Ok(match archived {
-        Some(archived) => runscope::read::merged_by_position(live, archived),
-        None => live,
-    })
+    });
+    match joined {
+        (_, Archive::Unreadable { reason }) => Err(reason.into()),
+        (events, Archive::Read | Archive::Absent) => Ok(events),
+    }
 }
 
-/// What `read` answers of the episode archive ([`rigger::retention::EPISODE_ARCHIVE`], spec 143)
-/// beside the log at `db`: `None` when `selection` is not the embedded sqlite store, whose log
-/// alone has one, or when no archive file stands there, checked before any open, since
-/// [`open_sqlite_store`] creates a missing file. The read creates no archive and appends to it
-/// nothing; opening an archive file that holds no events table (a move stopped before its schema
-/// committed leaves an empty one) writes that table and its indexes into it. `read` is handed no
-/// [`Namespaced`] view: the archive's rows carry the bare stream name, as the log's rows do once a
-/// namespaced read strips them. An archive that cannot be opened or read is an error naming the
-/// file and how to read the log alone.
-fn read_archive(
+/// `live`, read from the log at `db`, merged with what `read` answers of the episode archive
+/// ([`rigger::retention::EPISODE_ARCHIVE`], spec 143) beside it, the log's copy kept where both
+/// hold a position ([`runscope::read::merged_by_position`]), and what stands of that archive.
+/// `live` comes back unchanged with [`Archive::Read`] when `selection` is not the embedded sqlite
+/// store, whose log alone has episodes moved; with [`Archive::Absent`] when no archive file stands
+/// there, checked before any open, since [`open_sqlite_store`] creates a missing file; and with
+/// [`Archive::Unreadable`], naming the file and how to read the log alone, when the archive cannot
+/// be looked at, opened or read. The read creates no archive and appends to it nothing; opening an
+/// archive file that holds no events table (a move stopped before its schema committed leaves an
+/// empty one) writes that table and its indexes into it. `read` is handed no [`Namespaced`] view:
+/// the archive's rows carry the bare stream name, as the log's rows do once a namespaced read
+/// strips them.
+fn joined_with_archive(
     db: &str,
     selection: &StoreSelection,
+    live: Vec<Event>,
     read: impl FnOnce(&dyn EventStore) -> Result<Vec<Event>, rigger::eventstore::Error>,
-) -> Result<Option<Vec<Event>>, String> {
-    let archive = Path::new(db).with_file_name(rigger::retention::EPISODE_ARCHIVE);
-    if !selection.is_sqlite() || !archive.is_file() {
-        return Ok(None);
+) -> (Vec<Event>, Archive) {
+    if !selection.is_sqlite() {
+        return (live, Archive::Read);
     }
-    open_sqlite_store(&archive.to_string_lossy())
-        .and_then(|store| Ok(read(&store)?))
-        .map(Some)
-        .map_err(|e| {
-            format!(
+    let archive = Path::new(db).with_file_name(rigger::retention::EPISODE_ARCHIVE);
+    let absent = match std::fs::metadata(&archive) {
+        Ok(found) => !found.is_file(),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    if absent {
+        return (live, Archive::Absent);
+    }
+    match open_sqlite_store(&archive.to_string_lossy()).and_then(|store| Ok(read(&store)?)) {
+        Ok(archived) => (
+            runscope::read::merged_by_position(live, archived),
+            Archive::Read,
+        ),
+        Err(e) => {
+            let reason = format!(
                 "the episode archive {} could not be read: {e}; move it aside with its -wal and \
                  -shm to read the log alone",
                 archive.display()
-            )
-        })
+            );
+            (live, Archive::Unreadable { reason })
+        }
+    }
 }
 
 /// `read` over `project`'s namespaced view of the store `sel` resolves at `path` - `None` when
@@ -13598,7 +13614,8 @@ mod tests {
     /// when no `episodes.db` file stands beside the log, a directory at that path included; an
     /// archive store's run stream rows merge into the live read by position, the live row kept
     /// where both hold one; and an `episodes.db` that is no database fails the read with an error
-    /// naming it and how to read the log alone.
+    /// naming it and how to read the log alone. `joined_with_archive` says in each case what stands
+    /// of the archive, a server-backed log's being read since none of its episodes are ever moved.
     #[test]
     fn with_archived_episodes_reads_only_an_archive_file_beside_a_sqlite_log() {
         use crate::test_support::{unreadable_archive, NOT_A_DATABASE, NOT_A_DATABASE_BYTES};
@@ -13625,14 +13642,19 @@ mod tests {
             ..Event::new(format!("At{position}"), b"{}".to_vec())
         };
         let server = StoreSelection::Server("esdb://localhost:2113".to_string());
-        // (row, the live read, the selection, what stands at the archive's path, and the
-        // answer: the types read, or the error with `{archive}` for the archive's path)
+        let unreadable = || unreadable_archive("{archive}", NOT_A_DATABASE);
+        // (row, the live read, the selection, what stands at the archive's path, what is said to
+        // stand of the archive, and the answer: the types read, or the error; each reason with
+        // `{archive}` for the archive's path)
         let cases = [
             (
                 "an empty live read",
                 vec![],
                 &StoreSelection::Sqlite,
                 Setup::NotADatabase,
+                Archive::Unreadable {
+                    reason: unreadable(),
+                },
                 Ok(vec![]),
             ),
             (
@@ -13640,6 +13662,7 @@ mod tests {
                 live(),
                 &server,
                 Setup::NotADatabase,
+                Archive::Read,
                 Ok(vec!["Live"]),
             ),
             (
@@ -13647,6 +13670,7 @@ mod tests {
                 live(),
                 &StoreSelection::Sqlite,
                 Setup::Absent,
+                Archive::Absent,
                 Ok(vec!["Live"]),
             ),
             (
@@ -13654,6 +13678,7 @@ mod tests {
                 [2, 1].map(at_position).to_vec(),
                 &StoreSelection::Sqlite,
                 Setup::Absent,
+                Archive::Absent,
                 Ok(vec!["At2", "At1"]),
             ),
             (
@@ -13661,6 +13686,7 @@ mod tests {
                 live(),
                 &StoreSelection::Sqlite,
                 Setup::Directory,
+                Archive::Absent,
                 Ok(vec!["Live"]),
             ),
             (
@@ -13668,6 +13694,7 @@ mod tests {
                 live(),
                 &StoreSelection::Sqlite,
                 Setup::Store,
+                Archive::Read,
                 Ok(vec!["Live", "Archived"]),
             ),
             (
@@ -13675,10 +13702,13 @@ mod tests {
                 live(),
                 &StoreSelection::Sqlite,
                 Setup::NotADatabase,
-                Err(unreadable_archive("{archive}", NOT_A_DATABASE)),
+                Archive::Unreadable {
+                    reason: unreadable(),
+                },
+                Err(unreadable()),
             ),
         ];
-        for (case, read, selection, setup, expected) in cases {
+        for (case, read, selection, setup, mut stands, expected) in cases {
             let dir = tempfile::tempdir().unwrap();
             let db = dir.path().join("events.db");
             let archive = dir.path().join("episodes.db");
@@ -13694,6 +13724,15 @@ mod tests {
                         .unwrap();
                 }
             }
+            if let Archive::Unreadable { reason } = &mut stands {
+                *reason = reason.replace("{archive}", &archive.display().to_string());
+            }
+            let of_the_run = |store: &dyn EventStore| {
+                store.read_stream(conductor::STREAM, 0, Direction::Forward)
+            };
+            let (_, state) =
+                joined_with_archive(db.to_str().unwrap(), selection, read.clone(), of_the_run);
+            assert_eq!(state, stands, "{case}: what stands of the archive");
             let answer = with_archived_episodes(db.to_str().unwrap(), selection, read)
                 .map(|events| events.iter().map(|e| e.type_.clone()).collect::<Vec<_>>())
                 .map_err(|e| e.to_string());

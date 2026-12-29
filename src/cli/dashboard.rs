@@ -1,7 +1,7 @@
 use super::*;
 use rigger_domain::code_view::{Tests, ViewFilter};
 use rigger_domain::composed::{Label, WholeMemo};
-use rigger_domain::run::list::{read_runs, Archive};
+use rigger_domain::run::list::read_runs;
 use std::sync::Arc;
 
 /// Env override (milliseconds) for the self-reap watcher's poll interval (spec 39, criterion 3),
@@ -622,16 +622,7 @@ fn dash_read_runs(
     let sel = store_selection(None, None)?;
     let read = |store: &dyn EventStore| read_runs(store, conductor::STREAM);
     let live = with_project_store(events_db, identity, &sel, read)?.unwrap_or_default();
-    let (events, archive) = match read_archive(events_db, &sel, read) {
-        Ok(Some(archived)) => (
-            runscope::read::merged_by_position(live, archived),
-            Archive::Read,
-        ),
-        // Only the embedded log's episodes are ever moved.
-        Ok(None) if !sel.is_sqlite() => (live, Archive::Read),
-        Ok(None) => (live, Archive::Absent),
-        Err(reason) => (live, Archive::Unreadable { reason }),
-    };
+    let (events, archive) = joined_with_archive(events_db, &sel, live, read);
     Ok(dash::RunsView::of(&events, archive))
 }
 
