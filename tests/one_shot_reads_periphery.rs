@@ -31,14 +31,14 @@ use common::cli::{
 };
 use common::fixtures::{
     answering, asking_about, ev, generation_ingested, numbered_decision, numbered_decision_line,
-    plain_records, run_started, seed_one_shot_fixture, seed_one_shot_progress, stand_in_launches,
-    types_of, CountedRead, HandBuiltLog, OneShotFixture, PreLedgerStore, ReadCountingStore,
-    ONE_SHOT_PERCEPTION_TYPES, RECORD_EACH_LAUNCH,
+    plain_records, positions_of, run_started, seed_one_shot_fixture, seed_one_shot_progress,
+    stand_in_launches, types_of, CountedRead, HandBuiltLog, OneShotFixture, PreLedgerStore,
+    ReadCountingStore, ONE_SHOT_PERCEPTION_TYPES, RECORD_EACH_LAUNCH,
 };
 use rigger::conductor::STREAM;
 use rigger::eventstore::namespace::Namespaced;
 use rigger::eventstore::sqlite::Store;
-use rigger::eventstore::{Direction, Event, EventStore, ExpectedRevision, TypeSelection};
+use rigger::eventstore::{Direction, Event, EventStore, ExpectedRevision, Filter, TypeSelection};
 use rigger::mcpserver::Server;
 use serde_json::{json, Value};
 
@@ -1221,13 +1221,13 @@ fn answered(events: &[Event]) -> Vec<(&str, &str, i64, u64)> {
 
 /// Given one event list - a run with ledger entries and a derived edge on both sides of its
 /// boundary - held by the sqlite store and by the hand-built log the domain's own tests read
-/// through, when each is asked the two questions a read of the run asks (the boundary lookup and
-/// the typed read), then the hand-built log answers exactly as the store does: the same boundary,
-/// and the same events at the same revisions for the carried-over read from the start, the
-/// perception-refusing read from the boundary, from the start and from one past the boundary, and
-/// nothing of a stream it does not hold.
+/// through, when each is asked what a read of a run asks (the boundary lookup, the typed read, the
+/// log's head and a page of the log), then the hand-built log answers exactly as the store does: the
+/// same boundary and head, and the same events at the same revisions for the carried-over read from
+/// the start, the perception-refusing read from the boundary, from the start and from one past the
+/// boundary, and each page, and nothing of a stream it does not hold.
 #[test]
-fn the_hand_built_log_answers_the_boundary_lookup_and_the_typed_read_as_the_store_does() {
+fn the_hand_built_log_answers_the_reads_of_a_run_as_the_store_does() {
     let events = stream_with_ledger_entries(Some("run-p"));
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("events.db");
@@ -1288,6 +1288,25 @@ fn the_hand_built_log_answers_the_boundary_lookup_and_the_typed_read_as_the_stor
         both(STREAM, 0, TypeSelection::Only(&["GenerationIngested"])),
         pairs(&[("GenerationIngested", 1), ("GenerationIngested", 4)])
     );
+
+    assert_eq!(log.log_head().unwrap(), store.log_head().unwrap());
+    // (the prefix of a stream's name, past what position, the most events, the positions handed back)
+    let pages: [(&str, u64, usize, &[u64]); 5] = [
+        (STREAM, 0, 2, &[1, 2]),
+        (STREAM, 2, 3, &[3, 4, 5]),
+        (STREAM, 5, 9, &[6, 7]),
+        (STREAM, 0, 0, &[]),
+        ("another", 0, 9, &[]),
+    ];
+    for (prefix, from, max, positions) in pages {
+        let filter = Filter {
+            stream_prefix: Some(prefix.to_string()),
+        };
+        let stored = store.read_all_page(from, &filter, max).unwrap();
+        let built = log.read_all_page(from, &filter, max).unwrap();
+        assert_eq!(answered(&built), answered(&stored));
+        assert_eq!(positions_of(&built), positions, "{prefix} past {from}");
+    }
     assert_eq!(
         both("another", 0, TypeSelection::Except(&[])),
         pairs(&[]),

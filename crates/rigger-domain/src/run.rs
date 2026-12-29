@@ -28,6 +28,7 @@ pub mod read;
 /// The runs list the console shows (spec 212). Gated as [`read`] is, for the plan types it folds.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod list;
+pub mod opened;
 
 /// The run's event stream name. Defined here (spec 93, criterion 1) rather than in
 /// [`crate::conductor`] (which re-exports it): this module is `core`, `conductor` is the
