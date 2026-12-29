@@ -357,7 +357,8 @@ fn discipline_body(ctx: &DocsContext) -> String {
          that run: it is live until it is done or its clone starts another. Several clones on one \
          machine share a local record when each names it in its `.rigger/store.conn`, one line, \
          `sqlite:` and the whole path of the record's file, which is called `events.db`; then run \
-         `rigger setup` in the clone, which builds its graph from that record. The clones are of \
+         `rigger setup` in the clone, which builds its graph from that record, whether or not \
+         another clone's run is being driven on it. The clones are of \
          one project, holding the same committed `.rigger/project.id`, and `rigger status` ends \
          its status line with the record a clone is set to. No two clones work under one scratch \
          root: a `rigger run` or `rigger critique` whose scratch root (`RIGGER_TMPDIR`, \

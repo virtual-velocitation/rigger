@@ -1210,12 +1210,14 @@ const REBUILD_BATCH: usize = 10_000;
 /// A NEW rebuild - one whose pay starts a fresh shadow and folds the log from its start
 /// ([`Projector::rebuild_starts_fresh`]): a cause owed beside no standing shadow, a swapped-in
 /// tail standing or not, or a standing shadow that is not resumable, an older-rule binary's among
-/// them - is refused while the run is live, a driver at work on it (spec 124): through
-/// `refuse_if_live`, whose signals `rigger reset --derived` refuses on too, over the log the rebuild reads, this project's `.rigger`
+/// them - is refused while the run is live, a driver of this clone's at work on it (spec 124): through
+/// `refuse_if_live`, over the log the rebuild reads, this project's `.rigger`
 /// and its store selection, with the scratch configuration, registry and clock
 /// [`ResetEnv::resolve`] reads only once such a rebuild is owed. Setup then fails with
 /// [`live_run_rebuild_refusal`]'s text, offering no override, and otherwise holds the step lock the
-/// probe took, making `.rigger/step.lock` where none stands, until the rebuild returns. Resuming a
+/// probe took, making `.rigger/step.lock` where none stands, until the rebuild returns. `graph.db`
+/// is this clone's own, so another clone's driver on a record they share holds back no rebuild:
+/// what it records meanwhile is folded with the rest of the log. Resuming a
 /// resumable shadow, cause or not, and finishing a tail no cause is owed beside are exempt and run
 /// beside a live run, and a `graph.db` whose pay starts no fresh shadow reads no liveness.
 ///
@@ -1244,7 +1246,7 @@ fn rebuild_owed_graph(
     let project = loc.identity_in(site)?;
     let graph_error = |e: rigger::eventstore::Error| contextgraph::Error(e.to_string());
     // A NEW rebuild - one whose pay starts a fresh shadow - is refused while the run is live (spec
-    // 124), by the signals of a driver at work, over this store's log, its scratch
+    // 124), by the signals of a driver of this clone's at work, over this store's log, its scratch
     // configuration, registry and clock read only once the pay would start one, so a setup whose
     // pay starts none reads none of them.
     let refuse = |log: &dyn EventStore| {
@@ -1253,6 +1255,7 @@ fn rebuild_owed_graph(
             selection,
             &ResetEnv::resolve(loc)?,
             log,
+            DriversOf::ThisClone,
             live_run_rebuild_refusal,
         )
     };
@@ -1312,6 +1315,7 @@ fn rebuild_owed_graph(
                     selection,
                     &ResetEnv::resolve(loc)?,
                     &log,
+                    DriversOf::EveryClone,
                     live_run_delete_refusal,
                 )
             };
@@ -1453,12 +1457,14 @@ struct SeedingReads<'r, 's> {
 }
 
 /// The live-run refusal a new rebuild of `graph.db` meets: [`refuse_if_live`] over the log it is
-/// handed, answering the step lock its probe took, still held, or the refusal.
+/// handed, counting this clone's own driver alone, answering the step lock its probe took, still
+/// held, or the refusal.
 type LiveRunRefusal<'a> =
     dyn Fn(&dyn EventStore) -> Result<Option<HeldLock>, Box<dyn std::error::Error>> + 'a;
 
 /// The refusal `rigger setup` fails with when a new rebuild of `graph.db` is owed while the run is
-/// live (spec 124, CATCH-UP LINES), `reasons` being what the live-writer probe names, joined. It
+/// live, this clone's own driver at work (spec 124, CATCH-UP LINES), `reasons` being what the
+/// live-writer probe names, joined. It
 /// offers no override: `--force-live` is `rigger reset --derived`'s alone.
 fn live_run_rebuild_refusal(reasons: &str) -> String {
     format!(

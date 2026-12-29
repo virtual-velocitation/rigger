@@ -660,7 +660,8 @@ fn reclamation_lines(
 ///     its own wall-clock bound ([`rigger::liveness::live_spawns`]): a worker still writing to
 ///     the store even with no `run` process alive.
 ///   - `driver_registrations`: entries in the machine-global instance registry (spec 50) for THIS
-///     project's exact store whose DRIVER heartbeat is younger than
+///     project's exact store, of the clones the caller asks after ([`DriversOf`]), whose DRIVER
+///     heartbeat is younger than
 ///     [`rigger::registry::DEFAULT_IDLE_MS`] ([`live_driver_registrations`]): a `rigger run`
 ///     (which holds `step.lock` too) elsewhere on this machine. A courier's discovery refresh is
 ///     not one.
@@ -775,15 +776,27 @@ fn refuse_derived_reset_if_live(
 ) -> Result<Option<HeldLock>, Box<dyn std::error::Error>> {
     over_the_run_store_at(loc, selection, |store| {
         let events = the_run_log(store)?;
-        live_writer_facts(loc, selection, env, &events)?
+        live_writer_facts(loc, selection, env, &events, DriversOf::EveryClone)?
             .lock_unless_live(live_runs_reason(&events), live_writer_refusal)
     })
 }
 
-/// Gather [`live_writer_reasons`]'s three facts over `log`'s run stream and refuse when any
+/// Whose driver registrations a live-writer probe counts, where several clones share a record.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DriversOf {
+    /// This clone's alone: what the caller writes is this clone's own, as its `graph.db` is.
+    ThisClone,
+    /// Every clone's: what the caller deletes from or rewrites is the record itself.
+    EveryClone,
+}
+
+/// Gather [`live_writer_reasons`]'s three facts over `log`'s run stream, counting the
+/// registrations of `drivers`, and refuse when any
 /// applies, failing with the text `refusal` words for the reasons joined with "; ": the refusal
-/// of the new rebuild of `graph.db` `rigger setup` pays (`pay_owed_rebuild`, spec 124) and of its
-/// delete of the derived events, which a live run with no driver at work does not hold back
+/// of the new rebuild of `graph.db` `rigger setup` pays (`pay_owed_rebuild`, spec 124), which
+/// another clone's driver on the record does not hold back, and of its
+/// delete of the derived events and its indexes of the log, which one does. A live run with no
+/// driver at work holds back neither
 /// ([`refuse_derived_reset_if_live`] refuses on one too). IMPURE (a lock probe,
 /// a store read, marker reads, an optional registry read) so the decision composition itself stays
 /// pure and unit-tested without any of the three. When nothing is live it returns the step lock
@@ -819,9 +832,11 @@ pub(super) fn refuse_if_live(
     selection: &StoreSelection,
     env: &ResetEnv,
     log: &dyn EventStore,
+    drivers: DriversOf,
     refusal: fn(&str) -> String,
 ) -> Result<Option<HeldLock>, Box<dyn std::error::Error>> {
-    live_writer_facts(loc, selection, env, &the_run_log(log)?)?.lock_unless_live(None, refusal)
+    live_writer_facts(loc, selection, env, &the_run_log(log)?, drivers)?
+        .lock_unless_live(None, refusal)
 }
 
 /// The three facts [`live_writer_reasons`] composes, gathered once so every consumer reads the
@@ -891,7 +906,8 @@ impl LiveWriterProbe {
 
 /// Probe [`LiveWriterFacts`] over `events` (the whole run stream), reading each spawn marker of
 /// this clone's own run ([`runscope::live::own_records`]) under the root its request recorded (`env`'s scratch root only for one that
-/// recorded none) and judging every signal at `env`'s one instant, and keep the step lock the
+/// recorded none), counting the registrations of `drivers` on the record and judging every signal
+/// at `env`'s one instant, and keep the step lock the
 /// probe took ([`LiveWriterProbe`]). IMPURE (a lock probe, marker reads and an optional registry
 /// read) so the decisions built on it stay pure and unit-tested.
 fn live_writer_facts(
@@ -899,6 +915,7 @@ fn live_writer_facts(
     selection: &StoreSelection,
     env: &ResetEnv,
     events: &[Event],
+    drivers: DriversOf,
 ) -> Result<LiveWriterProbe, Box<dyn std::error::Error>> {
     // A non-blocking probe of the SAME advisory lock `rigger run` holds for its whole life, resolved at THIS STORE's own directory (never the
     // process cwd) - `reset --derived` is run from a nested worktree just as every other courier
@@ -929,8 +946,10 @@ fn live_writer_facts(
         .registry_dir
         .as_deref()
         .map(|dir| {
-            let expected = registry_store_identity(selection, loc, &loc.owner());
-            live_driver_registrations(dir, &expected, env.now_ms)
+            let owner = loc.owner();
+            let expected = registry_store_identity(selection, loc, &owner);
+            let under = (drivers == DriversOf::ThisClone).then_some(owner.as_path());
+            live_driver_registrations(dir, &expected, under, env.now_ms)
         })
         .unwrap_or(0);
 
@@ -945,7 +964,9 @@ fn live_writer_facts(
 }
 
 /// How many entries in the machine-global registry at `dir` record a live DRIVER of the store
-/// `expected` as of `now_ms` ([`rigger::registry::Instance::driver_live`]). A courier's discovery
+/// `expected` as of `now_ms` ([`rigger::registry::Instance::driver_live`]), of the clone at
+/// `under` alone where one is given: clones that share a record register the same store, each under
+/// its own root. A courier's discovery
 /// re-stamp (`emit`, `result`, `progress`) is not one: it drives nothing, and counting it would
 /// read an operator's own courier, seconds before a reset, as the live driver that keeps the
 /// reset from closing a hand-landed unit. A courier entry still counts while it carries a fresh
@@ -953,15 +974,21 @@ fn live_writer_facts(
 fn live_driver_registrations(
     dir: &Path,
     expected: &rigger::registry::StoreIdentity,
+    under: Option<&Path>,
     now_ms: u64,
 ) -> usize {
+    let under = under.map(canonical_or_spelled);
     // `read_live_no_prune`, not `read_live`: this probe must never delete a foreign project's
     // registry entry as a side effect of checking THIS store for live writers (spec 62
     // criterion 5 round 4 - see `read_live_no_prune`'s doc).
     rigger::registry::read_live_no_prune(dir, now_ms, rigger::registry::DEFAULT_IDLE_MS)
         .into_iter()
         .filter(|inst| {
-            inst.store == *expected && inst.driver_live(now_ms, rigger::registry::DEFAULT_IDLE_MS)
+            inst.store == *expected
+                && inst.driver_live(now_ms, rigger::registry::DEFAULT_IDLE_MS)
+                && under
+                    .as_ref()
+                    .is_none_or(|root| canonical_or_spelled(Path::new(&inst.root)) == *root)
         })
         .count()
 }
@@ -1044,7 +1071,7 @@ fn reset_runs(loc: &StoreLocation, selection: &StoreSelection, env: &ResetEnv) -
         // The probe's step lock is held until the close, the reap and the episode move return, so
         // no `rigger run` starts against a run this reset is closing, an item it is deleting or a
         // log it is moving rows of; the graph prune below takes no part in it.
-        let probe = live_writer_facts(loc, selection, env, &events)?;
+        let probe = live_writer_facts(loc, selection, env, &events, DriversOf::EveryClone)?;
         // A driver holding the step lock may be the relaunched one still writing its output.
         if !probe.facts.step_lock_held && relaunch::forget_driver_output(&loc.dir)? {
             println!(
@@ -2268,7 +2295,7 @@ mod tests {
         LiveWriterFacts {
             step_lock_held: false,
             live_spawns: Vec::new(),
-            driver_registrations: live_driver_registrations(&dir, &store, now_ms),
+            driver_registrations: live_driver_registrations(&dir, &store, None, now_ms),
         }
     }
 
@@ -2321,6 +2348,41 @@ mod tests {
         );
     }
 
+    /// Given a record two clones name, a driver of each registered live on it, a probe of every
+    /// clone's counts both, and one of a single clone's counts the one under its root, however that
+    /// is spelled, and none for a clone with no driver.
+    #[test]
+    fn a_probe_counts_the_drivers_of_the_clones_it_asks_after() {
+        let dir = tempfile::tempdir().unwrap();
+        let [one, other, idle] = ["one", "other", "idle"].map(|name| dir.path().join(name));
+        let store = rigger::registry::StoreIdentity::Local {
+            path: "/shared/events.db".to_string(),
+        };
+        let registry = dir.path().join("registry");
+        for root in [&one, &other] {
+            std::fs::create_dir(root).unwrap();
+            let driver = rigger::registry::Instance {
+                project: "proj".to_string(),
+                root: root.to_string_lossy().into_owned(),
+                store: store.clone(),
+                heartbeat_ms: 1_000,
+                writer: Writer::Driver,
+            };
+            rigger::registry::write(&registry, &driver).unwrap();
+        }
+        let spelled_apart = other.join("..").join("one");
+        for (under, counted) in [
+            (None, 2),
+            (Some(&one), 1),
+            (Some(&spelled_apart), 1),
+            (Some(&idle), 0),
+        ] {
+            let under = under.map(PathBuf::as_path);
+            let found = live_driver_registrations(&registry, &store, under, 1_500);
+            assert_eq!(found, counted, "under {under:?}");
+        }
+    }
+
     /// The `.rigger` directory made under `dir`, holding no log yet, and the [`ResetEnv`] a
     /// live-writer probe of it judges by: no registry, a scratch root of its own under `dir`, and
     /// now.
@@ -2356,9 +2418,10 @@ mod tests {
         let log = rigger::eventstore::sqlite::Store::open(&loc.file("events.db")).unwrap();
         let _step = acquire_step_lock(&loc.dir).unwrap();
 
-        let Err(err) = refuse_if_live(&loc, &StoreSelection::Sqlite, &env, &log, |reasons| {
-            reasons.to_string()
-        }) else {
+        let drivers = DriversOf::ThisClone;
+        let refusal = |reasons: &str| reasons.to_string();
+        let refused = refuse_if_live(&loc, &StoreSelection::Sqlite, &env, &log, drivers, refusal);
+        let Err(err) = refused else {
             panic!("a held step lock and a fresh driver registration must refuse");
         };
         assert_eq!(
@@ -2379,7 +2442,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (loc, env) = probed_store(dir.path());
 
-        let probe = live_writer_facts(&loc, &StoreSelection::Sqlite, &env, &[]).unwrap();
+        let probe = live_writer_facts(
+            &loc,
+            &StoreSelection::Sqlite,
+            &env,
+            &[],
+            DriversOf::ThisClone,
+        )
+        .unwrap();
         let racing = acquire_step_lock(&loc.dir).map(drop);
         drop(probe);
         let err = racing.expect_err("a run started under the probe must refuse");
