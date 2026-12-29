@@ -19,13 +19,14 @@
 # THE VERDICT. The gate fails on MISSED mutants only. A TIMEOUT is a detection (cargo-mutants
 # exits 3): hang-class mutants are caught only by bounded waits (on spec 89's check-in the same
 # four timed out at 1.5x and 3x the baseline with zero misses). Each mutant's test run is
-# bounded at an absolute 300 s, never a multiple of the baseline: cargo-mutants tests only the
+# bounded at an absolute 600 s, never a multiple of the baseline: cargo-mutants tests only the
 # mutated packages in its baseline, while each mutant also runs the root package's suite, so a
 # multiple of the baseline says nothing about it (measured 2026-09-28: a rigger-domain-only
 # baseline took 0 s, and the auto-set 20 s bound then timed out both mutants of the smoke run
-# before their root-suite test run could report the catch). nextest ends no single
-# test itself: a limit on one test would count its wait to start a container
-# (.config/nextest.toml).
+# before their root-suite test run could report the catch). The bound counts the run's waits to start
+# its containers, one at a time across the machine: about 140 s with three copies sweeping and 45 s
+# more for each other test gate, so up to about 275 s beside three of them. nextest ends no single
+# test itself: a limit on one test would count that wait (.config/nextest.toml).
 # A phase ENDED BY A SIGNAL (gap 100) is judged from the mutant's log, because cargo-mutants
 # 27.1 exits 0 over it (measured 2026-09-28 in a 1 GiB scope, a real reaper each time: a test
 # phase ended on signal 9 and a build phase ended on signal 9 both filed as "Failure" - the
@@ -316,7 +317,7 @@ test_packages() {
 # the logs below, never from this code.
 sweep() {
     TMPDIR="$MUTANTS" CARGO_BUILD_JOBS=8 CARGO_PROFILE_DEV_DEBUG=1 CARGO_PROFILE_TEST_DEBUG=1 $scope env -u CARGO_TARGET_DIR \
-        cargo mutants --workspace --test-tool nextest --cargo-arg=--target-dir=target --timeout 300 -j "$jobs" "$@" -- --test-threads "$threads"
+        cargo mutants --workspace --test-tool nextest --cargo-arg=--target-dir=target --timeout 600 -j "$jobs" "$@" -- --test-threads "$threads"
     rc=$?
     if test "$rc" -ge 128; then
         echo "error[mutation]: environment failure - cargo-mutants itself ended on signal $((rc - 128)), so the sweep is incomplete; past its memory bound the kernel ends processes inside the sweep's scope, and the step and the session are outside it"
