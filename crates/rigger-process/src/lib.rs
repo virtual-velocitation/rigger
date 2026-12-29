@@ -6,9 +6,9 @@
 //! keep-awake adapter behind the domain's
 //! `SleepHold` interface, the login-start adapter a run registers its relaunch with, the detached
 //! start of a process that outlives its starter, the trigger an interactive interrupt fires, and
-//! the one read of the user's home directory. They know
+//! the one read each of the user's home directory and of the machine's name. They know
 //! `std::process`, the filesystem, threads and the host's OS facilities; the root `rigger` crate
-//! re-exports every public module but `file_trust` and `home` under its own name.
+//! re-exports every public module but `file_trust`, `home` and `host` under its own name.
 
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod budget;
@@ -23,6 +23,8 @@ pub mod gate_socket;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod holders;
 pub mod home;
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub mod host;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod interrupt;
 #[cfg(any(feature = "store", not(feature = "core")))]
