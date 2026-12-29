@@ -344,6 +344,101 @@ fn a_start_waits_for_the_start_of_another_process() {
     a_start_waits_for(|turn| OwnedChild::new(lock_holder(turn)));
 }
 
+/// What the stand-in runtime below answers a start with.
+#[cfg(unix)]
+const STAND_IN_ANSWER: &str = "the stand-in runtime starts nothing";
+
+/// THE OTHER PROCESS: the shared fixture's own start, run by the test below against the runtime it
+/// names in DOCKER_HOST. It is ignored because it asserts nothing by itself.
+#[cfg(unix)]
+#[test]
+#[ignore = "driven as a subprocess by the_fixture_starts_no_container_while_another_start_holds_the_machines_turn"]
+fn the_fixture_starts_a_container_in_a_process_of_its_own() {
+    println!("asking");
+    common::fixtures::with_kurrentdb(|_| ());
+}
+
+/// The fixture itself, in another test process with another clone's working directory, home,
+/// temporary and cache directories, asks its runtime for nothing while a start here holds the
+/// machine's turn, and makes its start once the turn is given up: what it then reports is that
+/// runtime's answer, never the wait.
+// Unix only: the stand-in runtime is a unix socket.
+#[cfg(unix)]
+#[test]
+fn the_fixture_starts_no_container_while_another_start_holds_the_machines_turn() {
+    use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+    use std::process::{Command, Stdio};
+
+    let clone = tempfile::tempdir().unwrap();
+    let socket = clone.path().join("runtime.sock");
+    let runtime = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    runtime.set_nonblocking(true).unwrap();
+
+    let mut other = in_turn(std::path::Path::new(START_TURN), || {
+        let mut other = OwnedChild::new(
+            Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "--ignored", "--nocapture"])
+                .arg("kurrentdb_contract_test_surface::the_fixture_starts_a_container_in_a_process_of_its_own")
+                .current_dir(clone.path())
+                .env("DOCKER_HOST", format!("unix://{}", socket.display()))
+                .env("HOME", clone.path())
+                .env("TMPDIR", clone.path())
+                .env("XDG_CACHE_HOME", clone.path())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let said = BufReader::new(other.child().stdout.take().unwrap());
+        assert!(
+            said.lines().any(|line| line.unwrap().ends_with("asking")),
+            "the other process must reach the fixture"
+        );
+        // A connection waits in the socket's queue until it is taken, so one made at any moment of
+        // the pause is seen here.
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(
+            runtime.accept().map(|_| ()).map_err(|e| e.kind()),
+            Err(ErrorKind::WouldBlock),
+            "the fixture must not reach the runtime while another start holds the turn"
+        );
+        other
+    });
+
+    // The turn is given up: the start waits only for those queued before it.
+    let mut start = loop {
+        match runtime.accept() {
+            Ok((start, _)) => break start,
+            Err(e) => assert_eq!(e.kind(), ErrorKind::WouldBlock),
+        }
+        assert_eq!(
+            other.child().try_wait().unwrap(),
+            None,
+            "the other process ended without making its start"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    start.set_nonblocking(false).unwrap();
+    assert_ne!(start.read(&mut [0; 4096]).unwrap(), 0);
+    let body = format!("{{\"message\":\"{STAND_IN_ANSWER}\"}}");
+    write!(
+        start,
+        "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let ended = other.into_child().wait_with_output().unwrap();
+    let reported = String::from_utf8_lossy(&ended.stderr);
+    assert!(
+        reported.lines().any(|line| {
+            line.starts_with("the KurrentDB container did not start: ")
+                && line.ends_with(STAND_IN_ANSWER)
+        }),
+        "the other process must report the runtime's answer to its start:\n{reported}"
+    );
+}
+
 /// Nextest, which the mutation gate runs the suite under, ends no single test: a limit on one test
 /// would count its wait for the turn, which grows with every start queued on the machine.
 #[test]
