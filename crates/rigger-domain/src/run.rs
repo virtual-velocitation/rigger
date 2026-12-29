@@ -33,6 +33,9 @@ pub mod list;
 /// Whose a record is (spec 215): its run, its clone and its orchestrator.
 pub mod stamp;
 
+/// The run a record belongs to, a clone's own run and the live runs (spec 215).
+pub mod live;
+
 /// The run's event stream name. Defined here (spec 93, criterion 1) rather than in
 /// [`crate::conductor`] (which re-exports it): this module is `core`, `conductor` is the
 /// `store`-gated orchestration use case excluded from `core`, and this module needs the

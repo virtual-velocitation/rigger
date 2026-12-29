@@ -775,7 +775,7 @@ mod tests {
         TYPE_RUN_HELD,
     };
     use crate::test_support::{
-        answering, asking_about, ev, insert_pre_ledger_rows, payloads_of_type,
+        answering, asking_about, ev, insert_pre_ledger_rows, payloads_of_type, run_started,
         seed_one_shot_fixture, types_of, CountedRead, LandsBehind, ReadCountingStore,
     };
     use rigger_domain::agent::API_UNSTABLE;
@@ -1905,6 +1905,33 @@ mod tests {
             let held = hold_by_operator(&store, "pausing").unwrap();
             assert_eq!(held, answer(run), "{name}");
             assert_eq!(types_of(&stream(&inner)), expected, "{name}");
+        }
+    }
+
+    /// A TERMINAL'S HOLD IS OF THE RUN IT LANDS ON (spec 215): given the clone's run, when the clone's
+    /// next run starts behind the hold's read, or behind the read of whose the hold is, then the
+    /// hold that lands says it is of that next run, and answers its id.
+    #[test]
+    fn a_terminals_hold_names_the_run_it_lands_on() {
+        use crate::eventstore::namespace::Namespaced;
+        use rigger_domain::run::stamp::Stamp;
+        let clone = Stamp::of_clone("/work/a", "host", None);
+        for (case, behind) in [("the hold's read", 2), ("the read of whose it is", 4)] {
+            let backend = Store::open(":memory:").unwrap();
+            let run = Namespaced::new(&backend, "p").stamped(Some(clone.clone()));
+            start_fresh(&run, &[], "", "", "", "").unwrap();
+            let next = clone.mark(run_started("r2", &[]));
+            let store = ReadCountingStore::new(&backend);
+            store.after_call(behind, move |inner| {
+                let run = Namespaced::new(inner, "p");
+                run.append(STREAM, ExpectedRevision::Any, &[next]).unwrap();
+            });
+            let terminal = Namespaced::new(&store, "p").at_a_terminal(clone.clone());
+            let held = hold_by_operator(&terminal, "pausing").unwrap();
+            assert_eq!(held, Ok("r2".to_string()), "{case}");
+            let events = stream(&terminal);
+            assert_eq!(types_of(&events), ["RunStarted", "RunStarted", "RunHeld"]);
+            assert_eq!(events[2].meta[META_RUN_ID], "r2", "{case}");
         }
     }
 

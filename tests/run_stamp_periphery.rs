@@ -2,17 +2,21 @@
 //! compiled binary and reads, off the run's log and its progress store, what each record says of the
 //! run it belongs to, the clone that started that run and the orchestrator whose it is. The agents
 //! of the driven runs record through the surfaces an agent has (`rigger emit`, `hold`, `release`,
-//! `progress`, the tell hook), in the trees the run gives them, which are never the clone's own.
+//! `progress`, the tell hook), in the trees the run gives them, which are never the clone's own. What
+//! a person records at a terminal is read the same way, over a record two clones share.
 //!
-//! NOT OWNED HERE: a critique's records (`tests/spec_critique_periphery.rs`).
+//! NOT OWNED HERE: a critique's records (`tests/spec_critique_periphery.rs`), a canary's
+//! (`tests/cli.rs`) and the units a reset closes
+//! (`tests/reset_runs_closes_landed_run_periphery.rs`).
 
 use crate::common;
 use common::cli::{
     a_run_ended_mid_unit, clone_at, edit_worker_prompt, emit_unit_proposed, handed_over,
-    init_event_log, progress_events, read_run_events, release_the_unit, rigger_command,
-    run_on_arms_beside_with, run_rigger_envs_ok, seed_on_the_run, spawn_launches, stamps,
-    temp_store_project, this_host, widget_unit, write_spec_project, write_workflow_fixture,
-    ISOLATED_WORKER, NO_SPEC_ITEM, ORCHESTRATOR, REVIEWLESS_GIT_UNIT_WORKFLOW, STAMPS,
+    init_event_log, pin_identity, progress_events, read_run_events, release_the_unit,
+    rigger_command, run_on_arms_beside_with, run_rigger_envs_ok, seed_on_the_run, spawn_launches,
+    stamped, stamps, temp_store_project, this_host, widget_unit, write_spec_project,
+    write_workflow_fixture, ISOLATED_WORKER, NO_SPEC_ITEM, ORCHESTRATOR,
+    REVIEWLESS_GIT_UNIT_WORKFLOW, STAMPS,
 };
 use common::fixtures::{
     commit_definitions, held_event, temp_git_project_with_commit, WIDGET_CRITERION,
@@ -183,11 +187,8 @@ fn a_newer_run_of_another_clone() -> tempfile::TempDir {
             (TYPE_RUN_STARTED, json!({"run": run, "criteria": [run]})),
             ("SpawnRequested", request.clone()),
         ] {
-            let mut event = Event::new(type_, body.to_string().into_bytes());
-            for (key, value) in STAMPS.into_iter().zip([run, clone, host, name]) {
-                event = event.with_meta(key, value);
-            }
-            seed_on_the_run(dir.path(), event);
+            let event = Event::new(type_, body.to_string().into_bytes());
+            seed_on_the_run(dir.path(), stamped(event, [run, clone, host, name]));
         }
     }
     dir
@@ -436,5 +437,253 @@ fn a_fresh_start_leaves_the_run_it_ends_to_the_orchestrator_that_started_it() {
             (events.into_iter()).partition(|e| e.meta[META_RUN_ID] == ended);
         assert_all_are_of(&theirs, &ended, root, "engine", store);
         assert_all_are_of(&new, &begun, root, "console", store);
+    }
+}
+
+/// Whose the run `run` of the clone at `root` is: `engine` started it.
+fn of_this_clone<'a>(run: &'a str, clone: &'a str, host: &'a str) -> [&'a str; 4] {
+    [run, clone, host, "engine"]
+}
+
+/// Whose the run `run-b` of another clone is: `console` started it on another machine.
+const OF_B: [&str; 4] = ["run-b", "/work/b", "host-b", "console"];
+
+/// The start of the run `whose` names, saying it is theirs.
+fn started(whose: [&str; 4]) -> Event {
+    stamped(run_start(whose[0]), whose)
+}
+
+/// The start of `run` as a rigger from before the stamps recorded it.
+fn run_start(run: &str) -> Event {
+    let body = json!({"run": run, "criteria": [run]});
+    Event::new(TYPE_RUN_STARTED, body.to_string().into_bytes())
+}
+
+/// A `type_` record of the unit `u1`, which every run here has, of the run `whose` names.
+fn of_u1(type_: &str, whose: [&str; 4]) -> Event {
+    stamped(Event::new(type_, br#"{"id":"u1"}"#.to_vec()), whose)
+}
+
+/// Run `rigger <argv>` at `root` under `envs` and answer the one record it left on the run stream.
+fn left_by(root: &Path, argv: &[&str], envs: &[(&str, &str)]) -> Event {
+    let before = read_run_events(root).len();
+    run_rigger_envs_ok(root, argv, envs);
+    let mut left = read_run_events(root).split_off(before);
+    assert_eq!(left.len(), 1, "{argv:?} left {left:?}");
+    left.remove(0)
+}
+
+/// A DECISION RECORDED AT A TERMINAL, as an argv.
+const DECIDES: [&str; 3] = ["emit", "DecisionMade", r#"{"id":"d-1","summary":"chose"}"#];
+
+/// WHAT A PERSON RECORDS SAYS WHOSE IT IS: given a record on which this clone's run and a newer run
+/// of another clone are both live, their records interleaved and their units and agents of one name,
+/// when a person at this clone's terminal decides, takes an obligation, holds, releases, records an
+/// agent's result and resumes a unit, then each record names this clone's run, this clone's path and
+/// host, and the orchestrator at the terminal: the name it gives, else the clone's directory name.
+#[test]
+fn what_a_terminal_records_names_its_clones_live_run_and_its_own_orchestrator() {
+    let owed = r#"{"id":"o-1","summary":"later","owed":{"owner":"me","reason":"r","closes":"c"}}"#;
+    let verbs: [(&str, &[&str]); 6] = [
+        ("DecisionMade", &DECIDES),
+        ("DecisionMade", &["emit", "DecisionMade", owed]),
+        ("RunHeld", &["hold", "--reason", "look"]),
+        ("RunReleased", &["release"]),
+        ("SpawnResult", &["result", OF_A_SPAWN, "done"]),
+        ("UnitResumed", &["resume-unit", "u1"]),
+    ];
+    for given in [Some("desk"), None] {
+        let dir = temp_store_project();
+        let root = dir.path();
+        let ((clone, directory), host) = (clone_at(root), this_host());
+        let of_a = of_this_clone("run-a", &clone, &host);
+        seed_on_the_run(root, started(of_a));
+        seed_on_the_run(root, started(OF_B));
+        let request = json!({"id": OF_A_SPAWN, "unit": "u1", "stage": "u1", "prompt": "p"});
+        for whose in [of_a, OF_B] {
+            let request = Event::new("SpawnRequested", request.to_string().into_bytes());
+            seed_on_the_run(root, stamped(request, whose));
+        }
+        for type_ in ["UnitStarted", "UnitEscalated"] {
+            for whose in [of_a, OF_B] {
+                seed_on_the_run(root, of_u1(type_, whose));
+            }
+        }
+        let envs: Vec<(&str, &str)> = given.map(|name| (ORCHESTRATOR, name)).into_iter().collect();
+        let expected = ["run-a", &clone, &host, given.unwrap_or(&directory)].map(Some);
+        for (type_, argv) in verbs {
+            let event = left_by(root, argv, &envs);
+            assert_eq!(
+                (&*event.type_, stamps(&event)),
+                (type_, expected),
+                "{argv:?} of {given:?}"
+            );
+        }
+    }
+}
+
+/// A RECORD MADE WITH NO RUN LIVE IS THE PROJECT'S: given what each record holds of this clone's runs
+/// and another's, when a person at this clone's terminal decides, then the decision names the run
+/// live in this clone, and where none is, this clone and the orchestrator alone.
+#[test]
+fn a_terminals_record_names_a_run_only_while_one_is_live_in_its_clone() {
+    let host = this_host();
+    let elsewhere = "another-machine";
+    /// A row: the case, the record before the decision for this clone's path, and the run it names.
+    type Row<'a> = (&'a str, &'a dyn Fn(&str) -> Vec<Event>, Option<&'a str>);
+    let rows: [Row; 9] = [
+        ("no run started", &|_| vec![], None),
+        ("another clone's run alone", &|_| vec![started(OF_B)], None),
+        (
+            "a clone of this path on another machine",
+            &|clone| vec![started(of_this_clone("run-a", clone, elsewhere))],
+            None,
+        ),
+        (
+            "its run done, another's of the same unit at work",
+            &|clone| {
+                let of_a = of_this_clone("run-a", clone, &host);
+                vec![
+                    started(of_a),
+                    started(OF_B),
+                    of_u1("UnitStarted", of_a),
+                    of_u1("UnitStarted", OF_B),
+                    of_u1("UnitIntegrated", of_a),
+                ]
+            },
+            None,
+        ),
+        (
+            "its run at work, another's of the same unit done",
+            &|clone| {
+                let of_a = of_this_clone("run-a", clone, &host);
+                vec![
+                    started(of_a),
+                    started(OF_B),
+                    of_u1("UnitStarted", of_a),
+                    of_u1("UnitStarted", OF_B),
+                    of_u1("UnitIntegrated", OF_B),
+                ]
+            },
+            Some("run-a"),
+        ),
+        (
+            "its next run, the one before left unfinished",
+            &|clone| {
+                let of_a = of_this_clone("run-a", clone, &host);
+                let next = of_this_clone("run-a2", clone, &host);
+                vec![
+                    started(of_a),
+                    of_u1("UnitStarted", of_a),
+                    started(next),
+                    started(OF_B),
+                ]
+            },
+            Some("run-a2"),
+        ),
+        (
+            "a run from before the stamps",
+            &|_| vec![run_start("run-0")],
+            Some("run-0"),
+        ),
+        (
+            "a run from before the stamps, done",
+            &|_| {
+                let of_u1 = |type_| Event::new(type_, br#"{"id":"u1"}"#.to_vec());
+                vec![
+                    run_start("run-0"),
+                    of_u1("UnitStarted"),
+                    of_u1("UnitIntegrated"),
+                ]
+            },
+            None,
+        ),
+        (
+            "a run from before the stamps, another clone's after it",
+            &|_| vec![run_start("run-0"), started(OF_B)],
+            None,
+        ),
+    ];
+    for (case, record, run) in rows {
+        let dir = temp_store_project();
+        let root = dir.path();
+        let (clone, _) = clone_at(root);
+        for event in record(&clone) {
+            seed_on_the_run(root, event);
+        }
+        let event = left_by(root, &DECIDES, &[(ORCHESTRATOR, "desk")]);
+        let expected = [run, Some(&clone), Some(&host), Some("desk")];
+        assert_eq!(stamps(&event), expected, "{case}");
+    }
+}
+
+/// A RELEASE IS OF THE RUN WHOSE HOLD IT ENDS: given a held run of this clone, stamped or from before
+/// the stamps, whose last unit landed while the hold stood, when a person releases it, then the
+/// release names that run, though no run is live.
+#[test]
+fn a_release_names_the_run_whose_hold_it_ends_though_that_run_is_done() {
+    for stamps_it in [true, false] {
+        let dir = temp_store_project();
+        let root = dir.path();
+        let ((clone, directory), host) = (clone_at(root), this_host());
+        let whose = of_this_clone("run-a", &clone, &host);
+        let of_u1 = |type_: &str| Event::new(type_, br#"{"id":"u1"}"#.to_vec());
+        for event in [
+            run_start("run-a"),
+            of_u1("UnitStarted"),
+            held_event("operator", "operator"),
+            of_u1("UnitIntegrated"),
+        ] {
+            let event = if stamps_it {
+                stamped(event, whose)
+            } else {
+                event
+            };
+            seed_on_the_run(root, event);
+        }
+        let event = left_by(root, &["release"], &[]);
+        let expected = ["run-a", &clone, &host, &directory].map(Some);
+        assert_eq!(
+            (&*event.type_, stamps(&event)),
+            ("RunReleased", expected),
+            "a stamped run: {stamps_it}"
+        );
+    }
+}
+
+/// THE OTHER RECORDS A TERMINAL LEAVES: given this clone's live run, when a person records an agent's
+/// progress, or a command moves the project's history to its minted identity, then what it leaves
+/// names the run, this clone and the orchestrator at the terminal.
+#[test]
+fn a_terminals_progress_and_the_identity_migration_say_whose_they_are() {
+    /// A row: the command, what readies the project for it, and the record it left.
+    type Row<'a> = (&'a [&'a str], fn(&Path), fn(&Path) -> Vec<Event>);
+    let rows: [Row; 2] = [
+        (
+            &["progress", OF_A_SPAWN, "by hand"],
+            |_| (),
+            progress_events,
+        ),
+        (
+            &["reset", "--runs"],
+            |root| pin_identity(root, "minted"),
+            |root| {
+                let mut events = read_run_events(root);
+                events.retain(|e| e.type_ == "DecisionMade");
+                events
+            },
+        ),
+    ];
+    for (argv, ready, left) in rows {
+        let dir = temp_store_project();
+        let root = dir.path();
+        let ((clone, _), host) = (clone_at(root), this_host());
+        seed_on_the_run(root, started(of_this_clone("run-a", &clone, &host)));
+        ready(root);
+        run_rigger_envs_ok(root, argv, &[(ORCHESTRATOR, "desk")]);
+        let left = left(root);
+        let said: Vec<_> = left.iter().map(stamps).collect();
+        let expected = ["run-a", &clone, &host, "desk"].map(Some);
+        assert_eq!(said, [expected], "{argv:?}");
     }
 }

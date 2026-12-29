@@ -14,6 +14,7 @@ use super::{
     GroupHead, Position, Revision, Subscription, TypeSelection,
 };
 use rigger_domain::run::stamp::Stamp;
+use rigger_domain::run::META_RUN_ID;
 
 /// Namespaced wraps an EventStore so all of its data is scoped to one project.
 pub struct Namespaced<'a> {
@@ -71,6 +72,10 @@ impl<'a> Namespaced<'a> {
     /// are, but for one its writer says is another run's.
     pub fn stamped(mut self, stamp: Option<Stamp>) -> Self {
         self.stamp = stamp;
+        self
+    }
+
+    pub fn at_a_terminal(self, _stamp: Stamp) -> Self {
         self
     }
 
@@ -441,6 +446,50 @@ mod tests {
                 "{case}: the expectation holds"
             );
         }
+    }
+
+    /// WHAT A TERMINAL'S STORE APPENDS IS OF THE RUN LIVE AS IT LANDS (spec 215): one store, given its
+    /// clone's stamp once, names no run before the clone starts one, that run while it is live and
+    /// none once it is done, the clone every time; and a batch whose writer named each record's run
+    /// keeps it, no run read for it.
+    #[test]
+    fn a_terminals_store_names_the_run_live_in_its_clone_at_each_append() {
+        use crate::test_support::{ev, run_started, ReadCountingStore};
+        let clone = Stamp::of_clone("/work/a", "host-a", None);
+        let backend = Store::open(":memory:").unwrap();
+        let counting = ReadCountingStore::new(&backend);
+        let terminal = Namespaced::new(&counting, "alpha").at_a_terminal(clone.clone());
+        let run = Namespaced::new(&backend, "alpha").stamped(Some(clone.of_run("run-a", &[])));
+        let append = |store: &Namespaced, event: Event| {
+            store
+                .append("run", ExpectedRevision::Any, &[event])
+                .unwrap();
+            store
+                .read_stream("run", 0, Direction::Forward)
+                .unwrap()
+                .pop()
+                .unwrap()
+                .meta
+        };
+        let unit = |type_: &str| ev(type_, r#"{"id":"u1"}"#);
+        let of_none = clone.mark(ev("Any", "{}")).meta;
+        let of_the_run = clone.of_run("run-a", &[]).mark(ev("Any", "{}")).meta;
+
+        assert_eq!(append(&terminal, ev("Any", "{}")), of_none, "before a run");
+        append(&run, run_started("run-a", &[]));
+        append(&run, unit("UnitStarted"));
+        assert_eq!(append(&terminal, ev("Any", "{}")), of_the_run, "a live run");
+        append(&run, unit("UnitIntegrated"));
+        assert_eq!(append(&terminal, ev("Any", "{}")), of_none, "a done run");
+
+        let read_so_far = counting.reads().len();
+        let named = ev("Any", "{}").with_meta(META_RUN_ID, "run-0");
+        terminal
+            .append("run", ExpectedRevision::Any, &[named.clone()])
+            .unwrap();
+        assert_eq!(counting.reads().len(), read_so_far, "the writer said");
+        let landed = run.read_stream("run", 0, Direction::Forward).unwrap().pop();
+        assert_eq!(landed.unwrap().meta, clone.mark(named).meta);
     }
 
     /// The owning form is a store of its own, held as the interface: it passes the contract, and it

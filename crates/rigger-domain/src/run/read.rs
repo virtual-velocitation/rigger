@@ -17,6 +17,7 @@ use crate::ledger::{
 use crate::progress::{self, closed_after_release};
 use crate::retention::PERCEPTION_TYPES;
 
+use super::stamp::Stamp;
 use super::{TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED};
 
 /// The CARRIED-OVER KNOWLEDGE: the event types a fold consults across runs - the decisions, the
@@ -163,6 +164,14 @@ pub fn current_of(read: &[Event]) -> (Vec<Event>, String) {
 pub fn read_current_run_id(store: &dyn EventStore, stream: &str) -> Result<Option<String>, Error> {
     let boundary = read_from_boundary(store, stream, TypeSelection::Only(&[TYPE_RUN_STARTED]))?;
     Ok(super::current_run_id(&boundary))
+}
+
+pub fn read_live_run_of(
+    _store: &dyn EventStore,
+    _stream: &str,
+    _clone: &Stamp,
+) -> Result<Option<String>, Error> {
+    Ok(None)
 }
 
 /// THE ONE NARROW RUN READ: the events `selection` picks from the current run's boundary
@@ -359,6 +368,74 @@ mod tests {
         for (case, read, slice, id) in cases {
             assert_eq!(current_of(&read), (slice, id.to_string()), "{case}");
         }
+    }
+
+    /// THE RUN LIVE IN A CLONE: read from the record's newest boundary where that run is the clone's
+    /// own, and only where it is another's from the clone's own start, found among the starts. No
+    /// read hands back an earlier run's events or perception.
+    #[test]
+    fn the_run_live_in_a_clone_is_read_from_its_own_start() {
+        use super::super::stamp::{META_CLONE, META_HOST};
+        let start = |run: &str, clone: &str| {
+            run_started(run, &[])
+                .with_meta(META_CLONE, clone)
+                .with_meta(META_HOST, "host")
+        };
+        let of = |run: &str, type_: &str| {
+            ev(type_, r#"{"id":"u1"}"#).with_meta(crate::run::META_RUN_ID, run)
+        };
+        let mut events = vec![
+            start("a-1", "/work/a"),
+            of("a-1", "UnitStarted"),
+            start("a-2", "/work/a"),
+            start("b-1", "/work/b"),
+            of("a-2", "UnitStarted"),
+            of("b-1", "UnitStarted"),
+            of("b-1", "UnitIntegrated"),
+        ];
+        events.extend(perception("h1"));
+        let log = HandBuiltLog::new(STREAM, events);
+        let boundary = CountedRead::LastPosition {
+            stream: STREAM.to_string(),
+            event_type: "RunStarted".to_string(),
+        };
+        let run_from = |from, materialized| CountedRead::Typed {
+            stream: STREAM.to_string(),
+            from,
+            only: false,
+            types: PERCEPTION_TYPES.map(String::from).to_vec(),
+            materialized,
+        };
+        let starts = CountedRead::Typed {
+            stream: STREAM.to_string(),
+            from: 0,
+            only: true,
+            types: vec!["RunStarted".to_string()],
+            materialized: 3,
+        };
+        let newest = [boundary, run_from(3, 4)];
+        // (the clone, the run live in it, the reads that answered)
+        let rows: [(&str, Option<&str>, Vec<CountedRead>); 3] = [
+            ("/work/b", None, newest.to_vec()),
+            (
+                "/work/a",
+                Some("a-2"),
+                [&newest[..], &[starts.clone(), run_from(2, 5)]].concat(),
+            ),
+            ("/work/c", None, [&newest[..], &[starts]].concat()),
+        ];
+        for (clone, live, reads) in rows {
+            let store = ReadCountingStore::new(&log);
+            let clone_stamp = Stamp::of_clone(clone, "host", None);
+            let answer = read_live_run_of(&store, STREAM, &clone_stamp).unwrap();
+            assert_eq!(answer.as_deref(), live, "{clone}");
+            assert_eq!(store.reads(), reads, "{clone}");
+        }
+        assert_eq!(
+            read_live_run_of(&SilentStore, STREAM, &Stamp::of_clone("/w", "h", None)).unwrap(),
+            None,
+            "an empty record"
+        );
     }
 
     /// READERS SKIP PERCEPTION, with a `RunStarted` before the entry: the run slice refuses the

@@ -26616,6 +26616,38 @@ fn canary_spawns_its_panel_with_the_composed_system_prompt_and_nothing_appended(
     assert_communication_once(&system);
 }
 
+/// A CANARY'S RECORDS SAY WHO RAN IT (spec 215): given a clone with a run at work, when a person runs
+/// `rigger canary`, then every record it leaves names the clone, its host and the orchestrator, and
+/// no run, since a canary is none.
+#[cfg(unix)]
+#[test]
+fn a_canarys_records_name_the_clone_and_its_orchestrator_and_no_run() {
+    use common::cli::{clone_at, seed_a_run, stamps, this_host, with_run_store};
+    use rigger::eventstore::Direction;
+    let dir = temp_store_project();
+    let root = dir.path();
+    seed_a_run(root);
+    write_one_item_canary_panel(root);
+    common::cli::run_capturing_system_prompt(root, &["canary", "--corpus", "corpus"]);
+    let events = with_run_store(root, |store| {
+        store.read_stream(rigger::canary::STREAM, 0, Direction::Forward)
+    })
+    .unwrap();
+    let status = |e: &rigger::eventstore::Event| {
+        e.decode::<serde_json::Value>().unwrap()["status"].to_string()
+    };
+    let recorded: std::collections::BTreeSet<String> = events.iter().map(status).collect();
+    assert_eq!(
+        recorded.into_iter().collect::<Vec<_>>(),
+        [r#""canary""#, r#""canary-header""#, r#""canary-run""#]
+    );
+    let ((clone, directory), host) = (clone_at(root), this_host());
+    for event in &events {
+        let expected = [None, Some(&*clone), Some(&*host), Some(&*directory)];
+        assert_eq!(stamps(event), expected, "the {}", status(event));
+    }
+}
+
 /// `rigger canary --jobs <n>` (spec 61 criterion 5, ITEM SHARDING AND THE JOBS CAP): the
 /// flag's validation is CLI glue this suite's sibling test above already pins for
 /// `--corpus`/`--if-model-changed`/an unknown flag, exercised here through the real binary

@@ -1528,6 +1528,12 @@ pub const ORCHESTRATOR: &str = "RIGGER_ORCHESTRATOR";
 /// orchestrator.
 pub const STAMPS: [&str; 4] = [rigger::run::META_RUN_ID, "clone", "host", "orchestrator"];
 
+/// `event` saying `whose` under each of [`STAMPS`].
+pub fn stamped(event: Event, whose: [&str; 4]) -> Event {
+    let said = STAMPS.into_iter().zip(whose);
+    said.fold(event, |event, (key, value)| event.with_meta(key, value))
+}
+
 /// What `event` says under each of [`STAMPS`], `None` where it says nothing.
 pub fn stamps(event: &Event) -> [Option<&str>; 4] {
     STAMPS.map(|key| event.meta.get(key).map(String::as_str))

@@ -30,9 +30,9 @@
 use crate::common;
 
 use common::cli::{
-    configure_workdir, hold_step_lock, init_event_log, liveness_fault_body, plant_marker,
+    clone_at, configure_workdir, hold_step_lock, init_event_log, liveness_fault_body, plant_marker,
     read_run_events, real_result_body, rigger_file, run_rigger_envs, run_rigger_ok,
-    seed_run_events, with_run_store,
+    seed_on_the_run, seed_run_events, stamped, stamps, this_host, with_run_store,
 };
 use common::fixtures::{
     closed_unit_line, git_answer, git_ok, git_ok_with_identity, git_out, item_deleted_line,
@@ -40,7 +40,7 @@ use common::fixtures::{
     temp_git_project_with_commit, unnamed_dir_kept_line, unnamed_dir_removed_line,
     GIT_LISTS_A_TREE, STEP_LOCK_REASON,
 };
-use rigger::eventstore::ExpectedRevision;
+use rigger::eventstore::{Event, ExpectedRevision};
 use rigger::registry::{self, Writer};
 use std::path::Path;
 
@@ -353,6 +353,50 @@ fn reset_runs_closes_a_dead_run_whose_checkin_is_landed_on_its_item() {
         run_rigger_ok(root, &["status", "--line"]).trim(),
         "- . 2/2 units . done"
     );
+}
+
+/// A RESET CLOSES ITS OWN CLONE'S UNITS AND SAYS WHOSE THEY ARE (spec 215): given the dead run of the
+/// clone the reset runs in, alone on the record or its records interleaved with a newer run of
+/// another clone whose units have the same names, when its landed unit is closed, then one record
+/// closes it, naming this clone's run, its path and host and the orchestrator at the terminal.
+#[test]
+fn a_reset_closes_the_unit_of_its_own_clones_run_and_says_whose_it_is() {
+    const OF_ANOTHER: [&str; 4] = ["r2", "/work/b", "host-b", "console"];
+    for beside_another in [false, true] {
+        let dir = project(true, true);
+        let root = dir.path();
+        let ((clone, directory), host) = (clone_at(root), this_host());
+        let ours = ["r1", &clone, &host, "engine"];
+        for (type_, body) in DEAD_RUN {
+            let event = |body: String| Event::new(*type_, body.into_bytes());
+            seed_on_the_run(root, stamped(event(body.to_string()), ours));
+            if beside_another {
+                let theirs = event(body.replace("r1", "r2"));
+                seed_on_the_run(root, stamped(theirs, OF_ANOTHER));
+            }
+        }
+        let scratch = tempfile::tempdir().unwrap();
+        let envs = [("RIGGER_TMPDIR", scratch.path().to_str().unwrap())];
+        let (out, err, ok) = run_rigger_envs(root, &["reset", "--runs"], &envs);
+        assert!(ok, "beside another: {beside_another}; stderr:\n{err}");
+        let tip = git_out(root, &["rev-parse", "rigger/u/checkin"]);
+        assert_eq!(
+            close_lines(&out),
+            [closed_unit_line("checkin", &tip, PROJECT_ITEM)],
+            "beside another: {beside_another}"
+        );
+        let events = read_run_events(root);
+        let by_the_operator = |e: &&Event| {
+            let body: serde_json::Value = serde_json::from_slice(&e.data).unwrap();
+            e.type_ == "UnitIntegrated" && body["by"] == "operator"
+        };
+        let closed: Vec<_> = events.iter().filter(by_the_operator).map(stamps).collect();
+        assert_eq!(
+            closed,
+            [["r1", &clone, &host, &directory].map(Some)],
+            "beside another: {beside_another}"
+        );
+    }
 }
 
 /// Asserts `reset --runs` over [`DEAD_RUN`], with `around` standing, closes the landed
