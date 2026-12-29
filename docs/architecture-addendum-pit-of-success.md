@@ -509,11 +509,11 @@ and surface in a new run's grounding.
 **Fix.** `rigger reset --runs` drops decisions and findings belonging to
 superseded/dead runs while **preserving `LessonLearned`** (the durable cross-run value
 of §2.2). Because the graph has no run column today, node-to-run attribution is derived
-from `RunStarted` event-position boundaries: a decision/finding belongs to the run whose
-`[RunStarted, next RunStarted)` window contains the event that produced it. The exact
+from the log: a decision/finding belongs to the run its event names and, recorded before
+events named one, to the run whose `[RunStarted, next RunStarted)` window contains it. The exact
 attribution mechanism is confirmed in the implementation plan; this is the addendum's
 highest-uncertainty unit and is specified with tests that prove lessons survive and
-active-run decisions survive while superseded-run decisions are dropped.
+the decisions of each clone's newest run survive while superseded-run decisions are dropped.
 
 _Code:_ a new reset path (`src/cli/hygiene.rs`); `Projector` and the graph store
 (`src/contextgraph/`); the run-boundary source in `crates/rigger-domain/src/run.rs`.

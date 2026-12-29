@@ -235,10 +235,12 @@ rigger graph communities    print the code store's coupling communities, read-on
 [--resolution <r>]          (stored at the default r=1.0; any other r is computed)\n  \
 rigger graph concepts       print the code store's intent-layer concepts, read-only\n                              \
 [--resolution <r>]          (stored at the default r=1.0; any other r is computed)\n  \
-rigger stats                print the run's operator metrics: first-pass yield,\n                              \
-per-gate remediation counts, escalation rate, and\n                              \
-review approve/reject counts. --canary reports the\n                              \
-latest canary run's judge-the-judges recall scorecard\n  \
+rigger stats                print the operator metrics of this clone's own run:\n                              \
+first-pass yield, per-gate remediation counts,\n                              \
+escalation rate, and review approve/reject counts.\n                              \
+--all reports every run on the record. --canary\n                              \
+reports the latest canary run's judge-the-judges\n                              \
+recall scorecard\n  \
 rigger canary               run the review panel against the seeded-defect corpus\n            \
 [--corpus <dir>]         (default ./canaries) and score per-tier catch rate,\n                              \
 adjudicator correctness, and verdict stability under\n                              \
@@ -328,7 +330,7 @@ obligation overdue, never a question\n                              \
 alone\n  \
 rigger reset --runs         drop every superseded / dead run's decisions and\n                              \
 findings from the context graph, keeping every lesson and\n                              \
-the active run's own decisions/findings. Sheds dead-run\n                              \
+those of each clone's newest run. Sheds dead-run\n                              \
 grounding noise without wiping the store: its prune\n                              \
 deletes no event. reset itself does write the log once,\n                              \
 on a store still under the legacy basename namespace: the\n                              \
@@ -347,8 +349,9 @@ where a hand landing merges the unit without squashing\n                        
 reset prints and removes what a session's keeper left\n                              \
 running (`.rigger/keeper.out`).\n                              \
 With no driver alive, on the embedded store, it moves\n                              \
-the log's episodic rows of every run before the current\n                              \
-one to .rigger/episodes.db and reclaims the space they\n                              \
+the log's episodic rows of every ended run, each but the\n                              \
+newest of a clone that still stands, to\n                              \
+.rigger/episodes.db and reclaims the space they\n                              \
 held; rigger never deletes that file, so delete it,\n                              \
 with its -wal and -shm, once you no longer want those\n                              \
 runs' mechanics. With no driver alive, it also deletes\n                              \
@@ -373,11 +376,13 @@ facts memo (a cache reads refill); a refused --derived\n                        
 removes nothing.\n                              \
 Every other event survives;\n                              \
 composes with --runs (each sheds its own accumulation).\n                              \
-Refuses while the run is live (a held step lock, an\n                              \
-in-flight spawn's marker inside its wall-clock bound,\n                              \
-or a driver registration's heartbeat inside the idle\n                              \
-window), naming what is live (a dead driver's run is\n                              \
-not): the delete\n                              \
+Refuses while a driver is at work here (a held step\n                              \
+lock, an in-flight spawn's marker inside its wall-clock\n                              \
+bound, or a driver registration's heartbeat inside the\n                              \
+idle window) or any run on the record is live, its\n                              \
+driver alive or dead (until it is done, its clone starts\n                              \
+another or its clone is gone), naming what it found: the\n                              \
+delete\n                              \
 leaves revision gaps by design, and a stale writer can\n                              \
 reissue one and reorder the log - the corruption this\n                              \
 guard exists to prevent. --force-live skips the check\n                              \

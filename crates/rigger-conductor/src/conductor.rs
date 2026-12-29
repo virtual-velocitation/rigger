@@ -10578,12 +10578,12 @@ struct StartedCriterionProbe {
 /// This run's OWN owning spec identity (spec 88 round 3, factored out round 4 so
 /// [`RunCtx::adopt_prior_criterion_branch`]'s durable provenance record and
 /// [`prior_criterion_unit`]'s match use the exact SAME derivation - never two parallel
-/// ones that could drift apart): the LAST `RunStarted` in the whole stream, stemmed
-/// through [`ledger::spec_stem`] (the same authority [`pr_head_branch`] uses). Both conductor
-/// callers run live within the current, still-open run. [`current_run_item`] maps it to that
-/// run's item, for the run-start orphan sweep (which reads it over every run's lifecycle after
-/// the start that run minted or adopted, so the last `RunStarted` is still the current run's),
-/// for `rigger reset --runs`' close of that run's hand-landed units, and for a reporting
+/// ones that could drift apart): the LAST `RunStarted` in `events`, stemmed
+/// through [`ledger::spec_stem`] (the same authority [`pr_head_branch`] uses). The conductor's
+/// callers hand it the records of the run they drive alone ([`crate::run::live::records_of`]), since
+/// the last start on the record may be another clone's. [`current_run_item`] maps it to that
+/// run's item, for the run-start orphan sweep and `rigger reset --runs`' close of that run's
+/// hand-landed units, each over the clone's own run's records, and for a reporting
 /// surface, which reads it whether or not that run is done, to name the run's branch and to judge
 /// whether its work is merged (spec 206). Empty (never
 /// `None`) on a store with no `RunStarted` at all (a legacy pre-spec-82 log, or a bare
@@ -10606,12 +10606,19 @@ pub fn current_run_item(events: &[Event]) -> String {
 /// tie-break: two prior units sharing a criterion, a replanned run, resolve to the most
 /// recent tip).
 ///
+/// `events` are every run's and `own` those of the run driven ([`crate::run::live::records_of`]),
+/// borrowed or owned as [`crate::run::current_run`] hands them back.
+///
 /// SPEC-SCOPED (round 3, criterion-id-unscoped-crosses-specs): a candidate counts only when
-/// its own run's spec is `this_unit`'s - the LAST `RunStarted` in `events`, since this call
-/// always runs live within the current (still-open) run - for the reason
+/// its own run's spec is `this_unit`'s, the one `own` started on, for the reason
 /// [`criterion_history`] gives.
 ///
-/// The candidate is the most recent start [`criterion_history`] walks for this criterion under
+/// OF THIS CLONE (spec 215): a unit's branch stands in the clone that started it, so this clone's
+/// attempts alone are looked at ([`is_of_this_clone`]). Another clone's landing of the criterion on
+/// this run's branch settles it too, which the caller asks first
+/// ([`RunCtx::landing_on_run_branch`]).
+///
+/// The candidate is the most recent of those starts [`criterion_history`] walks for this criterion under
 /// this spec (deliberately over the WHOLE stream, not [`crate::run::current_run`] - a prior run's
 /// `UnitStarted` lives BEFORE the current run's boundary by construction, and that is exactly the
 /// history this looks for), returned only when it is not standing integrated at the end of the
@@ -10628,31 +10635,87 @@ pub fn current_run_item(events: &[Event]) -> String {
 /// step of the SAME run) is never read as a prior unit to adopt from; an empty
 /// `criterion_id` never matches anything (the plan/plan-critique infrastructure stages,
 /// and any unit whose own criterion is unset, serve no criterion and so adopt nothing).
-fn prior_criterion_unit(events: &[Event], criterion_id: &str, this_unit: &str) -> Option<String> {
+fn prior_criterion_unit(
+    events: &[Event],
+    own: impl AsRef<[Event]>,
+    criterion_id: &str,
+    this_unit: &str,
+) -> Option<String> {
+    let own = own.as_ref();
     if criterion_id.is_empty() {
         return None;
     }
-    let history = criterion_history(events, criterion_id, &current_run_spec(events));
-    let (candidate, _) = history
+    let history = criterion_history(
+        with_their_runs(events),
+        criterion_id,
+        &current_run_spec(own),
+    );
+    let candidate = history
         .starts
-        .into_iter()
-        .rev()
-        .find(|(id, _)| id != this_unit)?;
-    (!history.standing.contains_key(&candidate)).then_some(candidate)
+        .iter()
+        .rfind(|start| start.unit != this_unit && is_of_this_clone(start.event, own))?;
+    history
+        .landed(candidate)
+        .is_none()
+        .then(|| candidate.unit.clone())
+}
+
+/// Whether `record` may be of the clone the run whose records are `own` was started from
+/// ([`crate::run::stamp::is_from`]): every record is where that run's start names no clone, as one
+/// from before the stamps does not.
+fn is_of_this_clone(record: &Event, own: &[Event]) -> bool {
+    this_clone(own).is_none_or(|clone| crate::run::stamp::is_from(record, clone))
+}
+
+/// The clone the run whose records are `own` was started from, `None` where its start names none.
+fn this_clone(own: &[Event]) -> Option<(&str, &str)> {
+    crate::run::current_run_start(own).and_then(crate::run::stamp::clone_of)
+}
+
+/// Each of `events` with the id of the run it belongs to ([`crate::run::live::run_of_each`]) and the
+/// stemmed spec ([`ledger::spec_stem`]) that run's start recorded, wherever the records of other
+/// runs stand between them: both empty for a record of no run.
+fn with_their_runs(events: &[Event]) -> impl Iterator<Item = (&Event, String, String)> {
+    let mut specs: HashMap<String, String> = HashMap::new();
+    let of_each = events.iter().zip(crate::run::live::run_of_each(events));
+    of_each.map(move |(e, run)| {
+        if e.type_ == crate::run::TYPE_RUN_STARTED {
+            if let Some(start) = e.decode::<crate::run::RunStarted>() {
+                specs.insert(start.run, ledger::spec_stem(&start.spec));
+            }
+        }
+        let run = run.unwrap_or_default();
+        let spec = specs.get(&run).cloned().unwrap_or_default();
+        (e, run, spec)
+    })
 }
 
 /// One criterion's lifecycle under one spec, across every run [`criterion_history`] folds: the
 /// ONE fold both [`prior_criterion_unit`] (which abandoned attempt a fresh unit adopts) and
-/// [`landed_criterion_unit`] (whether an earlier run already landed the criterion) read, so the
+/// [`criterion_landings`] (which earlier runs already landed the criterion) read, so the
 /// two can never disagree on which attempts integrated.
-struct CriterionHistory {
-    /// Every `UnitStarted` that served the criterion under the target spec, in log order, as
-    /// `(unit id, id of the run it started in)`.
-    starts: Vec<(String, String)>,
-    /// The units whose integration of the criterion under the target spec stands - integrated,
-    /// and not reverted by a compensation since - each with the commit it put on its run branch
-    /// ([`IntegratedProbe::branch_commit`]).
-    standing: HashMap<String, String>,
+struct CriterionHistory<'e> {
+    /// Every `UnitStarted` that served the criterion under the target spec, in log order.
+    starts: Vec<CriterionStart<'e>>,
+    /// The units, each as `(run id, unit id)`, whose integration of the criterion under the target
+    /// spec stands - integrated, and not reverted by a compensation since - each with the commit it
+    /// put on its run branch ([`IntegratedProbe::branch_commit`]).
+    standing: HashMap<(String, String), String>,
+}
+
+/// One start of a [`CriterionHistory`]: the unit, the run it belongs to and the record itself.
+struct CriterionStart<'e> {
+    unit: String,
+    run: String,
+    event: &'e Event,
+}
+
+impl CriterionHistory<'_> {
+    /// The commit `start`'s unit put on its run branch in that run, `None` where its integration
+    /// does not stand.
+    fn landed(&self, start: &CriterionStart) -> Option<&String> {
+        self.standing.get(&(start.run.clone(), start.unit.clone()))
+    }
 }
 
 /// The fields [`criterion_history`] and [`last_landed_commit`] read from a
@@ -10699,12 +10762,11 @@ pub fn last_landed_commit(events: &[Event]) -> Option<String> {
 }
 
 /// The [`CriterionHistory`] of `criterion_id` under `target_spec` (a spec stem,
-/// [`current_run_spec`]'s shape): a single forward fold over `events` in LOG order.
+/// [`current_run_spec`]'s shape): a single forward fold over `events` in LOG order, each with the
+/// run it belongs to and that run's spec ([`with_their_runs`]).
 ///
-/// Each `RunStarted` opens a `[RunStarted, next RunStarted)` window whose spec
-/// ([`crate::run::RunStarted::spec`], stemmed through the SAME [`ledger::spec_stem`] authority
-/// `pr_head_branch` uses) and run id every start inside it carries. A start counts only when its
-/// OWN `criterion_id` matches AND its window's spec is the target spec (SPEC-SCOPED, round 3,
+/// A start counts only when its OWN `criterion_id` matches AND its run's spec is the target spec
+/// (SPEC-SCOPED, round 3,
 /// criterion-id-unscoped-crosses-specs): [`criterion_stable_id`] is only `position` + a content
 /// hash of the criterion TEXT, so two unrelated specs whose criterion at the same position is
 /// byte-for-byte identical text (this repo's own corpus has several sharing the boilerplate "both
@@ -10715,55 +10777,59 @@ pub fn last_landed_commit(events: &[Event]) -> Option<String> {
 ///
 /// `UnitIntegrated` and a compensating `UnitFailed` (spec 12, unit 4 - [`META_COMPENSATED`]
 /// metadata, never a new event type) carry only an id, so what they act on is that id's most
-/// recently walked `UnitStarted` - a unit cannot integrate before it starts, so its start always
+/// recently walked `UnitStarted` in their own run - a unit cannot integrate before it starts, so its
+/// start always
 /// precedes its integrate in the log, however many resumed processes wrote the two. An integrate
 /// makes the id standing when that start served this criterion under the target spec, and a
 /// compensation clears it again; a planner id carries no cross-run uniqueness guarantee, so an
 /// integrate of the SAME id for a DIFFERENT criterion or spec never masks this criterion's
 /// attempt. An ORDINARY remediation `UnitFailed` touches nothing.
-fn criterion_history(events: &[Event], criterion_id: &str, target_spec: &str) -> CriterionHistory {
+fn criterion_history<'e>(
+    events: impl Iterator<Item = (&'e Event, String, String)>,
+    criterion_id: &str,
+    target_spec: &str,
+) -> CriterionHistory<'e> {
     let mut history = CriterionHistory {
         starts: Vec::new(),
         standing: HashMap::new(),
     };
-    let (mut spec, mut run) = (String::new(), String::new());
-    // Whether each id's most recently walked start served this criterion under the target spec.
-    let mut serves: HashMap<String, bool> = HashMap::new();
+    // Whether the most recently walked start of each run's unit served this criterion under the
+    // target spec.
+    let mut serves: HashMap<(String, String), bool> = HashMap::new();
     let unit = |e: &Event| {
         serde_json::from_slice::<StartedCriterionProbe>(&e.data)
             .ok()
             .filter(|u| !u.id.is_empty())
     };
-    for e in events {
+    for (e, run, spec) in events {
         match e.type_.as_str() {
-            crate::run::TYPE_RUN_STARTED => {
-                if let Ok(rs) = serde_json::from_slice::<crate::run::RunStarted>(&e.data) {
-                    spec = ledger::spec_stem(&rs.spec);
-                    run = rs.run;
-                }
-            }
             ledger::TYPE_UNIT_STARTED => {
                 if let Some(u) = unit(e) {
                     let served = u.criterion_id == criterion_id && spec == target_spec;
                     if served {
-                        history.starts.push((u.id.clone(), run.clone()));
+                        history.starts.push(CriterionStart {
+                            unit: u.id.clone(),
+                            run: run.clone(),
+                            event: e,
+                        });
                     }
-                    serves.insert(u.id, served);
+                    serves.insert((run, u.id), served);
                 }
             }
             ledger::TYPE_UNIT_INTEGRATED => {
-                if let Some(u) = serde_json::from_slice::<IntegratedProbe>(&e.data)
-                    .ok()
-                    .filter(|u| serves.get(&u.id) == Some(&true))
-                {
-                    history.standing.insert(u.id.clone(), u.branch_commit());
+                if let Ok(u) = serde_json::from_slice::<IntegratedProbe>(&e.data) {
+                    let of = (run, u.id.clone());
+                    if serves.get(&of) == Some(&true) {
+                        history.standing.insert(of, u.branch_commit());
+                    }
                 }
             }
             ledger::TYPE_UNIT_FAILED
                 if e.meta.get(META_COMPENSATED).is_some_and(|c| !c.is_empty()) =>
             {
-                if let Some(u) = unit(e).filter(|u| serves.get(&u.id) == Some(&true)) {
-                    history.standing.remove(&u.id);
+                let of = unit(e).map(|u| (run, u.id));
+                if let Some(of) = of.filter(|of| serves.get(of) == Some(&true)) {
+                    history.standing.remove(&of);
                 }
             }
             _ => {}
@@ -10772,7 +10838,7 @@ fn criterion_history(events: &[Event], criterion_id: &str, target_spec: &str) ->
     history
 }
 
-/// An earlier run's landing of a criterion ([`landed_criterion_unit`]).
+/// An earlier run's landing of a criterion ([`criterion_landings`]).
 struct LandedCriterion {
     /// The attempt's most recent unit, the one a new unit's `landed_from` names.
     unit: String,
@@ -10783,55 +10849,70 @@ struct LandedCriterion {
     commits: Vec<String>,
 }
 
-/// The earlier landing `this_unit` rests on when an EARLIER run of this run's spec already landed
-/// `criterion_id` in the log - so the unit reaches Integrated with no spawn
-/// ([`RunCtx::land_if_landed`]) once its commits are on this run's branch ([`on_run_branch`]) -
-/// or `None`, and it takes the full lifecycle.
+/// The landings of `criterion_id` by EARLIER runs of this run's spec that `this_unit` may rest on,
+/// newest first: it reaches Integrated with no spawn ([`RunCtx::land_if_landed`]) on the first whose
+/// commits are on this run's branch ([`on_run_branch`]), and with none it takes the full lifecycle.
 ///
-/// `events` are every run's lifecycle events ([`crate::run::read::ADOPTION_TYPES`]); only the
-/// slice BEFORE the current run's `RunStarted` is folded ([`criterion_history`]), never the whole
+/// `events` are every run's lifecycle events ([`crate::run::read::ADOPTION_TYPES`]) and `own` those of
+/// the run driven ([`crate::run::live::records_of`]); only the records of the OTHER runs are folded
+/// ([`criterion_history`]) - never the whole
 /// stream minus `this_unit` by id: a planner mints the same slug for the same criterion text in
-/// every run, so excluding by id would hide the very integrate this looks for. The latest attempt
-/// decides, as it does for [`prior_criterion_unit`]: the run of the most recent start that served
-/// the criterion under this spec is its latest attempt, and the criterion is landed only when
-/// every unit of that attempt (each part of a split) stands integrated - one a compensation
-/// reverted, or one that never integrated, leaves it open. The unit named is that attempt's most
-/// recent start, beside the commit of every unit of the attempt.
+/// every run, so excluding by id would hide the very integrate this looks for.
+///
+/// EACH CLONE'S LATEST ATTEMPT DECIDES FOR IT (spec 215), as this clone's does for
+/// [`prior_criterion_unit`]: a clone's latest attempt is the run of its most recent start that served
+/// the criterion under this spec, and no attempt of another clone's decides over it, since each lands
+/// on its own run branch. An attempt that names no clone, as one from before the stamps, counts as
+/// this clone's, and one that starts after another clone's attempt decides over that too. An attempt is
+/// a landing only when every unit of it (each part of a split) stands integrated - one a
+/// compensation reverted, or one that never integrated, leaves it open. The unit named is that
+/// attempt's most recent start, beside the commit of every unit of the attempt.
 ///
 /// Never landed: an empty `criterion_id` (the plan, plan-critique and check-in stages), an empty
 /// spec identity (a run that recorded no spec cannot be shown to be the same spec), and a unit
 /// that already started in the current run (it is on its own path).
-fn landed_criterion_unit(
+fn criterion_landings(
     events: &[Event],
+    own: &[Event],
     criterion_id: &str,
     this_unit: &str,
-) -> Option<LandedCriterion> {
-    let spec = current_run_spec(events);
+) -> Vec<LandedCriterion> {
+    let spec = current_run_spec(own);
     if criterion_id.is_empty() || spec.is_empty() {
-        return None;
+        return Vec::new();
     }
-    let this_run = crate::run::current_run(events);
-    let started_here = this_run.iter().any(|e| {
+    let started_here = own.iter().any(|e| {
         e.type_ == ledger::TYPE_UNIT_STARTED
             && serde_json::from_slice::<StartedCriterionProbe>(&e.data)
                 .is_ok_and(|u| u.id == this_unit)
     });
     if started_here {
-        return None;
+        return Vec::new();
     }
-    let start = events
-        .iter()
-        .rposition(|e| e.type_ == crate::run::TYPE_RUN_STARTED);
-    let earlier = &events[..start.unwrap_or(events.len())];
-    let history = criterion_history(earlier, criterion_id, &spec);
-    let (unit, run) = history.starts.last()?.clone();
-    let commits = history
-        .starts
-        .iter()
-        .filter(|(_, started_in)| *started_in == run)
-        .map(|(id, _)| history.standing.get(id).cloned())
-        .collect::<Option<Vec<String>>>()?;
-    Some(LandedCriterion { unit, run, commits })
+    let this_run = crate::run::current_run_id(own).unwrap_or_default();
+    let others = with_their_runs(events).filter(|(_, run, _)| *run != this_run);
+    let history = criterion_history(others, criterion_id, &spec);
+    // Whether a later start is of the clone `start` is of, whose latest attempt is then not `start`'s.
+    let superseded = |start: &CriterionStart, later: &[CriterionStart]| {
+        let clone = crate::run::stamp::clone_of(start.event).or(this_clone(own));
+        let of_it = |e: &Event| clone.is_none_or(|clone| crate::run::stamp::is_from(e, clone));
+        later.iter().any(|later| of_it(later.event))
+    };
+    let starts = history.starts.iter().enumerate().rev();
+    starts
+        .filter(|(at, start)| !superseded(start, &history.starts[at + 1..]))
+        .filter_map(|(_, latest)| {
+            let attempt = history.starts.iter().filter(|s| s.run == latest.run);
+            let commits = attempt
+                .map(|start| history.landed(start).cloned())
+                .collect::<Option<Vec<String>>>()?;
+            Some(LandedCriterion {
+                unit: latest.unit.clone(),
+                run: latest.run.clone(),
+                commits,
+            })
+        })
+        .collect()
 }
 
 /// Whether every one of `commits` is in the history of the branch checked out in `repo`: the run
@@ -10849,7 +10930,8 @@ fn on_run_branch(repo: &str, commits: &[String]) -> bool {
 }
 
 /// The `(criterion_id, spec)` THIS BARE unit id's branch was most recently started under,
-/// anywhere in the whole log (spec 88 round 6, closing the PRIMARY BLOCKER round 5 left
+/// anywhere in `events`, those of the clone whose branch it is (spec 88 round 6, closing the
+/// PRIMARY BLOCKER round 5 left
 /// open: `sdet-u88c2-r5-stage-worktree-branch-reuse-crosses-specs` /
 /// `adv-u88c2-r5-independently-confirms-branch-reuse-crosses-specs` /
 /// `arch-u88c2-r5-branch-exists-fallback-still-bare-id-crosses-specs`). [`unit_branch`]
@@ -10864,7 +10946,7 @@ fn on_run_branch(repo: &str, commits: &[String]) -> bool {
 /// to its MOST RECENT identity), for THIS unit's own bare id instead of a different
 /// candidate's.
 ///
-/// `None` when this bare id has never started before anywhere in the log - nothing to
+/// `None` when this bare id has never started before anywhere in them - nothing to
 /// compare against, so the caller preserves the historical behavior (every call site
 /// already checks `branch_exists` first, so a `None` here only ever arises for a branch
 /// with no recorded provenance at all, e.g. a pre-spec-88 legacy branch - never touched,
@@ -10875,7 +10957,8 @@ fn branch_owner(events: &[Event], unit_id: &str) -> Option<(String, String)> {
 
 /// The run id and stemmed spec ([`ledger::spec_stem`]) of the last unit start in `events` that
 /// recorded `branch` (a start that recorded none counts as recording its id's [`unit_branch`]),
-/// or `None` when no start did. The run id is empty for a start no `RunStarted` precedes.
+/// or `None` when no start did. The run id is empty for a start of no run. A branch stands in one
+/// clone, so a caller hands it that clone's records ([`crate::run::stamp::is_from`]).
 pub fn branch_start(events: &[Event], branch: &str) -> Option<(String, String)> {
     last_start(events, |u| match u.branch.as_str() {
         "" => unit_branch(&u.id) == branch,
@@ -10884,8 +10967,8 @@ pub fn branch_start(events: &[Event], branch: &str) -> Option<(String, String)> 
     .map(|start| (start.run, start.spec))
 }
 
-/// A unit start as [`last_start`] reads it: the criterion it served, and the run id and stemmed
-/// spec of the `RunStarted` before it (both empty when none is).
+/// A unit start as [`last_start`] reads it: the criterion it served, and the id and stemmed spec of
+/// the run it belongs to ([`with_their_runs`]).
 struct RecordedStart {
     criterion_id: String,
     run: String,
@@ -10899,26 +10982,17 @@ fn last_start(
     events: &[Event],
     matches: impl Fn(&StartedCriterionProbe) -> bool,
 ) -> Option<RecordedStart> {
-    let mut run = crate::run::RunStarted::default();
-    let mut found = None;
-    for e in events {
-        if e.type_ == crate::run::TYPE_RUN_STARTED {
-            if let Ok(rs) = serde_json::from_slice::<crate::run::RunStarted>(&e.data) {
-                run = rs;
-            }
-        } else if e.type_ == ledger::TYPE_UNIT_STARTED {
-            if let Ok(u) = serde_json::from_slice::<StartedCriterionProbe>(&e.data) {
-                if matches(&u) {
-                    found = Some(RecordedStart {
-                        criterion_id: u.criterion_id,
-                        run: run.run.clone(),
-                        spec: ledger::spec_stem(&run.spec),
-                    });
-                }
-            }
-        }
-    }
-    found
+    with_their_runs(events)
+        .filter(|(e, ..)| e.type_ == ledger::TYPE_UNIT_STARTED)
+        .filter_map(|(e, run, spec)| {
+            let started = serde_json::from_slice::<StartedCriterionProbe>(&e.data).ok()?;
+            matches(&started).then_some(RecordedStart {
+                criterion_id: started.criterion_id,
+                run,
+                spec,
+            })
+        })
+        .last()
 }
 
 /// Whether `owner` ([`branch_owner`]'s answer for the bare unit id about to reuse a

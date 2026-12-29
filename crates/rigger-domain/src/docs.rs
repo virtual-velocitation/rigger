@@ -264,7 +264,7 @@ fn discipline_body(ctx: &DocsContext) -> String {
          derived event of the project's run stream, so no derived event is left behind and \
          events.db shrinks on disk. `rigger setup` runs the same delete itself once the graph it \
          rebuilds stands in place of the old one, and builds the indexes of record ids \
-         and of questions that a log recorded before them lacks; with a run live it does neither and says so. Every other event survives `--derived` byte-for-byte - \
+         and of questions that a log recorded before them lacks; with a driver at work it does neither and says so. Every other event survives `--derived` byte-for-byte - \
          lessons, decisions, findings, gate verdicts, and the whole run history `rigger stats` \
          and replay read. It writes nothing to graph.db, so the live graph is unchanged. It \
          reports how many derived events it deleted. Run again on a cleared log it says there is \
@@ -287,16 +287,18 @@ fn discipline_body(ctx: &DocsContext) -> String {
          free in the file, re-running it is both safe and the way to reclaim that space. The two \
          flags COMPOSE \
          and each sheds its own accumulation: `rigger reset --runs --derived` sheds the dead-run \
-         graph rows, earlier runs' episodes and the derived index in one pass. Both are one-shot maintenance you run \
+         graph rows, the ended runs' episodes and the derived index in one pass. Both are one-shot maintenance you run \
          BETWEEN runs, never against a live one - and `--derived` ENFORCES that itself: the \
          delete leaves revision gaps by design, and a writer whose cursor was built before it \
-         ran could reissue a gap and reorder the log, so it refuses while the run is live - a \
-         `rigger run` holds its lock, an in-flight spawn (one with no recorded result, or only \
-         its liveness fault) has a liveness marker younger than its wall-clock bound, or \
-         a driver registration for this store has a heartbeat inside the idle window - naming \
-         what it found. A run whose driver died is not live: units it left non-terminal never \
-         block the compaction, a spawn with no marker never does, and an in-flight spawn stops \
-         blocking once its marker outlives the spawn's bound or a real result is recorded for \
+         ran could reissue a gap and reorder the log, so it refuses, naming what it found, while \
+         a driver is at work - a `rigger run` holds its lock, an in-flight spawn (one with no \
+         recorded result, or only its liveness fault) has a liveness marker younger than its \
+         wall-clock bound, or a driver registration for this store has a heartbeat inside the \
+         idle window - and while any run on the record is live, whichever clone started it and \
+         its driver alive or dead: until it is done, its clone starts another or its clone is \
+         gone. A run recorded before runs named their clone is judged by its driver alone: units \
+         it left non-terminal never block the compaction. A spawn with no marker never does, and \
+         an in-flight spawn stops blocking once its marker outlives the spawn's bound or a real result is recorded for \
          it. An unbounded spawn's marker never outlives its bound, so record that spawn's \
          result to end it. Every `rigger run` registers as the run's driver, so the last \
          run's stamp counts as a live driver for the idle window; a \
@@ -1121,13 +1123,13 @@ pub const DRIVER_STOP_RULE: &str = "A hold (`rigger hold --reason <text>`) stops
      checkout, and as the next login does for a run started with `--relaunch-at-login`; no other \
      command relaunches it.";
 
-/// What `rigger reset --runs` does with earlier runs' episodes (spec 143), the clause the
+/// What `rigger reset --runs` does with the ended runs' episodes (specs 143 and 215), the clause the
 /// reset-store skill and the using-rigger skill each say the move in before going on in its own
 /// words.
 const EPISODE_MOVE: &str = "With no driver alive, on the embedded sqlite store, `rigger reset \
-     --runs` also moves the event log's episodic rows of every run before the current one (spawn \
-     requests, gate verdicts and the rest of a run's mechanics) from `events.db` to \
-     `.rigger/episodes.db` and reclaims the space they held";
+     --runs` also moves the event log's episodic rows of every ended run, each but the newest of a \
+     clone that still stands (spawn requests, gate verdicts and the rest of a run's mechanics), \
+     from `events.db` to `.rigger/episodes.db` and reclaims the space they held";
 
 /// What the episode move costs (spec 143), the sentence both skills say after the move's. It
 /// names the derived reset by its flag alone: each skill keeps its one line naming
@@ -1162,10 +1164,10 @@ fn render_reset_store_skill(_ctx: &DocsContext) -> String {
             "- `events.db` - the event log. This IS the truth: every decision, finding, lesson \
              and run milestone rigger has ever recorded, in the order it happened, and each \
              run's mechanics (spawn requests, gate verdicts) until `rigger reset \
-             --runs` moves an earlier run's to the episode archive. Nothing else derives it; it \
+             --runs` moves an ended run's to the episode archive. Nothing else derives it; it \
              derives everything else.",
-            "- `episodes.db` - the episode archive: the mechanics of the runs before the current \
-             one, which `rigger reset --runs` moved there out of `events.db`. Nothing in rigger \
+            "- `episodes.db` - the episode archive: the mechanics of the ended runs, which \
+             `rigger reset --runs` moved there out of `events.db`. Nothing in rigger \
              deletes it: once you no longer want those runs' mechanics, delete it whole, \
              `episodes.db` with its `episodes.db-wal` and `episodes.db-shm`; `rigger replay`, \
              `rigger stats --all` and the console's list of runs read those runs' mechanics from \
@@ -1221,8 +1223,10 @@ fn render_reset_store_skill(_ctx: &DocsContext) -> String {
              delete once the graph it rebuilds is in place. Every other event - every decision, \
              finding, lesson, gate verdict, the whole run history - survives byte-for-byte. The \
              delete runs on the embedded sqlite backend only, and it refuses (unless overridden \
-             with `--force-live`) while a run is live against the store. Once the delete has run \
-             it removes the code store's facts memo (a cache reads refill); a refused \
+             with `--force-live`) while a driver is at work on the store or any run on the record \
+             is live, whichever clone started it: an unfinished run whose driver died refuses it \
+             too, until the run is done, its clone starts another or its clone is gone. Once the \
+             delete has run it removes the code store's facts memo (a cache reads refill); a refused \
              `--derived` removes nothing.",
             "- `rigger reset --build-cache` reclaims the rebuildable scratch beside the \
              stores: every dead class `rigger validate`'s footprint names with this verb (dead \

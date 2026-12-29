@@ -1219,6 +1219,50 @@ pub fn pin_identity(root: &Path, identity: &str) {
     std::fs::write(rigger_file(root, "project.id"), format!("{identity}\n")).unwrap();
 }
 
+/// The decision, finding and lesson node ids the `graph.db` of `root` holds, sorted.
+pub fn provenance_nodes(root: &Path) -> Vec<String> {
+    let graph = Projector::open(
+        rigger_file(root, "graph.db").to_str().unwrap(),
+        &run_stream_identity(root),
+    )
+    .unwrap();
+    let mut ids: Vec<String> = graph
+        .whole()
+        .unwrap()
+        .nodes
+        .into_iter()
+        .filter(|n| ["decision", "finding", "lesson"].contains(&n.kind.as_str()))
+        .map(|n| n.id)
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// Replace the `graph.db` of `root` with an empty one, which owes its rebuild from the log.
+pub fn lose_graph(root: &Path) {
+    let graph_db = rigger_file(root, "graph.db");
+    std::fs::remove_file(&graph_db).unwrap();
+    drop(Projector::open(graph_db.to_str().unwrap(), &run_stream_identity(root)).unwrap());
+}
+
+/// The reset menu's `--runs` line counting `nodes` dead-run nodes and `edges` superseded edges.
+pub fn runs_prunable(nodes: usize, edges: usize) -> String {
+    format!(
+        "--runs: {nodes} dead-run node(s) and {edges} superseded edge(s) prunable from the context \
+         graph; rerun `rigger reset --runs` to reclaim them"
+    )
+}
+
+/// The `--runs` line of the `rigger reset` menu of `root`: what the context graph holds to prune.
+pub fn menus_runs_prune(root: &Path) -> String {
+    let (out, err, ok) = run_rigger(root, &["reset"]);
+    assert!(ok, "the reset menu answers; stdout: {out} stderr: {err}");
+    out.lines()
+        .find(|l| l.starts_with("--runs:"))
+        .unwrap_or_else(|| panic!("the menu names --runs; stdout: {out}"))
+        .to_string()
+}
+
 /// The fold rule a `graph.db` records (its `user_version`).
 pub fn user_version(db: &Path) -> i64 {
     super::fixtures::pragma_i64(db, "user_version")

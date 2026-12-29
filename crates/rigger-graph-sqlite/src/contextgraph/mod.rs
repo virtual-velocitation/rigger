@@ -15,7 +15,7 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
 #[cfg(any(feature = "store", not(feature = "core")))]
-use crate::eventstore::{Event, EventStore};
+use crate::eventstore::{Event, EventStore, TypeSelection};
 #[cfg(any(feature = "store", not(feature = "core")))]
 use crate::spawn::{unit_role_of, META_SPAWN};
 pub use rigger_domain::contextgraph::*;
@@ -184,7 +184,9 @@ pub fn check_fold_payload(type_: &str, data: &[u8]) -> Result<(), String> {
 /// record ([`rigger_domain::questions::refuse_emit`]),
 /// then a record whose id another author's kept record holds ([`refuse_another_authors_id`]). A
 /// stamped emit of one of the three record types reads the run once ([`run::read::read_run`]),
-/// and the obligation, question and id steps all judge over that read. A question that is whole
+/// and the obligation, question and id steps all judge over that read, the id step beside every
+/// run's start, which it reads only where another author's record has the id, since one of another
+/// clone's newest run holds it too (spec 215). A question that is whole
 /// and rules nothing, stamped or not, also reads the records its id holds, and an unstamped one
 /// whose id a question holds then reads the run as well; an unstamped answer that is whole and
 /// rules nothing, and a claim on a question already asked that names one and rules nothing, stamped
@@ -213,7 +215,11 @@ pub fn check_emit(store: &dyn EventStore, stream: &str, event: &Event) -> Result
     let held = |id: &str| run::read::read_records(store, stream, id).map_err(|e| e.to_string());
     rigger_domain::questions::refuse_emit(event, run, held, read_run)?;
     match read {
-        Some((emitter, events)) => refuse_another_authors_id(&emitter, event, &events),
+        Some((emitter, events)) => refuse_another_authors_id(&emitter, event, events, || {
+            let starts = TypeSelection::Only(&[run::TYPE_RUN_STARTED]);
+            let starts = store.read_stream_typed(stream, 0, starts);
+            starts.map_err(|e| e.to_string())
+        }),
         None => Ok(()),
     }
 }
@@ -260,21 +266,29 @@ fn refuse_a_record_naming_no_location(event: &Event) -> Result<(), String> {
 /// reading the log. The author is the `{unit}/{role}` seat of the [`META_SPAWN`] stamp
 /// ([`seat`]), so a unit's role re-emitting its own record across attempts and respawns is the
 /// update path, the later record winning. [`check_emit`] calls it only for a stamped emit of one
-/// of the three record types, the `emitter` seat, over the run it read once; an unstamped emit -
+/// of the three record types, the `emitter` seat, over the run it read once; `starts` answers every
+/// run's start, by which a record of another run than the newest is kept, and is asked only where
+/// another author's record has the id. An unstamped emit -
 /// the operator's - is never refused, while an unstamped holder is another author to every
 /// stamped emit.
 #[cfg(any(feature = "store", not(feature = "core")))]
-fn refuse_another_authors_id(emitter: &str, event: &Event, events: &[Event]) -> Result<(), String> {
+fn refuse_another_authors_id(
+    emitter: &str,
+    event: &Event,
+    events: Vec<Event>,
+    starts: impl FnOnce() -> Result<Vec<Event>, String>,
+) -> Result<(), String> {
     let Some(id) = run::graph_node_id(event) else {
         return Ok(());
     };
-    let Some(holder) = run::kept_holder(events, &id) else {
-        return Ok(());
-    };
-    let author = seat(holder);
-    if author.as_deref() == Some(emitter) {
+    let anothers = |e: &Event| seat(e).as_deref() != Some(emitter);
+    if !(events.iter()).any(|e| anothers(e) && run::graph_node_id(e).as_ref() == Some(&id)) {
         return Ok(());
     }
+    let events = run::read::merged_by_position(events, starts()?);
+    let Some(holder) = run::kept_holder(&events, &id).filter(|holder| anothers(holder)) else {
+        return Ok(());
+    };
     Err(format!(
         "refusing to emit {typ} {id:?} as {emitter}: the {held} at position {pos}, recorded by \
          {author}, holds that id, and the graph keeps one record per id, so this one would hide \
@@ -282,7 +296,7 @@ fn refuse_another_authors_id(emitter: &str, event: &Event, events: &[Event]) -> 
         typ = event.type_,
         held = holder.type_,
         pos = holder.position,
-        author = author.as_deref().unwrap_or("an unstamped emit"),
+        author = seat(holder).as_deref().unwrap_or("an unstamped emit"),
     ))
 }
 
@@ -431,6 +445,50 @@ mod tests {
             let event = Event::new(type_, payload.as_bytes().to_vec());
             assert_eq!(check_emit(&log, "run", &event), outcome, "{row}");
         }
+    }
+
+    /// AN ID ANOTHER CLONE'S RUN HOLDS IS HELD (spec 215): given two clones' runs interleaved on one
+    /// log, when an agent of the newest run emits under an id, then it is refused while a record of
+    /// the other clone's newest run holds it, though that run started before the newest, and passes
+    /// once that clone has started another run.
+    #[test]
+    fn an_id_a_record_of_another_clones_newest_run_holds_is_refused() {
+        use crate::test_support::{of_run, run_started};
+        let start = |run: &str, clone: &str| of_run(run_started(run, &[]), run, clone);
+        let decided = |spawn: &str| {
+            Event::new(
+                TYPE_DECISION_MADE,
+                br#"{"id":"d-x","summary":"s"}"#.to_vec(),
+            )
+            .with_meta(META_SPAWN, spawn)
+        };
+        let theirs = of_run(decided("u1/implementer#0"), "a-1", "/a");
+        let log = |starts: Vec<Event>| {
+            let mut events = vec![start("a-1", "/a"), theirs.clone()];
+            events.extend(starts);
+            crate::test_support::HandBuiltLog::new("run", events)
+        };
+        let ours = of_run(decided("u1/adversary#0"), "b-1", "/b");
+        assert_eq!(
+            [
+                check_emit(&log(vec![start("b-1", "/b")]), "run", &ours),
+                check_emit(
+                    &log(vec![start("a-2", "/a"), start("b-1", "/b")]),
+                    "run",
+                    &ours
+                ),
+            ],
+            [
+                Err(
+                    "refusing to emit DecisionMade \"d-x\" as u1/adversary: the DecisionMade at \
+                     position 2, recorded by u1/implementer, holds that id, and the graph keeps \
+                     one record per id, so this one would hide it. Pick a new id; a DecisionMade \
+                     that replaces that record names it in `supersedes`."
+                        .to_string()
+                ),
+                Ok(()),
+            ]
+        );
     }
 
     /// A finding's sign-off mark is a bool: one carrying it, true or false, passes, and one whose

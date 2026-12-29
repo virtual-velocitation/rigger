@@ -8,7 +8,8 @@
 //!
 //! Three read-models fold run state from the one stream - the [`crate::ledger`]
 //! (durable run state), the [`crate::spawn`] frontier (the pending wave), and the
-//! [`crate::metrics`] (`rigger stats`) - and all three scope through [`current_run`].
+//! [`crate::metrics`] (`rigger stats`): the first two scope through [`current_run`], and the last
+//! through the clone's own run ([`live::own_records`]).
 //! The run vocabulary (the `RunStarted` event type, the `RunHeld` and `RunReleased` hold
 //! events, and the `run_id` metadata key every event of a run carries, beside the clone and the
 //! orchestrator [`stamp`] names) lives here so those modules share one source of truth rather than
@@ -20,7 +21,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::contextgraph::{TYPE_DECISION_MADE, TYPE_LESSON_LEARNED, TYPE_REVIEW_FINDING};
-use crate::eventstore::{Error, Event, EventStore, Position, TypeSelection};
+use crate::eventstore::{Error, Event, EventStore, TypeSelection};
 
 /// The run reads a one-shot command folds (spec 101): the run from its boundary, with the
 /// carried-over knowledge by type for a fold that takes it (spec 190), through the store
@@ -301,29 +302,6 @@ pub fn current_run_start(events: &[Event]) -> Option<&Event> {
     events.iter().rfind(|e| e.type_ == TYPE_RUN_STARTED)
 }
 
-/// Where `rigger reset --runs` cuts the log's episodes (spec 143, THE CUT), read from positions
-/// alone, never from the order of `events`: the current run is the id of the highest-position
-/// [`TYPE_RUN_STARTED`], and the cut is the lowest position of that id's starts, so every row
-/// below it belongs to an earlier run or to none. `None` when no run has started.
-pub fn episode_cut(events: &[Event]) -> Option<Position> {
-    let starts = || {
-        events
-            .iter()
-            .filter(|e| e.type_ == TYPE_RUN_STARTED)
-            .map(|e| {
-                (
-                    e.position,
-                    e.decode::<RunStarted>().map(|r| r.run).unwrap_or_default(),
-                )
-            })
-    };
-    let (_, current) = starts().max_by_key(|(position, _)| *position)?;
-    starts()
-        .filter(|(_, run)| *run == current)
-        .map(|(position, _)| position)
-        .min()
-}
-
 /// The id of the current (latest) run, or `None` when no run has started.
 pub fn current_run_id(events: &[Event]) -> Option<String> {
     latest(events).map(|r| r.run)
@@ -371,20 +349,20 @@ pub fn current_run_base_tip(events: &[Event]) -> Option<String> {
 /// How a provenance-bearing event is attributed to a run (spec 21, unit 1).
 ///
 /// The context graph spans runs by design (a unit inherits prior decisions), so a
-/// decision or finding must be traced to the run whose `[RunStarted, next RunStarted)`
-/// window contains the event that produced it - that provenance is what tells a live
-/// decision from dead-run noise. This is the SINGLE authority for run attribution:
-/// `rigger reset --runs` derives its disposition from this one window rule, never a second
-/// inline boundary scan.
+/// decision or finding must be traced to the run it is of ([`live::run_of_each`]) - that
+/// provenance is what tells a live decision from dead-run noise. This is the SINGLE authority
+/// for run attribution: `rigger reset --runs` derives its disposition from this one rule, never a
+/// second inline boundary scan.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunOf {
-    /// A decision or finding that falls inside a run's window: it belongs to this run id.
+    /// A decision or finding of a run: this run id.
     Run(String),
-    /// A decision or finding recorded BEFORE the first [`TYPE_RUN_STARTED`]. It belongs to
-    /// no run (pre-boundary): while no run has started there is no closed run and it is live,
-    /// and once a run has started it is neither the active run nor a lesson, so it is dead-run
-    /// noise that `reset --runs` drops ([`RunOf::is_live`]).
-    PreBoundary,
+    /// A decision or finding of no run: one recorded BEFORE the first [`TYPE_RUN_STARTED`], or the
+    /// project's own, made in a clone while no run was live in it (spec 215). While no run has
+    /// started there is no closed run and it is live; once one has, it is live from the first kept
+    /// run's start on, and before it is dead-run noise that `reset --runs` drops
+    /// ([`RunOf::is_live`]).
+    NoRun,
     /// A [`TYPE_LESSON_LEARNED`]: durable cross-run value, EXEMPT from attribution. A lesson
     /// is never placed in a run and so is never pruned as dead-run noise, regardless of its
     /// position (even one recorded before the first boundary). This is the "never attributed
@@ -393,19 +371,20 @@ pub enum RunOf {
 }
 
 impl RunOf {
-    /// Whether this node is live against the ACTIVE run `active` (the id from
-    /// [`current_run_id`], `None` while no run has started). This is the single
+    /// Whether this node, of the record at the place `at` in the log, is live against the runs
+    /// `kept` ([`live::kept`], `None` while no run has started). This is the single
     /// `not-live => historical` rule: `reset --runs` keeps a node when this holds OR it is a
-    /// lesson - one rule, one answer. A run's node is live while its run is the active
-    /// one; a [`RunOf::PreBoundary`] node is live exactly while no run has started (a log with no
-    /// `RunStarted` has no closed run, so nothing in it is dead - spec 101) and historical once one
-    /// has; a [`RunOf::Lesson`] is deliberately NOT "live" (it is exempt, kept by a different rule).
-    pub fn is_live(&self, active: Option<&str>) -> bool {
-        match self {
-            RunOf::Run(run) => active == Some(run.as_str()),
-            RunOf::PreBoundary => active.is_none(),
-            RunOf::Lesson => false,
-        }
+    /// lesson - one rule, one answer. A log with no `RunStarted` has no closed run, so nothing in it
+    /// is dead (spec 101); once a run has started a node is live while a kept run holds its record
+    /// ([`live::Kept::holds`]). A [`RunOf::Lesson`] is deliberately NOT "live" (it is exempt, kept by
+    /// a different rule).
+    pub fn is_live(&self, at: usize, kept: Option<&live::Kept>) -> bool {
+        let run = match self {
+            RunOf::Run(run) => Some(run.as_str()),
+            RunOf::NoRun => None,
+            RunOf::Lesson => return false,
+        };
+        kept.is_none_or(|kept| kept.holds(at, run))
     }
 }
 
@@ -415,32 +394,25 @@ impl RunOf {
 /// Returns a map from an event's index in `events` to its [`RunOf`], with an entry ONLY
 /// for the three provenance types ([`TYPE_DECISION_MADE`], [`TYPE_REVIEW_FINDING`],
 /// [`TYPE_LESSON_LEARNED`]); a [`TYPE_RUN_STARTED`] or any lifecycle event is absent.
-/// Keying by index (not the event's own metadata) is deliberate: a decision or finding from before
-/// spec 215 carries no run id in its metadata, and one made at a terminal while no run was live names
-/// none, so only its POSITION relative to the `RunStarted` boundaries places each - the window is the
-/// one uniform source ([`live::run_of_each`] answers by the run a record names).
 ///
 /// `events` MUST be the whole [`STREAM`] in forward (append) order, exactly as
-/// [`current_run`] expects; the window boundaries are read from it. The rule is a single
-/// forward fold: the "current run" starts empty (no boundary seen yet) and advances to
-/// each `RunStarted`'s id as the fold passes it, so a decision/finding is attributed to
-/// the last boundary at or before it ([`RunOf::Run`]) or to [`RunOf::PreBoundary`] when
-/// none precedes it. A `LessonLearned` is always [`RunOf::Lesson`] regardless of window -
-/// it is exempt and never attributed away. The `BTreeMap` iterates in index order, so the
-/// derivation is deterministic (a spec-21 global constraint).
+/// [`current_run`] expects: the run a record is of is the one it names, wherever it stands, and for a
+/// record from before the stamps the one it stands in ([`live::run_of_each`]). A decision or finding
+/// of none is [`RunOf::NoRun`], and a `LessonLearned` is always [`RunOf::Lesson`] - it is exempt and
+/// never attributed away. The `BTreeMap` iterates in index order, so the derivation is deterministic
+/// (a spec-21 global constraint).
 pub fn run_attribution(events: &[Event]) -> BTreeMap<usize, RunOf> {
-    let run_of = |(i, (e, window)): (usize, (&Event, Option<String>))| {
+    let run_of = |(i, (e, run)): (usize, (&Event, Option<String>))| {
         let run_of = match e.type_.as_str() {
-            // Exempt regardless of window - a lesson is never attributed away.
+            // Exempt whatever its run - a lesson is never attributed away.
             TYPE_LESSON_LEARNED => RunOf::Lesson,
-            TYPE_DECISION_MADE | TYPE_REVIEW_FINDING => {
-                window.map_or(RunOf::PreBoundary, RunOf::Run)
-            }
+            TYPE_DECISION_MADE | TYPE_REVIEW_FINDING => run.map_or(RunOf::NoRun, RunOf::Run),
             _ => return None,
         };
         Some((i, run_of))
     };
-    windows(events).enumerate().filter_map(run_of).collect()
+    let of_each = events.iter().zip(live::run_of_each(events));
+    of_each.enumerate().filter_map(run_of).collect()
 }
 
 /// Each of `events` with the run it stands in, by its place alone: the run of the last
@@ -535,53 +507,56 @@ pub const RUN_CLOSURE_TYPES: [&str; 3] =
     [TYPE_RUN_STARTED, TYPE_DECISION_MADE, TYPE_REVIEW_FINDING];
 
 /// The retention cutoff `rigger reset --runs` reclaims superseded structural edges beneath
-/// (spec 41): the nanosecond `valid_from` of the ACTIVE run's `RunStarted` - the SAME run boundary
-/// [`superseded_graph_nodes`] keeps the active run's decision/finding nodes by. A superseded edge
-/// (`valid_to IS NOT NULL`) retired BEFORE this cutoff belongs to a prior run and is dead cruft the
-/// log can re-derive; one retired at or after it is recent history kept inside the window. `None`
-/// when no run has started (a legacy store) - then nothing is reclaimed, so LIVE and recent history
-/// are both untouched.
+/// (spec 41): the nanosecond `valid_from` of the FIRST kept run's `RunStarted`, the newest run's on a
+/// record of one clone - of the SAME kept runs ([`live::kept`]) [`superseded_graph_nodes`] keeps the
+/// nodes of. A superseded edge (`valid_to IS NOT NULL`) retired BEFORE this cutoff belongs to a
+/// prior run and is dead cruft the log can re-derive; one retired at or after it is recent history
+/// kept inside the window. `None` when no run has started (a legacy store) - then nothing is
+/// reclaimed, so LIVE and recent history are both untouched.
 ///
-/// Pure over the whole forward stream, reusing the SINGLE run-boundary authority
-/// ([`current_run_start`]) - never a second inline boundary scan. The cutoff is the graph's own
-/// `to_nanos` time base (nanoseconds since the Unix epoch), so it compares directly to an edge's
-/// stored `valid_to`.
+/// Pure over the whole forward stream. The cutoff is the graph's own `to_nanos` time base
+/// (nanoseconds since the Unix epoch), so it compares directly to an edge's stored `valid_to`.
 pub fn superseded_edge_boundary(events: &[Event]) -> Option<i64> {
-    current_run_start(events).map(|e| {
-        e.valid_from
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos() as i64)
-            .unwrap_or(0)
-    })
+    let since = kept_in_the_graph(events)?.since?;
+    let started = events[since]
+        .valid_from
+        .duration_since(std::time::UNIX_EPOCH);
+    Some(started.map(|d| d.as_nanos() as i64).unwrap_or(0))
+}
+
+/// The runs whose nodes the graph keeps: each clone's newest ([`live::kept`]). Whether a clone still
+/// stands is never asked, so a reset and a rebuild of the graph, on whichever machine, keep the same.
+fn kept_in_the_graph(events: &[Event]) -> Option<live::Kept> {
+    live::kept(events, |_, _| false)
 }
 
 /// The decision and finding graph-node ids `rigger reset --runs` drops (spec 21, unit 2):
-/// every provenance node that is NEITHER live ([`RunOf::is_live`]) NOR a lesson - a superseded
-/// run's decision/finding, or a pre-boundary one recorded before the first `RunStarted` once a run
-/// has started. A decision or finding is dead only against an active run: a log with no
+/// every provenance node that is NEITHER live ([`RunOf::is_live`]) NOR a lesson - the
+/// decision/finding of a run a later run of its clone followed, or one of no run recorded before
+/// every kept run started. A decision or finding is dead only against a kept run: a log with no
 /// `RunStarted` has no closed run, so the shared rule calls every node in it live and the drop set
 /// is empty (spec 101), exactly as [`superseded_edge_boundary`] reclaims no edge from it. Pure over
 /// the whole run stream, reusing the SINGLE run-attribution authority
-/// (`run::run_attribution` + `run::current_run_id`) - never a second inline boundary scan.
+/// (`run::run_attribution` + `run::live::kept`) - never a second inline boundary scan.
 ///
 /// `events` MUST be the whole [`STREAM`] in forward order - or its events of the
 /// [`RUN_CLOSURE_TYPES`], the only ones this reads - exactly as
-/// `run_attribution` and `current_run_id` require: the attribution keys by an event's INDEX
+/// `run_attribution` and `live::kept` require: the attribution keys by an event's INDEX
 /// in this slice, so each node id is read back from `events[i]`'s own body (the `id` field
 /// the projector folds the node under) - one whole-stream read feeds both the attribution and
 /// the id lookup, never two different slices.
 ///
 /// The keep invariant is enforced by SUBTRACTION, not by skipping live indices: a decision or
-/// finding id can be recorded in BOTH a dead run AND the active run (id reuse across runs), so
+/// finding id can be recorded in BOTH a dead run AND a kept run (id reuse across runs), so
 /// the same graph node has one index attributed dead and another attributed live. We collect
-/// the active run's node ids into a keep set and return `drop_candidates` MINUS that keep set,
+/// the kept runs' node ids into a keep set and return `drop_candidates` MINUS that keep set,
 /// so a reused id is PRESERVED (closes the active-node-pruned-on-cross-run-id-reuse hazard) -
-/// dropping a candidate index alone would delete the shared node the active run still needs.
+/// dropping a candidate index alone would delete the shared node the kept run still needs.
 /// Returns a sorted, de-duplicated list (determinism is a spec-21 constraint), leaving every
-/// `LessonLearned` (exempt) and every active-run node out of the drop set.
+/// `LessonLearned` (exempt) and every kept run's node out of the drop set.
 pub fn superseded_graph_nodes(events: &[Event]) -> Vec<String> {
     use std::collections::BTreeSet;
-    let active = current_run_id(events);
+    let kept = kept_in_the_graph(events);
     let attribution = run_attribution(events);
     let mut drop_candidates: BTreeSet<String> = BTreeSet::new();
     let mut keep: BTreeSet<String> = BTreeSet::new();
@@ -595,37 +570,36 @@ pub fn superseded_graph_nodes(events: &[Event]) -> Vec<String> {
         let Some(id) = graph_node_id(&events[i]) else {
             continue;
         };
-        // A live node id - the active run's, or any recorded before a run has started - must be
-        // KEPT; everything else - a superseded run's node, or a pre-boundary one once a run has
-        // started - is a drop CANDIDATE. A single id can land in both sets when it is reused
-        // across a dead run and the active run.
-        if run_of.is_live(active.as_deref()) {
+        // A live node id - a kept run's, or any recorded before a run has started - must be
+        // KEPT; everything else - a superseded run's node, or one of no run from before every kept
+        // run - is a drop CANDIDATE. A single id can land in both sets when it is reused
+        // across a dead run and a kept run.
+        if run_of.is_live(i, kept.as_ref()) {
             keep.insert(id);
         } else {
             drop_candidates.insert(id);
         }
     }
-    // Subtract the active run's kept ids: a node id present in BOTH a dead run and the active
-    // run must be PRESERVED (dropping its dead-run index alone would delete the shared node the
-    // active run still needs). The difference of two `BTreeSet`s iterates sorted, so the result
-    // is deterministic (a spec-21 constraint).
+    // Subtract the kept ids: a node id present in BOTH a dead run and a kept run must be
+    // PRESERVED (dropping its dead-run index alone would delete the shared node the kept run
+    // still needs). The difference of two `BTreeSet`s iterates sorted, so the result is
+    // deterministic (a spec-21 constraint).
     drop_candidates.difference(&keep).cloned().collect()
 }
 
 /// THE KEPT RECORD HOLDING GRAPH-NODE ID `id` - the record a reader of that node meets, since the
 /// graph keeps one node per id, the latest fold of it: the latest decision, lesson or finding in
 /// `events` whose [`graph_node_id`] is `id` and which the run-closure rule keeps, live against the
-/// active run ([`RunOf::is_live`]) or a lesson, never attributed away. A superseded run's record
+/// kept runs ([`RunOf::is_live`]) or a lesson, never attributed away. A superseded run's record
 /// holds nothing: it is history `rigger reset --runs` drops. `None` when no kept record holds
-/// `id`. `events` is the run stream in forward order or [`read::read_run`]'s read of it, which
-/// attribute every record the same live answer: a record before the active run's boundary is
-/// another run's, or pre-boundary, and neither is live once a run has started.
+/// `id`. `events` is the run stream in forward order, or a read of it that holds every run's start and
+/// every decision, lesson and finding, which attribute every record the same answer.
 pub fn kept_holder<'e>(events: &'e [Event], id: &str) -> Option<&'e Event> {
-    let active = current_run_id(events);
+    let kept = kept_in_the_graph(events);
     run_attribution(events)
         .into_iter()
         .rev()
-        .filter(|(_, run_of)| run_of.is_live(active.as_deref()) || *run_of == RunOf::Lesson)
+        .filter(|(at, run_of)| run_of.is_live(*at, kept.as_ref()) || *run_of == RunOf::Lesson)
         .map(|(i, _)| &events[i])
         .find(|e| graph_node_id(e).as_deref() == Some(id))
 }
@@ -778,56 +752,6 @@ mod tests {
         .unwrap()
     }
 
-    /// The episode cut (spec 143, THE CUT) reads positions alone: the current run is the id of
-    /// the highest-position `RunStarted`, and the cut is the lowest position of that id's starts,
-    /// wherever the slice order puts them; no `RunStarted` answers `None`.
-    #[test]
-    fn episode_cut_is_the_current_runs_first_start() {
-        let at = |run: &str, position: Position| {
-            let mut e = if run.is_empty() {
-                Event::new(TYPE_DECISION_MADE, b"{}".to_vec())
-            } else {
-                run_started(run, &[])
-            };
-            e.position = position;
-            e
-        };
-        let cases: [(&str, Vec<Event>, Option<Position>); 6] = [
-            ("no RunStarted", vec![at("", 1), at("", 2)], None),
-            ("one run", vec![at("", 1), at("r1", 5), at("", 6)], Some(5)),
-            (
-                "three runs",
-                vec![
-                    at("r1", 1),
-                    at("", 2),
-                    at("r2", 4),
-                    at("", 5),
-                    at("r3", 7),
-                    at("", 8),
-                ],
-                Some(7),
-            ),
-            (
-                "the current id started twice, in revision order",
-                vec![at("r1", 1), at("r3", 3), at("", 4), at("r3", 8), at("", 9)],
-                Some(3),
-            ),
-            (
-                "the current id started twice, out of revision order",
-                vec![at("r3", 10), at("r3", 6), at("r2", 4), at("", 11)],
-                Some(6),
-            ),
-            (
-                "the current id started before another run",
-                vec![at("r3", 2), at("", 3), at("r2", 5), at("r3", 9)],
-                Some(2),
-            ),
-        ];
-        for (case, events, cut) in cases {
-            assert_eq!(episode_cut(&events), cut, "{case}");
-        }
-    }
-
     /// The terminal-for-adoption rule (spec 112, *Relaunch*): a latest run whose plan-critique
     /// gate stopped on a spec defect - a unit escalated with a reason, still escalated in the
     /// fold of the run's slice - is never adopted by a command naming a spec, which begins a new
@@ -955,9 +879,9 @@ mod tests {
 
         let attr = run_attribution(&events);
 
-        // Pre-boundary decision/finding => PreBoundary (dead-run noise, belongs to no run).
-        assert_eq!(attr.get(&0), Some(&RunOf::PreBoundary));
-        assert_eq!(attr.get(&1), Some(&RunOf::PreBoundary));
+        // Pre-boundary decision/finding => NoRun (dead-run noise, belongs to no run).
+        assert_eq!(attr.get(&0), Some(&RunOf::NoRun));
+        assert_eq!(attr.get(&1), Some(&RunOf::NoRun));
         // A lesson is exempt regardless of position - even a pre-boundary one is Lesson.
         assert_eq!(attr.get(&2), Some(&RunOf::Lesson));
         // r1's decision and finding are attributed to r1's window.
@@ -986,22 +910,22 @@ mod tests {
         // The not-active => historical rule the prune reuses: with r2 the active run, r2's
         // decision is live and r1's is historical; a lesson is never "live" (kept
         // by its own exempt rule) and a pre-boundary node never matches the active run.
-        let active = current_run_id(&events);
-        assert_eq!(active.as_deref(), Some("r2"));
+        let kept = live::kept(&events, |_, _| false);
+        assert_eq!(current_run_id(&events).as_deref(), Some("r2"));
         assert!(
-            attr[&9].is_live(active.as_deref()),
+            attr[&9].is_live(9, kept.as_ref()),
             "active-run decision is live"
         );
         assert!(
-            !attr[&4].is_live(active.as_deref()),
+            !attr[&4].is_live(4, kept.as_ref()),
             "superseded-run decision is historical"
         );
         assert!(
-            !attr[&10].is_live(active.as_deref()),
+            !attr[&10].is_live(10, kept.as_ref()),
             "a lesson is exempt, not live"
         );
         assert!(
-            !attr[&0].is_live(active.as_deref()),
+            !attr[&0].is_live(0, kept.as_ref()),
             "a pre-boundary node is historical"
         );
     }
@@ -1162,19 +1086,84 @@ mod tests {
     #[test]
     fn a_pre_boundary_node_is_live_exactly_while_no_run_is_active() {
         let run = RunOf::Run("r1".to_string());
+        let active = |run: &str| live::kept(&[lesson("l"), run_started(run, &[])], |_, _| false);
+        let (r1, r2) = (active("r1"), active("r2"));
         assert_eq!(
             [
-                RunOf::PreBoundary.is_live(None),
-                RunOf::PreBoundary.is_live(Some("r1")),
-                run.is_live(Some("r1")),
-                run.is_live(Some("r2")),
-                run.is_live(None),
-                RunOf::Lesson.is_live(None),
-                RunOf::Lesson.is_live(Some("r1")),
+                RunOf::NoRun.is_live(0, None),
+                RunOf::NoRun.is_live(0, r1.as_ref()),
+                RunOf::NoRun.is_live(1, r1.as_ref()),
+                run.is_live(0, r1.as_ref()),
+                run.is_live(1, r2.as_ref()),
+                RunOf::Lesson.is_live(0, None),
+                RunOf::Lesson.is_live(1, r1.as_ref()),
             ],
-            [true, false, true, false, false, false, false],
+            [true, false, true, true, false, false, false],
             "live before any run, historical once one is active"
         );
+    }
+
+    /// EACH CLONE'S NEWEST RUN KEEPS ITS RECORDS (spec 215): given two clones' runs interleaved on one
+    /// log, one of them followed by its clone's next, when the graph's prune is derived, then it drops
+    /// the records of the run that was followed and what was recorded before every kept run, wherever
+    /// they stand; it keeps each kept run's, whichever start stands before them, and the project's own
+    /// made since the first of them started; the edge boundary is that first start; an id is held by
+    /// the records it keeps alone; and the types the rule reads answer the same without the rest.
+    #[test]
+    fn each_clones_newest_run_keeps_its_records_whichever_start_stands_before_them() {
+        use crate::test_support::of_run;
+        let start = |run: &str, clone: &str| of_run(run_started(run, &[]), run, clone);
+        let mut log = vec![
+            decision("d-pre"),
+            start("a-1", "/a"),
+            start("b-1", "/b"),
+            of_run(decision("d-a1"), "a-1", "/a"),
+            of_run(decision("shared"), "a-1", "/a"),
+            of_run(lesson("l-a1"), "a-1", "/a"),
+            of_run(decision("d-b1"), "b-1", "/b"),
+            of_run(decision("d-ours"), "", "/a"),
+            ev("UnitStarted", r#"{"id":"u1"}"#),
+            start("a-2", "/a"),
+            of_run(finding("f-b1"), "b-1", "/b"),
+            of_run(finding("f-a1"), "a-1", "/a"),
+            of_run(decision("d-a2"), "a-2", "/a"),
+            of_run(decision("shared"), "b-1", "/b"),
+        ];
+        for (event, secs) in log.iter_mut().zip(1..) {
+            event.valid_from = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+        }
+        let read: Vec<Event> = log
+            .iter()
+            .filter(|e| RUN_CLOSURE_TYPES.contains(&e.type_.as_str()))
+            .cloned()
+            .collect();
+        for (events, which) in [(&log, "the whole log"), (&read, "the types the rule reads")] {
+            assert_eq!(
+                (
+                    superseded_graph_nodes(events),
+                    superseded_edge_boundary(events)
+                ),
+                (
+                    ["d-a1", "d-pre", "f-a1"].map(String::from).to_vec(),
+                    Some(3_000_000_000)
+                ),
+                "{which}"
+            );
+        }
+        let held = [
+            ("d-pre", None),
+            ("d-a1", None),
+            ("f-a1", None),
+            ("shared", Some(13)),
+            ("l-a1", Some(5)),
+            ("d-b1", Some(6)),
+            ("d-ours", Some(7)),
+            ("f-b1", Some(10)),
+            ("d-a2", Some(12)),
+        ];
+        for (id, at) in held {
+            assert_eq!(kept_holder(&log, id), at.map(|at: usize| &log[at]), "{id}");
+        }
     }
 
     /// `body` is written as exactly `json`, every field by its decided name and in the decided

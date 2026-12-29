@@ -7,7 +7,7 @@ use runscope::{superseded_edge_boundary, superseded_graph_nodes};
 /// invocation.
 ///
 ///   - `--runs` (spec 21, unit 2) prunes the CONTEXT GRAPH, and with no driver alive first moves
-///     the earlier runs' episodes from the EVENT LOG to `.rigger/episodes.db` (spec 143) and
+///     the ended runs' episodes from the EVENT LOG to `.rigger/episodes.db` (spec 143) and
 ///     deletes every item whose last run is done on the base that run recorded, with its clean,
 ///     unheld tree, naming each item it keeps and why (spec 163); it also judges each
 ///     `rigger-item-` directory under the scratch root that no item names, removing one at which
@@ -227,9 +227,7 @@ fn reset_menu(loc: &StoreLocation, selection: &StoreSelection) -> Res {
     // --runs: works over ANY backend, exactly like a real `--runs` does (the context graph is
     // always a local file; only the EVENT log may be server-backed) - so this reads the whole run
     // stream through the resolved backend precisely as `reset_runs` does.
-    let events = over_the_run_store_at(loc, selection, |store| {
-        Ok(store.read_stream(conductor::STREAM, 0, Direction::Forward)?)
-    })?;
+    let events = over_the_run_store_at(loc, selection, |store| Ok(the_run_log(store)?))?;
     let drop = superseded_graph_nodes(&events);
     let boundary = superseded_edge_boundary(&events);
     let graph = Projector::open(&loc.file("graph.db"), &loc.identity()?)?;
@@ -304,6 +302,14 @@ fn derived_menu_line(selection: &StoreSelection, counted: Option<usize>) -> Stri
                 .to_string()
         }
     }
+}
+
+/// Every event of the run stream of `store`, in log order: by position, the order a rebuild of the
+/// graph folds them in, so a reset and a rebuild judge the runs over one order.
+fn the_run_log(store: &dyn EventStore) -> Result<Vec<Event>, rigger::eventstore::Error> {
+    let mut events = store.read_stream(conductor::STREAM, 0, Direction::Forward)?;
+    events.sort_by_key(|e| e.position);
+    Ok(events)
 }
 
 /// Which prunes one `rigger reset` invocation was asked for.
@@ -641,13 +647,14 @@ fn reclamation_lines(
 }
 
 /// The reasons `rigger reset --derived` must refuse, from the three already-gathered facts that
-/// make a run LIVE (spec 101, THE LIVE-WRITER GUARD READS LIVENESS, owns this definition; the
-/// refusal itself is spec 71, criterion 2's). The recorded incident this guard exists to prevent
+/// show a DRIVER AT WORK (spec 101, THE LIVE-WRITER GUARD READS LIVENESS, owns this definition; the
+/// refusal itself is spec 71, criterion 2's; a live run is one more reason of its own,
+/// [`live_runs_reason`]). The recorded incident this guard exists to prevent
 /// is a compaction that ran WHILE a writer was still appending, and each fact is a writer proving
 /// it is alive right now:
 ///   - `step_lock_held`: a `rigger run` is running right now, for its whole life, hung or not
 ///     (see [`acquire_step_lock`]).
-///   - `live_spawns`: an in-flight spawn of the current run - no recorded result, or only a
+///   - `live_spawns`: an in-flight spawn of this clone's own run - no recorded result, or only a
 ///     liveness fault, which a resumed worker outlives - whose liveness marker is younger than
 ///     its own wall-clock bound ([`rigger::liveness::live_spawns`]): a worker still writing to
 ///     the store even with no `run` process alive.
@@ -657,10 +664,8 @@ fn reclamation_lines(
 ///     (which holds `step.lock` too) elsewhere on this machine. A courier's discovery refresh is
 ///     not one.
 ///
-/// Unit terminality is NOT a liveness signal, and neither is an in-flight spawn on its own,
-/// without a marker inside its bound: a run whose driver died leaves both behind forever, and
-/// reading them as live made the run whose bloat most needs the compaction the one that refused
-/// it.
+/// Unit terminality is NOT a sign of a driver, and neither is an in-flight spawn on its own,
+/// without a marker inside its bound: a run whose driver died leaves both behind forever.
 ///
 /// Pure (no IO) so the composition - list EVERY applicable reason, never just the first, so an
 /// operator sees the whole picture in one refusal instead of clearing one and retrying into the
@@ -716,9 +721,32 @@ fn live_spawn_named(s: &rigger::liveness::LiveSpawn) -> String {
     }
 }
 
-/// The loud refusal `rigger reset --derived` prints for a non-empty [`live_writer_reasons`],
-/// `reasons` being them as [`refuse_if_live`] joins them: names every reason, the concrete risk,
-/// and the override. `--force-live` is named here and in its own help text (spec 71: "an explicit
+/// The reason the live runs on the record `events` give (spec 215, [`runscope::live::live_runs`]),
+/// whichever clone started each and its driver alive or dead, naming each with its clone and host;
+/// `None` where none is live. A run from before the stamps names no clone and gives none: its driver
+/// alone says whether it is at work ([`live_writer_reasons`]).
+fn live_runs_reason(events: &[Event]) -> Option<String> {
+    let named: Vec<String> = runscope::live::live_runs(events, clone_is_gone)
+        .into_iter()
+        .filter_map(|start| {
+            let (clone, host) = runscope::stamp::clone_of(start)?;
+            let run = start.decode::<runscope::RunStarted>()?.run;
+            Some(format!("{run} of the clone {clone} on {host}"))
+        })
+        .collect();
+    (!named.is_empty()).then(|| {
+        format!(
+            "{} run(s) on the record are live, each until it is done or its clone starts another, \
+             its driver alive or dead: {}",
+            named.len(),
+            named.join(", ")
+        )
+    })
+}
+
+/// The loud refusal `rigger reset --derived` prints for a non-empty [`live_writer_reasons`] or a
+/// [`live_runs_reason`], `reasons` being them as [`LiveWriterProbe::lock_unless_live`] joins them:
+/// names every reason, the concrete risk, and the override. `--force-live` is named here and in its own help text (spec 71: "an explicit
 /// override flag whose help text owns the risk") so an operator reads the same risk-owning
 /// sentence wherever they meet the flag.
 fn live_writer_refusal(reasons: &str) -> String {
@@ -728,30 +756,34 @@ fn live_writer_refusal(reasons: &str) -> String {
          cursor was built before this delete ran can reissue one of those gap revisions, and \
          every later event then sorts BELOW it in revision order - the incident this guard \
          exists to prevent, and the corruption forcing past a genuinely live writer would risk. \
-         Stop the run machinery named above and retry, or pass \
+         Stop the run machinery and end each run named above and retry, or pass \
          --force-live to delete them anyway if you are certain no writer is using this store \
          (--force-live checks nothing; it trusts you with that risk)."
     )
 }
 
-/// Refuse `rigger reset --derived` (spec 71, criterion 2) while the run is live: [`refuse_if_live`]
-/// over this store's log, in the words of [`live_writer_refusal`]. When nothing is live it returns
-/// the step lock its probe took, still held, for the caller to hold until the compaction returns
-/// ([`LiveWriterProbe`]).
+/// Refuse `rigger reset --derived` while a driver is at work on this store (spec 71, criterion 2)
+/// or any run on its record is live ([`live_runs_reason`], spec 215), in the words of
+/// [`live_writer_refusal`]. When nothing is live it returns the step lock its probe took, still held,
+/// for the caller to hold until the compaction returns ([`LiveWriterProbe`]). That lock is this
+/// clone's: it holds back no run another clone starts meanwhile.
 fn refuse_derived_reset_if_live(
     loc: &StoreLocation,
     selection: &StoreSelection,
     env: &ResetEnv,
 ) -> Result<Option<HeldLock>, Box<dyn std::error::Error>> {
     over_the_run_store_at(loc, selection, |store| {
-        refuse_if_live(loc, selection, env, store, live_writer_refusal)
+        let events = the_run_log(store)?;
+        live_writer_facts(loc, selection, env, &events)?
+            .lock_unless_live(live_runs_reason(&events), live_writer_refusal)
     })
 }
 
 /// Gather [`live_writer_reasons`]'s three facts over `log`'s run stream and refuse when any
-/// applies, failing with the text `refusal` words for the reasons joined with "; ": the one
-/// live-run refusal, of `rigger reset --derived` ([`refuse_derived_reset_if_live`]) and of the new
-/// rebuild of `graph.db` `rigger setup` pays (`pay_owed_rebuild`, spec 124). IMPURE (a lock probe,
+/// applies, failing with the text `refusal` words for the reasons joined with "; ": the refusal
+/// of the new rebuild of `graph.db` `rigger setup` pays (`pay_owed_rebuild`, spec 124) and of its
+/// delete of the derived events, which a live run with no driver at work does not hold back
+/// ([`refuse_derived_reset_if_live`] refuses on one too). IMPURE (a lock probe,
 /// a store read, marker reads, an optional registry read) so the decision composition itself stays
 /// pure and unit-tested without any of the three. When nothing is live it returns the step lock
 /// its probe took, still held, for the caller to hold while it acts ([`LiveWriterProbe`]).
@@ -788,17 +820,12 @@ pub(super) fn refuse_if_live(
     log: &dyn EventStore,
     refusal: fn(&str) -> String,
 ) -> Result<Option<HeldLock>, Box<dyn std::error::Error>> {
-    let events = log.read_stream(conductor::STREAM, 0, Direction::Forward)?;
-    let probe = live_writer_facts(loc, selection, env, &events)?;
-    if probe.facts.driver_dead() {
-        return Ok(probe.step_lock);
-    }
-    Err(refusal(&probe.facts.joined_reasons()).into())
+    live_writer_facts(loc, selection, env, &the_run_log(log)?)?.lock_unless_live(None, refusal)
 }
 
 /// The three facts [`live_writer_reasons`] composes, gathered once so every consumer reads the
-/// same liveness: the live-run refusal ([`refuse_if_live`]) of `reset --derived` and of `rigger
-/// setup`'s new rebuild, and `reset --runs`'s dead-driver test, which both its close
+/// same liveness: the refusals of `reset --derived` ([`refuse_derived_reset_if_live`]) and of
+/// `rigger setup` ([`refuse_if_live`]), and `reset --runs`'s dead-driver test, which both its close
 /// ([`close_landed_units`]) and its episode move ([`episode_move_refusal`]) pass on.
 struct LiveWriterFacts {
     step_lock_held: bool,
@@ -815,14 +842,14 @@ impl LiveWriterFacts {
         )
     }
 
-    /// Every [`reasons`](Self::reasons) entry in one clause, joined by `; `: what a line refusing
-    /// on a live run names.
+    /// Every [`reasons`](Self::reasons) entry in one clause, joined by `; `: what the line of an
+    /// episode move held back by a driver names.
     fn joined_reasons(&self) -> String {
         self.reasons().join("; ")
     }
 
-    /// Nothing is driving the run: none of the facts that make it live holds - the one
-    /// definition the live-run refusal ([`refuse_if_live`]) passes on and `reset --runs` closes
+    /// Nothing is driving the run: none of the facts that show a driver at work holds - the one
+    /// definition [`refuse_if_live`] passes on and `reset --runs` closes
     /// ([`close_landed_units`]) and moves episodes ([`episode_move_refusal`]) by. A non-terminal
     /// unit, a spawn with no marker, or a spawn whose marker has outlived its bound (whether it
     /// has no result or only its liveness fault) is not a driver - it is exactly what a dead
@@ -843,8 +870,26 @@ struct LiveWriterProbe {
     step_lock: Option<HeldLock>,
 }
 
-/// Probe [`LiveWriterFacts`] over `events` (the whole run stream), reading each of the current
-/// run's spawn markers under the root its request recorded (`env`'s scratch root only for one that
+impl LiveWriterProbe {
+    /// The step lock this probe holds, for the caller to hold while it acts, or the text `refusal`
+    /// words for every reason not to, joined with "; ": each driver at work the probe found, then
+    /// `runs`, what the live runs on the record give where the caller asks after them.
+    fn lock_unless_live(
+        self,
+        runs: Option<String>,
+        refusal: fn(&str) -> String,
+    ) -> Result<Option<HeldLock>, Box<dyn std::error::Error>> {
+        let mut reasons = self.facts.reasons();
+        reasons.extend(runs);
+        if reasons.is_empty() {
+            return Ok(self.step_lock);
+        }
+        Err(refusal(&reasons.join("; ")).into())
+    }
+}
+
+/// Probe [`LiveWriterFacts`] over `events` (the whole run stream), reading each spawn marker of
+/// this clone's own run ([`runscope::live::own_records`]) under the root its request recorded (`env`'s scratch root only for one that
 /// recorded none) and judging every signal at `env`'s one instant, and keep the step lock the
 /// probe took ([`LiveWriterProbe`]). IMPURE (a lock probe, marker reads and an optional registry
 /// read) so the decisions built on it stay pure and unit-tested.
@@ -868,12 +913,14 @@ fn live_writer_facts(
         Err(e) => return Err(e),
     };
 
-    // The current run's spawns under the one live-spawn rule the halted-spawn checkpoint also
-    // applies: no real result, and a marker inside the spawn's own bound.
+    // The spawns of this clone's own run, whichever run is the newest on the record, under the one
+    // live-spawn rule the halted-spawn checkpoint also applies: no real result, and a marker inside
+    // the spawn's own bound.
+    let own = runscope::live::own_records(events, &clone_stamp(loc));
     let live_spawns = rigger::liveness::live_spawns(
-        &runscope::current_run(events),
+        &own,
         &env.scratch_root,
-        &runscope::current_run_id(events).unwrap_or_default(),
+        &runscope::current_run_id(&own).unwrap_or_default(),
         std::time::UNIX_EPOCH + std::time::Duration::from_millis(env.now_ms),
     )?;
 
@@ -920,15 +967,16 @@ fn live_driver_registrations(
 
 /// `rigger reset --runs` (spec 21, unit 2) - drop the decisions and findings of every
 /// SUPERSEDED / dead run from the context graph, PRESERVING every `LessonLearned` and the
-/// active run's decisions and findings. It is the supported way to shed dead-run noise
+/// decisions and findings of each clone's newest run ([`runscope::live::kept`], spec 215). It is the supported way to shed dead-run noise
 /// without deleting the whole store: this prune DELETES NO EVENT - only the graph the grounder
 /// reads is pruned (there is no way to shed the noise today short of wiping `graph.db` wholesale).
 ///
 /// THE EPISODE MOVE (spec 143), before the prune and while the probe's step lock is held: with no
-/// driver alive and an embedded log, every episodic row of the run stream below the current run's
-/// first start ([`runscope::episode_cut`]) moves to `.rigger/episodes.db` and the log's file
-/// gives back the space they held ([`move_episodes`]); every lesson, decision and finding, and
-/// the whole current run, stay in the log. A live run, or a server-backed log, moves nothing and
+/// driver alive and an embedded log, every episodic row of the runs that ended
+/// ([`runscope::live::ended_rows`]: all but the newest of each clone that still stands, by the run
+/// each row names) moves to `.rigger/episodes.db` and the log's file gives back the space they held
+/// ([`move_episodes`]); every lesson, decision and finding, and every row of a live run, whichever
+/// clone started it, stay in the log. A live run, or a server-backed log, moves nothing and
 /// says why ([`episode_move_refusal`]), and the prune goes on either way.
 ///
 /// THE REAP (spec 163), after the close and before the move, under the same lock: with no driver
@@ -958,12 +1006,12 @@ fn live_driver_registrations(
 ///
 /// This is pure orchestration over single authorities: the disposition comes from the
 /// run-attribution primitive ([`superseded_graph_nodes`] over `run::run_attribution` +
-/// `run::current_run_id`), the deletion is the graph-mutation primitive ([`Projector::prune`]),
+/// `run::live::kept`), the deletion is the graph-mutation primitive ([`Projector::prune`]),
 /// and the move is the log's own
 /// ([`Store::archive_episodes`](rigger::eventstore::sqlite::Store::archive_episodes)). ONE whole-stream forward read feeds the attribution AND the
 /// node-id lookup (the index-keying contract `run_attribution` documents - a filtered slice
-/// would misattribute); the derived node ids are then handed to the prune, and the episode move's
-/// cut is read from the same read.
+/// would misattribute); the derived node ids are then handed to the prune, and the rows the episode
+/// move takes are read from the same read.
 fn reset_runs(loc: &StoreLocation, selection: &StoreSelection, env: &ResetEnv) -> Res {
     relaunch::print_left_running(&mut relaunch::left_running_lines(&loc.dir));
     // The private pruned copy a rebuild's stopped swap left is a graph file with no other reaper
@@ -984,10 +1032,10 @@ fn reset_runs(loc: &StoreLocation, selection: &StoreSelection, env: &ResetEnv) -
     over_the_run_store_at(loc, selection, |store| {
         // ONE whole-stream forward read: it feeds BOTH the attribution and the per-index node-id
         // lookup inside `superseded_graph_nodes`, honoring run_attribution's whole-stream contract.
-        let events = store.read_stream(conductor::STREAM, 0, Direction::Forward)?;
+        let events = the_run_log(store)?;
         let drop = superseded_graph_nodes(&events);
-        // Spec 41: the retention cutoff for the superseded-edge reclamation - the active run's
-        // start, the SAME run boundary the node drop-set is derived against. `None` (a legacy store
+        // Spec 41: the retention cutoff for the superseded-edge reclamation - the first start of the
+        // SAME kept runs the node drop-set is derived against. `None` (a legacy store
         // with no run) reclaims no edge, so LIVE and recent history are both untouched.
         let boundary = superseded_edge_boundary(&events);
 
@@ -1007,8 +1055,8 @@ fn reset_runs(loc: &StoreLocation, selection: &StoreSelection, env: &ResetEnv) -
         reap_project_items(loc, store, env, &probe.facts)?;
         let moved = match episode_move_refusal(selection, &probe.facts) {
             Some(refusal) => vec![refusal],
-            None => match runscope::episode_cut(&events) {
-                Some(cut) => move_episodes(loc, cut)?,
+            None => match runscope::live::ended_rows(&events, clone_is_gone) {
+                Some(ended) => move_episodes(loc, &ended)?,
                 None => Vec::new(),
             },
         };
@@ -1030,7 +1078,7 @@ fn reset_runs(loc: &StoreLocation, selection: &StoreSelection, env: &ResetEnv) -
         };
         println!(
             "reset --runs: {} from the context graph, then compacted the graph file ({reclaimed}) \
-             - every lesson, the active run, and every live edge are preserved. Besides the \
+             - every lesson, each clone's newest run, and every live edge are preserved. Besides the \
              episode move, which prints its own lines, this prune deletes no event from the log. \
              The one other thing `rigger reset` writes there is the one-time identity \
              migration it runs first: on a store still under the legacy basename namespace that \
@@ -1060,8 +1108,8 @@ fn episode_move_refusal(selection: &StoreSelection, facts: &LiveWriterFacts) -> 
     })
 }
 
-/// Move the episodic rows of the run stream below `cut`, the current run's first start
-/// ([`runscope::episode_cut`]), from the log to its [`EPISODE_ARCHIVE`] file
+/// Move the episodic rows of the run stream at the positions `ended`, the ended runs' rows
+/// ([`runscope::live::ended_rows`]), from the log to its [`EPISODE_ARCHIVE`] file
 /// ([`Store::archive_episodes`](rigger::eventstore::sqlite::Store::archive_episodes)), then
 /// reclaim the space the log's file holds free against its size on disk before the move, and
 /// answer the moved line and [`reclamation_lines`]. A move that stops is the error that ends the
@@ -1070,7 +1118,7 @@ fn episode_move_refusal(selection: &StoreSelection, facts: &LiveWriterFacts) -> 
 /// [`EPISODE_ARCHIVE`]: rigger::retention::EPISODE_ARCHIVE
 fn move_episodes(
     loc: &StoreLocation,
-    cut: rigger::eventstore::Position,
+    ended: &[rigger::eventstore::Position],
 ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     let store = open_sqlite_store(&loc.file("events.db"))?;
     let before = store.bytes_on_disk();
@@ -1079,7 +1127,7 @@ fn move_episodes(
             &loc.file(rigger::retention::EPISODE_ARCHIVE),
             &loc.identity()?,
             conductor::STREAM,
-            cut,
+            ended,
         )
         .map_err(|e| {
             format!(
@@ -1472,7 +1520,7 @@ mod tests {
     use rigger::registry::{Writer, DEFAULT_IDLE_MS};
 
     /// Spec 21, unit 2: the drop-set derivation `rigger reset --runs` hands to the prune. It
-    /// reuses the SINGLE run-attribution authority (`run_attribution` + `current_run_id`), so a
+    /// reuses the SINGLE run-attribution authority (`run_attribution` + `live::kept`), so a
     /// SUPERSEDED run's decision/finding AND a PRE-BOUNDARY one (recorded before the first
     /// `RunStarted`) are both dropped, while every `LessonLearned` (even a pre-boundary one) and
     /// the ACTIVE run's decisions/findings are preserved. Index-keyed off the whole forward
@@ -1532,7 +1580,7 @@ mod tests {
     /// Spec 41: the retention cutoff `rigger reset --runs` hands to the extended prune for the
     /// superseded-edge reclamation. It is the ACTIVE run's `RunStarted` `valid_from` in the graph's
     /// nanosecond-since-epoch time base (an edge's stored `valid_to`), derived from the SAME
-    /// `run::current_run` boundary the node drop-set uses - so a superseded edge retired before the
+    /// `run::live::kept` runs the node drop-set uses - so a superseded edge retired before the
     /// active run is reclaimed and one retired during it is kept. With NO run started (a legacy
     /// store) it is `None`, so nothing is reclaimed and LIVE plus recent history are both untouched.
     #[test]

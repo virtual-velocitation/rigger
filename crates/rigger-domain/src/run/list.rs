@@ -16,6 +16,7 @@ use crate::ledger::{
 use crate::questions::stamp;
 use crate::wave::served_criterion;
 
+use super::live::said_run;
 use super::{RunStarted, META_RUN_ID, TYPE_RUN_STARTED};
 
 /// The run-stream types the list folds, and so the only ones a new event of can change a row: the
@@ -86,18 +87,26 @@ pub struct RunRow {
 }
 
 /// The runs `events` holds, latest first, `archive` being what stands of the archive that read was
-/// joined with. `events` are in log order, each run's the ones from its start to the next. A run
-/// id that started more than once is one row at its first start, and what precedes every start
-/// belongs to no run. A record that does not decode costs its own run's row alone: a start that
-/// does not decode opens a row here, where [`run_attribution`](super::run_attribution) and
-/// [`metrics::project`](crate::metrics::project) pass over it and leave what follows to the run
-/// before.
+/// joined with. `events` are in log order, and each run's are those that say they are of it
+/// (`said_run`), any number of runs being live at once, with those that say of no run and no clone,
+/// from before the stamps, which stand from its start to the next. A run id that started more than
+/// once is one row at its first start, and a record that says nothing before every start, one of
+/// the project's own and one of a run whose start is not here are of no row. A record that does not
+/// decode costs its own run's row alone: a start that does not decode opens a row here, where
+/// [`run_attribution`](super::run_attribution) and [`run_of_each`](super::live::run_of_each) pass
+/// over it and leave what stands after it to the run before.
 pub fn runs_of(events: &[Event], archive: &Archive) -> Vec<RunRow> {
     let mut runs: Vec<Run> = Vec::new();
     let mut current = None;
     for e in events {
         if e.type_ != TYPE_RUN_STARTED {
-            if let Some(at) = current {
+            let of = match said_run(e) {
+                Some(said) => {
+                    (runs.iter()).rposition(|run| said.is_some() && run.id.as_deref() == said)
+                }
+                None => current,
+            };
+            if let Some(at) = of {
                 let run: &mut Run = &mut runs[at];
                 run.records.push(e);
             }
@@ -243,7 +252,7 @@ mod tests {
     use crate::ledger::DagRecorded;
     use crate::spawn::META_SPAWN;
     use crate::test_support::{
-        at, ev, ev_at, positions_of, CountedRead, HandBuiltLog, ReadCountingStore,
+        at, ev, ev_at, positions_of, stamped, CountedRead, HandBuiltLog, ReadCountingStore,
     };
     use serde_json::json;
 
@@ -567,6 +576,46 @@ mod tests {
             ]
         );
         assert_eq!(runs_of(&[], &Archive::Read), []);
+    }
+
+    /// A RUN'S ROW IS FOLDED FROM THE RECORDS THAT RUN APPENDED (spec 215): given two clones' runs live
+    /// at once, their units named alike and their records interleaved, then each row counts its own
+    /// run's wherever they stand, one whose start does not decode included; a record of the project's
+    /// own, or of a run not on the read, is of no row; and one that names neither is of the run it
+    /// stands in.
+    #[test]
+    fn a_live_runs_row_is_folded_from_its_own_records_among_anothers() {
+        let of_a = |event| stamped(event, ["a", "/work/a", "host", "engine"]);
+        let of_b = |event| stamped(event, ["b", "/work/b", "host", "console"]);
+        let of_none = |event| stamped(event, ["", "/work/a", "host", "engine"]);
+        let of_a_run_not_read = |event| stamped(event, ["c", "/work/c", "host", "third"]);
+        let [one, two] = CRITERIA;
+        let events = placed(vec![
+            of_a(started("a", "specs/a.md")),                  // 1
+            of_a(proposed("u1", one, FIRST)),                  // 2
+            of_b(ev(TYPE_RUN_STARTED, "{")),                   // 3
+            of_a(proposed("u2", two, FIRST)),                  // 4
+            of_b(dag(&["u1", "u2", "u3"])),                    // 5
+            of_a(of(TYPE_UNIT_STARTED, "u1")),                 // 6
+            of_b(of(TYPE_UNIT_STARTED, "u1")),                 // 7
+            of_a(of(TYPE_UNIT_INTEGRATED, "u1")),              // 8
+            of_none(of(TYPE_UNIT_INTEGRATED, "u2")),           // 9
+            of_a_run_not_read(of(TYPE_UNIT_INTEGRATED, "u3")), // 10
+            of(TYPE_UNIT_INTEGRATED, "u2"),                    // 11
+            of_a(of(TYPE_UNIT_INTEGRATED, "u2")),              // 12
+        ]);
+        let row = |set_out, start, landed, planned| RunRow {
+            set_out,
+            started: at(start),
+            count: Count::Counted { landed, planned },
+        };
+        let of_a_spec = SetOut::Spec {
+            spec: "specs/a.md".to_string(),
+        };
+        assert_eq!(
+            runs_of(&events, &Archive::Read),
+            [row(SetOut::Unreadable, 3, 1, 3), row(of_a_spec, 1, 2, 2)]
+        );
     }
 
     /// THE READ takes the list's types and no other, in one read of the whole stream.

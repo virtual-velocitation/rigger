@@ -1210,8 +1210,8 @@ const REBUILD_BATCH: usize = 10_000;
 /// A NEW rebuild - one whose pay starts a fresh shadow and folds the log from its start
 /// ([`Projector::rebuild_starts_fresh`]): a cause owed beside no standing shadow, a swapped-in
 /// tail standing or not, or a standing shadow that is not resumable, an older-rule binary's among
-/// them - is refused while the run is live (spec 124): through `refuse_if_live`, the live-run
-/// refusal `rigger reset --derived` has, over the log the rebuild reads, this project's `.rigger`
+/// them - is refused while the run is live, a driver at work on it (spec 124): through
+/// `refuse_if_live`, whose signals `rigger reset --derived` refuses on too, over the log the rebuild reads, this project's `.rigger`
 /// and its store selection, with the scratch configuration, registry and clock
 /// [`ResetEnv::resolve`] reads only once such a rebuild is owed. Setup then fails with
 /// [`live_run_rebuild_refusal`]'s text, offering no override, and otherwise holds the step lock the
@@ -1244,7 +1244,7 @@ fn rebuild_owed_graph(
     let project = loc.identity_in(site)?;
     let graph_error = |e: rigger::eventstore::Error| contextgraph::Error(e.to_string());
     // A NEW rebuild - one whose pay starts a fresh shadow - is refused while the run is live (spec
-    // 124): the live-run refusal `rigger reset --derived` has, over this store's log, its scratch
+    // 124), by the signals of a driver at work, over this store's log, its scratch
     // configuration, registry and clock read only once the pay would start one, so a setup whose
     // pay starts none reads none of them.
     let refuse = |log: &dyn EventStore| {

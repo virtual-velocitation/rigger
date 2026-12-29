@@ -4,17 +4,17 @@ use rigger::prompt_surface::{NOTHING_OWED, OWED_BOUND, OWED_BOUND_UNREADABLE, OW
 use rigger_domain::prompt_surface::fill;
 use std::time::SystemTime;
 
-/// `rigger stats` - print the operator metrics for the current project's run: the
+/// `rigger stats` - print the operator metrics of this clone's own run, or with `--all` of every
+/// run on the project's record: the
 /// implement -> review loop's first-pass yield, per-gate remediation (pass/fail)
 /// counts, escalation rate, and review approve/reject counts.
 ///
 /// Composition mirrors `run_cli` (decision `d-stats-namespace`): resolve this project's
 /// identity and `.rigger/events.db` path, then delegate to [`stats_lines`], which opens
 /// the db via [`Store`], wraps it in the per-project [`Namespaced`] decorator, reads the
-/// conductor's run stream ([`conductor::STREAM`]) forward - the same stream and boundary
-/// the conductor itself replays its run state from, with `--all` merged with the episode
-/// archive beside the db ([`with_archived_episodes`]) - and folds it through the pure
-/// [`metrics::project`] read-model.
+/// conductor's run stream ([`conductor::STREAM`]) forward - merged with the episode archive beside
+/// the db ([`with_archived_episodes`]) where `rigger reset --runs` may have moved what it folds -
+/// and folds it through the pure [`metrics::project`] read-model.
 ///
 /// Both no-run edges (absent db, empty namespaced run stream) come back from
 /// [`stats_lines`] as `None` and print the same clear "no runs yet" message instead of
@@ -23,8 +23,8 @@ use std::time::SystemTime;
 ///
 /// `rigger stats` takes no argument, `--all` or `--canary`; any other argument is a clear error.
 pub(crate) fn cmd_stats(args: &[String]) -> Res {
-    // `rigger stats` reports the LATEST run; `rigger stats --all` reports the historical
-    // aggregate over every run in the store (spec 06, unit 1); `rigger stats --canary`
+    // `rigger stats` reports this clone's own run (spec 215); `rigger stats --all` reports the
+    // historical aggregate over every run in the store (spec 06, unit 1); `rigger stats --canary`
     // reports the judge-the-judges scorecard of the latest canary run (spec 13, unit 5).
     // No other argument is accepted.
     if let [flag] = args {
@@ -49,7 +49,8 @@ pub(crate) fn cmd_stats(args: &[String]) -> Res {
     // only the I/O boundary (which file, which project, and the printing); the read-model edges
     // live in the testable seam below.
     let (loc, selection) = store_to_read_in(&Site::here())?;
-    match stats_lines(&loc.file("events.db"), &loc.identity()?, all, &selection)? {
+    let (db, clone) = (loc.file("events.db"), clone_stamp(&loc));
+    match stats_lines(&db, &loc.identity()?, all, &selection, &clone)? {
         Some(lines) => {
             for line in lines {
                 println!("{line}");
