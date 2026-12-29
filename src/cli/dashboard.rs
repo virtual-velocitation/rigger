@@ -1084,6 +1084,7 @@ pub(crate) fn cmd_mcp(args: &[String]) -> Res {
         let tree = site.tree()?;
         let lookup = rigger::lookup::TreeLookup::new(tree.clone(), tree_source(&site, &tree)?);
         let mut server = mcpserver::Server::new(store, conductor::STREAM)
+            .with_gone(clone_is_gone)
             .with_graph(&graph)
             .with_context(&context)
             .with_lookup(&lookup);

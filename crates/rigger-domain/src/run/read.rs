@@ -10,7 +10,8 @@
 //! its agents' the run they were started for, a person's the newest their clone started, and for a
 //! store that names nobody the newest on the record. A clone that has started none on a record others
 //! did reads no run. No read hands back another run's start, nor any of its records but the
-//! knowledge the read carries over ([`own_and_carried`]).
+//! knowledge the read carries over ([`own_and_carried`]), but the one that answers which runs are live
+//! ([`read_live_starts`]).
 
 use std::time::SystemTime;
 
@@ -25,7 +26,7 @@ use crate::progress::{self, closed_after_release};
 use crate::questions::concerns_a_question;
 use crate::retention::PERCEPTION_TYPES;
 
-use super::live::{live_runs, own_and_carried, own_run, started_run};
+use super::live::{live_runs, own_and_carried, own_run, standing_starts, started_run};
 use super::stamp::Stamp;
 use super::{TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED};
 
@@ -205,6 +206,23 @@ pub fn read_live_run_of(
     let live = live_runs(&since, |_, _| false);
     let own = own_run(&since, clone).filter(|own| live.contains(own));
     Ok(own.and_then(started_run))
+}
+
+/// THE STARTS OF THE RUNS LIVE ON THE RECORD ([`live_runs`]), whichever clone reads it, but those of a
+/// clone that is `gone`, asked by its path and host. The starts are read alone, then every run from
+/// the first of them no later start ends, perception refused; so no run its clone has followed since
+/// is read whole unless one that stands began before it.
+pub fn read_live_starts(
+    store: &dyn EventStore,
+    stream: &str,
+    gone: impl Fn(&str, &str) -> bool,
+) -> Result<Vec<Event>, Error> {
+    let starts = store.read_stream_typed(stream, 0, TypeSelection::Only(&[TYPE_RUN_STARTED]))?;
+    let Some(first) = standing_starts(&starts, &gone).first().map(|e| e.revision) else {
+        return Ok(Vec::new());
+    };
+    let runs = store.read_stream_typed(stream, first, TypeSelection::Except(&PERCEPTION_TYPES))?;
+    Ok(live_runs(&runs, gone).into_iter().cloned().collect())
 }
 
 /// THE RECORDS OF A CLONE'S OWN RUN, READ ONCE: [`read_current_run`]'s records for the clone `clone`

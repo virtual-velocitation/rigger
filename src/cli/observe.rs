@@ -664,7 +664,11 @@ pub(crate) fn cmd_peers(args: &[String]) -> Res {
     // The side-car reads the run from its boundary and the carried-over decisions, lessons and
     // findings by type (spec 101) - every record committed before this call but an obligation, a
     // question about a spec, an answer to one and a claim on one, never the whole log.
-    let peers = over_the_run_store(|_, _, store| Ok(Sidecar::read(store, conductor::STREAM)?))?;
+    // The runs other clones have live are read only where one may have recorded a peer.
+    let peers = over_the_run_store(|_, _, store| {
+        let live = || runscope::read::read_live_starts(store, conductor::STREAM, clone_is_gone);
+        Ok(Sidecar::read(store, conductor::STREAM)?.beside(live)?)
+    })?;
 
     let result = mcpserver::peers_json(&peers, &files, None);
     for line in result["records"].as_array().into_iter().flatten() {

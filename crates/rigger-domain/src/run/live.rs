@@ -150,7 +150,7 @@ pub fn ended_rows(events: &[Event], gone: impl Fn(&str, &str) -> bool) -> Option
 
 /// The starts no later start ends ([`last_starts`]) but those whose clone is `gone`, asked by its
 /// path and host; one that names no clone is never asked about.
-fn standing_starts(events: &[Event], gone: impl Fn(&str, &str) -> bool) -> Vec<&Event> {
+pub(super) fn standing_starts(events: &[Event], gone: impl Fn(&str, &str) -> bool) -> Vec<&Event> {
     let mut starts = last_starts(events);
     starts.retain(|start| !clone_of(start).is_some_and(|(path, host)| gone(path, host)));
     starts

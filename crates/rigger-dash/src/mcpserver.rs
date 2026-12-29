@@ -21,7 +21,7 @@ use crate::sidecar::{Label, Peer, PeerDecision, PeerFinding, PeerLesson, RankedP
 use rigger_domain::code_view::{Tests, ViewFilter};
 use rigger_domain::lookup::Lookup;
 use rigger_domain::questions;
-use rigger_domain::run::stamp::STAMPS;
+use rigger_domain::run::{read::read_live_starts, stamp::STAMPS};
 
 /// A tool's failure, carrying the JSON-RPC error code to report it with. Most
 /// failures are internal (`-32603`); a bad argument (e.g. an unknown spawn id)
@@ -115,6 +115,8 @@ pub struct Server<'a> {
     spawn: Option<String>,
     /// The run the bound spawn's session was handed, `None` when it was handed none.
     run: Option<String>,
+    /// Whether the clone at a path on a host is gone, wired via [`with_gone`](Server::with_gone).
+    gone: fn(&str, &str) -> bool,
 }
 
 /// The tool surface a [`Server`] instance answers - computed once by
@@ -147,7 +149,15 @@ impl<'a> Server<'a> {
             scratch_root: String::new(),
             spawn: None,
             run: None,
+            gone: |_, _| false,
         }
+    }
+
+    /// Wire how `rigger_peers` tells that the clone of a run on the record, named by its path and its
+    /// host, is gone, so that the run is not live (spec 215). With none wired, no clone is.
+    pub fn with_gone(mut self, gone: fn(&str, &str) -> bool) -> Self {
+        self.gone = gone;
+        self
     }
 
     /// Name the run the bound spawn was launched for, as its session was handed it (spec 215): the
@@ -527,7 +537,9 @@ impl<'a> Server<'a> {
                     .collect()
             })
             .unwrap_or_default();
+        let live = || read_live_starts(self.store, &self.stream, self.gone);
         let peers = Sidecar::read(self.store, &self.stream)
+            .and_then(|read| read.beside(live))
             .map_err(|e| ToolError::new(INTERNAL_ERROR, e.to_string()))?;
         Ok(peers_json(&peers, &files, self.spawn.as_deref()))
     }
@@ -960,8 +972,8 @@ pub const PEER_SUMMARY_BYTES: usize = 480;
 /// The shared core of `rigger_peers` (the MCP tool) and `rigger peers` (the CLI): the peers'
 /// decisions, lessons AND review findings scoped to `files` (empty = all), ranked for the spawn
 /// `caller` ([`Sidecar::ranked`]: ceremony last, the caller's own unit first, then LIVE records
-/// before HISTORICAL ones, then this run's records and every lesson, then those naming more of
-/// `files`, then the newest), EXACTLY as the MCP tool returns them - `{"records": [...]}`, one
+/// before HISTORICAL ones, then this run's records, those of the runs live beside it and every lesson,
+/// then those naming more of `files`, then the newest), EXACTLY as the MCP tool returns them - `{"records": [...]}`, one
 /// [`peer_line`] each, best first. Both paths call this so the CLI and the MCP surface stay
 /// identical. The records kept are the best-ranked prefix under ONE budget for the whole reply,
 /// [`PEERS_REPLY_BUDGET_BYTES`], taken through the one
@@ -2382,14 +2394,14 @@ mod tests {
         let rows = [
             (
                 prompt_surface::SPAWN_BOUND_RIGGER_PEERS,
-                "your own unit's records, then LIVE before HISTORICAL, then this run's records and \
-                 every lesson, then those naming more of `files`, then the newest, with reviewer \
+                "your own unit's records, then LIVE before HISTORICAL, then this run's records, those \
+                 of the runs live beside it and every lesson, then those naming more of `files`, then the newest, with reviewer \
                  verdicts last",
             ),
             (
                 prompt_surface::LOOKUP_RIGGER_PEERS,
-                "LIVE before HISTORICAL, then this run's records and every lesson, then those \
-                 naming more of `files`, then the newest, with reviewer verdicts last",
+                "LIVE before HISTORICAL, then this run's records, those of the runs live beside it \
+                 and every lesson, then those naming more of `files`, then the newest, with reviewer verdicts last",
             ),
         ];
         for (contract, rank) in rows {

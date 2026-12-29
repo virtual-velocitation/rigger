@@ -12,7 +12,11 @@ use serde::Deserialize;
 use crate::contextgraph;
 use crate::contextgraph::query::referenced_id;
 use crate::eventstore::{self, Event, EventStore, Position};
-use crate::run;
+use crate::run::{
+    self,
+    stamp::{clone_of, is_from},
+    META_RUN_ID,
+};
 use crate::spawn::{review_step_of, spawn_role, unit_of, META_SPAWN};
 use rigger_domain::{obligations, questions, telling};
 
@@ -100,12 +104,12 @@ pub trait Peer: DeserializeOwned {
     /// Whether a record of this kind supersedes the id its string `supersedes` names, the
     /// evidence of [`Label`]'s first rule; false for a kind whose `supersedes` names nothing.
     const SUPERSEDES: bool = false;
-    /// Whether a record of this kind recorded before the read's `RunStarted` reads HISTORICAL,
-    /// [`Label`]'s third rule; false for a kind that takes no label by its run.
+    /// Whether a record of this kind recorded before the read's `RunStarted`, but by another run still
+    /// live, reads HISTORICAL, [`Label`]'s third rule; false for a kind that takes no label by its run.
     const LABELLED_BY_RUN: bool = false;
-    /// Whether a record of this kind recorded before the read's `RunStarted` ranks below this
-    /// run's records ([`Rank`]'s `earlier_run`); true unless the kind ranks as this run's record
-    /// does whichever run recorded it.
+    /// Whether a record of this kind recorded before the read's `RunStarted`, but by another run still
+    /// live, ranks below this run's records ([`Rank`]'s `earlier_run`); true unless the kind ranks as
+    /// this run's record does whichever run recorded it.
     const RANKED_BY_RUN: bool = true;
 
     /// The record of this kind `e` holds: its body decoded ([`Event::decode`]) when it is of
@@ -194,9 +198,9 @@ fn about_and_file<'a>(about: &'a [String], file: &'a Option<String>) -> Vec<&'a 
 /// `supersedes`, `<id>` being the earliest such decision's, whichever run recorded the record.
 /// Failing that, it is `restated later` when a decision, lesson or finding recorded after the
 /// record, obligation or not, carries its id in its own `id` field. Failing both, it is `recorded
-/// before this run` when the record is a finding recorded before the read's `RunStarted`; a
-/// decision or a lesson takes no label by its run, and a read holding no `RunStarted` labels
-/// nothing by this rule. An empty id is never evidence.
+/// before this run` when the record is a finding recorded before the read's `RunStarted` by no run
+/// that is live beside this one (spec 215, [`Sidecar::beside`]); a decision or a lesson takes no label
+/// by its run, and a read holding no `RunStarted` labels nothing by this rule. An empty id is never evidence.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Label {
     Live,
@@ -206,14 +210,15 @@ pub enum Label {
 /// The evidence one read holds against its records, gathered over the whole read before
 /// obligations, questions, answers and claims leave it ([`Sidecar::read`]): for each id, every
 /// DecisionMade whose `supersedes` names it ([`Peer::SUPERSEDES`]), as that decision's [`Event::position`] and own id; for each
-/// id, the position of the latest record carrying it in its own `id` field; and the position of
-/// the read's `RunStarted`, the latest one ([`run::current_run_start`]), `None` when the read
-/// holds none.
+/// id, the position of the latest record carrying it in its own `id` field; the read's `RunStarted`,
+/// the latest one ([`run::current_run_start`]), `None` when the read holds none; and the ids of the
+/// runs live on the record, none until a caller names them ([`Sidecar::beside`]).
 #[derive(Default)]
 struct Evidence {
     superseders: HashMap<String, Vec<(Position, String)>>,
     carriers: HashMap<String, Position>,
-    run_started: Option<Position>,
+    run_started: Option<Event>,
+    live_runs: HashSet<String>,
 }
 
 impl Evidence {
@@ -221,7 +226,7 @@ impl Evidence {
     /// [`KINDS`] ([`Self::gather_kind`]).
     fn gather(read: &[Event]) -> Self {
         let mut evidence = Evidence {
-            run_started: run::current_run_start(read).map(|e| e.position),
+            run_started: run::current_run_start(read).cloned(),
             ..Evidence::default()
         };
         for e in read {
@@ -267,8 +272,8 @@ impl Evidence {
     /// rules in their order: HISTORICAL when a decision recorded after it supersedes its id,
     /// naming the earliest, so a decision naming its own id supersedes only its earlier records;
     /// else HISTORICAL when a record recorded after it carries its id; else HISTORICAL when its
-    /// kind is labelled by its run ([`Peer::LABELLED_BY_RUN`], a finding) and its position is
-    /// before the read's `RunStarted`; LIVE otherwise.
+    /// kind is labelled by its run ([`Peer::LABELLED_BY_RUN`], a finding) and it is an earlier run's
+    /// ([`Self::of_an_earlier_run`]); LIVE otherwise.
     fn label<T: Peer>(&self, id: &str, record: &Event) -> Label {
         let superseder = self
             .superseders
@@ -287,7 +292,7 @@ impl Evidence {
         {
             return Label::Historical("restated later".to_string());
         }
-        if T::LABELLED_BY_RUN && self.before_this_run(record) {
+        if T::LABELLED_BY_RUN && self.of_an_earlier_run(record) {
             return Label::Historical("recorded before this run".to_string());
         }
         Label::Live
@@ -296,7 +301,18 @@ impl Evidence {
     /// Whether `record`'s position is before the read's `RunStarted`; false when the read holds
     /// none.
     fn before_this_run(&self, record: &Event) -> bool {
-        self.run_started.is_some_and(|at| record.position < at)
+        (self.run_started.as_ref()).is_some_and(|start| record.position < start.position)
+    }
+
+    /// Whether `record` is from before the read's `RunStarted` and of no run live beside its run.
+    fn of_an_earlier_run(&self, record: &Event) -> bool {
+        let live = |run| self.live_runs.contains(run);
+        self.before_this_run(record) && !record.meta.get(META_RUN_ID).is_some_and(live)
+    }
+
+    /// The clone the read's `RunStarted` names, by its path and its host.
+    fn own_clone(&self) -> Option<(&str, &str)> {
+        self.run_started.as_ref().and_then(clone_of)
     }
 }
 
@@ -409,12 +425,13 @@ struct Rank {
     /// Ceremony ranks below every ruling, finding and lesson ([`is_ceremony`], or a finding
     /// marked as a sign-off).
     ceremony: bool,
-    /// The calling unit's own records rank first.
+    /// The calling unit's own records rank first, those of another clone's unit of the same name not
+    /// among them.
     other_unit: bool,
     /// A HISTORICAL record ([`Label::Historical`]) ranks below every LIVE one.
     historical: bool,
-    /// A decision or finding recorded before the read's `RunStarted` ranks below this run's
-    /// records; a lesson ranks as this run's record does, whichever run recorded it, and a read
+    /// A decision or finding recorded before the read's `RunStarted` ranks below this run's records,
+    /// unless a run live beside it recorded it ([`Sidecar::beside`]); a lesson ranks as this run's record does, whichever run recorded it, and a read
     /// holding no `RunStarted` ranks no record here.
     earlier_run: bool,
     /// A record naming more of the passed files ranks higher.
@@ -440,13 +457,34 @@ impl Sidecar {
     /// answer and claim ([`is_listed`]). One pass first gathers the evidence each record's [`Label`] reads
     /// over the whole read, those included, so an obligation's `supersedes` and its id are
     /// evidence: the superseding decisions' positions, the latest position of each id's carrier,
-    /// and the position of the read's latest `RunStarted`; every before and after it compares is an
+    /// and the read's latest `RunStarted`; every before and after it compares is an
     /// [`Event::position`], never an index into the read, which leaving records out makes shorter.
     pub fn read(store: &dyn EventStore, stream: &str) -> Result<Self, eventstore::Error> {
         let mut seen = run::read::read_run(store, stream)?;
         let evidence = Evidence::gather(&seen);
         seen.retain(is_listed);
         Ok(Sidecar { seen, evidence })
+    }
+
+    /// This read, told which runs are live on the record (spec 215): a finding or a decision one of
+    /// them recorded before this run began is a peer's as this run's are, not an earlier run's.
+    /// `live_runs` answers their starts ([`run::read::read_live_starts`]), and is asked only where a
+    /// record of another clone stands before this run's start, so a record of one clone costs nothing.
+    pub fn beside<E>(
+        mut self,
+        live_runs: impl FnOnce() -> Result<Vec<Event>, E>,
+    ) -> Result<Self, E> {
+        let evidence = &self.evidence;
+        let is_anothers = |e: &Event| {
+            let clone = clone_of(e);
+            clone.is_some() && clone != evidence.own_clone() && evidence.before_this_run(e)
+        };
+        if self.seen.iter().any(is_anothers) {
+            let starts = live_runs()?;
+            let runs = starts.iter().filter_map(|e| e.meta.get(META_RUN_ID));
+            self.evidence.live_runs = runs.cloned().collect();
+        }
+        Ok(self)
     }
 
     /// Every peer record of kind `T` this read holds ([`Peer::collect`] over the whole read):
@@ -539,9 +577,9 @@ impl Sidecar {
     /// Every decision, lesson and finding scoped to `files` as [`Self::peers_for`] scopes them,
     /// ranked best first for the spawn `caller` (`None` when the caller is no spawn): ceremony
     /// last ([`is_ceremony`], and every finding marked as a sign-off), then the caller's own unit's
-    /// records first, then LIVE records before HISTORICAL ones ([`Label`]), then this run's records
-    /// and every lesson before a decision or finding recorded before the read's `RunStarted`,
-    /// then those naming more of `files`, then the newest. A reader that keeps a prefix of this
+    /// records first, then LIVE records before HISTORICAL ones ([`Label`]), then this run's records,
+    /// those of the runs live beside it ([`Self::beside`]) and every lesson before a decision or finding
+    /// of an earlier run, then those naming more of `files`, then the newest. A reader that keeps a prefix of this
     /// list keeps the most relevant records.
     pub fn ranked(&self, files: &[String], caller: Option<&str>) -> Vec<RankedPeer> {
         let scope: HashSet<&str> = files.iter().map(|f| referenced_id(f)).collect();
@@ -569,13 +607,15 @@ impl Sidecar {
                 continue;
             }
             let label = self.evidence.label::<T>((T::ID)(&record), e);
+            let own_clone = self.evidence.own_clone();
             let own = context.unit.is_some()
-                && e.meta.get(META_SPAWN).and_then(|s| unit_of(s)) == context.unit;
+                && e.meta.get(META_SPAWN).and_then(|s| unit_of(s)) == context.unit
+                && own_clone.is_none_or(|clone| is_from(e, clone));
             let rank = Rank {
                 ceremony: is_ceremony(e) || (T::SIGN_OFF)(&record),
                 other_unit: !own,
                 historical: matches!(label, Label::Historical(_)),
-                earlier_run: T::RANKED_BY_RUN && self.evidence.before_this_run(e),
+                earlier_run: T::RANKED_BY_RUN && self.evidence.of_an_earlier_run(e),
                 files_named: Reverse(named),
                 at: Reverse(at),
             };

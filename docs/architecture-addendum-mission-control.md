@@ -258,15 +258,18 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
    GET /                                --->  the console page (shell + JS + font links)
    GET /console/core.wasm, /console/fonts/* -> embedded assets from the binary
    GET /api/console/snapshot?instance=  --->  { run_id, spec, base, console events of the
-                                               current run, progress lines, per-spawn usage
+                                               newest run of the clone the dash was started
+                                               from, the questions, answers and claims of other
+                                               runs, progress lines, per-spawn usage
                                                totals and turn counts, liveness ages,
                                                definition (stages, gates, liveness bound),
                                                head position, action token }
    GET /api/console/stream?since=N&follow=<spawn>
                                         --->  text/event-stream, from a 200 ms re-read of
                                                the run's inputs: `event` per new console
-                                               event, `progress` per new progress line,
-                                               `turn` per new
+                                               event of the run and per new question, answer
+                                               or claim of another run, `progress` per new
+                                               progress line, `turn` per new
                                                transcript turn of the followed spawn plus a
                                                `usage` frame per spawn as its totals grow,
                                                `liveness` every 5 s, `attention` when an
