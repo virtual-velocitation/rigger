@@ -410,6 +410,7 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
                         graph_provider,
                         calls_provider,
                         instances_provider,
+                        || Err("the runs are not read".to_string()),
                         max_retries,
                         run_branch_at,
                         &release_base,

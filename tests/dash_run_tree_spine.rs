@@ -219,6 +219,7 @@ fn run_tree_spine_crosses_the_http_state_boundary() {
             graph_provider,
             calls_provider,
             instances_provider,
+            common::served::runs_unread,
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",

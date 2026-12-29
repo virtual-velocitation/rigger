@@ -13,26 +13,18 @@
 
 mod common;
 
-use std::ops::ControlFlow;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use common::git::{git_ok, git_out};
-use common::served::{header_value, http_attempt, http_probe};
+use common::served::{header_value, http_attempt, http_probe, started_dash, EPHEMERAL_DASH};
 
 /// The variable that runs the measurement.
 const MEASURE_ENV: &str = "RIGGER_READ_BUDGETS";
 
 /// The timed runs of each read, after its one warm-up.
 const SAMPLES: usize = 5;
-
-/// `rigger dash` on an ephemeral loopback port, printing the address it bound and ending once its
-/// stdin closes.
-const DASH: [&str; 4] = ["dash", "--port-from", "0", "--exit-on-stdin-close"];
-
-/// How long a started dash has to report the address it serves at.
-const DASH_READY: Duration = Duration::from_secs(30);
 
 /// The budget of `rigger graph --around` and `--show`.
 const AROUND_AND_SHOW: Duration = Duration::from_millis(50);
@@ -330,27 +322,12 @@ impl Scratch {
         );
     }
 
-    /// Start `dash`, a `rigger dash` with [`DASH`]'s arguments, owned by this scratch from its
+    /// Start `dash`, a `rigger dash` with [`EPHEMERAL_DASH`]'s arguments, owned by this scratch from its
     /// spawn, and return the `host:port` it reports serving at.
-    fn start_dash(&mut self, mut dash: Command) -> String {
-        let child = dash
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn rigger dash");
-        let dash = self.dash.insert(rigger::dash::ReapedChild::new(child));
-        let mut served = None;
-        dash.read_lines_until(Instant::now() + DASH_READY, |line| {
-            match line.strip_prefix("http://") {
-                Some(at) => {
-                    served = Some(at.trim_end_matches('/').to_string());
-                    ControlFlow::Break(())
-                }
-                None => ControlFlow::Continue(()),
-            }
-        });
-        served.expect("the dash never reported the address it serves at")
+    fn start_dash(&mut self, dash: Command) -> String {
+        let (dash, served) = started_dash(dash);
+        self.dash = Some(dash);
+        served
     }
 
     /// One timed run of `rigger <args>` in the clone, from its spawn to its exit. The run must
@@ -445,7 +422,7 @@ fn the_read_budgets_hold_on_the_release_binary() {
     scratch.build_release();
     scratch.build_graph();
     let label = format!("describes {head}");
-    let dash = scratch.rigger(&DASH);
+    let dash = scratch.rigger(&EPHEMERAL_DASH);
     let served = scratch.start_dash(dash);
 
     let mut figures = vec![format!(
@@ -570,7 +547,7 @@ fn the_scratch_stops_its_dash_and_removes_its_directory_on_every_way_out() {
         let left = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut scratch = Scratch::new();
             let mut dash = common::rigger_courier();
-            dash.args(DASH).current_dir(project.path());
+            dash.args(EPHEMERAL_DASH).current_dir(project.path());
             let served = scratch.start_dash(dash);
             let pid = scratch.dash.as_ref().map(rigger::dash::ReapedChild::id);
             assert!(

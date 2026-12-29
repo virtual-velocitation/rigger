@@ -1,0 +1,419 @@
+//! THE RUNS LIST (spec 212): what every run of a project set out to do, when it started and how
+//! many of its pieces landed, latest first, folded from the few types of the run stream that say
+//! so ([`RUN_LIST_TYPES`]). It is a fold over the log's read joined with the episode archive's,
+//! whose state ([`Archive`]) decides what a run with no plan in that read is said to lack.
+
+use std::time::SystemTime;
+
+use serde::Serialize;
+
+use crate::agent::TYPE_UNIT_PROPOSED;
+use crate::eventstore::{Error, Event, EventStore, TypeSelection};
+use crate::ledger::{TYPE_DAG_RECORDED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_STARTED};
+
+use super::TYPE_RUN_STARTED;
+
+/// The run-stream types the list folds, and so the only ones a new event of can change a row: the
+/// starts, what started, landed and was taken back, and the two records of a plan. The two plan
+/// types are episodic, so `rigger reset --runs` moves an earlier run's to the episode archive.
+pub const RUN_LIST_TYPES: [&str; 6] = [
+    TYPE_RUN_STARTED,
+    TYPE_UNIT_STARTED,
+    TYPE_UNIT_INTEGRATED,
+    TYPE_UNIT_FAILED,
+    TYPE_DAG_RECORDED,
+    TYPE_UNIT_PROPOSED,
+];
+
+/// Every run's [`RUN_LIST_TYPES`] events on `stream`, and nothing else.
+pub fn read_runs(store: &dyn EventStore, stream: &str) -> Result<Vec<Event>, Error> {
+    let _ = (store, stream, TypeSelection::Only(&RUN_LIST_TYPES));
+    Ok(Vec::new())
+}
+
+/// What stands of the episode archive a read of the runs joined to the log's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub enum Archive {
+    /// The read holds all there is of the record: the archive was read, or the log is one whose
+    /// episodes are never moved.
+    Read,
+    /// No archive file stands beside the log.
+    Absent,
+    /// The archive is there and could not be read.
+    Unreadable { reason: String },
+}
+
+/// What a run set out to do.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum SetOut {
+    /// The spec it started from.
+    Spec { spec: String },
+    /// The criteria it started with, where its start names no spec.
+    Criteria { criteria: Vec<String> },
+    /// Its start names neither.
+    NotRecorded,
+    /// Its start does not decode.
+    Unreadable,
+}
+
+/// How many of a run's pieces landed, and of how many it planned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum Count {
+    /// Its plan is on record ([`crate::ledger::RunState::unit_tally`]).
+    Counted { landed: usize, planned: usize },
+    /// No plan of it is on record.
+    PlanNotRecorded { landed: usize },
+    /// The read holds no plan of it, and an archive that may hold one could not be read.
+    PlanUnreadable { landed: usize },
+    /// One of its records does not decode.
+    Unreadable,
+}
+
+/// One run of the list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunRow {
+    pub set_out: SetOut,
+    /// When it started: the valid time of its first start.
+    pub started: SystemTime,
+    pub count: Count,
+}
+
+/// The runs `events` holds, latest first, `archive` being what stands of the archive that read was
+/// joined with.
+pub fn runs_of(events: &[Event], archive: &Archive) -> Vec<RunRow> {
+    let _ = (events, archive);
+    Vec::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ledger::DagRecorded;
+    use crate::spawn::META_SPAWN;
+    use crate::test_support::{
+        at, ev, ev_at, positions_of, CountedRead, HandBuiltLog, ReadCountingStore,
+    };
+    use serde_json::json;
+
+    const STREAM: &str = "run";
+    /// The criteria a run of these tests starts with.
+    const CRITERIA: [&str; 2] = ["the first thing", "the second thing"];
+
+    /// `events` placed at positions 1, 2, ... and dated at their position, in seconds.
+    fn placed(events: Vec<Event>) -> Vec<Event> {
+        let place = |(i, mut e): (usize, Event)| {
+            e.position = i as u64 + 1;
+            e.valid_from = at(e.position);
+            e
+        };
+        events.into_iter().enumerate().map(place).collect()
+    }
+
+    /// A start of `run` from `spec` and [`CRITERIA`].
+    fn started(run: &str, spec: &str) -> Event {
+        ev_at(
+            0,
+            TYPE_RUN_STARTED,
+            json!({"run": run, "spec": spec, "criteria": CRITERIA}),
+        )
+    }
+
+    /// A record of `type_` naming the unit `id`.
+    fn of(type_: &str, id: &str) -> Event {
+        ev_at(0, type_, json!({ "id": id }))
+    }
+
+    /// The units `ids` started and landed.
+    fn landed(ids: &[&str]) -> Vec<Event> {
+        let both = |id: &&str| [of(TYPE_UNIT_STARTED, id), of(TYPE_UNIT_INTEGRATED, id)];
+        ids.iter().flat_map(both).collect()
+    }
+
+    /// A recorded plan of `units`.
+    fn dag(units: &[&str]) -> Event {
+        let units: Vec<String> = units.iter().map(|u| u.to_string()).collect();
+        ev_at(
+            0,
+            TYPE_DAG_RECORDED,
+            json!(DagRecorded::of(&units, Vec::new())),
+        )
+    }
+
+    /// A proposal of `id` serving `criterion` by its text, made by `spawn` (unstamped when empty).
+    fn proposed(id: &str, criterion: &str, spawn: &str) -> Event {
+        ev_at(
+            0,
+            TYPE_UNIT_PROPOSED,
+            json!({"id": id, "criterion": criterion}),
+        )
+        .with_meta(META_SPAWN, spawn)
+    }
+
+    const FIRST: &str = "plan/implementer#0";
+    const REPLAN: &str = "plan/replan#1";
+
+    /// THE COUNT OF ONE RUN: landed of the latest recorded plan and every unit started, the
+    /// proposals of the last planning pass standing in where no plan was recorded.
+    #[test]
+    fn a_runs_count_is_what_landed_of_its_latest_plan() {
+        let [one, two] = CRITERIA;
+        let counted = |landed, planned| Count::Counted { landed, planned };
+        let not_recorded = |landed| Count::PlanNotRecorded { landed };
+        // (the case, the run's records past its start, its count)
+        let cases: Vec<(&str, Vec<Event>, Count)> = vec![
+            (
+                "a recorded plan with nothing started",
+                vec![dag(&["a", "b"])],
+                counted(0, 2),
+            ),
+            (
+                "a recorded plan, one of its units landed",
+                [vec![dag(&["plan", "a", "b"])], landed(&["a"])].concat(),
+                counted(1, 3),
+            ),
+            (
+                "a unit started outside the recorded plan",
+                [vec![dag(&["a"])], landed(&["a", "extra"])].concat(),
+                counted(2, 2),
+            ),
+            (
+                "a recorded plan replaced by a later one",
+                [
+                    vec![dag(&["a", "b", "c"]), dag(&["a", "d"])],
+                    landed(&["a"]),
+                ]
+                .concat(),
+                counted(1, 2),
+            ),
+            (
+                "a recorded plan beside proposals it left out",
+                vec![
+                    proposed("p", one, FIRST),
+                    proposed("q", two, FIRST),
+                    dag(&["p"]),
+                ],
+                counted(0, 1),
+            ),
+            (
+                "proposals alone, with the units no planner proposes",
+                [
+                    landed(&["plan", "plan-critique"]),
+                    vec![proposed("a", one, FIRST), proposed("b", two, FIRST)],
+                    landed(&["a"]),
+                ]
+                .concat(),
+                counted(3, 4),
+            ),
+            (
+                "a criterion split into two proposals of one pass",
+                vec![proposed("a", one, FIRST), proposed("b", one, FIRST)],
+                counted(0, 2),
+            ),
+            (
+                "proposals re-planned under new ids",
+                vec![
+                    proposed("a", one, FIRST),
+                    proposed("b", two, FIRST),
+                    proposed("a2", one, REPLAN),
+                    proposed("a3", one, REPLAN),
+                ],
+                counted(0, 3),
+            ),
+            (
+                "proposals re-planned under one kept id and one new",
+                vec![
+                    proposed("a", one, FIRST),
+                    proposed("b", one, FIRST),
+                    proposed("c", one, REPLAN),
+                    proposed("a", one, REPLAN),
+                ],
+                counted(0, 2),
+            ),
+            (
+                "a re-planned unit that had landed still counts",
+                [
+                    vec![proposed("a", one, FIRST)],
+                    landed(&["a"]),
+                    vec![proposed("a2", one, REPLAN)],
+                ]
+                .concat(),
+                counted(1, 2),
+            ),
+            (
+                "an unstamped proposal logged after a stamped one replaces nothing",
+                vec![
+                    proposed("a", one, FIRST),
+                    proposed("b", one, ""),
+                    proposed("c", two, ""),
+                    proposed("d", two, ""),
+                ],
+                counted(0, 3),
+            ),
+            (
+                "proposals serving no criterion of the run are replaced by none",
+                vec![
+                    proposed("a", "something else", FIRST),
+                    proposed("b", "something else", REPLAN),
+                ],
+                counted(0, 2),
+            ),
+            (
+                "a proposal with no criterion was refused, and one that does not decode never read",
+                vec![
+                    proposed("a", " ", FIRST),
+                    ev(TYPE_UNIT_PROPOSED, "{"),
+                    proposed("b", one, FIRST),
+                ],
+                counted(0, 1),
+            ),
+            (
+                "neither a plan nor a proposal",
+                landed(&["a", "b"]),
+                not_recorded(2),
+            ),
+            ("nothing past the start", vec![], not_recorded(0)),
+            (
+                "a landing taken back",
+                [
+                    vec![dag(&["a", "b"])],
+                    landed(&["a", "b"]),
+                    vec![of(TYPE_UNIT_FAILED, "a")],
+                ]
+                .concat(),
+                counted(1, 2),
+            ),
+            (
+                "a record that does not decode",
+                [landed(&["a"]), vec![ev(TYPE_DAG_RECORDED, "{")]].concat(),
+                Count::Unreadable,
+            ),
+        ];
+        for (case, records, count) in cases {
+            let events = placed([vec![started("r", "specs/a.md")], records].concat());
+            let row = RunRow {
+                set_out: SetOut::Spec {
+                    spec: "specs/a.md".to_string(),
+                },
+                started: at(1),
+                count,
+            };
+            assert_eq!(runs_of(&events, &Archive::Read), [row], "{case}");
+        }
+    }
+
+    /// WITH NO PLAN IN THE READ, the archive's state decides what is said of it: not recorded,
+    /// unless an archive that could not be read may hold it. A plan in the read is counted
+    /// whatever became of the archive.
+    #[test]
+    fn a_run_with_no_plan_in_the_read_lacks_what_the_archives_state_says() {
+        let unreadable = Archive::Unreadable {
+            reason: "why".to_string(),
+        };
+        let cases = [
+            (Archive::Read, Count::PlanNotRecorded { landed: 1 }),
+            (Archive::Absent, Count::PlanNotRecorded { landed: 1 }),
+            (unreadable, Count::PlanUnreadable { landed: 1 }),
+        ];
+        for (archive, without) in cases {
+            let events = placed(
+                [
+                    vec![started("r1", "")],
+                    landed(&["a"]),
+                    vec![started("r2", ""), dag(&["a", "b"])],
+                ]
+                .concat(),
+            );
+            let counts: Vec<Count> = runs_of(&events, &archive).iter().map(|r| r.count).collect();
+            assert_eq!(
+                counts,
+                [
+                    Count::Counted {
+                        landed: 0,
+                        planned: 2
+                    },
+                    without
+                ],
+                "{archive:?}"
+            );
+        }
+    }
+
+    /// ONE ROW PER RUN, LATEST FIRST, each folded from its own records alone: a start no reader
+    /// decodes costs its own row what it set out to do, and a run id started twice is one row at
+    /// its first start.
+    #[test]
+    fn the_runs_are_listed_latest_first_each_by_what_its_start_says() {
+        let events = placed(
+            [
+                landed(&["before any run"]),                            // 1, 2
+                vec![ev_at(0, TYPE_RUN_STARTED, json!({"run": "r1"}))], // 3
+                landed(&["a"]),                                         // 4, 5
+                vec![started("r2", "")],                                // 6
+                vec![ev(TYPE_RUN_STARTED, "{")],                        // 7
+                landed(&["b", "c"]),                                    // 8 to 11
+                vec![ev(TYPE_RUN_STARTED, "{")],                        // 12
+                vec![started("r3", "specs/<b>c</b>.md"), dag(&["d"])],  // 13, 14
+                vec![started("r2", "")],                                // 15
+                landed(&["e"]),                                         // 16, 17
+            ]
+            .concat(),
+        );
+        let row = |set_out, start, count| RunRow {
+            set_out,
+            started: at(start),
+            count,
+        };
+        let not_recorded = |landed| Count::PlanNotRecorded { landed };
+        assert_eq!(
+            runs_of(&events, &Archive::Read),
+            [
+                row(
+                    SetOut::Spec {
+                        spec: "specs/<b>c</b>.md".to_string()
+                    },
+                    13,
+                    Count::Counted {
+                        landed: 0,
+                        planned: 1
+                    },
+                ),
+                row(SetOut::Unreadable, 12, not_recorded(0)),
+                row(SetOut::Unreadable, 7, not_recorded(2)),
+                row(
+                    SetOut::Criteria {
+                        criteria: CRITERIA.map(String::from).to_vec()
+                    },
+                    6,
+                    not_recorded(1),
+                ),
+                row(SetOut::NotRecorded, 3, not_recorded(1)),
+            ]
+        );
+        assert_eq!(runs_of(&[], &Archive::Read), []);
+    }
+
+    /// THE READ takes the list's types and no other, in one read of the whole stream.
+    #[test]
+    fn the_runs_are_read_by_the_types_the_list_folds_alone() {
+        let mut events: Vec<Event> = RUN_LIST_TYPES.map(|t| ev(t, "{}")).to_vec();
+        events.insert(3, ev("SpawnRequested", "{}"));
+        events.push(ev("UnitStatus", "{}"));
+        let log = HandBuiltLog::new(STREAM, events);
+        let store = ReadCountingStore::new(&log);
+        let read = read_runs(&store, STREAM).unwrap();
+        assert_eq!(positions_of(&read), [1, 2, 3, 5, 6, 7]);
+        assert_eq!(
+            store.reads(),
+            [CountedRead::Typed {
+                stream: STREAM.to_string(),
+                from: 0,
+                only: true,
+                types: RUN_LIST_TYPES.map(String::from).to_vec(),
+                materialized: 6,
+            }]
+        );
+    }
+}

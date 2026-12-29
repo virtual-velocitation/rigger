@@ -69,6 +69,7 @@ use crate::{blocker, ledger, metrics, run, spawn};
 use rigger_domain::code_view::Tests;
 use rigger_domain::composed::Label;
 use rigger_domain::questions;
+use rigger_domain::run::list::{runs_of, Archive, Count, SetOut};
 /// The handle a child's process tree is ended through, re-exported from `rigger-process` under its
 /// historical path.
 pub use rigger_process::child_tree::ReapedChild;
@@ -1359,6 +1360,39 @@ pub struct ConsoleSnapshotView {
     /// poll happens to observe, or a line recorded between this snapshot and that poll is
     /// silently lost).
     pub progress_head: Position,
+}
+
+/// The `/api/console/runs` body (spec 212): the project's runs, latest first, and what stands of
+/// the episode archive their plans were read from.
+#[derive(Debug, Serialize)]
+pub struct RunsView {
+    pub archive: Archive,
+    pub runs: Vec<RunRowView>,
+}
+
+/// One run of [`RunsView`]: a [`RunRow`](rigger_domain::run::list::RunRow) whose start is in Unix seconds, which the page
+/// reads out in its reader's own zone.
+#[derive(Debug, Serialize)]
+pub struct RunRowView {
+    pub set_out: SetOut,
+    pub started: u64,
+    pub count: Count,
+}
+
+impl RunsView {
+    /// The runs `events` holds, `archive` being what stands of the archive that read was joined
+    /// with.
+    pub fn of(events: &[Event], archive: Archive) -> Self {
+        let runs = runs_of(events, &archive).into_iter().map(|row| RunRowView {
+            set_out: row.set_out,
+            started: unix_seconds(row.started),
+            count: row.count,
+        });
+        RunsView {
+            runs: runs.collect(),
+            archive,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3776,7 +3810,7 @@ fn report_error(
 /// own one `provider` call, never a second resolve of the attach, which could answer another root
 /// or none. No route that reads the branch is handed `""` for it.
 #[allow(clippy::too_many_arguments)]
-pub fn serve_on<F, S, M, G, R, H, I, C, B>(
+pub fn serve_on<F, S, M, G, R, H, L, I, C, B>(
     listener: TcpListener,
     provider: F,
     state_graph_provider: S,
@@ -3784,6 +3818,7 @@ pub fn serve_on<F, S, M, G, R, H, I, C, B>(
     graph_provider: G,
     calls_provider: I,
     instances_provider: H,
+    runs_provider: L,
     configured_max_retries: u32,
     run_branch: B,
     base: &str,
@@ -3795,6 +3830,7 @@ where
     G: Fn(Option<&str>, Tests, f64) -> R,
     R: Into<GraphRead>,
     H: Fn() -> Vec<InstanceView>,
+    L: Fn() -> Result<RunsView, String>,
     I: Fn(Option<&str>, &[String], Direction, i64, &str, Tests) -> C,
     C: Into<CallsRead>,
     B: Fn(Option<&str>, &[Event]) -> String,
@@ -3815,6 +3851,7 @@ where
                     &graph_provider,
                     &calls_provider,
                     &instances_provider,
+                    &runs_provider,
                     configured_max_retries,
                     &run_branch,
                     base,
@@ -3866,7 +3903,7 @@ fn is_loopback_host(value: &str) -> bool {
 /// never resolves the attach again for it and is never handed `""`, which the other arms that
 /// hand a branch hand, to routes that read none.
 #[allow(clippy::too_many_arguments)]
-fn handle_conn<F, S, M, G, R, H, I, C, B>(
+fn handle_conn<F, S, M, G, R, H, L, I, C, B>(
     stream: TcpStream,
     provider: &Arc<F>,
     state_graph_provider: &S,
@@ -3874,6 +3911,7 @@ fn handle_conn<F, S, M, G, R, H, I, C, B>(
     graph_provider: &G,
     calls_provider: &I,
     instances_provider: &H,
+    runs_provider: &L,
     configured_max_retries: u32,
     run_branch: B,
     base: &str,
@@ -3885,10 +3923,12 @@ where
     G: Fn(Option<&str>, Tests, f64) -> R,
     R: Into<GraphRead>,
     H: Fn() -> Vec<InstanceView>,
+    L: Fn() -> Result<RunsView, String>,
     I: Fn(Option<&str>, &[String], Direction, i64, &str, Tests) -> C,
     C: Into<CallsRead>,
     B: Fn(Option<&str>, &[Event]) -> String,
 {
+    let _ = runs_provider;
     // Bound how long a slow or broken client can hold the single serving slot.
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     let mut reader = BufReader::new((&stream).take(MAX_REQUEST_HEAD));
@@ -5011,6 +5051,7 @@ mod tests {
                 graph_provider,
                 calls_provider,
                 instances_provider,
+                runs_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -11021,6 +11062,7 @@ mod tests {
                 &graph_provider,
                 &calls_provider,
                 &instances_provider,
+                &runs_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -11058,6 +11100,11 @@ mod tests {
         false
     }
 
+    /// A runs provider no request but the runs list's may consult.
+    fn runs_unread() -> Result<RunsView, String> {
+        panic!("only the runs list reads the runs")
+    }
+
     /// The status a dash whose run read fails answers to the request head `head`, sent whole.
     fn status_answering(head: &[u8]) -> Option<u16> {
         use std::io::{Read, Write};
@@ -11085,6 +11132,7 @@ mod tests {
                 &graph_provider,
                 &calls_provider,
                 &instances_provider,
+                &runs_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -11176,6 +11224,7 @@ mod tests {
                     &graph_provider,
                     &calls_provider,
                     &instances_provider,
+                    &runs_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11316,6 +11365,7 @@ mod tests {
                     &graph_provider,
                     &calls_provider,
                     &Vec::new,
+                    &runs_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11422,6 +11472,7 @@ mod tests {
                     &graph_provider,
                     &calls_provider,
                     &Vec::new,
+                    &runs_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11519,6 +11570,7 @@ mod tests {
                     &graph_provider,
                     &calls_provider,
                     &Vec::new,
+                    &runs_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11610,6 +11662,7 @@ mod tests {
                 &graph_provider,
                 &calls_provider,
                 &instances_provider,
+                &runs_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -11698,6 +11751,7 @@ mod tests {
                     &graph_provider,
                     &calls_provider,
                     &instances_provider,
+                    &runs_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11835,6 +11889,7 @@ mod tests {
                         &graph_provider,
                         &calls_provider,
                         &instances_provider,
+                        &runs_unread,
                         3,
                         |_, _| "rigger-run".to_string(),
                         "origin/main",
@@ -11909,6 +11964,7 @@ mod tests {
             &graph_provider,
             &calls_provider,
             &Vec::new,
+            &runs_unread,
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",
