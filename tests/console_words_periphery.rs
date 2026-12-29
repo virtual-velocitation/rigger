@@ -105,10 +105,11 @@ fn a_built_project() -> tempfile::TempDir {
 }
 
 /// THE PARTS ARE THE COMMAND'S: for words that fit exactly, in another case, by their start, by a
-/// misspelling, by a path, by a file and by a document, for one eight parts share and one ten do, for words that
-/// fit nothing with and without a near name, and for one that only a test fits, the dash answers
-/// each word's parts in the command's order, each with its kind and where it is defined, how many
-/// fit in all, the nearest names, and how many tests fit. A word typed twice is answered once.
+/// misspelling, by a path, by a file and by a document, for one eight parts share and one ten do,
+/// for words that fit nothing with and without a near name, and for one that only a test fits, the
+/// dash answers each word's parts in the command's order, each with its kind and where it is
+/// defined, how many fit in all, the nearest names, and how many tests fit. A word typed twice is
+/// answered once.
 #[test]
 fn the_built_dash_answers_the_parts_the_command_names_under_each_word() {
     let project = a_built_project();
