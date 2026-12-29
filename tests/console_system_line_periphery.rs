@@ -150,6 +150,7 @@ fn the_line_stays_above_an_open_part() {
 fn the_built_dash_answers_the_files_by_language_and_what_its_read_says() {
     use common::cli::{head_of, rebuilt_graph, rigger_file, temp_project};
     use common::fixtures::{commit_tree, write_files};
+    use common::served::http_probe;
 
     let project = temp_project();
     let root = &project.path().canonicalize().unwrap();
@@ -221,8 +222,18 @@ fn the_built_dash_answers_the_files_by_language_and_what_its_read_says() {
     let uncompared = asked();
     assert_eq!(
         uncompared,
-        says(json!(null), json!(null), Some("advance in flight"), 8),
+        says(json!(null), json!(null), Some("advance in flight"), 12),
         "the worktree cannot be compared"
+    );
+    let overview = http_probe(&served, "/api/graph").expect("the dash answers");
+    let stated = format!(
+        "describes {described}; {} cannot be compared; 12 withheld; advance in flight",
+        root.display()
+    );
+    assert_eq!(
+        (overview.lines()).find_map(|line| line.strip_prefix("X-Rigger-Graph-Label: ")),
+        Some(stated.as_str()),
+        "as the groups' own answer states it"
     );
 
     let drive = format!(
@@ -231,7 +242,7 @@ fn the_built_dash_answers_the_files_by_language_and_what_its_read_says() {
         const w = {uncompared}.label.worktree;
         same(line(), UNDESCRIBED + "The number of files cannot be told: the graph withholds its code, since " + w
           + " cannot be compared with the state it describes. It describes {described}; " + w
-          + " cannot be compared with it. It is behind: advance in flight. 8 parts withheld.", "the built dash's answer");
+          + " cannot be compared with it. It is behind: advance in flight. 12 parts withheld.", "the built dash's answer");
         "##
     );
     let claim = "the page reads the built dash's answer";

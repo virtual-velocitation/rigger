@@ -314,6 +314,10 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                each stage with its needs and whether it is the one
                                                that fans out, or why it could not be read, asked for
                                                when the Theater is shown and when a run starts
+   GET /api/console/system              --->  the code files the graph holds in each language,
+                                               test files left out, or why that cannot be told, and
+                                               what that read says of itself, asked for when the
+                                               Knowledge view is shown
    GET /api/console/transcript?spawn=   --->  the spawn's recorded turns (paged by index)
    GET /api/graph?payload=map           --->  the whole graph for the map (entities, kinds,
                                                files, typed edges, communities, concepts,

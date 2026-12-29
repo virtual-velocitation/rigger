@@ -64,10 +64,12 @@ pub use crate::contextgraph::query::{
     CONCEPTS_LENS_UNDERIVED, DEFAULT_GRAPH_DEPTH, GOD_NODE_DEGREE_THRESHOLD, MAX_GRAPH_DEPTH,
     REPROJECT_NO_COMMUNITY, REPROJECT_NO_CONCEPT, WHOLE_GRAPH_FILES_UNRESOLVED,
 };
+use crate::contextgraph::KIND_FILE;
 use crate::eventstore::{Event, Position};
 use crate::progress::{self, AgentActivity};
 use crate::{blocker, ledger, metrics, run, spawn};
-use rigger_domain::code_view::Tests;
+use rigger_domain::code_graph::LANG_ATTR;
+use rigger_domain::code_view::{Compared, Tests};
 use rigger_domain::composed::Label;
 use rigger_domain::config::Workflow;
 use rigger_domain::obligations::{self, Obligation};
@@ -124,6 +126,12 @@ const CONSOLE_VIEWS: [&str; 7] = [
     include_str!("console/plan.html"),
     include_str!("console/brief.html"),
 ];
+
+/// The opening tag of the Knowledge view's section, in its own file.
+const CONSOLE_MAP_OPENING: &str = "<section class=\"view\" data-view=\"map\" hidden>";
+
+/// The line about the whole system (spec 303), put first inside the Knowledge view's section.
+const CONSOLE_SYSTEM_LINE: &str = include_str!("console/system.html");
 
 /// One embedded console asset (spec 94 criterion 1, THE ASSETS): a
 /// `(route suffix, content type, bytes)` triple served at `/console/fonts/<suffix>`,
@@ -3385,10 +3393,16 @@ pub fn live_page() -> String {
 }
 
 /// The Mission Control page as one document (spec 94 criterion 1, spec 300): [`CONSOLE_PAGE`]
-/// with each of [`CONSOLE_VIEWS`] in its place. All of it is embedded at compile time, and unlike
+/// with each of [`CONSOLE_VIEWS`] in its place and [`CONSOLE_SYSTEM_LINE`] inside the Knowledge
+/// view. All of it is embedded at compile time, and unlike
 /// [`live_page`] it carries no state.
 pub fn console_page() -> String {
-    CONSOLE_PAGE.replace(CONSOLE_VIEWS_PLACEHOLDER, &CONSOLE_VIEWS.concat())
+    let views = CONSOLE_VIEWS.concat().replacen(
+        CONSOLE_MAP_OPENING,
+        &format!("{CONSOLE_MAP_OPENING}{CONSOLE_SYSTEM_LINE}"),
+        1,
+    );
+    CONSOLE_PAGE.replace(CONSOLE_VIEWS_PLACEHOLDER, &views)
 }
 
 /// The `--export` page: the template with the snapshot (including its event feed) inlined,
@@ -3685,6 +3699,64 @@ impl<'a> From<&'a GraphRead> for LabelledGraph<'a> {
         LabelledGraph {
             graph: &read.graph,
             label: read.label.as_ref(),
+        }
+    }
+}
+
+/// What `GET /api/console/system` answers (spec 303): what a whole-graph read without tests says
+/// of the whole system.
+#[derive(Serialize)]
+struct SystemView {
+    /// How many code files the graph holds in each language; `None` where that cannot be told,
+    /// since no graph was read or its code is withheld.
+    languages: Option<BTreeMap<String, usize>>,
+    /// Why no graph was read.
+    unread: Option<String>,
+    /// What the read says of itself.
+    label: Option<SystemLabel>,
+}
+
+/// The fields of a read's [`Label`], as the page words them.
+#[derive(Serialize)]
+struct SystemLabel {
+    describes: String,
+    worktree: String,
+    /// How many of the worktree's differing files are taken over the state described; `None` when
+    /// the worktree cannot be compared with it.
+    overlaid: Option<usize>,
+    behind: Option<String>,
+    withheld: usize,
+}
+
+impl SystemView {
+    fn of(read: &GraphRead) -> Self {
+        let (label, unread) = match read.label.clone() {
+            Some(GraphLabel::Read(label)) => (Some(label), None),
+            Some(GraphLabel::Unread(why)) => (None, Some(why)),
+            None => (None, None),
+        };
+        let withheld = (label.as_ref()).is_some_and(|l| l.compared.withholds_code());
+        let languages = (unread.is_none() && !withheld).then(|| {
+            let mut languages = BTreeMap::new();
+            let files = read.graph.nodes.iter().filter(|n| n.kind == KIND_FILE);
+            for language in files.filter_map(|file| file.attrs.get(LANG_ATTR)) {
+                *languages.entry(language.clone()).or_insert(0) += 1;
+            }
+            languages
+        });
+        SystemView {
+            languages,
+            unread,
+            label: label.map(|label| SystemLabel {
+                overlaid: match label.compared {
+                    Compared::Overlaid(files) => Some(files),
+                    Compared::Uncomparable => None,
+                },
+                describes: label.describes,
+                worktree: label.worktree,
+                behind: label.behind,
+                withheld: label.withheld,
+            }),
         }
     }
 }
@@ -4423,6 +4495,12 @@ where
                 Response::listed(runs_provider())
             } else if method == "GET" && path == "/api/console/owed" {
                 Response::listed(owed_provider())
+            } else if method == "GET" && path == "/api/console/system" {
+                let resolution = rigger_domain::community::DEFAULT_RESOLUTION;
+                let read: GraphRead = graph_provider(instance, Tests::Exclude, resolution).into();
+                let answer = Response::listed(Ok(SystemView::of(&read)));
+                drawn = read.graph;
+                answer
             } else if method == "GET" && path == "/api/console/workflow" {
                 Response::json_of(workflow_provider())
                     .unwrap_or_else(|why| Response::text(500, &why))
