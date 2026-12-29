@@ -1,7 +1,7 @@
 //! Periphery tests for spec 301, the short account of an open run. The built binary's dash is asked
 //! for the account of a project's runs by id, before and after `rigger reset --runs` moved the
 //! earlier runs' plans to the episode archive, with that archive gone or unreadable, and for the
-//! account of a run it drove itself, as its piece is handed back, resumed or landed; the route is
+//! account of a run it drove itself, as its piece is started, handed back, resumed or landed; the route is
 //! proven to read that run alone; and the served page's own script is run under node, over the
 //! stand-in browser of `console_page`, from an address alone, for what a person reads of an account,
 //! when the page asks for it, and that it stands or fails apart from the run's heading.
@@ -11,15 +11,18 @@ use crate::console_page::{dash_over, drive_page, json_at};
 
 use common::cli::{
     escalate_solo_unit, read_run_events, rigger_file, run_on_arms, run_rigger, run_rigger_envs,
-    seed_run_events, temp_project, write_workflow_fixture, REVIEWLESS_GIT_UNIT_WORKFLOW,
+    seed_run_events, temp_project, with_run_store, write_workflow_fixture,
+    REVIEWLESS_GIT_UNIT_WORKFLOW,
 };
 use common::fixtures::{
     at, commit_definitions, temp_git_project_with_commit, unreadable_archive, NOT_A_DATABASE,
     NOT_A_DATABASE_BYTES,
 };
 use common::served::{get_raw_reading_run, split_response};
+use rigger::conductor::STREAM;
 use rigger::console::unix_seconds;
 use rigger::dash::AccountView;
+use rigger::eventstore::ExpectedRevision;
 use rigger::retention::EPISODE_ARCHIVE;
 use rigger::run::list::Archive;
 use rigger::run::opened::OpenedRun;
@@ -159,7 +162,7 @@ fn solo_stood(root: &Path, stood: &str, type_: &str) {
 
 /// THE ACCOUNT READS WHAT A RUN ITSELF RECORDS: GIVEN runs the built binary drove over a git
 /// project, WHEN one hands its piece back and is granted more attempts, and another lands its piece,
-/// THEN the account says so of the piece, dated by the record that moved it.
+/// its log read whole and as it stood when that piece had just started, THEN the account says so of the piece, dated by the record that moved it.
 #[test]
 fn the_account_of_a_run_rigger_drove_says_where_its_piece_stood_last() {
     let escalated = temp_git_project_with_commit();
@@ -179,6 +182,18 @@ fn the_account_of_a_run_rigger_drove_says_where_its_piece_stood_last() {
     let (out, err, ok, _fake) = run_on_arms(root, &["run"], &scratch, arm);
     assert!(ok, "the run lands its piece: {out}\n{err}");
     solo_stood(root, "landed", "UnitIntegrated");
+
+    let mut events = read_run_events(root);
+    let start = events.iter().rposition(|e| e.type_ == "UnitStarted");
+    events.truncate(start.expect("the piece's start is on the log") + 1);
+    let under_way = temp_project();
+    let root = under_way.path();
+    std::fs::create_dir_all(root.join(".rigger")).unwrap();
+    with_run_store(root, |store| {
+        store.append(STREAM, ExpectedRevision::Any, &events)
+    })
+    .unwrap();
+    solo_stood(root, "under-way", "UnitStarted");
 }
 
 /// THE ACCOUNT IS ASKED FOR BY ITSELF: its route answers from the opened run's provider, handed the
