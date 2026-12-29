@@ -75,6 +75,7 @@ use rigger_domain::run::opened::account::{account, Plan, Stood};
 use rigger_domain::run::opened::feed::{self, FeedLine};
 use rigger_domain::run::opened::story::{story_of, Told};
 use rigger_domain::run::opened::OpenedRun;
+use rigger_driver::liveness;
 /// The handle a child's process tree is ended through, re-exported from `rigger-process` under its
 /// historical path.
 pub use rigger_process::child_tree::ReapedChild;
@@ -1379,6 +1380,55 @@ pub struct ConsoleSnapshotView {
     /// poll happens to observe, or a line recorded between this snapshot and that poll is
     /// silently lost).
     pub progress_head: Position,
+}
+
+/// The `/api/console/agents` body (spec 302): the agents at work now in the current run, as
+/// `rigger status` lists them, and the moment their ages are counted back from, in Unix seconds.
+#[derive(Debug, Serialize)]
+pub struct AgentsView {
+    pub as_of: u64,
+    pub agents: Vec<AgentView>,
+}
+
+/// One agent of [`AgentsView`]: what `rigger status --json` prints of it, and the role its id names
+/// ([`spawn::spawn_role`]), which its `stage` need not say.
+#[derive(Debug, Serialize)]
+pub struct AgentView {
+    pub role: String,
+    #[serde(flatten)]
+    pub activity: AgentActivity,
+}
+
+impl AgentsView {
+    /// The agents at work at `now` in the run of `events`, by the fold `rigger status` prints
+    /// ([`progress::consolidate`]). `liveness_ages` are the wall-clock ages the dash's provider
+    /// reads ([`DashInputs`]); each is shown as status shows it, the part of it outside the run's
+    /// holds.
+    pub fn of(
+        events: &[Event],
+        progress_events: &[Event],
+        liveness_ages: &HashMap<String, u64>,
+        now: SystemTime,
+    ) -> Result<Self, serde_json::Error> {
+        let holds = liveness::hold_intervals(events, now);
+        let outside_holds = (liveness_ages.iter())
+            .map(|(id, age)| {
+                let touched = now - Duration::from_secs(*age);
+                let silent = liveness::silent_time(touched, now, &holds, &[], None);
+                (id.clone(), silent.as_secs())
+            })
+            .collect();
+        let agents = progress::consolidate(events, progress_events, &outside_holds, now)?;
+        Ok(AgentsView {
+            as_of: unix_seconds(now),
+            agents: (agents.into_iter())
+                .map(|activity| AgentView {
+                    role: spawn::spawn_role(&activity.id).to_string(),
+                    activity,
+                })
+                .collect(),
+        })
+    }
 }
 
 /// The `/api/console/runs` body (spec 212): the project's runs, latest first, and what stands of
@@ -3693,6 +3743,11 @@ fn route_hiding(
                 Err(e) => Response::text(500, &format!("dash: console snapshot failed: {e}")),
             }
         }
+        // WHO IS AT WORK NOW (spec 302), read by the same inputs as the snapshot.
+        "/api/console/agents" => Response::listed(
+            AgentsView::of(events, progress_events, liveness_ages, SystemTime::now())
+                .map_err(|e| e.to_string()),
+        ),
         "/api/state" => {
             match state_json(
                 events,
@@ -12277,7 +12332,7 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         // (target, polled run reads, run-seeded graph draws)
-        let cases: [(&str, usize, usize); 9] = [
+        let cases: [(&str, usize, usize); 10] = [
             ("/api/graph", 0, 0),
             ("/api/graph?tests=include", 0, 0),
             ("/api/graph?tests=only", 0, 0),
@@ -12287,6 +12342,7 @@ mod tests {
             ("/api/state?instance=x", 1, 1),
             ("/api/events", 1, 0),
             ("/api/console/snapshot", 1, 0),
+            ("/api/console/agents", 1, 0),
         ];
         for (target, expected, expected_drawn) in cases {
             let polled = Arc::new(AtomicUsize::new(0));

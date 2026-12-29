@@ -14,7 +14,7 @@ use common::cli::{
 };
 use common::fixtures::{dated_ago, run_held_event};
 use common::served::{body_of, http_probe};
-use rigger::eventstore::{EventStore, ExpectedRevision};
+use rigger::eventstore::ExpectedRevision;
 use rigger::progress::AgentProgress;
 use rigger::run::RunHeld;
 use rigger::spawn::{SpawnResult, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT};

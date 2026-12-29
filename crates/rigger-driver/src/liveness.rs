@@ -21,7 +21,8 @@
 //! how long a spawn has really been silent: the wall time since its last sign of life outside
 //! those spans, computed from records alone. [`hold_intervals`], [`retry_delays`] and
 //! [`beat_times`] read those records. The host's stream-silence stop weighs all three;
-//! `rigger status --json`'s `liveness_age_s` weighs the holds alone. Every other marker-age reader stays on wall-clock age: an
+//! `rigger status --json`'s `liveness_age_s`, and the console's Agents view, which shows what it
+//! does, weigh the holds alone. Every other marker-age reader stays on wall-clock age: an
 //! age with an open hold subtracted never reaches the bound `rigger watch` needs to see a dead
 //! supervisor.
 
@@ -237,7 +238,8 @@ impl<'a> MarkerRoots<'a> {
 /// [`silent_time`] since its last touch, outside `holds` - the ONE marker read behind every surface
 /// that presents agent liveness (`rigger status`, `rigger watch`, the dash, the `rigger_activity`
 /// MCP tool). The surfaces do not share one reading: `rigger status` alone passes its run's
-/// [`hold_intervals`], and every other surface passes an empty slice, which reads wall-clock age.
+/// [`hold_intervals`], and every other surface passes an empty slice, which reads wall-clock age
+/// (the console's Agents view then counts the holds out of the dash's).
 /// Each marker is read where [`MarkerRoots`] says it lives: under the root its request in `events`
 /// (the run's slice) recorded, else under `scratch_root`. A spawn with no marker (absent, or a
 /// degenerate id [`marker_path`] refuses) is simply missing, and so is every spawn when `events`

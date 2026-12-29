@@ -62,8 +62,8 @@ fn page_elements(page: &str) -> Value {
 /// have is not found, markup set on any element is refused, and each request for the runs waits in
 /// `asked`, each for what is owed in `askedOwed`, each for the agents in `askedAgents`, and each about
 /// one run in `askedRun` with its `url`, until the driver answers it. A timer set with `setTimeout`
-/// waits in `__timers` until the driver fires it with `elapse`. An address set on `location`, or by a click on a link, is told as a
-/// browser tells it, and one written through `history` is not. The core
+/// waits in `__timers` until the driver fires it with `elapse`. An address set on `location`, or by a
+/// click on a link, is told as a browser tells it, and one written through `history` is not. The core
 /// answers an operation with what the driver put in `CORE` for it, or with nothing. `BOOTS` says
 /// whether the console's core and snapshot load.
 const BROWSER: &str = r##"
