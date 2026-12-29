@@ -16567,6 +16567,61 @@ fn rigger_run_judges_a_unit_branch_by_the_run_of_its_own_clone_that_started_it()
     }
 }
 
+/// ANOTHER CLONE'S RUN NEVER GETS THIS CLONE'S LIVE TREE SWEPT, end to end: given a record two
+/// clones share, on which this clone's run has unit `u1` at work in a clean tree and another
+/// clone's run has started since, when `rigger run` starts here, then its terminal sweep removes
+/// the one tree no run has at work and leaves `u1`'s.
+#[cfg(unix)]
+#[test]
+fn rigger_run_sweeps_no_tree_of_a_unit_live_in_its_own_clones_run() {
+    use common::cli::{clone_at, seed_on_the_run, stamped, this_host};
+
+    let dir = temp_git_project_with_commit();
+    let root = dir.path();
+    write_workflow_fixture(root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
+    commit_definitions(root);
+    git_ok(root, &["branch", NO_SPEC_ITEM]);
+    let scratch_dir = tempfile::tempdir().unwrap();
+    let scratch = scratch_dir.path().canonicalize().unwrap();
+    for unit in ["u1", "leftover"] {
+        let tree = scratch.join(format!("rigger-wt-{unit}"));
+        let (at, branch) = (tree.to_str().unwrap(), format!("rigger/u/{unit}"));
+        git_ok(
+            root,
+            &["worktree", "add", "-q", at, "-b", &branch, NO_SPEC_ITEM],
+        );
+    }
+    let (clone, host) = (clone_at(root).0, this_host());
+    let ours = ["r0", &clone, &host, "engine"];
+    let theirs = ["their-run", "/work/theirs", "their-host", "console"];
+    seed_run_events(root, &[]);
+    for (whose, unit) in [(ours, "u1"), (theirs, "u7")] {
+        let run = whose[0];
+        let start = format!(r#"{{"run":"{run}","criteria":["{run}"]}}"#);
+        let started = format!(r#"{{"id":"{unit}","branch":"rigger/u/{unit}"}}"#);
+        for (type_, body) in [("RunStarted", start), ("UnitStarted", started)] {
+            let event = rigger::eventstore::Event::new(type_, body.into_bytes());
+            seed_on_the_run(root, stamped(event, whose));
+        }
+    }
+
+    let (out, err, ok, _fake) = run_recording(root, &["run"], &scratch);
+
+    assert!(ok, "the run must succeed\nstderr: {err}\nstdout: {out}");
+    let swept: Vec<&str> = err
+        .lines()
+        .filter(|line| line.starts_with("rigger run: swept"))
+        .collect();
+    let scratch = scratch.display();
+    assert_eq!(
+        swept,
+        [format!(
+            "rigger run: swept 1 terminal worktree(s) from {scratch}"
+        )],
+        "stderr: {err}"
+    );
+}
+
 /// Plant the run-LEVEL shared scratch areas the terminal-state teardown (spec 34 c3) owns under
 /// `scratch`: the SHARED build cache (`cargo-target` + `target` directly under the root - the
 /// driver's `CARGO_TARGET_DIR`, the unbounded multi-GB leak), `agent-scratch` (probe repos +
