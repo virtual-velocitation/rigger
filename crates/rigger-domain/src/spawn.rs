@@ -463,10 +463,11 @@ pub fn retry_of(id: &str) -> u32 {
 pub const CONFLICT_RESOLVE_BOUND: u32 = 3;
 
 /// The implementer retry id a unit's stage run under infra retry `ordinal` spawns as (F3): 0 on
-/// the stage's first run, and on every rerun a multiple of `CONFLICT_RESOLVE_BOUND + 1` - past
-/// the `~retry1..=CONFLICT_RESOLVE_BOUND` ids the same attempt's integration spawns its
-/// conflict-resolution rounds under - so a rerun's recorded result is never replayed as a conflict
-/// resolution's, and [`is_builder`] tells the two apart.
+/// the stage's first run, and on every rerun a multiple of `CONFLICT_RESOLVE_BOUND + 1`. The
+/// `CONFLICT_RESOLVE_BOUND` ids after each are left to the conflict-resolution rounds of the same
+/// attempt's integration (those after 0, or, for a landing made again after a hold, those after the
+/// ordinal it runs under), so a rerun's recorded result is never replayed as a conflict resolution's,
+/// and [`is_builder`] tells the two apart.
 pub fn implementer_retry(ordinal: u32) -> u32 {
     ordinal * (CONFLICT_RESOLVE_BOUND + 1)
 }

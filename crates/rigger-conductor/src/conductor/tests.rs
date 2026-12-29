@@ -43377,7 +43377,11 @@ fn a_conflict_met_after_a_hold_gets_its_own_resolver_rounds() {
             (s.driver.git_by_spawn_id).insert(id, commits.to_vec());
         }
         s.held_by_an_outage(&[("feature.rs", "the sibling's\n"), ("sibling.rs", "work\n")]);
-        assert_eq!(resolvers_of(&s.driver), [round(1)], "premise: one round spent");
+        assert_eq!(
+            resolvers_of(&s.driver),
+            [round(1)],
+            "premise: one round spent"
+        );
 
         a_sibling_lands(s.repo(), &[("feature.rs", "a later sibling's\n")]);
         let _ = s.drive(&ExecRunner);

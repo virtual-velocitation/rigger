@@ -7161,7 +7161,8 @@ impl RunCtx<'_> {
         // implicit property of the call site - a rejected or escalated unit can never
         // call this, because it has no approval to hand over.
         _approval: IntegrationApproval,
-        // The unit's infra reruns at this attempt, which the post-merge re-gate's outages count on.
+        // The unit's infra reruns at this attempt, which the post-merge re-gate's outages count on
+        // and whose ordinal picks the conflict-resolution rounds of a landing made again.
         infra: &mut InfraRetries,
     ) -> Result<Integration, Error> {
         let wt = match wt {
@@ -7351,7 +7352,6 @@ impl RunCtx<'_> {
             clear_attempt(&self.pending_landing, &st.name, attempt);
             (unit_tip, run_tip)
         } else {
-            let mut retry = 0u32;
             // The `retry` the last mixed-conflict round recorded its regenerate-pending set
             // under: the episode tag the owed regeneration's commit record pairs with, kept
             // apart from `retry` because a resolver re-run after a refused record advances
@@ -7367,6 +7367,15 @@ impl RunCtx<'_> {
             // the landing that replaces it needs a key of its own.
             let landed_pass = cached(&self.landed, &conflict_regenerate_key(&st.name, attempt))
                 .map_or(0, |(pass, ..)| pass);
+            // The conflict-resolution rounds this landing may take. A conflict met once the
+            // attempt has landed is a new one, and a hold that took that landing back advanced the
+            // infra ordinal, so its rounds go on past the ids the landing before it spent.
+            let no_round = match landed_pass {
+                0 => 0,
+                _ => implementer_retry(infra.ordinal),
+            };
+            let last_round = no_round + CONFLICT_RESOLVE_BOUND;
+            let mut retry = no_round;
             let mut pass = landed_pass;
             loop {
                 pass += 1;
@@ -7525,11 +7534,11 @@ impl RunCtx<'_> {
                             continue;
                         }
                         // A mixed conflict needs a real implementer to resolve the SOURCE
-                        // paths. `retry` counts implementer ROUNDS this ONE conflict episode
-                        // has cost (mirroring the historical `CONFLICT_RESOLVE_BOUND` meaning),
+                        // paths. `retry` counts, from `no_round`, the implementer ROUNDS this
+                        // ONE conflict episode has cost, at most `CONFLICT_RESOLVE_BOUND`,
                         // regardless of how many merge attempts it took to get here.
                         retry += 1;
-                        if retry > CONFLICT_RESOLVE_BOUND {
+                        if retry > last_round {
                             // The bound was reached with a real conflict still unresolved:
                             // abort the in-progress merge by rolling the unit's branch back to
                             // where it stood before this call, so the unit's NEXT
@@ -7550,7 +7559,7 @@ impl RunCtx<'_> {
                         // on what the last one left when one did.
                         if self.starts_no_resolver(&st.name, attempt, retry)? {
                             drop(lock);
-                            if retry > 1 {
+                            if retry > no_round + 1 {
                                 return self.stop_landing(wt, &st.name, attempt);
                             }
                             git_step(wt.reset_branch_to(&unit_head_before_merge))?;
@@ -7606,20 +7615,17 @@ impl RunCtx<'_> {
                         // on a claimed piece (spec 202).
                         drop(lock);
                         let mut no_rerun = false;
-                        let turn = rerun_once_on_refusal(
-                            retry..=CONFLICT_RESOLVE_BOUND,
-                            |round, refused| {
-                                no_rerun = round > retry
-                                    && self.starts_no_resolver(&st.name, attempt, round)?;
-                                if no_rerun {
-                                    return Ok(());
-                                }
-                                retry = round;
-                                self.spawn_conflict_resolution_implementer(
-                                    st, wt, attempt, round, &source, refused,
-                                )
-                            },
-                        );
+                        let turn = rerun_once_on_refusal(retry..=last_round, |round, refused| {
+                            no_rerun = round > retry
+                                && self.starts_no_resolver(&st.name, attempt, round)?;
+                            if no_rerun {
+                                return Ok(());
+                            }
+                            retry = round;
+                            self.spawn_conflict_resolution_implementer(
+                                st, wt, attempt, round, &source, refused,
+                            )
+                        });
                         let refused = turn_over(turn)?;
                         if no_rerun || self.held(&st.name)? {
                             return self.stop_landing(wt, &st.name, attempt);
@@ -7652,7 +7658,8 @@ impl RunCtx<'_> {
             // An all-infra red is an outage and no verdict on the merge (F3): the gates run again
             // on it, and one that outlasts the infra limit ends the drive, the merge taken back
             // first. A wave goes on landing siblings after one unit's drive ended, and none may
-            // land over a merge whose gates never judged it.
+            // land over that merge ungated. The resolution a mixed conflict landed in an earlier
+            // pass stays, as it does when the merge is red: a sibling may have landed over it.
             let merged = loop {
                 let merged = self.gate_the_merge(st, attempt, infra.ordinal, &commit)?;
                 match self.gates_rerun(&st.name, attempt, infra, &merged) {

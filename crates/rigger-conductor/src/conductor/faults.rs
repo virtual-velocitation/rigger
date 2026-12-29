@@ -507,7 +507,8 @@ pub(super) fn handover_halt(unit: &str, attempt: u32, misses: u32, evidence: &st
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct InfraRetries {
     /// The retry ordinal the stage's next run carries: one per infra rerun already recorded
-    /// at this attempt. It picks the implementer's retry id ([`implementer_retry`]), the gate
+    /// at this attempt. It picks the implementer's retry id ([`implementer_retry`]) and the
+    /// conflict-resolution rounds of a landing made again, the ids after that one, the gate
     /// keys' suffix ([`gate_key`]) and the reviewers' retry window ([`review_retry_window`]),
     /// so a rerun is fresh work that never replays the run the outage spoiled.
     pub(super) ordinal: u32,
