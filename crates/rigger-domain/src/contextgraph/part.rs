@@ -1,0 +1,718 @@
+//! One part of the project's code as its page shows it (spec 303): what [`part`] reads of one id
+//! near it in the context graph. A part is a definition, a file, a concept, or any other id the
+//! graph holds, each with what the graph gives of it.
+//!
+//! What a part uses and what uses it are one rule read both ways: a use is sure when the graph ties
+//! it to exactly one definition, however sure the edge is, and unsure when several fit it
+//! ([`crate::contextgraph::Referrer::ambiguous`]), as `rigger graph --lookup` marks it.
+
+use serde::Serialize;
+
+use super::query::{ConceptRef, GOD_NODE_DEGREE_THRESHOLD};
+use super::{ContextGraph, Error};
+#[cfg(test)]
+use crate::code_view::Tests;
+
+/// The most entries of any one list a part's page shows.
+pub const LISTED: usize = 50;
+
+/// A part is a hub when more other parts than this are sure to use it.
+pub const HUB_USED_BY: usize = GOD_NODE_DEGREE_THRESHOLD;
+
+/// What the graph answers of the id an address names.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "found", rename_all = "kebab-case")]
+pub enum Found {
+    Part(Box<Part>),
+    /// The graph holds no part of that id. A placeholder stands for a use tied to no one
+    /// definition, and a community is a group of parts, so neither is one.
+    Nothing,
+    /// The graph holds it and withholds its code; `why` is what the answer's label says.
+    Withheld {
+        why: String,
+    },
+}
+
+/// A list cut to its first [`LISTED`] entries, and how many it held.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct Listed<T> {
+    pub total: usize,
+    pub shown: Vec<T>,
+}
+
+/// One part, as its page shows it.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct Part {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    /// Whether it is test code.
+    pub test: bool,
+    /// The file it is defined in, itself for a file; none for a part no file defines.
+    pub file: Option<String>,
+    pub line: Option<u32>,
+    /// The name of the group of the code it is in.
+    pub group: Option<String>,
+    pub concepts: Listed<ConceptRef>,
+    pub comment: Comment,
+    /// The decisions and findings that name the part itself.
+    pub records: Records,
+    /// Those that name the file it is in; none for a file, and for a part in none.
+    pub file_records: Option<Records>,
+    /// What it uses; none for a part that is neither a definition nor a file.
+    pub uses: Option<Uses>,
+    /// What uses it, counted on definitions alone.
+    pub used_by: Option<UsedBy>,
+    /// The test calls the graph ties to it, counted on definitions of production code alone.
+    pub tests: Option<Listed<TestCall>>,
+    /// What a file holds, or what realizes a concept, test code last.
+    pub holds: Option<Listed<PartRef>>,
+}
+
+/// The comment the code carries on a part.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "read", rename_all = "kebab-case")]
+pub enum Comment {
+    Carried {
+        text: String,
+    },
+    /// The graph reads no comment of a test definition, so it cannot tell whether there is one.
+    Unread,
+    None,
+}
+
+/// How many decisions and findings name one id.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct Records {
+    pub decisions: usize,
+    pub findings: usize,
+}
+
+/// Another part a list names.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PartRef {
+    pub id: String,
+    pub kind: String,
+    pub test: bool,
+}
+
+/// What a part uses, itself left out.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct Uses {
+    pub sure: Listed<PartRef>,
+    /// The names, as the code gives them, of the uses that fit several definitions.
+    pub unsure: Listed<String>,
+    /// The names the graph ties to no definition of the project.
+    pub undefined: Listed<String>,
+}
+
+/// What uses a part, itself left out.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct UsedBy {
+    /// Its total is the part's count of uses.
+    pub sure: Listed<PartRef>,
+    /// Those that may be using it, and are not sure to: no part of the count.
+    pub unsure: Listed<PartRef>,
+    /// The bound the count is above, for a hub.
+    pub hub_above: Option<usize>,
+}
+
+/// One test call: the test that makes it, or its file for a call outside every definition, and
+/// its `file:line`.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct TestCall {
+    pub test: String,
+    pub at: String,
+}
+
+/// What `graph`, opened with tests shown, answers of `id`.
+pub fn part(_graph: &dyn ContextGraph, _id: &str) -> Result<Found, Error> {
+    Ok(Found::Nothing)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::code_facts::{Def, FileFacts, Scope};
+    use crate::code_view::{Cluster, Compared, FactsView, Groupings, ViewFilter};
+    use crate::composed::tests::{honest, Grouped, LangMarked, Lines};
+    use crate::composed::{Composed, DocReader, Indexed};
+    use crate::contextgraph::{
+        Graph, KIND_DECISION, KIND_FINDING, KIND_LESSON, REL_ABOUT, REL_GOVERNS, TIER_EXTRACTED,
+    };
+    use crate::resolve::tests::{call, code, def, qualified_call, stamp, tagged};
+    use crate::test_support::{edge, plain};
+
+    /// `src/a.rs::run`, documented, calls `helper` twice, itself, `draw`, which `src/b.rs` and
+    /// `src/d.rs` both define, and `println`, which no file defines, and names the type `Canvas` of
+    /// `src/b.rs`; `src/a.rs`, documented, imports `Canvas`. `src/c.rs::paint` calls `run`, a
+    /// `draw` and `Canvas::draw`, so it is sure to use `src/b.rs::Canvas::draw` and may use it by
+    /// the bare name too, and `src/c.rs` calls `run` outside every definition. The test
+    /// `src/a.rs::tests::checks` calls `run` twice and the test helper `made`; `tests/it.rs` calls
+    /// `run` from a test and outside every definition.
+    fn files() -> Vec<FileFacts> {
+        let documented = |span: (u32, u32), d: Def| Def {
+            doc: Some(span),
+            ..d
+        };
+        let a = FileFacts {
+            doc: Some((1, 1)),
+            ..code(
+                "src/a.rs",
+                "rust",
+                Scope::Product,
+                vec![
+                    documented((3, 3), def("run", "function", 4, None, false)),
+                    def("helper", "function", 12, None, false),
+                    def("tests", "module", 20, None, true),
+                    documented(
+                        (21, 21),
+                        def("tests::checks", "function", 22, Some(2), true),
+                    ),
+                    def("tests::made", "function", 30, Some(2), true),
+                ],
+                vec![
+                    call("helper", Some(0), 5, false),
+                    call("helper", Some(0), 6, false),
+                    call("draw", Some(0), 7, false),
+                    call("println", Some(0), 8, false),
+                    call("run", Some(0), 9, false),
+                    tagged("type", "Canvas", Some(0), 4),
+                    tagged("use", "Canvas", None, 2),
+                    call("run", Some(3), 23, true),
+                    call("run", Some(3), 24, true),
+                    call("made", Some(3), 25, true),
+                ],
+            )
+        };
+        let mut b = code(
+            "src/b.rs",
+            "rust",
+            Scope::Product,
+            vec![
+                def("Canvas", "type", 2, None, false),
+                def("Canvas::draw", "function", 5, Some(0), false),
+            ],
+            vec![],
+        );
+        b.defs[1].leaf = "draw".into();
+        let c = code(
+            "src/c.rs",
+            "rust",
+            Scope::Product,
+            vec![def("paint", "function", 3, None, false)],
+            vec![
+                call("run", Some(0), 4, false),
+                call("draw", Some(0), 5, false),
+                qualified_call("Canvas::draw", 6, false),
+                call("run", None, 9, false),
+            ],
+        );
+        let d = code(
+            "src/d.rs",
+            "rust",
+            Scope::Product,
+            vec![def("draw", "function", 1, None, false)],
+            vec![],
+        );
+        let it = code(
+            "tests/it.rs",
+            "rust",
+            Scope::Test,
+            vec![def("it_runs", "function", 1, None, true)],
+            vec![call("run", Some(0), 2, true), call("run", None, 9, true)],
+        );
+        vec![a, b, c, d, it]
+    }
+
+    /// The tree of `files` with `run` and `helper` in the community `the runners`, and `run` and
+    /// `src/b.rs` realizing the concept `running`.
+    fn tree(files: Vec<FileFacts>) -> Grouped {
+        let cluster = |id: &str, label: &str, members: &[&str]| Cluster {
+            id: id.into(),
+            label: label.into(),
+            resolution: 1.0,
+            hash: "h".into(),
+            members: members.iter().map(|m| m.to_string()).collect(),
+        };
+        Grouped {
+            facts: FactsView::new(stamp(), files),
+            groupings: Groupings {
+                communities: vec![cluster(
+                    "community/1/0",
+                    "the runners",
+                    &["src/a.rs::run", "src/a.rs::helper"],
+                )],
+                concepts: vec![cluster(
+                    "concept/1/0",
+                    "running",
+                    &["src/a.rs::run", "src/b.rs"],
+                )],
+            },
+        }
+    }
+
+    /// One decision, one finding and one lesson naming `src/a.rs::run`, two decisions and one
+    /// finding naming `src/a.rs`, and a decision governing a path the tree does not hold.
+    fn records() -> Indexed {
+        let kinds = [
+            ("dec-1", KIND_DECISION),
+            ("dec-2", KIND_DECISION),
+            ("dec-3", KIND_DECISION),
+            ("f1", KIND_FINDING),
+            ("f2", KIND_FINDING),
+            ("l1", KIND_LESSON),
+        ];
+        let names = [
+            ("dec-1", "src/a.rs::run", REL_GOVERNS),
+            ("f1", "src/a.rs::run", REL_ABOUT),
+            ("l1", "src/a.rs::run", REL_ABOUT),
+            ("dec-2", "src/a.rs", REL_GOVERNS),
+            ("dec-3", "src/a.rs", REL_GOVERNS),
+            ("f2", "src/a.rs", REL_ABOUT),
+            ("dec-3", "docs/gone.md", REL_GOVERNS),
+        ];
+        let graph = Graph {
+            nodes: kinds.map(|(id, kind)| plain(id, kind)).to_vec(),
+            edges: names
+                .map(|(from, to, rel)| edge(from, to, rel, TIER_EXTRACTED))
+                .to_vec(),
+        };
+        Indexed::new(graph, Vec::new())
+    }
+
+    /// What the graph of `view`, compared with its worktree as `compared` says, answers of `id`.
+    fn read(view: &Grouped, compared: Compared, id: &str) -> Found {
+        let lines = Lines(vec![
+            ("src/a.rs", (1, 1), "//! The runner."),
+            ("src/a.rs", (3, 3), "/// Runs."),
+            ("src/a.rs", (21, 21), "/// Checks."),
+        ]);
+        let docs = DocReader {
+            lines: &lines,
+            extract: &LangMarked,
+        };
+        let filter = ViewFilter {
+            tests: Tests::Include,
+        };
+        let records = records();
+        let near = Composed::near(&records, view, filter, honest(compared), Some(docs)).unwrap();
+        part(&near, id).unwrap()
+    }
+
+    /// The part `id` of the tree of [`files`], read from a worktree that matches it.
+    fn opened(id: &str) -> Part {
+        opened_of(&tree(files()), id)
+    }
+
+    fn opened_of(view: &Grouped, id: &str) -> Part {
+        match read(view, Compared::Overlaid(0), id) {
+            Found::Part(part) => *part,
+            other => panic!("{id}: {other:?}"),
+        }
+    }
+
+    fn list<T>(shown: Vec<T>) -> Listed<T> {
+        Listed {
+            total: shown.len(),
+            shown,
+        }
+    }
+
+    fn names(shown: &[&str]) -> Listed<String> {
+        list(shown.iter().map(|s| s.to_string()).collect())
+    }
+
+    /// Parts as (id, kind), none of them test code.
+    fn parts(shown: &[(&str, &str)]) -> Listed<PartRef> {
+        list(
+            shown
+                .iter()
+                .map(|&(id, kind)| part_ref(id, kind, false))
+                .collect(),
+        )
+    }
+
+    fn part_ref(id: &str, kind: &str, test: bool) -> PartRef {
+        PartRef {
+            id: id.into(),
+            kind: kind.into(),
+            test,
+        }
+    }
+
+    fn records_of(decisions: usize, findings: usize) -> Records {
+        Records {
+            decisions,
+            findings,
+        }
+    }
+
+    /// The whole of one part: GIVEN `src/a.rs::run`, THEN its page has its name, kind, place,
+    /// group, concept and comment, what it uses once each and itself never, the sure told from
+    /// the unsure and the undefined, its users less the tests and less itself, every test call
+    /// with its place, and the records naming it apart from those naming its file, the lesson in
+    /// neither.
+    #[test]
+    fn a_definition_opens_with_all_the_graph_gives_of_it() {
+        let test_call = |test: &str, at: &str| TestCall {
+            test: test.into(),
+            at: at.into(),
+        };
+        let want = Part {
+            id: "src/a.rs::run".into(),
+            name: "run".into(),
+            kind: "function".into(),
+            test: false,
+            file: Some("src/a.rs".into()),
+            line: Some(4),
+            group: Some("the runners".into()),
+            concepts: list(vec![ConceptRef {
+                id: "concept/1/0".into(),
+                label: "running".into(),
+            }]),
+            comment: Comment::Carried {
+                text: "rust: /// Runs.".into(),
+            },
+            records: records_of(1, 1),
+            file_records: Some(records_of(2, 1)),
+            uses: Some(Uses {
+                sure: parts(&[
+                    ("src/a.rs::helper", "function"),
+                    ("src/b.rs::Canvas", "type"),
+                ]),
+                unsure: names(&["draw"]),
+                undefined: names(&["println"]),
+            }),
+            used_by: Some(UsedBy {
+                sure: parts(&[("src/c.rs", "file"), ("src/c.rs::paint", "function")]),
+                unsure: parts(&[]),
+                hub_above: None,
+            }),
+            tests: Some(list(vec![
+                test_call("src/a.rs::tests::checks", "src/a.rs:23"),
+                test_call("src/a.rs::tests::checks", "src/a.rs:24"),
+                test_call("tests/it.rs::it_runs", "tests/it.rs:2"),
+                test_call("tests/it.rs", "tests/it.rs:9"),
+            ])),
+            holds: None,
+        };
+        assert_eq!(opened("src/a.rs::run"), want);
+    }
+
+    /// Both ends of one use agree. A use tied to one definition is in the user's sure uses and in
+    /// the used part's sure users; one that several definitions fit is a name in the user's unsure
+    /// uses and leaves the user in each fitting part's unsure users, so a part whose every use is
+    /// unsure has no user counted; a part sure to use another by one mention is not listed again
+    /// for a mention that only may name it.
+    #[test]
+    fn both_ends_of_a_use_say_the_same_of_it() {
+        let used_by = |id: &str| opened(id).used_by.unwrap();
+        let uses = |id: &str| opened(id).uses.unwrap();
+        let paint = uses("src/c.rs::paint");
+        assert_eq!(
+            paint.sure,
+            parts(&[
+                ("src/a.rs::run", "function"),
+                ("src/b.rs::Canvas::draw", "function")
+            ])
+        );
+        assert_eq!(paint.unsure, names(&["draw"]));
+        assert_eq!(paint.undefined, names(&[]));
+
+        // (the part, its sure users, its unsure users)
+        type Users = &'static [(&'static str, &'static str)];
+        let rows: [(&str, Users, Users); 4] = [
+            ("src/a.rs::helper", &[("src/a.rs::run", "function")], &[]),
+            (
+                "src/b.rs::Canvas",
+                &[("src/a.rs", "file"), ("src/a.rs::run", "function")],
+                &[],
+            ),
+            (
+                "src/b.rs::Canvas::draw",
+                &[("src/c.rs::paint", "function")],
+                &[("src/a.rs::run", "function")],
+            ),
+            (
+                "src/d.rs::draw",
+                &[],
+                &[
+                    ("src/a.rs::run", "function"),
+                    ("src/c.rs::paint", "function"),
+                ],
+            ),
+        ];
+        for (id, sure, unsure) in rows {
+            let got = used_by(id);
+            assert_eq!(got.sure, parts(sure), "{id}: sure");
+            assert_eq!(got.unsure, parts(unsure), "{id}: unsure");
+        }
+    }
+
+    /// A tree whose `src/hub.rs::hub` calls itself and is called by `users` definitions of files
+    /// of their own, the first of them twice, and by two tests, and calls each of those definitions.
+    fn hub(users: usize) -> Grouped {
+        let made = |i: usize| format!("made{i:02}");
+        let mut calls = vec![call("hub", Some(0), 2, false)];
+        calls.extend((0..users).map(|i| call(&made(i), Some(0), 3, false)));
+        let mut files = vec![code(
+            "src/hub.rs",
+            "rust",
+            Scope::Product,
+            vec![def("hub", "function", 1, None, false)],
+            calls,
+        )];
+        for i in 0..users {
+            let mentions = [4, 5]
+                .into_iter()
+                .take(if i == 0 { 2 } else { 1 })
+                .map(|line| call("hub", Some(0), line, false));
+            files.push(code(
+                &format!("src/{}.rs", made(i)),
+                "rust",
+                Scope::Product,
+                vec![def(&made(i), "function", 3, None, false)],
+                mentions.collect(),
+            ));
+        }
+        files.push(code(
+            "tests/it.rs",
+            "rust",
+            Scope::Test,
+            vec![
+                def("one", "function", 1, None, true),
+                def("two", "function", 5, None, true),
+            ],
+            vec![call("hub", Some(0), 2, true), call("hub", Some(1), 6, true)],
+        ));
+        tree(files)
+    }
+
+    /// The count of a part's uses is of the other production parts sure to use it, each once
+    /// however often it does, whatever the page shows of them: a part is a hub from one above the
+    /// bound, and a list is cut at [`LISTED`] while its total still counts every entry.
+    #[test]
+    fn a_part_is_a_hub_above_the_bound_and_every_list_is_cut_with_its_total() {
+        // (how many use it and it uses, how many of each are shown, the bound a hub is above)
+        for (many, shown, hub_above) in [
+            (0, 0, None),
+            (1, 1, None),
+            (5, 5, None),
+            (6, 6, Some(5)),
+            (50, 50, Some(5)),
+            (51, 50, Some(5)),
+        ] {
+            let part = opened_of(&hub(many), "src/hub.rs::hub");
+            let made = |i: usize| {
+                let made = format!("made{i:02}");
+                part_ref(&format!("src/{made}.rs::{made}"), "function", false)
+            };
+            let want = Listed {
+                total: many,
+                shown: (0..shown).map(made).collect(),
+            };
+            let used_by = part.used_by.unwrap();
+            assert_eq!(used_by.sure, want, "{many} users");
+            assert_eq!(used_by.hub_above, hub_above, "{many} users");
+            assert_eq!(part.uses.unwrap().sure, want, "{many} uses");
+        }
+    }
+
+    /// A part that is test code: its users are the test code that uses it, since only test code
+    /// can, and are counted; no test count of its own is claimed; and its comment is said unread
+    /// where the graph reads none.
+    #[test]
+    fn a_part_of_the_tests_is_used_by_tests_and_its_comment_is_unread() {
+        let made = opened("src/a.rs::tests::made");
+        assert!(made.test);
+        assert_eq!(
+            made.used_by.unwrap().sure,
+            list(vec![part_ref("src/a.rs::tests::checks", "function", true)])
+        );
+        assert_eq!(made.tests, None);
+        assert_eq!(made.comment, Comment::Unread);
+
+        let checks = opened("src/a.rs::tests::checks");
+        assert_eq!(
+            checks.uses.unwrap().sure,
+            list(vec![
+                part_ref("src/a.rs::run", "function", false),
+                part_ref("src/a.rs::tests::made", "function", true),
+            ])
+        );
+        assert_eq!(
+            checks.comment,
+            Comment::Unread,
+            "the graph reads no comment of a test, though the code carries one"
+        );
+        assert_eq!(opened("src/a.rs::helper").comment, Comment::None);
+        assert!(!opened("src/a.rs::helper").test);
+    }
+
+    /// A test twin's uses are a test's, though its id is the product definition's: they are no use
+    /// of the product part, and at the other end a test that calls, not a user.
+    #[test]
+    fn a_test_twin_s_uses_are_no_use_of_the_product_part() {
+        let view = tree(vec![code(
+            "src/t.rs",
+            "rust",
+            Scope::Product,
+            vec![
+                def("go", "function", 1, None, false),
+                def("go", "function", 9, None, true),
+                def("aid", "function", 20, None, false),
+                def("only_tested", "function", 30, None, false),
+            ],
+            vec![
+                call("aid", Some(0), 2, false),
+                call("only_tested", Some(1), 10, true),
+            ],
+        )]);
+        let go = opened_of(&view, "src/t.rs::go");
+        assert!(!go.test);
+        assert_eq!(
+            go.uses.unwrap().sure,
+            parts(&[("src/t.rs::aid", "function")])
+        );
+        let tested = opened_of(&view, "src/t.rs::only_tested");
+        assert_eq!(tested.used_by.unwrap().sure, parts(&[]));
+        assert_eq!(
+            tested.tests.unwrap(),
+            list(vec![TestCall {
+                test: "src/t.rs::go".into(),
+                at: "src/t.rs:10".into(),
+            }])
+        );
+    }
+
+    /// A file opens with what it holds, test code last, its own uses, those outside every
+    /// definition, and its own comment and records, which are given once; its users and tests are
+    /// its definitions' to count. A test file is test code.
+    #[test]
+    fn a_file_opens_with_what_it_holds_and_uses() {
+        let file = opened("src/a.rs");
+        assert_eq!(
+            (file.name.as_str(), file.kind.as_str()),
+            ("src/a.rs", "file")
+        );
+        assert_eq!((file.file.as_deref(), file.line), (Some("src/a.rs"), None));
+        assert_eq!(
+            file.comment,
+            Comment::Carried {
+                text: "rust: //! The runner.".into()
+            }
+        );
+        assert_eq!(file.records, records_of(2, 1));
+        assert_eq!(file.file_records, None);
+        assert_eq!(
+            file.uses.unwrap(),
+            Uses {
+                sure: parts(&[("src/b.rs::Canvas", "type")]),
+                unsure: names(&[]),
+                undefined: names(&[]),
+            }
+        );
+        assert_eq!((file.used_by, file.tests), (None, None));
+        assert_eq!(
+            file.holds.unwrap(),
+            list(vec![
+                part_ref("src/a.rs::helper", "function", false),
+                part_ref("src/a.rs::run", "function", false),
+                part_ref("src/a.rs::tests", "module", true),
+                part_ref("src/a.rs::tests::checks", "function", true),
+                part_ref("src/a.rs::tests::made", "function", true),
+            ])
+        );
+        assert!(!file.test);
+
+        let tests = opened("tests/it.rs");
+        assert!(tests.test);
+        assert_eq!(
+            tests.uses.unwrap().sure,
+            parts(&[("src/a.rs::run", "function")])
+        );
+        assert_eq!(
+            tests.comment,
+            Comment::None,
+            "a test file's own comment is read"
+        );
+    }
+
+    /// A concept opens with what realizes it, the decision governing one of its members among
+    /// them, and an id only a record names with the records that name it; neither is defined in the code, so neither is said to use or be used.
+    #[test]
+    fn a_part_the_code_does_not_define_opens_with_what_the_graph_has() {
+        let bare = |id: &str, name: &str, kind: &str| Part {
+            id: id.into(),
+            name: name.into(),
+            kind: kind.into(),
+            test: false,
+            file: None,
+            line: None,
+            group: None,
+            concepts: list(vec![]),
+            comment: Comment::None,
+            records: records_of(0, 0),
+            file_records: None,
+            uses: None,
+            used_by: None,
+            tests: None,
+            holds: None,
+        };
+        assert_eq!(
+            opened("concept/1/0"),
+            Part {
+                holds: Some(parts(&[
+                    ("dec-1", "decision"),
+                    ("src/a.rs::run", "function"),
+                    ("src/b.rs", "file"),
+                ])),
+                ..bare("concept/1/0", "running", "concept")
+            }
+        );
+        assert_eq!(
+            opened("docs/gone.md"),
+            Part {
+                records: records_of(1, 0),
+                ..bare("docs/gone.md", "docs/gone.md", "artifact")
+            }
+        );
+    }
+
+    /// An id the graph holds nothing for, a placeholder a use lands on, a group of the code and an
+    /// empty id name no part; a part whose code is withheld is held, and is answered with the
+    /// label's own reason and nothing else, which an id the graph does not hold never is.
+    #[test]
+    fn an_id_that_is_no_part_and_a_part_withheld_are_told_apart() {
+        for id in [
+            "src/a.rs::Nope",
+            "src/gone.rs",
+            "src/a.rs::%draw",
+            "src/a.rs::%println",
+            "community/1/0",
+            "",
+        ] {
+            let got = read(&tree(files()), Compared::Overlaid(0), id);
+            assert_eq!(got, Found::Nothing, "{id:?}");
+        }
+        for (id, want) in [
+            (
+                "src/a.rs::run",
+                Found::Withheld {
+                    why: "describes t; W cannot be compared; 1 withheld".into(),
+                },
+            ),
+            (
+                "src/a.rs",
+                Found::Withheld {
+                    why: "describes t; W cannot be compared; 6 withheld".into(),
+                },
+            ),
+            ("src/a.rs::Nope", Found::Nothing),
+        ] {
+            let got = read(&tree(files()), Compared::Uncomparable, id);
+            assert_eq!(got, want, "{id}: not compared");
+        }
+    }
+}

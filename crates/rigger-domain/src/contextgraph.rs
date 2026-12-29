@@ -18,6 +18,9 @@ use crate::eventstore::{Event, Position};
 // like this module itself, never gated.
 pub mod query;
 
+/// One part of the project's code as its page shows it (spec 303).
+pub mod part;
+
 // Node kinds. Rigger's own vocabulary, never a consuming project's domain.
 pub const KIND_DECISION: &str = "decision";
 pub const KIND_ARTIFACT: &str = "artifact";
@@ -1195,6 +1198,16 @@ pub trait ContextGraph: Send + Sync {
         Vec::new()
     }
 
+    /// What the code entity or the file `id` uses (spec 303): one per mention of its own that a
+    /// referrer is made of, in mention order, test mentions too, each tied by the rule that lists
+    /// it under what it mentions ([`Self::referrers`]). So `a` uses `b` and `b` alone exactly when
+    /// `a` is a referrer of `b` that is not ambiguous. None when the graph withholds its code
+    /// facts or was resolved whole, which no read asks it of, and by default (a graph that holds no
+    /// code, a test double).
+    fn uses(&self, _id: &str) -> Vec<Use> {
+        Vec::new()
+    }
+
     /// Every node of `kind` this graph holds, ordered by id: the names the combined lookup
     /// resolves a term against (`code-entity`) and the records it ranks as prose (`decision`,
     /// `lesson`, `finding`). A projection that holds no node of `kind` answers an empty set.
@@ -1798,6 +1811,32 @@ pub struct Referrer {
     /// Whether the mention gave the entity no single edge: it lists under each of several
     /// candidates, which the lookup marks `?`.
     pub ambiguous: bool,
+}
+
+/// One use a code entity or a file makes (spec 303): a mention of its own, read the other way than
+/// a [`Referrer`] reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Use {
+    /// The name as the code gives it.
+    pub name: String,
+    /// Whether the mention is test code, as [`Referrer::test`] says it.
+    pub test: bool,
+    pub tie: Tie,
+}
+
+/// What the graph ties a [`Use`] to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Tie {
+    /// The one definition the mention resolves to.
+    One {
+        id: String,
+        kind: String,
+        test: bool,
+    },
+    /// No single one of the several definitions it may name ([`Referrer::ambiguous`]).
+    Several,
+    /// No definition of the project.
+    Nothing,
 }
 
 /// `referrer` as a `referenced by` entry of [`site_fields`] lists it, the line the lookup prints

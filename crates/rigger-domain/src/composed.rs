@@ -2422,9 +2422,9 @@ pub(crate) mod tests {
     use std::borrow::Cow;
 
     /// A view with the groupings a store computes beside its facts.
-    struct Grouped {
-        facts: FactsView,
-        groupings: Groupings,
+    pub(crate) struct Grouped {
+        pub(crate) facts: FactsView,
+        pub(crate) groupings: Groupings,
     }
 
     impl CodeView for Grouped {
@@ -2958,7 +2958,7 @@ pub(crate) mod tests {
         (graph, aliases)
     }
 
-    fn honest(compared: Compared) -> Honesty {
+    pub(crate) fn honest(compared: Compared) -> Honesty {
         Honesty {
             worktree: "W".into(),
             compared,
@@ -3452,7 +3452,7 @@ pub(crate) mod tests {
     }
 
     /// A worktree's lines as a table: each file's span with the raw lines it holds there.
-    struct Lines(Vec<(&'static str, (u32, u32), &'static str)>);
+    pub(crate) struct Lines(pub(crate) Vec<(&'static str, (u32, u32), &'static str)>);
 
     impl SourceLines for Lines {
         fn lines(&self, path: &str, span: (u32, u32)) -> Option<String> {
@@ -3464,7 +3464,7 @@ pub(crate) mod tests {
 
     /// An extractor whose doc text names the language it read the span's lines as; it extracts as
     /// [`crate::test_support::NoDocRule`] does.
-    struct LangMarked;
+    pub(crate) struct LangMarked;
 
     impl Extract for LangMarked {
         fn fingerprint(&self) -> u64 {

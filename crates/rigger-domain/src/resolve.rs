@@ -36,11 +36,11 @@ use crate::contextgraph::query::{
 };
 use crate::contextgraph::{
     definition_precedence, is_call_target, reference_candidate_kinds, referrer_label, Referrer,
-    CODE_KIND_IMPL, CODE_KIND_TRAIT, KIND_AGENT, KIND_ARCH_DECISION, KIND_DESIGN_DOC, KIND_FILE,
-    KIND_GATE, KIND_HANDBOOK_RULE, KIND_RATIONALE, KIND_STAGE, REF_KIND_CONST, REF_KIND_FIELD,
-    REF_KIND_IMPL, REF_KIND_TYPE, REL_CALLS, REL_CONSTRAINS, REL_CONTAINS, REL_DOC_REFERENCES,
-    REL_EXPLAINS, REL_GOVERNS, REL_NEEDS, REL_REFERENCES, REL_REVIEWS, REL_REVIEWS_LIGHT, REL_RUNS,
-    REL_SPECIFIES, TIER_AMBIGUOUS, TIER_EXTRACTED, TIER_INFERRED,
+    Tie, Use, CODE_KIND_IMPL, CODE_KIND_TRAIT, KIND_AGENT, KIND_ARCH_DECISION, KIND_DESIGN_DOC,
+    KIND_FILE, KIND_GATE, KIND_HANDBOOK_RULE, KIND_RATIONALE, KIND_STAGE, REF_KIND_CONST,
+    REF_KIND_FIELD, REF_KIND_IMPL, REF_KIND_TYPE, REL_CALLS, REL_CONSTRAINS, REL_CONTAINS,
+    REL_DOC_REFERENCES, REL_EXPLAINS, REL_GOVERNS, REL_NEEDS, REL_REFERENCES, REL_REVIEWS,
+    REL_REVIEWS_LIGHT, REL_RUNS, REL_SPECIFIES, TIER_AMBIGUOUS, TIER_EXTRACTED, TIER_INFERRED,
 };
 
 /// The generation of what a store settles from the tree alone when it advances ([`Settled`]):
@@ -948,6 +948,11 @@ impl<'v> Resolver<'v> {
         referrers
     }
 
+    /// What the code entity or the code file `id` uses ([`crate::contextgraph::ContextGraph::uses`]).
+    pub fn uses(&self, _id: &str) -> Vec<Use> {
+        Vec::new()
+    }
+
     /// The leaves of the definitions settling the code entity `id` ([`def_leaves`]); none for any
     /// other id, whose file is not read: only a code file's definitions are code entities.
     fn leaves_of(&self, id: &str) -> Vec<String> {
@@ -1600,11 +1605,12 @@ pub(crate) mod tests {
     use crate::code_facts::{Def, DocConcept, DocLink, Stamp, Tip, WfNode, WfRelation};
     use crate::code_graph::CodeGraph;
     use crate::code_view::{Compared, FactsView, Tests, ViewFilter};
+    use crate::composed::tests::honest;
     use crate::composed::{Composed, Honesty, Indexed};
     use crate::contextgraph::query::path_leaf;
     use crate::contextgraph::{ContextGraph, Direction};
 
-    fn def(local: &str, kind: &str, line: u32, parent: Option<u32>, test: bool) -> Def {
+    pub(crate) fn def(local: &str, kind: &str, line: u32, parent: Option<u32>, test: bool) -> Def {
         Def {
             local: local.into(),
             leaf: local.rsplit("::").next().unwrap().into(),
@@ -1644,11 +1650,11 @@ pub(crate) mod tests {
         }
     }
 
-    fn call(leaf: &str, enclosing: Option<u32>, line: u32, test: bool) -> Mention {
+    pub(crate) fn call(leaf: &str, enclosing: Option<u32>, line: u32, test: bool) -> Mention {
         mention(MentionKind::Call, leaf, enclosing, line, test)
     }
 
-    fn tagged(tag: &str, leaf: &str, enclosing: Option<u32>, line: u32) -> Mention {
+    pub(crate) fn tagged(tag: &str, leaf: &str, enclosing: Option<u32>, line: u32) -> Mention {
         mention(
             MentionKind::Tagged(tag.into()),
             leaf,
@@ -1674,7 +1680,7 @@ pub(crate) mod tests {
     }
 
     /// A call written `name` (`Q::leaf`) from its file's first definition.
-    fn qualified_call(name: &str, line: u32, test: bool) -> Mention {
+    pub(crate) fn qualified_call(name: &str, line: u32, test: bool) -> Mention {
         qualified(MentionKind::Call, name, Some(0), line, test)
     }
 
@@ -1707,7 +1713,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn code(
+    pub(crate) fn code(
         path: &str,
         lang: &str,
         scope: Scope,
@@ -3043,6 +3049,113 @@ pub(crate) mod tests {
                     assert_eq!(shown(near.referrers(id, tests)), want, "near: {at}");
                 }
             }
+        }
+    }
+
+    /// `uses` as lines: `<name> -> <what the graph ties it to>`, a test mention or definition
+    /// marked.
+    fn used(uses: &[Use]) -> Vec<String> {
+        let mark = |test: bool| if test { " test" } else { "" };
+        (uses.iter())
+            .map(|u| {
+                let tie = match &u.tie {
+                    Tie::One { id, kind, test } => format!("{id} ({kind}){}", mark(*test)),
+                    Tie::Several => "several".to_string(),
+                    Tie::Nothing => "nothing".to_string(),
+                };
+                format!("{}{} -> {tie}", u.name, mark(u.test))
+            })
+            .collect()
+    }
+
+    /// `Resolver::uses` gives each mention of a definition's own, and a file's those outside every
+    /// definition, in mention order: tied to the one definition it resolves to however sure the
+    /// edge, to several, or to nothing the project defines. A part with no mention of its own, a
+    /// file outside the code half and an id the tree holds no definition of use nothing. `Composed`
+    /// near a part answers the same, and nothing when the worktree cannot be compared.
+    #[test]
+    fn a_part_s_uses_are_its_own_mentions_each_tied_as_its_rule_ties_it() {
+        let view = fixture();
+        let resolver = Resolver::new(&view);
+        // (the part, its uses)
+        let rows: [(&str, &[&str]); 9] = [
+            (
+                "src/a.rs::run",
+                &[
+                    "helper -> src/a.rs::helper (function)",
+                    "compute -> src/b.rs::compute (function)",
+                    "draw -> several",
+                    "Shape -> src/a.rs::Shape (type)",
+                ],
+            ),
+            (
+                "src/a.rs",
+                &[
+                    "vanish -> nothing",
+                    "compute -> src/b.rs::compute (function)",
+                ],
+            ),
+            (
+                "src/a.rs::tests::checks",
+                &[
+                    "helper test -> src/a.rs::helper (function)",
+                    "run test -> src/a.rs::run (function)",
+                ],
+            ),
+            (
+                "src/b.rs",
+                &["Shape -> src/a.rs::Shape (type)", "Widget -> several"],
+            ),
+            ("src/b.rs::compute", &[]),
+            ("src/c.rs", &[]),
+            ("docs/d.md", &[]),
+            ("src/a.rs::Nope", &[]),
+            ("src/gone.rs", &[]),
+        ];
+        let records = Indexed::default();
+        let near = |compared| {
+            let filter = ViewFilter {
+                tests: Tests::Include,
+            };
+            Composed::near(&records, &view, filter, honest(compared), None).unwrap()
+        };
+        let (compared, uncomparable) = (near(Compared::Overlaid(0)), near(Compared::Uncomparable));
+        for (id, want) in rows {
+            assert_eq!(used(&resolver.uses(id)), want, "{id}");
+            assert_eq!(used(&compared.uses(id)), want, "{id}: near it");
+            assert_eq!(uncomparable.uses(id), [], "{id}: not compared");
+        }
+    }
+
+    /// One rule read both ways: over every definition and file of a tree, the sure uses `uses`
+    /// gives and the referrers that are not ambiguous `referrers` gives are the same pairs, each as
+    /// often, tests told apart alike.
+    #[test]
+    fn a_part_uses_what_lists_it_as_a_sure_referrer_and_nothing_else() {
+        for (tree, view) in [("fixture", fixture()), ("narrowing", narrowing_fixture())] {
+            let resolver = Resolver::new(&view);
+            let paths: Vec<String> = (view.files()).map(|f| f.path.to_string()).collect();
+            let mut ids = paths.clone();
+            for path in &paths {
+                let facts = view.file(path).unwrap();
+                ids.extend(facts.defs.iter().map(|d| entity_id(path, &d.local)));
+            }
+            ids.sort_unstable();
+            ids.dedup();
+            let (mut uses, mut used_by) = (Vec::new(), Vec::new());
+            for id in &ids {
+                for u in resolver.uses(id) {
+                    if let Tie::One { id: to, .. } = u.tie {
+                        uses.push(format!("{id} uses {to} {}", u.test));
+                    }
+                }
+                let sure = resolver.referrers(id).into_iter().filter(|r| !r.ambiguous);
+                used_by.extend(sure.map(|r| format!("{} uses {id} {}", r.site, r.test)));
+            }
+            uses.sort_unstable();
+            used_by.sort_unstable();
+            assert!(!uses.is_empty(), "{tree}: a tree of no use proves nothing");
+            assert_eq!(uses, used_by, "{tree}");
         }
     }
 

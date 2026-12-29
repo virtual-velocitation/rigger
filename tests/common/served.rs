@@ -8,6 +8,7 @@ use std::ops::ControlFlow;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use rigger::contextgraph::part::Found;
 use rigger::contextgraph::{CallGraph, Direction, Graph};
 use rigger::dash::{
     self, route, DashInputs, GraphRead, InstanceView, OwedView, Response, RunsView, WorkflowView,
@@ -43,6 +44,11 @@ pub fn run_unread(_: &str) -> Result<Option<OpenedRun>, String> {
 /// A workflow provider no request but the workflow's may consult.
 pub fn workflow_unread() -> Result<WorkflowView, String> {
     panic!("only the workflow's request reads the workflow")
+}
+
+/// A part provider no request but a part's may consult.
+pub fn part_unread(_: &str) -> Result<Found, String> {
+    panic!("only a part's request reads a part")
 }
 
 /// `GET target` through the in-process dash router over `graph` (no events, no liveness),
@@ -81,6 +87,7 @@ pub fn get_raw(target: &str) -> Vec<u8> {
         owed_unread,
         run_unread,
         workflow_unread,
+        part_unread,
     )
 }
 
@@ -89,7 +96,14 @@ pub fn get_raw_reading_runs(
     target: &str,
     runs: impl Fn() -> Result<RunsView, String> + Send + 'static,
 ) -> Vec<u8> {
-    get_raw_reading(target, runs, owed_unread, run_unread, workflow_unread)
+    get_raw_reading(
+        target,
+        runs,
+        owed_unread,
+        run_unread,
+        workflow_unread,
+        part_unread,
+    )
 }
 
 /// [`get_raw`] against a dash whose owed provider alone answers, with `owed`.
@@ -97,7 +111,14 @@ pub fn get_raw_reading_owed(
     target: &str,
     owed: impl Fn() -> Result<OwedView, String> + Send + 'static,
 ) -> Vec<u8> {
-    get_raw_reading(target, runs_unread, owed, run_unread, workflow_unread)
+    get_raw_reading(
+        target,
+        runs_unread,
+        owed,
+        run_unread,
+        workflow_unread,
+        part_unread,
+    )
 }
 
 /// [`get_raw`] against a dash whose provider of an opened run alone answers, with `run`.
@@ -105,7 +126,14 @@ pub fn get_raw_reading_run(
     target: &str,
     run: impl Fn(&str) -> Result<Option<OpenedRun>, String> + Send + 'static,
 ) -> Vec<u8> {
-    get_raw_reading(target, runs_unread, owed_unread, run, workflow_unread)
+    get_raw_reading(
+        target,
+        runs_unread,
+        owed_unread,
+        run,
+        workflow_unread,
+        part_unread,
+    )
 }
 
 /// [`get_raw`] against a dash whose workflow provider alone answers, with `workflow`.
@@ -113,17 +141,41 @@ pub fn get_raw_reading_workflow(
     target: &str,
     workflow: impl Fn() -> Result<WorkflowView, String> + Send + 'static,
 ) -> Vec<u8> {
-    get_raw_reading(target, runs_unread, owed_unread, run_unread, workflow)
+    get_raw_reading(
+        target,
+        runs_unread,
+        owed_unread,
+        run_unread,
+        workflow,
+        part_unread,
+    )
+}
+
+/// [`get_raw`] against a dash whose part provider alone answers, with `part`.
+pub fn get_raw_reading_part(
+    target: &str,
+    part: impl Fn(&str) -> Result<Found, String> + Send + 'static,
+) -> Vec<u8> {
+    get_raw_reading(
+        target,
+        runs_unread,
+        owed_unread,
+        run_unread,
+        workflow_unread,
+        part,
+    )
 }
 
 /// [`get_raw`] against a dash whose runs provider is `runs`, whose owed provider is `owed`, whose
-/// provider of an opened run is `run` and whose workflow provider is `workflow`.
+/// provider of an opened run is `run`, whose workflow provider is `workflow` and whose part provider
+/// is `part`.
 fn get_raw_reading(
     target: &str,
     runs: impl Fn() -> Result<RunsView, String> + Send + 'static,
     owed: impl Fn() -> Result<OwedView, String> + Send + 'static,
     run: impl Fn(&str) -> Result<Option<OpenedRun>, String> + Send + 'static,
     workflow: impl Fn() -> Result<WorkflowView, String> + Send + 'static,
+    part: impl Fn(&str) -> Result<Found, String> + Send + 'static,
 ) -> Vec<u8> {
     let provider = |_instance: Option<&str>| -> Result<DashInputs, String> {
         panic!("the served route reads no run-scoped store input")
@@ -165,6 +217,7 @@ fn get_raw_reading(
             owed,
             run,
             workflow,
+            part,
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",
@@ -243,6 +296,7 @@ where
             owed_unread,
             run_unread,
             workflow_unread,
+            part_unread,
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",
