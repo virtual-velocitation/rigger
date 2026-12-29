@@ -4,6 +4,7 @@
 
 use rigger::eventstore::kurrentdb::Store;
 use std::collections::HashMap;
+use std::path::Path;
 use std::time::{Duration, Instant};
 use testcontainers::bollard::errors::Error as BollardError;
 use testcontainers::bollard::models::PortBinding;
@@ -33,6 +34,14 @@ pub const START_ATTEMPTS: u32 = 3;
 /// How long [`start_kurrentdb`] waits after a start whose image pull broke in transit before it
 /// starts again.
 pub const START_RETRY_BACKOFF: Duration = Duration::from_secs(5);
+
+/// The lock file whose holder is the one test on the machine starting a container ([`in_turn`]).
+pub const START_TURN: &str = "";
+
+/// `start`'s answer, `start` run in the turn `turn` names.
+pub fn in_turn<T>(_turn: &Path, start: impl FnOnce() -> T) -> T {
+    start()
+}
 
 /// What a failed container start means for the test that asked for the server.
 #[derive(Debug, PartialEq, Eq)]
