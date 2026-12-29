@@ -23,6 +23,8 @@ every machine pointed at that server reads one history.
 - An append that holds a derived type is refused whole
   (`crates/rigger-store-sqlite/src/eventstore/mod.rs:60`). The server adapter replaces an id that
   is not a UUID (`kurrentdb.rs:349`) and does not recognise a record it already holds (`:754`).
+- This project's local record is 70,682 records in a 0.34 GB file, with 39,528 more in a
+  0.54 GB archive.
 - The clone's own `progress.db` holds revisions of the record it was written beside
   (`crates/rigger-domain/src/progress.rs:115-119`). The graph notices that the record under it
   changed, and `rigger setup` rebuilds it
@@ -30,7 +32,7 @@ every machine pointed at that server reads one history.
 
 ## Constraints
 
-- The move copies. It never changes or removes the local file or its archive.
+- The move copies. It never changes or removes a record in the local file or its archive.
 - Every record keeps its type, data, meta, valid-from time and the time it was recorded, and
   records land in the order the local record and its archive held them, read as one. A record
   appended to the server after the move gets the server's time, as today.
@@ -53,6 +55,8 @@ every machine pointed at that server reads one history.
   - It refuses, changing nothing, while a driver is alive on the local record, and where the
     server holds records of this project that are not the start of this local record. Each
     refusal names its cause.
+  - Once the move is done, a command from any clone that would record on that local file is
+    refused, saying the record has moved.
   - A second clone of the project, pointed at that server by `.rigger/store.conn` and then
     `rigger setup`, gets the same answers from the same four reads.
 
