@@ -3269,7 +3269,7 @@ impl Response {
     fn store_unread(e: &str) -> Self {
         Self::text(500, &format!("dash: reading the store failed: {e}"))
     }
-    /// The JSON of the list `read` answers, or why the store it reads could not be read.
+    /// The JSON of the list or the run `read` answers, or why the store it reads could not be read.
     fn listed<T: Serialize>(read: Result<T, String>) -> Self {
         let body = read.and_then(|list| serde_json::to_string(&list).map_err(|e| e.to_string()));
         match body {
@@ -3795,6 +3795,21 @@ fn request_resolution(target: &str) -> f64 {
         .unwrap_or(rigger_domain::community::DEFAULT_RESOLUTION)
 }
 
+/// What `view` makes of the run `target` names by its `id` (spec 301), as JSON: a 404 when the
+/// project has no such run, told apart from a read of the store that failed.
+fn about_run<T: Serialize>(
+    target: &str,
+    run_provider: &impl Fn(&str) -> Result<Option<OpenedRun>, String>,
+    view: impl FnOnce(&OpenedRun) -> T,
+) -> Response {
+    let id = query_param(target, "id").map(percent_decode);
+    match run_provider(&id.unwrap_or_default()) {
+        Ok(None) => Response::text(404, "dash: no run of this project has that id"),
+        Ok(Some(run)) => Response::listed(Ok(view(&run))),
+        Err(e) => Response::store_unread(&e),
+    }
+}
+
 /// Percent-decode a URL query value (`%XX` -> the byte; every other byte verbatim). The client
 /// `encodeURIComponent`s a seed id before putting it on `/api/graph?seed=`, because graph node ids
 /// carry `#` (a rationale's `<file>#L<line>`), `::` (a `<file>::<name>` entity), and `/` (a path);
@@ -3900,7 +3915,9 @@ fn report_error(
 /// `runs_provider` reads every run of the dash's own project for the console's list (spec 212),
 /// consulted ONLY on a `/api/console/runs` request, which reads nothing else: no poll and no
 /// stream reads the runs before the current one. `owed_provider` reads what is owed across them
-/// (spec 213) the same way, consulted ONLY on a `/api/console/owed` request.
+/// (spec 213) the same way, consulted ONLY on a `/api/console/owed` request. `run_provider` reads the
+/// one run of that project with the id it is handed (spec 301), or none, consulted ONLY on a request
+/// about one run (`/api/console/run`).
 ///
 /// `run_branch` answers a run's branch from the repository root its inputs were read at
 /// ([`DashInputs`]' last element) and its events (the first). A route that reads the branch -
@@ -4001,9 +4018,10 @@ fn is_loopback_host(value: &str) -> bool {
 /// selector (spec 50, criterion 3): present, they open that registered instance's stores;
 /// absent, the dash's own local project. `/api/instances` is served from the separate
 /// `instances_provider` (the registry landing) and needs no store read at all. `/api/console/runs` is
-/// answered from `runs_provider` alone, and `/api/console/owed` from `owed_provider` alone, before
-/// `provider` is consulted: the lists of the dash's own project's runs and of what is owed across
-/// them, whatever instance the request names.
+/// answered from `runs_provider` alone, `/api/console/owed` from `owed_provider` alone, and
+/// `/api/console/run` from `run_provider` alone, before `provider` is consulted: the lists of the
+/// dash's own project's runs and of what is owed across them, and one of those runs, whatever
+/// instance the request names.
 ///
 /// `run_branch` is called once, for `/api/state`, over the root and the run events the one
 /// `provider` call answered ([`serve_on`]). That route, and any later one acting on the branch,
@@ -4169,6 +4187,8 @@ where
                 Response::listed(runs_provider())
             } else if method == "GET" && path == "/api/console/owed" {
                 Response::listed(owed_provider())
+            } else if method == "GET" && path == "/api/console/run" {
+                about_run(&target, run_provider, OpenedRunView::of)
             } else if method == "GET" && target.starts_with("/api/") {
                 // The DIRECTED-CALL views (spec 52 c4) dispatch to the store-side traversal through
                 // the SAME lazy provider - checked BEFORE the polled read so a `view=calls` request
@@ -11227,7 +11247,7 @@ mod tests {
         panic!("only the owed list reads what is owed")
     }
 
-    /// An opened run's provider no request but one about a run the page names may consult.
+    /// A provider of one run that no request but one about a run may consult.
     fn run_unread(_: &str) -> Result<Option<OpenedRun>, String> {
         panic!("only a request about one run reads that run")
     }

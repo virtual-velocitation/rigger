@@ -273,12 +273,17 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                entry first appears, `heartbeat` every 15 s
    GET /api/console/runs                --->  every run of the dash's own project, latest first,
                                                and whether the episode archive was read, asked
-                                               for only while the Briefing is shown
+                                               for only while the Briefing shows its lists
    GET /api/console/owed                --->  each open obligation of the dash's own project,
                                                oldest first, its age and whether it is overdue
                                                as of the read, the line that says the age bound
                                                and how many questions about a spec are open, asked
-                                               for only while the Briefing is shown
+                                               for only while the Briefing shows its lists
+   GET /api/console/run?id=             --->  the run of the dash's own project with that id:
+                                               what the list says of it, whether it is the
+                                               latest and whether the archive was read, or a 404
+                                               when no run has the id, asked for only while the
+                                               Briefing shows that run
    GET /api/console/transcript?spawn=   --->  the spawn's recorded turns (paged by index)
    GET /api/graph?payload=map           --->  the whole graph for the map (entities, kinds,
                                                files, typed edges, communities, concepts,
@@ -293,12 +298,12 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
    POST /api/actions/ruling             --->  guarded action (section 7)
 ```
 
-The server does no folding for the console page but its lists of runs and of what is owed, which
-span records the page is never sent. Its job is to hand the page the raw
-materials (events, progress, usage, transcripts on demand, ages, the graph payload, code
-windows) and to keep the stream open. Transcripts are large, so the snapshot carries only
-per-spawn usage totals and turn counts; the Agents view fetches a spawn's turns when it is
-opened and follows the live ones through the stream. The existing `/api/state` and
+The server does no folding for the console page but its lists of runs and of what is owed and what
+it answers about one run opened by its id, which span records the page is never sent. Its job is
+to hand the page the raw materials (events, progress, usage, transcripts on demand, ages, the
+graph payload, code windows) and to keep the stream open. Transcripts are large, so the snapshot
+carries only per-spawn usage totals and turn counts; the Agents view fetches a spawn's turns when
+it is opened and follows the live ones through the stream. The existing `/api/state` and
 `/api/graph` routes stay for the transition and for external readers; the console does not
 read `/api/state`.
 
@@ -463,8 +468,15 @@ command ends with, as of when it was judged, in the reader's own zone: the age p
 overdue, or that no bound is declared or why it could not be read, and nothing is then marked.
 The list follows each decision as it is recorded. In its place it says that nothing is owed; or,
 with no obligation open and a question about a spec open, that no obligation is open, how many
-questions are and that `rigger owed` lists them; or why what is owed could not be read. Of this
-section the tab draws the two lists and those words alone today.
+questions are and that `rigger owed` lists them; or why what is owed could not be read.
+
+An address that names a run by its id (`#/brief/<run id>`) opens that run in the place of the two
+lists, with a link back to them: what it set out to do, when it started and its count, as its row
+of the list reads them. It follows the record as the lists do and says, as they do, that the time
+scrubber does not move it. Beside an earlier run it says when the episode archive, where that
+run's checks, holds and plan are kept, is missing or could not be read. An address that names no
+run of the project says so there, as does a run that could not be read, with why. Of this section
+the tab draws the two lists, the open run's heading and those words alone today.
 
 #### 6.7 Fleet
 

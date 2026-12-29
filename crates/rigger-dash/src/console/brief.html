@@ -5,21 +5,34 @@
     .owed td:nth-child(2){overflow-wrap:break-word}
     .owed td:last-child{white-space:nowrap}
     .overdue{color:var(--crit);font-weight:600}
+    /* The open run (spec 301). */
+    #open a{color:var(--accent)}
+    #open h2{font-size:15px;font-weight:600;margin:12px 0 4px;overflow-wrap:anywhere}
     </style>
     <section class="view" data-view="brief" hidden>
-      <p class="hint" id="owedBound" hidden></p>
-      <p class="hint" id="owedNone" hidden></p>
-      <table class="runs owed" id="owedTable" aria-label="What is owed, oldest first">
-        <thead><tr><th scope="col">Still owed</th><th scope="col">Owed by</th><th scope="col">Why</th><th scope="col">What closes it</th><th scope="col">Open for</th></tr></thead>
-        <tbody id="owed"></tbody>
-      </table>
-      <p class="hint" id="runsToday" hidden>As of today: the time slider does not move this list.</p>
-      <p class="hint" id="runsArchive" hidden></p>
-      <p class="hint" id="runsNone" hidden></p>
-      <table class="runs" id="runsTable" aria-label="The project's runs, latest first">
-        <thead><tr><th scope="col">Set out to do</th><th scope="col">Started</th><th scope="col">Pieces</th></tr></thead>
-        <tbody id="runs"></tbody>
-      </table>
+      <div id="lists">
+        <p class="hint" id="owedBound" hidden></p>
+        <p class="hint" id="owedNone" hidden></p>
+        <table class="runs owed" id="owedTable" aria-label="What is owed, oldest first">
+          <thead><tr><th scope="col">Still owed</th><th scope="col">Owed by</th><th scope="col">Why</th><th scope="col">What closes it</th><th scope="col">Open for</th></tr></thead>
+          <tbody id="owed"></tbody>
+        </table>
+        <p class="hint" id="runsToday" hidden>As of today: the time slider does not move this list.</p>
+        <p class="hint" id="runsArchive" hidden></p>
+        <p class="hint" id="runsNone" hidden></p>
+        <table class="runs" id="runsTable" aria-label="The project's runs, latest first">
+          <thead><tr><th scope="col">Set out to do</th><th scope="col">Started</th><th scope="col">Pieces</th></tr></thead>
+          <tbody id="runs"></tbody>
+        </table>
+      </div>
+      <div id="open" hidden>
+        <a id="openBack" href="#/brief">Back to the runs</a>
+        <p class="hint" id="openToday" hidden>As of today: the time slider does not move this run.</p>
+        <div id="openHeading"></div>
+        <div id="openAccount"></div>
+        <div id="openStory"></div>
+        <div id="openFeed"></div>
+      </div>
     </section>
     <script>
 view("brief", function (page) {
@@ -41,19 +54,87 @@ view("brief", function (page) {
     "DagRecorded",
     "UnitProposed",
   ];
-  var askRuns = asker("/api/console/runs", drawRuns, function (why) {
+  var askRuns = listAsker("/api/console/runs", drawRuns, function (why) {
     document.getElementById("runsArchive").hidden = true;
     sayInPlaceOf("runs", "The runs could not be read: " + why);
   });
-  var askOwed = asker("/api/console/owed", drawOwed, function (why) {
+  var askOwed = listAsker("/api/console/owed", drawOwed, function (why) {
     document.getElementById("owedBound").hidden = true;
     sayInPlaceOf("owed", "What is owed could not be read: " + why);
   });
 
-  // What asks `url` for its list: the answer goes to `draw`, and why there is none to `sayWhy`.
-  // One request is under way at most and one waits, so a burst of events is one more request and
-  // an older answer never overwrites a newer one.
-  function asker(url, draw, sayWhy) {
+  // THE OPEN RUN (spec 301): the run the address names stands in the place of the two lists. Its
+  // heading counts what the run's row of the list counts, so the same RUN_TYPES can change it.
+  var openHeading = document.getElementById("openHeading");
+  function sayInHeading(words) {
+    openHeading.replaceChildren(textEl("p", "hint", words));
+  }
+  var askHeading = runAsker("/api/console/run", {
+    clear: function () {
+      openHeading.replaceChildren();
+    },
+    draw: drawHeading,
+    none: function () {
+      sayInHeading("No run of this project has the id " + openRun() + ".");
+    },
+    failed: function (why) {
+      sayInHeading("The run could not be read: " + why);
+    },
+  });
+
+  // The id of the run the address names, or "" with none open.
+  function openRun() {
+    return page.selection().join("/");
+  }
+
+  // What asks `path` about the open run, and nothing with none open. `place` is where the answer
+  // goes: `draw` takes it, `none` is told that the project has no such run and `failed` why it
+  // could not be read. `clear` empties the place as soon as another run is open or none is, so
+  // nothing of one run stands under the address of another, and an answer that comes later than
+  // that is dropped.
+  function runAsker(path, place) {
+    var asked = "";
+    var shown = "";
+    function whileOpen(act) {
+      return function (given) {
+        if (asked === openRun()) act(given);
+      };
+    }
+    var ask = asker(
+      function () {
+        asked = openRun();
+        return asked && path + "?id=" + encodeURIComponent(asked);
+      },
+      whileOpen(place.draw),
+      whileOpen(place.failed),
+      whileOpen(place.none)
+    );
+    return function () {
+      if (shown !== openRun()) {
+        shown = openRun();
+        place.clear();
+      }
+      ask();
+    };
+  }
+
+  // What asks `url` for its list, which is asked for only while no run is open in its place.
+  function listAsker(url, draw, sayWhy) {
+    return asker(
+      function () {
+        return openRun() ? "" : url;
+      },
+      draw,
+      sayWhy,
+      sayWhy
+    );
+  }
+
+  // What asks the address `url` gives when asked, or nothing when it gives "": the answer goes to
+  // `draw`, why there is none to `sayWhy`, and a 404 to `none`. One request is under way at most
+  // and one waits, so a burst of events is one more request and an older answer never overwrites a
+  // newer one.
+  function asker(url, draw, sayWhy, none) {
     var asking = false;
     var again = false;
     return function ask() {
@@ -61,10 +142,13 @@ view("brief", function (page) {
         again = true;
         return;
       }
+      var target = url();
+      if (!target) return;
       asking = true;
-      fetch(url)
+      fetch(target)
         .then(function (r) {
           if (r.ok) return r.json().then(draw);
+          if (r.status === 404) return r.text().then(none);
           return r.text().then(function (why) {
             throw new Error(why);
           });
@@ -138,6 +222,30 @@ view("brief", function (page) {
     return "";
   }
 
+  // What stands of the archive beside something read of the open run, of which `answer` says the
+  // archive's state and whether it is the latest run, whose records are all in the log.
+  function openArchiveText(answer) {
+    var archive = answer.archive;
+    var kept = "The archive of earlier runs' checks, holds and plans ";
+    if (answer.latest || archive.state === "read") return "";
+    if (archive.state === "unreadable") return kept + "could not be read: " + archive.reason;
+    return kept + "(.rigger/episodes.db) is not there, so this shows what the log holds.";
+  }
+
+  // The answer is the list of runs with the open run alone.
+  function drawHeading(answer) {
+    var run = answer.runs[0];
+    var setOut = document.createElement("h2");
+    setOut.replaceChildren.apply(setOut, setOutTexts(run.set_out));
+    openHeading.replaceChildren(
+      setOut,
+      textEl("div", "", "Started " + whenText(run.started)),
+      textEl("div", "", countText(run.count))
+    );
+    var archive = openArchiveText(answer);
+    if (archive) openHeading.appendChild(textEl("p", "hint", archive));
+  }
+
   function drawRuns(answer) {
     var none = answer.runs.length === 0;
     sayInPlaceOf("runs", none ? "no runs yet" : "");
@@ -207,17 +315,30 @@ view("brief", function (page) {
     );
   }
 
-  // The list of runs is no part of the run the slider moves through: it stays as of today, and says so
-  // for as long as the slider is back.
-  function sayRunsAreAsOfToday() {
-    document.getElementById("runsToday").hidden = page.position().live;
+  // Neither the list of runs nor an open run is moved by the slider: each stays as of today, and says
+  // so for as long as the slider is back. The way back to the lists keeps the slider where it is.
+  function sayAsOfToday() {
+    var position = page.position();
+    document.getElementById("runsToday").hidden = position.live;
+    document.getElementById("openToday").hidden = position.live;
+    document
+      .getElementById("openBack")
+      .setAttribute("href", "#/brief" + (position.live ? "" : "?at=" + position.at));
   }
 
-  page.onShown(sayRunsAreAsOfToday);
-  page.onMoved(sayRunsAreAsOfToday);
-  page.onShown(askOwed);
-  page.onShown(askRuns);
+  function showRunOrLists() {
+    document.getElementById("lists").hidden = openRun() !== "";
+    document.getElementById("open").hidden = openRun() === "";
+  }
+
+  page.onShown(sayAsOfToday);
+  page.onMoved(sayAsOfToday);
+  [showRunOrLists, askOwed, askRuns, askHeading].forEach(function (act) {
+    page.onShown(act);
+    page.onSelected(act);
+  });
   page.onRecorded(RUN_TYPES, askRuns);
+  page.onRecorded(RUN_TYPES, askHeading);
   page.onRecorded(["DecisionMade"], askOwed);
 });
     </script>
