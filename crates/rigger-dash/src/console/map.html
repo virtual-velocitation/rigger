@@ -1,1 +1,270 @@
-    <section class="view" data-view="map" hidden><p class="hint">Knowledge renders in spec 98.</p></section>
+    <style>
+    /* The code as groups (spec 303), over the shared list: a name or an id is as long as a path, or a
+       document's title, so it wraps, and a long title keeps to two lines with its id whole below. */
+    #groups p{margin:0 0 8px;overflow-wrap:anywhere}
+    #groups h3{font-size:13px;font-weight:600;margin:20px 0 4px;overflow-wrap:anywhere}
+    #groups td button{padding:0;text-align:left;overflow-wrap:anywhere}
+    #groups td button,#groups td a{color:var(--accent);text-decoration:none}
+    #groups td button:hover,#groups td a:hover{text-decoration:underline}
+    #groups td a{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+    #groups .pairs td+td{white-space:normal}
+    #groups th.count,#groups td.count{width:6em;white-space:nowrap}
+    #groups .themebtn[aria-pressed="true"]{background:var(--accent-soft);color:var(--ink)}
+    </style>
+    <section class="view" data-view="map" hidden>
+      <div id="groups">
+        <p class="hint" id="groupsNow">The code as it is today: the time slider does not move it.</p>
+        <p role="group" aria-label="How the code is read">
+          <button class="themebtn" id="groupsByCode">By code</button>
+          <button class="themebtn" id="groupsByFiles">By files</button>
+          <button class="themebtn" id="groupsByConcepts">By concept</button>
+        </p>
+        <p><span class="hint" id="groupsTests"></span> <button class="themebtn" id="groupsShowTests">Show tests</button></p>
+        <div id="groupsRead"></div>
+      </div>
+    </section>
+    <script>
+view("map", function (page) {
+  "use strict";
+
+  var textEl = page.textEl;
+  var groups = document.getElementById("groups");
+  var place = document.getElementById("groupsRead");
+  var testsSaid = document.getElementById("groupsTests");
+  var testsButton = document.getElementById("groupsShowTests");
+
+  // THE CODE AS GROUPS (spec 303), as the server reads it from the graph: how it is read, whether
+  // the tests are shown, and the key of the group that is open, "" with none. A part has an address
+  // and stands in the place of all of it, so these are what the owner comes back to.
+  var reading = "code";
+  var tests = false;
+  var opened = "";
+  // The address the request under way asks, "" with none; and the links to the parts that are drawn.
+  var asking = "";
+  var partLinks = [];
+
+  // Each reading: its button, what a group of it is, and which tests are said to be a group's.
+  var READINGS = {
+    code: {
+      button: document.getElementById("groupsByCode"),
+      means:
+        "Each group is code that is closely linked together. It has the name of a part with many links in it, which does not say what the group is for.",
+      tests: "Tests that call its parts",
+    },
+    files: {
+      button: document.getElementById("groupsByFiles"),
+      means: "Each group is one file.",
+      tests: "Tests in this file",
+    },
+    concepts: {
+      button: document.getElementById("groupsByConcepts"),
+      means:
+        "Each group is documents that are linked together, with the code they name. It has the name of the document with the most links in it.",
+      tests: "Tests that call its parts",
+    },
+  };
+
+  function hint(words) {
+    return textEl("p", "hint", words);
+  }
+
+  // `n` things, each called `one`.
+  function count(n, one) {
+    return n + " " + one + (n === 1 ? "" : "s");
+  }
+
+  // How many a list has, or how many of how many it shows, the `most` of them.
+  function countLine(list, one, most) {
+    if (list.rows.length === list.total) return count(list.total, one) + ".";
+    return "The " + list.rows.length + " " + most + " of " + count(list.total, one) + ".";
+  }
+
+  // The groups show while the address names no part, and are asked for each time they come to be
+  // shown. A request for the same is not made twice, and an answer to what is no longer asked is
+  // dropped.
+  function ask() {
+    groups.hidden = page.selection().length > 0;
+    var target =
+      "/api/console/groups?lens=" + reading + "&tests=" + (tests ? "include" : "exclude") +
+      (opened ? "&group=" + encodeURIComponent(opened) : "");
+    if (groups.hidden || asking === target) return;
+    asking = target;
+    function latest(act) {
+      return function (given) {
+        if (asking !== target) return;
+        asking = "";
+        act(given);
+      };
+    }
+    return fetch(target)
+      .then(function (r) {
+        if (r.ok) return r.json();
+        return r.text().then(function (why) {
+          throw new Error(why);
+        });
+      })
+      .then(
+        latest(draw),
+        latest(function (err) {
+          say("The groups cannot be shown: " + err.message);
+        })
+      );
+  }
+
+  // Take the owner's choice, and say that it is being read until its answer is drawn.
+  function choose(byReading, withTests, group) {
+    reading = byReading;
+    tests = withTests;
+    opened = group;
+    mark();
+    say("Reading the code.");
+    return ask();
+  }
+
+  function mark() {
+    Object.keys(READINGS).forEach(function (name) {
+      READINGS[name].button.setAttribute("aria-pressed", String(name === reading));
+    });
+    testsButton.textContent = tests ? "Leave tests out" : "Show tests";
+  }
+
+  // Only `words` stand in the place of the groups.
+  function say(words) {
+    testsSaid.textContent = "";
+    fill([hint(words)]);
+  }
+
+  function fill(drawn) {
+    place.replaceChildren.apply(place, drawn);
+  }
+
+  function draw(answer) {
+    testsSaid.textContent = testsWords(answer);
+    partLinks = [];
+    var drawn = answer.code_withheld ? [hint("The code is withheld: " + answer.code_withheld)] : [];
+    fill(drawn.concat(answer.groups ? allGroups(answer) : oneGroup(answer)));
+  }
+
+  function testsWords(answer) {
+    if (tests) return "Tests are shown.";
+    if (answer.code_withheld) {
+      return "Tests are left out. How many cannot be told while the code is withheld.";
+    }
+    var n = answer.tests_hidden;
+    return count(n, "test") + (n === 1 ? " is" : " are") + " left out.";
+  }
+
+  function allGroups(answer) {
+    var held = ["Parts"].concat(tests ? ["Tests"] : []);
+    var none = count(answer.no_group.parts, "part");
+    if (tests) none += ", " + count(answer.no_group.tests, "test");
+    var outside = hint("In no group: " + none + ".");
+    var drawn = [hint(READINGS[reading].means)];
+    if (!answer.groups.total) return drawn.concat(hint("There is no group in this reading."), outside);
+    drawn.push(
+      hint(countLine(answer.groups, "group", "largest")),
+      table("The groups", ["Group"], held, answer.groups.rows, function (group) {
+        return [groupCell(group), countCell(group.parts)].concat(tests ? [countCell(group.tests)] : []);
+      }),
+      outside,
+      textEl("h3", "", "Links between groups")
+    );
+    if (!answer.links.total) return drawn.concat(hint("No two groups are linked."));
+    var pairs = table("Links between groups", ["Group", "Group"], ["Links"], answer.links.rows, function (link) {
+      return [groupCell(link.from), groupCell(link.to), countCell(link.links)];
+    });
+    pairs.className += " pairs";
+    return drawn.concat(
+      hint("Every link from a part of one group to a part of the other counts, whatever its kind."),
+      hint(countLine(answer.links, "pair", "most linked")),
+      pairs
+    );
+  }
+
+  function oneGroup(answer) {
+    var back = textEl("button", "themebtn", "Back to all groups");
+    back.addEventListener("click", function () {
+      choose(reading, tests, "");
+    });
+    var drawn = [back, textEl("h3", "", answer.name)];
+    if (!answer.parts.total && !answer.tests.total) {
+      return drawn.concat(hint("No part is in this group now."));
+    }
+    drawn = drawn.concat(partsList("Its parts", answer.parts, "part"));
+    if (!tests) return drawn;
+    var called = READINGS[reading].tests;
+    return drawn.concat(textEl("h3", "", called), partsList(called, answer.tests, "test"));
+  }
+
+  function partsList(label, list, one) {
+    var said = [hint(countLine(list, one, "most linked"))];
+    if (!list.total) return said;
+    return said.concat(table(label, ["Part", "Kind"], [], list.rows, partCells));
+  }
+
+  // A table of `rows`, each the cells `cells` makes of it, under `heads` and then `counts`.
+  function table(label, heads, counts, rows, cells) {
+    var drawn = textEl("table", "runs", "");
+    drawn.setAttribute("aria-label", label);
+    var head = drawn.appendChild(document.createElement("thead")).appendChild(document.createElement("tr"));
+    heads.concat(counts).forEach(function (words, at) {
+      head.appendChild(textEl("th", at < heads.length ? "" : "count", words)).setAttribute("scope", "col");
+    });
+    var body = drawn.appendChild(document.createElement("tbody"));
+    rows.forEach(function (row) {
+      var line = body.appendChild(document.createElement("tr"));
+      cells(row).forEach(function (cell) {
+        line.appendChild(cell);
+      });
+    });
+    return drawn;
+  }
+
+  function countCell(n) {
+    return textEl("td", "count", String(n));
+  }
+
+  // A group's name, which opens it.
+  function groupCell(group) {
+    var cell = document.createElement("td");
+    cell.appendChild(textEl("button", "mono", group.name)).addEventListener("click", function () {
+      choose(reading, tests, group.key);
+    });
+    return cell;
+  }
+
+  // A part's name, which leads to its address, with its id where that is not its name, and its kind.
+  function partCells(part) {
+    var cell = document.createElement("td");
+    var link = cell.appendChild(textEl("a", "mono", part.name));
+    partLinks.push({ el: link, id: part.id });
+    lead(partLinks[partLinks.length - 1]);
+    if (part.id !== part.name) cell.appendChild(textEl("div", "hint mono", part.id));
+    if (part.also_in.length) {
+      cell.appendChild(textEl("div", "hint", "Shared: also in " + part.also_in.join(", ")));
+    }
+    return [cell, textEl("td", "", part.kind)];
+  }
+
+  // An address holds the moment the slider is at, so the links follow it.
+  function lead(link) {
+    link.el.setAttribute("href", page.address([link.id]));
+  }
+
+  Object.keys(READINGS).forEach(function (name) {
+    READINGS[name].button.addEventListener("click", function () {
+      choose(name, tests, "");
+    });
+  });
+  testsButton.addEventListener("click", function () {
+    choose(reading, !tests, opened);
+  });
+  mark();
+  say("Reading the code.");
+  page.onShown(ask);
+  page.onSelected(ask);
+  page.onMoved(function () {
+    partLinks.forEach(lead);
+  });
+});
+    </script>

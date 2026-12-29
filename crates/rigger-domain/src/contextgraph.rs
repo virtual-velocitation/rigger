@@ -16,6 +16,7 @@ use crate::eventstore::{Event, Position};
 // (`neighborhood`, `card`, `path`, `clustered_overview`, `cluster_detail`, `communities`'s
 // dispatch, `search`) and the `graph_load`/`graph_query` ops, relocated from `dash.rs` - `core`,
 // like this module itself, never gated.
+pub mod groups;
 pub mod query;
 
 // Node kinds. Rigger's own vocabulary, never a consuming project's domain.
