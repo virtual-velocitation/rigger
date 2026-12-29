@@ -17,7 +17,7 @@ use crate::ledger::{
 use crate::progress::{self, closed_after_release};
 use crate::retention::PERCEPTION_TYPES;
 
-use super::live::{live_runs, own_run};
+use super::live::{live_runs, own_records, own_run};
 use super::stamp::Stamp;
 use super::{RunStarted, TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED};
 
@@ -169,28 +169,53 @@ pub fn read_current_run_id(store: &dyn EventStore, stream: &str) -> Result<Optio
 
 /// THE RUN LIVE IN A CLONE: the id of the own run ([`own_run`]) of the clone `clone` names while it is
 /// live ([`live_runs`]), `None` when it is not or the clone has started none. The clone asks for
-/// itself, so it is not gone. The newest run is read alone where it is the clone's own; where it is
-/// another's, the clone's own is found among the starts and read from its own.
+/// itself, so it is not gone.
 pub fn read_live_run_of(
     store: &dyn EventStore,
     stream: &str,
     clone: &Stamp,
 ) -> Result<Option<String>, Error> {
-    let mut since = read_from_boundary(store, stream, TypeSelection::Except(&PERCEPTION_TYPES))?;
-    if own_run(&since, clone).is_none() {
-        let starts =
-            store.read_stream_typed(stream, 0, TypeSelection::Only(&[TYPE_RUN_STARTED]))?;
-        let Some(own) = own_run(&starts, clone) else {
-            return Ok(None);
-        };
-        let of_a_run = TypeSelection::Except(&PERCEPTION_TYPES);
-        since = store.read_stream_typed(stream, own.revision, of_a_run)?;
-    }
+    let since = read_since_own_start(store, stream, clone)?;
     let live = live_runs(&since, |_, _| false);
     let own = own_run(&since, clone).filter(|own| live.contains(own));
     Ok(own
         .and_then(Event::decode::<RunStarted>)
         .map(|start| start.run))
+}
+
+/// THE RECORDS OF A CLONE'S OWN RUN, READ ONCE: [`own_records`] of the clone `clone` names, live or not,
+/// with perception ([`PERCEPTION_TYPES`]) left at the store; none for a clone that started no run on
+/// a record others did, and the whole stream where no run has started.
+pub fn read_own_run(
+    store: &dyn EventStore,
+    stream: &str,
+    clone: &Stamp,
+) -> Result<Vec<Event>, Error> {
+    Ok(own_records(
+        &read_since_own_start(store, stream, clone)?,
+        clone,
+    ))
+}
+
+/// Every run's records but perception since the own run ([`own_run`]) of the clone `clone` names
+/// started. The newest run is read alone where it is the clone's own; where it is another's, the
+/// clone's own is found among the starts and read from its own. For a clone that started none, those
+/// of the newest run, none of them its own.
+fn read_since_own_start(
+    store: &dyn EventStore,
+    stream: &str,
+    clone: &Stamp,
+) -> Result<Vec<Event>, Error> {
+    let of_a_run = || TypeSelection::Except(&PERCEPTION_TYPES);
+    let since = read_from_boundary(store, stream, of_a_run())?;
+    if own_run(&since, clone).is_some() {
+        return Ok(since);
+    }
+    let starts = store.read_stream_typed(stream, 0, TypeSelection::Only(&[TYPE_RUN_STARTED]))?;
+    match own_run(&starts, clone) {
+        Some(own) => store.read_stream_typed(stream, own.revision, of_a_run()),
+        None => Ok(since),
+    }
 }
 
 /// THE ONE NARROW RUN READ: the events `selection` picks from the current run's boundary
@@ -322,6 +347,7 @@ pub fn released_past(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::eventstore::Position;
     use crate::ingest::DERIVED_INDEX_TYPES;
     use crate::retention::{GenerationIngested, TYPE_GENERATION_INGESTED};
     use crate::test_support::{
@@ -389,11 +415,12 @@ mod tests {
         }
     }
 
-    /// THE RUN LIVE IN A CLONE: read from the record's newest boundary where that run is the clone's
-    /// own, and only where it is another's from the clone's own start, found among the starts. No
-    /// read hands back an earlier run's events or perception.
+    /// THE RUN LIVE IN A CLONE, AND THE RECORDS OF A CLONE'S OWN RUN: each is read from the record's
+    /// newest boundary where that run is the clone's own, and only where it is another's from the
+    /// clone's own start, found among the starts. No read hands back an earlier run's events or
+    /// perception, and the records are the clone's own run's alone, live or not.
     #[test]
-    fn the_run_live_in_a_clone_is_read_from_its_own_start() {
+    fn the_run_live_in_a_clone_and_its_records_are_read_from_its_own_start() {
         use super::super::stamp::{META_CLONE, META_HOST};
         let start = |run: &str, clone: &str| {
             run_started(run, &[])
@@ -433,21 +460,28 @@ mod tests {
             materialized: 3,
         };
         let newest = [boundary, run_from(3, 4)];
-        // (the clone, the run live in it, the reads that answered)
-        let rows: [(&str, Option<&str>, Vec<CountedRead>); 3] = [
-            ("/work/b", None, newest.to_vec()),
+        // (the clone, the run live in it, the positions of its own run's records, the reads that
+        // answered)
+        type Row<'a> = (&'a str, Option<&'a str>, &'a [Position], Vec<CountedRead>);
+        let rows: [Row; 3] = [
+            ("/work/b", None, &[4, 6, 7], newest.to_vec()),
             (
                 "/work/a",
                 Some("a-2"),
+                &[3, 5],
                 [&newest[..], &[starts.clone(), run_from(2, 5)]].concat(),
             ),
-            ("/work/c", None, [&newest[..], &[starts]].concat()),
+            ("/work/c", None, &[], [&newest[..], &[starts]].concat()),
         ];
-        for (clone, live, reads) in rows {
+        for (clone, live, own, reads) in rows {
             let store = ReadCountingStore::new(&log);
             let clone_stamp = Stamp::of_clone(clone, "host", None);
             let answer = read_live_run_of(&store, STREAM, &clone_stamp).unwrap();
             assert_eq!(answer.as_deref(), live, "{clone}");
+            assert_eq!(store.reads(), reads, "{clone}");
+            let store = ReadCountingStore::new(&log);
+            let records = read_own_run(&store, STREAM, &clone_stamp).unwrap();
+            assert_eq!(positions_of(&records), own, "{clone}");
             assert_eq!(store.reads(), reads, "{clone}");
         }
         assert_eq!(

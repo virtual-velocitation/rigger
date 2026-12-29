@@ -516,7 +516,7 @@ fn prior_criterion_unit_finds_a_prior_un_integrated_units_id() {
     // never integrated - it is the candidate regardless of the planner's slug.
     let events = vec![started_with_criterion("old-slug", "c1-aaa")];
     assert_eq!(
-        prior_criterion_unit(&events, "c1-aaa", "new-slug"),
+        prior_criterion_unit(&events, &events, "c1-aaa", "new-slug"),
         Some("old-slug".to_string())
     );
 }
@@ -531,7 +531,7 @@ fn prior_criterion_unit_never_returns_an_integrated_units_id_and_never_falls_bac
         integrated("solo-attempt"),
     ];
     assert_eq!(
-        prior_criterion_unit(&events, "c1-aaa", "new-slug"),
+        prior_criterion_unit(&events, &events, "c1-aaa", "new-slug"),
         None,
         "an integrated prior unit is never adopted"
     );
@@ -544,7 +544,7 @@ fn prior_criterion_unit_never_returns_an_integrated_units_id_and_never_falls_bac
     events.push(started_with_criterion("attempt-2", "c2-bbb"));
     events.push(integrated("attempt-2"));
     assert_eq!(
-        prior_criterion_unit(&events, "c2-bbb", "new-slug"),
+        prior_criterion_unit(&events, &events, "c2-bbb", "new-slug"),
         None,
         "must not fall back to the older non-integrated attempt-1 once attempt-2 (the latest) integrated"
     );
@@ -565,13 +565,13 @@ fn prior_criterion_unit_integration_of_one_criterion_never_masks_an_abandoned_si
         integrated("cleanup"),
     ];
     assert_eq!(
-        prior_criterion_unit(&events, "c1-aaa", "other-unit"),
+        prior_criterion_unit(&events, &events, "c1-aaa", "other-unit"),
         Some("cleanup".to_string()),
         "cleanup's abandoned c1-aaa attempt must still be adoptable - only its \
          c2-bbb attempt integrated"
     );
     assert_eq!(
-        prior_criterion_unit(&events, "c2-bbb", "other-unit"),
+        prior_criterion_unit(&events, &events, "c2-bbb", "other-unit"),
         None,
         "cleanup's c2-bbb attempt is the one that actually integrated"
     );
@@ -587,7 +587,7 @@ fn prior_criterion_unit_tie_break_prefers_the_most_recent_of_two_non_integrated_
         started_with_criterion("attempt-2", "c1-aaa"),
     ];
     assert_eq!(
-        prior_criterion_unit(&events, "c1-aaa", "new-slug"),
+        prior_criterion_unit(&events, &events, "c1-aaa", "new-slug"),
         Some("attempt-2".to_string()),
         "the more recent of two non-integrated prior attempts wins the tie-break"
     );
@@ -598,7 +598,10 @@ fn prior_criterion_unit_excludes_this_unit_itself() {
     // A unit's own (already-recorded) UnitStarted must never be read as a "prior"
     // unit to adopt from.
     let events = vec![started_with_criterion("new-slug", "c1-aaa")];
-    assert_eq!(prior_criterion_unit(&events, "c1-aaa", "new-slug"), None);
+    assert_eq!(
+        prior_criterion_unit(&events, &events, "c1-aaa", "new-slug"),
+        None
+    );
 }
 
 #[test]
@@ -612,8 +615,11 @@ fn prior_criterion_unit_ignores_a_different_criterion_and_an_empty_one() {
             serde_json::to_vec(&json!({"id": "legacy-unit"})).unwrap(),
         ),
     ];
-    assert_eq!(prior_criterion_unit(&events, "c1-aaa", "new-slug"), None);
-    assert_eq!(prior_criterion_unit(&events, "", "new-slug"), None);
+    assert_eq!(
+        prior_criterion_unit(&events, &events, "c1-aaa", "new-slug"),
+        None
+    );
+    assert_eq!(prior_criterion_unit(&events, &events, "", "new-slug"), None);
 }
 
 /// A compensation revert's `UnitFailed` (spec 12, unit 4): the exact shape
@@ -644,7 +650,7 @@ fn assert_prior_criterion_unit(
     why: &str,
 ) {
     assert_eq!(
-        prior_criterion_unit(events, criterion_id, unit),
+        prior_criterion_unit(events, crate::run::current_run(events), criterion_id, unit),
         expected.map(str::to_string),
         "{why}"
     );
@@ -703,6 +709,25 @@ crate::test_cases! {
             Some("attempt-1"),
             "a compensation-reverted integration must clear the exclusion so the genuine redo \
              can still adopt the reverted unit's branch",
+        );
+    /// A compensation reverts what its own run landed: one in another run, of another spec, whose
+    /// unit has the same name leaves the landed criterion closed to adoption.
+    prior_criterion_unit_another_runs_compensation_never_reopens_a_landed_criterion:
+        assert_prior_criterion_unit(
+            &[
+                recorded_by(OURS, "ours-0", &[run_on_spec("ours-0", OUR_SPEC)]),
+                recorded_by(OURS, "ours-0", &[started_with_criterion("attempt-1", "c1-aaa")]),
+                recorded_by(THEIRS, "theirs", &[run_on_spec("theirs", THEIR_SPEC)]),
+                recorded_by(THEIRS, "theirs", &[started_with_criterion("attempt-1", "c1-aaa")]),
+                recorded_by(OURS, "ours-0", &[integrated("attempt-1")]),
+                recorded_by(THEIRS, "theirs", &[compensated("attempt-1")]),
+                recorded_by(OURS, "ours-1", &[run_on_spec("ours-1", OUR_SPEC)]),
+            ]
+            .concat(),
+            "c1-aaa",
+            "new-slug",
+            None,
+            "another run's compensation of its own unit reverts nothing this one landed",
         );
     /// The control for the same fix: an ORDINARY `UnitFailed` (no META_COMPENSATED) must never
     /// be mistaken for a compensation revert - an integrated unit stays excluded from adoption

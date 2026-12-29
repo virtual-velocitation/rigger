@@ -2429,7 +2429,8 @@ fn acquire_step_lock(rigger_dir: &Path) -> Result<HeldLock, Box<dyn std::error::
 }
 
 /// The run-start sweep's liveness decision (spec 64, criterion 4 fix): given the outcome of
-/// reading the CURRENT run's stream, decide the live branches `run_cli` hands to
+/// reading the records of this clone's own run ([`runscope::read::read_own_run`]), decide the live
+/// branches `run_cli` hands to
 /// `worktree::sweep_terminal` - or that the sweep must not run at all.
 ///
 /// Fails CLOSED (`None`) on an unreadable stream, mirroring the fail-closed convention
@@ -2442,10 +2443,10 @@ fn acquire_step_lock(rigger_dir: &Path) -> Result<HeldLock, Box<dyn std::error::
 /// conflating the two would silently revert to the ancestry-only rule that force-removes a
 /// live unit's empty-diff worktree mid-review.
 fn live_branches_for_sweep(
-    read: Result<Vec<Event>, rigger::eventstore::Error>,
+    read: &Result<Vec<Event>, rigger::eventstore::Error>,
 ) -> Option<std::collections::HashSet<String>> {
     match read {
-        Ok(events) => Some(current_run_units(&events).live_branches),
+        Ok(events) => Some(current_run_units(events).live_branches),
         Err(e) => {
             rigger::whole_line::say(format_args!(
                 "rigger run: scratch sweep skipped (liveness unreadable): {e}"
@@ -3332,7 +3333,7 @@ pub(crate) fn cmd_replay(args: &[String]) -> Res {
              `rigger stats`, or `latest`)"
         )
     })?;
-    let baseline_metrics = metrics::project(baseline);
+    let baseline_metrics = metrics::project(&baseline);
     // The baseline run's acceptance criteria: the SPEC the candidate config is re-driven
     // against, so the isolated run adopts the same campaign fingerprint. The resolved run id
     // (never the literal `latest`) names the baseline in the diff header.
@@ -3384,7 +3385,7 @@ pub(crate) fn cmd_replay(args: &[String]) -> Res {
         // An offline replay re-fold over an isolated store: no run branch, no PR, so no base
         // or spec path to persist (spec 38, criterion 3; spec 82, criterion 1).
         runscope_store::start_fresh(&iso, &criteria, &candidate_definition, "", "", "")?;
-        let trajectory = conductor::replay_trajectory(baseline);
+        let trajectory = conductor::replay_trajectory(&baseline);
         iso.append(conductor::STREAM, ExpectedRevision::Any, &trajectory)?;
 
         // 4. Re-drive the candidate config over the isolated store. Repo-less and grounder-less
@@ -3566,32 +3567,23 @@ fn parse_replay_args(args: &[String]) -> Result<(String, String), Box<dyn std::e
     Ok((run_id, rev))
 }
 
-/// The slice of `events` belonging to `run_id`: the contiguous window from that run's
-/// `RunStarted` up to (but excluding) the next one, so a MIDDLE run in a multi-run store is
-/// sliced exactly like the current one - not just the latest. `latest` selects the current
-/// run ([`runscope::current_run`]). `None` when no such run exists (an unknown id, or an
-/// empty stream).
-fn baseline_run_slice<'a>(events: &'a [Event], run_id: &str) -> Option<&'a [Event]> {
-    if run_id == "latest" {
-        let slice = runscope::current_run(events);
-        return (!slice.is_empty()).then_some(slice);
-    }
-    let start = events.iter().position(|e| {
-        e.type_ == runscope::TYPE_RUN_STARTED && run_started_id(e).as_deref() == Some(run_id)
-    })?;
-    let end = events[start + 1..]
-        .iter()
-        .position(|e| e.type_ == runscope::TYPE_RUN_STARTED)
-        .map(|off| start + 1 + off)
-        .unwrap_or(events.len());
-    Some(&events[start..end])
-}
-
-/// The run id carried in a `RunStarted` event body, or `None` if it is malformed.
-fn run_started_id(e: &Event) -> Option<String> {
-    serde_json::from_slice::<runscope::RunStarted>(&e.data)
-        .ok()
-        .map(|r| r.run)
+/// The records of the run `run_id` among `events`, from its `RunStarted`
+/// ([`runscope::live::records_of`]): a MIDDLE run's as the newest one's, and a run's alone though
+/// another clone's stand between them. `latest` selects the newest run on the record, or the whole
+/// of a stream no run was started on. `None` when no such run exists (an unknown id, or an empty
+/// stream).
+fn baseline_run_slice(events: &[Event], run_id: &str) -> Option<Vec<Event>> {
+    let slice = match (run_id, runscope::current_run_id(events)) {
+        ("latest", None) => runscope::current_run(events).to_vec(),
+        ("latest", Some(newest)) => runscope::live::records_of(events, &newest),
+        (run, _) => {
+            let mut records = runscope::live::records_of(events, run);
+            let start = |e: &Event| e.type_ == runscope::TYPE_RUN_STARTED;
+            records.drain(..records.iter().position(start)?);
+            records
+        }
+    };
+    (!slice.is_empty()).then_some(slice)
 }
 
 /// Load the candidate [`Config`](config), its definition hash and the spawn host its defaults,
@@ -4274,7 +4266,9 @@ struct RunUnits {
     current_run_scratch_leaf: Option<String>,
 }
 
-/// Fold the CURRENT run's units AND spawns from `events`. Scoping to the current run's
+/// Fold the CURRENT run's units AND spawns from `events`, which a caller hands the records of its
+/// clone's own run alone ([`runscope::live::own_records`]), since the newest run on the record may be
+/// another clone's (spec 215). Scoping to the current run's
 /// slice via `runscope::current_run` BEFORE `ledger::project`/`spawn::recorded` (exactly as
 /// `conductor.rs` folds the run state it returns) is what makes a PRIOR run's abandoned
 /// non-terminal unit or spawn read as residue instead of live: this CONSUMES the one "what
@@ -4516,11 +4510,14 @@ fn reclaim_orphan_scratch(
 
 /// THE ARMS (spec 166): what the run-start orphan sweep does with the unit branch `branch`, at
 /// the `tip` the sweep read, which no tree git lists has checked out: the line to say of it, or
-/// `None` when it says nothing. `lifecycle` is every run's lifecycle events
+/// `None` when it says nothing. `own` are the records of the run this clone drives, the current run
+/// below, and `lifecycle` and `history` those of every run of this clone alone: a unit branch stands
+/// in one clone, so another clone's unit of the same name, or its run of the same spec, says nothing
+/// of it (spec 215). `lifecycle` is those runs' lifecycle events
 /// ([`runscope::read::ADOPTION_TYPES`]) or the error reading them gave. A branch a stage of the
 /// main checkout's workflow or of the item's declares (`declared_units`, the union of the two)
 /// and one the current run's units started are kept unsaid; one whose
-/// lifecycle could not be read, one no unit start records and one started before any run are
+/// lifecycle could not be read, one no unit start records and one started in no run are
 /// kept and named. Each other is judged on its item, [`ledger::item_branch`] of the spec its
 /// run's start recorded ([`conductor::branch_start`]), and kept and named unless an arm deletes
 /// it:
@@ -4530,7 +4527,7 @@ fn reclaim_orphan_scratch(
 ///    holding `tip` deletes it, under any spec.
 /// 3. The item is the current run's ([`conductor::current_run_item`]) and lacks `tip`: kept,
 ///    whatever that item's last run reads.
-/// 4. Any other item is judged over `history`, every run's events but perception with the
+/// 4. Any other item is judged over `history`, those runs' events but perception with the
 ///    episodes `rigger reset --runs` moved beside the log merged back, which the sweep reads only
 ///    when a branch first reaches this arm; an error reading it keeps the branch. An item that
 ///    exists must read landed ([`item_landed`]: its last run done, on the base that run recorded)
@@ -4545,6 +4542,7 @@ fn reap_dead_run_branch(
     repo: &str,
     branch: &str,
     tip: &str,
+    own: &[Event],
     lifecycle: &Result<Vec<Event>, rigger::eventstore::Error>,
     history: &impl std::ops::Deref<Target = Result<Vec<Event>, String>>,
     declared_units: &std::collections::HashSet<String>,
@@ -4567,7 +4565,7 @@ fn reap_dead_run_branch(
             "no unit start in the run log records it, so whose it is cannot be read".to_string(),
         );
     };
-    let current = runscope::current_run_id(events).unwrap_or_default();
+    let current = runscope::current_run_id(own).unwrap_or_default();
     if run.is_empty() || current.is_empty() {
         return kept("the run log does not say which run started it".to_string());
     }
@@ -4597,7 +4595,7 @@ fn reap_dead_run_branch(
             "earlier",
             format!(", whose tip {tip} its item {item} holds"),
         )
-    } else if item == conductor::current_run_item(events) {
+    } else if item == conductor::current_run_item(own) {
         return kept(format!(
             "its item {item} is this run's and lacks its tip {tip}"
         ));
@@ -4649,10 +4647,10 @@ fn reap_dead_run_branch(
     ))
 }
 
-/// The last run of `item` in `events`, with its window: the last `RunStarted` that decodes and
+/// The last run of `item` in `events`, with its records: the last `RunStarted` that decodes and
 /// whose spec gives `item` ([`ledger::item_branch`] of its [`ledger::spec_stem`]), and that run's
 /// events ([`baseline_run_slice`]); or that no run names the item.
-fn item_last_run<'a>(item: &str, events: &'a [Event]) -> Result<(String, &'a [Event]), String> {
+fn item_last_run(item: &str, events: &[Event]) -> Result<(String, Vec<Event>), String> {
     let run = events
         .iter()
         .rev()
@@ -4661,14 +4659,14 @@ fn item_last_run<'a>(item: &str, events: &'a [Event]) -> Result<(String, &'a [Ev
         .find(|start| ledger::item_branch(&ledger::spec_stem(&start.spec)) == item)
         .map(|start| start.run)
         .ok_or("no run in the log names it")?;
-    let window = baseline_run_slice(events, &run).unwrap_or_default();
-    Ok((run, window))
+    let records = baseline_run_slice(events, &run).unwrap_or_default();
+    Ok((run, records))
 }
 
-/// Whether `run`, whose events are `window`, folds ([`ledger::project`]) to a done run; or why
+/// Whether `run`, whose events are `records`, folds ([`ledger::project`]) to a done run; or why
 /// it does not.
-fn run_done(run: &str, window: &[Event]) -> Result<(), String> {
-    let state = ledger::project(window)
+fn run_done(run: &str, records: &[Event]) -> Result<(), String> {
+    let state = ledger::project(records)
         .map_err(|e| format!("run {run}'s unit lifecycle could not be read: {e}"))?;
     if state.done() {
         Ok(())
@@ -4681,23 +4679,23 @@ fn run_done(run: &str, window: &[Event]) -> Result<(), String> {
 /// why it is not. It reads no base and no tip, so an item that is gone, and one whose last run
 /// recorded no base, is still judged.
 fn item_run_done(item: &str, events: &[Event]) -> Result<(), String> {
-    let (run, window) = item_last_run(item, events)?;
-    run_done(&run, window)
+    let (run, records) = item_last_run(item, events)?;
+    run_done(&run, &records)
 }
 
 /// Whether `item`, a branch of the repository at `desk`, has landed, judged over the `events` it
 /// is handed: the log's whole run stream from `rigger reset --runs`' reap, which deletes the item
-/// on this answer, and that stream with the episodes moved beside the log merged back from the
-/// run-start orphan sweep ([`reap_dead_run_branch`]). The answer is the item's tip, or why it is
-/// kept. Its last run's window ([`item_last_run`]) must record a base
+/// on this answer, and this clone's runs' part of that stream, with the episodes moved beside the log
+/// merged back, from the run-start orphan sweep ([`reap_dead_run_branch`]). The answer is the item's
+/// tip, or why it is kept. Its last run's records ([`item_last_run`]) must name a base
 /// ([`runscope::current_run_base`]) naming no item ([`ledger::names_an_item`]) that resolves in
 /// `desk`, and fold to a done run ([`run_done`]); and the item's tip must be on that base
 /// ([`rigger::worktree::on_the_base`]). Every answer git gives in place of one is kept in git's
 /// words.
 fn item_landed(desk: &str, item: &str, events: &[Event]) -> Result<String, String> {
-    let (run, window) = item_last_run(item, events)?;
-    let base =
-        runscope::current_run_base(window).ok_or_else(|| format!("run {run} recorded no base"))?;
+    let (run, records) = item_last_run(item, events)?;
+    let base = runscope::current_run_base(&records)
+        .ok_or_else(|| format!("run {run} recorded no base"))?;
     if ledger::names_an_item(&base) {
         return Err(format!(
             "run {run} recorded the item {base} as its base, and a base naming an item lands nothing"
@@ -4706,7 +4704,7 @@ fn item_landed(desk: &str, item: &str, events: &[Event]) -> Result<String, Strin
     let base_commit = rigger::worktree::ref_commit(desk, &base)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("the base {base} run {run} recorded does not resolve"))?;
-    run_done(&run, window)?;
+    run_done(&run, &records)?;
     let tip = rigger::worktree::branch_tip(desk, item).map_err(|e| e.to_string())?;
     match rigger::worktree::on_the_base(desk, &tip, &base_commit) {
         Ok(true) => Ok(tip),
@@ -8667,7 +8665,7 @@ mod tests {
     /// not a second one reimplemented here.
     #[test]
     fn live_branches_for_sweep_fails_closed_on_an_unreadable_stream_but_folds_a_readable_one() {
-        let err = live_branches_for_sweep(Err(rigger::eventstore::Error::Backend(
+        let err = live_branches_for_sweep(&Err(rigger::eventstore::Error::Backend(
             "simulated read failure (e.g. SQLITE_BUSY_SNAPSHOT under a concurrent writer)"
                 .to_string(),
         )));
@@ -8688,7 +8686,7 @@ mod tests {
             ),
         ];
         assert_eq!(
-            live_branches_for_sweep(Ok(events)),
+            live_branches_for_sweep(&Ok(events)),
             Some(slugs(["rigger/u/unit-6"])),
             "a readable stream decides Some(the current_run_units fold) - the sweep still runs"
         );
@@ -13250,10 +13248,10 @@ mod tests {
 
     #[test]
     fn baseline_run_slice_selects_a_run_by_id_including_a_middle_run() {
-        // A multi-run store. An explicit id slices THAT run's window
-        // (RunStarted..next RunStarted) even for a MIDDLE run - so replaying an OLD run
-        // never folds the newer runs appended after it - while `latest` selects the
-        // current run and an unknown id (or empty stream) is None.
+        // A multi-run store. An explicit id answers THAT run's records even for a MIDDLE run - so
+        // replaying an OLD run never folds the newer runs appended after it, nor another clone's
+        // interleaved with it - while `latest` selects the newest run and an unknown id (or
+        // empty stream) is None.
         let rs = |run: &str| {
             Event::new(
                 runscope::TYPE_RUN_STARTED,
@@ -13294,6 +13292,22 @@ mod tests {
         assert!(String::from_utf8_lossy(&latest[1].data).contains("c1"));
         assert!(baseline_run_slice(&events, "run-Z").is_none(), "unknown id");
         assert!(baseline_run_slice(&[], "latest").is_none(), "empty stream");
+        let no_run = [unit("a1"), unit("a2")];
+        assert_eq!(baseline_run_slice(&no_run, "latest"), Some(no_run.to_vec()));
+
+        let of = |run: &str, event: Event| event.with_meta(runscope::META_RUN_ID, run);
+        let ours = [of("ours", rs("ours")), of("ours", unit("u1"))];
+        let theirs = [of("theirs", rs("theirs")), of("theirs", unit("u1"))];
+        let [[our_start, our_unit], [their_start, their_unit]] = [ours.clone(), theirs.clone()];
+        let interleaved = [our_start, their_start, our_unit, their_unit];
+        for (run, records) in [("ours", &ours), ("theirs", &theirs), ("latest", &theirs)] {
+            let slice = baseline_run_slice(&interleaved, run);
+            assert_eq!(
+                slice.as_deref(),
+                Some(&records[..]),
+                "{run} among the other's"
+            );
+        }
     }
 
     /// THE JUDGE (spec 163): an item's judged tip is answered only for a done run whose recorded

@@ -854,7 +854,7 @@ fn read_run_units_or_why(
     let store = Namespaced::new(backend.as_ref(), &loc.identity()?);
     Ok(store
         .read_stream(conductor::STREAM, 0, Direction::Forward)
-        .map(|events| current_run_units(&events))
+        .map(|events| current_run_units(&runscope::live::own_records(&events, &clone_stamp(loc))))
         .map_err(|e| format!("the run log cannot be read: {e}")))
 }
 
@@ -1067,6 +1067,42 @@ pub(crate) fn cmd_instructions(_args: &[String]) -> Res {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// THE LIVE UNITS ARE THIS CLONE'S: over a record on which another clone started its run since,
+    /// what `rigger validate` calls residue and `rigger reset --build-cache` reclaims is judged
+    /// against the units of this clone's own run, and against none for a clone that started none.
+    #[test]
+    fn the_live_units_are_those_of_this_clones_own_run() {
+        use rigger::eventstore::{EventStore, ExpectedRevision};
+        let started = |stamp: &Stamp, run: &str, unit: &str| {
+            let body = format!(r#"{{"id":"{unit}","branch":"rigger/u/{unit}"}}"#);
+            let started = crate::test_support::ev("UnitStarted", &body);
+            [crate::test_support::run_started(run, &[]), started]
+                .map(|event| stamp.of_run(run, &[]).mark(event))
+        };
+        for (ours_ran, live) in [(true, &["rigger/u/u1"][..]), (false, &[])] {
+            let project = tempfile::tempdir().unwrap();
+            let dir = project.path().join(RIGGER_DIR);
+            std::fs::create_dir_all(&dir).unwrap();
+            let loc = StoreLocation::at(dir);
+            let theirs = Stamp::of_clone("/work/theirs", "their-host", None);
+            let mut record = Vec::new();
+            if ours_ran {
+                record.extend(started(&clone_stamp(&loc), "ours", "u1"));
+            }
+            record.extend(started(&theirs, "theirs", "u2"));
+            let backend = Store::open(&loc.file("events.db")).unwrap();
+            Namespaced::new(&backend, &loc.identity().unwrap())
+                .append(conductor::STREAM, ExpectedRevision::Any, &record)
+                .unwrap();
+
+            let units = read_run_units(&loc, &StoreSelection::Sqlite).unwrap();
+
+            let live: std::collections::HashSet<String> =
+                live.iter().map(|branch| branch.to_string()).collect();
+            assert_eq!(units.live_branches, live, "this clone ran: {ours_ran}");
+        }
+    }
     use crate::test_support::git_ok_with_identity;
     use crate::test_support::git_out;
     use crate::test_support::tool_available;

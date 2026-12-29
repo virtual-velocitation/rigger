@@ -76,7 +76,7 @@
 //!   is byte-for-byte identical text mint the SAME id (this repo's own corpus proves it
 //!   happens: several specs share boilerplate Done-when text). Fixed: a candidate only
 //!   counts when its own `RunStarted.spec`, stemmed through `ledger::spec_stem`, matches
-//!   the current unit's owning spec (the LAST `RunStarted` in the whole stream).
+//!   the current unit's owning spec (the one its own run's `RunStarted` records).
 //! - TEMPORAL (`adv-u88c2-r2-exclusion-set-permanent-blocks-a-genuine-redo-after-
 //!   integration`): the integrated-exclusion set only ever grew - once a unit integrated
 //!   for a criterion it was barred from adoption FOREVER, even after a later compensation
