@@ -267,21 +267,16 @@ view("map", function (page) {
     return drawn.concat(partsList("What may use it", unsure, users.unsure, ", unsure"));
   }
 
-  function tests(calls) {
-    var about = "Tests that call it";
-    if (calls === null) {
+  function tests(refs) {
+    var about = "Tests that refer to it";
+    if (refs === null) {
       return [heading(about), hint("Counted on each definition outside the tests, not here.")];
     }
-    if (calls.total === 0) {
-      return [
-        heading(about),
-        hint("The graph ties no call in a test to it. It counts the calls of tests alone, no other reference."),
-      ];
-    }
-    var rows = calls.shown.map(function (call) {
-      return [link(call.test, call.test), call.at];
+    if (refs.total === 0) return [heading(about), hint("No test for sure.")];
+    var rows = refs.shown.map(function (ref) {
+      return [link(ref.test, ref.test), ref.at];
     });
-    var said = counted(calls.total, "call") + "." + cut(calls);
+    var said = counted(refs.total, "place") + "." + cut(refs);
     return [heading(about), hint(said), table(about, ["Test", "Where"], rows)];
   }
 

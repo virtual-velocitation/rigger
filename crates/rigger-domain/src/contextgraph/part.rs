@@ -74,7 +74,7 @@ pub struct Part {
     pub uses: Option<Uses>,
     /// What uses it, counted on definitions alone.
     pub used_by: Option<UsedBy>,
-    /// The test calls the graph ties to it, counted on definitions of production code alone.
+    /// Where the tests are sure to refer to it, counted on definitions of production code alone.
     pub tests: Option<Listed<TestRef>>,
     /// What a file holds, or what realizes a concept, test code last.
     pub holds: Option<Listed<PartRef>>,
@@ -128,8 +128,8 @@ pub struct UsedBy {
     pub hub_above: Option<usize>,
 }
 
-/// One test call: the test that makes it, or its file for a call outside every definition, and
-/// its `file:line`.
+/// One place a test refers to a part, by a call or any other mention: the test, or its file for a
+/// mention outside every definition, and its `file:line`.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct TestRef {
     pub test: String,
@@ -189,7 +189,7 @@ pub fn part(graph: &dyn ContextGraph, id: &str) -> Result<Found, Error> {
         file_records,
         uses: (definition || is_file).then(|| uses(id, test, graph.uses(id))),
         used_by: definition.then(|| used_by(id, test, &referrers)),
-        tests: (definition && !test).then(|| test_calls(card.proof_evidence, &referrers)),
+        tests: (definition && !test).then(|| test_refs(&referrers)),
         holds: (is_file || node.kind == KIND_CONCEPT).then(|| holds(&near, id)),
     })))
 }
@@ -269,23 +269,16 @@ fn used_by(id: &str, test: bool, referrers: &[Referrer]) -> UsedBy {
     }
 }
 
-/// The test calls at `evidence`, each `file:line`, with the test the referrer there names, else
-/// its file.
-fn test_calls(evidence: Vec<String>, referrers: &[Referrer]) -> Listed<TestRef> {
-    let by: BTreeMap<String, &str> = (referrers.iter().filter(|r| r.test))
-        .map(|r| {
-            (
-                format!("{}:{}", split_id(&r.site).0, r.line),
-                r.site.as_str(),
-            )
-        })
+/// Where the tests among `referrers` are sure to refer to the part, each place once, in the order
+/// of the files and their lines.
+fn test_refs(referrers: &[Referrer]) -> Listed<TestRef> {
+    let places: BTreeSet<(&str, u32, &str)> = (referrers.iter())
+        .filter(|r| r.test && !r.ambiguous)
+        .map(|r| (split_id(&r.site).0, r.line, r.site.as_str()))
         .collect();
-    Listed::of(evidence.into_iter().map(|at| {
-        let file = at.rsplit_once(':').map_or(at.as_str(), |(file, _)| file);
-        TestRef {
-            test: by.get(&at).copied().unwrap_or(file).to_string(),
-            at,
-        }
+    Listed::of(places.into_iter().map(|(file, line, test)| TestRef {
+        test: test.to_string(),
+        at: format!("{file}:{line}"),
     }))
 }
 

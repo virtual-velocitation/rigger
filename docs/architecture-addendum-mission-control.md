@@ -317,9 +317,9 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
    GET /api/console/part?id=            --->  the part of the dash's own project's code with that
                                                id, as its graph describes it now: where it is
                                                defined, its group and concepts, the code's comment,
-                                               what it uses, what uses it and the tests that call
-                                               it, each list at most 50 entries with its total, and
-                                               how many decisions and findings name it; that the
+                                               what it uses, what uses it and the tests that refer
+                                               to it, each list at most 50 entries with its total,
+                                               and how many decisions and findings name it; that the
                                                graph holds no such part or withholds it; or why it
                                                could not be read. Asked for only while the
                                                Knowledge view shows that part
