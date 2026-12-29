@@ -3161,6 +3161,44 @@ mod tests {
         }
     }
 
+    /// EACH CLOSE IS WHOSE THE LAUNCH IT CLOSES IS (spec 215): a start that closes the launches two
+    /// runs and a critique left open closes each as whose its open record says it is, and one whose
+    /// record says nobody as the starter's.
+    #[test]
+    fn a_reconciliation_closes_each_launch_as_whose_its_open_record_says() {
+        use rigger::progress::SpawnLaunched;
+        use rigger::run::stamp::STAMPS;
+        let backend = Store::open(":memory:").unwrap();
+        let by =
+            |clone: &str, name: &str| Some(Stamp::of_clone(clone, "host", Some(name.to_string())));
+        let over = |stamp| Namespaced::new(&backend, "p").stamped(stamp);
+        // (the run, who launched it, whose its close is)
+        let rows = [
+            ("critique-1", by("/work/b", "team"), ["/work/b", "team"]),
+            ("run-a", by("/work/a", "engine"), ["/work/a", "engine"]),
+            ("run-b", by("/work/a", "max"), ["/work/a", "max"]),
+            ("run-old", None, ["/work/a", "console"]),
+        ];
+        for (run, launcher, _) in rows.clone() {
+            let open = SpawnLaunched {
+                spawn: "u/implementer#0".into(),
+                ..SpawnLaunched::default()
+            };
+            rigger::progress_store::record_launch(&over(launcher), run, &open).unwrap();
+        }
+
+        let progress = over(by("/work/a", "console"));
+        reconcile_open_launches(&progress, None, &|_, _| {}).unwrap();
+
+        for (run, _, [clone, name]) in rows {
+            let close = progress::read_run(&progress, run).unwrap().pop().unwrap();
+            let launch: SpawnLaunched = close.decode().unwrap();
+            assert_eq!(launch.ended.as_deref(), Some(progress::ENDED_INTERRUPTED));
+            let says = STAMPS.map(|(key, _)| close.meta.get(key).map(String::as_str));
+            assert_eq!(says, [run, clone, "host", name].map(Some), "{run}");
+        }
+    }
+
     /// Each reader handed the item `item-x` names `item-x`: `anchor_run_branch` puts `item-x` in
     /// its `item_tree_name` tree under the scratch root it is handed and answers that tree, the
     /// desk's branch as before and no `rigger-run` branch made; and an adoption handed a tree on a

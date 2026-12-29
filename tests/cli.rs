@@ -21,6 +21,7 @@ use common::git::run_git;
 use common::served::http_probe;
 
 use common::cli::build_report_lines;
+use common::cli::edit_worker_prompt;
 use common::cli::graph_node_ids;
 use common::cli::path_without;
 use common::cli::pin_identity;
@@ -23999,19 +24000,6 @@ fn validate_warns_when_the_project_id_is_absent_and_is_silent_after_minting() {
         !err2.contains("project.id"),
         "validate is silent about identity once project.id exists; stderr:\n{err2}"
     );
-}
-
-/// Overwrite the worker agent's PROMPT body in the item's tree `tree` and commit it onto the
-/// item there (spec 13, unit 1), drifting the definition the run reads from what a prior
-/// `rigger run` pinned - the mid-campaign prompt edit that silently changes replay semantics,
-/// which pinning exists to catch.
-fn edit_worker_prompt(tree: &Path, new_body: &str) {
-    std::fs::write(
-        tree.join(".rigger").join("agents").join("worker.md"),
-        format!("---\nid: worker\nmodel: sonnet\ntools: [Read, Edit]\nisolation: none\n---\n{new_body}\n"),
-    )
-    .unwrap();
-    commit_definitions(tree);
 }
 
 /// A run whose first launch pinned its definition and escalated its one unit, so the run is still

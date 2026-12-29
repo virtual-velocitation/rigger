@@ -219,24 +219,26 @@ mod tests {
         assert_eq!(Stamp::handed(|_| Some(String::new())), None);
     }
 
-    /// GIVEN an event, WHEN it is marked, THEN a run its writer named stands and a clone, a host or
-    /// an orchestrator it named does not; and unmarked, it keeps the rest of its metadata alone.
+    /// GIVEN an event, WHEN it is marked, THEN what its writer named of whose it is stands and the
+    /// stamp says the rest; and unmarked, it keeps the rest of its metadata alone.
     #[test]
-    fn a_mark_leaves_the_run_a_writer_named_and_unmarking_leaves_the_rest() {
-        let named = STAMPS.map(|(key, _)| (key, "writer"));
+    fn a_mark_leaves_whose_a_writer_said_and_unmarking_leaves_the_rest() {
+        let ours = ["run-a", "/work/a", "host-a", "engine"];
         let stamp = engine().of_run("run-a", &[]);
-        let marked = stamp.mark(event("Any", &named).with_meta("actor", "a"));
-        let meta: Vec<(&str, &str)> = marked.meta.iter().map(|(k, v)| (&**k, &**v)).collect();
-        assert_eq!(
-            meta,
-            [
-                ("actor", "a"),
-                ("clone", "/work/a"),
-                ("host", "host-a"),
-                ("orchestrator", "engine"),
-                ("run_id", "writer"),
-            ]
-        );
+        let marked = |named: usize| {
+            let said = STAMPS.map(|(key, _)| (key, "writer"));
+            stamp.mark(event("Any", &said[..named]).with_meta("actor", "a"))
+        };
+        for (named, expected) in [
+            (0, ours),
+            (1, ["writer", ours[1], ours[2], ours[3]]),
+            (4, ["writer"; 4]),
+        ] {
+            let meta = marked(named).meta;
+            let says = STAMPS.map(|(key, _)| &*meta[key]);
+            assert_eq!((says, &*meta["actor"]), (expected, "a"), "{named} named");
+        }
+        let marked = marked(4);
         assert_eq!(
             unmarked(marked).meta.into_iter().collect::<Vec<_>>(),
             [("actor".to_string(), "a".to_string())]

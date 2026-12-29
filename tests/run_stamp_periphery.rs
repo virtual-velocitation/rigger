@@ -8,19 +8,22 @@
 
 use crate::common;
 use common::cli::{
-    a_run_ended_mid_unit, clone_at, emit_unit_proposed, handed_over, init_event_log,
-    progress_events, read_run_events, release_the_unit, rigger_command, run_on_arms,
-    run_on_arms_beside_with, run_rigger_envs_ok, seed_on_the_run, stamps, temp_store_project,
-    this_host, widget_unit, write_spec_project, write_workflow_fixture, ISOLATED_WORKER,
-    ORCHESTRATOR, REVIEWLESS_GIT_UNIT_WORKFLOW, STAMPS,
+    a_run_ended_mid_unit, clone_at, edit_worker_prompt, emit_unit_proposed, handed_over,
+    init_event_log, progress_events, read_run_events, release_the_unit, rigger_command,
+    run_on_arms_beside_with, run_rigger_envs_ok, seed_on_the_run, spawn_launches, stamps,
+    temp_store_project, this_host, widget_unit, write_spec_project, write_workflow_fixture,
+    ISOLATED_WORKER, NO_SPEC_ITEM, ORCHESTRATOR, REVIEWLESS_GIT_UNIT_WORKFLOW, STAMPS,
 };
-use common::fixtures::{commit_definitions, temp_git_project_with_commit, WIDGET_CRITERION};
+use common::fixtures::{
+    commit_definitions, held_event, temp_git_project_with_commit, WIDGET_CRITERION,
+};
 use common::mcp::McpSession;
 
 use std::path::Path;
 
 use rigger::driver::replay::spawn_scratch_path;
 use rigger::eventstore::Event;
+use rigger::progress::{SpawnLaunched, ENDED_INTERRUPTED};
 use rigger::run::{META_RUN_ID, TYPE_RUN_STARTED};
 use serde_json::json;
 
@@ -342,17 +345,19 @@ fn an_agents_tool_refuses_a_record_that_says_whose_it_is() {
     assert_eq!(read_run_events(root).len(), before, "nothing landed");
 }
 
-/// A RUN STAYS ITS ORCHESTRATOR'S: given a run a named orchestrator started, whose driver was
-/// interrupted, when the clone resumes it from a shell that names no orchestrator, then every
-/// record of the resumed run still names the one that started it.
-#[test]
-fn a_resumed_run_keeps_the_orchestrator_that_started_it() {
+/// A project whose run `engine` started, interrupted mid-unit, and `rigger <args>` of a shell naming
+/// `console` then drove to its end, once `meanwhile` acted on the project and its scratch root; and
+/// the id of the run `engine` started.
+fn started_again_by_another(
+    args: &[&str],
+    meanwhile: impl FnOnce(&Path, &Path),
+) -> (tempfile::TempDir, String) {
     let dir = temp_git_project_with_commit();
     let root = dir.path();
     write_workflow_fixture(root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
     let scratch = tempfile::tempdir().unwrap();
-    let named = [(ORCHESTRATOR, "engine")];
-    let ended = a_run_ended_mid_unit(root, scratch.path(), &named, |driver| {
+    let scratch = scratch.path();
+    let ended = a_run_ended_mid_unit(root, scratch, &[(ORCHESTRATOR, "engine")], |driver| {
         assert!(
             common::interrupt_pid(driver.id()),
             "the interrupt reaches the driver"
@@ -360,13 +365,76 @@ fn a_resumed_run_keeps_the_orchestrator_that_started_it() {
         driver.wait().unwrap();
     });
     release_the_unit(ended.fake.path());
+    let run = first_run(&read_run_events(root));
+    meanwhile(root, scratch);
     let arm = "  *\"Do the unit.\"*) echo \"pub fn work() {}\" > work.rs ;;\n";
-    let before = read_run_events(root).len();
-    let (out, err, ok, _fake) = run_on_arms(root, &["run"], scratch.path(), arm);
-    assert!(ok, "the resumed run lands; stderr:\n{err}\nstdout:\n{out}");
+    let by = [(ORCHESTRATOR, "console")];
+    let (out, err, ok, _fake) = run_on_arms_beside_with(root, args, &by, scratch, arm, |_| {});
+    assert!(
+        ok && out.contains("done: every unit integrated"),
+        "{args:?}: the run lands; stderr:\n{err}\nstdout:\n{out}"
+    );
+    (dir, run)
+}
 
-    let events = read_run_events(root);
-    assert!(events.len() > before, "the resumed run recorded its work");
-    let run = first_run(&events);
-    assert_all_are_of(&events, &run, root, "engine", "resumed");
+/// How many launches of `run` a later start closed as `interrupted`, among `root`'s progress.
+fn closed_by_a_start(root: &Path, run: &str) -> usize {
+    let launches = spawn_launches(&progress_events(root));
+    let closed = |(of, launch): &&(String, SpawnLaunched)| {
+        of == run && launch.ended.as_deref() == Some(ENDED_INTERRUPTED)
+    };
+    launches.iter().filter(closed).count()
+}
+
+/// A RUN STAYS ITS ORCHESTRATOR'S: given a run a named orchestrator started, whose driver was
+/// interrupted, when the clone resumes it from a shell that names another, as it stands or with
+/// `--rebase-definition` over a definition changed since, then every record of the resumed run, the
+/// close of the interrupted launch and the re-pin included, still names the one that started it.
+#[test]
+fn a_resumed_run_keeps_the_orchestrator_that_started_it() {
+    // (the resume, whether the definition changed since the run started)
+    let rows: [(&[&str], bool); 2] = [(&["run"], false), (&["run", "--rebase-definition"], true)];
+    for (args, changed) in rows {
+        let (dir, run) = started_again_by_another(args, |root, scratch| {
+            if changed {
+                let tree = common::fixtures::item_tree(root, scratch, NO_SPEC_ITEM);
+                edit_worker_prompt(&tree, "Do the unit. Do it well.");
+            }
+        });
+        let root = dir.path();
+        let events = read_run_events(root);
+        let re_pins = events.iter().filter(|e| e.type_ == "DecisionMade").count();
+        assert_eq!(re_pins, usize::from(changed), "{args:?}: the re-pins");
+        assert_eq!(closed_by_a_start(root, &run), 1, "{args:?}");
+        let case = format!("{args:?}");
+        assert_all_are_of(&events, &run, root, "engine", &case);
+        assert_all_are_of(&progress_events(root), &run, root, "engine", &case);
+    }
+}
+
+/// A START THAT ENDS ANOTHER'S RUN LEAVES IT THEIRS: given a held run a named orchestrator started,
+/// whose driver was interrupted, when a shell that names another starts afresh, then the release and
+/// the launch's close that start records for the run it ends name the one that started that run, and
+/// every record of the new run names the new one.
+#[test]
+fn a_fresh_start_leaves_the_run_it_ends_to_the_orchestrator_that_started_it() {
+    let (dir, ended) = started_again_by_another(&["run", "--fresh"], |root, _| {
+        let mut held = held_event("rate_limit", "host");
+        held.meta = read_run_events(root)[0].meta.clone();
+        seed_on_the_run(root, held);
+    });
+    let root = dir.path();
+    let (events, progress) = (read_run_events(root), progress_events(root));
+    let begun = events.iter().rfind(|e| e.type_ == TYPE_RUN_STARTED);
+    let begun = begun.unwrap().meta[META_RUN_ID].clone();
+    assert_ne!(begun, ended);
+    let released = events.iter().find(|e| e.type_ == "RunReleased").unwrap();
+    assert_eq!(released.meta[META_RUN_ID], ended);
+    assert_eq!(closed_by_a_start(root, &ended), 1);
+    for (store, events) in [("the log", events), ("the progress", progress)] {
+        let (theirs, new): (Vec<Event>, Vec<Event>) =
+            (events.into_iter()).partition(|e| e.meta[META_RUN_ID] == ended);
+        assert_all_are_of(&theirs, &ended, root, "engine", store);
+        assert_all_are_of(&new, &begun, root, "console", store);
+    }
 }

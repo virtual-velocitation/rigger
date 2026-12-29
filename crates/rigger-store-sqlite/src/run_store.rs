@@ -1978,6 +1978,61 @@ mod tests {
         );
     }
 
+    /// WHAT A START RECORDS FOR ANOTHER'S RUN IS THAT RUN'S (spec 215): the re-pin of the run it
+    /// resumes and the release of the run it ends say whose that run's own start says it is, the
+    /// new run's start says the starter, and a run whose start says nothing takes the starter.
+    #[test]
+    fn a_start_records_for_a_run_as_whose_that_run_is() {
+        use crate::eventstore::namespace::Namespaced;
+        use rigger_domain::run::stamp::{Stamp, STAMPS};
+        let of = |clone: &str, name: &str| Stamp::of_clone(clone, "host", Some(name.to_string()));
+        let engine = ["/work/a", "host", "engine"];
+        let console = ["/work/b", "host", "console"];
+        let rows = [
+            (
+                "a stamped run",
+                Some(of("/work/a", "engine")),
+                engine.map(Some),
+                engine,
+            ),
+            ("a run from before the stamps", None, [None; 3], console),
+        ];
+        for (case, starter, start, theirs) in rows {
+            let backend = Store::open(":memory:").unwrap();
+            let theirs_store = Namespaced::new(&backend, "p").stamped(starter);
+            let ended = start_fresh(&theirs_store, &[], "A", "", "", "").unwrap();
+            let store = Namespaced::new(&backend, "p").stamped(Some(of("/work/b", "console")));
+            ensure_started_pinned(&store, &[], "B", true, "", "", "").unwrap();
+            theirs_store
+                .append(
+                    STREAM,
+                    ExpectedRevision::Any,
+                    &[held("rate_limit", HOLD_BY_HOST, "")],
+                )
+                .unwrap();
+            let begun = start_fresh(&store, &[], "B", "", "", "").unwrap();
+            let events = stream(&store);
+            let said: Vec<_> = (events.iter())
+                .filter(|e| e.type_ != TYPE_RUN_HELD)
+                .map(|e| {
+                    let says = STAMPS.map(|(key, _)| e.meta.get(key).map(String::as_str));
+                    (&*e.type_, says[0], [says[1], says[2], says[3]])
+                })
+                .collect();
+            let (ended, theirs) = (Some(&*ended), theirs.map(Some));
+            assert_eq!(
+                said,
+                [
+                    (TYPE_RUN_STARTED, ended, start),
+                    (TYPE_DECISION_MADE, ended, theirs),
+                    (TYPE_RUN_RELEASED, ended, theirs),
+                    (TYPE_RUN_STARTED, Some(&*begun), console.map(Some)),
+                ],
+                "{case}"
+            );
+        }
+    }
+
     /// A `rigger hold` landing between a mint's release and its `RunStarted` stands: the mint
     /// neither refuses it nor releases it, its two appends keep their order around it, and the
     /// hold stays on the log ahead of the new run's boundary, in the run it landed on.

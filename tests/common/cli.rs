@@ -3099,6 +3099,19 @@ stages:
 "#,
 };
 
+/// Overwrite the worker agent's PROMPT body in the item's tree `tree` and commit it onto the
+/// item there (spec 13, unit 1), drifting the definition the run reads from what a prior
+/// `rigger run` pinned - the mid-campaign prompt edit that silently changes replay semantics,
+/// which pinning exists to catch.
+pub fn edit_worker_prompt(tree: &Path, new_body: &str) {
+    std::fs::write(
+        tree.join(".rigger").join("agents").join("worker.md"),
+        format!("---\nid: worker\nmodel: sonnet\ntools: [Read, Edit]\nisolation: none\n---\n{new_body}\n"),
+    )
+    .unwrap();
+    super::fixtures::commit_definitions(tree);
+}
+
 /// The escalating twin of [`REVIEWLESS_GIT_UNIT_WORKFLOW`]: the same shape, but its one gate
 /// always fails and `defaults.max_retries: 1` means `safety::remediate(1, 1)` escalates on the
 /// FIRST failed attempt (`bounded_then_escalates` in `src/safety.rs` pins that arithmetic), so a
