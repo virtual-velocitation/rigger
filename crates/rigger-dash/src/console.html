@@ -547,8 +547,10 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
     });
   }
 
-  function archiveText(archive) {
+  function archiveText(archive, noRuns) {
     if (archive.state === "absent") {
+      // With no run there is no plan an absent archive could have held.
+      if (noRuns) return "";
       return (
         "The archive of earlier runs' plans (.rigger/episodes.db) is not there, " +
         "so the plans are those the log holds."
@@ -564,8 +566,7 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
     var none = answer.runs.length === 0;
     sayInPlaceOfRuns(none ? "no runs yet" : "");
     var note = document.getElementById("runsArchive");
-    // With no run there is no plan an absent archive could have held.
-    note.textContent = none && answer.archive.state === "absent" ? "" : archiveText(answer.archive);
+    note.textContent = archiveText(answer.archive, none);
     note.hidden = note.textContent === "";
     var list = document.getElementById("runs");
     list.replaceChildren.apply(

@@ -156,6 +156,18 @@ fn the_built_dash_lists_the_runs_with_the_plans_the_archive_holds() {
     );
 }
 
+/// A run `run` of the project "another", with a plan and a landing, in `root`'s log.
+fn another_project_runs(root: &Path, run: &str) {
+    let backend = Store::open(rigger_file(root, "events.db").to_str().unwrap()).unwrap();
+    let started = json!({"run": run, "spec": "specs/another.md"}).to_string();
+    let events = [
+        (TYPE_RUN_STARTED, started.as_str()),
+        ("DagRecorded", r#"{"units":["u1","u2","u3"]}"#),
+        ("UnitIntegrated", r#"{"id":"u1"}"#),
+    ];
+    append_run_events(&Namespaced::new(&backend, "another"), &events);
+}
+
 /// GIVEN a log that holds another project's runs around this one's, WHEN one running dash is asked
 /// for the list as a piece lands, is taken back and a later run starts, THEN each answer is what
 /// the log holds by then of the dash's own project alone, whatever instance the request names.
@@ -164,19 +176,9 @@ fn a_running_dash_lists_its_own_projects_runs_as_they_happen() {
     let project = temp_project();
     let root = project.path();
     let state = tempfile::tempdir().unwrap();
-    let another = |run: &str| {
-        let backend = Store::open(rigger_file(root, "events.db").to_str().unwrap()).unwrap();
-        let started = json!({"run": run, "spec": "specs/another.md"}).to_string();
-        let events = [
-            (TYPE_RUN_STARTED, started.as_str()),
-            ("DagRecorded", r#"{"units":["u1","u2","u3"]}"#),
-            ("UnitIntegrated", r#"{"id":"u1"}"#),
-        ];
-        append_run_events(&Namespaced::new(&backend, "another"), &events);
-    };
     start_run(root, "r1", "specs/1-a.md");
     seed_run_events(root, &[("DagRecorded", r#"{"units":["u1","u2"]}"#)]);
-    another("x1");
+    another_project_runs(root, "x1");
 
     let (_dash, served) = dash_over(root, state.path());
     let listed = |target: &str| -> Vec<(Value, Value)> {
@@ -199,7 +201,7 @@ fn a_running_dash_lists_its_own_projects_runs_as_they_happen() {
 
     start_run(root, "r2", "specs/2-b.md");
     seed_run_events(root, &[("DagRecorded", r#"{"units":["u1"]}"#)]);
-    another("x2");
+    another_project_runs(root, "x2");
     let both = [row("specs/2-b.md", 0, 1), row("specs/1-a.md", 0, 2)];
     for target in [RUNS.to_string(), format!("{RUNS}?instance=another")] {
         assert_eq!(listed(&target), both, "{target}");
@@ -207,7 +209,7 @@ fn a_running_dash_lists_its_own_projects_runs_as_they_happen() {
 }
 
 /// GIVEN a project with no run, WHEN its dash is asked for the list, THEN it answers no runs and
-/// makes no log. GIVEN the store then cannot be read, THEN the answer is a 500 carrying why, never
+/// makes no log, and answers the same over a log holding no start of its own. GIVEN the store then cannot be read, THEN the answer is a 500 carrying why, never
 /// an empty list; and once it is repaired the same dash answers the list again.
 #[test]
 fn a_running_dash_answers_no_runs_or_why_the_store_cannot_be_read() {
@@ -256,6 +258,11 @@ fn a_running_dash_answers_no_runs_or_why_the_store_cannot_be_read() {
         std::fs::remove_file(rigger_file(root, file)).unwrap();
         assert_eq!(runs_at(&served, RUNS), none, "{file} repaired");
     }
+
+    another_project_runs(root, "x1");
+    assert_eq!(runs_at(&served, RUNS), none, "no run of this project");
+    seed_run_events(root, &[("UnitStarted", r#"{"id":"u1"}"#)]);
+    assert_eq!(runs_at(&served, RUNS), none, "a record and no start");
 }
 
 /// THE LIST IS ASKED FOR BY ITSELF: its route answers from the runs provider with every other
@@ -610,7 +617,8 @@ fn a_burst_of_events_asks_once_more_and_ends_on_the_newest_answer() {
 }
 
 /// THE LIST NEEDS NOTHING ELSE OF THE PAGE: with the console's core and snapshot failing to load,
-/// the tab still asks for the runs and draws them, opened by a link or by a click.
+/// the tab still asks for the runs and draws them, or says why it cannot, opened by a link or by
+/// a click.
 #[test]
 fn the_runs_are_listed_when_the_rest_of_the_console_fails_to_load() {
     let drive = over_the_lists(
