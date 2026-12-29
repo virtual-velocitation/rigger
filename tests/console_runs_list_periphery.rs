@@ -570,9 +570,6 @@ fn the_list_says_it_is_as_of_today_while_the_time_slider_is_back() {
         r##"
         const TODAY = "As of today: the time slider does not move this list.";
         const back = function(when, said){ same([note("runsToday"), rows().length], [said, 4], when); };
-        const range = document.getElementById("range");
-        const slide = function(to){ range.value = String(to); range.fire("input"); };
-        const key = function(k){ __KEYS.fire("keydown", { key: k, preventDefault: function(){} }); };
         asked[0](true, LIST); await settle();
         back("opened at a moment", TODAY);
         key("End"); back("back to live", null);

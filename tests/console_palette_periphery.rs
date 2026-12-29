@@ -13,7 +13,7 @@
 use crate::common;
 
 use common::served::assert_console_body_carries;
-use common::served::{assert_served_console_page_carries, served_console_body};
+use common::served::{assert_served_console_page_carries, page_blocks, served_console_body};
 
 rigger::test_cases! {
     /// THE PALETTE's own markup: a dialog carrying a filter input and a results list, hidden
@@ -120,20 +120,6 @@ rigger::test_cases! {
 struct CssRule {
     selectors: Vec<String>,
     display: Option<String>,
-}
-
-fn extract_style_block(page: &str) -> String {
-    let start_tag = "<style>";
-    let end_tag = "</style>";
-    let start = page
-        .find(start_tag)
-        .expect("the served console page has a <style> block")
-        + start_tag.len();
-    let rest = &page[start..];
-    let end = rest
-        .find(end_tag)
-        .expect("the served console page's <style> block is closed");
-    rest[..end].to_string()
 }
 
 fn last_declared(decls: &str, prop: &str) -> Option<String> {
@@ -336,7 +322,7 @@ fn the_palette_overlay_display_rule_never_defeats_the_hidden_attribute() {
         "the served overlay must start hidden in the static markup: {body}"
     );
 
-    let style = extract_style_block(&body);
+    let style = page_blocks(&body, "style").join("\n");
     let rules = parse_top_level_rules(&style);
     assert!(
         rules

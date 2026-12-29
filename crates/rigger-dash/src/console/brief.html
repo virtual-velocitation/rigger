@@ -1,0 +1,223 @@
+    <style>
+    /* What is owed (spec 213), over the shared list. */
+    .owed{margin-bottom:28px}
+    .owed td+td{white-space:normal}
+    .owed td:nth-child(2){overflow-wrap:break-word}
+    .owed td:last-child{white-space:nowrap}
+    .overdue{color:var(--crit);font-weight:600}
+    </style>
+    <section class="view" data-view="brief" hidden>
+      <p class="hint" id="owedBound" hidden></p>
+      <p class="hint" id="owedNone" hidden></p>
+      <table class="runs owed" id="owedTable" aria-label="What is owed, oldest first">
+        <thead><tr><th scope="col">Still owed</th><th scope="col">Owed by</th><th scope="col">Why</th><th scope="col">What closes it</th><th scope="col">Open for</th></tr></thead>
+        <tbody id="owed"></tbody>
+      </table>
+      <p class="hint" id="runsToday" hidden>As of today: the time slider does not move this list.</p>
+      <p class="hint" id="runsArchive" hidden></p>
+      <p class="hint" id="runsNone" hidden></p>
+      <table class="runs" id="runsTable" aria-label="The project's runs, latest first">
+        <thead><tr><th scope="col">Set out to do</th><th scope="col">Started</th><th scope="col">Pieces</th></tr></thead>
+        <tbody id="runs"></tbody>
+      </table>
+    </section>
+    <script>
+view("brief", function (page) {
+  "use strict";
+
+  var textEl = page.textEl;
+
+  // THE BRIEFING'S LISTS: the project's runs (spec 212) and what is owed across them (spec 213).
+  // Each is asked for by itself: it needs neither the core, the snapshot nor the other list, and
+  // stands when they fail. RUN_TYPES are the event types the runs fold
+  // (rigger_domain::run::list::RUN_LIST_TYPES), so the only ones that can change a row of them, as
+  // a DecisionMade alone changes what is owed. With no answer to list from, no run or no open
+  // obligation, words stand in the list's place and say which.
+  var RUN_TYPES = [
+    "RunStarted",
+    "UnitStarted",
+    "UnitIntegrated",
+    "UnitFailed",
+    "DagRecorded",
+    "UnitProposed",
+  ];
+  var askRuns = asker("/api/console/runs", drawRuns, function (why) {
+    document.getElementById("runsArchive").hidden = true;
+    sayInPlaceOf("runs", "The runs could not be read: " + why);
+  });
+  var askOwed = asker("/api/console/owed", drawOwed, function (why) {
+    document.getElementById("owedBound").hidden = true;
+    sayInPlaceOf("owed", "What is owed could not be read: " + why);
+  });
+
+  // What asks `url` for its list: the answer goes to `draw`, and why there is none to `sayWhy`.
+  // One request is under way at most and one waits, so a burst of events is one more request and
+  // an older answer never overwrites a newer one.
+  function asker(url, draw, sayWhy) {
+    var asking = false;
+    var again = false;
+    return function ask() {
+      if (asking) {
+        again = true;
+        return;
+      }
+      asking = true;
+      fetch(url)
+        .then(function (r) {
+          if (r.ok) return r.json().then(draw);
+          return r.text().then(function (why) {
+            throw new Error(why);
+          });
+        })
+        .catch(function (err) {
+          sayWhy(err.message);
+        })
+        .then(function () {
+          asking = false;
+          if (again) {
+            again = false;
+            ask();
+          }
+        });
+    };
+  }
+
+  // `words` stand in the place of `list`; with none, the list shows.
+  function sayInPlaceOf(list, words) {
+    var said = document.getElementById(list + "None");
+    said.textContent = words;
+    said.hidden = words === "";
+    document.getElementById(list + "Table").hidden = words !== "";
+  }
+
+  function setOutTexts(setOut) {
+    if (setOut.kind === "spec") return [textEl("div", "mono", setOut.spec)];
+    if (setOut.kind === "criteria") {
+      return [textEl("div", "hint", "spec not recorded")].concat(
+        setOut.criteria.map(function (criterion) {
+          return textEl("div", "", criterion);
+        })
+      );
+    }
+    return [
+      textEl(
+        "div",
+        "hint",
+        setOut.kind === "unreadable" ? "its start could not be read" : "not recorded"
+      ),
+    ];
+  }
+
+  function countText(count) {
+    if (count.kind === "counted") return count.landed + " of " + count.planned + " landed";
+    if (count.kind === "plan-not-recorded") return count.landed + " landed, plan not recorded";
+    if (count.kind === "plan-unreadable") return count.landed + " landed, plan could not be read";
+    return "records could not be read";
+  }
+
+  // A time in the reader's own zone and format.
+  function whenText(seconds) {
+    return new Date(seconds * 1000).toLocaleString(undefined, {
+      dateStyle: "medium",
+      timeStyle: "short",
+    });
+  }
+
+  function archiveText(archive, noRuns) {
+    if (archive.state === "absent") {
+      // With no run there is no plan an absent archive could have held.
+      if (noRuns) return "";
+      return (
+        "The archive of earlier runs' plans (.rigger/episodes.db) is not there, " +
+        "so the plans are those the log holds."
+      );
+    }
+    if (archive.state === "unreadable") {
+      return "The archive of earlier runs' plans could not be read: " + archive.reason;
+    }
+    return "";
+  }
+
+  function drawRuns(answer) {
+    var none = answer.runs.length === 0;
+    sayInPlaceOf("runs", none ? "no runs yet" : "");
+    var note = document.getElementById("runsArchive");
+    note.textContent = archiveText(answer.archive, none);
+    note.hidden = note.textContent === "";
+    var list = document.getElementById("runs");
+    list.replaceChildren.apply(
+      list,
+      answer.runs.map(function (run) {
+        var row = document.createElement("tr");
+        var setOut = document.createElement("td");
+        setOut.replaceChildren.apply(setOut, setOutTexts(run.set_out));
+        row.appendChild(setOut);
+        row.appendChild(textEl("td", "", whenText(run.started)));
+        row.appendChild(textEl("td", "", countText(run.count)));
+        return row;
+      })
+    );
+  }
+
+  // An age in its largest unit and the one below it, a zero one left out.
+  function ageText(seconds) {
+    var units = [["day", 86400], ["hour", 3600], ["minute", 60], ["second", 1]];
+    var said = units.map(function (unit) {
+      var count = Math.floor(seconds / unit[1]);
+      seconds -= count * unit[1];
+      return count === 0 ? "" : count + " " + unit[0] + (count === 1 ? "" : "s");
+    });
+    var largest = said.findIndex(Boolean);
+    if (largest === -1) return "0 seconds";
+    return said.slice(largest, largest + 2).filter(Boolean).join(" ");
+  }
+
+  // The words in the list's place with no obligation open. A question about a spec is owed too, so
+  // while one is open the list never reads as nothing owed.
+  function noObligationText(questions) {
+    if (questions === 0) return "nothing owed";
+    return "no obligation is open; open questions: " + questions + " - rigger owed lists them";
+  }
+
+  // The ages and the overdue marks are the server's, as of the moment it judged them, which the
+  // bound line beside the list says.
+  function drawOwed(answer) {
+    sayInPlaceOf("owed", answer.obligations.length === 0 ? noObligationText(answer.questions) : "");
+    var bound = document.getElementById("owedBound");
+    bound.textContent = "As of " + whenText(answer.as_of) + ": " + answer.bound;
+    bound.hidden = false;
+    var list = document.getElementById("owed");
+    list.replaceChildren.apply(
+      list,
+      answer.obligations.map(function (owed) {
+        var row = document.createElement("tr");
+        var what = document.createElement("td");
+        what.appendChild(textEl("div", "", owed.summary));
+        what.appendChild(textEl("div", "hint mono", owed.id));
+        row.appendChild(what);
+        [owed.owner, owed.reason, owed.closes].forEach(function (text) {
+          row.appendChild(textEl("td", "", text));
+        });
+        var open = document.createElement("td");
+        open.appendChild(textEl("div", "", ageText(owed.age)));
+        if (owed.overdue) open.appendChild(textEl("div", "overdue", "overdue"));
+        row.appendChild(open);
+        return row;
+      })
+    );
+  }
+
+  // The list of runs is no part of the run the slider moves through: it stays as of today, and says so
+  // for as long as the slider is back.
+  function sayRunsAreAsOfToday() {
+    document.getElementById("runsToday").hidden = page.position().live;
+  }
+
+  page.onShown(sayRunsAreAsOfToday);
+  page.onMoved(sayRunsAreAsOfToday);
+  page.onShown(askOwed);
+  page.onShown(askRuns);
+  page.onRecorded(RUN_TYPES, askRuns);
+  page.onRecorded(["DecisionMade"], askOwed);
+});
+    </script>
