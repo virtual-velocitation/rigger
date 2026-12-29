@@ -36,8 +36,18 @@ else is at work and on which files.
 
 - A message is a record like any other: no event type is added, and `rigger peers` lists it.
 - Only a record made at a terminal is a message. An agent of a fleet cannot send one.
-- A message reaches each orchestrator it is addressed to once, one recorded while that
-  orchestrator had no session open included.
+- A name addresses every clone whose orchestrator carries it, apart from the clone the message
+  was sent from. `all` addresses every clone that had recorded on the project by then.
+- The session hook is the delivery: each clone addressed is given a message once, at the next
+  tool call of a session there. A second session in that clone is not given it again, and one
+  recorded while no session was open is given to the next.
+- `rigger watch` is the bell, not the delivery: it prints each message as it arrives, whether or
+  not a session has been given it, and a watch that is started prints those no session in its
+  clone has been given yet.
+- The session-start text leaves messages out, as it leaves out obligations and questions.
+- The files a run is shown with are those its pieces that have started and not yet landed might
+  touch, as recorded. A run with none recorded says its files are not known yet. A live run
+  whose driver is not alive is listed and says so. An orchestrator with no live run is not listed.
 - One command is added, to send a message. Nothing else is added: reading is `rigger watch`, the
   session hook and `rigger status`.
 - A claim made before a run exists is an obligation whose owner is the orchestrator's name, as
