@@ -62,11 +62,24 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
     // The store every reader reads ([`store_to_read_in`]): from a subdirectory or a linked
     // worktree, the root's own.
     let site = Site::here();
-    let (loc, _selection) = store_to_read_in(&site)?;
+    let (loc, selection) = store_to_read_in(&site)?;
     let events_db = loc.file("events.db");
     let graph_db = loc.file("graph.db");
     let progress_db = loc.file("progress.db");
     let identity = loc.identity()?;
+    // The open project is the entry a run or courier of this store writes: the registry's id is
+    // over the folder and the store, never the name, which two projects may share.
+    let open = {
+        let root = loc.owner();
+        rigger::registry::Instance {
+            project: identity.clone(),
+            root: root.to_string_lossy().into_owned(),
+            store: registry_store_identity(&selection, &root),
+            heartbeat_ms: 0,
+            writer: rigger::registry::Writer::Driver,
+        }
+        .id()
+    };
     // The dashboard only reads the graph: one that owes its rebuild is served as it stands, and
     // the dash says so once at start (spec 101).
     if let Some(note) = graph_rebuild_owed_note(&graph_db, &identity) {
@@ -337,7 +350,7 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
                         now,
                         rigger::registry::DEFAULT_IDLE_MS,
                     );
-                    dash::instance_views(&live, now)
+                    dash::instance_views(&live, now, &open)
                 }
                 None => Vec::new(),
             }
