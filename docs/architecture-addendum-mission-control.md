@@ -321,6 +321,10 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                where none does, how many tests fit, and what is
                                                withheld, or why no part can be named, asked for when
                                                typing in the palette pauses
+   GET /api/console/system              --->  the code files the graph holds in each language,
+                                               test files left out, or why that cannot be told, and
+                                               what that read says of itself, asked for when the
+                                               Knowledge view is shown
    GET /api/console/transcript?spawn=   --->  the spawn's recorded turns (paged by index)
    GET /api/graph?payload=map           --->  the whole graph for the map (entities, kinds,
                                                files, typed edges, communities, concepts,
