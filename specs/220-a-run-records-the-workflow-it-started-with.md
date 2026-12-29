@@ -21,14 +21,18 @@ the stages it really had.
 ## Constraints
 
 - No event type is added. The workflow rides the run's start as metadata named `workflow`, as
-  the base does, so it never enters what a resume compares: the stages in declared order, each
-  with `name`, `needs`, `agents` (who works it), `gates`, `review` (its lenses, adversary and
-  adjudicator, where it has them) and `fans_out` (true where the stage produces pieces).
-- A change of workflow mid-run that is recorded today records the new workflow the same way, on
-  the record that pins it.
+  the base does, so it never enters what a resume compares.
+- What is recorded is every stage as the driver resolved it at the start: each field a stage
+  declares, under the workflow file's own names, with the workflow's defaults applied wherever
+  the driver applies them, the review panel a stage is reviewed with among them. Nothing is
+  renamed, summed up or left out, so a reader asks the record what it would ask the file.
+- The stages are ordered so that each follows the stages it needs, and by name within that.
+- Every record that pins a workflow for a run already going carries the workflow the same way,
+  whatever caused the pin.
 - One read in the domain answers, for a run, the workflow it started with and each one a later
-  pin put in force, or that none was recorded. The terminal and the console both use it.
-- No prompt text and no setting other than those named is recorded here.
+  pin put in force, in order, or that none was recorded. Nothing printed at the terminal changes
+  here: the console's specs show it.
+- No prompt text is recorded here.
 - The mechanism is the builder's.
 
 ## Done when
